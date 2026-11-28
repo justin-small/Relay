@@ -163,5 +163,13 @@ with section("what the Rust server asks of the modules for the live captions (#6
     eq("no other event is announced for the server", client.post("/api/internal/stream/announce", headers=HEAD, json={"event": "x"}).status_code, 400)
     eq("and it needs the token", client.post("/api/internal/stream/announce", json={"event": "stream.started"}).status_code, 404)
 
+with section("the server asks which modules apply routes and rename gear (found by tools/stress.py --rust, #725)"):
+    got = client.get("/api/internal/routes/providers", headers=HEAD)
+    eq("the providers are answered, not a server error", got.status_code, 200)
+    eq("as the providers and the gear that can be renamed", sorted(got.json()), ["gear", "providers"])
+    eq("they need the front token", client.get("/api/internal/routes/providers").status_code, 404)
+    renamed = client.post("/api/internal/gear/rename", headers=HEAD, json={"provider": "nothing", "key": "k", "name": "n"})
+    eq("a rename for a provider that is not there is declined, not a server error", (renamed.status_code, renamed.json()), (200, {"ok": False}))
+
 serving.reset()
 done()

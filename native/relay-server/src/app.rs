@@ -260,6 +260,7 @@ impl App {
                                 app,
                                 upstream: upstream_for_show.clone(),
                                 show: show_api.clone(),
+                                sound: Some(Arc::clone(&audio.metering)),
                                 net: host.net().clone(),
                                 hub: relay_core::hub::Hub::with(relay_captions::redact::factory(), Box::new(relay_captions::clock::wall)),
                                 shutdown: shutdown.clone(),

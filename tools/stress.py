@@ -13,6 +13,9 @@ rehearsal mode (RELAY_DEMO=1: canned captions, no OpenAI), so nothing real is to
 `/api/targets` ten times a second: if the canary's latency jumps, the event loop was blocked by whatever the load
 reached. The server's memory, CPU and thread count are sampled every two seconds, so a leak shows as a slope.
 
+`--rust` starts relay-server in front of the Python app instead (what #650 is moving to) and samples the server, so the same
+scenarios can be compared before and after the move. Compare runs on the same machine.
+
 Results print as tables and are written as JSON to `--out` (default stress-results/). `--pyspy` records a flame graph
 of the server while the load runs, if py-spy is installed (`pip install py-spy`; macOS needs sudo for it).
 
@@ -45,6 +48,8 @@ PORT, ADMIN_PORT = 18080, 18443
 VIEWER = os.environ.get("RELAY_STRESS_VIEWER", f"http://127.0.0.1:{PORT}")
 ADMIN = os.environ.get("RELAY_STRESS_ADMIN", f"https://127.0.0.1:{ADMIN_PORT}")
 PASSWORD = "stress-test-password-1"
+UPSTREAM_PORT = 18999
+RUST = False   # --rust: relay-server owns the ports and the Python app sits behind it (set by main)
 
 
 # -- numbers ---------------------------------------------------------------------------------------------------
@@ -145,6 +150,7 @@ class Server:
         self.dir = Path(tempfile.mkdtemp(prefix="relay-stress-"))
         self.pyspy = pyspy
         self.proc: subprocess.Popen | None = None
+        self.py: subprocess.Popen | None = None   # --rust: the Python app behind the server (self.proc is the server)
         self.spy: subprocess.Popen | None = None
         self.sampler: Sampler | None = None
         self.cookies: dict[str, str] = {}
@@ -158,12 +164,24 @@ class Server:
         env = {**os.environ, "RELAY_CONFIG": str(self.dir / "config.json"), "RELAY_DATABASE": str(self.dir / "relay.db"),
                "RELAY_CERT_DIR": str(self.dir / "certs"), "RELAY_KEY_STORE": "file", "RELAY_DEMO": "1",
                "PYTHONUNBUFFERED": "1"}
-        self.proc = subprocess.Popen([sys.executable, str(REPO / "run.py")], cwd=REPO, env=env,
-                                     stdout=self.log.open("wb"), stderr=subprocess.STDOUT,
-                                     start_new_session=True)  # own process group, so __exit__ can stop children too
+        log = self.log.open("wb")
+        if RUST:
+            binary = REPO / "native" / "target" / "release" / "relay-server"
+            if not binary.exists():
+                raise SystemExit(f"{binary} is missing: cargo build --release -p relay-server --manifest-path native/Cargo.toml")
+            env.update(RELAY_FRONT_TOKEN="stress-front-token", RELAY_UPSTREAM=f"http://127.0.0.1:{UPSTREAM_PORT}",
+                       RELAY_APP_DIR=str(REPO / "app"), RELAY_RUST_AUDIO="1", RELAY_RUST_CAPTIONS="1", RELAY_RUST_SHOW="1")
+            self.proc = subprocess.Popen([str(binary)], cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                         start_new_session=True)
+            self.py = subprocess.Popen([sys.executable, str(REPO / "run.py"), "--upstream-port", str(UPSTREAM_PORT)], cwd=REPO,
+                                       env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        else:
+            self.proc = subprocess.Popen([sys.executable, str(REPO / "run.py")], cwd=REPO, env=env,
+                                         stdout=log, stderr=subprocess.STDOUT,
+                                         start_new_session=True)  # own process group, so __exit__ can stop children too
         deadline = time.time() + 60
         while time.time() < deadline:
-            if self.proc.poll() is not None:
+            if self.proc.poll() is not None or (self.py and self.py.poll() is not None):
                 raise SystemExit(f"Relay exited at start (code {self.proc.returncode}); see {self.log}\n"
                                  + self.log.read_text()[-2000:])
             with contextlib.suppress(httpx.HTTPError):
@@ -202,13 +220,14 @@ class Server:
             self.spy.send_signal(2)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.spy.wait(timeout=30)
-        if self.proc:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proc.pid, 15)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.proc.wait(timeout=15)
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proc.pid, 9)
+        for proc in (self.py, self.proc):
+            if proc:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, 15)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=15)
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, 9)
         if self.spy and (self.dir / "profile.svg").exists():
             keep = REPO / "stress-results" / "profile.svg"
             keep.parent.mkdir(exist_ok=True)
@@ -632,11 +651,16 @@ def main() -> int:
     ap.add_argument("--loaded", action="store_true",
                     help="first load Relay like a busy show: NDI cameras, the audio bus full, 32 meters (see Load)")
     ap.add_argument("--ndi", default="1080:4,720:2", help="with --loaded: cameras as size:count, sizes 1080, 720, 480")
+    ap.add_argument("--rust", action="store_true",
+                    help="start native/target/release/relay-server (captions, audio and show on) in front of the Python app, and "
+                         "sample the server; build it first with cargo build --release -p relay-server")
     ap.add_argument("--quick", action="store_true", help="short runs, to check the harness works")
     ap.add_argument("--pyspy", action="store_true", help="record a flame graph of the server (needs py-spy)")
     ap.add_argument("--out", default=str(REPO / "stress-results"))
     args = ap.parse_args()
 
+    global RUST
+    RUST = args.rust
     quick = args.quick
     seconds = args.seconds or (5 if quick else 30)
     steps = [5, 20] if quick else ints(args.steps)

@@ -118,7 +118,7 @@ def apply(report: dict) -> None:
 # The server owns the bus, the channels and the routes. A module that is still Python owns its gear, so the server asks here which
 # audio sources and outputs are registered, which modules apply routes (and how), and to apply, read and rename on the gear.
 def _route_apis() -> dict[str, dict]:
-    from .modules import modules as registry
+    from . import modules as registry
 
     return {pid: api for pid, api in registry.using_all("routes.").items() if isinstance(api, dict) and callable(api.get("apply"))}
 
@@ -166,7 +166,7 @@ async def route_providers(request: Request):
     """Each module that is on and applies routes: whether its destinations take one source or mix, whether the gear has a gain,
     and the permission that may route them. `gear` lists the modules that can rename a channel on their gear."""
     _authorised(request)
-    from .modules import modules as registry
+    from . import modules as registry
 
     providers = {pid: {"exclusive": bool(api.get("exclusive")), "gain": bool(api.get("gain")),
                        "permission": api["permission"] if isinstance(api.get("permission"), str) else None}
@@ -220,7 +220,7 @@ async def gear_rename(request: Request):
     _authorised(request)
     import asyncio
 
-    from .modules import modules as registry
+    from . import modules as registry
 
     body = await request.json()
     api = registry.using(f"gear.{body.get('provider')}")

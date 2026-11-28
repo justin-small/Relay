@@ -296,6 +296,8 @@ impl Outside for AppOutside {
 pub struct CaptionsShow {
     pub captions: Arc<Captions>,
     pub show: Option<show::Api>,
+    /// The room's sound meters, for `/stream?stream=status&sound=1`.
+    pub sound: Option<Arc<relay_audio::metering::Metering>>,
 }
 
 impl Show for CaptionsShow {
@@ -310,6 +312,9 @@ impl Show for CaptionsShow {
     }
     fn live_languages(&self) -> Vec<String> {
         self.captions.live_targets().iter().filter_map(|t| t["label"].as_str().map(str::to_owned)).collect()
+    }
+    fn sound(&self) -> Option<Value> {
+        self.sound.as_ref().and_then(|m| m.public())
     }
     fn engine_status(&self) -> Value {
         self.captions.status()
@@ -347,6 +352,7 @@ pub struct Start {
     pub app: Option<Arc<PyApp>>,
     pub upstream: Option<Arc<Upstream>>,
     pub show: Option<show::Api>,
+    pub sound: Option<Arc<relay_audio::metering::Metering>>,
     pub net: Net,
     pub hub: Arc<Hub>,
     pub shutdown: relay_core::Shutdown,
@@ -381,7 +387,7 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry });
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
         host.provide("core", relay_core::caps::HUB, Arc::new(relay_core::caps::HubCap(hub)));
@@ -398,6 +404,7 @@ pub struct Assemble {
     pub config: Arc<relay_config::Settings>,
     pub settings: Arc<ConfigSettings>,
     pub show: Option<show::Api>,
+    pub sound: Option<Arc<relay_audio::metering::Metering>>,
     pub upstream: Option<Arc<Upstream>>,
     pub shutdown: relay_core::Shutdown,
     pub registry: Option<Arc<relay_core::Registry>>,
@@ -407,7 +414,7 @@ pub fn assemble(a: Assemble) -> Api {
     clock::set_zone(a.settings.get().get("timezone").and_then(Value::as_str).unwrap_or(""));
     let captions = a.captions;
     captions.attach();
-    let view: Arc<dyn Show> = Arc::new(CaptionsShow { captions: Arc::clone(&captions), show: a.show.clone() });
+    let view: Arc<dyn Show> = Arc::new(CaptionsShow { captions: Arc::clone(&captions), show: a.show.clone(), sound: a.sound.clone() });
     let acc = Arc::clone(&a.acc);
     let streams = Streams::new(a.hub, view, a.config, a.shutdown.clone()).with_upstream(a.upstream).guarded(move |headers, conn| {
         let acc = Arc::clone(&acc);
@@ -423,8 +430,28 @@ pub fn assemble(a: Assemble) -> Api {
             streams.provide(name, Arc::new(move |q, headers| registry.stream(name, &q.params.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), headers)));
         }
     }
+    if relay_captions::demo::demo_mode() {
+        rehearse(&captions, &a.settings, a.shutdown.clone());
+    }
     follow(&captions, &a.settings, a.shutdown);
     Arc::new(CaptionsApi { acc: a.acc, captions, streams: Arc::new(streams), settings: a.settings })
+}
+
+/// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.
+fn rehearse(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shutdown: relay_core::Shutdown) {
+    let cfg = settings.get();
+    let source = cfg.get("source_language").and_then(Value::as_str).unwrap_or("en").to_owned();
+    let target = cfg
+        .get("targets")
+        .and_then(Value::as_object)
+        .and_then(|t| t.iter().find(|(_, s)| s.get("enabled").and_then(Value::as_bool).unwrap_or(false)).map(|(k, _)| k.clone()))
+        .unwrap_or_else(|| "SPANISH".to_owned());
+    tracing::warn!("REHEARSAL MODE: captions are canned. No session is open.");
+    let task = relay_captions::demo::start(Arc::clone(captions.hub()), &source, &target, 1.0);
+    tokio::spawn(async move {
+        shutdown.wait().await;
+        task.abort();
+    });
 }
 
 /// What the operator changes in settings while captions run, followed within a second (Python's config route did it in the route):

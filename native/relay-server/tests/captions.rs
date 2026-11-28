@@ -123,6 +123,11 @@ impl Reply {
 }
 
 async fn site(tag: &str, config: Value, events: Vec<Vec<Value>>) -> Site {
+    site_with(tag, config, events, false).await
+}
+
+/// `sound`: the room's meters are the audio bus's (on a fake sound card), as `--rust-audio` gives them.
+async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: bool) -> Site {
     let dir = std::env::temp_dir().join(format!("relay-captions-routes-{tag}-{}-{}", std::process::id(), relay_auth::now().replace(':', "")));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
@@ -143,7 +148,23 @@ async fn site(tag: &str, config: Value, events: Vec<Vec<Value>>) -> Site {
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
-    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings, show: None, upstream: None, shutdown: shutdown.clone(), registry: None });
+    let sound = if sound {
+        sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.unwrap();
+        sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.unwrap();
+        sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.unwrap();
+        let store = Arc::new(relay_server::audio::ConfigStore(Arc::clone(&cfg)));
+        let channels = relay_audio::Channels::new(auth.pool().clone());
+        let routing = relay_audio::Routing::new(channels.clone(), auth.pool().clone());
+        let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store.clone(), channels, routing);
+        Some(relay_audio::Metering::new(bus, store))
+    } else {
+        None
+    };
+    if let Some(m) = &sound {
+        m.register_source("osm", "Open Sound Meter").await;
+        m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
+    }
+    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings, show: None, sound, upstream: None, shutdown: shutdown.clone(), registry: None });
     Site { dir, auth, router: routes(api), shutdown, captions }
 }
 
@@ -368,4 +389,17 @@ async fn the_admin_status_stream_opens_with_the_status_then_the_meter() {
     assert!(got[0].get("blocklist_max").is_some(), "the first frame is the whole status");
     assert_eq!(got[1]["type"], "panels");
     assert_eq!(got[2]["type"], "alerts");
+}
+
+#[tokio::test]
+async fn the_status_feed_carries_the_rooms_meters_only_when_asked() {
+    let s = site_with("sound", config(false), vec![], true).await;
+    let with = s.raw(Method::GET, "/stream?stream=status&sound=1", "", false, None).await;
+    assert_eq!(with.status(), StatusCode::OK);
+    let got = read_frames(with, |f| !f.is_empty()).await;
+    assert_eq!(got[0]["type"], "status");
+    assert_eq!(got[0]["sound"]["sources"]["osm"]["a_fast"], 70.5, "the reading a tool published is in the sound block");
+    let without = s.raw(Method::GET, "/stream?stream=status", "", false, None).await;
+    let got = read_frames(without, |f| !f.is_empty()).await;
+    assert!(got[0].get("sound").is_none(), "a panel that did not ask gets no sound block");
 }
