@@ -74,6 +74,18 @@ Not in the trait yet, because they need what a later issue builds: `test` and `s
 only modules that are on, and a user sees a tab or link only with its permission. The `Directory` capability also answers `teams()`,
 `item(ref)` and `match_name(kind, text)` (Python's `directory.teams`, `item` and `match_name`), which the Crew module needs.
 
+### Crew (#683)
+
+`native/modules/crew` is ported in slices and the server mounts it only with `RELAY_RUST_CREW` set, so an install that has run Python keeps all of
+`/crew` in the app until every route is in Rust. Ported: the settings (`crew` in config.json, read unchanged), people and roles, check-in, a person's
+Wi-Fi devices (each a part of a core device), checklists with team leads, and the public manifest, service worker and offline page. Not yet: call
+times, notifications and web push (needs a VAPID signing crate), chat, resources, the activity trail, the plan and booth-off routes, the crew page,
+join page and their templates, and accepting a Planning Center spelling (it renames the account, which only core's accounts can do).
+
+What it needed from core, now there: `Authorizer::caller` (`Host::caller`: the account id, name and permissions behind a request), the plan link's
+`LinkTrack.team`, `times` and `zone`, and the crew's own `person_links` and `directory_items` tables made on a Rust-only install (as core's
+migrations 0006 and 0007). Its tables are Python's migrations, applied under the namespace `crew`.
+
 ### Admin pages (#719)
 
 `Module::admin_pages()` returns `AdminPage { id, title, template, icon, permission, tab_of }` (empty `permission` is

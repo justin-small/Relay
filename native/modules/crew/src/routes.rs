@@ -2,7 +2,9 @@
 //! is off. A route gated with [`gate`] answers 401 or 403 before its handler runs.
 
 use axum::extract::{Path, RawQuery, Request, State};
+use axum::body::Body;
 use axum::http::request::Parts;
+use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -75,6 +77,10 @@ pub fn router(ctx: Ctx) -> Router {
     let manage = |r| gate(&h, "crew.manage", r);
     let checkin_gate = |r| gate(&h, "crew.checkin", r);
     Router::new()
+        .route("/crew/_/manifest.webmanifest", get(manifest))
+        .route("/crew/_/sw.js", get(service_worker))
+        .route("/crew/_/offline", get(offline))
+        .route("/crew-join/mark.svg", get(join_mark))
         .route("/api/admin/crew", view(get(admin_get)).merge(manage(post(admin_save))))
         .route("/api/admin/crew/people", view(get(people_get)))
         .route("/api/admin/crew/people/{user_id}/role", manage(put(people_role)))
@@ -610,3 +616,40 @@ async fn admin_devices_remove(State(ctx): State<Ctx>, Path(device_id): Path<i64>
     admin_devices_body(&pool).await
 }
 
+
+// ------------------------------------------------------------------------------------------------- public, no sign-in
+// Public on purpose, because a browser fetches them without the sign-in cookie: they carry nothing but the page's name and icons.
+fn with(content_type: &'static str, headers: &[(&'static str, &'static str)], body: impl Into<Body>) -> Response {
+    let mut r = Response::new(body.into());
+    r.headers_mut().insert("content-type", HeaderValue::from_static(content_type));
+    for (k, v) in headers {
+        r.headers_mut().insert(*k, HeaderValue::from_static(v));
+    }
+    r
+}
+
+async fn manifest(State(ctx): State<Ctx>) -> Response {
+    let name = current_settings(&ctx)["name"].clone();
+    let icons = json!([
+        {"src": "/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png"},
+        {"src": "/static/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ]);
+    let doc = json!({"name": name, "short_name": name, "id": "/crew", "start_url": "/crew", "scope": "/crew", "display": "standalone",
+                     "background_color": "#000000", "theme_color": "#000000", "icons": icons});
+    with("application/manifest+json", &[("cache-control", "no-cache")], doc.to_string())
+}
+
+/// The service worker. Its default scope would be `/crew/_/`, so `Service-Worker-Allowed` widens it to the page.
+async fn service_worker() -> Response {
+    with("text/javascript", &[("cache-control", "no-cache"), ("service-worker-allowed", "/crew")], include_str!("../../../../app/modules/crew/static/sw.js"))
+}
+
+async fn offline() -> Response {
+    with("text/html; charset=utf-8", &[("cache-control", "no-cache")], include_str!("../../../../app/modules/crew/templates/offline.html"))
+}
+
+/// Relay's mark for the join page, which is on its own port and cannot reach `/static`.
+async fn join_mark() -> Response {
+    with("image/svg+xml", &[("cache-control", "max-age=86400")], include_str!("../../../../app/static/brand/relay-mark.svg"))
+}

@@ -431,3 +431,23 @@ async fn a_person_ticks_the_checklists_of_the_team_they_serve_on_today() {
     assert_eq!(r.as_user(Method::DELETE, &format!("{t}/9999"), "1", EDITOR, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(r.as_user(Method::DELETE, &format!("{leads}/2?position_ref=team%3Apco%3A12"), "1", EDITOR, None).await.1["leads"], json!([]));
 }
+
+#[tokio::test]
+async fn the_page_a_browser_installs_is_public_and_carries_only_its_name_and_icons() {
+    let r = rig().await;
+    r.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(json!({"name": "Sunday Crew", "show_plan": true}))).await;
+    for (uri, kind) in [("/crew/_/manifest.webmanifest", "application/manifest+json"), ("/crew/_/sw.js", "text/javascript"), ("/crew/_/offline", "text/html; charset=utf-8"), ("/crew-join/mark.svg", "image/svg+xml")] {
+        let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        req.extensions_mut().insert(Peer([10, 0, 0, 9].into()));
+        let res = r.module.routes().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri} needs no sign-in");
+        assert_eq!(res.headers()["content-type"], kind, "{uri}");
+        if uri.ends_with("sw.js") {
+            assert_eq!(res.headers()["service-worker-allowed"], "/crew");
+        }
+        if uri.ends_with("webmanifest") {
+            let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            assert_eq!((body["name"].clone(), body["scope"].clone(), body["icons"].as_array().unwrap().len()), (json!("Sunday Crew"), json!("/crew"), 3));
+        }
+    }
+}
