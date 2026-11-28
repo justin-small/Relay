@@ -276,3 +276,64 @@ async fn scribe_commits_on_the_gateways_final_only() {
     r.session.stop().await;
     assert_eq!(r.got.states.lock().unwrap().len(), 0);
 }
+
+// ---- mutants (#725): `cargo mutants -p relay-captions -f relay-captions/src/session.rs`.
+// Left alive on purpose: `run`'s `matches!(end, Stopped | Fatal) || *stop.borrow() || fatal` -> `&&` on the first `||`: `Fatal` is
+// only returned after `fatal` is set and `Stopped` only once stop is set, so the other two terms already cover both.
+
+#[test]
+fn the_audio_rate_is_24khz_16_bit_mono() {
+    assert_eq!(relay_captions::session::PCM_BYTES_PER_S, 48000.0);
+}
+
+#[tokio::test]
+async fn a_dropped_sender_ends_the_feed_once_it_is_drained() {
+    let (tx, mut feed) = AudioFeed::channel(4);
+    tx.push(vec![1]);
+    drop(tx);
+    assert_eq!(feed.recv().await, Some(vec![1]));
+    let end = tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.expect("the feed ends when its sender is gone");
+    assert_eq!(end, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_knows_its_name() {
+    let r = rig("openai", json!({}), vec![Step::Socket(vec![], None)]);
+    assert_eq!(r.session.name(), "transcribe");
+    r.session.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_try_connects_and_the_later_ones_reconnect() {
+    let server = Server::new(vec![Step::Fail("The connection could not be made."), Step::Socket(vec![], None)]);
+    let cell: Arc<Mutex<Option<Arc<Session>>>> = Arc::new(Mutex::new(None));
+    let states = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let (c, s) = (Arc::clone(&cell), Arc::clone(&states));
+    let session = Arc::new(Session::new(
+        "transcribe",
+        spec("openai", json!({})),
+        server.clone(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(move || {
+            if let Some(sess) = c.lock().unwrap().as_ref() {
+                s.lock().unwrap().push(sess.state());
+            }
+        }),
+    ));
+    *cell.lock().unwrap() = Some(Arc::clone(&session));
+    let (_audio, feed) = AudioFeed::channel(8);
+    session.start(feed);
+    until("connected", || session.state() == "connected").await;
+    assert_eq!(*states.lock().unwrap(), ["connecting", "error", "reconnecting", "reconnecting", "connected"]);
+    session.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_close_reason_replaces_a_non_fatal_error_the_api_sent_first() {
+    let odd = json!({"type": "error", "error": {"message": "Something odd happened."}});
+    let r = rig("openai", json!({}), vec![Step::Socket(vec![odd], Some(Some("ConnectionClosedError: lost"))), Step::Socket(vec![], None)]);
+    until("the close reason", || r.session.error().as_deref() == Some("ConnectionClosedError: lost")).await;
+    assert!(!r.session.fatal());
+    r.session.stop().await;
+}

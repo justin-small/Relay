@@ -42,6 +42,9 @@ test-results.xml
 # UniFi live-test credentials (tools/check_unifi.py)
 unifi-test.env
 
+# Vercel AI Gateway / OpenAI live-test credentials (#725)
+vercel-test.env
+
 # UI audit findings, screenshots and demo harness (local only)
 docs/ui-audit/*
 # The shared-style exceptions (#463) are committed; the rest of the audit stays local.
