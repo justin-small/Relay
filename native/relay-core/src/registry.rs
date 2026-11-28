@@ -264,6 +264,56 @@ impl Registry {
         view
     }
 
+    /// The home-page links of the modules that are on that a user who holds the permissions `can` says yes to may use (`user_nav`):
+    /// `[{"title", "note", "path"}]`.
+    pub fn user_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        self.active()
+            .flat_map(|m| m.user_pages())
+            .filter(|p| can(p.permission))
+            .map(|p| json!({"title": p.title, "note": p.note, "path": p.path}))
+            .collect()
+    }
+
+    /// The crew-page tabs of the modules that are on that the user may use (`crew_nav`): `[{"id", "title", "template"}]`.
+    pub fn crew_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        self.active()
+            .flat_map(|m| m.crew_tabs().iter().map(move |t| (m.manifest().id, t)))
+            .filter(|(_, t)| can(t.permission))
+            .map(|(id, t)| json!({"id": t.id, "title": t.title, "template": format!("{id}/{}", t.template)}))
+            .collect()
+    }
+
+    /// `<module id>/<file>` for each script of a module that is on and has a crew tab the user may use (`crew_scripts`).
+    pub fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.crew_files(can, |m| m.crew_scripts())
+    }
+
+    /// The same for stylesheets (`crew_styles`).
+    pub fn crew_styles(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.crew_files(can, |m| m.crew_styles())
+    }
+
+    fn crew_files(&self, can: &dyn Fn(&str) -> bool, pick: fn(&dyn Module) -> &'static [&'static str]) -> Vec<String> {
+        self.active()
+            .filter(|m| m.crew_tabs().iter().any(|t| can(t.permission)))
+            .flat_map(|m| pick(m.as_ref()).iter().map(move |f| format!("{}/{f}", m.manifest().id)))
+            .collect()
+    }
+
+    /// The path prefixes the modules that are on answer on the HTTPS operator port only (`panel_prefixes`).
+    pub fn panel_prefixes(&self) -> Vec<&'static str> {
+        self.active().flat_map(|m| m.panel_prefixes().iter().copied()).collect()
+    }
+
+    /// The page paths of the modules that are on that may use the location (`geolocation_pages`).
+    pub fn geolocation_pages(&self) -> Vec<&'static str> {
+        self.active().flat_map(|m| m.geolocation_pages().iter().copied()).collect()
+    }
+
+    fn active(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
+        self.modules.iter().filter(|m| self.enabled(m.manifest().id))
+    }
+
     /// Which modules are on, for a status read: `id -> (enabled, running)`.
     pub fn states(&self) -> BTreeMap<&'static str, (bool, bool)> {
         self.ids().into_iter().map(|id| (id, (self.enabled(id), self.running(id)))).collect()

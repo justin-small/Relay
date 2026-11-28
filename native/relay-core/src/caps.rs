@@ -190,6 +190,22 @@ pub trait Directory: Send + Sync + 'static {
     fn describe(&self, reference: &str, saved: &str) -> Described;
     /// Whether this team or position ref is one the provider lists or listed (`directory.item` is not `None`).
     fn knows(&self, reference: &str) -> bool;
+    /// Every team the provider lists or listed, by name (`directory.teams`); `parent` and `team` are empty.
+    fn teams(&self) -> Vec<DirItem> {
+        Vec::new()
+    }
+    /// What is cached for a team or position ref (`directory.item`), or `None` when it was never heard of.
+    fn item(&self, _reference: &str) -> Option<DirItem> {
+        None
+    }
+    /// The ref of the one team (`kind` is `"team"`) or position whose name is `text` by `text::same_name`, or `None` when none or several
+    /// have it, and never one that is missing (`directory.match_name`).
+    fn match_name(&self, kind: &str, text: &str) -> Option<String> {
+        let all = if kind == "team" { self.teams() } else { self.positions() };
+        let mut found = all.into_iter().filter(|i| !i.missing && crate::text::same_name(&i.name, text));
+        let first = found.next()?;
+        found.next().is_none().then_some(first.reference)
+    }
     /// Bring what the methods above read up to date. A caller awaits this once before it reads, so the methods stay plain functions.
     fn refresh(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})

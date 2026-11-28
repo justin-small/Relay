@@ -66,18 +66,31 @@ async fn teams_and_positions_are_cached_renamed_and_marked_missing() {
 
     dir.refresh().await;
     assert_eq!(announced.lock().unwrap().len(), 1, "the same listing is not announced again");
+    let team = dir.item("team:pco:12").expect("a listed team");
+    assert_eq!((team.name.as_str(), team.parent.as_str(), team.team.as_str(), team.missing), ("Band", "", "", false));
+    let drums = dir.item("position:pco:12/35").expect("a listed position");
+    assert_eq!((drums.name.as_str(), drums.parent.as_str(), drums.team.as_str()), ("Drums", "team:pco:12", "Band"), "a position knows its team");
+    assert!(dir.item("position:pco:12/99").is_none() && dir.item("nonsense").is_none());
+    assert_eq!(dir.teams().len(), 1);
+    assert_eq!(dir.match_name("team", "  band ").as_deref(), Some("team:pco:12"), "a name matches ignoring case and spacing");
+    assert_eq!(dir.match_name("position", "DRUMS").as_deref(), Some("position:pco:12/35"));
+    assert_eq!(dir.match_name("position", "Band"), None, "a team's name is not a position's");
 
     *teams.lock().unwrap() = vec![band("Band", "Lead Vocals")];
     dir.refresh().await;
     let d = dir.describe("position:pco:12/34", "Vocals");
     assert_eq!((d.name.as_str(), d.missing, d.unmatched), ("Lead Vocals", false, false), "a rename shows the new name");
     assert_eq!(announced.lock().unwrap().len(), 2);
+    assert_eq!(dir.match_name("position", "Vocals"), None, "the old name no longer matches");
+    assert_eq!(dir.match_name("position", "lead vocals").as_deref(), Some("position:pco:12/34"));
 
     *teams.lock().unwrap() = vec![json!({"id": "12", "name": "Band", "positions": [{"id": "35", "name": "Drums"}]})];
     dir.refresh().await;
     let d = dir.describe("position:pco:12/34", "Vocals");
     assert_eq!((d.name.as_str(), d.missing), ("Lead Vocals", true), "a position Planning Center dropped is missing, and keeps its last name");
     assert!(dir.positions().iter().any(|p| p.name == "Lead Vocals" && p.missing));
+    assert_eq!(dir.match_name("position", "Lead Vocals"), None, "a missing position is never matched to a name");
+    assert!(dir.item("position:pco:12/34").is_some_and(|i| i.missing), "but it is still known, as missing");
 
     host.withdraw_all("planning_center");
     *teams.lock().unwrap() = Vec::new();

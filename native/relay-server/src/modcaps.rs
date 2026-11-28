@@ -165,6 +165,20 @@ impl Directory for DirectoryStore {
             .collect()
     }
 
+    fn teams(&self) -> Vec<DirItem> {
+        self.rows("team")
+            .into_iter()
+            .map(|t| DirItem { reference: t.reference, name: t.name, parent: String::new(), team: String::new(), missing: t.missing })
+            .collect()
+    }
+
+    fn item(&self, reference: &str) -> Option<DirItem> {
+        let teams: BTreeMap<String, String> = self.rows("team").into_iter().map(|t| (t.reference, t.name)).collect();
+        let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        let r = items.iter().find(|r| r.reference == reference)?;
+        Some(DirItem { reference: r.reference.clone(), name: r.name.clone(), parent: r.parent.clone(), team: teams.get(&r.parent).cloned().unwrap_or_default(), missing: r.missing })
+    }
+
     fn describe(&self, reference: &str, saved: &str) -> Described {
         if reference.is_empty() {
             return Described { name: saved.to_owned(), missing: false, unmatched: !saved.is_empty() };

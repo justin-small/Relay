@@ -64,8 +64,15 @@ The registry's life cycle is Python's: `attach` runs at startup for every module
 `set_enabled` starts or stops it now and saves `modules.<id>.enabled`, `stop_all` runs in reverse order. A module that
 fails to start is logged and left stopped; the others still start.
 
-Not in the trait yet, because they need what a later issue builds: crew tabs, user pages, `test` and `status`,
-`network_changed`. (Admin pages, permissions and traffic classes are in: #719, #655 and #653.) Each is added to the trait with the issue that needs it, with its Python meaning unchanged.
+Not in the trait yet, because they need what a later issue builds: `test` and `status`, `network_changed`. (Admin pages, permissions and traffic classes are in: #719, #655 and #653.) Each is added to the trait with the issue that needs it, with its Python meaning unchanged.
+
+### Crew tabs and user pages (#683)
+
+`Module::crew_tabs()` (`CrewTab { id, title, template, permission }`), `crew_scripts()`, `crew_styles()`, `user_pages()`
+(`UserPage { title, path, permission, note }`), `panel_prefixes()` and `geolocation_pages()` are Python's fields of the same names.
+`Registry::user_nav(can)`, `crew_nav(can)`, `crew_scripts(can)`, `crew_styles(can)`, `panel_prefixes()` and `geolocation_pages()` read
+only modules that are on, and a user sees a tab or link only with its permission. The `Directory` capability also answers `teams()`,
+`item(ref)` and `match_name(kind, text)` (Python's `directory.teams`, `item` and `match_name`), which the Crew module needs.
 
 ### Admin pages (#719)
 

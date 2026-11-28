@@ -66,6 +66,33 @@ pub struct AdminPage {
     pub tab_of: &'static str,
 }
 
+/// A feature a module offers outside the admin panel, listed on the home page of a signed-in user who holds `permission`, while the
+/// module is on (Python's `UserPage`, #175). The route behind `path` checks the permission itself; the list only tidies the screen.
+#[derive(Clone, Copy, Debug)]
+pub struct UserPage {
+    /// The link's name on the home page.
+    pub title: &'static str,
+    /// The module's own page; starts with one of its `route_prefixes`.
+    pub path: &'static str,
+    /// One of the module's own permissions.
+    pub permission: &'static str,
+    /// One line under the title: what it is for.
+    pub note: &'static str,
+}
+
+/// A tab the module adds to the crew page (`/crew`), shown to a signed-in user who holds `permission`, while the module is on (Python's
+/// `CrewTab`, #226). Its template is rendered inside the tab's panel and the module's `crew_scripts` run on the page.
+#[derive(Clone, Copy, Debug)]
+pub struct CrewTab {
+    /// Unique across Relay; the `#hash` of the tab.
+    pub id: &'static str,
+    pub title: &'static str,
+    /// A template in the module's `templates/` folder.
+    pub template: &'static str,
+    /// One of the module's own permissions.
+    pub permission: &'static str,
+}
+
 /// The core pages that take a module's page as a tab.
 pub const TAB_PAGES: &[&str] = &["network", "signage"];
 
@@ -355,6 +382,36 @@ pub trait Module: Send + Sync + 'static {
     /// True: the module's pages are one sidebar entry and tabs across the top of each page, not a submenu.
     fn admin_tabbed(&self) -> bool {
         false
+    }
+
+    /// Pages listed on a signed-in user's home page while the module is on (`Module.user_pages`).
+    fn user_pages(&self) -> &'static [UserPage] {
+        &[]
+    }
+
+    /// Tabs the module adds to the crew page (`Module.crew_tabs`).
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        &[]
+    }
+
+    /// Scripts in the module's `static/` the crew page loads for a user who has one of its tabs (`Module.crew_scripts`).
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Stylesheets in the module's `static/` the crew page loads for a user who has one of its tabs (`Module.crew_styles`).
+    fn crew_styles(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Path prefixes answered only on the HTTPS operator port, never on a plain-HTTP viewer port (`Module.panel_prefixes`).
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Page paths that may use the device's location (`Module.geolocation_pages`).
+    fn geolocation_pages(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// The names of the event feeds the module owns, answered on the viewer port's `/stream?stream=<name>` (Python's `Module.streams`).
