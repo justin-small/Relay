@@ -1,0 +1,25 @@
+# Fuzz targets for relay-captions (cargo-fuzz, local only: needs nightly). Run from native/relay-captions:
+#   cargo +nightly fuzz run blocklist -- -max_total_time=60     a crash is saved under fuzz/artifacts/
+# Its own workspace, so the stable build, CI and cargo-deny never see libfuzzer.
+[package]
+name = "relay-captions-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+relay-captions = { path = ".." }
+relay-core = { path = "../../relay-core" }
+
+[[bin]]
+name = "blocklist"
+path = "fuzz_targets/blocklist.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
