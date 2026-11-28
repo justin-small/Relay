@@ -10,6 +10,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::access::{Caller, Peer};
+use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, DriveResult, LinkTrack, PlanLink, DIRECTORY, PLAN_LINK};
 use relay_core::future::BoxFuture;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use serde_json::{json, Value};
@@ -74,6 +75,7 @@ impl SettingsStore for Store {
 }
 
 struct Rig {
+    host: Host,
     module: Arc<relay_module_crew::Crew>,
     pool: SqlitePool,
     accounts: Arc<Accounts>,
@@ -102,8 +104,8 @@ async fn rig() -> Rig {
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     let module = Arc::new(relay_module_crew::Crew::new());
     module.attach(&host);
-    module.start(host, json!({})).await.expect("start");
-    Rig { module, pool, accounts, store }
+    module.start(host.clone(), json!({})).await.expect("start");
+    Rig { host, module, pool, accounts, store }
 }
 
 impl Rig {
@@ -288,4 +290,144 @@ async fn stopped_it_has_no_database_to_answer_from() {
     let (code, body) = r.as_user(Method::GET, "/api/admin/crew/people", "1", ADMIN, None).await;
     assert_eq!((code, body["detail"].clone()), (StatusCode::SERVICE_UNAVAILABLE, json!("The user database is not available.")), "stopped, it has no database");
     assert!(relay_core::Module::health(&*r.module).detail.contains("/crew"));
+}
+
+/// Planning Center's teams as the directory lists them: Band (with Vocals and Drums) and Video.
+struct Church;
+
+fn item(reference: &str, name: &str, parent: &str, team: &str) -> DirItem {
+    DirItem { reference: reference.into(), name: name.into(), parent: parent.into(), team: team.into(), missing: false }
+}
+
+impl Directory for Church {
+    fn positions(&self) -> Vec<DirItem> {
+        vec![item("position:pco:12/34", "Vocals", "team:pco:12", "Band"), item("position:pco:12/35", "Drums", "team:pco:12", "Band")]
+    }
+    fn teams(&self) -> Vec<DirItem> {
+        vec![item("team:pco:12", "Band", "", ""), item("team:pco:20", "Video", "", "")]
+    }
+    fn item(&self, reference: &str) -> Option<DirItem> {
+        self.teams().into_iter().chain(self.positions()).find(|i| i.reference == reference)
+    }
+    fn describe(&self, reference: &str, saved: &str) -> Described {
+        let got = self.item(reference);
+        Described { name: got.map_or_else(|| saved.to_owned(), |g| g.name), missing: false, unmatched: reference.is_empty() && !saved.is_empty() }
+    }
+    fn knows(&self, reference: &str) -> bool {
+        self.item(reference).is_some()
+    }
+    fn match_name(&self, kind: &str, text: &str) -> Option<String> {
+        let all = if kind == "team" { self.teams() } else { self.positions() };
+        all.into_iter().find(|i| relay_core::text::same_name(&i.name, text)).map(|i| i.reference)
+    }
+}
+
+fn today_plan() -> LinkTrack {
+    LinkTrack {
+        service_type: "7".into(),
+        plan: Some(json!({"id": "700", "title": "Sunday", "dates": "Nov 29"})),
+        zone: "America/New_York".into(),
+        team: vec![
+            json!({"person": "77", "name": "Ben Member", "team": "Band", "team_id": "12", "position": "Drums", "position_id": "35", "status": "confirmed", "times": null}),
+            json!({"person": "88", "name": "Cy Other", "team": "Video", "team_id": "20", "position": "Camera", "position_id": "40", "status": "declined", "times": null}),
+        ],
+        ..LinkTrack::default()
+    }
+}
+
+fn plan_on(r: &Rig) {
+    r.host_provide(Arc::new(PlanLink {
+        connected: Box::new(|| true),
+        tracks: Box::new(|| vec![today_plan()]),
+        drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })),
+    }));
+}
+
+impl Rig {
+    fn host_provide(&self, link: Arc<PlanLink>) {
+        self.host.provide("planning_center", PLAN_LINK, link);
+        self.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    }
+}
+
+const EDITOR: &str = "crew.use,crew.checklist,crew.checklist_edit,crew.page";
+const CHECK: &str = "crew.use,crew.checklist";
+
+#[tokio::test]
+async fn a_person_ticks_the_checklists_of_the_team_they_serve_on_today() {
+    let r = rig().await;
+    plan_on(&r);
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z'), (3, 'pco', '88', 'Cy Other', 'name', '2026-01-01T00:00:00Z')")
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    let t = "/crew/api/checklists/templates";
+
+    // An operator writes a list for everyone, one for the Band team and one for Video.
+    let (code, body) = r.as_user(Method::POST, t, "1", EDITOR, Some(json!({"title": "Arrive", "items": ["Unlock", "  Lights on ", ""], "position": ""}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["templates"][0]["items"].as_array().unwrap().len(), 2, "a blank item is dropped");
+    assert_eq!(body["picks"].as_array().unwrap().len(), 4, "two teams and two positions to pick from");
+    let (_, body) = r.as_user(Method::POST, t, "1", EDITOR, Some(json!({"title": "Band", "items": ["Tune"], "position_ref": "team:pco:12"}))).await;
+    let band = body["templates"].as_array().unwrap().iter().find(|x| x["title"] == "Band").unwrap().clone();
+    assert_eq!((band["position"].clone(), band["position_ref"].clone()), (json!("Band"), json!("team:pco:12")), "the name becomes the directory's");
+    r.as_user(Method::POST, t, "1", EDITOR, Some(json!({"title": "Video", "items": ["Focus"], "position": "video"}))).await;
+    let kept: String = sqlx::query_scalar("select position_ref from crew_checklists where title = 'Video'").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(kept, "team:pco:20", "a typed name that matches a team is kept as its ref");
+
+    for (payload, want) in [
+        (json!({"title": "x", "items": []}), "A checklist needs at least one item."),
+        (json!({"title": "", "items": ["a"]}), "Give the title."),
+        (json!({"title": "x", "items": "a"}), "Give the checklist's items as a list."),
+        (json!({"title": "x", "items": ["a"], "position_ref": "team:pco:99"}), "Choose the position from the list."),
+        (json!({"title": "x", "items": [5]}), "An item is text."),
+    ] {
+        let (code, body) = r.as_user(Method::POST, t, "1", EDITOR, Some(payload)).await;
+        assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, want));
+    }
+
+    // Ben is on the Band today: he sees the all-crew list and Band's, not Video's.
+    let (code, mine) = r.as_user(Method::GET, "/crew/api/checklists", "2", CHECK, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(mine["plan"], "700");
+    let titles: Vec<&str> = mine["lists"].as_array().unwrap().iter().map(|l| l["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Arrive", "Band"]);
+    assert_eq!((mine["editor"].clone(), mine["all"].clone()), (json!(false), json!(false)));
+    // Cy declined, so serves nothing today: only the all-crew list.
+    let (_, cy) = r.as_user(Method::GET, "/crew/api/checklists", "3", CHECK, None).await;
+    assert_eq!(cy["lists"].as_array().unwrap().len(), 1);
+
+    let item = mine["lists"][1]["items"][0]["id"].as_i64().unwrap();
+    let uri = format!("/crew/api/checklists/item/{item}");
+    let (code, body) = r.as_user(Method::PUT, &uri, "2", CHECK, Some(json!({"done": true}))).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(body["lists"][1]["items"][0]["done_ts"].as_i64().unwrap() > 1_700_000_000, "ticked now");
+    assert_eq!(r.as_user(Method::PUT, &uri, "3", CHECK, Some(json!({"done": true}))).await.0, StatusCode::NOT_FOUND, "an item on nobody else's list");
+    assert_eq!(r.as_user(Method::PUT, &uri, "2", CHECK, Some(json!({"done": "yes"}))).await.1["detail"], "Say whether the item is done.");
+
+    // The operator's board shows Ben's progress; a lead edits only their own position.
+    let (_, board) = r.as_user(Method::GET, "/api/admin/crew/checklists", "1", EDITOR, None).await;
+    assert_eq!((board["today"].clone(), board["done"].clone(), board["total"].clone()), (json!(true), json!(1), json!(3)), "Ben has ticked 1 of his 3; Cy declined, so is not on the board");
+    assert_eq!(board["people"][0]["name"], "Ben Member");
+    assert_eq!(board["people"][0]["lists"][1]["open"], json!([]));
+
+    assert_eq!(r.as_user(Method::GET, t, "2", CHECK, None).await.1["detail"], "You cannot edit checklists.");
+    let leads = "/api/admin/crew/checklist-leads";
+    let (_, body) = r.as_user(Method::POST, leads, "1", EDITOR, Some(json!({"user_id": 2, "position_ref": "team:pco:12"}))).await;
+    assert_eq!(body["leads"][0]["position"], "Band");
+    assert_eq!(r.as_user(Method::POST, leads, "1", EDITOR, Some(json!({"user_id": 99, "position_ref": "team:pco:12"}))).await.0, StatusCode::NOT_FOUND);
+    let (_, body) = r.as_user(Method::GET, t, "2", CHECK, None).await;
+    assert_eq!(body["templates"].as_array().unwrap().len(), 1, "a lead sees only their team's template");
+    assert_eq!(body["leads"], json!(["Band"]));
+    let band_id = band["id"].as_i64().unwrap();
+    let (code, body) = r.as_user(Method::PUT, &format!("{t}/{band_id}"), "2", CHECK, Some(json!({"title": "Band", "items": ["Tune", "Soundcheck"], "position_ref": "team:pco:12"}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (code, body) = r.as_user(Method::PUT, &format!("{t}/{band_id}"), "2", CHECK, Some(json!({"title": "Band", "items": ["Tune"], "position_ref": "team:pco:20"}))).await;
+    assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::FORBIDDEN, "You can edit checklists only for the positions you lead."), "not onto another team");
+    let (code, _) = r.as_user(Method::POST, t, "2", CHECK, Some(json!({"title": "All", "items": ["x"]}))).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "nor one for everyone");
+    let still: i64 = sqlx::query_scalar("select count(*) from crew_checklist_done").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(still, 1, "editing a list keeps a tick on an item whose text did not change");
+    assert_eq!(r.as_user(Method::DELETE, &format!("{t}/9999"), "1", EDITOR, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(r.as_user(Method::DELETE, &format!("{leads}/2?position_ref=team%3Apco%3A12"), "1", EDITOR, None).await.1["leads"], json!([]));
 }

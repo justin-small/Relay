@@ -125,6 +125,7 @@ fn plan_track() -> LinkTrack {
         day: "2026-11-15".into(),
         items: PLAN_ITEMS.iter().map(|(i, t, k)| json!({"id": i, "title": t, "type": k})).collect(),
         live: None,
+        ..LinkTrack::default()
     }
 }
 

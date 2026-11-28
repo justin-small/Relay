@@ -1,20 +1,20 @@
 //! Crew's routes (`routes.py`): the settings, people and roles, check-in and Wi-Fi devices. Mounted by the registry, so every one answers 404 while the module
 //! is off. A route gated with [`gate`] answers 401 or 403 before its handler runs.
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::access::{Caller, Peer};
-use relay_core::caps::{DirectoryCap, PlanLink, DIRECTORY, PLAN_LINK};
+use relay_core::caps::{DirectoryCap, LinkTrack, PlanLink, DIRECTORY, PLAN_LINK};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use crate::store::{self, Invalid};
 use crate::web::{detail, object};
-use crate::{checkin, devices, settings, Ctx, KEY};
+use crate::{checkin, checklists, devices, settings, Ctx, KEY};
 
 fn pool(ctx: &Ctx) -> Result<SqlitePool, Response> {
     ctx.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().ok_or_else(|| detail(503, "The user database is not available."))
@@ -44,18 +44,13 @@ async fn namer(ctx: &Ctx) -> Box<dyn Fn(&str, &str) -> String + Send + Sync> {
 }
 
 /// Which plan an arrival is for: the followed plans joined, or with none the day.
-async fn plan_key(ctx: &Ctx, pool: &SqlitePool) -> Result<String, Response> {
-    let mut ids: Vec<String> = ctx
-        .host
-        .using::<PlanLink>(PLAN_LINK)
-        .map(|link| (link.tracks)().iter().filter_map(|t| t.plan.as_ref()).filter_map(|p| p["id"].as_str().map(str::to_owned).or_else(|| p["id"].as_i64().map(|n| n.to_string()))).collect())
-        .unwrap_or_default();
-    if ids.is_empty() {
-        let day: String = sqlx::query_scalar("select strftime('%Y-%m-%d', 'now', 'localtime')").fetch_one(pool).await.map_err(|e| fail(e.into()))?;
-        return Ok(format!("day:{day}"));
-    }
-    ids.sort();
-    Ok(ids.join("|"))
+fn plan_key(ctx: &Ctx) -> String {
+    checkin::plan_key(&tracks(ctx), now())
+}
+
+/// Today's followed plans, while Planning Center is on (`_state`).
+fn tracks(ctx: &Ctx) -> Vec<LinkTrack> {
+    ctx.host.using::<PlanLink>(PLAN_LINK).map(|link| (link.tracks)()).unwrap_or_default()
 }
 
 fn now() -> f64 {
@@ -90,7 +85,270 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/devices/{device_id}", checkin_gate(delete(devices_remove)))
         .route("/api/admin/crew/devices", view(get(admin_devices)).merge(manage(post(admin_devices_add))))
         .route("/api/admin/crew/devices/{device_id}", manage(delete(admin_devices_remove)))
+        .route("/crew/api/checklists", gate(&h, "crew.checklist", get(checklists_mine)))
+        .route("/crew/api/checklists/item/{item_id}", gate(&h, "crew.checklist", put(checklists_tick)))
+        .route(
+            "/crew/api/checklists/templates",
+            gate(&h, "crew.checklist", get(checklists_templates)).merge(gate(&h, "crew.checklist", post(checklists_add))),
+        )
+        .route(
+            "/crew/api/checklists/templates/{list_id}",
+            gate(&h, "crew.checklist", put(checklists_change)).merge(gate(&h, "crew.checklist", delete(checklists_delete))),
+        )
+        .route("/api/admin/crew/checklists", gate(&h, "crew.page", get(checklists_board)))
+        .route(
+            "/api/admin/crew/checklist-leads",
+            gate(&h, "crew.checklist_edit", get(leads_get)).merge(gate(&h, "crew.checklist_edit", post(leads_add))),
+        )
+        .route("/api/admin/crew/checklist-leads/{user_id}", gate(&h, "crew.checklist_edit", delete(leads_remove)))
         .with_state(ctx)
+}
+
+/// The directory read now (teams and positions Planning Center lists or listed), or `None` when the server has none.
+async fn directory(ctx: &Ctx) -> Option<std::sync::Arc<DirectoryCap>> {
+    let cap = ctx.host.using::<DirectoryCap>(DIRECTORY)?;
+    cap.0.refresh().await;
+    Some(cap)
+}
+
+fn dir_of(cap: &Option<std::sync::Arc<DirectoryCap>>) -> Option<&dyn relay_core::caps::Directory> {
+    cap.as_ref().map(|c| &*c.0)
+}
+
+/// What every signed-in crew route starts with: the connection, the account and, for a route with a body, the body.
+struct Call {
+    parts: Parts,
+    body: Value,
+    pool: SqlitePool,
+    me: Caller,
+    dir: Option<std::sync::Arc<DirectoryCap>>,
+}
+
+async fn call(ctx: &Ctx, req: Request, with_body: bool) -> Result<Call, Response> {
+    let (parts, body) = req.into_parts();
+    let body = if with_body { object(body).await? } else { Value::Null };
+    let pool = pool(ctx)?;
+    let me = me(ctx, &parts).await?;
+    Ok(Call { parts, body, pool, me, dir: directory(ctx).await })
+}
+
+macro_rules! start {
+    ($ctx:expr, $req:expr, $body:expr) => {
+        match call(&$ctx, $req, $body).await {
+            Ok(c) => c,
+            Err(r) => return r,
+        }
+    };
+}
+
+/// Teams, then each team's positions, for a page that picks one: `{"ref", "label"}`.
+fn picks(dir: Option<&dyn relay_core::caps::Directory>) -> Vec<Value> {
+    let Some(d) = dir else { return Vec::new() };
+    let mut out: Vec<Value> = d.teams().into_iter().filter(|t| !t.missing).map(|t| json!({"ref": t.reference, "label": t.name})).collect();
+    out.extend(d.positions().into_iter().filter(|p| !p.missing).map(|p| {
+        let label = if p.team.is_empty() { p.name.clone() } else { format!("{} \u{b7} {}", p.team, p.name) };
+        json!({"ref": p.reference, "label": label})
+    }));
+    out
+}
+
+async fn lead_picks(c: &Call) -> Result<Vec<Value>, Response> {
+    let rows = checklists::lead_rows(&c.pool, dir_of(&c.dir), c.me.id).await.map_err(fail)?;
+    Ok(rows.into_iter().map(|(r, n)| json!({"ref": r, "label": n, "name": n})).collect())
+}
+
+// ------------------------------------------------------------------------------------------------------------ checklists
+async fn my_checklists(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
+    let tracks = tracks(ctx);
+    let key = plan_key(ctx);
+    let editable = c.me.can("crew.checklist_edit");
+    let lists = checklists::mine(&c.pool, dir_of(&c.dir), c.me.id, &key, &tracks).await.map_err(fail)?;
+    let leads = checklists::leads_of(&c.pool, dir_of(&c.dir), c.me.id).await.map_err(fail)?;
+    Ok(json!({"plan": key, "lists": lists, "editor": editable || !leads.is_empty(), "all": editable}))
+}
+
+async fn checklists_mine(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    my_checklists(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn checklists_tick(State(ctx): State<Ctx>, Path(item_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let tracks = tracks(&ctx);
+    let key = plan_key(&ctx);
+    if let Err(e) = checklists::tick(&c.pool, dir_of(&c.dir), c.me.id, item_id, &c.body["done"], (&key, &tracks), now()).await {
+        return fail(e);
+    }
+    let summary = if c.body["done"].as_bool() == Some(true) { "Ticked a checklist item" } else { "Unticked a checklist item" };
+    ctx.host.note(&c.parts, "crew.checklist_tick", summary, &item_id.to_string(), None).await;
+    my_checklists(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn editable_templates(c: &Call) -> Result<Vec<Value>, Response> {
+    let mut out = Vec::new();
+    for t in checklists::templates(&c.pool, dir_of(&c.dir)).await.map_err(fail)? {
+        let (position, reference) = (t["position"].as_str().unwrap_or(""), t["position_ref"].as_str().unwrap_or(""));
+        if checklists::can_edit(&c.pool, dir_of(&c.dir), &c.me, position, "crew.checklist_edit", reference).await.map_err(fail)? {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+async fn templates_body(c: &Call) -> Result<Value, Response> {
+    let out = editable_templates(c).await?;
+    let leads = checklists::leads_of(&c.pool, dir_of(&c.dir), c.me.id).await.map_err(fail)?;
+    let all = c.me.can("crew.checklist_edit");
+    if out.is_empty() && !all && leads.is_empty() {
+        return Err(detail(403, "You cannot edit checklists."));
+    }
+    let picks = if all { picks(dir_of(&c.dir)) } else { lead_picks(c).await? };
+    Ok(json!({"templates": out, "picks": picks, "all": all, "leads": leads}))
+}
+
+async fn checklists_templates(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    templates_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn check_edit(c: &Call, position: &str, reference: &str) -> Result<(), Response> {
+    if checklists::can_edit(&c.pool, dir_of(&c.dir), &c.me, position, "crew.checklist_edit", reference).await.map_err(fail)? {
+        return Ok(());
+    }
+    Err(detail(
+        403,
+        if position.is_empty() && reference.is_empty() { "Only an operator edits the checklist for everyone." } else { "You can edit checklists only for the positions you lead." },
+    ))
+}
+
+async fn checklists_add(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let data = match checklists::clean(dir_of(&c.dir), &c.body) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let (position, reference) = (data["position"].as_str().unwrap_or(""), data["position_ref"].as_str().unwrap_or(""));
+    if let Err(r) = check_edit(&c, position, reference).await {
+        return r;
+    }
+    let id = match checklists::save(&c.pool, &data, None).await {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+    ctx.host.note(&c.parts, "crew.checklist_add", "Added a crew checklist", &id.to_string(), Some(json!({"position": position}))).await;
+    templates_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn checklists_change(State(ctx): State<Ctx>, Path(list_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let data = match checklists::clean(dir_of(&c.dir), &c.body) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let old = match checklists::get(&c.pool, dir_of(&c.dir), list_id).await {
+        Ok(Some(o)) => o,
+        Ok(None) => return detail(404, "No such checklist."),
+        Err(e) => return fail(e),
+    };
+    // a lead may not take over someone else's list, nor move their own onto another position
+    if let Err(r) = check_edit(&c, old["position"].as_str().unwrap_or(""), old["position_ref"].as_str().unwrap_or("")).await {
+        return r;
+    }
+    let position = data["position"].as_str().unwrap_or("");
+    if let Err(r) = check_edit(&c, position, data["position_ref"].as_str().unwrap_or("")).await {
+        return r;
+    }
+    if let Err(e) = checklists::save(&c.pool, &data, Some(list_id)).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.checklist_change", "Changed a crew checklist", &list_id.to_string(), Some(json!({"position": position}))).await;
+    templates_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn checklists_delete(State(ctx): State<Ctx>, Path(list_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let old = match checklists::get(&c.pool, dir_of(&c.dir), list_id).await {
+        Ok(Some(o)) => o,
+        Ok(None) => return detail(404, "No such checklist."),
+        Err(e) => return fail(e),
+    };
+    let position = old["position"].as_str().unwrap_or("");
+    if let Err(r) = check_edit(&c, position, old["position_ref"].as_str().unwrap_or("")).await {
+        return r;
+    }
+    if let Err(e) = checklists::delete(&c.pool, list_id).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.checklist_delete", "Removed a crew checklist", &list_id.to_string(), Some(json!({"position": position}))).await;
+    templates_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn checklists_board(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let plan = query.as_deref().unwrap_or("").split('&').find_map(|p| p.strip_prefix("plan=")).map(percent_decode).filter(|p| !p.is_empty());
+    let tracks = tracks(&ctx);
+    match checklists::board(&c.pool, dir_of(&c.dir), &tracks, &plan_key(&ctx), plan.as_deref()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// A query value, percent-decoded (`+` is a space).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() => {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap_or(b'%'));
+                i += 2;
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+async fn leads_body(c: &Call) -> Result<Value, Response> {
+    let leads = checklists::list_leads(&c.pool, dir_of(&c.dir)).await.map_err(fail)?;
+    let people: Vec<Value> = store::people_list(&c.pool, &|_, saved| saved.to_owned())
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .filter(|p| p["disabled"] == false)
+        .map(|p| json!({"id": p["id"], "name": p["name"]}))
+        .collect();
+    Ok(json!({"leads": leads, "picks": picks(dir_of(&c.dir)), "people": people}))
+}
+
+async fn leads_get(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    leads_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn leads_add(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    if let Err(e) = checklists::add_lead(&c.pool, dir_of(&c.dir), &c.body["user_id"], &c.body["position"], &c.body["position_ref"]).await {
+        return fail(e);
+    }
+    let target = c.body["user_id"].as_i64().map(|u| u.to_string()).unwrap_or_default();
+    ctx.host.note(&c.parts, "crew.checklist_lead", "Made someone a checklist lead", &target, Some(json!({"position": c.body["position"]}))).await;
+    leads_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn leads_remove(State(ctx): State<Ctx>, Path(user_id): Path<i64>, RawQuery(query): RawQuery, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let q = query.unwrap_or_default();
+    let get = |name: &str| q.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).map(percent_decode).unwrap_or_default();
+    let (position, reference) = (get("position"), get("position_ref"));
+    if let Err(e) = checklists::remove_lead(&c.pool, user_id, &position, &reference).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.checklist_lead_remove", "Removed a checklist lead", &user_id.to_string(), Some(json!({"position": position}))).await;
+    leads_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
 }
 
 // ------------------------------------------------------------------------------------------------------------ settings
@@ -205,7 +463,7 @@ async fn people_unlink(State(ctx): State<Ctx>, Path(user_id): Path<i64>, req: Re
 
 // ------------------------------------------------------------------------------------------------------------- check-in
 async fn my_checkin(ctx: &Ctx, pool: &SqlitePool, me: &Caller, parts: &Parts) -> Result<Value, Response> {
-    let key = plan_key(ctx, pool).await?;
+    let key = plan_key(ctx);
     let row = store::arrival(pool, me.id, &key).await.map_err(fail)?;
     let fence = current_settings(ctx)["geofence"].clone();
     Ok(json!({"arrived": row.is_some(), "ts": row.as_ref().map(|r| r.0), "method": row.map(|r| r.1).unwrap_or_default(),
@@ -238,10 +496,7 @@ async fn checkin_now(State(ctx): State<Ctx>, req: Request) -> Response {
     } else {
         return detail(403, "Relay cannot tell you are at the church.");
     };
-    let key = match plan_key(&ctx, &pool).await {
-        Ok(k) => k,
-        Err(r) => return r,
-    };
+    let key = plan_key(&ctx);
     if let Err(e) = store::arrive(&pool, who.id, &key, method, now()).await {
         return fail(e);
     }

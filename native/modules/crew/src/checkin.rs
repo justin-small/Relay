@@ -48,3 +48,27 @@ pub fn inside(fence: &Value, lat: &Value, lon: &Value, accuracy: &Value) -> bool
     let (flat, flon, r) = (fence["lat"].as_f64().unwrap_or(0.0), fence["lon"].as_f64().unwrap_or(0.0), fence["radius_m"].as_f64().unwrap_or(0.0));
     distance_m(flat, flon, lat, lon) <= r
 }
+
+/// Which plan an arrival is for (`plan_key`): the followed plans' ids joined, or with none the day, in the plan's zone (else this computer's).
+pub fn plan_key(tracks: &[relay_core::caps::LinkTrack], now: f64) -> String {
+    let mut ids: Vec<String> = tracks
+        .iter()
+        .filter_map(|t| t.plan.as_ref())
+        .map(|p| match &p["id"] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .collect();
+    if ids.is_empty() {
+        let zone = tracks
+            .first()
+            .map(|t| t.zone.as_str())
+            .filter(|z| !z.is_empty())
+            .and_then(|z| jiff::tz::TimeZone::get(z).ok())
+            .unwrap_or_else(jiff::tz::TimeZone::system);
+        let at = jiff::Timestamp::from_nanosecond((now * 1e9) as i128).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        return format!("day:{}", at.to_zoned(zone).date());
+    }
+    ids.sort();
+    ids.join("|")
+}

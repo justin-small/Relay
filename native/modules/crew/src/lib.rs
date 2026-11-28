@@ -12,8 +12,11 @@
 pub const KEY: &str = "crew";
 
 pub mod checkin;
+pub mod checklists;
 pub mod devices;
 pub mod people;
+pub mod plan;
+pub mod refs;
 pub mod routes;
 pub mod settings;
 pub mod similar;

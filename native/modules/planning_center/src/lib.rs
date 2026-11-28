@@ -280,6 +280,7 @@ impl Module for PlanningCenter {
 /// The followed service types as ProPresenter's link reads them.
 fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
     let names = f.names();
+    let zone = f.zone();
     f.tracks()
         .into_iter()
         .map(|t| LinkTrack {
@@ -289,6 +290,9 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
             day: t.day.map(|d| d.to_string()).unwrap_or_default(),
             items: t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"]})).collect(),
             live: t.live,
+            team: t.team,
+            times: t.plan.as_ref().and_then(|p| p["times"].as_array().cloned()).unwrap_or_default(),
+            zone: zone.name.clone(),
         })
         .collect()
 }

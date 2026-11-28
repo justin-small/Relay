@@ -302,6 +302,12 @@ pub struct LinkTrack {
     pub items: Vec<Value>,
     /// Planning Center's LIVE answer: `{"current": {"item"}, "controller": {"id", "name"}}`.
     pub live: Option<Value>,
+    /// Who is scheduled on the plan, one row per person per position: `{"person", "name", "team", "team_id", "position", "position_id", "status"}`.
+    pub team: Vec<Value>,
+    /// The plan's service times (`plan["times"]`): `{"id", "type", "name", "starts_at", ...}`, `starts_at` in epoch seconds.
+    pub times: Vec<Value>,
+    /// The zone plan days are read in (an IANA id such as `America/New_York`): Planning Center's, else Relay's. The same on every track.
+    pub zone: String,
 }
 
 /// How a try at moving LIVE ended: a fixed code, the steps pressed, and the name of whoever holds control when it was someone else.
