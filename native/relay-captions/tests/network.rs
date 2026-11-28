@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use relay_captions::aimodels::{Catalogue, Get};
 use relay_captions::net::{Https, WebSockets};
 use relay_captions::session::{AudioFeed, Session};
 use relay_captions::transcribe::Backends;
@@ -64,6 +65,38 @@ async fn a_chat_completion_is_posted_with_the_key_and_the_reply_parsed() {
     assert!(req.to_lowercase().contains("authorization: bearer sk-abc\r\n"), "{req}");
     assert!(req.to_lowercase().contains("content-type: application/json\r\n"), "{req}");
     assert!(req.ends_with(r#"{"model":"m"}"#), "{req}");
+}
+
+#[tokio::test]
+async fn the_model_list_is_a_plain_get_with_no_key_and_is_kept() {
+    let (port, seen) = http_server(200, r#"{"data":[{"id":"openai/x","type":"language","pricing":{"input":"0.000001","output":"0.000002"}},{"id":"y","type":"embedding"}]}"#).await;
+    let url = format!("http://127.0.0.1:{port}/v1/models");
+    let https = Https::new(Net::unrouted());
+    let catalogue = Catalogue::new(&url, Duration::from_secs(3600));
+    let list = catalogue.get(&https, false).await;
+    assert_eq!(list["error"], Value::Null);
+    assert_eq!(list["models"], json!([{"id": "openai/x", "name": "openai/x", "type": "language", "price": "$1.00 in, $2.00 out per 1M tokens", "free": false, "streaming": false}]));
+    let req = seen.lock().unwrap().clone();
+    assert!(req.starts_with("GET /v1/models HTTP/1.1\r\n"), "{req}");
+    assert!(!req.to_lowercase().contains("authorization"), "the list is public: no key is sent\n{req}");
+    assert!(!req.to_lowercase().contains("content-type"), "{req}");
+    seen.lock().unwrap().clear();
+    catalogue.get(&https, false).await;
+    assert!(seen.lock().unwrap().is_empty(), "kept for the hour: no second request");
+}
+
+#[tokio::test]
+async fn an_empty_or_refused_model_list_keeps_the_last_one_and_says_so() {
+    let (port, _) = http_server(500, "{}").await;
+    let catalogue = Catalogue::new(&format!("http://127.0.0.1:{port}/v1/models"), Duration::from_secs(3600));
+    let list = catalogue.get(&Https::new(Net::unrouted()), false).await;
+    assert_eq!((list["models"].clone(), list["error"].clone()), (json!([]), json!("Vercel's model list could not be read, so only the saved models are offered.")));
+    let (port, _) = http_server(200, r#"{"data":[{"id":"z","type":"image"}]}"#).await;
+    let raw = Https::new(Net::unrouted()).get(&format!("http://127.0.0.1:{port}/v1/models")).await.unwrap();
+    assert!(raw["data"].is_array(), "the reply is JSON as sent; trimming is the catalogue's");
+    let empty = Catalogue::new(&format!("http://127.0.0.1:{port}/v1/models"), Duration::from_secs(3600)).get(&Https::new(Net::unrouted()), true).await;
+    assert_eq!(empty["models"], json!([]), "a list with nothing a picker takes is an error, not a list");
+    assert!(empty["error"].is_string());
 }
 
 #[tokio::test]

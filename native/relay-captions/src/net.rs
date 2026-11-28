@@ -26,6 +26,7 @@ use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
 use crate::session::{Conn, Connect, Incoming, Outgoing, WsRequest};
+use crate::aimodels::Get;
 use crate::translate::Chat;
 
 /// The traffic class both clients use.
@@ -33,6 +34,8 @@ pub const CLASS: &str = "translation";
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// One chat completion, start to last byte (`TIMEOUT_S`).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// The model list, start to last byte.
+pub const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const MAX_MESSAGE: usize = 1 << 24;
 const BODY_LIMIT: usize = 8 << 20;
@@ -77,7 +80,8 @@ impl Https {
         Self { net }
     }
 
-    async fn post(&self, url: &str, key: &str, body: &Value) -> Result<Value, String> {
+    /// One request: a POST with a key and a JSON body (the chat model), or a GET with neither (a public list).
+    async fn send(&self, method: Method, url: &str, key: Option<&str>, body: Option<&Value>) -> Result<Value, String> {
         let parsed = Url::parse(url).map_err(|_| "The address is not valid.".to_owned())?;
         let io = dial(&self.net, &parsed).await?;
         let target = match parsed.query() {
@@ -88,16 +92,14 @@ impl Https {
             Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or("")),
             None => parsed.host_str().unwrap_or("").to_owned(),
         };
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(target)
-            .header("Host", host)
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .header("Connection", "close")
-            .body(Full::new(Bytes::from(body.to_string())))
-            .map_err(|_| "The request could not be made.".to_owned())?;
+        let mut builder = Request::builder().method(method).uri(target).header("Host", host).header("Accept", "application/json").header("Connection", "close");
+        if let Some(key) = key {
+            builder = builder.header("Authorization", format!("Bearer {key}"));
+        }
+        if body.is_some() {
+            builder = builder.header("Content-Type", "application/json");
+        }
+        let request = builder.body(Full::new(Bytes::from(body.map(Value::to_string).unwrap_or_default()))).map_err(|_| "The request could not be made.".to_owned())?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.map_err(|_| "The server did not answer.".to_owned())?;
         let driver = tokio::spawn(connection);
         let result = async {
@@ -128,7 +130,13 @@ impl Https {
 
 impl Chat for Https {
     fn complete<'a>(&'a self, url: &'a str, key: &'a str, body: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
-        Box::pin(async move { tokio::time::timeout(REQUEST_TIMEOUT, self.post(url, key, body)).await.unwrap_or_else(|_| Err("The request timed out.".to_owned())) })
+        Box::pin(async move { tokio::time::timeout(REQUEST_TIMEOUT, self.send(Method::POST, url, Some(key), Some(body))).await.unwrap_or_else(|_| Err("The request timed out.".to_owned())) })
+    }
+}
+
+impl Get for Https {
+    fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { tokio::time::timeout(CATALOGUE_TIMEOUT, self.send(Method::GET, url, None, None)).await.unwrap_or_else(|_| Err("The request timed out.".to_owned())) })
     }
 }
 

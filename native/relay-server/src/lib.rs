@@ -18,5 +18,6 @@ pub mod captions;
 pub mod gate;
 pub mod modcaps;
 pub mod modulehost;
+pub mod settings_routes;
 pub mod show;
 pub mod tagacts;

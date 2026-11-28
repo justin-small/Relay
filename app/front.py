@@ -147,6 +147,24 @@ async def captions_outside(request: Request):
             "schedule": scheduler.status(), "streams": streamstatus.streams.entries(admin=True)}
 
 
+# -- what the Rust server asks of this app when it saves the settings (#724) ----------------------------------------------------------
+# The server owns POST /api/admin/config. The scheduler (still here until #661) is woken when the time zone changes, and the answer
+# carries each module's own view of its settings, which only the modules here know.
+@router.post("/api/internal/scheduler/poke")
+async def scheduler_poke(request: Request):
+    _authorised(request)
+    from .scheduler import scheduler
+
+    await scheduler.poke()
+    return {"ok": True}
+
+
+@router.get("/api/internal/config/redacted")
+async def config_redacted(request: Request):
+    _authorised(request)
+    return config.redacted()
+
+
 @router.post("/api/internal/stream/announce")
 async def stream_announce(request: Request):
     """`stream.started` or `stream.stopped`: the Rust server opened or closed the stream, and each module that follows it hears."""

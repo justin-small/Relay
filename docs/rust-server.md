@@ -624,9 +624,14 @@ switch says so and the app keeps captions. Without the switch nothing changes.
   itself; here the bus owns it, so an unplugged input is the bus's to report and there is no reconnect loop in captions.
 - **Times are in the one Relay zone** (config `timezone`), not the computer's: run ids, transcript times and the exports. The two agree
   on every install that set its zone to the computer's.
-- **The settings change is followed within a second**, not in the route: Python's `/api/admin/config` still saves (it stays in the app until
-  settings move) and the engine reads config.json each second. A changed lane, language or `realtime` block restarts the session; `stream_captions` is
-  followed live; the AI models page and the keys move the translator only; the blocklist file reloads when its modified time changes.
+- **A settings change takes effect in the route** (#724): `POST /api/admin/config` is the server's, with Python's `CONFIG_PERMISSIONS` table
+  (every field checked before any is saved) and its sentences. A changed lane, language or `realtime` block calls `Captions::restart`;
+  `stream_captions` calls `apply_parts`; the AI models page and the keys call `apply_ai`, which moves the translator only; a saved blocklist is
+  written, applied to the hub and reported (`blocklist_report`) in the same answer; a changed time zone is set in the captions' clock and wakes the
+  app's scheduler (`/api/internal/scheduler/poke`). The `config` it answers is the app's own `config.redacted()` (`/api/internal/config/redacted`,
+  so each module still shows its own view of its settings), or this server's when the app does not answer. `GET /api/admin/ai` and
+  `GET /api/admin/ai/models` (Vercel's catalogue, kept an hour, a failed fetch keeps the last list) are the server's too. Hand-editing
+  `blocklist.txt` still reloads it (`watch_blocklist`, as the app's `_watch_blocklist`); nothing else polls config.json.
 - **JSON is written compact** (`lines.jsonl`, the pairs and fine-tune files); Python put a space after each `,` and `:`. Either reads the same.
 - **A fatal error stops retrying** in both the session and the translator, as in Python; the translator's HTTP errors are `HTTP <status>: <detail>`
   (the same text `is_fatal` reads), and its other failures are fixed sentences, not an exception's text.
@@ -641,7 +646,6 @@ which `tidy` (closing up spaces) does not do, in Python either.
   `/api/internal/stream/announce`, and what they add to the pages (pills, health) is read from `/api/internal/captions/outside`. They are ported by #661.
 - **Python's own schedule still starts Python's pipeline** (`app/scheduler.py` calls Python's stream): leave the schedule off in the app while
   captions run here, or both open the audio. The scheduler is not in #659's list.
-- `/api/admin/config`, `/api/admin/ai*` and the blocklist editor's save stay in the app; the engine follows what they save.
 - The audio input is a bus lane, so a card that is not on the bus cannot be captioned here; Python's PortAudio source and the `lane` source
   are not ported.
 - Not run against the live Vercel gateway or OpenAI from this Mac, as Python's Scribe session was not either (its wire format is the

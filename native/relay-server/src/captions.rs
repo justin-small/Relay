@@ -26,6 +26,7 @@ use relay_captions::capture::{Consumers, Pump, TARGET_RATE};
 use relay_captions::clock;
 use relay_captions::engine::{Captions, Capture, Outside, Parts, Settings};
 use relay_captions::exporting::{build_exports, zip_bytes, Row};
+use relay_captions::aimodels::{Catalogue, Get};
 use relay_captions::net::{Https, WebSockets};
 use relay_captions::recorder::{read_lines, Recorder};
 use relay_captions::session::AudioFeed;
@@ -41,7 +42,7 @@ use crate::show;
 use crate::status::Show;
 use crate::streams::Streams;
 
-type Ext = Option<axum::Extension<Conn>>;
+pub(crate) type Ext = Option<axum::Extension<Conn>>;
 
 /// Where Python's `blocklist.txt` and `recordings/` are, and config.json's saved settings, through `relay_config::Settings`.
 pub struct ConfigSettings {
@@ -52,6 +53,11 @@ pub struct ConfigSettings {
 impl ConfigSettings {
     pub fn new(config: Arc<relay_config::Settings>, state_dir: PathBuf) -> Self {
         Self { config, state_dir }
+    }
+
+    /// The settings as an admin browser may see them: no key, no token (`config.redacted()` without the modules' own views).
+    pub fn redacted(&self) -> Value {
+        self.config.redacted().unwrap_or(Value::Null)
     }
 
     fn within(&self, p: &str) -> PathBuf {
@@ -82,14 +88,32 @@ impl Settings for ConfigSettings {
 
     /// `RELAY_BLOCKLIST` wins over the config key, as in Python; a relative path is in the state folder.
     fn blocklist_path(&self) -> PathBuf {
-        let cfg = self.get();
-        let p = env_path("RELAY_BLOCKLIST").or_else(|| cfg.get("blocklist_file").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)).unwrap_or_else(|| "blocklist.txt".to_owned());
-        self.within(&p)
+        self.blocklist_path_for(&self.get())
     }
 
     /// `RELAY_RECORDINGS` wins over the config key.
     fn recordings_path(&self) -> PathBuf {
-        let cfg = self.get();
+        self.recordings_path_for(&self.get())
+    }
+}
+
+impl ConfigSettings {
+    /// The settings as they are now.
+    pub fn get_value(&self) -> Value {
+        Settings::get(self)
+    }
+
+    /// As [`Settings::save`], saying whether it was saved, and what the settings are now.
+    pub fn save_checked(&self, patch: &Value) -> Result<Value, relay_core::AppError> {
+        self.config.save(patch, &[]).inspect_err(|e| tracing::error!("the settings were not saved: {e:?}"))
+    }
+
+    pub fn blocklist_path_for(&self, cfg: &Value) -> PathBuf {
+        let p = env_path("RELAY_BLOCKLIST").or_else(|| cfg.get("blocklist_file").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)).unwrap_or_else(|| "blocklist.txt".to_owned());
+        self.within(&p)
+    }
+
+    pub fn recordings_path_for(&self, cfg: &Value) -> PathBuf {
         let p = env_path("RELAY_RECORDINGS").or_else(|| cfg.pointer("/recording/dir").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)).unwrap_or_else(|| "recordings".to_owned());
         self.within(&p)
     }
@@ -339,6 +363,11 @@ pub struct CaptionsApi {
     pub captions: Arc<Captions>,
     pub streams: Arc<Streams>,
     pub settings: Arc<ConfigSettings>,
+    /// The app behind the server: woken when the time zone changes, and asked for the modules' own view of the settings.
+    pub app: Option<Arc<PyApp>>,
+    /// Vercel's model list, for the AI models page.
+    pub catalogue: Catalogue,
+    pub fetch: Arc<dyn Get>,
 }
 
 pub type Api = Arc<CaptionsApi>;
@@ -364,6 +393,8 @@ pub struct Start {
 
 pub fn start(s: Start) -> Api {
     let settings = Arc::new(ConfigSettings::new(Arc::clone(&s.config), s.state_dir));
+    let app = s.app.clone();
+    let fetch: Arc<dyn Get> = Arc::new(Https::new(s.net.clone()));
     let outside = AppOutside::new(s.app, s.host.clone());
     outside.watch(s.shutdown.clone());
     let captions = Captions::new(Parts {
@@ -387,7 +418,7 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry, app, fetch });
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
         host.provide("core", relay_core::caps::HUB, Arc::new(relay_core::caps::HubCap(hub)));
@@ -408,6 +439,9 @@ pub struct Assemble {
     pub upstream: Option<Arc<Upstream>>,
     pub shutdown: relay_core::Shutdown,
     pub registry: Option<Arc<relay_core::Registry>>,
+    pub app: Option<Arc<PyApp>>,
+    /// Where the model list is read from.
+    pub fetch: Arc<dyn Get>,
 }
 
 pub fn assemble(a: Assemble) -> Api {
@@ -433,8 +467,8 @@ pub fn assemble(a: Assemble) -> Api {
     if relay_captions::demo::demo_mode() {
         rehearse(&captions, &a.settings, a.shutdown.clone());
     }
-    follow(&captions, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, streams: Arc::new(streams), settings: a.settings })
+    watch_blocklist(&captions, &a.settings, a.shutdown);
+    Arc::new(CaptionsApi { acc: a.acc, captions, streams: Arc::new(streams), settings: a.settings, app: a.app, catalogue: Catalogue::default(), fetch: a.fetch })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.
@@ -454,42 +488,22 @@ fn rehearse(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shutdown: 
     });
 }
 
-/// What the operator changes in settings while captions run, followed within a second (Python's config route did it in the route):
-/// the blocklist file, the zone, a change that needs a new session, the stream's captions switch, the translation provider.
-fn follow(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shutdown: relay_core::Shutdown) {
+/// The blocklist file, reloaded when it changes on disk (`app/main.py`'s `_watch_blocklist`): an operator may edit it by hand. Saving it
+/// in the settings panel is `POST /api/admin/config`, which applies it at once.
+fn watch_blocklist(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shutdown: relay_core::Shutdown) {
     let (captions, settings) = (Arc::clone(captions), Arc::clone(settings));
     tokio::spawn(async move {
-        let signature = |cfg: &Value| {
-            let pick = |keys: &[&str]| keys.iter().map(|k| cfg.get(*k).cloned().unwrap_or(Value::Null)).collect::<Vec<_>>();
-            (pick(&["audio_lane", "source_language", "realtime"]), cfg.get("stream_captions").cloned(), pick(&["ai", "openai_api_key", "vercel_api_key"]))
-        };
-        let (mut seen, mut mtime) = (signature(&settings.get()), relay_captions::redact::file_mtime(&settings.blocklist_path()));
+        let mut mtime = relay_captions::redact::file_mtime(&settings.blocklist_path());
         loop {
             tokio::select! {
                 () = shutdown.wait() => break,
                 () = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
-            let cfg = settings.get();
-            clock::set_zone(cfg.get("timezone").and_then(Value::as_str).unwrap_or(""));
             let now = relay_captions::redact::file_mtime(&settings.blocklist_path());
             if now != mtime {
                 mtime = now;
                 captions.hub().set_blocklist(&relay_captions::redact::read_blocklist_file(&settings.blocklist_path()));
                 captions.push_status();
-            }
-            let sig = signature(&cfg);
-            if sig == seen {
-                continue;
-            }
-            let (restart, parts, ai) = (sig.0 != seen.0, sig.1 != seen.1, sig.2 != seen.2);
-            seen = sig;
-            if parts {
-                captions.apply_parts().await;
-            }
-            if restart {
-                captions.restart().await;
-            } else if ai {
-                captions.apply_ai().await;
             }
         }
         captions.shutdown().await;
@@ -505,6 +519,9 @@ pub fn routes(api: Api) -> Router {
         .route("/api/admin/start", post(admin_start))
         .route("/api/admin/stop", post(admin_stop))
         .route("/api/admin/target/{target}", post(admin_target))
+        .route("/api/admin/config", post(crate::settings_routes::admin_config))
+        .route("/api/admin/ai", get(crate::settings_routes::admin_ai))
+        .route("/api/admin/ai/models", get(crate::settings_routes::admin_ai_models))
         .route("/api/admin/recordings", get(admin_recordings))
         .route("/api/admin/recordings/{run_id}", get(admin_recording).delete(admin_recording_delete))
         .route("/api/admin/recordings/{run_id}/export.zip", get(admin_recording_zip))
@@ -513,7 +530,7 @@ pub fn routes(api: Api) -> Router {
         .merge(feeds)
 }
 
-async fn guard(api: &Api, conn: Ext, headers: &HeaderMap, perm: &'static str) -> Result<crate::accounts::Caller, Response> {
+pub(crate) async fn guard(api: &Api, conn: Ext, headers: &HeaderMap, perm: &'static str) -> Result<crate::accounts::Caller, Response> {
     api.acc.caller(headers, conn.map(|c| c.0), Some(perm)).await
 }
 

@@ -1,0 +1,241 @@
+//! The settings routes (#724): `app/main.py`'s `POST /api/admin/config`, `GET /api/admin/ai` and `GET /api/admin/ai/models`, with the
+//! permission table `CONFIG_PERMISSIONS` and the same checks and sentences. A saved setting is applied by calling the captions engine
+//! (`restart`, `apply_parts`, `apply_ai`) and the hub directly, so a changed lane, language, key, AI model, `stream_captions` or
+//! blocklist takes effect at once.
+
+#![allow(clippy::result_large_err)]
+
+use std::sync::Arc;
+
+use axum::extract::{Query, Request, State};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use relay_captions::redact;
+use relay_captions::transcribe::DEFAULT_BACKEND;
+use serde_json::{json, Map, Value};
+
+use crate::accounts::detail;
+use crate::captions::{guard, Api, Ext};
+
+/// What each field of `POST /api/admin/config` needs. A field that is not here is not applied. The order is the audit entry's.
+pub const CONFIG_PERMISSIONS: [(&str, &str); 14] = [
+    ("audio_lane", "audio.manage"),
+    ("source_language", "audio.manage"),
+    ("default_font_px", "settings.manage"),
+    ("speaking_indicator_vad", "settings.manage"),
+    ("history_lines", "settings.manage"),
+    ("stream_captions", "settings.manage"),
+    ("timezone", "settings.manage"),
+    ("realtime", "settings.manage"),
+    ("ai", "settings.manage"),
+    ("openai_api_key", "credentials.manage"),
+    ("vercel_api_key", "credentials.manage"),
+    ("backup_passphrase", "credentials.manage"),
+    ("recording", "recordings.manage"),
+    ("blocklist", "blocklist.manage"),
+];
+
+/// The US zones the time zone picker offers (`app/schedules.py`'s `US_TIMEZONES`).
+pub const US_TIMEZONES: [&str; 7] = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"];
+
+const NOT_ALLOWED: &str = "Not allowed";
+const NOT_VALID: &str = "That request is not valid.";
+const ZONE: &str = "Pick a US time zone.";
+const PASSPHRASE_SHORT: &str = "The backup passphrase needs at least 10 characters.";
+const NOT_SAVED: &str = "The settings could not be saved right now. Try again in a moment.";
+const BODY_LIMIT: usize = 1 << 20;
+
+/// Python's `bool(value)`.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// A non-empty key, trimmed: what the page sent when the operator typed one (an empty box leaves the saved key alone).
+fn key_of(v: Option<&Value>) -> Option<Value> {
+    let s = v?.as_str()?.trim();
+    (!s.is_empty()).then(|| json!(s))
+}
+
+/// The terms the operator saved, as `parse_terms_report` takes them: a string split on lines and commas, or a list.
+fn blocklist_parts(v: &Value) -> Option<Vec<String>> {
+    match v {
+        Value::String(s) => Some(redact::split_terms(s)),
+        Value::Array(a) => Some(a.iter().map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned)).collect()),
+        other if !truthy(other) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// The config an admin browser may see: the app's (with each module's own view of its settings) when it answers, else this server's.
+async fn redacted(api: &Api) -> Value {
+    if let Some(app) = &api.app {
+        if let Ok(v @ Value::Object(_)) = app.get("/api/internal/config/redacted").await {
+            return v;
+        }
+    }
+    api.settings.redacted()
+}
+
+pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    let who = match guard(&api, conn, req.headers(), "settings.view").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let raw = axum::body::to_bytes(req.into_body(), BODY_LIMIT).await.unwrap_or_default();
+    let Ok(Value::Object(payload)) = serde_json::from_slice::<Value>(&raw) else { return detail(422, NOT_VALID) };
+
+    // Every supplied field is checked before any is applied: one that the role may not change refuses the whole request, so nothing is
+    // half saved.
+    if CONFIG_PERMISSIONS.iter().any(|(field, perm)| payload.contains_key(*field) && !who.user.can(perm)) {
+        return detail(403, NOT_ALLOWED);
+    }
+
+    let mut updates = Map::new();
+    for field in ["audio_lane", "source_language", "default_font_px", "speaking_indicator_vad", "history_lines"] {
+        if let Some(v) = payload.get(field) {
+            updates.insert(field.to_owned(), v.clone());
+        }
+    }
+    if let Some(v) = payload.get("stream_captions") {
+        updates.insert("stream_captions".to_owned(), json!(truthy(v)));
+    }
+    if let Some(zone) = payload.get("timezone") {
+        // The one Relay time zone: every schedule, signage slot, board row and call time reads it.
+        if !zone.as_str().is_some_and(|z| US_TIMEZONES.contains(&z)) {
+            return detail(400, ZONE);
+        }
+        updates.insert("timezone".to_owned(), zone.clone());
+    }
+    for field in ["openai_api_key", "vercel_api_key"] {
+        if let Some(key) = key_of(payload.get(field)) {
+            updates.insert(field.to_owned(), key);
+        }
+    }
+    if let Some(phrase) = payload.get("backup_passphrase") {
+        // Only the key derived from it is kept; null or "" removes it.
+        let Ok(setting) = relay_config::backup::passphrase_setting(phrase.as_str().unwrap_or("")) else { return detail(400, PASSPHRASE_SHORT) };
+        updates.insert("backup_key".to_owned(), json!(setting));
+    }
+    if let Some(rt @ Value::Object(_)) = payload.get("realtime") {
+        updates.insert("realtime".to_owned(), rt.clone());
+    }
+    if let Some(ai @ Value::Object(_)) = payload.get("ai") {
+        // Which provider and model each AI task uses (`relay_captions::aimodels` normalises what is sent).
+        updates.insert("ai".to_owned(), match ai.get("tasks") {
+            Some(tasks @ Value::Object(_)) => json!({"tasks": tasks}),
+            _ => json!({}),
+        });
+    }
+    if let Some(rec @ Value::Object(_)) = payload.get("recording") {
+        updates.insert("recording".to_owned(), rec.clone());
+    }
+    let terms = match payload.get("blocklist") {
+        Some(v) => match blocklist_parts(v) {
+            Some(parts) => Some(redact::parse_terms_report(&parts)),
+            None => return detail(422, NOT_VALID),
+        },
+        None => None,
+    };
+
+    let saved = { let (settings, updates) = (Arc::clone(&api.settings), Value::Object(updates.clone())); tokio::task::spawn_blocking(move || settings.save_checked(&updates)).await };
+    let Ok(Ok(cfg)) = saved else { return detail(500, NOT_SAVED) };
+    let captions = &api.captions;
+    captions.hub().set_history_lines(cfg.get("history_lines").and_then(Value::as_i64).unwrap_or(40).max(1) as usize);
+    if updates.contains_key("timezone") {
+        relay_captions::clock::set_zone(cfg.get("timezone").and_then(Value::as_str).unwrap_or(""));
+        if let Some(app) = &api.app {
+            // The scheduler is the app's until it moves; it reads the new zone when woken.
+            if let Err(e) = app.post("/api/internal/scheduler/poke", &json!({})).await {
+                tracing::warn!("the app's scheduler was not woken: {e}");
+            }
+        }
+    }
+    // The names of the fields changed, never their values (the keys are among them).
+    let changed: Vec<&str> = { let mut c: Vec<&str> = CONFIG_PERMISSIONS.iter().map(|(f, _)| *f).filter(|f| payload.contains_key(*f)).collect(); c.sort_unstable(); c };
+    let summary = format!("Changed settings: {}", if changed.is_empty() { "nothing".to_owned() } else { changed.join(", ") });
+    api.acc.record(&who, "settings.change", &summary, "", Some(json!({"fields": changed}))).await;
+    // Takes effect on the next start: an event already being recorded keeps writing where it began, rather than losing its file
+    // mid-run.
+    let keep = cfg.pointer("/recording/keep_runs").and_then(Value::as_i64).unwrap_or(20);
+    captions.recorder().lock().unwrap_or_else(|e| e.into_inner()).configure(&api.settings.recordings_path_for(&cfg), keep);
+
+    let mut report = None;
+    if let Some(parsed) = terms {
+        // The file is the source of truth; the panel is one way to edit it.
+        let path = api.settings.blocklist_path_for(&cfg);
+        let written = tokio::task::spawn_blocking(move || redact::write_blocklist_file(&path, &parsed.terms).map(|t| (t, parsed.duplicates, parsed.dropped))).await;
+        let Ok(Ok((terms, duplicates, dropped))) = written else { return detail(500, NOT_SAVED) };
+        captions.hub().set_blocklist(&terms);
+        captions.push_status();
+        // Collapsed or cut-off entries vanish from the textarea; say so.
+        report = Some(json!({"terms": terms.len(), "duplicates": duplicates, "dropped": dropped, "max_terms": redact::MAX_TERMS}));
+    }
+
+    // Changes that alter the audio path or model behaviour need a session cycle.
+    let has = |keys: &[&str]| keys.iter().any(|k| updates.contains_key(*k));
+    if updates.contains_key("stream_captions") {
+        captions.apply_parts().await;
+    }
+    if has(&["audio_lane", "source_language", "realtime"]) && captions.running() {
+        captions.restart().await;
+    } else if captions.running() && has(&["ai", "openai_api_key", "vercel_api_key"]) {
+        // A translation provider or key change moves the translator only; captions keep running.
+        captions.apply_ai().await;
+    }
+
+    let mut body = json!({"config": redacted(&api).await, "status": captions.status()});
+    if let Some(report) = report {
+        body["blocklist_report"] = report;
+    }
+    Json(body).into_response()
+}
+
+/// The AI models page: each task's provider and model and what it runs on now, the transcription backends, and which keys are saved.
+pub async fn admin_ai(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    if let Err(r) = guard(&api, conn, req.headers(), "settings.manage").await {
+        return r;
+    }
+    let cfg = api.settings.get_value();
+    let rt = cfg.get("realtime").cloned().unwrap_or(Value::Null);
+    let text = |name: &str| rt.get(name).filter(|v| truthy(v)).cloned();
+    let default_openai = relay_config::settings::defaults().pointer("/realtime/transcribe_model").cloned().unwrap_or(Value::Null);
+    let transcription = {
+        let backends = api.captions.backends();
+        let (running, warning) = backends.resolve(&cfg);
+        json!({
+            "backend": text("backend").unwrap_or_else(|| json!(DEFAULT_BACKEND)),
+            "scribe_model": rt.get("scribe_model").cloned().unwrap_or(Value::Null),
+            "openai_model": text("transcribe_model").unwrap_or(default_openai),
+            "running": running.id, "warning": warning,
+            "backends": backends.list().iter().map(|b| json!({"id": b.id, "label": b.label, "available": b.available(&cfg), "price_per_hour": b.price_per_hour})).collect::<Vec<_>>(),
+        })
+    };
+    let has = |k: &str| cfg.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    Json(json!({
+        "tasks": relay_captions::aimodels::routes(&cfg),
+        "transcription": transcription,
+        "keys": {"vercel": has("vercel_api_key"), "openai": has("openai_api_key")},
+    }))
+    .into_response()
+}
+
+/// Vercel's model list for the pickers, with each model's price and whether it is free (cached for an hour).
+pub async fn admin_ai_models(State(api): State<Api>, conn: Ext, Query(q): Query<Vec<(String, String)>>, req: Request) -> Response {
+    if let Err(r) = guard(&api, conn, req.headers(), "settings.manage").await {
+        return r;
+    }
+    let refresh = match q.iter().find(|(k, _)| k == "refresh").map(|(_, v)| v.trim().to_lowercase()) {
+        None => false,
+        Some(v) if ["1", "true", "t", "yes", "y", "on"].contains(&v.as_str()) => true,
+        Some(v) if ["0", "false", "f", "no", "n", "off", ""].contains(&v.as_str()) => false,
+        Some(_) => return detail(422, NOT_VALID),
+    };
+    Json(api.catalogue.get(api.fetch.as_ref(), refresh).await).into_response()
+}
