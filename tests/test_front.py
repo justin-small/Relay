@@ -163,6 +163,15 @@ with section("what the Rust server asks of the modules for the live captions (#6
     eq("no other event is announced for the server", client.post("/api/internal/stream/announce", headers=HEAD, json={"event": "x"}).status_code, 400)
     eq("and it needs the token", client.post("/api/internal/stream/announce", json={"event": "stream.started"}).status_code, 404)
 
+with section("what the Rust server asks of the app when it saves the settings (#724)"):
+    redacted = client.get("/api/internal/config/redacted", headers=HEAD)
+    eq("the app answers with the config an admin browser may see", redacted.status_code, 200)
+    check("no key or token in it", not ({"openai_api_key", "vercel_api_key", "admin_token", "backup_key"} & set(redacted.json())))
+    check("only whether each is set", {"openai_api_key_set", "backup_passphrase_set"} <= set(redacted.json()))
+    eq("it needs the front token", client.get("/api/internal/config/redacted").status_code, 404)
+    eq("the scheduler is woken", client.post("/api/internal/scheduler/poke", headers=HEAD).json(), {"ok": True})
+    eq("and only for the server", client.post("/api/internal/scheduler/poke").status_code, 404)
+
 with section("the server asks which modules apply routes and rename gear (found by tools/stress.py --rust, #725)"):
     got = client.get("/api/internal/routes/providers", headers=HEAD)
     eq("the providers are answered, not a server error", got.status_code, 200)
