@@ -78,8 +78,9 @@ only modules that are on, and a user sees a tab or link only with its permission
 
 `native/modules/crew` is ported in slices and the server mounts it only with `RELAY_RUST_CREW` set, so an install that has run Python keeps all of
 `/crew` in the app until every route is in Rust. Ported: the settings (`crew` in config.json, read unchanged), people and roles, check-in, a person's
-Wi-Fi devices (each a part of a core device), checklists with team leads, and the public manifest, service worker and offline page. Not yet: call
-times, notifications and web push (needs a VAPID signing crate), chat, resources, the activity trail, the plan and booth-off routes, the crew page,
+Wi-Fi devices (each a part of a core device), checklists with team leads, call times (the pager looks every five seconds; never late, once per
+occasion), stored notifications with each person's confirm token, and the public manifest, service worker and offline page. Not yet: sending the
+web push itself (needs a VAPID signing crate), a call time aimed at a named schedule (its windows are not expanded in Rust core), chat, resources, the activity trail, the plan and booth-off routes, the crew page,
 join page and their templates, and accepting a Planning Center spelling (it renames the account, which only core's accounts can do).
 
 What it needed from core, now there: `Authorizer::caller` (`Host::caller`: the account id, name and permissions behind a request), the plan link's

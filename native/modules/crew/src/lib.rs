@@ -11,9 +11,12 @@
 
 pub const KEY: &str = "crew";
 
+pub mod calltimes;
 pub mod checkin;
 pub mod checklists;
 pub mod devices;
+pub mod notifications;
+pub mod pager;
 pub mod people;
 pub mod plan;
 pub mod refs;
@@ -89,6 +92,7 @@ pub struct Ctx {
 #[derive(Default)]
 pub struct Crew {
     ctx: OnceLock<Ctx>,
+    pager: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Crew {
@@ -178,12 +182,18 @@ impl Module for Crew {
                 return Ok(());
             }
             *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).
+            let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone()));
+            *self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             Ok(())
         })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if let Some(handle) = self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                handle.abort();
+            }
             if let Some(c) = self.ctx.get() {
                 *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 c.host.withdraw_all(MANIFEST.id);

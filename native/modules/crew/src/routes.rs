@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 
 use crate::store::{self, Invalid};
 use crate::web::{detail, object};
-use crate::{checkin, checklists, devices, settings, Ctx, KEY};
+use crate::{calltimes, checkin, checklists, devices, notifications, settings, Ctx, KEY};
 
 fn pool(ctx: &Ctx) -> Result<SqlitePool, Response> {
     ctx.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().ok_or_else(|| detail(503, "The user database is not available."))
@@ -91,6 +91,9 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/devices/{device_id}", checkin_gate(delete(devices_remove)))
         .route("/api/admin/crew/devices", view(get(admin_devices)).merge(manage(post(admin_devices_add))))
         .route("/api/admin/crew/devices/{device_id}", manage(delete(admin_devices_remove)))
+        .route("/api/admin/crew/notifications", gate(&h, "crew.page", get(notifications_get)).merge(gate(&h, "crew.page", post(notifications_send))))
+        .route("/api/admin/crew/calltimes", view(get(calltimes_get)).merge(manage(post(calltimes_add))))
+        .route("/api/admin/crew/calltimes/{rule_id}", manage(put(calltimes_change)).merge(manage(delete(calltimes_delete))))
         .route("/crew/api/checklists", gate(&h, "crew.checklist", get(checklists_mine)))
         .route("/crew/api/checklists/item/{item_id}", gate(&h, "crew.checklist", put(checklists_tick)))
         .route(
@@ -652,4 +655,92 @@ async fn offline() -> Response {
 /// Relay's mark for the join page, which is on its own port and cannot reach `/static`.
 async fn join_mark() -> Response {
     with("image/svg+xml", &[("cache-control", "max-age=86400")], include_str!("../../../../app/static/brand/relay-mark.svg"))
+}
+
+// ----------------------------------------------------------------------------------------------------------- notifications
+async fn notifications_body(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
+    let name = namer(ctx).await;
+    let tracks = tracks(ctx);
+    Ok(json!({"notifications": notifications::recent(&c.pool, now()).await.map_err(fail)?,
+              "targets": notifications::targets(&c.pool, &tracks, &*name).await.map_err(fail)?,
+              "planning_center": ctx.host.using::<PlanLink>(PLAN_LINK).is_some()}))
+}
+
+async fn notifications_get(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    notifications_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn notifications_send(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let tracks = tracks(&ctx);
+    let (ids, unmatched) = match notifications::resolve(&c.pool, &c.body["users"], &c.body["teams"], &tracks, None).await {
+        Ok(x) => x,
+        Err(e) => return fail(e),
+    };
+    let note = match notifications::create(&c.pool, &c.body["message"], Some(c.me.id), &ids, now()).await {
+        Ok(n) => n,
+        Err(e) => return fail(e),
+    };
+    ctx.host.note(&c.parts, "crew.page", "Notified the crew", &note.to_string(), Some(json!({"people": ids.len()}))).await;
+    Json(json!({"id": note, "people": ids.len(), "unmatched": unmatched})).into_response()
+}
+
+// ------------------------------------------------------------------------------------------------------------- call times
+fn schedules_of(ctx: &Ctx) -> Value {
+    ctx.host.settings("schedules").unwrap_or(Value::Null)
+}
+
+async fn calltimes_body(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
+    let schedules = schedules_of(ctx);
+    let rules = calltimes::list_rules(&c.pool, dir_of(&c.dir), &schedules).await.map_err(fail)?;
+    let teams: Vec<Value> = dir_of(&c.dir).map(|d| d.teams()).unwrap_or_default().into_iter().map(|t| json!({"ref": t.reference, "name": t.name, "parent": null, "missing": t.missing})).collect();
+    let named: Vec<Value> = schedules
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| json!({"ref": format!("{}{}", relay_core::schedules::REF_PREFIX, s["id"].as_str().unwrap_or("")), "name": s["name"]}))
+        .collect();
+    Ok(json!({"rules": rules, "teams": teams, "schedules": named, "planning_center": ctx.host.using::<PlanLink>(PLAN_LINK).is_some()}))
+}
+
+async fn calltimes_get(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    calltimes_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn calltimes_add(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let rule = match calltimes::clean(dir_of(&c.dir), &c.body, &schedules_of(&ctx)) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let id = match calltimes::save(&c.pool, &rule, None).await {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+    ctx.host.note(&c.parts, "crew.calltime_add", "Added a call-time notification", &id.to_string(), Some(json!({"team": rule["team"]}))).await;
+    calltimes_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn calltimes_change(State(ctx): State<Ctx>, Path(rule_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let rule = match calltimes::clean(dir_of(&c.dir), &c.body, &schedules_of(&ctx)) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    if let Err(e) = calltimes::save(&c.pool, &rule, Some(rule_id)).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.calltime_change", "Changed a call-time notification", &rule_id.to_string(), Some(json!({"team": rule["team"], "enabled": rule["enabled"]}))).await;
+    calltimes_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn calltimes_delete(State(ctx): State<Ctx>, Path(rule_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    if let Err(e) = calltimes::delete(&c.pool, rule_id).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.calltime_delete", "Removed a call-time notification", &rule_id.to_string(), None).await;
+    calltimes_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
 }

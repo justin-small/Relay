@@ -451,3 +451,117 @@ async fn the_page_a_browser_installs_is_public_and_carries_only_its_name_and_ico
         }
     }
 }
+
+const PAGER: &str = "crew.use,crew.view,crew.manage,crew.page";
+
+/// Ben (77) is on the Band today; the plan has one service at 10:00 New York time on Sunday 2026-11-29 (15:00 UTC).
+fn service_at(start: f64) -> LinkTrack {
+    let mut t = today_plan();
+    t.plan = Some(json!({"id": "700", "title": "Sunday", "dates": "Nov 29", "times": [{"id": "t1", "type": "service", "starts_at": start}, {"id": "r1", "type": "rehearsal", "starts_at": start - 3600.0}]}));
+    t
+}
+
+#[tokio::test]
+async fn a_call_time_notifies_the_team_once_a_minute_before_never_late() {
+    let r = rig().await;
+    let start = 1_795_964_400.0; // 10:00 on Sunday 2026-11-29 in New York
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(move || vec![service_at(start)]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    let uri = "/api/admin/crew/calltimes";
+
+    for (payload, want) in [
+        (json!({"kind": "before", "minutes": 30, "message": "Be there", "team": ""}), "Choose the team to page."),
+        (json!({"kind": "before", "minutes": 30, "message": "Be there", "team_ref": "team:pco:99"}), "Choose the team to page from the list."),
+        (json!({"kind": "before", "minutes": 30, "message": "", "team_ref": "team:pco:12"}), "Write what the notification says."),
+        (json!({"kind": "before", "minutes": 2000, "message": "x", "team_ref": "team:pco:12"}), "Minutes before the service is a whole number from 0 to 1440."),
+        (json!({"kind": "before", "minutes": 5, "message": "x", "team_ref": "team:pco:12", "schedule_ref": "schedule:relay:gone"}), "Choose one of the named schedules."),
+        (json!({"kind": "fixed", "weekday": 7, "clock": "08:00", "message": "x", "team_ref": "team:pco:12"}), "Choose a day of the week."),
+        (json!({"kind": "fixed", "weekday": 0, "clock": "8am", "message": "x", "team_ref": "team:pco:12"}), "Give the time as HH:MM, for example 08:00."),
+        (json!({"kind": "weekly", "message": "x", "team_ref": "team:pco:12"}), "Choose before the service, or a day and time."),
+    ] {
+        let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(payload)).await;
+        assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, want));
+    }
+    assert_eq!(r.as_user(Method::POST, uri, "1", "crew.view", Some(json!({}))).await.0, StatusCode::FORBIDDEN, "viewing is not managing");
+
+    let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"kind": "before", "minutes": 30, "message": "  Band   call ", "team": "band"}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!((body["rules"][0]["team"].clone(), body["rules"][0]["team_ref"].clone(), body["rules"][0]["message"].clone()), (json!("Band"), json!("team:pco:12"), json!("Band call")));
+    assert_eq!(body["teams"].as_array().unwrap().len(), 2);
+    let (_, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"kind": "before", "minutes": 29, "message": "Late one", "team_ref": "team:pco:12"}))).await;
+    let late_rule = body["rules"].as_array().unwrap().iter().find(|x| x["minutes"] == 29).unwrap()["id"].as_i64().unwrap();
+
+    let pool = r.pool.clone();
+    let host = r.host.clone();
+    let due = start - 30.0 * 60.0;
+    assert_eq!(relay_module_crew::pager::once(&host, &pool, due - 1.0).await, 0, "a second early fires nothing");
+    assert_eq!(relay_module_crew::pager::once(&host, &pool, due + 5.0).await, 1, "the minute it is due, Ben is told");
+    assert_eq!(relay_module_crew::pager::once(&host, &pool, due + 6.0).await, 0, "once per occasion");
+    // The 29-minute rule's minute is over before anything looks: never late.
+    assert_eq!(relay_module_crew::pager::once(&host, &pool, start - 29.0 * 60.0 + 61.0).await, 0);
+    let late: i64 = sqlx::query_scalar("select count(*) from crew_calltime_runs where rule_id = ?").bind(late_rule).fetch_one(&pool).await.unwrap();
+    assert_eq!(late, 0, "a late rule claims nothing");
+
+    let (_, body) = r.as_user(Method::GET, "/api/admin/crew/notifications", "1", PAGER, None).await;
+    let note = &body["notifications"][0];
+    assert_eq!((note["message"].clone(), note["people"][0]["name"].clone(), note["people"][0]["state"].clone()), (json!("Band call"), json!("Ben Member"), json!("no_phone")));
+    let (_, calls) = r.as_user(Method::GET, uri, "1", PAGER, None).await;
+    assert_eq!(calls["rules"][0]["last_people"], 1, "the page shows who it reached");
+
+    let token: String = sqlx::query_scalar("select token from crew_notification_recipients").fetch_one(&pool).await.unwrap();
+    assert!(token.len() >= 20 && token.len() <= 60);
+    let seen = relay_module_crew::notifications::by_token(&pool, &token).await.unwrap().unwrap();
+    assert!(seen["confirmed_at"].is_null());
+    relay_module_crew::notifications::confirm(&pool, &token).await.unwrap();
+    assert!(relay_module_crew::notifications::by_token(&pool, "short").await.unwrap().is_none());
+    let (_, body) = r.as_user(Method::GET, "/api/admin/crew/notifications", "1", PAGER, None).await;
+    assert_eq!(body["notifications"][0]["people"][0]["state"], "confirmed");
+
+    let (code, body) = r.as_user(Method::DELETE, &format!("{uri}/{late_rule}"), "1", PAGER, None).await;
+    assert_eq!((code, body["rules"].as_array().unwrap().len()), (StatusCode::OK, 1));
+    assert_eq!(r.as_user(Method::DELETE, &format!("{uri}/{late_rule}"), "1", PAGER, None).await.1["detail"], "No such call time.");
+}
+
+#[tokio::test]
+async fn a_notification_goes_to_chosen_people_and_whole_teams() {
+    let r = rig().await;
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(|| vec![today_plan()]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    let uri = "/api/admin/crew/notifications";
+    let (_, body) = r.as_user(Method::GET, uri, "1", PAGER, None).await;
+    assert_eq!(body["targets"]["teams"], json!([{"name": "Band", "people": 1, "reachable": 1}]), "Cy declined, so Video is not serving");
+    assert_eq!(body["targets"]["people"].as_array().unwrap().len(), 3);
+
+    for (payload, want) in [
+        (json!({"message": "Hi", "users": []}), "Choose who to notify."),
+        (json!({"message": "", "users": [2]}), "Write what the notification says."),
+        (json!({"message": "x".repeat(141), "users": [2]}), "A notification is at most 140 characters."),
+        (json!({"message": 5, "users": [2]}), "Write the notification as text."),
+    ] {
+        let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(payload)).await;
+        assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, want));
+    }
+    sqlx::query("update users set disabled = 1 where id = 3").execute(&r.pool).await.unwrap();
+    let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"message": "Load in", "users": [3, 3, true, 99], "teams": [{"ref": "team:pco:12", "name": "Band"}]}))).await;
+    assert_eq!((code, body["people"].clone(), body["unmatched"].clone()), (StatusCode::OK, json!(1), json!([])), "a disabled, a repeated, a made-up id and a bool are left out; the team adds Ben");
+    let (_, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"message": "Soundcheck", "teams": ["Band", "Video"]}))).await;
+    assert_eq!(body["people"], 1, "a typed team name matches by name");
+    let sent: Vec<(String, Option<i64>)> = sqlx::query_as("select message, sent_by from crew_notifications order by id").fetch_all(&r.pool).await.unwrap();
+    assert_eq!(sent, [("Load in".to_owned(), Some(1)), ("Soundcheck".to_owned(), Some(1))]);
+}
+
+#[test]
+fn a_fixed_call_time_is_that_clock_time_on_that_weekday_in_the_plans_zone() {
+    use relay_module_crew::calltimes::{occasions, Occasion};
+    let tracks = vec![today_plan()];
+    let rule = |day: i64, clock: &str| json!({"kind": "fixed", "team": "Band", "team_ref": "team:pco:12", "weekday": day, "clock": clock, "minutes": null, "schedule_ref": ""});
+    let sunday_noon_utc = 1_795_958_400.0; // 2026-11-29 13:20 UTC, 08:20 in New York
+    let got = occasions(&rule(0, "07:30"), &tracks, sunday_noon_utc, "America/New_York");
+    assert_eq!(got, vec![Occasion { key: "2026-11-29".into(), at: 1_795_955_400.0, time_id: None }], "07:30 in New York is 12:30 UTC; days count from Sunday = 0");
+    assert!(occasions(&rule(1, "07:30"), &tracks, sunday_noon_utc, "America/New_York").is_empty(), "not Monday");
+    let video = json!({"kind": "fixed", "team": "Video", "team_ref": "team:pco:20", "weekday": 0, "clock": "07:30", "minutes": null, "schedule_ref": ""});
+    assert!(occasions(&video, &tracks, sunday_noon_utc, "America/New_York").is_empty(), "nobody on that team is serving today");
+    let named = json!({"kind": "before", "team": "Band", "team_ref": "team:pco:12", "minutes": 30, "weekday": null, "schedule_ref": "schedule:relay:abc"});
+    assert!(occasions(&named, &tracks, sunday_noon_utc, "America/New_York").is_empty(), "a named schedule's windows are not expanded here yet");
+}
