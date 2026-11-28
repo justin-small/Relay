@@ -41,6 +41,9 @@ impl Module for Demo {
     fn routes(&self) -> Router {
         Router::new().route("/api/demo/ping", get(|| async { "pong" }))
     }
+    fn hosts(&self, settings: &Value) -> Vec<String> {
+        settings.get("name").and_then(Value::as_str).map(|n| vec![n.to_owned()]).unwrap_or_default()
+    }
     fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             self.on.store(true, Ordering::SeqCst);
@@ -117,6 +120,22 @@ async fn a_module_that_is_off_answers_404_and_one_that_is_on_answers() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).expect("file")).expect("json");
     assert_eq!(on_disk["modules"]["demo"]["enabled"], json!(false), "the switch is saved where Python keeps it");
     assert_eq!(registry.set_enabled("nothing", true).await.expect_err("unknown id").code(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_module_adds_its_host_names_only_while_it_is_on() {
+    let dir = folder("hosts");
+    let config = Arc::new(Config::load(&dir.join("config.json")).expect("config"));
+    let mut registry = Registry::new(Arc::clone(&config), Host::new(Shutdown::new()));
+    registry.register(Arc::new(Demo::default())).expect("register");
+    let registry = Arc::new(registry);
+    config.update(|c| { c.insert("demo".to_owned(), json!({"name": "tunnel.example.org"})); }).expect("saved");
+
+    assert!(registry.hosts().is_empty(), "a module that is off adds no name");
+    registry.set_enabled("demo", true).await.expect("switch on");
+    assert_eq!(registry.hosts(), vec!["tunnel.example.org".to_owned()]);
+    registry.set_enabled("demo", false).await.expect("switch off");
+    assert!(registry.hosts().is_empty());
 }
 
 #[test]

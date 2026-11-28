@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use relay_core::{Config, Host, Registry, Shutdown};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::announce::{self, Announcer};
 use crate::forward::Upstream;
 use crate::front::{AppPlan, Front, GroupReport, Report};
 use crate::gate::{Kind, Prefixes};
+use crate::harden::{Hardening, Limits};
 use crate::listen::{DEFAULT_ADMIN_PORT, DEFAULT_VIEWER_PORT};
 use crate::netinfo;
 use crate::netroute::{self, Policy};
@@ -83,6 +84,10 @@ impl Net {
 
 pub struct App {
     pub server: Arc<Server>,
+    /// The limits, Host list and refusal log (#691), shared with the listeners and the accounts.
+    pub hard: Arc<Hardening>,
+    install_name: String,
+    registry: Arc<Registry>,
     config_path: PathBuf,
     settings: Settings,
     front: Option<Front>,
@@ -149,6 +154,15 @@ fn crew_addresses(net: &Net) -> Vec<String> {
     netroute::link_addresses(&resolved, &net.ports)
 }
 
+/// The names a request's `Host` may carry: this machine's addresses and names (the ones on the panel certificate).
+/// Plus the `.local` name Relay announces itself under, which a phone that found it by Bonjour may use.
+fn allowed_hosts(settings: &Settings, net: &Net, install_name: &str, registry: &Registry) -> Vec<String> {
+    let names = names_for(settings, net);
+    let announced = format!("{}.local", announce::host_label(install_name));
+    // A module that is on may add the name its own traffic arrives under (the remote-access tunnel's public host name).
+    names.dns.into_iter().chain(names.ips).chain(std::iter::once(announced)).chain(registry.hosts()).collect()
+}
+
 fn names_for(settings: &Settings, net: &Net) -> Names {
     tls::names(&settings.admin_fqdn, &netinfo::lan_ips(&net.ports), &crew_addresses(net))
 }
@@ -188,6 +202,8 @@ impl App {
         }
 
         let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names_for(&settings, &net))?;
+        let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
+        hard.hosts.set(allowed_hosts(&settings, &net, &opts.install_name, &registry));
         let mut routes = registry.routes().merge(crate::statics::routes(&opts.app_dir));
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
         // (an older file than this server reads, a disk problem) the server says why and forwards them to the app instead.
@@ -196,6 +212,7 @@ impl App {
                 let auth_pool = auth.pool().clone();
                 let auth_pool_show = auth.pool().clone();
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
+                accounts.set_rejections(Arc::clone(&hard.rejections));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 provide_core(&host, &auth_pool, &opts);
                 let mut audio_api = None;
@@ -274,6 +291,7 @@ impl App {
                     }
                 }
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone(), upstream: upstream.clone() });
+                routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(accounts));
             }
             Err(e) => tracing::error!("accounts are served by the app behind this server, not by it: {e}"),
@@ -282,6 +300,7 @@ impl App {
         listener_prefixes.extend(registry.listener_prefixes());
         let server = Arc::new(
             Server::new(routes, upstream)
+                .with_hardening(Arc::clone(&hard))
                 .with_prefixes(Prefixes { listener: listener_prefixes, panel: plan.panel_prefixes.clone() })
                 .with_tls(panel.server_config()),
         );
@@ -346,6 +365,9 @@ impl App {
         let announcer = opts.announce.then(|| Announcer::new(&opts.install_name, &opts.version));
         let app = Arc::new(Self {
             server,
+            hard,
+            install_name: opts.install_name.clone(),
+            registry: Arc::clone(&registry),
             config_path: opts.config_path,
             settings,
             front,
@@ -476,6 +498,9 @@ impl App {
         let Ok(cfg) = Config::load(&self.config_path) else { return };
         let net = Net::read(&cfg);
         self.server.rebind(&net).await;
+        // The Host list follows the network, and limits the operator changed in config.json apply without a restart.
+        self.hard.hosts.set(allowed_hosts(&self.settings, &net, &self.install_name, &self.registry));
+        self.hard.set_limits(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
         let names = names_for(&self.settings, &net);
         if let Ok(mut panel) = self.panel.lock() {
             match panel.refresh(&names) {

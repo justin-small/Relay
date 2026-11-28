@@ -47,7 +47,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     {% elif m.pages|length == 1 %}{% set p = m.pages[0] %}<a href="#{{ p.id }}" data-page="{{ p.id }}" data-mod="{{ m.id }}" data-tip="{{ p.title }}"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{{ p.icon|safe }}</svg><span class="nl">{{ p.title }}</span></a>
     {% else %}<div class="has" data-mod="{{ m.id }}"><button type="button" class="nb" data-tip="{{ m.name }}" aria-expanded="false"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{{ m.icon|safe }}</svg><span class="nl">{{ m.name }}</span>{{ chev }}</button><div class="subm"><div><ul>{% for p in m.pages %}{{ sub(p.id, p.title) }}{% endfor %}</ul></div></div></div>
     {% endif %}{% endfor %}
-    {% if 'modules.view' in perms or 'users.view' in perms or 'credentials.manage' in perms or 'network.view' in perms or 'settings.manage' in perms or 'audit.view' in perms or 'helpers.view' in perms or 'connections.view' in perms %}
+    {% if 'modules.view' in perms or 'users.view' in perms or 'credentials.manage' in perms or 'network.view' in perms or 'settings.manage' in perms or 'audit.view' in perms or 'helpers.view' in perms or 'connections.view' in perms or (hardening and 'settings.view' in perms) %}
     <div class="grp">Settings</div>
     {% set sys = [
       ["modules", "Modules"] if 'modules.view' in perms else none,
@@ -58,6 +58,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       ["connections", "Connections"] if 'connections.view' in perms else none,
       ["appearance", "Appearance & tuning"] if 'settings.manage' in perms else none,
       ["helpers", "Helpers"] if 'helpers.view' in perms else none,
+      ["security", "Security"] if hardening and 'settings.view' in perms else none,
       ["audit", "Audit log"] if 'audit.view' in perms else none
     ] | reject('none') | list %}
     {# System is one entry; its pages are the tabs across the top of each of them (shell.js, #591). #}
@@ -1064,6 +1065,50 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     </section>
   </div>
 {% endif %}
+{% if hardening and 'settings.view' in perms %}
+  <div class="page" id="page-security" data-page="security" hidden>
+    <h2 class="title">Security</h2>
+    <p class="sub">What Relay does to keep a bad request out, the limits it holds requests to, and what it has refused. The limits are
+      set under <code>security</code> in config.json and apply within a few seconds.</p>
+    <section>
+      <h3>Protections</h3>
+      <div class="tablescroll">
+        <table>
+          <thead><tr><th>Protection</th><th>State</th><th>What it does</th></tr></thead>
+          <tbody id="secProtections"><tr><td colspan="3" class="muted">Loading&hellip;</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h3>Limits in force</h3>
+      <div class="tablescroll">
+        <table>
+          <thead><tr><th>Limit</th><th>Value</th></tr></thead>
+          <tbody id="secLimits"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h3>Locked out now</h3>
+      <div class="tablescroll">
+        <table>
+          <thead><tr><th>Who</th><th>Kind</th><th>Time left</th></tr></thead>
+          <tbody id="secLockouts"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h3>Refused requests</h3>
+      <p class="sub" id="secCounts"></p>
+      <div class="tablescroll">
+        <table class="audit">
+          <thead><tr><th>When</th><th>What</th><th>From</th><th>Path</th></tr></thead>
+          <tbody id="secRecent"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+{% endif -%}
 {% if 'audit.view' in perms %}
   <div class="page" id="page-audit" data-page="audit" hidden>
     <h2 class="title">Audit log</h2>
@@ -1181,6 +1226,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 <script src="{{ static('screens.js') }}"></script>
 <script src="{{ static('users.js') }}"></script>
 <script src="{{ static('audit.js') }}"></script>
+{% if hardening %}<script src="{{ static('security.js') }}"></script>
+{% endif -%}
 <script src="{{ static('helpers.js') }}"></script>
 <script src="{{ static('connections.js') }}"></script>
 <script src="{{ static('oauth.js') }}"></script>

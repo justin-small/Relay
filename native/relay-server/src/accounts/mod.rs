@@ -68,6 +68,8 @@ pub struct Accounts {
     config_path: PathBuf,
     /// Waits this long after a failed sign-in (`lockout::FAIL_DELAY`); the tests set it to nothing.
     fail_delay: std::time::Duration,
+    /// Where a refused sign-in is written for the Security page (#691); unset until the server hands it over.
+    rejections: std::sync::OnceLock<Arc<crate::harden::Rejections>>,
 }
 
 pub type Shared = Arc<Accounts>;
@@ -85,7 +87,33 @@ impl Accounts {
 
     /// As [`Accounts::new`], waiting `fail_delay` after a failed sign-in instead of `lockout::FAIL_DELAY`; the tests pass nothing.
     pub fn with_fail_delay(auth: Auth, pages: Pages, config_path: PathBuf, fail_delay: std::time::Duration) -> Arc<Accounts> {
-        Arc::new(Self { auth, lockout: Lockout::new(), pages, config_path, fail_delay })
+        // The lock-outs are kept beside config.json (#691), so a restart does not forgive them.
+        let lockout = match config_path.parent().filter(|d| d.is_dir()) {
+            Some(dir) => Lockout::persisted(dir.join("lockouts.json")),
+            None => Lockout::new(),
+        };
+        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new() })
+    }
+
+    /// Hand over the refusal log, so a sign-in refused for a lock-out shows on the Security page.
+    pub fn set_rejections(&self, log: Arc<crate::harden::Rejections>) {
+        let _ = self.rejections.set(log);
+    }
+
+    /// Time left on a lock-out for this address or this account (`account` is a name, or `#<id>` for a PIN), or `None`. A refusal is logged.
+    fn locked_for(&self, ip: &str, account: Option<&str>, path: &str) -> Option<std::time::Duration> {
+        let left = self.lockout.locked(ip).or_else(|| account.filter(|a| !a.is_empty()).and_then(|a| self.lockout.user_locked(a)));
+        if left.is_some() {
+            if let Some(log) = self.rejections.get() {
+                log.record(crate::harden::Why::Lockout, ip, path);
+            }
+        }
+        left
+    }
+
+    /// Who is locked out now, for the Security page: an address or `user:<name>`, and the seconds left.
+    pub fn lockouts(&self) -> Vec<(String, u64)> {
+        self.lockout.active().into_iter().map(|(k, left)| (k, left.as_secs())).collect()
     }
 
     /// How long sign-in from `ip` stays locked, if it is.
@@ -180,8 +208,11 @@ impl Accounts {
     }
 
     /// Count a failed attempt and make it cost the fixed delay; the one that starts a lock-out is written to the audit log.
-    async fn fail(&self, ip: &str) {
+    async fn fail(&self, ip: &str, account: Option<&str>) {
         tokio::time::sleep(self.fail_delay).await;
+        if let Some(a) = account.filter(|a| !a.is_empty()) {
+            self.lockout.user_failed(a);
+        }
         if self.lockout.failed(ip) {
             let summary = format!(
                 "Sign-in from this address locked for {} min after {} failed attempts",

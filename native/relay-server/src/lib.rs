@@ -16,6 +16,7 @@ pub mod accounts;
 pub mod app;
 pub mod captions;
 pub mod gate;
+pub mod harden;
 pub mod modcaps;
 pub mod modulehost;
 pub mod settings_routes;

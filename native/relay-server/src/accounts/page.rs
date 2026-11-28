@@ -143,7 +143,7 @@ impl Accounts {
         Accounts::render(
             &acc,
             "admin.html",
-            json!({"me": me, "module_nav": view.nav, "module_tabs": tabs, "module_scripts": view.scripts, "module_styles": view.styles, "look": look}),
+            json!({"me": me, "module_nav": view.nav, "module_tabs": tabs, "module_scripts": view.scripts, "module_styles": view.styles, "look": look, "hardening": true}),
             200,
         )
     }

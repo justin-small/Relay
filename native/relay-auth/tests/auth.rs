@@ -442,3 +442,70 @@ fn five_failures_lock_an_address_for_ten_minutes() {
     l.clear("1.2.3.4");
     assert!(l.locked_at("1.2.3.4", t0).is_none());
 }
+
+#[test]
+fn a_lockout_survives_a_restart_and_a_clean_sign_in_clears_it_from_disk() {
+    let dir = Dir::new("lockout");
+    let file = dir.0.join("lockouts.json");
+    let l = Lockout::persisted(file.clone());
+    for _ in 0..5 {
+        l.failed("1.2.3.4");
+    }
+    l.failed("9.9.9.9");
+    assert!(l.locked("1.2.3.4").is_some());
+
+    // A new process reads the same file: the address is still locked for about as long as it had left, and the one with a single
+    // failure still has its count.
+    let again = Lockout::persisted(file.clone());
+    let left = again.locked("1.2.3.4").expect("still locked after a restart");
+    assert!(left > Duration::from_secs(590) && left <= lockout::LOCKOUT, "{left:?}");
+    assert!(again.locked("9.9.9.9").is_none());
+    for _ in 0..4 {
+        again.failed("9.9.9.9");
+    }
+    assert!(again.locked("9.9.9.9").is_some(), "the earlier failure was kept: five in all");
+
+    again.clear("1.2.3.4");
+    assert!(Lockout::persisted(file.clone()).locked("1.2.3.4").is_none(), "cleared on disk too");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "owner-only");
+    }
+}
+
+#[test]
+fn an_old_or_damaged_lockout_file_is_an_empty_table() {
+    let dir = Dir::new("lockout-old");
+    let file = dir.0.join("lockouts.json");
+    // Five failures an hour ago: the window is over. And one that is not a number of failures at all.
+    let hour_ago = relay_auth_unix_now() - 3600;
+    std::fs::write(&file, format!(r#"{{"1.2.3.4": [5, {hour_ago}]}}"#)).unwrap();
+    assert!(Lockout::persisted(file.clone()).locked("1.2.3.4").is_none());
+    std::fs::write(&file, "not json").unwrap();
+    assert!(Lockout::persisted(file.clone()).locked("1.2.3.4").is_none());
+    assert!(Lockout::persisted(dir.0.join("missing.json")).locked("1.2.3.4").is_none());
+}
+
+fn relay_auth_unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[test]
+fn an_account_is_locked_by_failures_from_any_address_and_takes_more_than_one_address_does() {
+    let l = Lockout::new();
+    for i in 0..lockout::ACCOUNT_MAX_FAILS {
+        assert!(l.user_locked("Ann").is_none(), "try {i}");
+        // Each try from a different address: no address reaches its own limit.
+        l.failed(&format!("10.0.0.{i}"));
+        assert_eq!(l.user_failed(" ann "), i + 1 == lockout::ACCOUNT_MAX_FAILS, "the name is folded and trimmed");
+    }
+    assert!(l.user_locked("ANN").is_some());
+    assert!(l.user_locked("bob").is_none());
+    assert!(l.locked("10.0.0.1").is_none(), "no single address was locked");
+    let active = l.active();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].0, "user:ann");
+    l.user_clear("ann");
+    assert!(l.user_locked("ann").is_none());
+}

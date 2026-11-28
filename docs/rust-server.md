@@ -650,3 +650,50 @@ which `tidy` (closing up spaces) does not do, in Python either.
   are not ported.
 - Not run against the live Vercel gateway or OpenAI from this Mac, as Python's Scribe session was not either (its wire format is the
   `@ai-sdk/gateway`'s); the tests run the real clients against local HTTP and WebSocket servers, and the session loop against a scripted one.
+
+## Server hardening (#691)
+
+Caddy is gone and nothing sits in front of Relay, so the server limits and filters requests itself. It is built once, in Rust, as
+layers on the axum router of every listener (viewer, panel and each module port): `relay-server/src/harden/`. It is core, not a
+module: nothing in it talks to another product. The Python server keeps what it has until cutover (#665).
+
+| Part | What it does | Where |
+|---|---|---|
+| Body size | `Content-Length` over the cap is a 413 before the route runs; a chunked body is counted on the stream and cut at the cap (the client is told 413). A route that takes files (`upload_prefixes`) has the larger `upload_bytes` | `harden/body.rs`, `layer.rs` |
+| Timeouts | hyper's `header_read_timeout` (also the idle time of a kept-alive connection) and `max_buf_size` for the header size; a body that sends nothing for `body_timeout_s` is cut (408). The TLS handshake keeps its own 10 s | `net/serve.rs`, `body.rs` |
+| Connections | A permit per accepted socket, before any handshake: `conns_per_peer` for one address and `conns_total` for all, across every listener. This computer's own connections are not capped per address, because the tunnel and a reverse proxy open one per client they serve | `harden/conns.rs` |
+| Host | The `Host` must be a name or address Relay knows: loopback, this machine's addresses, its host name, the admin name, the panel certificate's names, the `<name>.local` Relay announces, the names a module that is on adds (`Module::hosts`: remote access adds its tunnel's public host name) and `security.allowed_hosts`. Refreshed with the network every tick. Anything else is a 421 (DNS rebinding); an HTTP/1.0 request with no `Host` passes, because no browser sends one | `harden/hosts.rs` |
+| Origin | A write (anything but GET, HEAD, OPTIONS) and every websocket upgrade that carries an `Origin` must name the page's own authority, or one in `security.allowed_origins`; else 403. A client that sends no `Origin` is not a browser page and passes | `hosts.rs`, `layer.rs` |
+| Rate limits | One table for every listener, a sliding window per class and address: `login` (sign-in forms), `token` (only requests the server answered 401 with a bearer token count), `pairing`, and a `default` for every other route. 429 with `Retry-After` | `harden/rate.rs` |
+| Lock-outs | `relay-auth`'s `Lockout` is kept in `lockouts.json` beside config.json (owner-only), so a restart does not forgive a guesser, and counts per account (20 failures from any addresses) as well as per address (5) | `relay-auth/src/lockout.rs` |
+| Headers | `nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN` and the Permissions-Policy on every port, a refusal included (HSTS stays on the TLS panel) | `layer.rs` |
+| CSP | On every HTML page: `default-src 'self'`, `object-src 'none'`, `frame-ancestors 'self'`, and `script-src 'self'` plus the SHA-256 of each inline `<script>` the page carries (JSON data blocks excluded). An injected script has no hash and does not run. Styles allow `'unsafe-inline'`, because the templates still use `style=` attributes | `harden/csp.rs` |
+| Log | Every refusal (kind, address, path without its query, time) is counted and kept (the last 500). `Accounts` writes its lock-out refusals to the same log | `harden/reject.rs` |
+| Security page | System > Security (`GET /api/admin/security`, `settings.view`, no new permission): which protections are on, the limits in force, who is locked out, the counts and the recent refusals. Read-only | `harden/routes.rs`, `app/static/security.js` |
+
+The limits are config.json's `"security"` object, all optional, read again every tick (a few seconds), clamped so a typo cannot turn a
+protection off: `body_bytes` (1 MiB), `upload_bytes` (512 MiB), `upload_prefixes`, `header_bytes` (16 KiB, at least 8 KiB),
+`header_timeout_s` (10), `body_timeout_s` (30), `conns_per_peer` (128), `conns_total` (2048), `rate` (`{"login": [10, 60], "token": [20, 60],
+"pairing": [20, 60], "default": [1200, 60]}`, count and seconds), `allowed_hosts`, `allowed_origins` and `csp` (true). A Relay reached by
+another name (a tunnel, a port forward) lists that name in `allowed_hosts` and its origin in `allowed_origins`.
+
+**Page flag.** The Security page exists only where the Rust server draws `/admin` (it passes `hardening` to `admin.html`); the Python
+server draws no such page, so the template is unchanged for it and the recorded renders still match.
+
+**Decided.**
+- No Caddy and no signature WAF; limits, allow-lists and strict parsing cover a LAN tool. For a Relay on the internet, put Cloudflare
+  Tunnel plus Access in front (an optional module that runs `cloudflared` is a separate issue).
+- Inline scripts are allowed by hash, not by `'unsafe-inline'`: `crew/join.html`'s one inline `onerror` became a listener, because an
+  inline handler has no hash.
+- An account locks after more failures (20) than an address (5), so a stranger cannot lock someone out with a few tries; the cost is
+  that a determined one still can for ten minutes. The sign-in delay (750 ms a failure) already caps a guesser per address.
+- A request from a loopback peer (the tunnel, a proxy) is counted under the first `X-Forwarded-For` address, as the accounts do, so remote
+  viewers do not share one allowance as `127.0.0.1`.
+- Rate limits are by address in the tower layer. The per-account counts live in `Lockout`, where the username is known; the layer cannot
+  read a form body without buffering it.
+
+**Tests.** `native/relay-server/tests/hardening.rs` sends each bad request to a running listener (oversize and chunked bodies, a slow
+header, a slow body, oversize headers, too many connections, a wrong Host, a cross-site write and websocket, bursts past each limit) and
+waits on the log's own change signal, never a sleep. `tests/test_rust_hardening.py` does the same to the real server in front of the app
+and then loads the panel, the crew pages, the viewer pages and the overlay in a browser, requiring no CSP violation and that an
+injected script does not run.

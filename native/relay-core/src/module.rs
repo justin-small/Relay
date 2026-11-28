@@ -330,6 +330,12 @@ pub trait Module: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Names, besides this machine's own, that clients reach Relay by because of this module (a tunnel's public host name). The server's
+    /// `Host` check answers them while the module is on (#691); `settings` is its cleaned settings.
+    fn hosts(&self, _settings: &Value) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The pages it adds to the admin panel. The server lists them in the sidebar only while the module is on, and only to
     /// someone who holds the page's permission.
     fn admin_pages(&self) -> &'static [AdminPage] {

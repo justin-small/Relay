@@ -83,3 +83,75 @@ quickcheck! {
         label.starts_with("relay-") && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     }
 }
+
+// ------------------------------------------------------------------------------------------------ hardening (#691)
+
+mod hardening {
+    use quickcheck::quickcheck;
+    use relay_server::harden::csp::{hash, inline_scripts, policy};
+    use relay_server::harden::hosts::{host_of, origin_ok};
+    use relay_server::harden::{Class, Limits, Rate};
+    use serde_json::{json, Value};
+
+    quickcheck! {
+        fn a_host_header_reads_the_same_whatever_its_case_port_or_dot(name: String, port: u16) -> bool {
+            let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+            if name.is_empty() {
+                return true;
+            }
+            let plain = host_of(&name);
+            host_of(&format!("{}:{port}", name.to_uppercase())) == plain && host_of(&format!("{name}.")) == plain && host_of(&plain) == plain
+        }
+
+        fn any_host_header_reads_without_panic_and_never_keeps_a_port_or_brackets(s: String) -> bool {
+            let h = host_of(&s);
+            !h.starts_with('[') && !h.ends_with('.')
+        }
+
+        fn a_page_is_always_its_own_origin_and_never_another_hosts(host: String, other: String) -> bool {
+            let host: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+            let other: String = other.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+            if host.is_empty() || other.is_empty() || host.eq_ignore_ascii_case(&other) {
+                return true;
+            }
+            origin_ok(&format!("https://{host}"), &host, &[]) && !origin_ok(&format!("https://{other}"), &host, &[])
+        }
+
+        fn an_origin_that_is_not_http_or_https_is_never_ok(scheme: String, host: String) -> bool {
+            let scheme: String = scheme.chars().filter(char::is_ascii_alphabetic).collect();
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+                return true;
+            }
+            !origin_ok(&format!("{scheme}://{host}"), &host, std::slice::from_ref(&host))
+        }
+
+        fn finding_inline_scripts_never_panics_and_returns_slices_of_the_page(html: String) -> bool {
+            inline_scripts(&html).iter().all(|s| html.contains(*s))
+        }
+
+        fn every_inline_script_a_page_carries_is_named_in_its_policy(body: String) -> bool {
+            let body: String = body.chars().filter(|c| !matches!(c, '<' | '>')).collect();
+            let html = format!("<p>x</p><script>{body}</script>");
+            let found = inline_scripts(&html);
+            found == vec![body.as_str()] && policy(&found).contains(&hash(&body))
+        }
+
+        fn limits_read_from_any_json_never_panic_and_never_fall_below_their_floors(raw: String) -> bool {
+            let value: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            let l = Limits::read(&value);
+            l.header_bytes >= 8 * 1024 && l.body_bytes >= 1 && Class::ALL.iter().all(|c| l.rate(*c).count >= 1 && l.rate(*c).window.as_secs() >= 1)
+        }
+
+        fn a_zero_or_wrong_typed_limit_is_the_default(n: i64) -> bool {
+            let d = Limits::default();
+            let wrong = json!({"body_bytes": 0, "conns_total": "none", "rate": {"login": [0, 0], "default": "many"}, "header_timeout_s": n.min(0)});
+            let l = Limits::read(&wrong);
+            l.body_bytes == d.body_bytes && l.conns_total == d.conns_total && l.login == d.login && l.default == d.default && l.header_timeout == d.header_timeout
+        }
+    }
+
+    #[test]
+    fn a_rate_is_a_count_and_a_window() {
+        assert_eq!(Rate::new(3, 60).window.as_secs(), 60);
+    }
+}
