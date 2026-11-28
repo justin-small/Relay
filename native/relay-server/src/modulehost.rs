@@ -52,6 +52,19 @@ impl Authorizer for AccountsAuthorizer {
         })
     }
 
+    fn caller<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<relay_core::access::Caller>> {
+        Box::pin(async move {
+            let c = self.0.caller(&request.headers, request.extensions.get::<Conn>().cloned(), None).await.ok()?;
+            Some(relay_core::access::Caller {
+                id: c.user.id,
+                username: c.user.username.clone(),
+                name: c.user.name.clone(),
+                role: c.user.role.clone(),
+                permissions: c.user.permissions(),
+            })
+        })
+    }
+
     fn record<'a>(&'a self, action: &'a str, summary: &'a str, target: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.0.record_system(action, summary, target).await })
     }

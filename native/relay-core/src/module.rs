@@ -224,6 +224,11 @@ impl Host {
     }
 
     /// The name of whoever made `request`, for a module's own history (`None` when nobody is known).
+    /// The signed-in account behind a request, or `None` (`request.state.user`).
+    pub async fn caller(&self, request: &axum::http::request::Parts) -> Option<crate::access::Caller> {
+        self.authorizer()?.caller(request).await
+    }
+
     pub async fn who(&self, request: &axum::http::request::Parts) -> Option<String> {
         self.authorizer()?.who(request).await
     }

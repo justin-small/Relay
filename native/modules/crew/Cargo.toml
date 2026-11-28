@@ -1,0 +1,26 @@
+[package]
+name = "relay-module-crew"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Crew app (#226, ported in #683): an installable page for the crew, signed in with a Relay account, with people and roles, check-in, Wi-Fi devices, call times, checklists, resources, notifications and chat."
+
+[lib]
+name = "relay_module_crew"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query"] }
+http-body-util = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }

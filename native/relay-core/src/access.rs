@@ -25,6 +25,28 @@ pub struct Permission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer(pub std::net::IpAddr);
 
+/// Who made a request, as a module that keeps a person's own rows needs to know them: the account and everything its role may do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub id: i64,
+    pub username: String,
+    /// The display name, else empty.
+    pub name: String,
+    pub role: String,
+    pub permissions: std::collections::BTreeSet<String>,
+}
+
+impl Caller {
+    pub fn can(&self, permission: &str) -> bool {
+        self.permissions.contains(permission)
+    }
+
+    /// The name to show: the display name, else the username.
+    pub fn shown(&self) -> &str {
+        if self.name.is_empty() { &self.username } else { &self.name }
+    }
+}
+
 pub trait Authorizer: Send + Sync + 'static {
     /// Is the caller of this request signed in (or holding an API token) with `permission`? `Err` is the response to send.
     fn require<'a>(&'a self, request: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>>;
@@ -37,6 +59,11 @@ pub trait Authorizer: Send + Sync + 'static {
     /// The name of whoever made `request` (their display name, else their username), for a module that puts it in its own history. `None` when it is
     /// not known; the default knows nobody.
     fn who<'a>(&'a self, _request: &'a Parts) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// The signed-in account behind `request` (cookie or API token), or `None`. The default knows nobody.
+    fn caller<'a>(&'a self, _request: &'a Parts) -> BoxFuture<'a, Option<Caller>> {
         Box::pin(async { None })
     }
 

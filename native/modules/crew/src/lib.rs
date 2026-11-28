@@ -1,0 +1,194 @@
+//! Crew app (#226; ported from `app/modules/crew` in #683): an installable page for the people who serve, signed in with a Relay account. Crew are ordinary
+//! users made by an admin; what the page shows follows the permissions their role holds. It is served only on the HTTPS operator port, because a service
+//! worker, the microphone and web push need a secure context.
+//!
+//! A module (#157): switched on and off at run time; while off it adds no route, tab, link or background task.
+//!
+//! Ported so far: the settings, people and roles, check-in and Wi-Fi devices. Call times, notifications, chat, checklists and resources follow.
+
+// axum's `Response` is the error half of route helpers: the shape of the Python it ports.
+#![allow(clippy::result_large_err)]
+
+pub const KEY: &str = "crew";
+
+pub mod checkin;
+pub mod devices;
+pub mod people;
+pub mod routes;
+pub mod settings;
+pub mod similar;
+pub mod store;
+pub mod web;
+
+use std::sync::{Arc, OnceLock};
+
+use axum::Router;
+use relay_core::future::BoxFuture;
+use relay_core::{AdminPage, AppError, CrewTab, Health, HealthState, Host, Listener, Manifest, Module, Permission, UserPage};
+use serde_json::Value;
+use sqlx::SqlitePool;
+
+pub const MANIFEST: Manifest = Manifest {
+    id: "crew",
+    name: "Crew app",
+    version: "1.11.0",
+    summary: "An installable page for the crew, signed in with a Relay account, that shows the plan and hosts the other crew features. Served over HTTPS on this network only.",
+    settings_key: KEY,
+    guide: "https://github.com/justin-small/relay#crew-app",
+    uses: &["planning_center", "unifi"],
+    route_prefixes: &["/api/admin/crew", "/crew", "/crew-join"],
+    renamed_from: "",
+    section: "Crew",
+};
+
+pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: "crew.use", label: "Open the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.view", label: "See how the crew page is set up", group: "Crew app", min_role: "viewer" },
+    Permission { id: "crew.manage", label: "Change the crew page's name and what it shows", group: "Crew app", min_role: "admin" },
+    Permission { id: "crew.page", label: "Notify the crew and see who has read it", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.chat", label: "Use the crew team chat", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.checkin", label: "Check in at the church from the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.checklist", label: "Tick your position's checklists on the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.checklist_edit", label: "Write checklists for every position and name team leads", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.resources", label: "See your position's resources on the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.resources_edit", label: "Add resources for every position", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.activity", label: "See who did what on the crew page", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.nosound", label: "Run the \"No sound?\" check from the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.moderate", label: "Read every role channel and delete anyone's chat message", group: "Crew app", min_role: "operator" },
+];
+
+const PAGES: &[AdminPage] = &[AdminPage {
+    id: "crew",
+    title: "Crew app",
+    template: "admin.html",
+    icon: r##"<circle cx="6" cy="5" r="2.5"/><circle cx="11.5" cy="6" r="2"/><path d="M1.5 13c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M10 9.2c2.5-.3 4.5.9 4.5 3.8"/>"##,
+    permission: "",
+    tab_of: "",
+}];
+
+const TABS: &[CrewTab] = &[
+    CrewTab { id: "chat", title: "Chat", template: "chat.html", permission: "crew.chat" },
+    CrewTab { id: "checklists", title: "Checklists", template: "checklists.html", permission: "crew.checklist" },
+    CrewTab { id: "resources", title: "Resources", template: "resources.html", permission: "crew.resources" },
+    CrewTab { id: "activity", title: "Activity", template: "activity.html", permission: "crew.activity" },
+    CrewTab { id: "nosound", title: "No sound?", template: "nosound.html", permission: "crew.nosound" },
+];
+
+const USER_PAGES: &[UserPage] = &[UserPage { title: "Crew", path: "/crew", permission: "crew.use", note: "The plan and your team's tools" }];
+
+/// What the routes share once the module is attached.
+#[derive(Clone)]
+pub struct Ctx {
+    pub host: Host,
+    pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
+}
+
+#[derive(Default)]
+pub struct Crew {
+    ctx: OnceLock<Ctx>,
+}
+
+impl Crew {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Module for Crew {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+
+    fn defaults(&self) -> Value {
+        settings::defaults()
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        PERMISSIONS
+    }
+
+    fn clean(&self, raw: &Value) -> Value {
+        settings::clean(raw)
+    }
+
+    fn admin_pages(&self) -> &'static [AdminPage] {
+        PAGES
+    }
+
+    fn admin_scripts(&self) -> &'static [&'static str] {
+        &["crewadmin.js"]
+    }
+
+    fn admin_styles(&self) -> &'static [&'static str] {
+        &["crewadmin.css"]
+    }
+
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        TABS
+    }
+
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["chat.js", "checklists.js", "resources.js", "activity.js", "nosound.js"]
+    }
+
+    fn user_pages(&self) -> &'static [UserPage] {
+        USER_PAGES
+    }
+
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &["/crew"]
+    }
+
+    fn geolocation_pages(&self) -> &'static [&'static str] {
+        &["/crew"]
+    }
+
+    fn listeners(&self) -> Vec<Listener> {
+        // Phones join on the crew network: the plain-HTTP page the QR code points at (#236).
+        vec![Listener { name: "join", label: "the crew join page", port_setting: "join_port", default_port: settings::JOIN_PORT, prefixes: &["/crew-join"], traffic: "crew" }]
+    }
+
+    fn routes(&self) -> Router {
+        match self.ctx.get() {
+            Some(c) => routes::router(c.clone()),
+            None => Router::new(),
+        }
+    }
+
+    fn attach(&self, host: &Host) {
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default() });
+    }
+
+    fn detach(&self, host: &Host) {
+        host.withdraw_all(MANIFEST.id);
+    }
+
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return Ok(()) };
+            let Some(pool) = host.using::<SqlitePool>(relay_core::screens::DB) else {
+                tracing::warn!("crew: there is no database, so the crew page cannot keep anything");
+                return Ok(());
+            };
+            if let Err(e) = store::migrate(&pool).await {
+                tracing::warn!("crew: its tables could not be made: {e}");
+                return Ok(());
+            }
+            *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                c.host.withdraw_all(MANIFEST.id);
+            }
+        })
+    }
+
+    fn health(&self) -> Health {
+        Health::new(HealthState::Ok, "The crew page is at /crew on the HTTPS port")
+    }
+}
