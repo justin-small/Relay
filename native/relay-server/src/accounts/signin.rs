@@ -68,7 +68,7 @@ impl Accounts {
         let f = form(&body);
         let username = field(&f, "username", 100);
         let password = f.get("password").cloned().unwrap_or_default();
-        if let Some(left) = acc.lockout.locked(&who.ip) {
+        if let Some(left) = acc.locked_for(&who.ip, Some(&username), "/admin/login") {
             tracing::warn!("Admin login from {} refused, locked for {}s", who.ip, left.as_secs());
             return Accounts::login_page(&acc, &who, &lockout::sentence(left), 429, &username, true, None).await;
         }
@@ -83,7 +83,7 @@ impl Accounts {
                 let named = acc.auth.get_by_username(&username).await.ok().flatten();
                 Accounts::audit_failed(&acc, &who, r, named.as_ref(), "password", "").await;
                 if r == Refusal::BadLogin {
-                    acc.fail(&who.ip).await;
+                    acc.fail(&who.ip, Some(&username)).await;
                 }
                 return Accounts::login_page(&acc, &who, r.message(), r.status(), &username, true, None).await;
             }
@@ -93,6 +93,7 @@ impl Accounts {
         match acc.auth.start_session(&user, "password", None, who.user_agent()).await {
             Ok(s) => {
                 acc.lockout.clear(&who.ip);
+                acc.lockout.user_clear(&user.username);
                 signed_in(&who, &s, home_for(&user))
             }
             Err(e) => failure(e),
@@ -105,7 +106,8 @@ impl Accounts {
         let f = form(&body);
         let raw = f.get("user_id").map(String::as_str).unwrap_or("");
         let uid: i64 = if raw.is_ascii() && !raw.is_empty() && raw.len() < 10 && raw.bytes().all(|b| b.is_ascii_digit()) { raw.parse().unwrap_or(-1) } else { -1 };
-        if let Some(left) = acc.lockout.locked(&who.ip) {
+        let pin_account = format!("#{uid}");
+        if let Some(left) = acc.locked_for(&who.ip, Some(&pin_account), "/admin/login/pin") {
             return Accounts::login_page(&acc, &who, &lockout::sentence(left), 429, "", false, Some(uid)).await;
         }
         let device = match acc.auth.device_for(&who.cookie(DEVICE_COOKIE)).await {
@@ -119,7 +121,7 @@ impl Accounts {
                 let named = if uid > 0 { acc.auth.get_user(uid).await.ok().flatten() } else { None };
                 Accounts::audit_failed(&acc, &who, r, named.as_ref(), "PIN", device.as_ref().map_or("", |d| d.name.as_str())).await;
                 if matches!(r, Refusal::WrongPin | Refusal::PinCleared) {
-                    acc.fail(&who.ip).await;
+                    acc.fail(&who.ip, Some(&pin_account)).await;
                 }
                 // Without a trusted device there is no picker to go back to: the password form, with the sentence.
                 return Accounts::login_page(&acc, &who, r.message(), r.status(), "", r == Refusal::NoDevice, Some(uid)).await;
@@ -133,6 +135,7 @@ impl Accounts {
         match acc.auth.start_session(&user, "pin", Some(device.id), who.user_agent()).await {
             Ok(s) => {
                 acc.lockout.clear(&who.ip);
+                acc.lockout.user_clear(&pin_account);
                 signed_in(&who, &s, home_for(&user))
             }
             Err(e) => failure(e),
@@ -149,7 +152,7 @@ impl Accounts {
             Ok(None) => return see_other("/admin"),
             Err(e) => return failure(e),
         };
-        if let Some(left) = acc.lockout.locked(&who.ip) {
+        if let Some(left) = acc.locked_for(&who.ip, Some(&user.username), "/admin/password") {
             return Accounts::password_page(&acc, &lockout::sentence(left), 429, again);
         }
         let (current, new, confirm) = (f.get("current").cloned().unwrap_or_default(), f.get("new").cloned().unwrap_or_default(), f.get("confirm").cloned().unwrap_or_default());
@@ -163,7 +166,7 @@ impl Accounts {
             }
             Err(Error::Refused(r)) => {
                 if r == Refusal::WrongPassword {
-                    acc.fail(&who.ip).await;
+                    acc.fail(&who.ip, Some(&user.username)).await;
                 }
                 Accounts::password_page(&acc, r.message(), r.status(), again)
             }

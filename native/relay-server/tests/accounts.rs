@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -171,6 +172,74 @@ async fn five_failures_lock_the_address_and_only_the_fifth_is_audited() {
     assert_eq!(ok.status, StatusCode::SEE_OTHER, "another address is unaffected");
     let locked = s.auth.search_audit(relay_auth::Search { kind: Some("auth.locked"), ..Default::default() }).await.unwrap();
     assert_eq!(locked.entries.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_is_logged_and_the_lockout_survives_a_restart() {
+    let s = site("lockfile").await;
+    s.user("boss", "owner", false).await;
+    let log = Arc::new(relay_server::harden::Rejections::default());
+    s.acc.set_rejections(Arc::clone(&log));
+    for _ in 0..5 {
+        s.form("/admin/login", "", &[("username", "boss"), ("password", secret("wrong"))], "10.9.9.9:1").await;
+    }
+    assert_eq!(log.count(relay_server::harden::Why::Lockout), 0, "failures are not refusals; the lock-out is");
+    let refused = s.form("/admin/login", "", &[("username", "boss"), ("password", secret("good"))], "10.9.9.9:1").await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(log.count(relay_server::harden::Why::Lockout), 1);
+    assert_eq!(log.describe(10)["recent"][0]["path"], "/admin/login");
+
+    // The server starts again: the same folder, a new `Accounts`. The address is still locked, and the sign-in still refused.
+    let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
+    let restarted = Accounts::with_fail_delay(s.auth.clone(), Pages::new(&app_dir), s.dir.join("config.json"), Duration::ZERO);
+    assert!(restarted.locked("10.9.9.9").is_some(), "a restart does not forgive a guesser");
+    assert!(restarted.locked("10.9.9.8").is_none());
+    assert_eq!(restarted.lockouts().iter().filter(|(who, _)| who == "10.9.9.9").count(), 1);
+}
+
+#[tokio::test]
+async fn an_account_guessed_at_from_many_addresses_is_locked_though_no_address_is() {
+    let s = site("acct").await;
+    s.user("boss", "owner", false).await;
+    for i in 0..relay_auth::lockout::ACCOUNT_MAX_FAILS {
+        let r = s.form("/admin/login", "", &[("username", "boss"), ("password", secret("wrong"))], &format!("10.8.0.{i}:1")).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "try {i}");
+    }
+    let r = s.form("/admin/login", "", &[("username", "Boss"), ("password", secret("good"))], "10.8.1.1:1").await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "a fresh address cannot sign in to a locked account");
+    assert!(s.acc.lockouts().iter().any(|(who, _)| who == "user:boss"));
+    let other = s.form("/admin/login", "", &[("username", "someone"), ("password", secret("wrong"))], "10.8.1.1:1").await;
+    assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS, "another account is not held");
+}
+
+#[tokio::test]
+async fn the_security_page_data_is_for_those_who_may_view_settings() {
+    let s = site("secpage").await;
+    s.user("boss", "owner", false).await;
+    s.user("member", "member", false).await;
+    let hard = relay_server::harden::Hardening::new(relay_server::harden::Limits::default());
+    hard.hosts.set(["relay.test".to_owned()]);
+    hard.rejections.record(relay_server::harden::Why::BadHost, "10.0.0.7", "/admin?token=secret");
+    let router = s.router.clone().merge(relay_server::harden::routes::routes(Arc::clone(&hard), s.acc.clone()));
+    let ask = |cookie: String| {
+        let router = router.clone();
+        async move {
+            let mut req = Request::builder().uri("/api/admin/security").header("cookie", cookie).body(Body::empty()).unwrap();
+            req.extensions_mut().insert(Conn { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            (status, serde_json::from_slice::<Value>(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+        }
+    };
+    assert_eq!(ask(String::new()).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask(s.sign_in("member").await).await.0, StatusCode::FORBIDDEN);
+    let (status, page) = ask(s.sign_in("boss").await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["protections"].as_array().unwrap().iter().all(|p| p["on"] == true), "{page}");
+    assert_eq!(page["limits"]["rate"]["login"], json!({"count": 10, "seconds": 60}));
+    assert!(page["hosts"].as_array().unwrap().iter().any(|h| h == "relay.test"));
+    assert_eq!(page["rejections"]["total"], 1);
+    assert_eq!(page["rejections"]["recent"][0]["path"], "/admin", "the query, where a token may be, is never kept");
 }
 
 #[tokio::test]

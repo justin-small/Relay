@@ -35,7 +35,7 @@
   [hidden] { display: none !important; }
 </style></head><body><main>
 <header>
-  <img src="/crew-join/mark.svg" alt="" onerror="this.remove()">
+  <img id="mark" src="/crew-join/mark.svg" alt="">
   <h1>Join {{ app_name }}</h1>
   <p>The plan, your checklist, team chat and intercom on your phone. This page only works on the church Wi-Fi.</p>
 </header>
@@ -83,6 +83,9 @@
 </main>
 <script>
   (function () {                       // pick the phone's own steps; the buttons switch them
+    // The mark is a nicety: if it does not load, it is taken away (an inline onerror would not run under the page's policy).
+    var mark = document.getElementById('mark');
+    if (mark) mark.addEventListener('error', function () { mark.remove(); });
     var android = /Android/i.test(navigator.userAgent);
     function show(os) {
       document.querySelectorAll('[data-os]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.os === os)); });

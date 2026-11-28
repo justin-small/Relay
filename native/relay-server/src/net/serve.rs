@@ -17,7 +17,7 @@ use axum::middleware::from_fn_with_state;
 use axum::Router;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -26,6 +26,8 @@ use tower::ServiceExt;
 
 use crate::forward::{self, Conn, Upstream};
 use crate::gate::{gate, GateState, Kind, Prefixes};
+use crate::harden::layer::{guard, GuardState};
+use crate::harden::{Hardening, Limits, Why};
 use crate::listen::{self, LOOPBACK};
 use crate::netinfo::Port;
 use crate::netroute::{self, Policy, Resolved};
@@ -95,6 +97,7 @@ pub struct Server {
     prefixes: Arc<RwLock<Prefixes>>,
     tls: Mutex<Option<Arc<rustls::ServerConfig>>>,
     groups: Mutex<Vec<Group>>,
+    hard: Arc<Hardening>,
 }
 
 impl Server {
@@ -106,7 +109,18 @@ impl Server {
             prefixes: Arc::new(RwLock::new(Prefixes::default())),
             tls: Mutex::new(None),
             groups: Mutex::new(Vec::new()),
+            hard: Hardening::new(Limits::default()),
         }
+    }
+
+    /// The limits, Host list and refusal log every listener shares (#691). Set before any listener is opened.
+    pub fn with_hardening(mut self, hard: Arc<Hardening>) -> Self {
+        self.hard = hard;
+        self
+    }
+
+    pub fn hardening(&self) -> Arc<Hardening> {
+        Arc::clone(&self.hard)
     }
 
     /// The route prefixes that tell the listeners apart.
@@ -137,7 +151,10 @@ impl Server {
             }
             None => routes.fallback(|| async { forward::nothing_here() }),
         };
-        routes.layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate))
+        // The gate is inside, so the request layer sees every request first and puts its headers on the gate's 404 too.
+        routes
+            .layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate))
+            .layer(from_fn_with_state(GuardState { hard: Arc::clone(&self.hard) }, guard))
     }
 
     fn serve(&self, spec: &Spec, sock: std::net::TcpListener, port: u16) -> Result<JoinHandle<()>, String> {
@@ -148,7 +165,7 @@ impl Server {
         } else {
             None
         };
-        Ok(tokio::spawn(accept_loop(listener, self.router(&spec.kind), acceptor, port)))
+        Ok(tokio::spawn(accept_loop(listener, self.router(&spec.kind), acceptor, port, Arc::clone(&self.hard))))
     }
 
     /// Open every socket of a listener. An error is a plain sentence; nothing is left open then.
@@ -258,7 +275,7 @@ impl Server {
     }
 }
 
-async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAcceptor>, local_port: u16) {
+async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAcceptor>, local_port: u16, hard: Arc<Hardening>) {
     loop {
         let (sock, peer) = match listener.accept().await {
             Ok(pair) => pair,
@@ -268,26 +285,50 @@ async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAccep
                 continue;
             }
         };
+        let limits = hard.limits();
+        // Taken before any handshake and held until the connection ends, so a client that never speaks still counts.
+        // This computer's own connections are not capped per address: a tunnel or a reverse proxy opens one for every client it serves.
+        let per_peer = if peer.ip().is_loopback() { usize::MAX } else { limits.conns_per_peer };
+        let Some(permit) = hard.conns.admit(peer.ip(), per_peer, limits.conns_total) else {
+            hard.rejections.record(Why::TooManyConnections, &peer.ip().to_string(), "");
+            continue;
+        };
         let _ = sock.set_nodelay(true);
-        let (router, tls) = (router.clone(), tls.clone());
+        let (router, tls, hard) = (router.clone(), tls.clone(), Arc::clone(&hard));
         tokio::spawn(async move {
+            let _permit = permit;
             let conn = Conn { peer, local_port, secure: tls.is_some() };
+            let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&served);
             let svc = service_fn(move |req: hyper::Request<Incoming>| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut req = req.map(Body::new);
                 req.extensions_mut().insert(conn);
                 req.extensions_mut().insert(relay_core::access::Peer(conn.peer.ip()));
                 let router = router.clone();
                 async move { Ok::<_, Infallible>(router.oneshot(req).await.unwrap_or_else(|e| match e {})) }
             });
-            let builder = auto::Builder::new(TokioExecutor::new());
-            match tls {
-                Some(acceptor) => {
-                    if let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(sock)).await {
-                        let _ = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc).await;
-                    }
-                }
-                None => {
-                    let _ = builder.serve_connection_with_upgrades(TokioIo::new(sock), svc).await;
+            let mut builder = auto::Builder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(limits.header_timeout)
+                .max_buf_size(limits.header_bytes);
+            let result = match tls {
+                Some(acceptor) => match tokio::time::timeout(HANDSHAKE, acceptor.accept(sock)).await {
+                    Ok(Ok(stream)) => builder.serve_connection_with_upgrades(TokioIo::new(stream), svc).await,
+                    _ => return,
+                },
+                None => builder.serve_connection_with_upgrades(TokioIo::new(sock), svc).await,
+            };
+            // A client that never finished its first request line and headers, or sent more than the cap, is a refusal; an idle
+            // kept-alive connection that timed out after real requests is only a connection that ended.
+            if let Err(e) = result {
+                let hyper_err = e.downcast_ref::<hyper::Error>();
+                let slow = hyper_err.is_some_and(|h| h.is_timeout()) && served.load(std::sync::atomic::Ordering::Relaxed) == 0;
+                let big = hyper_err.is_some_and(|h| h.is_parse_too_large());
+                if slow || big {
+                    hard.rejections.record(Why::SlowHeader, &conn.peer.ip().to_string(), "");
                 }
             }
         });

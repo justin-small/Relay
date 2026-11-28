@@ -179,6 +179,11 @@ impl Module for RemoteAccess {
         Value::Object(m)
     }
 
+    /// The public name the tunnel serves this install at: requests through it carry it as their `Host`.
+    fn hosts(&self, settings: &Value) -> Vec<String> {
+        service::url(settings).strip_prefix("https://").map(|h| vec![h.to_owned()]).unwrap_or_default()
+    }
+
     fn clean(&self, raw: &Value) -> Value {
         let text = |k: &str| raw.get(k).and_then(Value::as_str).map_or_else(String::new, |s| s.trim().to_owned());
         let mut out: Map<String, Value> = FIELDS.iter().map(|k| ((*k).to_owned(), json!(text(k)))).collect();

@@ -208,6 +208,19 @@ impl Registry {
         out
     }
 
+    /// The extra host names of the modules that are on (`Module::hosts`).
+    pub fn hosts(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for module in &self.modules {
+            let m = module.manifest();
+            if self.enabled(m.id) {
+                let settings = module.clean(&self.config.settings(m.settings_key).unwrap_or_else(|| module.defaults()));
+                out.extend(module.hosts(&settings));
+            }
+        }
+        out
+    }
+
     /// Every path prefix a module serves only on a listener of its own, whether the module is on or not.
     pub fn listener_prefixes(&self) -> Vec<String> {
         self.modules.iter().flat_map(|m| m.listeners()).flat_map(|l| l.prefixes.iter().map(|p| (*p).to_owned())).collect()
