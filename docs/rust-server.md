@@ -76,16 +76,33 @@ only modules that are on, and a user sees a tab or link only with its permission
 
 ### Crew (#683)
 
-`native/modules/crew` is ported in slices and the server mounts it only with `RELAY_RUST_CREW` set, so an install that has run Python keeps all of
-`/crew` in the app until every route is in Rust. Ported: the settings (`crew` in config.json, read unchanged), people and roles, check-in, a person's
-Wi-Fi devices (each a part of a core device), checklists with team leads, call times (the pager looks every five seconds; never late, once per
-occasion), stored notifications with each person's confirm token, and the public manifest, service worker and offline page. Not yet: sending the
-web push itself (needs a VAPID signing crate), a call time aimed at a named schedule (its windows are not expanded in Rust core), chat, resources, the activity trail, the plan and booth-off routes, the crew page,
-join page and their templates, and accepting a Planning Center spelling (it renames the account, which only core's accounts can do).
+`native/modules/crew` is the whole Crew module: the settings (`crew` in config.json, read unchanged), people and roles with the matching to Planning Center
+(and accepting its spelling of a name), check-in by network, geofence or Wi-Fi, a person's devices (each a part of a core device), checklists and team leads,
+resources (files kept under `crew/resources/` by their content, links and embeds), call times (a pager looks every five seconds; never late, once per
+occasion, aimed at the plan's service times, a weekday and clock time or a named schedule), notifications with a confirm link for each person and web push
+on the schedule (VAPID and aes128gcm on `ring`, byte for byte what Python sent), team chat over server-sent events with quiet notifications, the activity
+trail, the plan, booth-off and "No sound?", the manifest, service worker, offline page, crew page, join page and a notification's own page. Its tables are
+Python's migrations, applied under the namespace `crew`.
 
-What it needed from core, now there: `Authorizer::caller` (`Host::caller`: the account id, name and permissions behind a request), the plan link's
-`LinkTrack.team`, `times` and `zone`, and the crew's own `person_links` and `directory_items` tables made on a Rust-only install (as core's
-migrations 0006 and 0007). Its tables are Python's migrations, applied under the namespace `crew`.
+The server mounts it only with `RELAY_RUST_CREW` set. The Python app's own crew module then leaves its pager off (`rust_owns_crew`), so a call time or a
+push is never sent twice. Drop the gate (one line in `relay-server/src/modules.rs`) once the Rust server is the only program.
+
+What it needed from core, now there:
+
+| Capability | What for |
+|---|---|
+| `Module::crew_tabs`, `user_pages`, `crew_scripts`, `crew_styles`, `panel_prefixes`, `geolocation_pages` and the registry's `user_nav`, `crew_nav` | the crew page's tabs and the home page's links |
+| `Host::caller`, `user_can`, `rename_user`, `audit_search` (on `Authorizer`) | the account behind a request, another account's permissions, renaming one, the activity trail |
+| `core.pages` (`PagesCap`) | the sign-in gate and templates for a page of the module's own, the navs, the admin port and the certificate |
+| `core.secrets` (`SecretsCap`) | the notification key, sealed in relay.db for its purpose (`crew:vapid-key`) |
+| `users.signed_out` event | an open chat ends when its person signs out everywhere |
+| `plan.rundown_now` (`RundownNow`), `LinkTrack.team`, `times`, `zone` | the plan on the page, who serves today, when a call time is due |
+| `core.capture` (`CaptureCap`) | whether capture is running and the "No sound?" walk, asked of the app while the engine is still there (`GET /api/internal/front/capture`) |
+| `unifi.presence` (`PresenceCap`) | who is on the network, for Wi-Fi check-in; offered by a network-controller module once one is in Rust |
+| `crew.notify` (`CrewNotify`) | another module notifies chosen accounts (the audio mixers' watchdog, #150) |
+
+Not here: a named schedule that a plan's service times add to (`plan_times`) is not expanded, and Crew's registration of a part with core's phones list
+(`describe_core`) is not shown on that list.
 
 ### Admin pages (#719)
 
