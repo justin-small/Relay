@@ -3084,6 +3084,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-blackmagic"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "relay-module-crew"
 version = "0.1.0"
 dependencies = [
@@ -3346,6 +3361,7 @@ dependencies = [
  "relay-captions",
  "relay-config",
  "relay-core",
+ "relay-module-blackmagic",
  "relay-module-crew",
  "relay-module-dante",
  "relay-module-ndi",
