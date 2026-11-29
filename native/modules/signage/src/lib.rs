@@ -190,6 +190,11 @@ impl Module for Signage {
             }
             host.provide(MANIFEST.id, relay_core::caps::SIGNAGE_CONTENT, Arc::new(relay_core::caps::ContentCap(Arc::new(content::Content(Arc::clone(&service))))));
             host.provide(MANIFEST.id, relay_core::caps::SIGNAGE_CONTROL, Arc::new(relay_core::caps::ControlCap(Arc::new(content::Control(Arc::clone(&service))))));
+            let users = Arc::clone(&service);
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::SCHEDULE_USERS_PREFIX, MANIFEST.id), Arc::new(relay_core::caps::ScheduleUsers(Box::new(move |named: String| {
+                let service = Arc::clone(&users);
+                Box::pin(async move { service.store.schedule_users(&named).await.unwrap_or_default() })
+            }))));
             let shutdown = host.shutdown.clone();
             let handle = tokio::spawn(async move {
                 loop {

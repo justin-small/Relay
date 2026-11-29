@@ -430,8 +430,9 @@ Two choices where Python asks something outside the crate:
 - **Choices that come from outside.** The audio sources modules registered, and the channels a route button joins, are not known here, so
   those select fields are marked `"open"` and keep any plain string; Python would reset an unknown one to the default.
 - **Schedules** are read as stored. The US zones' daylight-saving rule (since 2007) is in `schedules.rs`; a spring-forward time that does not
-  exist moves to the next minute that does, and a repeated fall-back time takes the first, as Python's `localize` does. A schedule that
-  adds the Planning Center plan's service times has only its own windows checked until that module is ported (#661).
+  exist moves to the next minute that does, and a repeated fall-back time takes the first, as Python's `localize` does. The windows
+  the engine's scheduler runs on (`occurrences`, `windows`, `current_window`, `next_window`) are there too (#723); a schedule that adds the
+  Planning Center plan's service times gets them from the module's `plan` capability.
 
 **The board routes are not mounted.** `/api/admin/boards*`, `/board/<id>` and its data and press routes stay in the app, because each
 needs something that is Python-only until #661: the widgets modules offer (lighting cues, ProPresenter follow), and the live state of the
@@ -559,7 +560,7 @@ reader panic is "could not be read". Reading runs off the request's thread.
   providing it, answers "No connected helper can do 'propresenter'" as Python does with no helper paired. The `Helpers` trait is what the port provides.
 - `gear.propresenter` (the network map's list of the ProPresenter computers) and the `Module.network_changed` / `test` hooks: the Rust trait has no such
   hooks yet. A changed network port is picked up on the next reconnect.
-- `scheduler.manual_start` on the `capture-start` tag: the schedule is not in Rust; the stream starts, and a schedule that wants it stopped will say so.
+- `capture-start` and `capture-stop` tell the scheduler (`manual_start`, `manual_stop`) as the Start and Stop buttons do (#723): a stop inside a scheduled window holds that window.
 - Health detail is a fixed sentence: "Connected" has no version or computer name; an error is "ProPresenter is not answering".
 - Not run against a real ProPresenter. The fake is a real HTTP server that models what the live-test notes record (chunked stream, missed pushes, heartbeats,
   one unknown stream path failing the whole request, playlists found by exact name), and the Python tests' scenarios are ported onto it.
@@ -667,7 +668,7 @@ switch says so and the app keeps captions. Without the switch nothing changes.
   (every field checked before any is saved) and its sentences. A changed lane, language or `realtime` block calls `Captions::restart`;
   `stream_captions` calls `apply_parts`; the AI models page and the keys call `apply_ai`, which moves the translator only; a saved blocklist is
   written, applied to the hub and reported (`blocklist_report`) in the same answer; a changed time zone is set in the captions' clock and wakes the
-  app's scheduler (`/api/internal/scheduler/poke`). The `config` it answers is the app's own `config.redacted()` (`/api/internal/config/redacted`,
+  scheduler (#723). The `config` it answers is the app's own `config.redacted()` (`/api/internal/config/redacted`,
   so each module still shows its own view of its settings), or this server's when the app does not answer. `GET /api/admin/ai` and
   `GET /api/admin/ai/models` (Vercel's catalogue, kept an hour, a failed fetch keeps the last list) are the server's too. Hand-editing
   `blocklist.txt` still reloads it (`watch_blocklist`, as the app's `_watch_blocklist`); nothing else polls config.json.
@@ -683,12 +684,35 @@ which `tidy` (closing up spaces) does not do, in Python either.
 
 - The Python modules that follow Start (OBS, REAPER, ProPresenter and the rest) are told `stream.started` and `stream.stopped` through
   `/api/internal/stream/announce`, and what they add to the pages (pills, health) is read from `/api/internal/captions/outside`. They are ported by #661.
-- **Python's own schedule still starts Python's pipeline** (`app/scheduler.py` calls Python's stream): leave the schedule off in the app while
-  captions run here, or both open the audio. The scheduler is not in #659's list.
+- **The schedule that starts and stops the stream** is the server's (#723, below). Start the app with `RELAY_RUST_CAPTIONS=1` as well, so its own
+  scheduler stands down; without it both open the audio.
 - The audio input is a bus lane, so a card that is not on the bus cannot be captioned here; Python's PortAudio source and the `lane` source
   are not ported.
 - Not run against the live Vercel gateway or OpenAI from this Mac, as Python's Scribe session was not either (its wire format is the
   `@ai-sdk/gateway`'s); the tests run the real clients against local HTTP and WebSocket servers, and the session loop against a scripted one.
+
+## The scheduler (#723)
+
+`relay-server/src/scheduler.rs` is `app/scheduler.py`; the windows it runs on are `relay_core::schedules` (`occurrences`, `windows`, `current_window`,
+`next_window` and `fmt_instant` of `app/schedules.py`, with the US daylight-saving rule). It ticks every 5 seconds, reading `engine_schedules`,
+`schedules` and `timezone` from config.json each time (the file is re-read when it changes), and starts and stops the captions engine's stream:
+a window that opens starts it, one that ends stops what the scheduler started, a Stop pressed inside a window holds that window (`manual_stop`
+from the Stop button and the `capture-stop` tag) until a Start (`manual_start`), a session started by hand outside any window is never stopped, and
+a schedule changed under a live session releases it to the operator. A start the engine refuses (no key, no audio) is retried on the next tick;
+in rehearsal mode (`RELAY_DEMO=1`) a scheduled start is skipped. The hold is in memory only, as in Python.
+
+- **The status** (`status.schedule` on the admin status, as `scheduler.status()` was) is built here, and `/api/internal/captions/outside` no
+  longer carries `schedule`. It is pushed on the admin stream when what it shows changes (the active schedule, who started the session, the hold, the
+  next start and stop).
+- **Planning Center service times** a schedule adds (`plan_times`) come from the module's `plan` capability while it is on (`PlanCap::times`). With
+  the Planning Center module still in Python, a schedule has only its own windows here.
+- **The app's scheduler stands down** with `RELAY_RUST_CAPTIONS=1` in the app's environment (its tick returns at once), and
+  `/api/internal/scheduler/poke` is gone: a saved time zone calls the server's own scheduler.
+- **The Schedules page's routes are the server's too** (`schedules_routes.rs`): `GET`, `POST`, `PUT` and `DELETE /api/admin/schedules*` behind
+  `schedules.view` and `schedules.manage`, with `app/schedules.py`'s checks and sentences (`relay_core::schedules::validate`) and the audit entries
+  the app's table wrote. A save is written to config.json and the scheduler looks again at once. "Used by" is the engine, the boards, each module
+  that offers `schedules.used.<module>` (`ScheduleUsers`; signage, crew and NDI do) and the app's own modules (`/api/internal/schedules/used`),
+  each line once; a schedule that is used is refused with a 409. A date is read as `YYYY-MM-DD` only (Python 3.11's `fromisoformat` also takes `20261122`).
 
 ## Server hardening (#691)
 

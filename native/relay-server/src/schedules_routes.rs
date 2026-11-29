@@ -1,0 +1,247 @@
+//! The Schedules page's routes (#723): `app/main.py`'s `/api/admin/schedules` (list, create, change, delete), with the checks of
+//! `relay_core::schedules` and the sentences of `app/schedules.py`. A change is saved to config.json and the scheduler looks again at once.
+//!
+//! "Used by" is asked of everything that can pick a schedule: the engine and the boards (read here from the settings), each Rust module
+//! that offers `schedules.used.<module>`, and the app, for the modules that are still its own (`/api/internal/schedules/used`).
+
+// axum's `Response` is the error half of every helper here (the answer to send instead), as in captions.rs.
+#![allow(clippy::result_large_err)]
+
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use relay_core::caps::{ScheduleUsers, SCHEDULE_USERS_PREFIX};
+use relay_core::schedules::{self, REF_PREFIX, US_TIMEZONES};
+use serde_json::{json, Map, Value};
+
+use crate::accounts::detail;
+use crate::captions::{guard, Api, Ext};
+
+fn now() -> i64 {
+    relay_captions::clock::wall() as i64
+}
+
+fn refusal(key: &str) -> Response {
+    (StatusCode::BAD_REQUEST, axum::Json(json!({"error": schedules::message(key)}))).into_response()
+}
+
+/// Everything that picks schedule `sid`: `[{"where": "Signage", "what": "Lobby slot"}]`, each once.
+pub async fn used_by(api: &Api, cfg: &Value, sid: &str) -> Vec<Value> {
+    let want = format!("{REF_PREFIX}{sid}");
+    let mut out: Vec<Value> = Vec::new();
+    if cfg["engine_schedules"].as_array().is_some_and(|a| a.iter().any(|r| r.as_str() == Some(&want))) {
+        out.push(json!({"where": "Engine", "what": "Starts and stops live captions"}));
+    }
+    for b in cfg["boards"].as_array().into_iter().flatten() {
+        for (i, r) in b["rotation"]["schedule"].as_array().into_iter().flatten().enumerate() {
+            if r["schedule"].as_str() == Some(&want) {
+                out.push(json!({"where": "Boards", "what": format!("{}: schedule row {}", b["name"].as_str().unwrap_or(""), i + 1)}));
+            }
+        }
+    }
+    if let Some(host) = &api.host {
+        let mut offers = host.using_all::<ScheduleUsers>(SCHEDULE_USERS_PREFIX);
+        offers.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, offer) in offers {
+            out.extend((offer.0)(want.clone()).await);
+        }
+    }
+    if let Some(app) = &api.app {
+        if let Ok(Value::Array(theirs)) = app.post("/api/internal/schedules/used", &json!({"ref": want})).await {
+            out.extend(theirs);
+        }
+    }
+    let mut seen = Vec::new();
+    out.retain(|u| {
+        let key = (u["where"].to_string(), u["what"].to_string());
+        !seen.contains(&key) && {
+            seen.push(key);
+            true
+        }
+    });
+    out
+}
+
+/// The list the page edits (`Scheduler.listing`).
+pub async fn listing(api: &Api) -> Value {
+    let at = now();
+    let cfg = api.settings.get_value();
+    let tz = schedules::clean_zone(cfg["timezone"].as_str().unwrap_or("")).to_owned();
+    let mut items = Vec::new();
+    let mut plan_on = false;
+    for s in cfg["schedules"].as_array().into_iter().flatten() {
+        let sid = s["id"].as_str().unwrap_or("");
+        let mut on = s.clone();
+        on["enabled"] = Value::Bool(true);
+        let (nxt, live, has_plan) = api.scheduler.with_plan(|plan| (schedules::next_window(std::slice::from_ref(&on), at, &tz, plan), schedules::is_open(s, at, &tz, plan), plan.is_some()));
+        plan_on = has_plan;
+        let mut item: Map<String, Value> = s.as_object().cloned().unwrap_or_default();
+        let windows: Vec<Value> = s["windows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|w| {
+                let mut w = w.as_object().cloned().unwrap_or_default();
+                let (summary, from, to) = (schedules::window_summary(&Value::Object(w.clone())), schedules::fmt_date(w.get("start_date").and_then(Value::as_str).unwrap_or("")), schedules::fmt_date(w.get("end_date").and_then(Value::as_str).unwrap_or("")));
+                w.extend([("summary".to_owned(), json!(summary)), ("start_date_us".to_owned(), json!(from)), ("end_date_us".to_owned(), json!(to))]);
+                Value::Object(w)
+            })
+            .collect();
+        let rf = format!("{REF_PREFIX}{sid}");
+        item.extend([
+            ("ref".to_owned(), json!(rf)),
+            ("summary".to_owned(), json!(schedules::summary(s))),
+            ("windows".to_owned(), json!(windows)),
+            ("expired".to_owned(), json!(schedules::is_expired(s, at, &tz))),
+            ("live".to_owned(), json!(live)),
+            ("next_start".to_owned(), nxt.map_or(Value::Null, |n| json!(schedules::fmt_instant(n.start, &tz)))),
+            ("engine".to_owned(), json!(cfg["engine_schedules"].as_array().is_some_and(|a| a.iter().any(|r| r.as_str() == Some(&rf))))),
+            ("used_by".to_owned(), json!(used_by(api, &cfg, sid).await)),
+        ]);
+        items.push(Value::Object(item));
+    }
+    if cfg["schedules"].as_array().is_none_or(Vec::is_empty) {
+        plan_on = api.scheduler.with_plan(|plan| plan.is_some());
+    }
+    json!({
+        "schedules": items,
+        "timezone": tz,
+        "timezones": US_TIMEZONES.iter().map(|(z, l)| json!({"id": z, "label": l})).collect::<Vec<_>>(),
+        "plan_times": plan_on,
+        "status": api.scheduler.status(),
+    })
+}
+
+/// Save the list (and the engine's picks), look again, tell the admin pages, and give the list back.
+async fn save(api: &Api, items: Vec<Value>, engine_refs: Option<Vec<Value>>) -> Response {
+    let mut updates = json!({"schedules": items});
+    if let Some(refs) = engine_refs {
+        updates["engine_schedules"] = json!(refs);
+    }
+    let settings = std::sync::Arc::clone(&api.settings);
+    if !matches!(tokio::task::spawn_blocking(move || settings.save_checked(&updates)).await, Ok(Ok(_))) {
+        return detail(500, "The settings could not be saved.");
+    }
+    api.scheduler.poke().await;
+    api.captions.push_status();
+    axum::Json(listing(api).await).into_response()
+}
+
+/// The engine's picked schedules after a save, with `sid` in or out as the payload's `engine` says (unchanged when it does not say).
+fn engine_refs(cfg: &Value, sid: &str, payload: &Value) -> Vec<Value> {
+    let want = format!("{REF_PREFIX}{sid}");
+    let mut refs: Vec<Value> = cfg["engine_schedules"].as_array().cloned().unwrap_or_default();
+    let was = refs.iter().any(|r| r.as_str() == Some(&want));
+    refs.retain(|r| r.as_str() != Some(&want));
+    let on = match payload.get("engine") {
+        None => was,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Null) => false,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    };
+    if on {
+        refs.push(json!(want));
+    }
+    refs
+}
+
+async fn body_of(req: Request) -> Result<Value, Response> {
+    let raw = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap_or_default();
+    match serde_json::from_slice::<Value>(&raw) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        _ => Err(detail(422, "That request is not valid.")),
+    }
+}
+
+fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    format!("{:08x}", std::collections::hash_map::RandomState::new().build_hasher().finish() as u32)
+}
+
+pub async fn list(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    if let Err(r) = guard(&api, conn, req.headers(), "schedules.view").await {
+        return r;
+    }
+    axum::Json(listing(&api).await).into_response()
+}
+
+pub async fn create(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    let who = match guard(&api, conn, req.headers(), "schedules.manage").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let payload = match body_of(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let cfg = api.settings.get_value();
+    let mut items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
+    let mut bare = payload.clone();
+    if let Some(o) = bare.as_object_mut() {
+        o.remove("id");
+    }
+    let mut made = match schedules::validate(&bare, None, new_id) {
+        Ok(v) => v,
+        Err(key) => return refusal(key),
+    };
+    while items.iter().any(|s| s["id"] == made["id"]) {
+        made["id"] = json!(new_id());
+    }
+    let refs = engine_refs(&cfg, made["id"].as_str().unwrap_or(""), &payload);
+    items.push(made);
+    let answer = save(&api, items, Some(refs)).await;
+    if answer.status().is_success() {
+        api.acc.record(&who, "schedules.create", "Added a schedule", "", None).await;
+    }
+    answer
+}
+
+pub async fn update(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, req: Request) -> Response {
+    let who = match guard(&api, conn, req.headers(), "schedules.manage").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let payload = match body_of(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let cfg = api.settings.get_value();
+    let mut items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
+    let Some(at) = items.iter().position(|s| s["id"].as_str() == Some(&sid)) else { return detail(404, "unknown schedule") };
+    items[at] = match schedules::validate(&payload, Some(&sid), new_id) {
+        Ok(v) => v,
+        Err(key) => return refusal(key),
+    };
+    let refs = engine_refs(&cfg, &sid, &payload);
+    let answer = save(&api, items, Some(refs)).await;
+    if answer.status().is_success() {
+        api.acc.record(&who, "schedules.change", "Changed a schedule", &sid, None).await;
+    }
+    answer
+}
+
+pub async fn remove(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, req: Request) -> Response {
+    let who = match guard(&api, conn, req.headers(), "schedules.manage").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let cfg = api.settings.get_value();
+    let items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
+    let kept: Vec<Value> = items.iter().filter(|s| s["id"].as_str() != Some(&sid)).cloned().collect();
+    if kept.len() == items.len() {
+        return detail(404, "unknown schedule");
+    }
+    // A schedule something still picks is not deleted out from under it: the page lists where it is used.
+    let users = used_by(&api, &cfg, &sid).await;
+    if !users.is_empty() {
+        return (StatusCode::CONFLICT, axum::Json(json!({"error": schedules::message("in_use"), "used_by": users}))).into_response();
+    }
+    let answer = save(&api, kept, None).await;
+    if answer.status().is_success() {
+        api.acc.record(&who, "schedules.delete", "Deleted a schedule", &sid, None).await;
+    }
+    answer
+}

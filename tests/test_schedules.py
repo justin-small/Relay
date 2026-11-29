@@ -258,6 +258,19 @@ check("starts again at 5 PM", fake.starts, 2)
 tick(local(2026, 9, 27, 19, 0))
 check("stops at 7 PM", fake.running, False)
 
+print("\nthe Rust server's schedule (#723)")
+fake.running, fake.starts = False, 0
+os.environ["RELAY_RUST_CAPTIONS"] = "1"
+try:
+    tick(local(2026, 9, 27, 10, 30))
+    check("with the Rust server running the stream, this process starts nothing in an open window", (fake.running, fake.starts), (False, 0))
+finally:
+    os.environ.pop("RELAY_RUST_CAPTIONS", None)
+tick(local(2026, 9, 27, 10, 30))
+check("and on its own it still does", (fake.running, fake.starts), (True, 1))
+fake.running = False
+run.owned_until = None
+
 print("\nmanual override")
 fake.running = False
 tick(local(2026, 9, 30, 20, 1))
