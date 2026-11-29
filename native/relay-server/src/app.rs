@@ -216,6 +216,7 @@ impl App {
                 let auth_pool_show = auth.pool().clone();
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
                 accounts.set_rejections(Arc::clone(&hard.rejections));
+                accounts.set_host(host.clone());
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 provide_core(&host, &auth_pool, &opts);
                 if let Some(front) = &front {
@@ -299,7 +300,11 @@ impl App {
                 }
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone(), upstream: upstream.clone() });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
-                routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(accounts));
+                routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
+                // Phones: only when asked, until the intercom (a part held in Python) is ported and its part can be described from here.
+                if std::env::var_os("RELAY_RUST_PHONES").is_some() {
+                    routes = routes.merge(crate::accounts::phone_routes(accounts));
+                }
             }
             Err(e) => tracing::error!("accounts are served by the app behind this server, not by it: {e}"),
         }

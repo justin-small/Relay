@@ -205,3 +205,163 @@ impl Auth {
         if n == 0 { Err(Refusal::NotFound.into()) } else { Ok(()) }
     }
 }
+
+// -- phones (app/devices.py): every core device with its owner, for the Phones page ---------------------------------
+
+/// A phone change that cannot be made (`devices.REFUSALS`, word for word).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneRefusal {
+    Name,
+    NoDevice,
+    MergeSelf,
+    MergeUser,
+}
+
+impl PhoneRefusal {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::NoDevice => "no_device",
+            Self::MergeSelf => "merge_self",
+            Self::MergeUser => "merge_user",
+        }
+    }
+
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Name => "Give the phone a name.",
+            Self::NoDevice => "That phone does not exist.",
+            Self::MergeSelf => "Choose another phone to join it with.",
+            Self::MergeUser => "Only one person's phones can be joined together.",
+        }
+    }
+
+    pub const fn status(self) -> u16 {
+        if matches!(self, Self::NoDevice) { 404 } else { 400 }
+    }
+}
+
+/// One core device: what the phones list shows before the modules add their parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phone {
+    pub id: i64,
+    pub user_id: i64,
+    pub user: String,
+    pub name: String,
+    pub platform: String,
+    pub last_seen: Option<String>,
+    pub created: String,
+    /// It holds a sign-in part (a trusted device).
+    pub pin_sign_in: bool,
+    /// Its owner is signed in with a password in this browser (a session of theirs with the same user agent).
+    pub signed_in: bool,
+}
+
+const PHONES: &str = "select d.id, d.user_id, u.name as user, d.name, d.platform, d.last_seen, d.created_at as created, \
+    exists (select 1 from trusted_devices t where t.device_id = d.id) as pin_sign_in, \
+    (d.user_agent != '' and exists (select 1 from sessions s where s.user_id = d.user_id and s.user_agent = d.user_agent and s.expires_at > ?)) as signed_in \
+    from devices d join users u on u.id = d.user_id";
+
+fn phone(r: &SqliteRow) -> Phone {
+    Phone {
+        id: r.get("id"),
+        user_id: r.get("user_id"),
+        user: r.get("user"),
+        name: r.get("name"),
+        platform: r.get("platform"),
+        last_seen: r.get("last_seen"),
+        created: r.get("created"),
+        pin_sign_in: r.get::<i64, _>("pin_sign_in") != 0,
+        signed_in: r.get::<i64, _>("signed_in") != 0,
+    }
+}
+
+/// `Ok(Err(why))` is a refusal; `Err` is the database.
+pub type Phoned<T> = Result<std::result::Result<T, PhoneRefusal>>;
+
+impl Auth {
+    /// Every device (or one user's), by owner, then most recently seen.
+    pub async fn list_phones(&self, user_id: Option<i64>) -> Result<Vec<Phone>> {
+        let filter = if user_id.is_some() { " where d.user_id = ?" } else { "" };
+        let sql = format!("{PHONES}{filter} order by lower(u.name), coalesce(d.last_seen, d.created_at) desc, d.id");
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(now());
+        if let Some(u) = user_id {
+            q = q.bind(u);
+        }
+        Ok(q.fetch_all(&self.pool).await?.iter().map(phone).collect())
+    }
+
+    async fn phone_of(&self, id: i64, user_id: Option<i64>) -> Result<Option<Phone>> {
+        Ok(self.list_phones(user_id).await?.into_iter().find(|p| p.id == id))
+    }
+
+    pub async fn rename_phone(&self, id: i64, name: &str, user_id: Option<i64>) -> Phoned<()> {
+        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(Err(PhoneRefusal::Name));
+        }
+        let n = sqlx::query("update devices set name = ? where id = ? and (? is null or user_id = ?)")
+            .bind(name)
+            .bind(id)
+            .bind(user_id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        Ok(if n == 0 { Err(PhoneRefusal::NoDevice) } else { Ok(()) })
+    }
+
+    /// Forget a phone: its sign-in trust, the owner's password sessions from the same browser, then the device and every part row (the foreign keys
+    /// cascade). Returns the phone, or `None` when there is none (or it is not `user_id`'s).
+    pub async fn revoke_phone(&self, id: i64, user_id: Option<i64>) -> Result<Option<Phone>> {
+        let Some(row) = self.phone_of(id, user_id).await? else { return Ok(None) };
+        let ua: String = sqlx::query_scalar("select user_agent from devices where id = ?").bind(id).fetch_one(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("delete from trusted_devices where device_id = ?").bind(id).execute(&mut *tx).await?;
+        if !ua.is_empty() {
+            sqlx::query("delete from sessions where user_id = ? and user_agent = ?").bind(row.user_id).bind(&ua).execute(&mut *tx).await?;
+        }
+        sqlx::query("delete from devices where id = ?").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Some(row))
+    }
+
+    /// Join `other` into `keep`: its parts become the keeper's and `other` goes. Both must be one person's.
+    pub async fn merge_phones(&self, keep: i64, other: i64, user_id: Option<i64>) -> Phoned<()> {
+        if keep == other {
+            return Ok(Err(PhoneRefusal::MergeSelf));
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut rows = Vec::new();
+        for id in [keep, other] {
+            rows.push(sqlx::query("select user_id, user_agent, last_seen from devices where id = ?").bind(id).fetch_optional(&mut *tx).await?);
+        }
+        let (Some(a), Some(b)) = (&rows[0], &rows[1]) else { return Ok(Err(PhoneRefusal::NoDevice)) };
+        let (ua, ub): (i64, i64) = (a.get("user_id"), b.get("user_id"));
+        if user_id.is_some_and(|u| ua != u || ub != u) {
+            return Ok(Err(PhoneRefusal::NoDevice));
+        }
+        if ua != ub {
+            return Ok(Err(PhoneRefusal::MergeUser));
+        }
+        for t in part_tables(&mut tx).await? {
+            // `t` is a table name read from sqlite_master, never text from a request
+            sqlx::query(sqlx::AssertSqlSafe(format!("update \"{}\" set device_id = ? where device_id = ?", t.replace('"', "\"\""))))
+                .bind(keep)
+                .bind(other)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let seen: String = b.get::<Option<String>, _>("last_seen").unwrap_or_default();
+        sqlx::query("update devices set user_agent = case when user_agent = '' then ? else user_agent end, last_seen = nullif(max(coalesce(last_seen, ''), ?), '') where id = ?")
+            .bind(b.get::<String, _>("user_agent"))
+            .bind(seen)
+            .bind(keep)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("delete from devices where id = ?").bind(other).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Ok(()))
+    }
+}

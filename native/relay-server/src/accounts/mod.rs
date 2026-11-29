@@ -42,9 +42,11 @@ mod admin;
 mod audit;
 mod me;
 mod page;
+mod phones;
 mod request;
 mod signin;
 
+pub use phones::routes as phone_routes;
 pub use page::{merge as merge_admin, route as admin_route, shell_view, Shell};
 pub(crate) use request::detail;
 use request::{failure, Need, Who};
@@ -70,6 +72,8 @@ pub struct Accounts {
     fail_delay: std::time::Duration,
     /// Where a refused sign-in is written for the Security page (#691); unset until the server hands it over.
     rejections: std::sync::OnceLock<Arc<crate::harden::Rejections>>,
+    /// The modules, which hold the parts of a phone (`devices.part.<kind>`); unset until the server hands it over.
+    host: std::sync::OnceLock<relay_core::Host>,
 }
 
 pub type Shared = Arc<Accounts>;
@@ -92,7 +96,7 @@ impl Accounts {
             Some(dir) => Lockout::persisted(dir.join("lockouts.json")),
             None => Lockout::new(),
         };
-        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new() })
+        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new(), host: std::sync::OnceLock::new() })
     }
 
     /// Hand over the refusal log, so a sign-in refused for a lock-out shows on the Security page.

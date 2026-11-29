@@ -289,7 +289,7 @@ handler; `AUDIT_ROUTES` stays in Python until the routes it names are ported.
 
 **Not here.** First-run setup (`/admin/setup`, `/admin/import`) stays with Python: it stores the OpenAI key as a sealed secret, which
 is #656. The pages (`/admin`, `/home`, the sign-in form) arrive with the settings and modules they list. Preferences are read (for `/me`)
-but written by Python. Phones (`/api/admin/phones`) wait for the modules that hold a phone's other parts.
+but written by Python. Phones (`/api/admin/phones*`, `/api/admin/me/phones*`) are built (`accounts/phones.rs`, `relay-auth` `Phone`) and read each module's `devices.part.<kind>`, but are served only with `RELAY_RUST_PHONES` set: a part held by a Python module (the intercom) cannot be described from here yet.
 
 **The check.** `native/relay-auth/tests/auth.rs` (the rules of `test_users.py` and `test_audit.py`, a database the Python server made in
 `tests/fixtures/python-made.db`, scrypt and argon2id) and `native/relay-server/tests/accounts.rs` (the routes of `test_auth.py`). The
