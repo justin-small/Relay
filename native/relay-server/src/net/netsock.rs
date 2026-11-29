@@ -200,6 +200,9 @@ impl Router for RoutedNet {
         if o.broadcast {
             sock.set_broadcast(true).map_err(|_| in_use())?;
         }
+        if o.recv_buffer > 0 {
+            let _ = sock.set_recv_buffer_size(o.recv_buffer);
+        }
         // An unrouted UDP socket is always bound (an unbound one has no address on Windows).
         let local = if pinned(&r) {
             pin(&sock, &r, p.as_ref())?;

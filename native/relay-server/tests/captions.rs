@@ -663,6 +663,19 @@ async fn a_scheduled_window_starts_the_stream_shows_in_the_status_and_stops_it_a
 }
 
 #[tokio::test]
+async fn the_scheduler_says_whether_a_window_is_open_now_for_the_modules_that_follow_it() {
+    let s = site("schedopen", config(false), vec![]).await;
+    let t = now();
+    assert!(!s.scheduler.window_open(), "no schedule picked: nothing is open");
+    pick(&s, vec![open_around("later", "Later", t + 7200)]);
+    assert!(!s.scheduler.window_open(), "a window that has not begun is not open");
+    pick(&s, vec![open_around("sun", "Sunday service", t)]);
+    assert!(s.scheduler.window_open(), "inside a picked window");
+    s.scheduler.manual_stop();
+    assert!(s.scheduler.window_open(), "a window the operator stopped inside is still the schedule's, held or not");
+}
+
+#[tokio::test]
 async fn pressing_stop_inside_a_window_holds_it_and_pressing_start_releases_the_hold() {
     let s = site("schedhold", config(false), vec![]).await;
     let op = s.cookie("pat", "admin").await;

@@ -148,3 +148,19 @@ async fn audio_channels_are_listed_and_a_merged_ref_still_works() {
     assert_eq!(list.by_ref(&piano).map(|c| c.reference), Some(vox.clone()), "the merged-away ref names the channel it went into");
     assert_eq!(list.audio().len(), 1);
 }
+
+#[test]
+fn a_module_asks_whether_any_source_says_the_stream_is_on_air() {
+    use relay_core::caps::{StreamBoard, StreamEntry};
+    let status = Arc::new(relay_server::status::StreamStatus::new());
+    let board = relay_server::modcaps::StreamBoardForModules(Arc::clone(&status));
+    assert!(!board.on_air(), "no source: not on air");
+    let entry = |on_air| StreamEntry { label: "OBS".into(), on_air, health: "ok".into(), live_since: None, detail: String::new() };
+    board.publish("obs", entry(Some(false))).unwrap();
+    board.publish("youtube", entry(None)).unwrap();
+    assert!(!board.on_air(), "off air and unknown are not on air");
+    board.publish("youtube", entry(Some(true))).unwrap();
+    assert!(board.on_air(), "any source on air");
+    board.clear("youtube");
+    assert!(!board.on_air(), "cleared with its module");
+}

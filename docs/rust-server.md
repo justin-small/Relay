@@ -652,6 +652,44 @@ read by nobody until it does.
 rate requests and takes both write formats (the 0x3010 packet and the 0x3410 page), a heartbeat sender, a box that pushes meters, and an mDNS responder that
 announces a device, so a whole scan runs. The six Python test files' scenarios are ported onto them, along with the byte-for-byte captures of real packets.
 
+### REAPER (#669)
+
+`native/modules/reaper` (`relay-module-reaper`) is `app/modules/reaper`: one UDP socket per REAPER computer (up to four) speaking REAPER's OSC control surface, to
+start and stop recording with the service, drop a named marker for each song and stage message, run any REAPER action, arm and mute tracks, and warn when no track
+is armed, an expected one is not, or an armed one goes silent. It depends on `relay-core` only. Settings are read and cleaned as Python does (`machines`; nothing is
+secret), so an existing `config.json` loads unchanged, and the admin page, its script, its styles and its permissions are Python's, unchanged.
+
+| Python | Rust (`modules/reaper/src/`) |
+|---|---|
+| `osc.py` | `osc.rs`: encode and decode OSC 1.0 (int32, float32, string; bundles opened to a depth of four). Written from the protocol, not copied: `reaper-rs` binds REAPER's C++ extension API, which Relay's network control does not need |
+| `client.py` | `client.rs`: the `Link`, a UDP socket from `Host::net()` for the `reaper` class (bound to 127.0.0.1 when REAPER is on this computer) and the state REAPER reports |
+| `service.py` `Machine` | `machine.rs`: auto-record, the checks, the alarm, the snapshot |
+| `service.py` `Service`, `clean_*` | `service.rs` and `settings.rs` |
+| `routes.py`, `__init__.py` board widgets | `routes.rs`; `lib.rs` for the manifest, the widgets and the hooks |
+
+**What core now offers modules** (by name, `relay_core::caps`): `StreamBoard::on_air` (any source on the stream status says on air), `core.schedule_open` (a window of the
+schedules picked for the engine is open now) and `core.stream_running` (Start is pressed), both provided while the captions engine and its scheduler run here
+(`--rust-captions`); the event `alerts.message_sent` (a stage message was sent, while alerts run here, `--rust-show`); `UdpOptions::recv_buffer`, because a refresh
+is a burst of about 3,000 messages and Python asked for 4 MB. REAPER offers `tag.action.reaper` (a slide tag's `reaper=`), `reaper.recording` (what core's
+`control_recording` asks for: `record`, `stop`, `marker`, `action`, with where it came from, written to the audit log), `gear.reaper` and `board.widgets.reaper`, all
+only while it is on, and listens for `presentation.up` and `alerts.message_sent`.
+
+**What changed and why.**
+
+- Opening a computer's socket (which looks its name up) happens in the computer's own task, so the module is on at once; a taken listen port is tried again every
+  5 s, as before. A name that cannot be found now says so ("Could not find studio.local.") where Python said the port was taken.
+- Health detail is a fixed sentence, so it says which kind of problem the worst computer has; the sentence with the track names is on the admin page, from the
+  snapshot, as before.
+- **The app's REAPER module and this one are both on until the Python one is removed**, as OBS's and Dante's are: a computer's listen port can be held by only
+  one, so whichever starts first holds it and the other shows "UDP port N ... is already in use" and tries again. Switch the module off in the app's config (or
+  stop the app) when the Rust server is to record.
+- A fresh tokio socket is not writable until the driver has seen it, so `open` waits for that once and sends are then `try_send_to`: sent once and never retried.
+
+**Not here.** The "REC" pill (the trait has no pills yet), board button presses (the Rust boards have no press hook: the widgets are offered and `Service::board_press`
+is written and tested, to be wired when they do), `Module.test` and `network_changed` (the trait has none yet: a changed network port is picked up when the module
+or a computer's settings are next restarted). Not run against a real REAPER from this Mac; the fake is a real UDP socket that answers as the stock pattern file
+does, and the Python tests' scenarios are ported onto it.
+
 ### NDI (#658)
 
 `native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It is the

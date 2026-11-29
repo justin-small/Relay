@@ -277,6 +277,10 @@ impl relay_core::caps::StreamBoard for StreamBoardForModules {
     fn clear(&self, source: &str) {
         self.0.clear(source);
     }
+
+    fn on_air(&self) -> bool {
+        self.0.entries(true).iter().any(|e| e["on_air"] == serde_json::Value::Bool(true))
+    }
 }
 
 /// The operator's alert buttons, as a module that raises one needs them.

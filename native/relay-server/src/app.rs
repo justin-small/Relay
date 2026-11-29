@@ -264,6 +264,13 @@ impl App {
                         api.panels.set_on_timers_change(Box::new(move || told.announce(relay_core::caps::PANEL_TIMERS_CHANGED, "")));
                         let staged = host.clone();
                         api.alerts.set_on_stage(Some(Box::new(move |id, text| staged.announce(relay_core::caps::ALERT_STAGE, &json!({"id": id, "text": text}).to_string()))));
+                        // A stage message sent: a module that marks it (REAPER) hears it with no import.
+                        let messaged = host.clone();
+                        api.alerts.add_listener("modules", Box::new(move |d| {
+                            if d["event"] == "message.sent" {
+                                messaged.announce(relay_core::caps::MESSAGE_SENT, d["text"].as_str().unwrap_or(""));
+                            }
+                        }));
                         crate::tagacts::provide_show(&host, &api);
                         show_api = Some(Arc::clone(&api));
                         // With captions here too, `/stream` is the captions' (it hands the alert feed on).
@@ -293,6 +300,10 @@ impl App {
                                 host: Some(host.clone()),
                             });
                             crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                            // What a module that records with the service (REAPER) follows: Start and the engine's schedule windows.
+                            let (engine, scheduler) = (Arc::clone(&api.captions), Arc::clone(&api.scheduler));
+                            host.provide("core", relay_core::caps::STREAM_RUNNING, Arc::new(relay_core::caps::StreamRunningCap(Box::new(move || engine.running()))));
+                            host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(move || scheduler.window_open()))));
                             routes = routes.merge(crate::captions::routes(api));
                         }
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),
