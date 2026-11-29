@@ -1,0 +1,25 @@
+[package]
+name = "relay-module-blackmagic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Blackmagic (#243, ported in #670): ATEM switchers (tally, cut, take, fade, macros), HyperDeck recorders and Videohub routers, found on the network, over Blackmagic's own protocols."
+
+[lib]
+name = "relay_module_blackmagic"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+http-body-util = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }

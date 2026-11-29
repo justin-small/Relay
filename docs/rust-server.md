@@ -690,6 +690,51 @@ is written and tested, to be wired when they do), `Module.test` and `network_cha
 or a computer's settings are next restarted). Not run against a real REAPER from this Mac; the fake is a real UDP socket that answers as the stock pattern file
 does, and the Python tests' scenarios are ported onto it.
 
+### Blackmagic (#670)
+
+`native/modules/blackmagic` (`relay-module-blackmagic`) is `app/modules/blackmagic`: up to 16 devices of three kinds, each with its own connection and status. An
+ATEM switcher over its UDP protocol (tally on the camera screens; cut, auto, fade to black, program and preview, downstream keys, macros), a HyperDeck over its
+text protocol (record, stop, play, the clip and the time left) and a Videohub over its text protocol (routes, labels, locks, saved presets). It finds Blackmagic gear
+on the network (mDNS, and a probe of the subnet when asked) and follows a device whose address changed by its unique id. It depends on `relay-core` only. Settings are
+read and cleaned as Python does (`devices`, `cables`; nothing is secret), so an existing `config.json` loads unchanged, and the admin page, its scripts, its styles
+and its permissions are Python's, unchanged.
+
+| Python | Rust (`modules/blackmagic/src/`) |
+|---|---|
+| `atem_protocol.py`, `atem_client.py` | `atem.rs`: the packets and commands as pure functions, and the client (in-order acknowledgement, holding what arrives early, reliable sends resent until acknowledged, a new session after a quiet spell), over a `Host::net()` UDP socket for the `blackmagic` class. Written from the protocol, not copied |
+| `textclient.py`, `hyperdeck.py`, `videohub.py` | `textlink.rs` (one TCP connection, a growing wait after a drop, a ping, a quiet link cut) and the two `Wire` state machines in `hyperdeck.rs` and `videohub.rs`, which read bytes and say what to send, so they are tested with no socket |
+| `discovery.py` | `discovery.rs`: the mDNS wire format and the sorting of what answered, the search itself and the subnet probe (the probe's networks are the /24 of each of this computer's addresses, or of the routed port's) |
+| `drawings.py` | `drawings.rs`: both faces of each device and its connectors |
+| `service.py`, `routes.py`, `__init__.py` | `service.rs`, `routes.rs`, `lib.rs` and `settings.rs` |
+
+**What core now offers modules**: the name `gear.blackmagic` (`relay_core::caps::GEAR_BLACKMAGIC`), a `GearFeed` provided while the module is on: its devices for the network
+map, and the connectors and video channels of each connected one. A switcher's tally goes to `core.tally` when a server holds it.
+
+**Settings kept where Python moves them from.** Python keeps a device's name, model, drawing and place on core's gear, its connector notes on ports, its cables as core
+cables and a Videohub's presets as core routes. The Rust server has none of those registries, so it keeps all of them in `config.json` in the form Python reads
+before it moves them (the same one Python reads when its database is down): a Python app started on the same folder moves them over by itself, and a device the
+Rust server saved reads the same in both. A cable's id is a short string, not a number.
+
+**What changed and why.**
+
+- **Health detail is a fixed sentence** ("All devices connected", "Some devices cannot be reached"), not the names and errors, because `Health::detail` is a `&'static str`.
+  The page shows each device's error itself.
+- **Gear ports and channels name no gear id** (`gear` is `null`): core's gear registry is Python's. The page's route editor (`relayUI.routeEditor`) reads core routes
+  by gear id, so while the Rust server runs it shows nothing; the page's own routing table and the `videohub/route` route work as before.
+- **No core routes.** `routes.blackmagic` (a core route is applied to a Videohub output) and the rename flow's `gear.blackmagic` hooks are Python's; the Rust server has
+  no routes or rename flow yet. A route from the page is sent straight to the router.
+- **Not in the trait yet:** `network_changed` (a changed network port is picked up by the next connection after a failure, or when a device is switched off and on),
+  the module's `status` summary and its `test` hook.
+- **The subnet probe** takes the /24 of each address; Python used the prefix length when it was longer (a /28 stayed a /28). `core.interfaces` carries no prefix length.
+- **The app's Blackmagic module and this one are both on until the Python one is removed**, as OBS's, Dante's and REAPER's are. A switcher takes several sessions, a
+  Videohub several connections and a HyperDeck one controller at a time, so switch the module off in the app's config (or stop the app) when the Rust server is to drive
+  the gear.
+
+**Not run against real gear from this Mac.** The fakes are real sockets on loopback: an ATEM that answers the hello, dumps its state with the second packet first,
+acknowledges commands and goes deaf on request; a HyperDeck that greets, answers each command and refuses one on request; a Videohub that sends its prelude, takes
+route, label and lock blocks and answers ACK or NAK. The Python tests' scenarios are ported onto them, and the real mDNS records the switchers sent on 2026-11-16 are
+read as they were. The mDNS search itself (multicast) is not run: the tests swap in the answers.
+
 ### NDI (#658)
 
 `native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It is the

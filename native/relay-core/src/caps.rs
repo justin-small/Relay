@@ -610,6 +610,11 @@ pub const MESSAGE_SENT: &str = "alerts.message_sent";
 /// `Arc<GearFeed>` provided as `gear.reaper` while the REAPER module is on: the computers it records on, for the network map (`{"devices": [...]}`).
 pub const GEAR_REAPER: &str = "gear.reaper";
 
+// ---------------------------------------------------------------------------------------------------------------- Blackmagic (#670)
+/// `Arc<GearFeed>` provided as `gear.blackmagic` while the Blackmagic module is on: its devices for the network map (`{"devices": [...]}`), and the connectors
+/// and video channels of each device that is connected (`"ports"` and `"channels"`; core's gear registry is the Python app's, so none names a gear id).
+pub const GEAR_BLACKMAGIC: &str = "gear.blackmagic";
+
 /// `Arc<RecordingCap>` provided as `reaper.recording` while the REAPER module is on: what core's `control_recording` asks for. It takes the command
 /// (`record`, `stop`, `marker`, `action`), its value (a marker's name, an action's number) and where it came from, and answers the names of the
 /// computers that did it, or a sentence.

@@ -1,0 +1,192 @@
+//! Blackmagic (#243, #386, #432, #433; ported from `app/modules/blackmagic` in #670): one module for the Blackmagic gear a church runs.
+//!
+//! An ATEM switcher (tally on the camera screens; cut, take, fade and macros from the booth), a HyperDeck recorder (record, stop, play, the clip and the time
+//! left) and a Videohub router (the routing table with labels, route changes, saved route presets, locks). Any number of each, every one with its own
+//! connection and status; the page finds Blackmagic gear on the LAN (mDNS, and a probe of the subnet when asked) so nobody has to type an address.
+//!
+//! The switcher speaks the ATEM network protocol (UDP 9910, `atem.rs`); a HyperDeck (TCP 9993) and a Videohub (TCP 9990) speak Blackmagic's text protocols
+//! (`hyperdeck.rs`, `videohub.rs`). Everything leaves through the `blackmagic` traffic class's network port (`Host::net()`). A switcher's tally goes into core's
+//! shared tally state, which the tally screens read. A module (#157): switched on and off at run time; while off it sends nothing, listens to nothing and adds
+//! no route or page.
+
+#![allow(clippy::result_large_err)]
+
+pub const KEY: &str = "blackmagic";
+/// The traffic class (and so the network port) every connection uses.
+pub const TRAFFIC: &str = "blackmagic";
+
+pub mod atem;
+pub mod discovery;
+pub mod drawings;
+pub mod hyperdeck;
+pub mod routes;
+pub mod service;
+pub mod settings;
+pub mod textlink;
+pub mod timing;
+pub mod videohub;
+pub mod web;
+
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use axum::Router;
+use relay_core::caps::{GearFeed, GEAR_BLACKMAGIC};
+use relay_core::future::BoxFuture;
+use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
+use serde_json::{json, Value};
+
+use crate::routes::Ctx;
+use crate::service::{Finder, Service};
+use crate::timing::Timing;
+
+pub const MANIFEST: Manifest = Manifest {
+    id: "blackmagic",
+    name: "Blackmagic",
+    version: "2.1.0",
+    summary: "Works with Blackmagic ATEM switchers (tally on camera screens; cut, take, fade and macros), HyperDeck recorders (record, stop, play, clip and time left) and Videohub routers (routing, labels, presets). Finds Blackmagic gear on the network.",
+    settings_key: KEY,
+    guide: "https://github.com/justin-small/relay#cameras-and-tally",
+    uses: &[],
+    route_prefixes: &["/api/admin/blackmagic"],
+    renamed_from: "atem",
+    section: "Show",
+};
+
+pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: "blackmagic.view", label: "See Blackmagic devices' connection, inputs, tally, recording and routing", group: "Blackmagic", min_role: "viewer" },
+    Permission { id: "blackmagic.control", label: "Cut, take and run macros on an ATEM, record and play on a HyperDeck, change routes and presets on a Videohub", group: "Blackmagic", min_role: "operator" },
+    Permission { id: "blackmagic.manage", label: "Add, change and remove Blackmagic devices, look for them on the network, rename Videohub labels, lock Videohub outputs, save presets", group: "Blackmagic", min_role: "admin" },
+];
+
+const PAGES: &[AdminPage] = &[AdminPage {
+    id: "blackmagic",
+    title: "Blackmagic",
+    template: "blackmagic.html",
+    icon: r##"<rect x="2" y="4" width="12" height="8" rx="1"/><path d="M5 7h2M9 7h2M5 9.5h6"/>"##,
+    permission: "",
+    tab_of: "",
+}];
+
+pub struct Blackmagic {
+    ctx: OnceLock<Ctx>,
+    timing: Mutex<Timing>,
+    finder: Mutex<Option<Finder>>,
+}
+
+impl Default for Blackmagic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Blackmagic {
+    pub fn new() -> Self {
+        Self { ctx: OnceLock::new(), timing: Mutex::new(Timing::default()), finder: Mutex::new(None) }
+    }
+
+    /// With shorter waits (a test makes them milliseconds, not seconds).
+    #[must_use]
+    pub fn with_timing(self, timing: Timing) -> Self {
+        *self.timing.lock().unwrap_or_else(PoisonError::into_inner) = timing;
+        self
+    }
+
+    /// With answers for the search of the network (a test's, since multicast DNS cannot be heard on loopback).
+    #[must_use]
+    pub fn with_finder(self, finder: Finder) -> Self {
+        *self.finder.lock().unwrap_or_else(PoisonError::into_inner) = Some(finder);
+        self
+    }
+
+    /// The service, once attached.
+    pub fn ctx(&self) -> Option<&Ctx> {
+        self.ctx.get()
+    }
+}
+
+impl Module for Blackmagic {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+
+    fn defaults(&self) -> Value {
+        settings::default_settings()
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        PERMISSIONS
+    }
+
+    fn clean(&self, raw: &Value) -> Value {
+        settings::clean_config(raw)
+    }
+
+    fn admin_pages(&self) -> &'static [AdminPage] {
+        PAGES
+    }
+
+    fn admin_scripts(&self) -> &'static [&'static str] {
+        &["bmdraw.js", "blackmagic.js"]
+    }
+
+    fn admin_styles(&self) -> &'static [&'static str] {
+        &["blackmagic.css"]
+    }
+
+    fn routes(&self) -> Router {
+        match self.ctx.get() {
+            Some(c) => routes::router(c.clone()),
+            None => Router::new(),
+        }
+    }
+
+    fn attach(&self, host: &Host) {
+        let timing = self.timing.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let service = Service::new(host.clone(), timing);
+        if let Some(f) = self.finder.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            service.set_finder(f);
+        }
+        let _ = self.ctx.set(Ctx { host: host.clone(), service });
+    }
+
+    fn detach(&self, host: &Host) {
+        host.withdraw_all(MANIFEST.id);
+    }
+
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return Ok(()) };
+            // Offered only while on, and taken back by `stop`: the devices for the network map, and the connectors and video channels of each connected one.
+            let service = Arc::clone(&c.service);
+            host.provide(MANIFEST.id, GEAR_BLACKMAGIC, Arc::new(GearFeed(Box::new(move || Some(service.gear_list())))));
+            c.service.start().await;
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(MANIFEST.id);
+                c.service.stop().await;
+            }
+        })
+    }
+
+    fn health(&self) -> Health {
+        let Some(c) = self.ctx.get() else { return Health::idle() };
+        let live = c.service.live();
+        if live.is_empty() {
+            return Health::new(HealthState::Warn, "Not set up: add a device");
+        }
+        let down: Vec<&Value> = live.iter().filter(|d| d["connected"] != json!(true)).collect();
+        if down.is_empty() {
+            return Health::new(HealthState::Ok, if live.len() == 1 { "Connected" } else { "All devices connected" });
+        }
+        if down.iter().any(|d| d["error"] != json!("")) {
+            Health::new(HealthState::Error, "Some devices cannot be reached")
+        } else {
+            Health::new(HealthState::Warn, "Some devices are not connected yet")
+        }
+    }
+}
