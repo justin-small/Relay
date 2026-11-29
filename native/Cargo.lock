@@ -3331,6 +3331,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-unifi"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "quickcheck",
+ "rcgen 0.13.2",
+ "regex",
+ "relay-core",
+ "rustls",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "relay-ndi"
 version = "0.1.0"
 dependencies = [
@@ -3393,6 +3421,7 @@ dependencies = [
  "relay-module-remote_access",
  "relay-module-signage",
  "relay-module-signage_web",
+ "relay-module-unifi",
  "relay-show",
  "rustls",
  "serde",
