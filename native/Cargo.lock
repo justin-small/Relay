@@ -3140,6 +3140,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-lighting"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "quickcheck",
+ "rand 0.8.8",
+ "relay-core",
+ "serde_json",
+ "sha1 0.10.7",
+ "subtle",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "relay-module-ndi"
 version = "0.1.0"
 dependencies = [
@@ -3364,6 +3384,7 @@ dependencies = [
  "relay-module-blackmagic",
  "relay-module-crew",
  "relay-module-dante",
+ "relay-module-lighting",
  "relay-module-ndi",
  "relay-module-obs",
  "relay-module-planning_center",
