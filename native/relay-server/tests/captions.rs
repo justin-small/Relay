@@ -16,7 +16,7 @@ use relay_auth::{Auth, Cost, NewUser};
 use relay_captions::aimodels::Get;
 use relay_captions::capture::Consumers;
 use relay_captions::clock;
-use relay_captions::engine::{Alone, Capture, Captions, Parts};
+use relay_captions::engine::{Capture, Captions, Parts};
 use relay_captions::recorder::Recorder;
 use relay_captions::session::{AudioFeed, Conn, Connect, Incoming, Outgoing, WsRequest};
 use relay_captions::transcribe::Backends;
@@ -127,6 +127,8 @@ struct Site {
     router: Router,
     shutdown: relay_core::Shutdown,
     captions: Arc<Captions>,
+    scheduler: Arc<relay_server::scheduler::Scheduler>,
+    settings: Arc<ConfigSettings>,
 }
 
 impl Drop for Site {
@@ -174,13 +176,14 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
             {"id": "x/image", "type": "image"},
         ]}))),
     });
+    let outside = relay_server::captions::AppOutside::new(None, None);
     let captions = Captions::new(Parts {
         hub: Arc::clone(&hub),
         settings: settings.clone(),
         capture: Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), starts: Arc::clone(&starts), lane: Arc::clone(&lane) }),
         chat: Arc::new(Model),
         connect: Arc::new(Socket { events: Mutex::new(events.into()) }),
-        outside: Arc::new(Alone),
+        outside: outside.clone(),
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
@@ -200,8 +203,10 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
         m.register_source("osm", "Open Sound Meter").await;
         m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
     }
-    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings, show: None, sound, upstream: None, shutdown: shutdown.clone(), registry: None, app: None, fetch: gateway.clone() });
-    Site { dir, starts, lane, asked, gateway, auth, router: routes(api), shutdown, captions }
+    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, upstream: None, shutdown: shutdown.clone(), registry: None, app: None, host: None, fetch: gateway.clone() });
+    let scheduler = Arc::clone(&api.scheduler);
+    outside.set_scheduler(Arc::clone(&scheduler));
+    Site { dir, starts, lane, asked, gateway, auth, router: routes(api), shutdown, captions, scheduler, settings }
 }
 
 impl Site {
@@ -602,4 +607,214 @@ async fn the_model_list_is_trimmed_priced_cached_and_refreshed_on_request() {
     let list = s.admin(Method::GET, "/api/admin/ai/models?refresh=1", &admin, None).await.json();
     assert_eq!(list["models"].as_array().unwrap().len(), 3);
     assert_eq!(list["error"], "Vercel's model list could not be read, so only the saved models are offered.");
+}
+
+// ---------------------------------------------------------------- the scheduler (#723)
+
+/// UTC epoch seconds now.
+fn now() -> i64 {
+    clock::wall() as i64
+}
+
+/// A schedule that is open every day from an hour before `now` to an hour after it, in the zone the settings carry, as config.json stores it.
+fn open_around(id: &str, name: &str, now: i64) -> Value {
+    let clock_at = |utc: i64| {
+        let (_, minute) = relay_core::schedules::local_of_utc(utc.div_euclid(60), "America/New_York");
+        format!("{:02}:{:02}", minute / 60, minute % 60)
+    };
+    json!({"id": id, "name": name, "enabled": true, "plan_times": false, "plan_before": 30, "plan_after": 120,
+           "windows": [{"repeat": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "start_date": null, "end_date": null,
+                        "start_time": clock_at(now - 3600), "stop_time": clock_at(now + 3600)}]})
+}
+
+/// The engine picks `schedules`, the zone is Eastern.
+fn pick(s: &Site, schedules: Vec<Value>) {
+    let refs: Vec<String> = schedules.iter().map(|x| format!("schedule:relay:{}", x["id"].as_str().unwrap())).collect();
+    s.settings.save_checked(&json!({"timezone": "America/New_York", "schedules": schedules, "engine_schedules": refs})).unwrap();
+}
+
+#[tokio::test]
+async fn a_scheduled_window_starts_the_stream_shows_in_the_status_and_stops_it_at_the_end() {
+    let s = site("sched", config(false), vec![]).await;
+    let viewer = s.cookie("view1", "viewer").await;
+    let t = now();
+    let before = s.admin(Method::GET, "/api/admin/status", &viewer, None).await.json();
+    assert_eq!(before["schedule"]["count"], 0, "no schedule picked yet");
+    pick(&s, vec![open_around("sun", "Sunday service", t)]);
+
+    s.scheduler.tick(t).await;
+    let status = s.admin(Method::GET, "/api/admin/status", &viewer, None).await.json();
+    assert_eq!((status["running"].clone(), status["captions_running"].clone()), (json!(true), json!(true)), "the window opened the stream");
+    assert_eq!(s.starts.load(Ordering::SeqCst), 1, "the Rust server's own audio was opened");
+    let sched = &status["schedule"];
+    assert_eq!((sched["count"].clone(), sched["enabled"].clone()), (json!(1), json!(1)));
+    assert_eq!((sched["active_schedule"].clone(), sched["started_by_schedule"].clone(), sched["held"].clone()), (json!("Sunday service"), json!("Sunday service"), json!(false)));
+    let stop_at = sched["next_scheduled_stop"]["at"].as_f64().unwrap() as i64;
+    assert!((t + 3500..=t + 3700).contains(&stop_at), "it stops an hour from now: {stop_at} vs {t}");
+    assert!(sched["next_scheduled_stop"]["label"].as_str().unwrap().ends_with("EST") || sched["next_scheduled_stop"]["label"].as_str().unwrap().ends_with("EDT"));
+
+    s.scheduler.tick(t + 60).await;
+    assert_eq!(s.starts.load(Ordering::SeqCst), 1, "a tick inside the window leaves a running stream alone");
+
+    s.scheduler.tick(stop_at + 60).await;
+    let status = s.admin(Method::GET, "/api/admin/status", &viewer, None).await.json();
+    assert_eq!(status["running"], false, "the window ended and the scheduler stopped what it started");
+    assert_eq!(status["schedule"]["started_by_schedule"], Value::Null);
+}
+
+#[tokio::test]
+async fn pressing_stop_inside_a_window_holds_it_and_pressing_start_releases_the_hold() {
+    let s = site("schedhold", config(false), vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    let t = now();
+    pick(&s, vec![open_around("sun", "Sunday service", t)]);
+    s.scheduler.tick(t).await;
+    assert!(s.captions.stream_status()["running"].as_bool().unwrap());
+
+    let stopped = s.admin(Method::POST, "/api/admin/stop", &op, None).await.json();
+    assert_eq!(stopped["schedule"]["held"], true, "the status the stop pushes already shows the window held");
+    s.scheduler.tick(t + 10).await;
+    assert!(!s.captions.stream_status()["running"].as_bool().unwrap(), "a held window does not restart");
+
+    let started = s.admin(Method::POST, "/api/admin/start", &op, None).await.json();
+    assert_eq!(started["schedule"]["held"], false);
+    s.scheduler.tick(t + 20).await;
+    let status = s.captions.status();
+    assert_eq!(status["running"], true);
+    assert_eq!(status["schedule"]["started_by_schedule"], Value::Null, "a manual start is the operator's, not the schedule's");
+    assert_eq!(s.starts.load(Ordering::SeqCst), 2);
+    // The window it adopted still ends it.
+    s.scheduler.tick(t + 7300).await;
+    assert!(!s.captions.stream_status()["running"].as_bool().unwrap());
+}
+
+#[tokio::test]
+async fn a_manual_start_outside_any_window_is_never_stopped_and_a_deleted_schedule_never_cuts_a_session_off() {
+    let s = site("schedmanual", config(false), vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    let t = now();
+    // The window is tomorrow's, so now is outside it.
+    let mut later = open_around("later", "Later", t + 12 * 3600);
+    later["windows"][0]["start_time"] = json!("03:00");
+    later["windows"][0]["stop_time"] = json!("03:05");
+    pick(&s, vec![later]);
+    s.admin(Method::POST, "/api/admin/start", &op, None).await;
+    s.scheduler.tick(t).await;
+    s.scheduler.tick(t + 7 * 86_400).await;
+    assert!(s.captions.stream_status()["running"].as_bool().unwrap(), "the scheduler stops only what it started");
+
+    // A session adopted inside a window is released when the schedule goes away.
+    s.admin(Method::POST, "/api/admin/stop", &op, None).await;
+    pick(&s, vec![open_around("sun", "Sunday service", t)]);
+    s.scheduler.tick(t).await;
+    assert!(s.captions.stream_status()["running"].as_bool().unwrap());
+    pick(&s, vec![]);
+    s.scheduler.tick(t + 10).await;
+    s.scheduler.tick(t + 7300).await;
+    assert!(s.captions.stream_status()["running"].as_bool().unwrap(), "left running for the operator to stop by hand");
+}
+
+#[tokio::test]
+async fn a_scheduled_start_is_skipped_in_rehearsal_and_retried_when_the_engine_refuses_it() {
+    let mut cfg = config(false);
+    cfg["vercel_api_key"] = json!("");
+    let s = site("schedrefuse", cfg, vec![]).await;
+    let t = now();
+    pick(&s, vec![open_around("sun", "Sunday service", t)]);
+    // No key: the engine refuses, and the scheduler asks again on the next tick, for as long as the window is open.
+    s.scheduler.tick(t).await;
+    assert!(!s.captions.stream_status()["running"].as_bool().unwrap());
+    s.settings.save_checked(&json!({"vercel_api_key": "vk"})).unwrap();
+    s.scheduler.tick(t + 5).await;
+    assert!(s.captions.stream_status()["running"].as_bool().unwrap(), "the next tick started it");
+    s.captions.stop().await;
+
+    // Rehearsal: a scheduled start opens nothing.
+    let rehearsal = relay_server::scheduler::Scheduler::with_clock(Arc::clone(&s.settings), None, Arc::new(now), Arc::new(|| true));
+    rehearsal.attach(&s.captions);
+    s.scheduler.manual_stop();
+    rehearsal.tick(t + 10).await;
+    rehearsal.tick(t + 15).await;
+    assert!(!s.captions.stream_status()["running"].as_bool().unwrap(), "rehearsal mode skips the scheduled start");
+    assert_eq!(s.starts.load(Ordering::SeqCst), 1, "no audio was opened for the skipped starts");
+}
+
+// ---------------------------------------------------------------- the Schedules page (#723)
+
+fn sunday_service() -> Value {
+    json!({"name": "Sunday service", "enabled": true, "engine": true,
+           "windows": [{"repeat": "weekly", "days": [0], "start_time": "10:00", "stop_time": "12:00"}]})
+}
+
+#[tokio::test]
+async fn the_schedules_page_lists_creates_changes_and_deletes_behind_its_permissions() {
+    let s = site("schedpage", config(false), vec![]).await;
+    s.settings.save_checked(&json!({"timezone": "America/Chicago"})).unwrap();
+    let (viewer, admin) = (s.cookie("view1", "viewer").await, s.cookie("pat", "admin").await);
+    assert_eq!(s.admin(Method::GET, "/api/admin/schedules", "", None).await.status, StatusCode::UNAUTHORIZED);
+    let empty = s.admin(Method::GET, "/api/admin/schedules", &viewer, None).await.json();
+    assert_eq!((empty["schedules"].clone(), empty["timezone"].clone(), empty["plan_times"].clone()), (json!([]), json!("America/Chicago"), json!(false)));
+    assert_eq!(empty["timezones"][3], json!({"id": "America/Phoenix", "label": "Mountain – Arizona (no DST)"}));
+    assert_eq!(s.admin(Method::POST, "/api/admin/schedules", &viewer, Some(sunday_service())).await.status, StatusCode::FORBIDDEN, "a viewer may look, not change");
+
+    let made = s.admin(Method::POST, "/api/admin/schedules", &admin, Some(sunday_service())).await;
+    assert_eq!(made.status, StatusCode::OK);
+    let list = made.json();
+    let item = &list["schedules"][0];
+    let sid = item["id"].as_str().unwrap().to_owned();
+    assert_eq!(sid.len(), 8, "an id is made");
+    assert_eq!((item["name"].clone(), item["ref"].clone(), item["engine"].clone()), (json!("Sunday service"), json!(format!("schedule:relay:{sid}")), json!(true)));
+    assert_eq!(item["summary"], "Every Sun · 10:00 AM – 12:00 PM");
+    assert_eq!(item["windows"][0]["summary"], "Every Sun · 10:00 AM – 12:00 PM");
+    assert_eq!((item["windows"][0]["start_date_us"].clone(), item["expired"].clone()), (json!(""), json!(false)));
+    assert!(item["next_start"].as_str().unwrap().contains("10:00 AM C"), "{item}");
+    assert_eq!(item["used_by"], json!([{"where": "Engine", "what": "Starts and stops live captions"}]));
+    assert_eq!(list["status"]["count"], 1, "the engine picked it, and the scheduler already knows");
+    assert_eq!(s.audited("schedules.create").await, ["schedules.create"]);
+
+    let changed = s.admin(Method::PUT, &format!("/api/admin/schedules/{sid}"), &admin, Some(json!({"name": "Sunday", "windows": [{"repeat": "weekly", "days": [0, 3], "start_time": "09:00", "stop_time": "10:30"}], "engine": false}))).await.json();
+    assert_eq!((changed["schedules"][0]["id"].clone(), changed["schedules"][0]["name"].clone(), changed["schedules"][0]["engine"].clone()), (json!(sid), json!("Sunday"), json!(false)));
+    assert_eq!(changed["schedules"][0]["used_by"], json!([]));
+    assert_eq!(changed["status"]["count"], 0, "no longer the engine's");
+    let kept = s.admin(Method::PUT, &format!("/api/admin/schedules/{sid}"), &admin, Some(json!({"name": "Sunday", "windows": [{"repeat": "weekly", "days": [0], "start_time": "09:00", "stop_time": "10:30"}]}))).await.json();
+    assert_eq!(kept["schedules"][0]["engine"], false, "an engine key left out leaves the pick as it was");
+    assert_eq!(s.audited("schedules.change").await, ["schedules.change", "schedules.change"]);
+    assert_eq!(saved(&s)["schedules"][0]["name"], "Sunday", "it is in config.json");
+
+    let gone = s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await;
+    assert_eq!((gone.status, gone.json()["schedules"].clone()), (StatusCode::OK, json!([])));
+    assert_eq!(s.audited("schedules.delete").await, ["schedules.delete"]);
+    assert_eq!(s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(s.admin(Method::PUT, "/api/admin/schedules/nope", &admin, Some(sunday_service())).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_schedule_that_is_refused_says_why_and_saves_nothing() {
+    let s = site("schedbad", config(false), vec![]).await;
+    let admin = s.cookie("pat", "admin").await;
+    let r = s.admin(Method::POST, "/api/admin/schedules", &admin, Some(json!({}))).await;
+    assert_eq!((r.status, r.json()), (StatusCode::BAD_REQUEST, json!({"error": "Give the schedule a name."})));
+    let r = s.admin(Method::POST, "/api/admin/schedules", &admin, Some(json!({"name": "x", "windows": [{"repeat": "weekly", "days": [], "start_time": "10:00", "stop_time": "11:00"}]}))).await;
+    assert_eq!(r.json()["error"], "Pick at least one day of the week.");
+    assert_eq!(s.admin(Method::POST, "/api/admin/schedules", &admin, None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(saved(&s)["schedules"].as_array().is_none_or(Vec::is_empty));
+    assert!(s.audited("schedules.create").await.is_empty(), "a refusal is not a change");
+}
+
+#[tokio::test]
+async fn a_schedule_something_picks_is_not_deleted_and_the_page_says_where_it_is_used() {
+    let s = site("schedused", config(false), vec![]).await;
+    let admin = s.cookie("pat", "admin").await;
+    let sid = s.admin(Method::POST, "/api/admin/schedules", &admin, Some(json!({"name": "Lobby hours", "engine": false, "windows": [{"repeat": "weekly", "days": [1], "start_time": "09:00", "stop_time": "17:00"}]}))).await.json()["schedules"][0]["id"].as_str().unwrap().to_owned();
+    let board = json!({"id": "lobby", "name": "Lobby", "pages": [{"id": "p1", "name": "Welcome", "widgets": []}],
+                       "rotation": {"mode": "schedule", "schedule": [{"days": "all", "from": "09:00", "to": "10:00", "schedule": format!("schedule:relay:{sid}"), "show": "p1"}]}});
+    s.settings.save_checked(&json!({"boards": [board]})).unwrap();
+    let r = s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let body = r.json();
+    assert_eq!(body["error"], "That schedule is still used; pick another one there first.");
+    assert_eq!(body["used_by"], json!([{"where": "Boards", "what": "Lobby: schedule row 1"}]));
+    assert_eq!(saved(&s)["schedules"].as_array().unwrap().len(), 1, "it is still there");
+    s.settings.save_checked(&json!({"boards": []})).unwrap();
+    assert_eq!(s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await.status, StatusCode::OK);
 }

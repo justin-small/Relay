@@ -150,12 +150,8 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
     captions.hub().set_history_lines(cfg.get("history_lines").and_then(Value::as_i64).unwrap_or(40).max(1) as usize);
     if updates.contains_key("timezone") {
         relay_captions::clock::set_zone(cfg.get("timezone").and_then(Value::as_str).unwrap_or(""));
-        if let Some(app) = &api.app {
-            // The scheduler is the app's until it moves; it reads the new zone when woken.
-            if let Err(e) = app.post("/api/internal/scheduler/poke", &json!({})).await {
-                tracing::warn!("the app's scheduler was not woken: {e}");
-            }
-        }
+        // The scheduler reads the new zone when woken.
+        api.scheduler.poke().await;
     }
     // The names of the fields changed, never their values (the keys are among them).
     let changed: Vec<&str> = { let mut c: Vec<&str> = CONFIG_PERMISSIONS.iter().map(|(f, _)| *f).filter(|f| payload.contains_key(*f)).collect(); c.sort_unstable(); c };

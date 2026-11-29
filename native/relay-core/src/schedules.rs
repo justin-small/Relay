@@ -6,8 +6,8 @@
 //! 02:00 DST on the first Sunday of November. A time that does not exist (the spring-forward gap) moves to the next minute that does;
 //! one that happens twice (fall back) takes the first occurrence, as `app/schedules.py` does.
 //!
-//! The validation, the Schedules page's occurrences and the Planning Center plan times are not here: a schedule that adds the plan's
-//! service times has only its own windows checked until the Planning Center module is ported (#661).
+//! The validation and the Schedules page's list are not here (the app's, until the page moves). The windows the engine's scheduler runs
+//! on are (#723): `occurrences`, `windows`, `current_window`, `next_window`, with the Planning Center plan times a caller may pass.
 
 use serde_json::Value;
 
@@ -184,4 +184,347 @@ pub fn summary(s: &Value) -> String {
         parts.push(format!("Planning Center service times ({} min before to {} min after)", s["plan_before"], s["plan_after"]));
     }
     parts.join("; ")
+}
+
+// ---------------------------------------------------------------------------------------------------------------- windows (#723)
+// What the engine's scheduler needs (`app/schedules.py` `occurrences`, `windows`, `current_window`, `next_window`, `fmt_instant`): the
+// windows of the enabled schedules around a moment, merged where they touch. Instants are UTC epoch seconds.
+
+/// How far ahead the next start is looked for. A weekly schedule always recurs inside 8 days; a one-off can be further out, up to a year.
+const LOOKAHEAD_DAYS: i64 = 8;
+const ONCE_HORIZON_DAYS: i64 = 366;
+const DAY_SECONDS: i64 = 86_400;
+
+/// Today's Planning Center service starts in `[from, to)`, as UTC epoch seconds each; a caller with no plan passes none.
+pub type PlanSource<'a> = Option<&'a dyn Fn(i64, i64) -> Vec<i64>>;
+
+/// One stretch of time a schedule is open (or several that touch, merged), in UTC epoch seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub start: i64,
+    pub stop: i64,
+    pub names: Vec<String>,
+    pub ids: Vec<String>,
+    /// The Relay zone, for labels.
+    pub tz: String,
+}
+
+fn display_name(s: &Value) -> String {
+    match s["name"].as_str().filter(|n| !n.is_empty()) {
+        Some(n) => n.to_owned(),
+        None => summary(s),
+    }
+}
+
+/// The dates one window starts on that can overlap `[from, to)`.
+fn window_dates(w: &Value, from: i64, to: i64, tz: &str) -> Vec<Date> {
+    let first = w["start_date"].as_str().and_then(Date::parse);
+    let last = w["end_date"].as_str().and_then(Date::parse);
+    if w["repeat"] == "once" {
+        return first.into_iter().collect();
+    }
+    let days: Vec<i64> = w["days"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    // One day back: an overnight window that began yesterday is live now.
+    let start = local_of_utc(from.div_euclid(60), tz).0.plus(-1);
+    let end = local_of_utc(to.div_euclid(60), tz).0;
+    let mut out = Vec::new();
+    let mut d = start;
+    while d <= end {
+        if days.contains(&d.weekday()) && first.is_none_or(|f| d >= f) && last.is_none_or(|l| d <= l) {
+            out.push(d);
+        }
+        d = d.plus(1);
+    }
+    out
+}
+
+/// Every window of one schedule that overlaps `[from, to)`, in the Relay zone. A window that is not valid is skipped.
+pub fn occurrences(s: &Value, from: i64, to: i64, tz: &str, plan: PlanSource<'_>) -> Vec<Window> {
+    let tz = clean_zone(tz);
+    let (name, id) = (display_name(s), s["id"].as_str().unwrap_or("").to_owned());
+    let mut out = Vec::new();
+    let make = |a: i64, b: i64| Window { start: a, stop: b, names: vec![name.clone()], ids: vec![id.clone()], tz: tz.to_owned() };
+    for w in s["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let (Some(start), Some(stop)) = (timewin::clean_clock(&w["start_time"], false), timewin::clean_clock(&w["stop_time"], false)) else { continue };
+        let (start, stop) = (timewin::minutes(&start), timewin::minutes(&stop));
+        let overnight = stop <= start;
+        for d in window_dates(w, from, to, tz) {
+            let a = localize(d, start, tz) * 60;
+            let b = localize(if overnight { d.plus(1) } else { d }, stop, tz) * 60;
+            if b > from && a < to && b > a {
+                out.push(make(a, b));
+            }
+        }
+    }
+    if let (true, Some(plan)) = (s["plan_times"] == true, plan) {
+        let before = s["plan_before"].as_i64().unwrap_or(30) * 60;
+        let after = s["plan_after"].as_i64().unwrap_or(120) * 60;
+        for at in plan(from - after, to + before) {
+            let (a, b) = (at - before, at + after);
+            if b > from && a < to {
+                out.push(make(a, b));
+            }
+        }
+    }
+    out
+}
+
+/// The enabled schedules' windows over `[from, to)`, with overlapping or back-to-back ones merged: two services that touch run as one
+/// session rather than stopping and restarting on the boundary.
+pub fn windows(scheds: &[Value], from: i64, to: i64, tz: &str, plan: PlanSource<'_>) -> Vec<Window> {
+    let mut raw: Vec<Window> = scheds.iter().filter(|s| s["enabled"] == true).flat_map(|s| occurrences(s, from, to, tz, plan)).collect();
+    raw.sort_by_key(|w| (w.start, w.stop));
+    let mut merged: Vec<Window> = Vec::new();
+    for w in raw {
+        match merged.last_mut() {
+            Some(m) if w.start <= m.stop => {
+                m.stop = m.stop.max(w.stop);
+                for (n, i) in w.names.into_iter().zip(w.ids) {
+                    if !m.ids.contains(&i) {
+                        m.names.push(n);
+                        m.ids.push(i);
+                    }
+                }
+            }
+            _ => merged.push(w),
+        }
+    }
+    merged
+}
+
+/// The window that covers `now`, if any.
+pub fn current_window(scheds: &[Value], now: i64, tz: &str, plan: PlanSource<'_>) -> Option<Window> {
+    windows(scheds, now - 2 * DAY_SECONDS, now + 2 * DAY_SECONDS, tz, plan).into_iter().find(|w| w.start <= now && now < w.stop)
+}
+
+/// The first window that starts after `now`.
+pub fn next_window(scheds: &[Value], now: i64, tz: &str, plan: PlanSource<'_>) -> Option<Window> {
+    let mut horizon = LOOKAHEAD_DAYS;
+    let today = now.div_euclid(DAY_SECONDS);
+    for s in scheds.iter().filter(|s| s["enabled"] == true) {
+        for w in s["windows"].as_array().into_iter().flatten() {
+            if let (true, Some(date)) = (w["repeat"] == "once", w["start_date"].as_str().and_then(Date::parse)) {
+                horizon = horizon.max((date.days() - today + 2).min(ONCE_HORIZON_DAYS));
+            }
+        }
+    }
+    windows(scheds, now, now + horizon * DAY_SECONDS, tz, plan).into_iter().find(|w| w.start > now)
+}
+
+/// The zone's abbreviation at a UTC instant: `CST` or `CDT`.
+fn zone_abbr(tz: &str, daylight: bool) -> &'static str {
+    match (clean_zone(tz), daylight) {
+        ("America/Chicago", false) => "CST",
+        ("America/Chicago", true) => "CDT",
+        ("America/Denver", false) | ("America/Phoenix", _) => "MST",
+        ("America/Denver", true) => "MDT",
+        ("America/Los_Angeles", false) => "PST",
+        ("America/Los_Angeles", true) => "PDT",
+        ("America/Anchorage", false) => "AKST",
+        ("America/Anchorage", true) => "AKDT",
+        ("Pacific/Honolulu", _) => "HST",
+        (_, false) => "EST",
+        (_, true) => "EDT",
+    }
+}
+
+/// A UTC instant as US wall-clock in the zone: `Sun 09/27/2026 10:00 AM CDT`.
+pub fn fmt_instant(utc_seconds: i64, tz: &str) -> String {
+    let tz = clean_zone(tz);
+    let minutes = utc_seconds.div_euclid(60);
+    let (date, minute) = local_of_utc(minutes, tz);
+    let (std, _) = zone(tz);
+    let daylight = minutes + std != date.days() * DAY_MINUTES + minute;
+    format!(
+        "{} {:02}/{:02}/{} {} {}",
+        DAY_ABBR[date.weekday().rem_euclid(7) as usize],
+        date.m,
+        date.d,
+        date.y,
+        timewin::us_clock(&format!("{:02}:{:02}", minute / 60, minute % 60)),
+        zone_abbr(tz, daylight)
+    )
+}
+
+// ---------------------------------------------------------------------------------------------------------------- validation (#723)
+// What the Schedules page's routes check (`app/schedules.py` `validate` and `validate_window`): a refusal is a key with a fixed sentence,
+// never an exception's own text.
+
+pub const NAME_MAX: usize = 60;
+pub const MAX_WINDOWS: usize = 20;
+pub const PLAN_BEFORE: i64 = 30;
+pub const PLAN_AFTER: i64 = 120;
+pub const PLAN_MAX: i64 = 6 * 60;
+
+/// The fixed sentence for a refusal key, as `schedules.MESSAGES`.
+pub fn message(key: &str) -> &'static str {
+    match key {
+        "not_object" => "A schedule must be an object.",
+        "repeat" => "Repeat must be weekly or once.",
+        "zone" => "Pick a US time zone.",
+        "same_time" => "Start and stop time must differ.",
+        "days_range" => "Days must be 0 (Sunday) to 6 (Saturday).",
+        "no_days" => "Pick at least one day of the week.",
+        "end_before_start" => "End date is before the start date.",
+        "once_needs_date" => "A one-time window needs a date.",
+        "bad_start_time" => "Start time is not a valid time.",
+        "bad_stop_time" => "Stop time is not a valid time.",
+        "bad_start_date" => "Start date is not a valid date.",
+        "bad_end_date" => "End date is not a valid date.",
+        "no_windows" => "Add a window, or use the Planning Center plan times.",
+        "too_many_windows" => "A schedule can have at most 20 windows.",
+        "plan_minutes" => "Minutes before and after a service time are whole numbers from 0 to 360.",
+        "no_name" => "Give the schedule a name.",
+        "in_use" => "That schedule is still used; pick another one there first.",
+        "not_found" => "That schedule is gone.",
+        _ => "That schedule is not valid.",
+    }
+}
+
+/// Python's truthiness of a JSON value.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `str(raw or "")`.
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        v if truthy(v) => v.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn parse_date(raw: &Value, bad: &'static str) -> Result<Option<Date>, &'static str> {
+    if raw.is_null() || raw.as_str() == Some("") {
+        return Ok(None);
+    }
+    Date::parse(&text_of(raw)).map(Some).ok_or(bad)
+}
+
+fn parse_time(raw: &Value, bad: &'static str) -> Result<String, &'static str> {
+    timewin::clean_clock_str(&text_of(raw), false).ok_or(bad)
+}
+
+/// A clean window, or the key of why not.
+pub fn validate_window(raw: &Value) -> Result<Value, &'static str> {
+    if !raw.is_object() {
+        return Err("not_object");
+    }
+    let repeat = if truthy(&raw["repeat"]) { text_of(&raw["repeat"]).to_lowercase() } else { "weekly".to_owned() };
+    if repeat != "weekly" && repeat != "once" {
+        return Err("repeat");
+    }
+    let start_time = parse_time(&raw["start_time"], "bad_start_time")?;
+    let stop_time = parse_time(&raw["stop_time"], "bad_stop_time")?;
+    if start_time == stop_time {
+        return Err("same_time");
+    }
+    let start_date = parse_date(&raw["start_date"], "bad_start_date")?;
+    let mut end_date = parse_date(&raw["end_date"], "bad_end_date")?;
+    let mut days: Vec<i64> = Vec::new();
+    if repeat == "weekly" {
+        for d in raw["days"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let n = match d {
+                Value::Bool(b) => i64::from(*b),
+                Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)).ok_or("days_range")?,
+                Value::String(s) => s.trim().parse::<i64>().map_err(|_| "days_range")?,
+                _ => return Err("days_range"),
+            };
+            days.push(n);
+        }
+        days.sort_unstable();
+        days.dedup();
+        if days.is_empty() {
+            return Err("no_days");
+        }
+        if days[0] < 0 || days[days.len() - 1] > 6 {
+            return Err("days_range");
+        }
+        if let (Some(a), Some(b)) = (start_date, end_date) {
+            if b < a {
+                return Err("end_before_start");
+            }
+        }
+    } else {
+        if start_date.is_none() {
+            return Err("once_needs_date");
+        }
+        end_date = None;
+    }
+    let iso = |d: Date| format!("{:04}-{:02}-{:02}", d.y, d.m, d.d);
+    Ok(serde_json::json!({
+        "repeat": repeat, "days": days, "start_date": start_date.map(iso), "end_date": end_date.map(iso),
+        "start_time": start_time, "stop_time": stop_time,
+    }))
+}
+
+fn plan_minutes(raw: &Value, default: i64) -> Result<i64, &'static str> {
+    if raw.is_null() || raw.as_str() == Some("") {
+        return Ok(default);
+    }
+    match raw.as_i64() {
+        Some(n) if raw.is_i64() || raw.is_u64() => (0..=PLAN_MAX).contains(&n).then_some(n).ok_or("plan_minutes"),
+        _ => Err("plan_minutes"),
+    }
+}
+
+/// A clean schedule, or the key of why not. `sid` is the id it keeps (a PUT's); with none the payload's own is kept when it is a
+/// valid id, else `new_id()` makes one.
+pub fn validate(raw: &Value, sid: Option<&str>, new_id: impl FnOnce() -> String) -> Result<Value, &'static str> {
+    if !raw.is_object() {
+        return Err("not_object");
+    }
+    let valid = |s: &str| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let given = sid.map_or_else(|| text_of(&raw["id"]), str::to_owned);
+    let id = if valid(&given) { given } else { new_id() };
+    let name: String = text_of(&raw["name"]).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
+    if name.is_empty() {
+        return Err("no_name");
+    }
+    let wins = raw["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if wins.len() > MAX_WINDOWS {
+        return Err("too_many_windows");
+    }
+    let windows = wins.iter().map(validate_window).collect::<Result<Vec<_>, _>>()?;
+    let plan = truthy(&raw["plan_times"]);
+    if windows.is_empty() && !plan {
+        return Err("no_windows");
+    }
+    Ok(serde_json::json!({
+        "id": id, "name": name, "enabled": raw.get("enabled").is_none_or(truthy), "windows": windows, "plan_times": plan,
+        "plan_before": plan_minutes(&raw["plan_before"], PLAN_BEFORE)?, "plan_after": plan_minutes(&raw["plan_after"], PLAN_AFTER)?,
+    }))
+}
+
+/// Whether the schedule has no window left to run (a plan-times schedule never expires).
+pub fn is_expired(s: &Value, now: i64, tz: &str) -> bool {
+    if s["plan_times"] == true {
+        return false;
+    }
+    let mut lasts = Vec::new();
+    for w in s["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let last = if w["repeat"] == "once" { &w["start_date"] } else { &w["end_date"] };
+        match last.as_str().filter(|l| !l.is_empty()).and_then(Date::parse) {
+            Some(d) => lasts.push(d),
+            None => return false,
+        }
+    }
+    let Some(max) = lasts.into_iter().max() else { return false };
+    let to = ((max.days() + 2) * DAY_SECONDS).max(now + LOOKAHEAD_DAYS * DAY_SECONDS);
+    occurrences(s, now, to, tz, None).is_empty()
+}
+
+/// Whether schedule `s` (enabled or not, the caller decides) has a window covering `now`.
+pub fn is_open(s: &Value, now: i64, tz: &str, plan: PlanSource<'_>) -> bool {
+    let mut on = s.clone();
+    on["enabled"] = Value::Bool(true);
+    current_window(&[on], now, tz, plan).is_some()
 }

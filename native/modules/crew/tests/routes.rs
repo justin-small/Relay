@@ -1328,3 +1328,20 @@ async fn a_phone_the_network_sees_checks_its_owner_in() {
     let (_, admin) = r.as_user(Method::GET, "/api/admin/crew/devices", "1", MOD, None).await;
     assert_eq!(admin["wifi"], true);
 }
+
+#[tokio::test]
+async fn the_schedules_page_is_told_which_call_times_pick_a_named_schedule() {
+    let r = rig().await;
+    for (team, minutes, named) in [("Video", 15, "schedule:relay:svc1"), ("Band", 30, "schedule:relay:svc1"), ("Hosts", 10, "schedule:relay:other"), ("Plain", 5, "")] {
+        sqlx::query("insert into crew_calltimes (team, team_ref, kind, minutes, message, enabled, schedule_ref, created_at) values (?, '', 'before', ?, 'Go', 1, ?, '2026-01-01T00:00:00Z')")
+            .bind(team)
+            .bind(minutes)
+            .bind(named)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+    }
+    let users = relay_module_crew::calltimes::schedule_users(&r.pool, "schedule:relay:svc1").await;
+    assert_eq!(users, [json!({"where": "Crew", "what": "Call time for Band, 30 min before"}), json!({"where": "Crew", "what": "Call time for Video, 15 min before"})]);
+    assert!(relay_module_crew::calltimes::schedule_users(&r.pool, "schedule:relay:none").await.is_empty());
+}

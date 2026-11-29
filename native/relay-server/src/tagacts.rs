@@ -9,6 +9,7 @@ use relay_captions::engine::Captions;
 use relay_core::caps::{TagAction, TAG_ACTION};
 use relay_core::Host;
 
+use crate::scheduler::Scheduler;
 use crate::show::Api;
 
 fn offer(host: &Host, name: &str, action: Box<relay_core::caps::TagActionFn>) {
@@ -39,25 +40,28 @@ pub fn provide_show(host: &Host, show: &Api) {
     }));
 }
 
-/// The captions engine, when this server runs it.
-pub fn provide_capture(host: &Host, captions: &Arc<Captions>) {
-    let engine = Arc::clone(captions);
+/// The captions engine, when this server runs it. Pressing Start or Stop by tag is the operator's own doing, so the scheduler is told
+/// as it is when the button is pressed.
+pub fn provide_capture(host: &Host, captions: &Arc<Captions>, scheduler: &Arc<Scheduler>) {
+    let (engine, schedule) = (Arc::clone(captions), Arc::clone(scheduler));
     offer(host, "capture-start", Box::new(move |_| {
-        let engine = Arc::clone(&engine);
+        let (engine, schedule) = (Arc::clone(&engine), Arc::clone(&schedule));
         Box::pin(async move {
             if engine.running() {
                 return Ok("The stream was already running.".to_owned());
             }
+            schedule.manual_start();
             engine.start().await.map(|_| "The stream started.".to_owned()).map_err(|e| format!("The stream did not start: {}", e.message))
         })
     }));
-    let engine = Arc::clone(captions);
+    let (engine, schedule) = (Arc::clone(captions), Arc::clone(scheduler));
     offer(host, "capture-stop", Box::new(move |_| {
-        let engine = Arc::clone(&engine);
+        let (engine, schedule) = (Arc::clone(&engine), Arc::clone(&schedule));
         Box::pin(async move {
             if !engine.running() {
                 return Ok("The stream was already stopped.".to_owned());
             }
+            schedule.manual_stop();
             engine.stop().await;
             Ok("The stream stopped.".to_owned())
         })

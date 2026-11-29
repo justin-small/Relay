@@ -17,11 +17,16 @@ schedule windows (see schedules.py). The rules, in the order they bite:
 
 The hold is in memory only, so a relay restart during a held window starts the
 session again -- the catch-up rule wins over a stop nobody can remember.
+
+With RELAY_RUST_CAPTIONS (the Rust server runs the stream, #659) this runner stands down:
+the server's own scheduler starts and stops its stream on the same rules (#723), and this
+process would only open a second pipeline beside it.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
 from . import config, schedules
@@ -32,6 +37,11 @@ from . import modules
 log = logging.getLogger("relay.scheduler")
 
 TICK_S = 5.0
+
+
+def rust_owns_stream() -> bool:
+    """True when the Rust server runs the stream and its schedule (it was started with --rust-captions and this app with RELAY_RUST_CAPTIONS)."""
+    return os.environ.get("RELAY_RUST_CAPTIONS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def plan_source() -> schedules.PlanSource | None:
@@ -83,6 +93,8 @@ class Scheduler:
 
     # -- the decision --------------------------------------------------
     async def tick(self, now: datetime | None = None) -> None:
+        if rust_owns_stream():
+            return
         now = now or self.now()
         scheds = engine_schedules()
         win = schedules.current_window(scheds, now, config.timezone(), plan_source())

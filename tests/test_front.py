@@ -149,7 +149,7 @@ with section("what the Rust server asks of the modules for the live captions (#6
     outside = client.get("/api/internal/captions/outside", headers=HEAD)
     eq("the app answers", outside.status_code, 200)
     got = outside.json()
-    eq("with what the pages show", sorted(got), ["module_health", "module_status", "pills", "schedule", "streams"])
+    eq("with what the pages show", sorted(got), ["module_health", "module_status", "pills", "streams"])
     eq("the pills are a list, each module's health a table", (type(got["pills"]), type(got["module_health"])), (list, dict))
     eq("it needs the front token", client.get("/api/internal/captions/outside").status_code, 404)
     heard = []
@@ -169,8 +169,13 @@ with section("what the Rust server asks of the app when it saves the settings (#
     check("no key or token in it", not ({"openai_api_key", "vercel_api_key", "admin_token", "backup_key"} & set(redacted.json())))
     check("only whether each is set", {"openai_api_key_set", "backup_passphrase_set"} <= set(redacted.json()))
     eq("it needs the front token", client.get("/api/internal/config/redacted").status_code, 404)
-    eq("the scheduler is woken", client.post("/api/internal/scheduler/poke", headers=HEAD).json(), {"ok": True})
-    eq("and only for the server", client.post("/api/internal/scheduler/poke").status_code, 404)
+    eq("the schedule is the server's now: the app has no door to poke it by", client.post("/api/internal/scheduler/poke", headers=HEAD).status_code, 404)
+
+with section("what the Rust server asks of the app for the Schedules page (#723)"):
+    got = client.post("/api/internal/schedules/used", headers=HEAD, json={"ref": "schedule:relay:nothing"})
+    eq("a schedule nothing picks has no users", (got.status_code, got.json()), (200, []))
+    eq("a ref that is not one has none either", client.post("/api/internal/schedules/used", headers=HEAD, json={"ref": "x"}).json(), [])
+    eq("it needs the front token", client.post("/api/internal/schedules/used", json={"ref": "schedule:relay:a"}).status_code, 404)
 
 with section("the server asks which modules apply routes and rename gear (found by tools/stress.py --rust, #725)"):
     got = client.get("/api/internal/routes/providers", headers=HEAD)

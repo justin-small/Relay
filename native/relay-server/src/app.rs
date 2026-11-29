@@ -292,7 +292,7 @@ impl App {
                                 registry: Some(Arc::clone(&registry)),
                                 host: Some(host.clone()),
                             });
-                            crate::tagacts::provide_capture(&host, &api.captions);
+                            crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
                             routes = routes.merge(crate::captions::routes(api));
                         }
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),

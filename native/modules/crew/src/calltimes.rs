@@ -61,6 +61,12 @@ pub fn clean(dir: Dir<'_>, raw: &Value, schedules: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// The call-time rules aimed at named schedule `named`, for the Schedules page's "used by".
+pub async fn schedule_users(pool: &SqlitePool, named: &str) -> Vec<Value> {
+    let rows = sqlx::query("select team, minutes from crew_calltimes where schedule_ref = ? order by lower(team), id").bind(named).fetch_all(pool).await.unwrap_or_default();
+    rows.iter().map(|r| json!({"where": "Crew", "what": format!("Call time for {}, {} min before", r.get::<String, _>("team"), r.get::<Option<i64>, _>("minutes").map_or_else(|| "None".to_owned(), |m| m.to_string()))})).collect()
+}
+
 pub async fn list_rules(pool: &SqlitePool, dir: Dir<'_>, schedules: &Value) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "select c.id, c.team, c.team_ref, c.kind, c.minutes, c.weekday, c.clock, c.message, c.enabled, c.schedule_ref, \

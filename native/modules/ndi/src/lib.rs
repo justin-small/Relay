@@ -142,7 +142,12 @@ impl Module for Ndi {
             if !self.live {
                 return Ok(());
             }
-            let service = Arc::new(Service::new(host, settings));
+            let service = Arc::new(Service::new(host.clone(), settings));
+            let watching = Arc::clone(&service);
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::SCHEDULE_USERS_PREFIX, MANIFEST.id), Arc::new(relay_core::caps::ScheduleUsers(Box::new(move |named: String| {
+                let service = Arc::clone(&watching);
+                Box::pin(async move { service.schedule_users(&named) })
+            }))));
             let started = service.start();
             if let Ok(mut s) = self.slot.lock() {
                 *s = Some(Arc::clone(&service));

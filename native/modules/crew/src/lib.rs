@@ -225,6 +225,16 @@ impl Module for Crew {
                     })
                 }))),
             );
+            // Where a call time picks a named schedule, for the Schedules page's "used by".
+            let users_pool = (*pool).clone();
+            host.provide(
+                MANIFEST.id,
+                &format!("{}{}", relay_core::caps::SCHEDULE_USERS_PREFIX, MANIFEST.id),
+                Arc::new(relay_core::caps::ScheduleUsers(Box::new(move |named: String| {
+                    let pool = users_pool.clone();
+                    Box::pin(async move { calltimes::schedule_users(&pool, &named).await })
+                }))),
+            );
             // The parts of a phone this module holds, for core's phones list: Wi-Fi check-in and paging.
             for (kind, label, table, push) in [(devices::PART, "Wi-Fi check-in", "crew_devices", false), (notifications::PART, "Crew notifications", "crew_push_subs", true)] {
                 let part_pool = (*pool).clone();

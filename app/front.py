@@ -134,29 +134,32 @@ async def audio_registry(request: Request):
 
 
 # -- what the Rust server asks of this app's modules for the live captions (#659) -------------------------------------------------
-# The server owns the caption engine and the stream's Start and Stop. What only the modules here know goes into the pages it serves
-# (the top-bar pills, each module's health, the schedule, the stream-watching modules), and the modules that follow Start are told.
+# The server owns the caption engine, the stream's Start and Stop and the schedule that starts and stops it (#723). What only the modules
+# here know goes into the pages it serves (the top-bar pills, each module's health, the stream-watching modules), and the modules that
+# follow Start are told.
 @router.get("/api/internal/captions/outside")
 async def captions_outside(request: Request):
     _authorised(request)
     from . import streamstatus
     from .modules import modules as registry
-    from .scheduler import scheduler
 
     return {"pills": registry.pills(), "module_health": registry.health_states(), "module_status": registry.status(),
-            "schedule": scheduler.status(), "streams": streamstatus.streams.entries(admin=True)}
+            "streams": streamstatus.streams.entries(admin=True)}
 
 
 # -- what the Rust server asks of this app when it saves the settings (#724) ----------------------------------------------------------
-# The server owns POST /api/admin/config. The scheduler (still here until #661) is woken when the time zone changes, and the answer
-# carries each module's own view of its settings, which only the modules here know.
-@router.post("/api/internal/scheduler/poke")
-async def scheduler_poke(request: Request):
-    _authorised(request)
-    from .scheduler import scheduler
+# The server owns POST /api/admin/config. The answer carries each module's own view of its settings, which only the modules here know.
 
-    await scheduler.poke()
-    return {"ok": True}
+# The Schedules page is the server's (#723). Where a module that is still here picks a named schedule is asked of the app.
+@router.post("/api/internal/schedules/used")
+async def schedules_used(request: Request):
+    _authorised(request)
+    from . import schedules
+    from .scheduler import used_by
+
+    body = await request.json()
+    sid = schedules.ref_id(body.get("ref"))
+    return used_by(sid) if sid else []
 
 
 @router.get("/api/internal/config/redacted")

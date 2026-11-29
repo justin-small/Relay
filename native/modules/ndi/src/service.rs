@@ -192,6 +192,13 @@ impl Service {
         }
     }
 
+    /// Where this module picks the named schedule `named`, for the Schedules page's "used by".
+    pub fn schedule_users(&self, named: &str) -> Vec<Value> {
+        let picked = self.settings()["watch"]["schedule"].as_str().unwrap_or("").to_owned();
+        let same = !picked.is_empty() && relay_core::schedules::ref_id(&picked).unwrap_or(&picked) == relay_core::schedules::ref_id(named).unwrap_or(named);
+        if same { vec![json!({"where": "NDI", "what": "Watching the sources the booth relies on"})] } else { Vec::new() }
+    }
+
     pub fn settings(&self) -> Value {
         self.settings.lock().map(|s| s.clone()).unwrap_or(Value::Null)
     }

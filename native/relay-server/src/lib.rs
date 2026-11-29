@@ -19,6 +19,8 @@ pub mod gate;
 pub mod harden;
 pub mod modcaps;
 pub mod modulehost;
+pub mod scheduler;
+pub mod schedules_routes;
 pub mod settings_routes;
 pub mod show;
 pub mod tagacts;

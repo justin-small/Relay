@@ -559,3 +559,12 @@ pub type StepsFn = dyn Fn(&Value) -> Vec<Value> + Send + Sync;
 pub const DANTE_ROUTING: &str = "dante.routing";
 
 pub struct DeviceList(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
+
+// ---------------------------------------------------------------------------------------------------------------- schedules (#723)
+/// `schedules.used.<module>`: where a module picks a named schedule, for the Schedules page's "used by" and to keep a schedule in use from
+/// being deleted. Called with the ref (`schedule:relay:<id>`), it gives `[{"where": "Signage", "what": "Slot on all screens"}]`.
+pub const SCHEDULE_USERS_PREFIX: &str = "schedules.used.";
+
+pub type ScheduleUsersFn = dyn Fn(String) -> BoxFuture<'static, Vec<Value>> + Send + Sync;
+
+pub struct ScheduleUsers(pub Box<ScheduleUsersFn>);

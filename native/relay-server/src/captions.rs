@@ -4,15 +4,15 @@
 //!
 //! The room's audio comes from a lane of the Rust audio bus (a tap read at 24 kHz), so captions in Rust need `--rust-audio`. Switch
 //! them on with `relay-server --rust-captions` (or `RELAY_RUST_CAPTIONS=1`). What the Python modules add to the pages (the top-bar
-//! pills, each module's health, the schedule) is asked of the app once a second; `stream.started` and `stream.stopped` are told to it.
-//! Python's own scheduled starts still open Python's pipeline, so leave the schedule off in the app until the scheduler moves (#661).
+//! pills, each module's health, the stream-watching modules) is asked of the app once a second; `stream.started` and `stream.stopped` are
+//! told to it. The schedule that starts and stops the stream is this server's own (`scheduler.rs`, #723), and the app's stands down.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -38,6 +38,7 @@ use serde_json::{json, Map, Value};
 use crate::accounts::{detail, Shared};
 use crate::forward::{Conn, Upstream};
 use crate::pyapp::PyApp;
+use crate::scheduler::Scheduler;
 use crate::show;
 use crate::status::Show;
 use crate::streams::Streams;
@@ -236,18 +237,25 @@ impl Capture for TapCapture {
     }
 }
 
-/// What the Python app's modules add to the pages (the top-bar pills, each module's health, the schedule, the stream-watching
-/// modules), asked of the app now and then and kept, so a status never waits on it; and `stream.started` told to it.
+/// What the Python app's modules add to the pages (the top-bar pills, each module's health, the stream-watching modules), asked of the
+/// app now and then and kept, so a status never waits on it; the schedule, which is this server's; and `stream.started` told to the app.
 pub struct AppOutside {
     app: Option<Arc<PyApp>>,
     cache: RwLock<Value>,
+    /// The scheduler that starts and stops the stream, once it is made (it needs the engine this is a part of).
+    scheduler: OnceLock<Arc<Scheduler>>,
     /// The Rust modules, which add their own part (the Planning Center service feeds) over the app's.
     host: Option<relay_core::Host>,
 }
 
 impl AppOutside {
     pub fn new(app: Option<Arc<PyApp>>, host: Option<relay_core::Host>) -> Arc<Self> {
-        Arc::new(Self { app, cache: RwLock::new(json!({})), host })
+        Arc::new(Self { app, cache: RwLock::new(json!({})), scheduler: OnceLock::new(), host })
+    }
+
+    /// Show this scheduler's status as the schedule.
+    pub fn set_scheduler(&self, scheduler: Arc<Scheduler>) {
+        let _ = self.scheduler.set(scheduler);
     }
 
     /// Read the app's answer once a second, until `shutdown`.
@@ -274,7 +282,7 @@ impl AppOutside {
 
 impl Outside for AppOutside {
     fn schedule_status(&self) -> Value {
-        self.part("schedule", json!({}))
+        self.scheduler.get().map_or_else(|| json!({}), |s| s.status())
     }
     fn streams(&self) -> Value {
         self.part("streams", json!([]))
@@ -361,6 +369,10 @@ impl Show for CaptionsShow {
 pub struct CaptionsApi {
     pub acc: Shared,
     pub captions: Arc<Captions>,
+    /// Starts and stops the stream at the scheduled times, and holds a window the operator stopped inside.
+    pub scheduler: Arc<Scheduler>,
+    /// The modules' host: where each module that picks a named schedule says so (`schedules.used.<module>`).
+    pub host: Option<relay_core::Host>,
     pub streams: Arc<Streams>,
     pub settings: Arc<ConfigSettings>,
     /// The app behind the server: woken when the time zone changes, and asked for the modules' own view of the settings.
@@ -418,7 +430,8 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry, app, fetch });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry, app, host: s.host.clone(), fetch });
+    outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
         host.provide("core", relay_core::caps::HUB, Arc::new(relay_core::caps::HubCap(hub)));
@@ -440,6 +453,8 @@ pub struct Assemble {
     pub shutdown: relay_core::Shutdown,
     pub registry: Option<Arc<relay_core::Registry>>,
     pub app: Option<Arc<PyApp>>,
+    /// The modules' host: the Planning Center service times a schedule may add come from it.
+    pub host: Option<relay_core::Host>,
     /// Where the model list is read from.
     pub fetch: Arc<dyn Get>,
 }
@@ -467,8 +482,12 @@ pub fn assemble(a: Assemble) -> Api {
     if relay_captions::demo::demo_mode() {
         rehearse(&captions, &a.settings, a.shutdown.clone());
     }
+    let host = a.host.clone();
+    let scheduler = Scheduler::new(Arc::clone(&a.settings), a.host);
+    scheduler.attach(&captions);
+    scheduler.run(a.shutdown.clone());
     watch_blocklist(&captions, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, streams: Arc::new(streams), settings: a.settings, app: a.app, catalogue: Catalogue::default(), fetch: a.fetch })
+    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, streams: Arc::new(streams), settings: a.settings, app: a.app, catalogue: Catalogue::default(), fetch: a.fetch })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.
@@ -522,6 +541,8 @@ pub fn routes(api: Api) -> Router {
         .route("/api/admin/config", post(crate::settings_routes::admin_config))
         .route("/api/admin/ai", get(crate::settings_routes::admin_ai))
         .route("/api/admin/ai/models", get(crate::settings_routes::admin_ai_models))
+        .route("/api/admin/schedules", get(crate::schedules_routes::list).post(crate::schedules_routes::create))
+        .route("/api/admin/schedules/{sid}", axum::routing::put(crate::schedules_routes::update).delete(crate::schedules_routes::remove))
         .route("/api/admin/recordings", get(admin_recordings))
         .route("/api/admin/recordings/{run_id}", get(admin_recording).delete(admin_recording_delete))
         .route("/api/admin/recordings/{run_id}/export.zip", get(admin_recording_zip))
@@ -551,6 +572,7 @@ async fn admin_start(State(api): State<Api>, conn: Ext, req: Request) -> Respons
         Ok(w) => w,
         Err(r) => return r,
     };
+    api.scheduler.manual_start();
     match api.captions.start().await {
         Ok(status) => {
             api.acc.record(&who, "session.start", "Started captions", "", None).await;
@@ -570,6 +592,8 @@ async fn admin_stop(State(api): State<Api>, conn: Ext, req: Request) -> Response
         Ok(w) => w,
         Err(r) => return r,
     };
+    // Before the stop, so the status it pushes already shows the window held.
+    api.scheduler.manual_stop();
     let status = api.captions.stop().await;
     api.acc.record(&who, "session.stop", "Stopped captions", "", None).await;
     Json(status).into_response()
