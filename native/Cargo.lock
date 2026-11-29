@@ -3221,6 +3221,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-reaper"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "relay-module-remote_access"
 version = "0.1.0"
 dependencies = [
@@ -3337,6 +3352,7 @@ dependencies = [
  "relay-module-obs",
  "relay-module-planning_center",
  "relay-module-propresenter",
+ "relay-module-reaper",
  "relay-module-remote_access",
  "relay-module-signage",
  "relay-module-signage_web",

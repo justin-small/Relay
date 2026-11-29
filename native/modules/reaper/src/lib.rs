@@ -1,0 +1,235 @@
+//! REAPER (#413; ported from `app/modules/reaper` in #669): start and stop recording, markers, any REAPER action, track arm and mute, and alarms that guard
+//! the recording, over REAPER's OSC control surface. A module (#157): switched on and off at run time; while off it sends REAPER nothing, listens on no
+//! port and adds no route, page or board widget.
+//!
+//! Auto-record follows the service (the stream on air, Start, a schedule window, or any of them), a marker is dropped for each new ProPresenter
+//! presentation and, if wanted, each stage message, and ProPresenter slide tags (`[relay:reaper=record]`) drive it through `tag.action.reaper`, and
+//! any module through `reaper.recording`. One UDP socket per REAPER computer, on the `reaper` traffic class's network port.
+
+#![allow(clippy::result_large_err)]
+
+pub const KEY: &str = "reaper";
+
+pub mod client;
+pub mod machine;
+pub mod osc;
+pub mod routes;
+pub mod service;
+pub mod settings;
+pub mod web;
+
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use axum::Router;
+use relay_core::caps::{BoardWidgets, GearFeed, RecordingCap, TagAction, BOARD_WIDGETS, GEAR_REAPER, MESSAGE_SENT, PRESENTATION_UP, RECORDING, TAG_ACTION};
+use relay_core::future::BoxFuture;
+use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
+use serde_json::{json, Value};
+
+use crate::client::Timing;
+use crate::routes::Ctx;
+use crate::service::Service;
+
+pub const MANIFEST: Manifest = Manifest {
+    id: "reaper",
+    name: "REAPER",
+    version: "1.0.0",
+    summary: "Starts and stops REAPER recording with the service, drops a marker for each song, and warns when a track is not armed or goes silent.",
+    settings_key: KEY,
+    guide: "https://github.com/justin-small/relay#reaper",
+    uses: &[],
+    route_prefixes: &["/api/admin/reaper"],
+    renamed_from: "",
+    section: "Show",
+};
+
+pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: "reaper.view", label: "See whether REAPER is recording, its tracks and alarms", group: "REAPER", min_role: "viewer" },
+    Permission { id: "reaper.control", label: "Start and stop REAPER recording, add markers, run actions and arm or mute tracks", group: "REAPER", min_role: "operator" },
+    Permission { id: "reaper.manage", label: "Set up REAPER computers, auto-record and alarms", group: "REAPER", min_role: "admin" },
+];
+
+const PAGES: &[AdminPage] = &[AdminPage {
+    id: "reaper",
+    title: "REAPER",
+    template: "reaper.html",
+    icon: r##"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.5" fill="currentColor"/>"##,
+    permission: "",
+    tab_of: "",
+}];
+
+const REC_STYLE: (&str, &str, &str) = ("#3a1214", "#ffffff", "#d1242f");
+const STOP_STYLE: (&str, &str, &str) = ("#22252b", "#ffffff", "#5b6070");
+const MARK_STYLE: (&str, &str, &str) = ("#1d2a3a", "#ffffff", "#2f81f7");
+
+fn style(colors: (&str, &str, &str), label: &str) -> Value {
+    json!({"bg": colors.0, "fg": colors.1, "pressed": colors.2, "shape": "rounded", "icon": "", "label": label})
+}
+
+/// The widgets REAPER offers to Boards (`board_widgets`).
+pub fn widgets() -> Vec<Value> {
+    let ctl = "reaper.control";
+    vec![
+        json!({"type": "reaper.record", "name": "Record", "group": "REAPER", "kind": "button", "w": 2, "h": 1, "style": style(REC_STYLE, "Record"), "press_permission": ctl,
+            "fields": [{"key": "_", "type": "note", "label": "Starts recording on every REAPER computer that answers; lit while recording. A computer already recording is left alone."}]}),
+        json!({"type": "reaper.stop", "name": "Stop recording", "group": "REAPER", "kind": "button", "w": 2, "h": 1, "style": style(STOP_STYLE, "Stop"), "press_permission": ctl, "fields": []}),
+        json!({"type": "reaper.marker", "name": "Marker", "group": "REAPER", "kind": "button", "w": 2, "h": 1, "style": style(MARK_STYLE, "Marker"), "press_permission": ctl,
+            "fields": [{"key": "name", "label": "Marker name (blank: unnamed)", "type": "text"}],
+            "presets": [
+                {"name": "Sermon", "props": {"name": "Sermon"}, "style": style(MARK_STYLE, "Sermon")},
+                {"name": "Offering", "props": {"name": "Offering"}, "style": style(MARK_STYLE, "Offering")},
+            ]}),
+        json!({"type": "reaper.action", "name": "REAPER action", "group": "REAPER", "kind": "button", "w": 2, "h": 1, "style": style(STOP_STYLE, "Action"), "press_permission": ctl,
+            "fields": [{"key": "action", "label": "Action number (REAPER: Actions list, Command ID)", "type": "text"}]}),
+        json!({"type": "reaper.status", "name": "Recording status", "group": "REAPER", "kind": "lines", "w": 3, "h": 2, "style": {"label": "REAPER"}, "fields": []}),
+        json!({"type": "reaper.meters", "name": "Armed track meters", "group": "REAPER", "kind": "lines", "w": 3, "h": 3, "style": {"label": "Tracks"}, "fields": []}),
+    ]
+}
+
+pub struct Reaper {
+    ctx: OnceLock<Ctx>,
+    timing: Mutex<Timing>,
+}
+
+impl Default for Reaper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Reaper {
+    pub fn new() -> Self {
+        Self { ctx: OnceLock::new(), timing: Mutex::new(Timing::default()) }
+    }
+
+    /// With shorter waits (a test makes the tick and the retry milliseconds, not seconds).
+    #[must_use]
+    pub fn with_timing(self, timing: Timing) -> Self {
+        *self.timing.lock().unwrap_or_else(PoisonError::into_inner) = timing;
+        self
+    }
+
+    /// The service, once attached.
+    pub fn ctx(&self) -> Option<&Ctx> {
+        self.ctx.get()
+    }
+}
+
+impl Module for Reaper {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+
+    fn defaults(&self) -> Value {
+        settings::default_settings()
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        PERMISSIONS
+    }
+
+    fn clean(&self, raw: &Value) -> Value {
+        settings::clean_settings(raw)
+    }
+
+    fn admin_pages(&self) -> &'static [AdminPage] {
+        PAGES
+    }
+
+    fn admin_scripts(&self) -> &'static [&'static str] {
+        &["reaper.js"]
+    }
+
+    fn admin_styles(&self) -> &'static [&'static str] {
+        &["reaper.css"]
+    }
+
+    fn routes(&self) -> Router {
+        match self.ctx.get() {
+            Some(c) => routes::router(c.clone()),
+            None => Router::new(),
+        }
+    }
+
+    fn attach(&self, host: &Host) {
+        let timing = self.timing.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let _ = self.ctx.set(Ctx { host: host.clone(), service: Service::new(host.clone(), timing) });
+    }
+
+    fn detach(&self, host: &Host) {
+        host.withdraw_all(MANIFEST.id);
+    }
+
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return Ok(()) };
+            // Offered only while on, and taken back by `stop`.
+            let service = Arc::clone(&c.service);
+            host.provide(
+                MANIFEST.id,
+                &format!("{TAG_ACTION}reaper"),
+                Arc::new(TagAction(Box::new(move |value: Option<String>| {
+                    let service = Arc::clone(&service);
+                    Box::pin(async move { tag(&service, value.as_deref().unwrap_or("")).await })
+                }))),
+            );
+            let service = Arc::clone(&c.service);
+            host.provide(
+                MANIFEST.id,
+                RECORDING,
+                Arc::new(RecordingCap(Box::new(move |command: String, value: String, source: String| {
+                    let service = Arc::clone(&service);
+                    Box::pin(async move { service.control(&command, &value, &source).await })
+                }))),
+            );
+            let service = Arc::clone(&c.service);
+            host.provide(MANIFEST.id, GEAR_REAPER, Arc::new(GearFeed(Box::new(move || Some(service.gear_list())))));
+            let (defs, service) = (widgets, Arc::clone(&c.service));
+            host.provide(MANIFEST.id, &format!("{BOARD_WIDGETS}{}", MANIFEST.id), Arc::new(BoardWidgets { definitions: Box::new(defs), data: Box::new(move |items: &[Value]| service.board_data(items)) }));
+            // A new presentation and a stage message each add a marker.
+            let service = Arc::clone(&c.service);
+            host.listen(MANIFEST.id, PRESENTATION_UP, Arc::new(move |name: &str| service.presentation(name)));
+            let service = Arc::clone(&c.service);
+            host.listen(MANIFEST.id, MESSAGE_SENT, Arc::new(move |text: &str| service.stage_message(text)));
+            c.service.start().await;
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(MANIFEST.id);
+                c.service.stop().await;
+            }
+        })
+    }
+
+    fn health(&self) -> Health {
+        let Some(c) = self.ctx.get() else { return Health::idle() };
+        let (level, detail) = c.service.health();
+        Health::new(
+            match level {
+                "error" => HealthState::Error,
+                "warn" => HealthState::Warn,
+                "ok" => HealthState::Ok,
+                _ => HealthState::Idle,
+            },
+            detail,
+        )
+    }
+}
+
+/// The slide tag `[relay:reaper=...]`: `record`, `stop`, `marker`, `marker=Sermon` or `action=40157`.
+async fn tag(service: &Service, value: &str) -> Result<String, String> {
+    let (command, rest) = value.trim().split_once('=').unwrap_or((value.trim(), ""));
+    let command = command.trim().to_lowercase();
+    let said = match command.as_str() {
+        "record" => "REAPER is recording.",
+        "stop" => "REAPER stopped recording.",
+        "marker" => "REAPER marker added.",
+        "action" => "REAPER action sent.",
+        _ => return Err("Say what REAPER should do, like [relay:reaper=record], [relay:reaper=stop] or [relay:reaper=marker=Sermon].".to_owned()),
+    };
+    service.control(&command, rest.trim(), "a ProPresenter slide tag").await.map(|_| said.to_owned())
+}

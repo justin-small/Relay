@@ -1,0 +1,389 @@
+//! The REAPER computers together (`service.py`'s `Service`): one [`Machine`] each, restarted when the settings change, and what the rest of Relay asks of
+//! them: record, stop, mark and run an action on every computer that answers, a marker for each new presentation and stage message, and the board's
+//! widgets.
+//!
+//! Everything that starts, stops or marks from outside the admin page is a system audit entry naming where it came from.
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+
+use relay_core::caps::{AlertButtonsCap, ScheduleOpenCap, StreamRunningCap, StreamsCap, ALERT_BUTTONS, SCHEDULE_OPEN, STREAMS, STREAM_RUNNING};
+use relay_core::Host;
+use serde_json::{json, Value};
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+
+use crate::client::{wall, Timing};
+use crate::machine::{clock, Machine};
+use crate::settings::{clean_marker, clean_settings, TRACKS};
+use crate::KEY;
+
+pub struct Service {
+    host: Host,
+    timing: Timing,
+    machines: RwLock<Vec<Arc<Machine>>>,
+    running: Mutex<bool>,
+    task: Mutex<Option<JoinHandle<()>>>,
+    handle: Mutex<Option<Handle>>,
+    last_presentation: Mutex<String>,
+    me: Weak<Service>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How a computer is listed on the network map: its address as an `ip` when it is one, else as a `host`.
+fn addr(host: &str) -> Value {
+    let h = host.trim();
+    match h.parse::<IpAddr>() {
+        Ok(ip) => json!({"ip": ip.to_string()}),
+        Err(_) if h.is_empty() => json!({}),
+        Err(_) => json!({"host": h}),
+    }
+}
+
+impl Service {
+    pub fn new(host: Host, timing: Timing) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            host,
+            timing,
+            machines: RwLock::new(Vec::new()),
+            running: Mutex::new(false),
+            task: Mutex::new(None),
+            handle: Mutex::new(None),
+            last_presentation: Mutex::new(String::new()),
+            me: me.clone(),
+        })
+    }
+
+    /// The saved settings, cleaned.
+    pub fn settings(&self) -> Value {
+        clean_settings(&self.host.settings(KEY).unwrap_or(Value::Null))
+    }
+
+    pub fn machines(&self) -> Vec<Arc<Machine>> {
+        self.machines.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// How long the admin page's test waits for REAPER.
+    pub fn test_wait(&self) -> std::time::Duration {
+        self.timing.test_wait
+    }
+
+    pub fn machine(&self, id: &str) -> Option<Arc<Machine>> {
+        self.machines().into_iter().find(|m| m.id() == id)
+    }
+
+    // -- life ------------------------------------------------------------------------------------------------------------------------
+    pub async fn start(&self) {
+        *lock(&self.running) = true;
+        *lock(&self.handle) = Handle::try_current().ok();
+        self.restart().await;
+    }
+
+    pub async fn stop(&self) {
+        *lock(&self.running) = false;
+        self.close_all().await;
+    }
+
+    async fn close_all(&self) {
+        let task = lock(&self.task).take();
+        if let Some(t) = task {
+            t.abort();
+            let _ = t.await;
+        }
+        let old: Vec<Arc<Machine>> = std::mem::take(&mut *self.machines.write().unwrap_or_else(PoisonError::into_inner));
+        for m in old {
+            m.stop().await;
+        }
+    }
+
+    /// Open every computer again from the saved settings.
+    pub async fn restart(&self) {
+        self.close_all().await;
+        if !*lock(&self.running) {
+            return;
+        }
+        let made: Vec<Arc<Machine>> = self.settings()["machines"].as_array().into_iter().flatten().map(|cfg| Machine::new(self.host.clone(), cfg, self.timing.clone())).collect();
+        *self.machines.write().unwrap_or_else(PoisonError::into_inner) = made.clone();
+        for m in &made {
+            m.start().await;
+        }
+        let me = self.me.clone();
+        let every = self.timing.tick;
+        *lock(&self.task) = Some(tokio::spawn(async move {
+            loop {
+                match me.upgrade() {
+                    Some(s) => s.tick(wall()).await,
+                    None => break,
+                }
+                tokio::time::sleep(every).await;
+            }
+        }));
+    }
+
+    /// Look at every computer once: what the service says (the stream on air, Start pressed, a schedule window open), then each one's alarm.
+    pub async fn tick(&self, now: f64) {
+        let on_air = self.host.using::<StreamsCap>(STREAMS).is_some_and(|s| s.0.on_air());
+        let window = self.host.using::<ScheduleOpenCap>(SCHEDULE_OPEN).is_some_and(|c| (c.0)());
+        let started = self.host.using::<StreamRunningCap>(STREAM_RUNNING).is_some_and(|c| (c.0)());
+        for m in self.machines() {
+            m.tick(on_air, window, now, started).await;
+            m.alarm(now);
+        }
+    }
+
+    // -- acting ----------------------------------------------------------------------------------------------------------------------
+    /// The computer named, or every one that answers.
+    fn targets(&self, id: &str) -> Vec<Arc<Machine>> {
+        if !id.is_empty() {
+            return self.machine(id).into_iter().collect();
+        }
+        self.machines().into_iter().filter(|m| m.reached()).collect()
+    }
+
+    /// Start recording; the names of the computers asked. A computer already recording is left alone.
+    pub fn record(&self, id: &str) -> Vec<String> {
+        let mut done = Vec::new();
+        for m in self.targets(id) {
+            let recording = m.link.state().recording;
+            if recording || m.link.record() {
+                let mut r = m.run();
+                r.held = false;
+                r.unexpected_at = 0.0;
+                done.push(m.cfg().name);
+            }
+        }
+        done
+    }
+
+    pub fn stop_recording(&self, id: &str) -> Vec<String> {
+        let mut done = Vec::new();
+        for m in self.targets(id) {
+            let recording = m.link.state().recording;
+            if !recording {
+                done.push(m.cfg().name);
+                continue;
+            }
+            if m.link.stop() {
+                let mut r = m.run();
+                r.stopping = true;
+                r.stop_sent_at = wall();
+                r.held = r.wanted; // stopped by hand while the service is live: do not start again
+                r.ours = false;
+                done.push(m.cfg().name);
+            }
+        }
+        done
+    }
+
+    pub async fn marker(&self, name: &str, id: &str) -> Vec<String> {
+        let mut done = Vec::new();
+        for m in self.targets(id) {
+            if m.link.marker(name).await {
+                done.push(m.cfg().name);
+            }
+        }
+        done
+    }
+
+    pub fn action(&self, command: i32, id: &str) -> Vec<String> {
+        self.targets(id).into_iter().filter(|m| m.link.action(command)).map(|m| m.cfg().name).collect()
+    }
+
+    // -- hooks into core -------------------------------------------------------------------------------------------------------------
+    /// What core's `control_recording` asks for: `record`, `stop`, `marker` (named by `value`) or `action` (a REAPER command id), on every computer that
+    /// answers. A system audit entry says where it came from. The names of the computers that did it, or a sentence.
+    pub async fn control(&self, command: &str, value: &str, source: &str) -> Result<Vec<String>, String> {
+        let command = command.trim().to_lowercase();
+        if self.machines().is_empty() {
+            return Err("No REAPER computer is set up.".to_owned());
+        }
+        let (done, what) = match command.as_str() {
+            "record" => (self.record(""), "started recording".to_owned()),
+            "stop" => (self.stop_recording(""), "stopped recording".to_owned()),
+            "marker" => {
+                let name = clean_marker(value);
+                (self.marker(&name, "").await, if name.is_empty() { "marker".to_owned() } else { format!("marker {name}") })
+            }
+            "action" => {
+                let Some(n) = action_number(value) else { return Err("Give REAPER's action number, like action=40157.".to_owned()) };
+                (self.action(n, ""), format!("ran action {n}"))
+            }
+            _ => return Err("REAPER can record, stop, marker or action.".to_owned()),
+        };
+        if done.is_empty() {
+            return Err("No REAPER computer answered.".to_owned());
+        }
+        let from = if source.is_empty() { String::new() } else { format!(" (from {source})") };
+        self.host.record(&format!("reaper.{command}"), &format!("REAPER ({}): {what}{from}", done.join(", ")), &command).await;
+        Ok(done)
+    }
+
+    /// A marker named `name` on every computer that is recording and wants it.
+    fn mark_where(&self, name: String, wants: impl Fn(&crate::machine::Cfg) -> bool) {
+        let Some(handle) = lock(&self.handle).clone() else { return };
+        for m in self.machines() {
+            if wants(&m.cfg()) && m.reached() && m.link.state().recording {
+                let name = name.clone();
+                handle.spawn(async move { m.link.marker(&name).await });
+            }
+        }
+    }
+
+    /// A new presentation is up in ProPresenter: a marker named after it on every computer that wants one.
+    pub fn presentation(&self, name: &str) {
+        let name = clean_marker(name);
+        {
+            let mut last = lock(&self.last_presentation);
+            if name.is_empty() || *last == name {
+                return;
+            }
+            last.clone_from(&name);
+        }
+        self.mark_where(name, |c| c.song_markers);
+    }
+
+    /// A stage message was sent.
+    pub fn stage_message(&self, text: &str) {
+        self.mark_where(clean_marker(&format!("Message: {text}")), |c| c.message_markers);
+    }
+
+    // -- reading ---------------------------------------------------------------------------------------------------------------------
+    /// The worst health of any computer, in a fixed sentence.
+    pub fn health(&self) -> (&'static str, &'static str) {
+        let machines = self.machines();
+        if machines.is_empty() {
+            return ("idle", "Add a REAPER computer");
+        }
+        let rank = |h: &str| ["idle", "ok", "warn", "error"].iter().position(|x| *x == h).unwrap_or(0);
+        let worst = machines.iter().map(|m| m.health().0).max_by_key(|h| rank(h)).unwrap_or("idle");
+        (worst, match worst {
+            "error" => "A REAPER computer needs attention",
+            "warn" => "A REAPER computer has a warning",
+            "ok" => "Recording",
+            _ => "Connected, not recording",
+        })
+    }
+
+    pub fn recording(&self) -> bool {
+        self.machines().iter().any(|m| m.link.state().recording)
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let mut s = self.settings();
+        let live: Vec<(String, Value)> = self.machines().iter().map(|m| (m.id(), m.snapshot())).collect();
+        for m in s["machines"].as_array_mut().into_iter().flatten() {
+            let id = m["id"].as_str().unwrap_or("").to_owned();
+            m["state"] = live.iter().find(|l| l.0 == id).map_or(Value::Null, |l| l.1.clone());
+        }
+        s["alert_buttons"] = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS).map_or_else(|| json!([]), |b| Value::Array(b.0.buttons().into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect()));
+        s["now"] = json!(wall());
+        s["tracks_max"] = json!(TRACKS);
+        s
+    }
+
+    /// The computers it records on, for the network map (`gear.reaper`).
+    pub fn gear_list(&self) -> Value {
+        let devices: Vec<Value> = self.settings()["machines"].as_array().into_iter().flatten().filter(|m| m["host"].as_str().is_some_and(|h| !h.is_empty())).map(|m| {
+            let mut d = addr(m["host"].as_str().unwrap_or(""));
+            d["name"] = m["name"].clone();
+            d["kind"] = json!("computer");
+            d["tags"] = json!(["REAPER"]);
+            d
+        }).collect();
+        json!({"devices": devices})
+    }
+
+    // -- the board -------------------------------------------------------------------------------------------------------------------
+    /// What each REAPER item on a board shows now: `{item id: data}`.
+    pub fn board_data(&self, items: &[Value]) -> Value {
+        let ms = self.machines();
+        let mut out = serde_json::Map::new();
+        let bar = |vu: f64| {
+            let n = (vu * 10.0).round_ties_even().clamp(0.0, 10.0) as usize;
+            format!("{}{}", "▮".repeat(n), "▯".repeat(10 - n))
+        };
+        let now = wall();
+        for it in items {
+            let Some(id) = it["id"].as_str() else { continue };
+            match it["type"].as_str().unwrap_or("") {
+                "reaper.record" => {
+                    out.insert(id.to_owned(), json!({"lit": ms.iter().any(|m| m.link.state().recording)}));
+                }
+                "reaper.status" => {
+                    let mut lines: Vec<String> = Vec::new();
+                    for m in &ms {
+                        let name = m.cfg().name;
+                        let who = if ms.len() > 1 { format!("  {name}") } else { String::new() };
+                        let (recording, since) = {
+                            let st = m.link.state();
+                            (st.recording, st.record_since)
+                        };
+                        if !m.reached() {
+                            lines.push(format!("{name}: not answering"));
+                        } else if recording {
+                            lines.push(format!("● REC {}{who}", clock(now - since.unwrap_or(now))));
+                        } else {
+                            lines.push(format!("Stopped{who}"));
+                        }
+                        let tracks = m.tracks();
+                        lines.push(format!("Armed {} of {}", tracks.iter().filter(|t| t["armed"] == json!(true)).count(), tracks.len()));
+                    }
+                    if lines.is_empty() {
+                        lines.push("No REAPER set up".to_owned());
+                    }
+                    out.insert(id.to_owned(), json!({"lines": lines}));
+                }
+                "reaper.meters" => {
+                    let mut lines: Vec<String> = Vec::new();
+                    for m in &ms {
+                        for t in m.tracks().iter().filter(|t| t["armed"] == json!(true)) {
+                            let name: String = t["name"].as_str().unwrap_or("").chars().take(14).collect();
+                            lines.push(format!("{name:<14} {}", bar(t["vu"].as_f64().unwrap_or(0.0))));
+                        }
+                    }
+                    if lines.is_empty() {
+                        lines.push("No armed tracks".to_owned());
+                    }
+                    out.insert(id.to_owned(), json!({"lines": lines}));
+                }
+                _ => {}
+            }
+        }
+        Value::Object(out)
+    }
+
+    /// A board button's press: the names of the computers that did it, or a sentence.
+    pub async fn board_press(&self, kind: &str, props: &Value) -> Result<Vec<String>, String> {
+        let (done, what) = match kind {
+            "reaper.record" => (self.record(""), "started recording".to_owned()),
+            "reaper.stop" => (self.stop_recording(""), "stopped recording".to_owned()),
+            "reaper.marker" => {
+                let name = clean_marker(props["name"].as_str().unwrap_or(""));
+                (self.marker(&name, "").await, if name.is_empty() { "marker".to_owned() } else { format!("marker {name}") })
+            }
+            "reaper.action" => {
+                let Some(n) = action_number(props["action"].as_str().unwrap_or("")) else { return Err("Set REAPER's action number for this button.".to_owned()) };
+                (self.action(n, ""), format!("ran action {n}"))
+            }
+            _ => return Err("That button does nothing.".to_owned()),
+        };
+        if done.is_empty() {
+            return Err("No REAPER computer answered.".to_owned());
+        }
+        let verb = kind.split_once('.').map_or(kind, |p| p.1);
+        self.host.record(&format!("reaper.{verb}"), &format!("REAPER ({}): {what} (from a board)", done.join(", ")), "").await;
+        Ok(done)
+    }
+}
+
+/// REAPER's action number from text of digits, 1 to 99,999,999.
+pub fn action_number(text: &str) -> Option<i32> {
+    let t = text.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.parse::<i32>().ok().filter(|n| (1..=99_999_999).contains(n))
+}

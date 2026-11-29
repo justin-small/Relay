@@ -51,6 +51,9 @@ pub struct UdpOptions {
     pub host: Option<IpAddr>,
     pub broadcast: bool,
     pub reuse: bool,
+    /// The receive buffer to ask for, in bytes; 0 leaves the system's (REAPER's refresh is a burst of about 3,000 messages). The router applies it; the
+    /// unrouted fallback keeps the system's.
+    pub recv_buffer: usize,
 }
 
 pub trait Router: Send + Sync + 'static {

@@ -122,6 +122,13 @@ impl Scheduler {
         }
     }
 
+    /// A window of the schedules the operator picked for the engine is open now (what the REAPER module follows).
+    pub fn window_open(&self) -> bool {
+        let (scheds, tz) = self.setup();
+        let now = (self.clock)();
+        self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan)).is_some()
+    }
+
     // ---- the decision ---------------------------------------------------------------------------------------------------------
     pub async fn tick(&self, now: i64) {
         let (scheds, tz) = self.setup();

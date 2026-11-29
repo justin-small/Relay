@@ -471,6 +471,10 @@ pub trait StreamBoard: Send + Sync + 'static {
     /// Replace `source`'s entry. A refusal (an id that is not a module id, a health nobody knows) is a fixed sentence.
     fn publish(&self, source: &str, entry: StreamEntry) -> Result<(), &'static str>;
     fn clear(&self, source: &str);
+    /// Any source says the stream is on air (`any(e.on_air for e in streams.entries())`). A board that cannot be read says no.
+    fn on_air(&self) -> bool {
+        false
+    }
 }
 
 /// `Arc<BoardWidgets>` provided as `board.widgets.<module id>` while the module is on: the widget types it offers to Boards and what each
@@ -586,3 +590,31 @@ pub const SCHEDULE_USERS_PREFIX: &str = "schedules.used.";
 pub type ScheduleUsersFn = dyn Fn(String) -> BoxFuture<'static, Vec<Value>> + Send + Sync;
 
 pub struct ScheduleUsers(pub Box<ScheduleUsersFn>);
+
+// ---------------------------------------------------------------------------------------------------------------- REAPER (#669)
+/// `Arc<ScheduleOpenCap>`: one of the schedules the operator picked for the engine has a window open now (`schedule_open` in the Python REAPER). The
+/// server provides it while it runs the engine's scheduler.
+pub const SCHEDULE_OPEN: &str = "core.schedule_open";
+
+pub struct ScheduleOpenCap(pub Box<dyn Fn() -> bool + Send + Sync>);
+
+/// `Arc<StreamRunningCap>`: Relay's Start has been pressed and the stream is running (`stream.running`). The server provides it while it runs the
+/// captions engine.
+pub const STREAM_RUNNING: &str = "core.stream_running";
+
+pub struct StreamRunningCap(pub Box<dyn Fn() -> bool + Send + Sync>);
+
+/// Announced when a stage message is sent (alerts' `message.sent`); the argument is the message's text.
+pub const MESSAGE_SENT: &str = "alerts.message_sent";
+
+/// `Arc<GearFeed>` provided as `gear.reaper` while the REAPER module is on: the computers it records on, for the network map (`{"devices": [...]}`).
+pub const GEAR_REAPER: &str = "gear.reaper";
+
+/// `Arc<RecordingCap>` provided as `reaper.recording` while the REAPER module is on: what core's `control_recording` asks for. It takes the command
+/// (`record`, `stop`, `marker`, `action`), its value (a marker's name, an action's number) and where it came from, and answers the names of the
+/// computers that did it, or a sentence.
+pub const RECORDING: &str = "reaper.recording";
+
+pub type RecordingFn = dyn Fn(String, String, String) -> BoxFuture<'static, Result<Vec<String>, String>> + Send + Sync;
+
+pub struct RecordingCap(pub Box<RecordingFn>);
