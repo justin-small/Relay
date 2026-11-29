@@ -18,6 +18,18 @@ struct AuditQuery {
 }
 
 impl Accounts {
+    /// The log searched for a module (`audit.search`): `{"entries", "more"}`.
+    pub async fn audit_search(&self, actor: Option<&str>, kind: &str, days: Option<i64>, before: Option<i64>) -> Option<Value> {
+        let actor = match actor {
+            Some("system") => Some(Actor::System),
+            Some(id) if !id.is_empty() && id.len() < 10 && id.bytes().all(|b| b.is_ascii_digit()) => id.parse().ok().map(Actor::Id),
+            _ => None,
+        };
+        let search = Search { actor, kind: Some(kind).filter(|k| !k.is_empty()), q: None, days: days.filter(|d| (1..=3650).contains(d)), before: before.filter(|b| *b > 0), limit: None };
+        let found = self.auth.search_audit(search).await.ok()?;
+        Some(json!({"entries": found.entries, "more": found.more}))
+    }
+
     pub(super) async fn api_audit(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let _ = need!(acc, who, Need { perm: Some("audit.view"), ..SIGNED });

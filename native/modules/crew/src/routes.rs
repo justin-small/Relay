@@ -100,6 +100,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/resources/file", gate(&h, "crew.resources", post(resources_add_file)))
         .route("/crew/api/resources/{rid}", gate(&h, "crew.resources", put(resources_change)).merge(gate(&h, "crew.resources", delete(resources_delete))))
         .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
+        .route("/crew/api/activity", gate(&h, "crew.activity", get(activity)))
         .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
         .route("/crew/api/chat/history", gate(&h, "crew.chat", get(chat_history)))
         .route("/crew/api/chat/send", gate(&h, "crew.chat", post(chat_send)))
@@ -1040,4 +1041,33 @@ async fn resources_file(State(ctx): State<Ctx>, Path(rid): Path<i64>, req: Reque
         h.insert("content-disposition", v);
     }
     resp
+}
+
+// ---------------------------------------------------------------------------------------------------------------- activity
+/// The crew activity trail (#235): the crew entries of the audit log, newest first. Shares its storage and its 90-day retention; only people who hold
+/// `crew.activity` read it.
+async fn activity(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let (actor, kind) = (query_value(&query, "actor"), query_value(&query, "kind"));
+    let days = query_value(&query, "days").and_then(|d| d.parse::<i64>().ok());
+    let before = query_value(&query, "before").and_then(|d| d.parse::<i64>().ok());
+    let kind = match kind.as_deref() {
+        Some(k) if !k.is_empty() && !k.contains('.') => format!("crew.{k}"),
+        Some(k) if k.starts_with("crew.") => k.to_owned(),
+        _ => "crew".to_owned(),
+    };
+    let who = actor.as_deref().filter(|a| *a == "system" || a.bytes().all(|b| b.is_ascii_digit()) && !a.is_empty());
+    let Some(mut found) = ctx.host.audit_search(who, &kind, days, before).await else { return detail(503, "The user database is not available.") };
+    let people = sqlx::query(
+        "select a.actor_id as id, a.actor_name as name from audit_log a join (select actor_id, max(id) as last from audit_log where action like 'crew.%' and actor_id is not null group by actor_id) m \
+         on a.id = m.last order by lower(a.actor_name)",
+    )
+    .fetch_all(&c.pool)
+    .await;
+    let people: Vec<Value> = match people {
+        Ok(rows) => rows.iter().map(|r| json!({"id": sqlx::Row::get::<i64, _>(r, "id"), "name": sqlx::Row::get::<String, _>(r, "name")})).collect(),
+        Err(e) => return fail(e.into()),
+    };
+    found["people"] = json!(people);
+    Json(found).into_response()
 }

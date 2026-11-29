@@ -20,6 +20,7 @@ use tower::ServiceExt;
 
 struct Accounts {
     notes: Mutex<Vec<(String, String, String)>>,
+    searches: Mutex<Vec<(Option<String>, String, Option<i64>, Option<i64>)>>,
 }
 
 fn denied(code: StatusCode) -> Response {
@@ -46,6 +47,12 @@ impl Authorizer for Accounts {
     }
     fn caller<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<Caller>> {
         Box::pin(async move { caller_of(request) })
+    }
+    fn audit_search<'a>(&'a self, actor: Option<&'a str>, kind: &'a str, days: Option<i64>, before: Option<i64>) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            self.searches.lock().unwrap().push((actor.map(str::to_owned), kind.to_owned(), days, before));
+            Some(json!({"entries": [{"id": 5, "action": "crew.checkin"}], "more": false}))
+        })
     }
     fn note<'a>(&'a self, _r: &'a Parts, action: &'a str, summary: &'a str, target: &'a str, _d: Option<Value>) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.notes.lock().unwrap().push((action.to_owned(), summary.to_owned(), target.to_owned())) })
@@ -98,7 +105,7 @@ async fn rig() -> Rig {
             .expect("user");
     }
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let accounts = Arc::new(Accounts { notes: Mutex::new(Vec::new()) });
+    let accounts = Arc::new(Accounts { notes: Mutex::new(Vec::new()), searches: Mutex::new(Vec::new()) });
     let host = Host::new(Shutdown::new()).with_store(store.clone());
     host.set_authorizer(accounts.clone());
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
@@ -805,4 +812,33 @@ async fn resources_are_files_links_and_embeds_shared_with_the_people_on_a_team()
     assert!(!home.join("crew/resources").join(&stored).exists(), "deleting the row deletes the file");
     assert_eq!(r.as_user(Method::DELETE, &format!("/crew/api/resources/{id}"), "2", SEE, None).await.1["detail"], "No such resource.");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn the_activity_trail_is_the_crew_part_of_the_audit_log() {
+    let r = rig().await;
+    sqlx::query("insert into audit_log (at, actor_id, actor_name, actor_username, action, summary) values ('2026-11-28T10:00:00Z', 2, 'Ben Member', 'ben', 'crew.checkin', 'Checked in'), ('2026-11-28T10:01:00Z', 2, 'Ben M.', 'ben', 'crew.chat_send', 'Sent'), ('2026-11-28T10:02:00Z', 1, 'Ada Admin', 'ada', 'signin.ok', 'Signed in'), ('2026-11-28T10:03:00Z', null, '', '', 'crew.calltime', 'Sent')")
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    let uri = "/crew/api/activity";
+    assert_eq!(r.as_user(Method::GET, uri, "2", "crew.use", None).await.0, StatusCode::FORBIDDEN, "only people who hold crew.activity read it");
+    let (code, body) = r.as_user(Method::GET, uri, "1", "crew.activity", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["entries"][0]["action"], "crew.checkin");
+    assert_eq!(body["people"], json!([{"id": 2, "name": "Ben M."}]), "each person once, by their latest name; the system and non-crew actors are not listed");
+    r.as_user(Method::GET, "/crew/api/activity?actor=2&kind=checkin&days=7&before=9", "1", "crew.activity", None).await;
+    r.as_user(Method::GET, "/crew/api/activity?actor=system&kind=crew.chat_send", "1", "crew.activity", None).await;
+    r.as_user(Method::GET, "/crew/api/activity?actor=abc&kind=signin.ok", "1", "crew.activity", None).await;
+    let asked = r.accounts.searches.lock().unwrap().clone();
+    assert_eq!(
+        asked,
+        [
+            (None, "crew".to_owned(), None, None),
+            (Some("2".to_owned()), "crew.checkin".to_owned(), Some(7), Some(9)),
+            (Some("system".to_owned()), "crew.chat_send".to_owned(), None, None),
+            (None, "crew".to_owned(), None, None),
+        ],
+        "a short kind is a crew action, a bad actor is nobody, and only crew entries are ever asked for"
+    );
 }

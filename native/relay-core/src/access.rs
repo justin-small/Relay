@@ -67,6 +67,12 @@ pub trait Authorizer: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
+    /// Search the audit log (`audit.search`): `actor` is a user id or `"system"`, `kind` an area (`"crew"`) or a whole action, newest first. `None` when the
+    /// server keeps no log. `{"entries": [...], "more": bool}`.
+    fn audit_search<'a>(&'a self, _actor: Option<&'a str>, _kind: &'a str, _days: Option<i64>, _before: Option<i64>) -> BoxFuture<'a, Option<serde_json::Value>> {
+        Box::pin(async { None })
+    }
+
     /// Write an audit entry with no request behind it (a module acting on its own: OBS starting a stream because Start was pressed). Never fails.
     fn record<'a>(&'a self, _action: &'a str, _summary: &'a str, _target: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})

@@ -229,6 +229,11 @@ impl Host {
         self.authorizer()?.caller(request).await
     }
 
+    /// The audit log, searched (`audit.search`); `None` while the server has no log.
+    pub async fn audit_search(&self, actor: Option<&str>, kind: &str, days: Option<i64>, before: Option<i64>) -> Option<Value> {
+        self.authorizer()?.audit_search(actor, kind, days, before).await
+    }
+
     pub async fn who(&self, request: &axum::http::request::Parts) -> Option<String> {
         self.authorizer()?.who(request).await
     }
