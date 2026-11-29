@@ -140,3 +140,20 @@ impl relay_core::caps::PageService for ModulePages {
         std::fs::read(crate::tls::cert_dir().join("admin.crt")).ok()
     }
 }
+
+/// The machine's secret key, for the modules that keep something sealed in relay.db.
+pub struct SealedSecrets(pub Arc<relay_config::Settings>);
+
+impl relay_core::caps::Secrets for SealedSecrets {
+    fn seal(&self, text: &str, purpose: &str) -> Option<String> {
+        self.0.secretbox().seal(text, purpose).ok()
+    }
+
+    fn unseal(&self, value: &str, purpose: &str) -> Option<String> {
+        self.0.secretbox().unseal(value, purpose)
+    }
+
+    fn is_sealed(&self, value: &str) -> bool {
+        relay_config::secretbox::is_sealed(value)
+    }
+}

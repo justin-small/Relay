@@ -107,6 +107,8 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/resources/file", gate(&h, "crew.resources", post(resources_add_file)))
         .route("/crew/api/resources/{rid}", gate(&h, "crew.resources", put(resources_change)).merge(gate(&h, "crew.resources", delete(resources_delete))))
         .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
+        .route("/crew/api/push/key", gate(&h, "crew.use", get(push_key)))
+        .route("/crew/api/push", gate(&h, "crew.use", get(push_state)).merge(gate(&h, "crew.use", post(push_subscribe))).merge(gate(&h, "crew.use", delete(push_unsubscribe))))
         .route("/crew/api/plan", gate(&h, "crew.use", get(crew_plan)))
         .route("/crew/api/activity", gate(&h, "crew.activity", get(activity)))
         .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
@@ -1232,4 +1234,44 @@ async fn people_scan(State(ctx): State<Ctx>) -> Response {
     };
     crate::pager::sync_now(&ctx.host, &pool, &ctx.seen, true).await;
     people_get(State(ctx)).await
+}
+
+// ------------------------------------------------------------------------------------------------------------ web push
+async fn push_key(State(ctx): State<Ctx>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let secrets = ctx.host.using::<relay_core::caps::SecretsCap>(relay_core::caps::SECRETS);
+    match notifications::public_key(&pool, secrets.as_ref().map(|s| &*s.0)).await {
+        Ok(key) => Json(json!({"key": key})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn push_state(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    match notifications::subscribed(&c.pool, c.me.id).await {
+        Ok(on) => Json(json!({"enabled": on})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn push_subscribe(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    match notifications::subscribe(&c.pool, c.me.id, &c.body, &user_agent(&c.parts)).await {
+        Ok(()) => Json(json!({"enabled": true})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn push_unsubscribe(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    if let Err(e) = notifications::unsubscribe(&c.pool, c.me.id, &c.body["endpoint"]).await {
+        return fail(e);
+    }
+    match notifications::subscribed(&c.pool, c.me.id).await {
+        Ok(on) => Json(json!({"enabled": on})).into_response(),
+        Err(e) => fail(e),
+    }
 }

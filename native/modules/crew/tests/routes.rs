@@ -84,7 +84,31 @@ impl SettingsStore for Store {
     fn add_secret(&self, _key: &str, _field: &str) {}
 }
 
+/// What the push sender was asked to post: the endpoint and how long the body was.
+type Posted = Arc<Mutex<Vec<(String, usize)>>>;
+
+/// The machine's key: seals a value by wrapping it, and opens only what it wrapped.
+struct Vault;
+
+impl relay_core::caps::Secrets for Vault {
+    fn seal(&self, text: &str, purpose: &str) -> Option<String> {
+        Some(format!("enc:test:{purpose}:{text}"))
+    }
+    fn unseal(&self, value: &str, purpose: &str) -> Option<String> {
+        match value.strip_prefix("enc:test:") {
+            Some(rest) => rest.strip_prefix(&format!("{purpose}:")).map(str::to_owned),
+            None => Some(value.to_owned()),
+        }
+    }
+    fn is_sealed(&self, value: &str) -> bool {
+        value.starts_with("enc:")
+    }
+}
+
 struct Rig {
+    sender: relay_module_crew::webpush::Sender,
+    posted: Posted,
+    status: Arc<std::sync::atomic::AtomicU16>,
     host: Host,
     module: Arc<relay_module_crew::Crew>,
     pool: SqlitePool,
@@ -112,10 +136,20 @@ async fn rig() -> Rig {
     let host = Host::new(Shutdown::new()).with_store(store.clone());
     host.set_authorizer(accounts.clone());
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
-    let module = Arc::new(relay_module_crew::Crew::new());
+    host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(Vault))));
+    let posted: Posted = Arc::default();
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(201));
+    let (log, answer) = (Arc::clone(&posted), Arc::clone(&status));
+    // allow-mock: the network stack is the seam a test cannot reach; what is checked is what would be sent
+    let sender: relay_module_crew::webpush::Sender = Arc::new(move |endpoint, _headers, body| {
+        log.lock().unwrap().push((endpoint, body.len()));
+        let code = answer.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move { Ok(code) })
+    });
+    let module = Arc::new(relay_module_crew::Crew::new().with_sender(sender.clone()));
     module.attach(&host);
     module.start(host.clone(), json!({})).await.expect("start");
-    Rig { host, module, pool, accounts, store }
+    Rig { sender, posted, status, host, module, pool, accounts, store }
 }
 
 impl Rig {
@@ -1031,4 +1065,90 @@ async fn accounts_are_matched_to_the_people_on_the_plan_and_saved_names_get_thei
     }
     let n: i64 = sqlx::query_scalar("select count(*) from person_links where user_id = 3").fetch_one(&r.pool).await.unwrap();
     assert_eq!(n, 1, "the followed plans changed, so the people were matched again");
+}
+
+#[tokio::test]
+async fn another_module_can_notify_chosen_accounts_while_crew_is_on() {
+    use relay_core::caps::{CrewNotify, CREW_NOTIFY};
+    let r = rig().await;
+    let notify = r.host.using::<CrewNotify>(CREW_NOTIFY).expect("offered while on");
+    let id = (notify.0)("Desk offline".into(), vec![2, 3]).await.expect("made");
+    let who: Vec<i64> = sqlx::query_scalar("select user_id from crew_notification_recipients where notification_id = ? order by user_id").bind(id).fetch_all(&r.pool).await.unwrap();
+    assert_eq!(who, [2, 3]);
+    let by: Option<i64> = sqlx::query_scalar("select sent_by from crew_notifications where id = ?").bind(id).fetch_one(&r.pool).await.unwrap();
+    assert_eq!(by, None, "sent by no one");
+    assert!((notify.0)("   ".into(), vec![2]).await.is_none() && (notify.0)("x".into(), vec![]).await.is_none(), "an empty message or nobody is refused");
+    r.module.stop().await;
+    assert!(r.host.using::<CrewNotify>(CREW_NOTIFY).is_none(), "off, nothing is offered");
+}
+
+fn phone(endpoint: &str) -> (Value, ring::agreement::EphemeralPrivateKey) {
+    let key = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::ECDH_P256, &ring::rand::SystemRandom::new()).unwrap();
+    let p256dh = relay_module_crew::webpush::b64e(key.compute_public_key().unwrap().as_ref());
+    (json!({"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": relay_module_crew::webpush::b64e(&[9u8; 16])}}), key)
+}
+
+#[tokio::test]
+async fn a_phone_subscribes_and_is_pushed_until_it_confirms() {
+    let r = rig().await;
+    let uri = "/crew/api/push";
+    let (_, key) = r.as_user(Method::GET, "/crew/api/push/key", "2", MEMBER, None).await;
+    let public = relay_module_crew::webpush::b64d(key["key"].as_str().unwrap()).unwrap();
+    assert_eq!((public.len(), public[0]), (65, 4), "an uncompressed P-256 point");
+    assert_eq!(r.as_user(Method::GET, "/crew/api/push/key", "3", MEMBER, None).await.1, key, "the one key, for everyone");
+    let stored: String = sqlx::query_scalar("select private_pem from crew_vapid").fetch_one(&r.pool).await.unwrap();
+    assert!(stored.starts_with("enc:test:crew:vapid-key:"), "kept sealed for its own purpose, never plain");
+
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await.1, json!({"enabled": false}));
+    for (sub, want) in [
+        (json!({"endpoint": "https://evil.example.org/x", "keys": {}}), "This browser's push service is not supported."),
+        (json!({"endpoint": "https://fcm.googleapis.com/fcm/send/x", "keys": {"p256dh": "AAAA", "auth": "AAAA"}}), "The subscription's keys are not valid."),
+        (json!({"endpoint": "https://fcm.googleapis.com/fcm/send/x"}), "The subscription's keys are not valid."),
+    ] {
+        let (code, body) = r.as_user(Method::POST, uri, "2", MEMBER, Some(sub)).await;
+        assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, want));
+    }
+    let (sub, _) = phone("https://fcm.googleapis.com/fcm/send/ben-phone");
+    assert_eq!(r.as_user(Method::POST, uri, "2", MEMBER, Some(sub.clone())).await.1, json!({"enabled": true}));
+    assert_eq!(r.as_user(Method::POST, uri, "2", MEMBER, Some(sub.clone())).await.1, json!({"enabled": true}), "subscribing again changes nothing");
+    let device: (String, String) = sqlx::query_as("select d.name, d.platform from devices d join crew_push_subs s on s.device_id = d.id").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(device, ("iPhone".to_owned(), "ios".to_owned()), "the push is a part of a core device named for the phone");
+    let (stolen, _) = phone("https://fcm.googleapis.com/fcm/send/ben-phone");
+    r.as_user(Method::POST, uri, "3", MEMBER, Some(stolen)).await;
+    let owner: i64 = sqlx::query_scalar("select user_id from crew_push_subs where endpoint = 'https://fcm.googleapis.com/fcm/send/ben-phone'").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(owner, 3, "a browser belongs to whoever subscribed last, as in Python");
+    r.as_user(Method::POST, uri, "2", MEMBER, Some(sub)).await;
+
+    // A notification for Ben: the first push at once, then on the schedule, until he confirms.
+    let t0 = 1_795_000_000.0;
+    let note = relay_module_crew::notifications::create(&r.pool, &json!("Load in"), Some(1), &[2], t0).await.unwrap();
+    let key = relay_module_crew::notifications::vapid_key(&r.pool, Some(&Vault)).await.unwrap();
+    let _ = key;
+    let push = |at: f64| relay_module_crew::pager::push_due(&r.host, &r.pool, &r.sender, at);
+    assert_eq!(push(t0 - 1.0).await, 0, "not before it was sent");
+    assert_eq!(push(t0).await, 1);
+    assert_eq!(push(t0 + 1.0).await, 0, "the next is in five seconds");
+    assert_eq!(push(t0 + 5.0).await, 1);
+    assert_eq!(push(t0 + 10.0).await, 1);
+    let pushes: (i64, i64) = sqlx::query_as("select pushes, delivered from crew_notification_recipients").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(pushes, (3, 3));
+    assert_eq!(r.posted.lock().unwrap().len(), 3);
+    assert_eq!(r.posted.lock().unwrap()[0].0, "https://fcm.googleapis.com/fcm/send/ben-phone");
+    let token: String = sqlx::query_scalar("select token from crew_notification_recipients where notification_id = ?").bind(note).fetch_one(&r.pool).await.unwrap();
+    relay_module_crew::notifications::confirm(&r.pool, &token).await.unwrap();
+    assert_eq!(push(t0 + 20.0).await, 0, "confirmed: the buzzing stops");
+    // Never past two minutes, whoever has not confirmed.
+    let late = relay_module_crew::notifications::create(&r.pool, &json!("Late"), Some(1), &[2], t0 + 1000.0).await.unwrap();
+    assert_eq!(push(t0 + 1000.0 + 181.0).await, 0, "three minutes on, nothing is owed (a restart in between still finds it, as in Python)");
+    let _ = late;
+
+    // A phone the push service forgot is forgotten here.
+    r.status.store(410, std::sync::atomic::Ordering::SeqCst);
+    relay_module_crew::notifications::create(&r.pool, &json!("Again"), Some(1), &[2], t0 + 2000.0).await.unwrap();
+    assert_eq!(push(t0 + 2000.0).await, 1);
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await.1, json!({"enabled": false}), "a 410 removes the subscription");
+
+    let (sub, _) = phone("https://fcm.googleapis.com/fcm/send/ben-phone-2");
+    r.as_user(Method::POST, uri, "2", MEMBER, Some(sub.clone())).await;
+    assert_eq!(r.as_user(Method::DELETE, uri, "2", MEMBER, Some(json!({"endpoint": sub["endpoint"]}))).await.1, json!({"enabled": false}));
 }

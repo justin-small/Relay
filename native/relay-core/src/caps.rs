@@ -56,6 +56,28 @@ pub struct PlanCap {
     pub teams: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
 }
 
+/// `Arc<CrewNotify>` provided as `crew.notify` while the crew module is on: notify chosen accounts (`message`, user ids), and the id of the notification, or
+/// `None` when it could not be made (a message that is empty or too long, nobody chosen). The audio mixers' watchdog uses it (#150).
+pub const CREW_NOTIFY: &str = "crew.notify";
+
+pub type NotifyFn = dyn Fn(String, Vec<i64>) -> BoxFuture<'static, Option<i64>> + Send + Sync;
+
+pub struct CrewNotify(pub Box<NotifyFn>);
+
+/// `Arc<SecretsCap>`: the machine's key for what a module keeps sealed in relay.db (`secretbox.seal` and `unseal`), bound to a purpose so a value cannot be
+/// moved to another field.
+pub const SECRETS: &str = "core.secrets";
+
+pub struct SecretsCap(pub Arc<dyn Secrets>);
+
+pub trait Secrets: Send + Sync + 'static {
+    /// `text` sealed for `purpose`, or `None` when this computer has no key to seal with.
+    fn seal(&self, text: &str, purpose: &str) -> Option<String>;
+    /// The plain text of a sealed value (a plain one as it is), or `None` when it cannot be opened.
+    fn unseal(&self, value: &str, purpose: &str) -> Option<String>;
+    fn is_sealed(&self, value: &str) -> bool;
+}
+
 // ----------------------------------------------------------------------------------------------------------------- pages
 /// `Arc<PagesCap>`: what a module that serves a page of its own needs of the server (`modules.page_gate`, `modules.templates` and the crew navs).
 pub const PAGES: &str = "core.pages";

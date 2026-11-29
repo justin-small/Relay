@@ -1,7 +1,9 @@
 //! Crew notifications that buzz until read (`notifications.py`, #228): who one reaches, how it is stored and what each person has confirmed. Sending the
 //! push itself (the signed web push to a phone) is not here yet; a notification is stored and its recipients wait.
 
-use relay_core::caps::{LinkTrack, PCO};
+use std::sync::Arc;
+
+use relay_core::caps::{LinkTrack, Secrets, PCO};
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 
@@ -206,4 +208,141 @@ pub async fn recent(pool: &SqlitePool, now: f64) -> Result<Vec<Value>> {
                         "buzzing": waiting > 0 && now < (sent + SCHEDULE_S[SCHEDULE_S.len() - 1] + 1) as f64, "people": who}));
     }
     Ok(out)
+}
+
+// ------------------------------------------------------------------------------------------------------- keys and subscriptions
+pub const VAPID_PURPOSE: &str = "crew:vapid-key";
+
+/// The key that signs pushes. relay.db keeps it sealed with the machine key; one stored plain is sealed on first read, and one this computer can no longer
+/// open is replaced (phones subscribe again).
+pub async fn vapid_key(pool: &SqlitePool, secrets: Option<&dyn Secrets>) -> Result<Arc<crate::webpush::VapidKey>> {
+    use crate::webpush::{b64e, VapidKey};
+    let unavailable = || Invalid::with(503, "Relay cannot keep the notification key on this computer.");
+    let stored: Option<String> = sqlx::query_scalar("select private_pem from crew_vapid where id = 1").fetch_optional(pool).await?;
+    if let Some(stored) = stored {
+        let plain = match secrets {
+            Some(s) => s.unseal(&stored, VAPID_PURPOSE),
+            None => Some(stored.clone()).filter(|v| !v.starts_with("enc:")),
+        };
+        if let Some(key) = plain.as_deref().and_then(VapidKey::from_pem) {
+            if let Some(s) = secrets.filter(|s| !s.is_sealed(&stored)) {
+                if let Some(sealed) = s.seal(&key.to_pem(), VAPID_PURPOSE) {
+                    sqlx::query("update crew_vapid set private_pem = ? where id = 1").bind(sealed).execute(pool).await?;
+                }
+            }
+            return Ok(Arc::new(key));
+        }
+        sqlx::query("delete from crew_vapid where id = 1").execute(pool).await?;
+    }
+    let key = VapidKey::generate().ok_or_else(unavailable)?;
+    let sealed = match secrets {
+        Some(s) => s.seal(&key.to_pem(), VAPID_PURPOSE).ok_or_else(unavailable)?,
+        None => return Err(unavailable()),
+    };
+    sqlx::query("insert into crew_vapid (id, private_pem, public_key) values (1, ?, ?) on conflict do nothing").bind(sealed).bind(b64e(&key.public_bytes())).execute(pool).await?;
+    // Two first uses at once: the stored one wins, so both read the same key.
+    let again: String = sqlx::query_scalar("select private_pem from crew_vapid where id = 1").fetch_one(pool).await?;
+    let plain = secrets.and_then(|s| s.unseal(&again, VAPID_PURPOSE));
+    plain.as_deref().and_then(VapidKey::from_pem).map(Arc::new).ok_or_else(unavailable)
+}
+
+pub async fn public_key(pool: &SqlitePool, secrets: Option<&dyn Secrets>) -> Result<String> {
+    Ok(crate::webpush::b64e(&vapid_key(pool, secrets).await?.public_bytes()))
+}
+
+/// Keep a browser's push subscription. It is a part of a core device: the user's device with the same `user_agent` when it has no push part yet, else a
+/// new one. A browser that subscribes again keeps its device.
+pub async fn subscribe(pool: &SqlitePool, user_id: i64, sub: &Value, user_agent: &str) -> Result<()> {
+    if !crate::webpush::allowed(&sub["endpoint"]) {
+        return Err(Invalid::new("This browser's push service is not supported."));
+    }
+    let keys = &sub["keys"];
+    let (p256, auth) = (keys["p256dh"].as_str().unwrap_or(""), keys["auth"].as_str().unwrap_or(""));
+    if crate::webpush::b64d(p256).is_none_or(|k| k.len() != 65) || crate::webpush::b64d(auth).is_none_or(|k| k.len() < 16) {
+        return Err(Invalid::new("The subscription's keys are not valid."));
+    }
+    let endpoint = sub["endpoint"].as_str().unwrap_or("");
+    let count: i64 = sqlx::query_scalar("select count(*) from crew_push_subs where user_id = ?").bind(user_id).fetch_one(pool).await?;
+    if count >= 10 {
+        sqlx::query("delete from crew_push_subs where id = (select min(id) from crew_push_subs where user_id = ?)").bind(user_id).execute(pool).await?;
+    }
+    let mut tx = pool.begin().await?;
+    let held = sqlx::query("select user_id, device_id from crew_push_subs where endpoint = ?").bind(endpoint).fetch_optional(&mut *tx).await?;
+    let own = held.and_then(|h| (h.get::<i64, _>("user_id") == user_id).then(|| h.get::<Option<i64>, _>("device_id")).flatten());
+    let core = match own {
+        Some(core) => core,
+        None => crate::devices::for_part(&mut tx, user_id, crate::devices::Part::Push, if user_agent.is_empty() { "Browser alerts" } else { "" }, user_agent).await?,
+    };
+    sqlx::query(
+        "insert into crew_push_subs (user_id, endpoint, p256dh, auth, created_at, device_id) values (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?) \
+         on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, device_id = excluded.device_id",
+    )
+    .bind(user_id)
+    .bind(endpoint)
+    .bind(p256)
+    .bind(auth)
+    .bind(core)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("update devices set last_seen = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') where id = ?").bind(core).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn unsubscribe(pool: &SqlitePool, user_id: i64, endpoint: &Value) -> Result<()> {
+    if let Some(e) = endpoint.as_str() {
+        sqlx::query("delete from crew_push_subs where user_id = ? and endpoint = ?").bind(user_id).bind(e).execute(pool).await?;
+    }
+    Ok(())
+}
+
+pub async fn subscribed(pool: &SqlitePool, user_id: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar::<_, i64>("select 1 from crew_push_subs where user_id = ? limit 1").bind(user_id).fetch_optional(pool).await?.is_some())
+}
+
+// ---------------------------------------------------------------------------------------------------------------- pushing
+/// Push `payload` to every phone this person enabled. `true` when at least one accepted it. A phone the push service says is gone is forgotten.
+pub async fn push_user(pool: &SqlitePool, key: &crate::webpush::VapidKey, sender: &crate::webpush::Sender, user_id: i64, payload: &Value, now: u64) -> bool {
+    use crate::webpush::{send, Outcome};
+    let Ok(subs) = sqlx::query("select id, endpoint, p256dh, auth from crew_push_subs where user_id = ?").bind(user_id).fetch_all(pool).await else { return false };
+    let mut sent = false;
+    for s in &subs {
+        match send(key, &s.get::<String, _>("endpoint"), &s.get::<String, _>("p256dh"), &s.get::<String, _>("auth"), payload, sender, now).await {
+            Outcome::Sent => sent = true,
+            Outcome::Gone => {
+                let _ = sqlx::query("delete from crew_push_subs where id = ?").bind(s.get::<i64, _>("id")).execute(pool).await;
+            }
+            Outcome::Failed(why) => tracing::info!("crew: a push was not delivered ({why})"),
+        }
+    }
+    sent
+}
+
+/// Fire every push that is due: each person not yet confirmed gets the next push of the schedule, up to two minutes after sending. Returns how many people
+/// were pushed.
+pub async fn tick(pool: &SqlitePool, key: &Arc<crate::webpush::VapidKey>, sender: &crate::webpush::Sender, now: f64) -> Result<usize> {
+    let rows = sqlx::query(
+        "select r.notification_id, r.user_id, r.token, r.pushes, p.message, cast(strftime('%s', p.created_at) as integer) as at from crew_notification_recipients r \
+         join crew_notifications p on p.id = r.notification_id where r.confirmed_at is null and r.pushes < ? and p.created_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')",
+    )
+    .bind(SCHEDULE_S.len() as i64)
+    .bind(now - (SCHEDULE_S[SCHEDULE_S.len() - 1] + 60) as f64)
+    .fetch_all(pool)
+    .await?;
+    let due: Vec<_> = rows.iter().filter(|r| r.get::<i64, _>("at") + SCHEDULE_S[r.get::<i64, _>("pushes") as usize] <= now as i64).collect();
+    let mut jobs = tokio::task::JoinSet::new();
+    for r in &due {
+        let (pool, key, sender) = (pool.clone(), Arc::clone(key), Arc::clone(sender));
+        let (uid, nid) = (r.get::<i64, _>("user_id"), r.get::<i64, _>("notification_id"));
+        let payload = serde_json::json!({"title": "Notification", "body": r.get::<String, _>("message"), "url": format!("/crew/notification/{}", r.get::<String, _>("token")), "tag": format!("notification-{nid}")});
+        jobs.spawn(async move {
+            let ok = push_user(&pool, &key, &sender, uid, &payload, now as u64).await;
+            (nid, uid, ok)
+        });
+    }
+    while let Some(done) = jobs.join_next().await {
+        let Ok((nid, uid, ok)) = done else { continue };
+        sqlx::query("update crew_notification_recipients set pushes = pushes + 1, delivered = delivered + ? where notification_id = ? and user_id = ?").bind(i64::from(ok)).bind(nid).bind(uid).execute(pool).await?;
+    }
+    Ok(due.len())
 }

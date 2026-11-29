@@ -28,6 +28,7 @@ pub mod similar;
 pub mod store;
 pub mod sync;
 pub mod web;
+pub mod webpush;
 
 use std::sync::{Arc, OnceLock};
 
@@ -94,17 +95,27 @@ pub struct Ctx {
     pub rate: Arc<chat::Rate>,
     /// The last list of Planning Center people matched, so an unchanged list is not matched again.
     pub seen: Arc<std::sync::Mutex<String>>,
+    /// How a push reaches a push service: over the network by default, a recording one in a test.
+    pub sender: Arc<std::sync::Mutex<Option<webpush::Sender>>>,
 }
 
 #[derive(Default)]
 pub struct Crew {
     ctx: OnceLock<Ctx>,
+    wanted_sender: OnceLock<webpush::Sender>,
     pager: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Crew {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Push through `sender` instead of over the network (a test hands one that records what it was given).
+    #[must_use]
+    pub fn with_sender(self, sender: webpush::Sender) -> Self {
+        self.wanted_sender.set(sender).ok();
+        self
     }
 
     /// The chats open right now (what a test or the status counts).
@@ -175,7 +186,7 @@ impl Module for Crew {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default(), seen: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default(), seen: Arc::default(), sender: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
@@ -201,6 +212,19 @@ impl Module for Crew {
                     hub.drop_user(id);
                 }
             }));
+            // Another module notifies chosen accounts (the audio mixers' watchdog, #150).
+            let notify_pool = (*pool).clone();
+            host.provide(
+                MANIFEST.id,
+                relay_core::caps::CREW_NOTIFY,
+                Arc::new(relay_core::caps::CrewNotify(Box::new(move |message: String, users: Vec<i64>| {
+                    let pool = notify_pool.clone();
+                    Box::pin(async move {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                        notifications::create(&pool, &serde_json::json!(message), None, &users, now).await.ok()
+                    })
+                }))),
+            );
             // Planning Center's followed plans changed: look again at who is on them (heard only while the module is on).
             let (h, p, seen) = (host.clone(), (*pool).clone(), Arc::clone(&c.seen));
             host.listen(MANIFEST.id, relay_core::caps::PLAN_CHANGED, Arc::new(move |_: &str| {
@@ -212,7 +236,9 @@ impl Module for Crew {
                 }
             }));
             // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).
-            let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone()));
+            let sender = self.wanted_sender.get().cloned().unwrap_or_else(|| webpush::over_net(host.net().clone()));
+            *c.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender.clone());
+            let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone(), sender));
             *self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             Ok(())
         })

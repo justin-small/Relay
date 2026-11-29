@@ -10,6 +10,13 @@ pub const LABEL_MAX: usize = 40;
 pub const PER_PERSON: i64 = 5;
 /// The kind of device part this module holds (`devices.PART`).
 pub const PART: &str = "crew_checkin";
+
+/// Which of this module's tables holds the part of a core device being made.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    CheckIn,
+    Push,
+}
 const UA_MAX: usize = 200;
 const NAME_MAX: usize = 60;
 const MAX_PER_USER: i64 = 50;
@@ -93,12 +100,14 @@ pub async fn everyone(pool: &SqlitePool) -> Result<Vec<Value>> {
 
 /// The core device a new part belongs to: this user's device with the same, non-empty user agent that has no part in `crew_devices` yet, else a new one
 /// (`devices.for_part`).
-async fn for_part(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, user_id: i64, name: &str, user_agent: &str) -> Result<i64> {
+pub(crate) async fn for_part(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, user_id: i64, part: Part, name: &str, user_agent: &str) -> Result<i64> {
     let ua = agent(user_agent);
     if !ua.is_empty() {
-        let free: Option<i64> = sqlx::query_scalar(
-            "select id from devices where user_id = ? and user_agent = ? and not exists (select 1 from crew_devices c where c.device_id = devices.id) order by id limit 1",
-        )
+        // plain statements, one per part table, so no SQL is built from a name
+        let free: Option<i64> = sqlx::query_scalar(match part {
+            Part::CheckIn => "select id from devices where user_id = ? and user_agent = ? and not exists (select 1 from crew_devices c where c.device_id = devices.id) order by id limit 1",
+            Part::Push => "select id from devices where user_id = ? and user_agent = ? and not exists (select 1 from crew_push_subs c where c.device_id = devices.id) order by id limit 1",
+        })
         .bind(user_id)
         .bind(&ua)
         .fetch_optional(&mut **tx)
@@ -182,7 +191,7 @@ pub async fn add(pool: &SqlitePool, user_id: i64, kind: &Value, value: &Value, l
     }
     let shown = label(label_raw);
     let mut tx = pool.begin().await?;
-    let core = for_part(&mut tx, user_id, &shown, user_agent).await?;
+    let core = for_part(&mut tx, user_id, Part::CheckIn, &shown, user_agent).await?;
     sqlx::query(
         "insert into crew_devices (user_id, kind, value, label, added_at, added_by, device_id) values (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?)",
     )

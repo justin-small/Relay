@@ -40,10 +40,41 @@ pub async fn once(host: &Host, pool: &SqlitePool, at: f64) -> usize {
     }
 }
 
-pub async fn run(host: Host, pool: SqlitePool) {
+/// Fire the pushes that are due, once: the key is read (made on first use) and each person not yet confirmed gets the next push of the schedule.
+pub async fn push_due(host: &Host, pool: &SqlitePool, sender: &crate::webpush::Sender, at: f64) -> usize {
+    let secrets = host.using::<relay_core::caps::SecretsCap>(relay_core::caps::SECRETS);
+    let waiting: i64 = sqlx::query_scalar("select count(*) from crew_notification_recipients where confirmed_at is null and pushes < ?")
+        .bind(crate::notifications::SCHEDULE_S.len() as i64)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    if waiting == 0 {
+        return 0; // nothing is open: the key is not even read
+    }
+    let key = match crate::notifications::vapid_key(pool, secrets.as_ref().map(|s| &*s.0)).await {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::warn!("crew: the notification key is not available: {}", e.text);
+            return 0;
+        }
+    };
+    crate::notifications::tick(pool, &key, sender, at).await.unwrap_or_else(|e| {
+        tracing::warn!("crew: notifications tick failed: {}", e.text);
+        0
+    })
+}
+
+/// Once a second fire due pushes; every fifth second look at the call times (a call time has a minute's grace).
+pub async fn run(host: Host, pool: SqlitePool, sender: crate::webpush::Sender) {
+    let mut beat: u64 = 0;
     loop {
-        once(&host, &pool, now()).await;
-        tokio::time::sleep(EVERY).await;
+        let at = now();
+        push_due(&host, &pool, &sender, at).await;
+        if beat.is_multiple_of(EVERY.as_secs()) {
+            once(&host, &pool, at).await;
+        }
+        beat += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
