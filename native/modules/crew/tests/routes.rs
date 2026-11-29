@@ -18,9 +18,12 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use tower::ServiceExt;
 
+/// What the activity trail asked the audit log: actor, kind, days, before.
+type Search = (Option<String>, String, Option<i64>, Option<i64>);
+
 struct Accounts {
     notes: Mutex<Vec<(String, String, String)>>,
-    searches: Mutex<Vec<(Option<String>, String, Option<i64>, Option<i64>)>>,
+    searches: Mutex<Vec<Search>>,
 }
 
 fn denied(code: StatusCode) -> Response {
@@ -841,4 +844,32 @@ async fn the_activity_trail_is_the_crew_part_of_the_audit_log() {
         ],
         "a short kind is a crew action, a bad actor is nobody, and only crew entries are ever asked for"
     );
+}
+
+#[tokio::test]
+async fn the_crew_page_shows_the_plan_without_the_people_mics_and_notes() {
+    use relay_core::caps::{RundownNow, RUNDOWN_NOW};
+    let r = rig().await;
+    let uri = "/crew/api/plan";
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await.1, json!({"available": false, "plan": null}), "no Planning Center, no plan");
+    r.host.provide(
+        "planning_center",
+        RUNDOWN_NOW,
+        Arc::new(RundownNow(Box::new(|st, want| {
+            assert_eq!((st, want), ("", ""));
+            json!({"plan": {"title": "Sunday", "dates": "Nov 29", "id": "700"}, "time": {"hhmm": "10:00"}, "zone": "America/New_York", "header": {"current": "Welcome", "mic": "A"},
+                   "items": [{"title": "Welcome", "kind": "item", "planned": 300, "state": "live", "mics": ["x"], "notes": "secret"}], "people": [{"name": "Ben"}], "notes": "private"})
+        }))),
+    );
+    let (code, body) = r.as_user(Method::GET, uri, "2", MEMBER, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"available": true, "plan": {"title": "Sunday", "dates": "Nov 29", "time": "10:00", "zone": "America/New_York", "current": "Welcome",
+                                            "items": [{"title": "Welcome", "kind": "item", "planned": 300, "state": "live"}]}}),
+        "titles and times only"
+    );
+    r.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(json!({"name": "Crew", "show_plan": false}))).await;
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await.1["available"], false, "the operator turned the plan off");
+    assert_eq!(r.call(Method::GET, uri, None, [10, 0, 0, 9], None).await.0, StatusCode::UNAUTHORIZED);
 }

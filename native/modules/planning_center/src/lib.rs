@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
-use relay_core::caps::{FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, PLAN, PLAN_LINK};
+use relay_core::caps::{FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
@@ -223,6 +223,9 @@ impl Module for PlanningCenter {
                     }),
                 }),
             );
+            // The rundown as it stands, for the crew page's plan (titles and times only: the people, mics and notes stay on the production team's screen).
+            let rundown = p.ctx.clone();
+            host.provide(MANIFEST.id, RUNDOWN_NOW, Arc::new(RundownNow(Box::new(move |st: &str, want: &str| routes::rundown_now(&rundown, st, want)))));
             // A rename in Planning Center reaches the names saved in the mic mappings (heard only while the module is on).
             let again = p.ctx.clone();
             host.listen(

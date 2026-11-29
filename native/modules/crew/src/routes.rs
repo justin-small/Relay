@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::access::{Caller, Peer};
-use relay_core::caps::{DirectoryCap, LinkTrack, PlanLink, DIRECTORY, PLAN_LINK};
+use relay_core::caps::{DirectoryCap, LinkTrack, PlanLink, RundownNow, DIRECTORY, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -100,6 +100,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/resources/file", gate(&h, "crew.resources", post(resources_add_file)))
         .route("/crew/api/resources/{rid}", gate(&h, "crew.resources", put(resources_change)).merge(gate(&h, "crew.resources", delete(resources_delete))))
         .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
+        .route("/crew/api/plan", gate(&h, "crew.use", get(crew_plan)))
         .route("/crew/api/activity", gate(&h, "crew.activity", get(activity)))
         .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
         .route("/crew/api/chat/history", gate(&h, "crew.chat", get(chat_history)))
@@ -1070,4 +1071,20 @@ async fn activity(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Reques
     };
     found["people"] = json!(people);
     Json(found).into_response()
+}
+
+// -------------------------------------------------------------------------------------------------------------------- plan
+/// Today's plan for the page, from Planning Center when that module is on and the setting allows it. Titles and times only: the people, mics and notes stay
+/// on the production team's screen.
+async fn crew_plan(State(ctx): State<Ctx>) -> Response {
+    let rundown = ctx.host.using::<RundownNow>(RUNDOWN_NOW);
+    let (false, Some(rundown)) = (current_settings(&ctx)["show_plan"] == false, rundown) else { return Json(json!({"available": false, "plan": null})).into_response() };
+    let msg = (rundown.0)("", "");
+    if msg["plan"].is_null() {
+        return Json(json!({"available": true, "plan": null})).into_response();
+    }
+    let items: Vec<Value> = msg["items"].as_array().into_iter().flatten().map(|i| json!({"title": i["title"], "kind": i["kind"], "planned": i["planned"], "state": i["state"]})).collect();
+    Json(json!({"available": true, "plan": {"title": msg["plan"]["title"], "dates": msg["plan"]["dates"], "time": msg["time"]["hhmm"], "zone": msg["zone"],
+                                           "current": msg["header"]["current"], "items": items}}))
+    .into_response()
 }

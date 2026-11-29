@@ -56,6 +56,14 @@ pub struct PlanCap {
     pub teams: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
 }
 
+/// `Arc<RundownNow>`: the rundown as it stands (`plan.rundown_now`), provided by Planning Center while it is on. Called with a service type id and the
+/// plan time wanted (`""` for the first and for the current).
+pub const RUNDOWN_NOW: &str = "plan.rundown_now";
+
+pub type RundownFn = dyn Fn(&str, &str) -> Value + Send + Sync;
+
+pub struct RundownNow(pub Box<RundownFn>);
+
 // -------------------------------------------------------------------------------------------------------------- the panels
 /// `Arc<PanelsCap>`: the caption panels' registry, as far as a module that moves LIVE from a panel needs it.
 pub const PANELS: &str = "core.panels";
