@@ -735,6 +735,45 @@ acknowledges commands and goes deaf on request; a HyperDeck that greets, answers
 route, label and lock blocks and answers ACK or NAK. The Python tests' scenarios are ported onto them, and the real mDNS records the switchers sent on 2026-11-16 are
 read as they were. The mDNS search itself (multicast) is not run: the tests swap in the answers.
 
+### Lighting cues (#671)
+
+`native/modules/lighting` (`relay-module-lighting`) is `app/modules/lighting`: up to eight lighting programs at once, each behind one cue interface (`backend.rs`), and up to twenty cue
+pages of buttons that an operator, a tablet screen (no sign-in: the page's own key is its whole authority), a board or a ProPresenter slide tag fires, once, never retried. It
+depends on `relay-core` only. Settings are read and cleaned as Python does (`programs`, the sealed `passwords` string, `pages`), so an existing `config.json` loads unchanged,
+including one from before #484 (one program's fields flat beside the pages) and before #421 (a page with no grid). The admin page, its script, its styles and its permissions are
+Python's, unchanged.
+
+| Python | Rust (`modules/lighting/src/`) |
+|---|---|
+| `backend.py` | `backend.rs`: the `Backend` trait (list, press, release, level, state, test, close), the four programs' `Kind`s and what each needs, and the one UDP send both OSC programs use. A test adds a fake program with `backend::register`, as Python's `BACKENDS` took one |
+| `vista.py`, `lightkey.py`, `osc.py` | `vista.rs`, `lightkey.rs`, `osc.rs`: OSC over a `Host::net()` UDP socket for the `lighting` class. Every number in a Vista id is checked against the console's limits before anything is sent, and Lightkey refuses the OSC pattern characters so a press cannot reach every cue |
+| `qlcplus.py` | `qlcplus.rs`: QLC+'s web API over a routed TCP stream with `tokio-tungstenite`, a short connection per press and one held connection that follows pushes and re-reads on quiet |
+| `thelightingcontroller.py` | `tlc.rs`: the Live API's line protocol over a routed TCP stream, the list read by a small scanner (no entity or DTD is followed, 100 KB at most), a held connection that reconnects with a growing wait |
+| `service.py`, `routes.py`, `__init__.py` | `service.rs`, `routes.rs`, `lib.rs`, `settings.rs` and `layout.rs` (`app/layout.py`'s `clean_style`, `clean_grid`, `place`, `from_percent`: the shared layout schema a cue page's look and place are checked by) |
+
+**What core now offers modules**: nothing new. The module provides `tag.action.light` (a slide-note tag `[relay:light=Walk-in]` fires the cue of that name on a page, recorded as a system
+entry "from a ProPresenter slide tag") and `board.widgets.lighting` (the cue button and which cues are lit) while it is on, and takes both back when it is switched off.
+
+**What changed and why.**
+
+- **The screen is at `/lighting/screen?lighting=<page>&key=<key>`**, not `/screen?lighting=`: the Rust server has no `/screen` hook (the Python app's `screen_pages.lighting`), so, like
+  OBS's, the module serves its own page. The page is the Python template's HTML; the press and state routes (`/lighting/_/press/<page>`, `/lighting/_/state/<page>`) and the
+  script are unchanged. The link the admin page shows is the new one.
+- **Health detail is a fixed sentence** ("Ready", "All programs ready", "A lighting program did not answer"), not the program's name or error, because `Health::detail` is a `&'static str`.
+  The page shows each program's error itself.
+- **A board's lit button reads what the program last said** (`Backend::cached_state`: QLC+ and the controller keep a held copy; the others report no state), because the board's data
+  hook is not async. Python asked the program.
+- **A failed connection is one fixed sentence**, not the route's own words with the port it went out through (`netsock.failure`): `RouteError` carries a generic sentence for a refused
+  connection. A UDP socket that cannot be made still says why.
+- **Not in the trait yet:** the module's `test` hook (the admin page's own test button works), `configured`, and board presses (the Rust boards have no press hook: `board_press` is
+  written and tested, to be wired when they do).
+- **The app's lighting module and this one are both on until the Python one is removed**, as OBS's and REAPER's are. Two of them would send each press twice, so switch the module off
+  in the app's config (or stop the app) when the Rust server is to drive the lights.
+
+**Not run against real programs from this Mac.** The fakes are real sockets on loopback: a UDP receiver that decodes the OSC, a WebSocket server that answers QLC+'s commands and pushes
+function changes, and a TCP server that speaks the Live API (login, list, presses, faders, pushes). The Python tests' scenarios are ported onto them, and the held connections are
+cut to show each comes back by itself.
+
 ### NDI (#658)
 
 `native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It is the

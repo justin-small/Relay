@@ -1,0 +1,32 @@
+[package]
+name = "relay-module-lighting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lighting cues (#377, ported in #671): fires a lighting program's cues from cue pages, a tablet screen and boards, over Vista and Lightkey (OSC), QLC+ (web API) and TheLightingController (Live API)."
+
+[lib]
+name = "relay_module_lighting"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+http-body-util = "0.1"
+rand = "0.8"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
