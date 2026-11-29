@@ -71,6 +71,12 @@ pub trait Routes: Send + Sync + 'static {
     fn salvos<'a>(&'a self, scope: &'a str) -> BoxFuture<'a, RouteResult<Vec<Value>>>;
     /// Save what each of `destinations` takes now as a preset; with `sid` an existing one is replaced.
     fn save_salvo<'a>(&'a self, name: &'a str, destinations: Vec<String>, scope: &'a str, sid: Option<i64>) -> BoxFuture<'a, RouteResult<Value>>;
+    /// Keep a preset a module held before routes moved here (`cells` are `(destination, source or none)`), applying nothing. `None` when the
+    /// name is empty or taken. The default keeps nothing.
+    fn import_salvo<'a>(&'a self, name: &'a str, scope: &'a str, cells: Vec<(String, Option<String>)>) -> BoxFuture<'a, RouteResult<Option<Value>>> {
+        let _ = (name, scope, cells);
+        Box::pin(async { Ok(None) })
+    }
     fn delete_salvo(&self, sid: i64) -> BoxFuture<'_, RouteResult<()>>;
     /// Apply every route in a preset. The sentences for what would not apply.
     fn take_salvo(&self, sid: i64) -> BoxFuture<'_, RouteResult<Vec<String>>>;

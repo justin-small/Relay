@@ -49,6 +49,7 @@ VIEWER = os.environ.get("RELAY_STRESS_VIEWER", f"http://127.0.0.1:{PORT}")
 ADMIN = os.environ.get("RELAY_STRESS_ADMIN", f"https://127.0.0.1:{ADMIN_PORT}")
 PASSWORD = "stress-test-password-1"
 UPSTREAM_PORT = 18999
+PRE_ENABLED: list[str] = []   # modules switched on in the first config: the Rust server starts only the modules that are on when it starts
 RUST = False   # --rust: relay-server owns the ports and the Python app sits behind it (set by main)
 
 
@@ -160,7 +161,11 @@ class Server:
         (self.dir / "config.json").write_text(json.dumps({
             "host": "127.0.0.1", "admin_host": "127.0.0.1", "port": PORT, "admin_port": ADMIN_PORT,
             "targets": {"SPANISH": {"enabled": True}},
-            "alerts": {"messages": {"free": {"screens": ["stress"]}}}}))
+            "alerts": {"messages": {"free": {"screens": ["stress"]}}},
+            **({"modules": {m: {"enabled": True} for m in PRE_ENABLED}} if PRE_ENABLED else {}),
+            # The load comes from one address, so the server's own per-address limits (#691) would refuse it: lift them for the test.
+            **({"security": {"rate": {k: [4_000_000, 60] for k in ("default", "login", "token", "pairing")},
+                             "conns_per_peer": 100_000, "conns_total": 100_000}} if RUST else {})}))
         env = {**os.environ, "RELAY_CONFIG": str(self.dir / "config.json"), "RELAY_DATABASE": str(self.dir / "relay.db"),
                "RELAY_CERT_DIR": str(self.dir / "certs"), "RELAY_KEY_STORE": "file", "RELAY_DEMO": "1",
                "PYTHONUNBUFFERED": "1"}
@@ -325,6 +330,10 @@ class Load:
                 await c.post("/api/admin/ndi/scan")
                 snap = (await c.get("/api/admin/ndi")).json()
                 if not snap.get("available"):
+                    # --rust: the server picks a module switched on up to five seconds later, so wait for it before saying so
+                    if RUST and time.time() < deadline - 20:
+                        await asyncio.sleep(2)
+                        continue
                     raise SystemExit("the NDI runtime is not available: " + str(snap.get("error")))
                 found = sorted(s["name"] for s in snap["sources"] if "STRESS-" in s["name"] and s.get("online", True))
                 if len(found) >= want:
@@ -414,7 +423,12 @@ async def with_load(server: Server, streams: str | None, scenario) -> dict:
     if not streams:
         return await scenario
     load = Load(server, streams)
-    await load.start()
+    try:
+        await load.start()
+    except BaseException:
+        for p in load.procs:          # a camera left running holds its NDI name, so the next run could not make it
+            p.terminate()
+        raise
     try:
         res = await scenario
     finally:
@@ -661,6 +675,8 @@ def main() -> int:
 
     global RUST
     RUST = args.rust
+    if args.loaded:
+        PRE_ENABLED.append("ndi")
     quick = args.quick
     seconds = args.seconds or (5 if quick else 30)
     steps = [5, 20] if quick else ints(args.steps)

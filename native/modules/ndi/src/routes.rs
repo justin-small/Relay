@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use relay_core::caps::{PagesCap, PAGES};
 use relay_core::gate::gate;
 use relay_core::Host;
 use bytes::Bytes;
@@ -475,6 +476,128 @@ async fn admin_test_image(State((host, slot)): State<Ctx>, Path(tid): Path<Strin
     Json(s.snapshot_full().await).into_response()
 }
 
+const VIEW_NAMES: [(&str, &str); 4] = [("view_fps", "Frames per second"), ("view_quality", "Picture quality"), ("view_width", "The widest picture"), ("view_max", "Sources watched at once")];
+
+/// The search settings, the viewer's limits and the watch list. Only the keys sent change; the answer is the new snapshot.
+async fn admin_settings(State((host, slot)): State<Ctx>, request: Request) -> Response {
+    let (parts, p) = parts_and_payload(request).await;
+    let Ok(s) = svc(&slot) else { return bad("NDI is not available right now", StatusCode::SERVICE_UNAVAILABLE) };
+    let Some(payload) = p.as_object() else { return bad("That request is not valid.", StatusCode::UNPROCESSABLE_ENTITY) };
+    let cur = s.settings();
+    let ok_list = |k: &str, f: &dyn Fn(&Value) -> bool| payload.get(k).or(Some(&cur[k])).and_then(Value::as_array).is_some_and(|a| a.iter().all(f));
+    if !ok_list("extra_ips", &|v| !crate::settings::clean_ip(v).is_empty()) {
+        return bad("Extra addresses must be IP addresses, like 192.168.20.5.", StatusCode::BAD_REQUEST);
+    }
+    if !ok_list("servers", &|v| !crate::settings::clean_server(v).is_empty()) {
+        return bad("A discovery server is an address like 192.168.1.20 or 192.168.1.20:5959.", StatusCode::BAD_REQUEST);
+    }
+    if payload.get("mdns").is_some_and(|v| !v.is_boolean()) {
+        return bad("Multicast DNS is on or off.", StatusCode::BAD_REQUEST);
+    }
+    for (key, lo, hi, _) in crate::settings::VIEW_LIMITS {
+        if payload.get(key).is_some_and(|v| !v.as_i64().is_some_and(|n| (lo..=hi).contains(&n))) {
+            let name = VIEW_NAMES.iter().find(|(k, _)| *k == key).map_or(key, |(_, n)| *n);
+            return bad(&format!("{name} is a whole number from {lo} to {hi}."), StatusCode::BAD_REQUEST);
+        }
+    }
+    if payload.get("view_bandwidth").is_some_and(|v| !matches!(v.as_str(), Some("high" | "low"))) {
+        return bad("Picture detail is high or low.", StatusCode::BAD_REQUEST);
+    }
+    if let Some(t) = payload.get("tally") {
+        if !t.as_object().is_some_and(|o| o.values().all(|n| n.is_i64() && (1..=999).contains(&n.as_i64().unwrap_or(0)))) {
+            return bad("A camera number is a whole number from 1 to 999.", StatusCode::BAD_REQUEST);
+        }
+    }
+    if payload.get("multiviews").is_some_and(|v| !v.is_array()) {
+        return bad("Multiviews are a list.", StatusCode::BAD_REQUEST);
+    }
+    let mut changes = payload.clone();
+    if let Some(w) = payload.get("watch") {
+        let (lo, hi) = (3, 300);
+        let flags = ["on", "auto", "sound"];
+        let Some(w) = w.as_object().filter(|w| flags.iter().all(|k| w.get(*k).is_none_or(Value::is_boolean))) else { return bad("Watching a source is on or off.", StatusCode::BAD_REQUEST) };
+        if w.get("hold").is_some_and(|h| !h.as_i64().is_some_and(|h| (lo..=hi).contains(&h)) || !h.is_i64()) {
+            return bad(&format!("The hold time is a whole number of seconds from {lo} to {hi}."), StatusCode::BAD_REQUEST);
+        }
+        let max = crate::settings::MAX_WATCH_SOURCES;
+        if w.get("sources").is_some_and(|l| !l.as_array().is_some_and(|a| a.len() <= max && a.iter().all(Value::is_string))) {
+            return bad(&format!("Watch at most {max} sources, by name."), StatusCode::BAD_REQUEST);
+        }
+        if let Some(sc) = w.get("schedule") {
+            match sc.as_str() {
+                Some(name) if name.is_empty() || s.schedule_exists(name) => {}
+                _ => return bad("That schedule does not exist.", StatusCode::BAD_REQUEST),
+            }
+        }
+        let mut merged = cur["watch"].as_object().cloned().unwrap_or_default();
+        merged.extend(w.clone());
+        changes.insert("watch".into(), Value::Object(merged));
+    }
+    let keys = ["servers", "mdns", "extra_ips", "groups", "interval", "tally", "multiviews", "watch", "view_bandwidth", "view_fps", "view_quality", "view_width", "view_max"];
+    let mut merged = cur.as_object().cloned().unwrap_or_default();
+    merged.extend(changes.into_iter().filter(|(k, _)| keys.contains(&k.as_str())));
+    let new = crate::settings::clean_settings(&Value::Object(merged));
+    let empty = |k: &str| new[k].as_array().is_none_or(Vec::is_empty);
+    if new["mdns"] == false && empty("servers") && empty("extra_ips") {
+        return bad("With multicast DNS off, add a discovery server or an extra address, or nothing can be found.", StatusCode::BAD_REQUEST);
+    }
+    s.save_settings(&new);
+    host.note(&parts, "ndi.settings", "Changed the NDI search settings", "", None).await;
+    if s.running() {
+        s.scan().await;
+    }
+    Json(s.snapshot_full().await).into_response()
+}
+
+/// The booth's NDI Bridge machines (a name, Host or Join, address and port). Relay only lists and checks them.
+async fn admin_bridge(State((host, slot)): State<Ctx>, request: Request) -> Response {
+    let (parts, p) = parts_and_payload(request).await;
+    let Ok(s) = svc(&slot) else { return bad("NDI is not available right now", StatusCode::SERVICE_UNAVAILABLE) };
+    let max = crate::settings::MAX_MACHINES;
+    let Some(raw) = p.get("machines").and_then(Value::as_array).filter(|a| a.len() <= max) else { return bad(&format!("Keep at most {max} Bridge machines."), StatusCode::BAD_REQUEST) };
+    let clean = crate::settings::clean_machines(Some(&json!(raw)));
+    if clean.as_array().map_or(0, Vec::len) != raw.len() {
+        return bad("Give each machine its own name and an address like 203.0.113.5 or bridge.example.org, with a port from 1 to 65535.", StatusCode::BAD_REQUEST);
+    }
+    s.save_settings(&json!({"bridge": clean}));
+    host.note(&parts, "ndi.bridge", "Changed the NDI Bridge machines", "", None).await;
+    if s.running() {
+        s.check_bridge().await;
+    }
+    Json(s.snapshot_full().await).into_response()
+}
+
+fn page_missing(text: &str) -> Response {
+    (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")], text.to_owned()).into_response()
+}
+
+/// `/ndi/view/<source>`: one source in the browser. Signed-out visitors get the sign-in; a role without `ndi.view` is refused.
+async fn view_page(State((host, slot)): State<Ctx>, Path(source): Path<String>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let Some(pages) = host.using::<PagesCap>(PAGES) else { return bad("The pages are not available.", StatusCode::SERVICE_UNAVAILABLE) };
+    if let Err(r) = pages.0.gate(&parts, "ndi.view").await {
+        return r;
+    }
+    let Ok(s) = svc(&slot) else { return page_missing("That NDI source is not available.") };
+    let src = s.sources().into_iter().find(|x| x["name"] == source.as_str() && x["online"] == true).filter(|_| s.running());
+    let Some(src) = src else { return page_missing("That NDI source is not available.") };
+    let title = if src["source"].as_str().is_some_and(|t| !t.is_empty()) { src["source"].clone() } else { src["name"].clone() };
+    let camera = s.settings()["tally"][&source].as_i64().unwrap_or(0);
+    pages.0.render("ndi/view.html", &json!({"data": {"source": source, "title": title, "machine": src["machine"], "camera": camera}}), 200)
+}
+
+/// `/ndi/multiview/<id>`: a saved multiview in the browser.
+async fn multiview_page(State((host, slot)): State<Ctx>, Path(mid): Path<String>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let Some(pages) = host.using::<PagesCap>(PAGES) else { return bad("The pages are not available.", StatusCode::SERVICE_UNAVAILABLE) };
+    if let Err(r) = pages.0.gate(&parts, "ndi.view").await {
+        return r;
+    }
+    let mv = svc(&slot).ok().filter(|s| s.running()).and_then(|s| s.multiview(&mid));
+    let Some(mv) = mv else { return page_missing("That multiview is not available.") };
+    pages.0.render("ndi/multiview.html", &json!({"data": {"id": mv["id"], "title": mv["name"]}}), 200)
+}
+
 #[derive(serde::Deserialize)]
 struct ListenQuery {
     #[serde(default)]
@@ -546,6 +669,10 @@ pub fn router(host: Host, slot: Slot) -> Router {
         .with_state(slot.clone())
         .merge(
             Router::new()
+                .route("/ndi/view/{*source}", get(view_page))
+                .route("/ndi/multiview/{mid}", get(multiview_page))
+                .route("/api/admin/ndi/settings", gate(&host, "ndi.manage", axum::routing::put(admin_settings)))
+                .route("/api/admin/ndi/bridge", gate(&host, "ndi.manage", axum::routing::put(admin_bridge)))
                 .route("/api/admin/ndi/outputs", gate(&host, "ndi.manage", axum::routing::put(admin_outputs)))
                 .route("/api/admin/ndi/tests", gate(&host, "ndi.manage", axum::routing::put(admin_tests)))
                 .route("/api/admin/ndi/tests/{tid}/image", gate(&host, "ndi.manage", axum::routing::put(admin_test_image)))

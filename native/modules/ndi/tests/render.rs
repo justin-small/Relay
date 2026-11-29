@@ -80,3 +80,37 @@ async fn a_missing_browser_says_so() {
     let e = Renderer::open_with(std::path::Path::new("/nonexistent/chrome"), "about:blank", 320, 180, false).await.err().expect("an error");
     assert_eq!(e, "Chromium would not start.");
 }
+
+#[test]
+fn the_cost_of_chromium_is_the_browser_and_everything_under_it() {
+    use relay_module_ndi::render::{parse_cpu_time, tree_cpu_seconds};
+    assert_eq!(parse_cpu_time("0:01.50"), Some(1.5));
+    assert_eq!(parse_cpu_time("01:02:03"), Some(3723.0));
+    assert_eq!(parse_cpu_time("2-00:00:10"), Some(172_810.0));
+    assert_eq!(parse_cpu_time("n/a"), None);
+    let ps = "  1     0  9:00.00\n 10     1  0:01.00\n 11    10  0:02.00\n 12    11  0:00.50\n 20     1  5:00.00\n bad line\n";
+    assert_eq!(tree_cpu_seconds(ps, 10), 3.5, "the browser, its child and its grandchild; not the unrelated process");
+    assert_eq!(tree_cpu_seconds(ps, 99), 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transparent_page_keeps_its_alpha_and_its_frame_rate_through_the_screencast() {
+    if !available().is_empty() {
+        eprintln!("skipped: no Chrome or Chromium installed");
+        return;
+    }
+    let r = Renderer::open(&page("background:transparent", "<div style='width:100px;height:100px;background:rgb(0,200,0);animation:m 1s linear infinite'></div><style>@keyframes m{to{margin-left:400px}}</style>"), 1280, 720, true).await.expect("open");
+    let f = r.frame_within(std::time::Duration::from_secs(2)).await.expect("frame");
+    assert_eq!(px(&f, 1200, 700)[3], 0, "the page background stays clear through the screencast");
+    let (n, t0) = (60, Instant::now());
+    let mut opaque = 0;
+    for _ in 0..n {
+        let f = r.frame_within(std::time::Duration::from_millis(200)).await.expect("frame");
+        opaque += usize::from(px(&f, 1200, 700)[3] == 0);
+    }
+    let fps = f64::from(n) / t0.elapsed().as_secs_f64();
+    eprintln!("720p transparent, animated: {fps:.1} frames a second");
+    assert_eq!(opaque, n as usize, "every frame keeps its clear background");
+    assert!(fps > 20.0, "{fps} frames a second is too slow to send 30");
+    r.close().await;
+}

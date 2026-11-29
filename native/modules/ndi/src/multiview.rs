@@ -4,8 +4,8 @@
 //! boxes at most `view_fps` times a second, and hands the same JPEG to every browser, the way a single-source feed does (`viewer.rs`). Nothing
 //! is composed, and every lease is given back, while nobody is watching.
 //!
-//! Not yet drawn, because they come from other modules: the tally border (needs the tally capability) and the "next service" countdown (needs
-//! Planning Center's service time). Both show nothing, and the box says "No service time".
+//! The tally border (core's tally board) and the "next service" countdown (the plan's next start) come from other modules through `Env`;
+//! with none on, a box has no border and the countdown says "No service time".
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,6 +222,11 @@ pub struct Env {
     pub limits: Arc<dyn Fn() -> Limits + Send + Sync>,
     pub settings: Arc<dyn Fn() -> Value + Send + Sync>,
     pub clock: Arc<dyn Fn() -> Clock + Send + Sync>,
+    /// The shared tally: `[{"n", "program", "preview"}]`.
+    pub cameras: Arc<dyn Fn() -> Vec<Value> + Send + Sync>,
+    /// The next service start, epoch seconds, and now, epoch seconds.
+    pub service_start: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
+    pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
 
 fn rects(mv: &Value, width: usize, height: usize) -> Vec<(i64, i64, i64, i64)> {
@@ -295,7 +300,7 @@ impl Compositor {
                     }
                 }
             });
-            if let Some(lease) = env.pool.acquire(source, false, cb, None) {
+            if let Some(lease) = env.pool.acquire(source, (env.limits)().low, cb, None) {
                 if let Ok(mut l) = self.leases.lock() {
                     l.push(lease);
                 }
@@ -352,7 +357,8 @@ impl Compositor {
                 }
                 "timer" => {
                     let (text, default) = if b["mode"] == "service" {
-                        ("No service time".to_owned(), "Next service".to_owned())
+                        let text = (env.service_start)().map_or_else(|| "No service time".to_owned(), |start| countdown_text(start - (env.now)()));
+                        (text, "Next service".to_owned())
                     } else {
                         let at = b["at"].as_str().unwrap_or("10:30");
                         (countdown_text(seconds_until(at, clock.secs_of_day) as f64), format!("Starts {at}"))
@@ -364,6 +370,20 @@ impl Compositor {
             }
         }
         c
+    }
+
+    /// Red when the source's camera is on program, green on preview, else none.
+    fn mv_camera(&self, source: &str, env: &Env) -> Option<[u8; 3]> {
+        let n = (env.settings)()["tally"][source].as_i64().filter(|n| *n > 0)?;
+        let cams = (env.cameras)();
+        let cam = cams.iter().find(|c| c["n"].as_i64() == Some(n))?;
+        if cam["program"] == true {
+            Some([224, 49, 49])
+        } else if cam["preview"] == true {
+            Some([47, 158, 68])
+        } else {
+            None
+        }
     }
 
     fn source(&self, c: &mut Canvas, b: &Value, i: usize, rect: (i64, i64, i64, i64), small: usize, env: &Env) {
@@ -378,6 +398,12 @@ impl Compositor {
         }
         let label = b["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(source);
         c.label(label, rect, small);
+        let camera = self.mv_camera(source, env);
+        if let Some(colour) = camera {
+            for k in 0..6 {
+                c.outline(x + k, y + k, w - 2 * k, h - 2 * k, colour);
+            }
+        }
         if b["meter"] == true {
             let mut peaks: Vec<Option<f64>> = env.analysis.audio_levels(source).map(|l| l.into_iter().map(Some).collect()).unwrap_or_else(|| env.analysis.audio_level(source).map(|d| vec![Some(d)]).unwrap_or_default());
             peaks.truncate(MAX_METER_BARS);

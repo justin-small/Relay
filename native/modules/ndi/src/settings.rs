@@ -329,6 +329,7 @@ pub fn clean_settings(raw: &Value) -> Value {
     for (key, lo, hi, default) in VIEW_LIMITS {
         out.insert(key.into(), json!(int(get(key)).map_or(default, |v| v.clamp(lo, hi))));
     }
+    out.insert("view_bandwidth".into(), json!(if text(get("view_bandwidth")) == Some("low") { "low" } else { "high" }));
     let mut tally = Map::new();
     if let Some(t) = get("tally").and_then(Value::as_object) {
         for (name, n) in t {
@@ -377,6 +378,11 @@ pub fn clean_settings(raw: &Value) -> Value {
 
 pub fn defaults() -> Value {
     clean_settings(&Value::Null)
+}
+
+/// The settings the NDI runtime reads once, when it loads (`runtime.py`'s `_applied`): a change after that needs a restart.
+pub fn sdk_keys(net: &Value) -> Value {
+    json!({"servers": net["servers"], "mdns": net["mdns"], "groups": net["groups"], "extra_ips": net["extra_ips"]})
 }
 
 /// The NDI SDK's own config (`ndi-config.v1.json`) for these network settings: discovery servers, mDNS on or off, and the groups to receive.

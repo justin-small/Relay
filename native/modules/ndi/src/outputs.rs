@@ -76,6 +76,10 @@ pub trait Frames: Send + Sync {
     /// The page as it is now, or the last picture again when it has not changed within `wait`.
     fn frame<'a>(&'a self, wait: Duration) -> BoxFuture<'a, Result<Bgra, String>>;
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
+    /// The CPU seconds this page's browser (and what it started) has used so far, or `None` when that cannot be read.
+    fn cpu_seconds(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// An NDI source Relay publishes. The real one is `relay-ndi`'s sender.
@@ -144,6 +148,9 @@ impl Frames for crate::render::Renderer {
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move { (*self).close().await })
     }
+    fn cpu_seconds(&self) -> Option<f64> {
+        crate::render::chromium_cpu_seconds(self.pid()?)
+    }
 }
 
 impl Sink for relay_ndi::send::Sender {
@@ -195,6 +202,8 @@ struct Status {
     state: &'static str,
     error: String,
     fps: f64,
+    /// Percent of one core Chromium used over the last window.
+    cpu: f64,
 }
 
 struct Run {
@@ -246,7 +255,7 @@ impl Outputs {
                 d["state"] = json!(st.as_ref().map_or("off", |s| s.state));
                 d["error"] = json!(st.as_ref().map_or("", |s| s.error.as_str()));
                 d["fps"] = json!(st.as_ref().map_or(0.0, |s| (s.fps * 10.0).round() / 10.0));
-                d["cpu"] = json!(0);
+                d["cpu"] = json!(st.as_ref().map_or(0.0, |s| (s.cpu * 10.0).round() / 10.0));
                 d
             })
             .collect()
@@ -354,6 +363,7 @@ async fn drive(d: Arc<Deps>, run: Arc<Run>) {
         (d.notify)();
         let period = Duration::from_secs_f64(1.0 / run.fps.max(1) as f64);
         let (mut count, mut t0) = (0u32, Instant::now());
+        let mut cpu0 = frames.as_ref().and_then(|f| f.cpu_seconds());
         loop {
             if run.stopped.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(());
@@ -368,9 +378,14 @@ async fn drive(d: Arc<Deps>, run: Arc<Run>) {
             tokio::task::spawn_blocking(move || o.send(&frame.data)).await.map_err(|_| "NDI stopped.".to_owned())??;
             count += 1;
             if t0.elapsed() >= Duration::from_secs(2) {
+                let cpu1 = frames.as_ref().and_then(|f| f.cpu_seconds());
                 if let Ok(mut s) = run.status.lock() {
                     s.fps = f64::from(count) / t0.elapsed().as_secs_f64();
+                    if let (Some(a), Some(b)) = (cpu0, cpu1) {
+                        s.cpu = 100.0 * (b - a).max(0.0) / t0.elapsed().as_secs_f64();
+                    }
                 }
+                cpu0 = cpu1;
                 (count, t0) = (0, Instant::now());
                 (d.notify)();
             }

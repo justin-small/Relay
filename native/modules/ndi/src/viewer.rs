@@ -27,12 +27,14 @@ pub struct Limits {
     pub width: u32,
     pub quality: u8,
     pub max: usize,
+    /// The operator's picture detail: NDI's reduced-size stream instead of the full picture.
+    pub low: bool,
 }
 
 impl Limits {
     pub fn from_settings(s: &serde_json::Value) -> Limits {
         let n = |k: &str, d: i64| s[k].as_i64().unwrap_or(d);
-        Limits { fps: n("view_fps", 15).max(1) as u32, width: n("view_width", 1280).max(2) as u32, quality: n("view_quality", 60).clamp(1, 100) as u8, max: n("view_max", 4).max(1) as usize }
+        Limits { fps: n("view_fps", 15).max(1) as u32, width: n("view_width", 1280).max(2) as u32, quality: n("view_quality", 60).clamp(1, 100) as u8, max: n("view_max", 4).max(1) as usize, low: s["view_bandwidth"] == "low" }
     }
 }
 
@@ -180,7 +182,7 @@ impl Viewers {
         }
         let feed = Feed::new(source);
         let (f2, settings) = (Arc::clone(&feed), Arc::clone(&self.settings));
-        let lease = self.pool.acquire(source, false, Arc::new(move |v| f2.on_frame(v, settings())), None)?;
+        let lease = self.pool.acquire(source, limits.low, Arc::new(move |v| f2.on_frame(v, settings())), None)?;
         if !feed.hold(lease) {
             return None;
         }

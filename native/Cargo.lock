@@ -3132,8 +3132,10 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
+ "http-body-util",
  "jpeg-decoder",
  "png",
+ "quickcheck",
  "rand 0.8.8",
  "relay-core",
  "relay-ndi",
@@ -3142,6 +3144,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-tungstenite 0.30.0",
+ "tower",
  "tracing",
 ]
 

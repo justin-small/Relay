@@ -473,6 +473,19 @@ pub trait StreamBoard: Send + Sync + 'static {
     fn clear(&self, source: &str);
 }
 
+/// `Arc<BoardWidgets>` provided as `board.widgets.<module id>` while the module is on: the widget types it offers to Boards and what each
+/// shows (`board_widgets` and `board_data` in Python). The types start with the module's id and a dot (`ndi.summary`).
+pub const BOARD_WIDGETS: &str = "board.widgets.";
+
+pub type WidgetData = dyn Fn(&[Value]) -> Value + Send + Sync;
+
+pub struct BoardWidgets {
+    /// The widget definitions, asked for each time since a choice (a list of sources) changes.
+    pub definitions: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
+    /// What each of the module's items on a board shows now: `{item id: data}`. An item is `{"id", "type", "props"}`.
+    pub data: Box<WidgetData>,
+}
+
 /// `Arc<TallyCap>`: the shared tally (`app/tally.py`): which cameras are on program and preview. No Rust server holds it yet, so a module that asks gets
 /// `None` and publishes nothing, as it does in Python with no tally screen.
 pub const TALLY: &str = "core.tally";
@@ -483,6 +496,11 @@ pub trait TallyBoard: Send + Sync + 'static {
     /// Replace everything `source` knows: `[{"n", "name", "program", "preview"}]`.
     fn publish(&self, source: &str, cameras: Vec<Value>);
     fn clear(&self, source: &str);
+    /// The cameras every source published together: `[{"n", "program", "preview"}]`, a camera on program or preview when any source says so.
+    /// A board that cannot be read says none.
+    fn cameras(&self) -> Vec<Value> {
+        Vec::new()
+    }
 }
 
 /// `Arc<AlertButtonsCap>`: the operator's alert buttons, as far as a module that raises one of them needs (`alerts.button`, `alerts.latest`, `alerts.press`).

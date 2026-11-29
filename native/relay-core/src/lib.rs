@@ -10,6 +10,7 @@ pub mod gate;
 pub mod schedules;
 pub mod timewin;
 pub mod lanes;
+pub mod ndi;
 pub mod routes;
 pub mod screens;
 pub mod config;

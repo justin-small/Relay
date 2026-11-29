@@ -14,6 +14,13 @@ from .. import AdminPage, Health, Manifest, Module, Traffic
 from ...users import Permission
 
 
+def rust_owns_ndi() -> bool:
+    """True when the Rust server runs the NDI module (it was started with RELAY_RUST_NDI): it owns the NDI runtime, so this process must not."""
+    import os
+
+    return os.environ.get("RELAY_RUST_NDI", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class Ndi(Module):
     manifest = Manifest(
         id="ndi",
@@ -65,6 +72,8 @@ class Ndi(Module):
         from . import bus, runtime
         from .service import service
 
+        if rust_owns_ndi():
+            return      # the Rust server's NDI module registers its own sound and hooks (#658); this copy offers nothing
         audio.register_source(bus.NdiSource(service.hook_listen))
         audio.register_output(bus.NdiOutput(runtime.load))
         registry.provide("ndi", {"sources": service.hook_sources, "subscribe": service.hook_subscribe,
@@ -92,6 +101,8 @@ class Ndi(Module):
     async def start(self) -> None:
         from .service import service
 
+        if rust_owns_ndi():
+            return      # the Rust server's NDI module holds the runtime, the receivers and the senders (#658): two programs must not
         await service.start()
 
     async def stop(self) -> None:

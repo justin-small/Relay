@@ -1,14 +1,17 @@
 //! NDI (#294; ported from `app/modules/ndi` in #658): finds NDI sources on the network and shares one receiver per source with everything
 //! in Relay that uses NDI, with the frames never entering Python.
 //!
-//! This first slice has the settings (every key and limit of the Python module), discovery (mDNS and the SDK's finder), the NDI runtime
-//! and the sources list. The receiver pool, viewer, multiviews, analysis, router, test patterns, outputs and the bus input and output
-//! follow in the next slices; until they do the Python module serves them.
+//! Settings (every key and limit of the Python module), discovery (mDNS and the SDK's finder), the receiver pool, the single-source viewer,
+//! multiviews, analysis, the router, test patterns, page outputs, the Bridge, the bus input and output, and the hooks and board widgets other
+//! modules use. `docs/rust-server.md` says what each needs of core and what is left.
 
 #![allow(clippy::result_large_err)]
 
+pub mod bridge;
+pub mod hooks;
 pub mod listen;
 pub mod viewer;
+pub mod widgets;
 pub mod watch;
 pub mod font;
 pub mod render;
@@ -122,6 +125,10 @@ impl Module for Ndi {
         &["ndi.js", "ndi-router.js", "ndi-analysis.js", "ndi-tests.js", "ndi-watch.js", "ndi-bridge.js"]
     }
 
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &["/ndi"]
+    }
+
     fn admin_styles(&self) -> &'static [&'static str] {
         &["ndi.css"]
     }
@@ -148,6 +155,17 @@ impl Module for Ndi {
                 let service = Arc::clone(&watching);
                 Box::pin(async move { service.schedule_users(&named) })
             }))));
+            host.provide(MANIFEST.id, relay_core::ndi::NDI, Arc::new(relay_core::ndi::NdiCap(Arc::new(hooks::Hooks(Arc::downgrade(&service))))));
+            let gear = Arc::downgrade(&service);
+            host.provide(MANIFEST.id, hooks::GEAR_NDI, Arc::new(relay_core::caps::GearFeed(Box::new(move || {
+                let s = gear.upgrade()?;
+                Some(serde_json::json!({"channels": [{"items": s.gear_list()}]}))
+            }))));
+            let (defs, data) = (Arc::downgrade(&service), Arc::downgrade(&service));
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::BOARD_WIDGETS, MANIFEST.id), Arc::new(relay_core::caps::BoardWidgets {
+                definitions: Box::new(move || defs.upgrade().map(|s| widgets::definitions(&s.sources())).unwrap_or_default()),
+                data: Box::new(move |items: &[Value]| data.upgrade().map_or(Value::Null, |s| s.board_data(items))),
+            }));
             let started = service.start();
             if let Ok(mut s) = self.slot.lock() {
                 *s = Some(Arc::clone(&service));

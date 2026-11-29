@@ -175,6 +175,7 @@ impl Router {
 
     /// Create every routed output, then have core point each at the source asked for.
     pub async fn start(&self) {
+        self.migrate().await;
         for r in self.0.outputs() {
             self.open(&r).await;
         }
@@ -183,6 +184,64 @@ impl Router {
             Ok(problems) => problems.iter().for_each(|p| tracing::info!("NDI route: {p}")),
             Err(_) => tracing::info!("NDI routes were not applied: the database is down"),
         }
+    }
+
+    /// Routes and presets saved in the settings before core routes (#544) become core routes, once: the outputs stay here, the sources they
+    /// showed and the presets go to core, and the old keys are emptied after. Tried again at the next start when the database is down.
+    pub async fn migrate(&self) {
+        let raw = (self.0.d.settings)();
+        let (routes, salvos) = (raw["routes"].as_array().cloned().unwrap_or_default(), raw["salvos"].as_array().cloned().unwrap_or_default());
+        if routes.is_empty() && salvos.is_empty() {
+            return;
+        }
+        let old = crate::settings::clean_router_outputs(Some(&json!(routes)));
+        let old: Vec<(String, String, String)> = old
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let id = r["id"].as_str().unwrap_or("").to_owned();
+                let source = routes.iter().find(|x| x["id"] == id.as_str()).and_then(|x| x["source"].as_str()).map_or_else(String::new, |s| s.trim().chars().take(160).collect());
+                (id, r["name"].as_str().unwrap_or("").to_owned(), source)
+            })
+            .collect();
+        let outputs = {
+            let kept = crate::settings::clean_router_outputs(Some(&raw["router_outputs"]));
+            if kept.as_array().is_some_and(|a| !a.is_empty()) { kept } else { json!(old.iter().map(|(id, name, _)| json!({"id": id, "name": name, "audio": ""})).collect::<Vec<_>>()) }
+        };
+        let routes_cap = &self.0.d.routes;
+        let mut refs: HashMap<String, String> = HashMap::new();
+        for (id, name, _) in &old {
+            match routes_cap.ensure(KEY, &format!("{OUT}{id}"), "video", "destination", &ndi_name(name)).await {
+                Ok(Some(r)) => {
+                    refs.insert(id.clone(), r);
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+        }
+        for (id, _, source) in &old {
+            let Some(dest) = refs.get(id).filter(|_| !source.is_empty()) else { continue };
+            let Ok(Some(src)) = routes_cap.ensure(KEY, &format!("{SRC}{source}"), "video", "source", source).await else { continue };
+            if matches!(routes_cap.set(dest, &src).await, Err(RouteError::Unavailable)) {
+                return;
+            }
+        }
+        for sv in &salvos {
+            let Some(map) = sv["routes"].as_object() else { continue };
+            let mut cells: Vec<(String, Option<String>)> = Vec::new();
+            for (oid, source) in map {
+                let Some(dest) = refs.get(oid) else { continue };
+                let source = source.as_str().map_or_else(String::new, |s| s.trim().chars().take(160).collect());
+                let src = if source.is_empty() { None } else { routes_cap.ensure(KEY, &format!("{SRC}{source}"), "video", "source", &source).await.ok().flatten() };
+                cells.push((dest.clone(), src));
+            }
+            if matches!(routes_cap.import_salvo(sv["name"].as_str().unwrap_or(""), SCOPE, cells).await, Err(RouteError::Unavailable)) {
+                return;
+            }
+        }
+        (self.0.d.save)(json!({"routes": [], "salvos": [], "router_outputs": outputs}));
+        (self.0.d.notify)();
     }
 
     pub fn stop(&self) {

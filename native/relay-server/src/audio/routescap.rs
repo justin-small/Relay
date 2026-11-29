@@ -98,6 +98,13 @@ impl Routes for CoreRoutes {
         })
     }
 
+    fn import_salvo<'a>(&'a self, name: &'a str, scope: &'a str, cells: Vec<(String, Option<String>)>) -> BoxFuture<'a, RouteResult<Option<Value>>> {
+        Box::pin(async move {
+            let cells: Vec<(Value, Value)> = cells.into_iter().map(|(d, s)| (json!(d), s.map_or(Value::Null, Value::from))).collect();
+            self.routing.import_salvo(name, scope, &cells).await.map_err(err)
+        })
+    }
+
     fn delete_salvo(&self, sid: i64) -> BoxFuture<'_, RouteResult<()>> {
         Box::pin(async move { self.routing.delete_salvo(sid).await.map_err(err) })
     }

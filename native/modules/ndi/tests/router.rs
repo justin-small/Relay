@@ -167,6 +167,18 @@ impl Routes for MemRoutes {
             Ok(json!({"id": id, "name": name.trim()}))
         })
     }
+    fn import_salvo<'a>(&'a self, name: &'a str, scope: &'a str, cells: Vec<(String, Option<String>)>) -> BoxFuture<'a, RouteResult<Option<Value>>> {
+        Box::pin(async move {
+            let mut all = self.salvos.lock().expect("lock");
+            if name.trim().is_empty() || all.iter().any(|s| s.2 == scope && s.1.eq_ignore_ascii_case(name.trim())) {
+                return Ok(None);
+            }
+            let id = self.next_salvo.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+            let rows = cells.iter().filter_map(|(d, s)| Some((index(d)?, s.as_deref().and_then(index)))).collect();
+            all.push((id, name.trim().to_owned(), scope.to_owned(), rows));
+            Ok(Some(json!({"id": id, "name": name.trim()})))
+        })
+    }
     fn delete_salvo(&self, sid: i64) -> BoxFuture<'_, RouteResult<()>> {
         Box::pin(async move {
             let mut all = self.salvos.lock().expect("lock");
@@ -439,4 +451,26 @@ async fn an_output_ndi_will_not_open_says_so() {
     let snap = w.router.snapshot().await;
     assert_eq!((snap["routes"][0]["live"].clone(), snap["routes"][0]["error"].clone()), (json!(false), json!("NDI would not create this output.")));
     assert_eq!(w.router.route(&a, "Camera 1 (OBS)").await, "NDI would not create this output.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routes_and_presets_saved_before_core_routes_move_into_core_once() {
+    let w = world().await;
+    *w.settings.lock().expect("lock") = json!({
+        "router_outputs": [],
+        "routes": [{"id": "aaaa", "name": "Lobby", "source": "Camera 1 (OBS)"}, {"id": "bbbb", "name": "Hall", "source": ""}],
+        "salvos": [{"name": "Sunday", "routes": {"aaaa": "Camera 2 (OBS)", "bbbb": "", "zzzz": "Camera 1 (OBS)"}}, {"name": " ", "routes": {}}],
+    });
+    w.router.migrate().await;
+    let s = w.settings.lock().expect("lock").clone();
+    assert_eq!((s["routes"].clone(), s["salvos"].clone()), (json!([]), json!([])), "the old keys are empty after");
+    assert_eq!(s["router_outputs"], json!([{"id": "aaaa", "name": "Lobby", "audio": ""}, {"id": "bbbb", "name": "Hall", "audio": ""}]), "the outputs stay with the module");
+    let views = w.routes.views("ndi").await.expect("views");
+    assert_eq!(views.len(), 1, "only the output that showed a source has a route");
+    let saved = w.routes.salvos("ndi").await.expect("salvos");
+    assert_eq!(saved.len(), 1, "a nameless preset is dropped");
+    assert_eq!(saved[0]["name"], "Sunday");
+    assert_eq!(saved[0]["routes"].as_array().expect("routes").len(), 2, "a preset cell for an output that is gone is left out");
+    w.router.migrate().await;
+    assert_eq!(w.routes.salvos("ndi").await.expect("salvos").len(), 1, "a second run moves nothing");
 }

@@ -339,6 +339,10 @@
       if (document.activeElement !== $(p[0])) $(p[0]).value = s.settings[p[1]];
       $(p[0]).disabled = !manage;
     });
+    // Only a server that has the setting (the Rust one) shows it.
+    $('ndiDetailField').hidden = !('view_bandwidth' in s.settings);
+    if (document.activeElement !== $('ndiDetail') && s.settings.view_bandwidth) $('ndiDetail').value = s.settings.view_bandwidth;
+    $('ndiDetail').disabled = !manage;
     ['ndiServers', 'ndiMdns', 'ndiGroups', 'ndiIps', 'ndiSave', 'ndiViewSave', 'ndiTallySave'].forEach(function (id) { $(id).disabled = !manage; });
     $('ndiScan').disabled = !s.running || !manage;
   }
@@ -351,8 +355,10 @@
   $('ndiViewSave').onclick = async function () {
     showError('');
     try {
-      draw(await send('PUT', '/api/admin/ndi/settings', { view_fps: +$('ndiFps').value, view_quality: +$('ndiQuality').value,
-        view_width: +$('ndiWidth').value, view_max: +$('ndiMax').value }));
+      const body = { view_fps: +$('ndiFps').value, view_quality: +$('ndiQuality').value,
+        view_width: +$('ndiWidth').value, view_max: +$('ndiMax').value };
+      if (!$('ndiDetailField').hidden) body.view_bandwidth = $('ndiDetail').value;
+      draw(await send('PUT', '/api/admin/ndi/settings', body));
     } catch (e) { showError(e.message); }
   };
 
