@@ -1,6 +1,7 @@
 """Alerts (#121): buttons, sending, acknowledging, auto-stop, and the panel and screen streams.
 
 Offline: no OpenAI, no hardware. Run: .venv/bin/python tests/test_alerts.py
+Also checked over HTTP against the running servers in tests/test_alerts_live.py (#663); this file goes with the app (#665).
 """
 import asyncio
 import json

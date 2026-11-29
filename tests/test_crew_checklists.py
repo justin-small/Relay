@@ -1,5 +1,7 @@
 """Crew checklists per position (#232): templates for a Planning Center team or for everyone, ticks kept per plan,
-editing by operators and team leads, and the operator's progress board. Run: python tests/test_crew_checklists.py"""
+editing by operators and team leads, and the operator's progress board. Run: python tests/test_crew_checklists.py
+Also checked over HTTP against the running servers in tests/test_crew_checklists_live.py (#663); this file goes with the app (#665).
+"""
 import os
 import sys
 import tempfile
