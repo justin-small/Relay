@@ -210,6 +210,9 @@ impl App {
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
             Ok(auth) => {
                 let auth_pool = auth.pool().clone();
+                // Every sign-in of a user ended (password changed, account turned off, sign out everywhere): tell the modules that hold a stream for them.
+                let signed_out = host.clone();
+                auth.on_signed_out(move |id| signed_out.announce(relay_core::caps::USER_SIGNED_OUT, &id.to_string()));
                 let auth_pool_show = auth.pool().clone();
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
                 accounts.set_rejections(Arc::clone(&hard.rejections));

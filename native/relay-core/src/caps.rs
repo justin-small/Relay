@@ -17,6 +17,9 @@ use crate::future::BoxFuture;
 // ------------------------------------------------------------------------------------------------------------------ events
 /// Announced (`Host::announce`) when the followed plans change: the directory reads the teams again, crew and the ProPresenter link follow.
 pub const PLAN_CHANGED: &str = "plan.changed";
+/// Announced with the user's id when every sign-in of that user has ended (password changed, account turned off, "sign out everywhere"): a module that
+/// holds a stream open for them ends it (`users.signed_out_hooks`).
+pub const USER_SIGNED_OUT: &str = "users.signed_out";
 /// Announced with a provider id when a team or position was added, renamed or went missing.
 pub const DIRECTORY_CHANGED: &str = "directory.changed";
 /// Announced when the service feeds a panel can pick change (a service type was followed or dropped): the panels' status is pushed again.

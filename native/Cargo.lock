@@ -3088,6 +3088,7 @@ name = "relay-module-crew"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "http-body-util",
  "jiff",
  "quickcheck",
@@ -3095,6 +3096,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-stream",
  "tower",
  "tracing",
 ]

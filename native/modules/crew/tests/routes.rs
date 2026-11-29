@@ -565,3 +565,111 @@ fn a_fixed_call_time_is_that_clock_time_on_that_weekday_in_the_plans_zone() {
     let named = json!({"kind": "before", "team": "Band", "team_ref": "team:pco:12", "minutes": 30, "weekday": null, "schedule_ref": "schedule:relay:abc"});
     assert!(occasions(&named, &tracks, sunday_noon_utc, "America/New_York").is_empty(), "a named schedule's windows are not expanded here yet");
 }
+
+const CHAT: &str = "crew.use,crew.chat";
+const MOD: &str = "crew.use,crew.chat,crew.moderate,crew.manage,crew.view";
+
+/// Open the chat stream and read frames from it.
+struct Stream(Body);
+
+impl Stream {
+    async fn open(r: &Rig, id: &str, perms: &str) -> Self {
+        let mut req = Request::builder().uri("/crew/api/chat/stream").header("x-user", id).header("x-perms", perms).body(Body::empty()).unwrap();
+        req.extensions_mut().insert(Peer([10, 0, 0, 9].into()));
+        let res = r.module.routes().oneshot(req).await.unwrap();
+        assert_eq!(res.headers()["content-type"], "text/event-stream");
+        Self(res.into_body())
+    }
+
+    /// The next event, or `None` when nothing arrives in a moment or the stream ended.
+    async fn next(&mut self) -> Option<Value> {
+        let frame = tokio::time::timeout(std::time::Duration::from_millis(300), self.0.frame()).await.ok()??.ok()?;
+        let text = String::from_utf8(frame.into_data().ok()?.to_vec()).ok()?;
+        serde_json::from_str(text.strip_prefix("data: ")?.trim()).ok()
+    }
+}
+
+#[tokio::test]
+async fn the_team_chat_reaches_open_phones_and_a_role_channel_only_its_people() {
+    let r = rig().await;
+    let send = |who: &'static str, perms: &'static str, channel: &str, body: &str| {
+        let (channel, body) = (channel.to_owned(), body.to_owned());
+        let r = &r;
+        async move { r.as_user(Method::POST, "/crew/api/chat/send", who, perms, Some(json!({"channel": channel, "body": body}))).await }
+    };
+    r.as_user(Method::PUT, "/api/admin/crew/people/2/role", "1", MOD, Some(json!({"crew_role": "FOH"}))).await;
+
+    let (_, ch) = r.as_user(Method::GET, "/crew/api/chat/channels", "2", CHAT, None).await;
+    assert_eq!(ch["channels"], json!([{"id": "team", "title": "Team", "push": false}, {"id": "role:foh", "title": "FOH", "push": false}]));
+    assert_eq!((ch["me"].clone(), ch["moderator"].clone()), (json!(2), json!(false)));
+    let (_, cy) = r.as_user(Method::GET, "/crew/api/chat/channels", "3", CHAT, None).await;
+    assert_eq!(cy["channels"].as_array().unwrap().len(), 1, "a person with no role has only the team");
+    let (_, ada) = r.as_user(Method::GET, "/crew/api/chat/channels", "1", MOD, None).await;
+    assert_eq!(ada["channels"].as_array().unwrap().len(), 2, "a moderator sees every role in use");
+
+    let (mut ben, mut cys) = (Stream::open(&r, "2", CHAT).await, Stream::open(&r, "3", CHAT).await);
+    assert_eq!(ben.next().await, Some(json!({"type": "ready"})));
+    assert_eq!(cys.next().await, Some(json!({"type": "ready"})));
+
+    let (code, body) = send("2", CHAT, "team", "  Hello\n\n\n\nteam  ").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!((body["message"]["body"].clone(), body["message"]["author"].clone(), body["message"]["role"].clone()), (json!("Hello\n\nteam"), json!("user2"), json!("FOH")));
+    for s in [&mut ben, &mut cys] {
+        let got = s.next().await.expect("a team message reaches every open chat");
+        assert_eq!((got["type"].clone(), got["message"]["body"].clone()), (json!("message"), json!("Hello\n\nteam")));
+    }
+    send("2", CHAT, "role:foh", "Check the board").await;
+    assert_eq!(ben.next().await.unwrap()["message"]["channel"], "role:foh");
+    assert_eq!(cys.next().await, None, "a role channel reaches only that role (and moderators)");
+    assert_eq!(r.hub_len(), 2);
+
+    assert_eq!(send("3", CHAT, "role:foh", "let me in").await.1["detail"], "You cannot post in that channel.");
+    assert_eq!(r.as_user(Method::GET, "/crew/api/chat/history?channel=role%3Afoh", "3", CHAT, None).await.1["detail"], "You cannot read that channel.");
+    assert_eq!(send("2", CHAT, "team", "   ").await.1["detail"], "Write a message first.");
+    assert_eq!(send("2", CHAT, "team", &"x".repeat(501)).await.1["detail"], "A message is at most 500 characters.");
+    assert_eq!(r.as_user(Method::POST, "/crew/api/chat/send", "2", CHAT, Some(json!({"channel": "team", "body": 5}))).await.1["detail"], "Write a message as text.");
+    assert_eq!(r.as_user(Method::GET, "/crew/api/chat/history", "2", CHAT, None).await.0, StatusCode::UNPROCESSABLE_ENTITY, "the channel is required");
+
+    let (_, hist) = r.as_user(Method::GET, "/crew/api/chat/history?channel=team", "3", CHAT, None).await;
+    assert_eq!(hist["messages"].as_array().unwrap().len(), 1);
+    let first = hist["messages"][0]["id"].as_i64().unwrap();
+    let (_, none) = r.as_user(Method::GET, &format!("/crew/api/chat/history?channel=team&after={first}"), "3", CHAT, None).await;
+    assert!(none["messages"].as_array().unwrap().is_empty(), "only what is newer than a message");
+
+    // Five a moment is the limit.
+    for i in 0..3 {
+        assert_eq!(send("2", CHAT, "team", &format!("m{i}")).await.0, StatusCode::OK);
+    }
+    let (code, body) = send("2", CHAT, "team", "one too many").await;
+    assert_eq!((code, body["detail"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("Slow down: a few messages at a time.")));
+
+    // Only the author or a moderator deletes; open chats are told.
+    while cys.next().await.is_some() {}
+    let uri = format!("/crew/api/chat/message/{first}");
+    assert_eq!(r.as_user(Method::DELETE, &uri, "3", CHAT, None).await.1["detail"], "You cannot delete that message.");
+    assert_eq!(r.as_user(Method::DELETE, "/crew/api/chat/message/9999", "3", CHAT, None).await.1["detail"], "No such message.");
+    assert_eq!(r.as_user(Method::DELETE, &uri, "1", MOD, None).await.1, json!({"ok": true}));
+    let mut told = None;
+    while let Some(e) = cys.next().await {
+        told = Some(e);
+    }
+    assert_eq!(told, Some(json!({"type": "delete", "channel": "team", "id": first})));
+
+    // Quiet notifications are chosen per channel.
+    let (_, body) = r.as_user(Method::PUT, "/crew/api/chat/push", "2", CHAT, Some(json!({"channel": "role:foh", "on": true}))).await;
+    assert_eq!(body["channels"][1]["push"], true);
+    assert_eq!(r.as_user(Method::PUT, "/crew/api/chat/push", "3", CHAT, Some(json!({"channel": "role:foh", "on": true}))).await.1["detail"], "Choose a channel you can read, and on or off.");
+
+    // A new role ends the person's open chat so it reconnects into the right channels.
+    r.as_user(Method::PUT, "/api/admin/crew/people/2/role", "1", MOD, Some(json!({"crew_role": "Video"}))).await;
+    assert_eq!(r.hub_len(), 1, "Ben's stream was closed, Cy's stays");
+    r.host.announce(relay_core::caps::USER_SIGNED_OUT, "3");
+    assert_eq!(r.hub_len(), 0, "so is the stream of someone who signed out everywhere");
+    r.module.stop().await;
+}
+
+impl Rig {
+    fn hub_len(&self) -> usize {
+        self.module.hub().len()
+    }
+}

@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 
 use crate::store::{self, Invalid};
 use crate::web::{detail, object};
-use crate::{calltimes, checkin, checklists, devices, notifications, settings, Ctx, KEY};
+use crate::{calltimes, chat, checkin, checklists, devices, notifications, settings, Ctx, KEY};
 
 fn pool(ctx: &Ctx) -> Result<SqlitePool, Response> {
     ctx.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().ok_or_else(|| detail(503, "The user database is not available."))
@@ -94,6 +94,12 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/api/admin/crew/notifications", gate(&h, "crew.page", get(notifications_get)).merge(gate(&h, "crew.page", post(notifications_send))))
         .route("/api/admin/crew/calltimes", view(get(calltimes_get)).merge(manage(post(calltimes_add))))
         .route("/api/admin/crew/calltimes/{rule_id}", manage(put(calltimes_change)).merge(manage(delete(calltimes_delete))))
+        .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
+        .route("/crew/api/chat/history", gate(&h, "crew.chat", get(chat_history)))
+        .route("/crew/api/chat/send", gate(&h, "crew.chat", post(chat_send)))
+        .route("/crew/api/chat/message/{message_id}", gate(&h, "crew.chat", delete(chat_delete)))
+        .route("/crew/api/chat/push", gate(&h, "crew.chat", put(chat_push)))
+        .route("/crew/api/chat/stream", gate(&h, "crew.chat", get(chat_stream)))
         .route("/crew/api/checklists", gate(&h, "crew.checklist", get(checklists_mine)))
         .route("/crew/api/checklists/item/{item_id}", gate(&h, "crew.checklist", put(checklists_tick)))
         .route(
@@ -427,6 +433,7 @@ async fn people_role(State(ctx): State<Ctx>, Path(user_id): Path<i64>, req: Requ
     let name = namer(&ctx).await;
     match store::set_role(&pool, user_id, raw, &*name).await {
         Ok(role) => {
+            ctx.hub.drop_user(user_id); // their role channel changed: their open chat reconnects and reloads
             ctx.host.note(&parts, "crew.role", "Set a crew role", &user_id.to_string(), Some(json!({"crew_role": role}))).await;
             Json(json!({"crew_role": role})).into_response()
         }
@@ -744,3 +751,110 @@ async fn calltimes_delete(State(ctx): State<Ctx>, Path(rule_id): Path<i64>, req:
     ctx.host.note(&c.parts, "crew.calltime_delete", "Removed a call-time notification", &rule_id.to_string(), None).await;
     calltimes_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
 }
+
+// ---------------------------------------------------------------------------------------------------------------- chat
+fn query_value(query: &Option<String>, name: &str) -> Option<String> {
+    query.as_deref()?.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).map(percent_decode)
+}
+
+async fn chat_channels(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let name = namer(&ctx).await;
+    match chat::channels_for(&c.pool, &c.me, &*name).await {
+        Ok(channels) => Json(json!({"me": c.me.id, "channels": channels, "moderator": c.me.can("crew.moderate")})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn chat_history(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let Some(channel) = query_value(&query, "channel") else { return detail(422, "That request is not valid.") };
+    let after = query_value(&query, "after").and_then(|a| a.parse::<i64>().ok()).unwrap_or(0).max(0);
+    let name = namer(&ctx).await;
+    match chat::can_read(&c.pool, &c.me, &json!(channel), &*name).await {
+        Ok(true) => {}
+        Ok(false) => return detail(403, "You cannot read that channel."),
+        Err(e) => return fail(e),
+    }
+    match chat::history(&c.pool, &channel, chat::MIRROR, after).await {
+        Ok(messages) => Json(json!({"channel": channel, "messages": messages})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let name = namer(&ctx).await;
+    let msg = match chat::post(&c.pool, &ctx.rate, &c.me, &c.body["channel"], &c.body["body"], &*name, now()).await {
+        Ok(m) => m,
+        Err(e) => return fail(e),
+    };
+    ctx.hub.publish(msg["channel"].as_str().unwrap_or(""), &json!({"type": "message", "message": msg}));
+    ctx.host.note(&c.parts, "crew.chat_send", "Sent a chat message", msg["channel"].as_str().unwrap_or(""), None).await;
+    Json(json!({"message": msg})).into_response()
+}
+
+async fn chat_delete(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let name = namer(&ctx).await;
+    let msg = match chat::remove(&c.pool, &c.me, message_id, &*name).await {
+        Ok(m) => m,
+        Err(e) => return fail(e),
+    };
+    let channel = msg["channel"].as_str().unwrap_or("");
+    ctx.hub.publish(channel, &json!({"type": "delete", "channel": channel, "id": msg["id"]}));
+    ctx.host.note(&c.parts, "crew.chat_delete", "Deleted a chat message", channel, Some(json!({"own": msg["user_id"].as_i64() == Some(c.me.id)}))).await;
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn chat_push(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let name = namer(&ctx).await;
+    if let Err(e) = chat::set_push(&c.pool, &c.me, &c.body["channel"], &c.body["on"], &*name).await {
+        return fail(e);
+    }
+    match chat::channels_for(&c.pool, &c.me, &*name).await {
+        Ok(channels) => Json(json!({"channels": channels})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// Server-sent events for every channel this person may read: `{"type": "message" | "delete", ...}`. The phone reloads the newest messages whenever the
+/// stream (re)connects, so nothing has to be replayed.
+async fn chat_stream(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let name = namer(&ctx).await;
+    let role_chan = match chat::own_channel(&c.pool, c.me.id, &*name).await {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let (id, mut events) = ctx.hub.subscribe(&c.me, role_chan);
+    let (out, body) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::convert::Infallible>>(8);
+    let hub = ctx.hub.clone();
+    tokio::spawn(async move {
+        let frame = |v: &Value| bytes::Bytes::from(format!("data: {v}\n\n"));
+        if out.send(Ok(frame(&json!({"type": "ready"})))).await.is_ok() {
+            loop {
+                let next = tokio::time::timeout(HEARTBEAT, events.recv()).await;
+                let sent = match next {
+                    Err(_) => out.send(Ok(frame(&json!({"type": "tick"})))).await, // quiet: the stream is still up
+                    Ok(Some(event)) => out.send(Ok(frame(&event))).await,
+                    Ok(None) => break, // closed by the hub: the phone reconnects and reloads
+                };
+                if sent.is_err() {
+                    break; // the phone went away
+                }
+            }
+        }
+        hub.unsubscribe(id);
+    });
+    let mut resp = Response::new(Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(body)));
+    let h = resp.headers_mut();
+    h.insert("content-type", HeaderValue::from_static("text/event-stream"));
+    h.insert("cache-control", HeaderValue::from_static("no-cache, no-transform"));
+    h.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    resp
+}
+
+/// How long a quiet stream waits before it says it is still there.
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);

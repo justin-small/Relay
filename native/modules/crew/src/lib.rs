@@ -12,6 +12,7 @@
 pub const KEY: &str = "crew";
 
 pub mod calltimes;
+pub mod chat;
 pub mod checkin;
 pub mod checklists;
 pub mod devices;
@@ -87,6 +88,8 @@ const USER_PAGES: &[UserPage] = &[UserPage { title: "Crew", path: "/crew", permi
 pub struct Ctx {
     pub host: Host,
     pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
+    pub hub: Arc<chat::Hub>,
+    pub rate: Arc<chat::Rate>,
 }
 
 #[derive(Default)]
@@ -98,6 +101,11 @@ pub struct Crew {
 impl Crew {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The chats open right now (what a test or the status counts).
+    pub fn hub(&self) -> Arc<chat::Hub> {
+        self.ctx.get().map(|c| Arc::clone(&c.hub)).unwrap_or_default()
     }
 }
 
@@ -163,7 +171,7 @@ impl Module for Crew {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
@@ -182,6 +190,13 @@ impl Module for Crew {
                 return Ok(());
             }
             *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            // Someone signed out everywhere, was turned off or had their password changed: their open chats end and reconnect fresh.
+            let hub = Arc::clone(&c.hub);
+            host.listen(MANIFEST.id, relay_core::caps::USER_SIGNED_OUT, Arc::new(move |id: &str| {
+                if let Ok(id) = id.parse() {
+                    hub.drop_user(id);
+                }
+            }));
             // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).
             let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone()));
             *self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
@@ -195,6 +210,7 @@ impl Module for Crew {
                 handle.abort();
             }
             if let Some(c) = self.ctx.get() {
+                c.hub.drop_all();
                 *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 c.host.withdraw_all(MANIFEST.id);
             }
