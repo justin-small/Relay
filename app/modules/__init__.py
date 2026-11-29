@@ -419,36 +419,6 @@ def announce_presentation(name: str) -> None:
     announce("presentation.up", name)
 
 
-# The NDI module provides "ndi": a dict of the functions other modules use, `sources() -> list[dict]`,
-# `subscribe(source, on_frame) -> unsubscribe()` and `register_output(name) -> output` (#294). Callers use `ndi_sources`,
-# `ndi_subscribe` and `ndi_register_output`, never the module.
-def _ndi(name: str) -> Callable[..., Any] | None:
-    hooks = using("ndi")
-    return hooks.get(name) if isinstance(hooks, dict) else None
-
-
-def ndi_sources() -> list[dict]:
-    """The NDI sources found on the network: name, machine, source, address, groups, online, width, height, fps.
-    Empty while the NDI module is off."""
-    fn = _ndi("sources")
-    return fn() if fn else []
-
-
-def ndi_subscribe(source: str, on_frame: Callable[[dict], None]) -> Callable[[], None] | None:
-    """Receive the frames of an NDI source through the module's shared receiver (one per source, however many
-    listeners). `on_frame` gets {"width", "height", "fps", "fourcc", "data"} on the receiver's thread and must not
-    block. Returns the function that stops listening, or None while NDI is off or the runtime is missing."""
-    fn = _ndi("subscribe")
-    return fn(source, on_frame) if fn else None
-
-
-def ndi_register_output(name: str, width: int = 1280, height: int = 720, fps: float = 30.0) -> Any:
-    """Register an NDI output called `name` (#299), sending BGRA frames of width x height at `fps`. Returns an object
-    with `send({"data": bytes})` and `close()`, or None while NDI is off or the runtime is missing."""
-    fn = _ndi("register_output")
-    return fn(name, width, height, fps) if fn else None
-
-
 # A module with a page worth sending as NDI provides "ndi.outputs.<its id>" (#299): a function returning
 # [{"id", "name", "url", "alpha", "group"}], where `url` is a path on the viewer port or http://127.0.0.1:<port>/... for
 # a page served on a port of its own. The NDI module lists them on its Outputs page (`using_all("ndi.outputs.")`).

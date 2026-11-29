@@ -694,18 +694,17 @@ so the Boards page lists and names the screens showing a board, and reloads them
 
 ## NDI sources, receivers and outputs
 
-The `ndi` module (#294) finds NDI sources and owns every NDI receiver. A module that wants video from an NDI
-source (a viewer, multiview, router) never opens its own receiver and never imports `ndi`; it calls core's
-`app.modules.ndi_sources()`, `ndi_subscribe(source, on_frame)` and `ndi_register_output(name)`, which the module backs
-with hooks set in `attach()` and cleared in `detach()`.
+The `ndi` module (#294, in Rust since #658) finds NDI sources and owns every NDI receiver. A module that wants video from an NDI
+source (a viewer, multiview, router) never opens its own receiver and never names `ndi`; a Rust module asks core for the `ndi`
+capability (`relay_core::ndi::NdiCap`, looked up each time with `Host::using`), which the NDI module provides while it is on.
 
-- `ndi_sources()` lists `{name, machine, source, address, port, groups, converter, online, width, height, fps,
-  listeners}`; empty while NDI is off. A source in a custom group is listed only if that group is watched.
-- `ndi_subscribe(source, on_frame)` returns a function that stops listening (or None while NDI is off or the runtime is
+- `sources()` lists `{name, machine, source, address, port, groups, converter, online, width, height, fps, listeners, via_bridge}`;
+  empty while NDI is off. A source in a custom group is listed only if that group is watched.
+- `subscribe(source, on_frame)` returns a function that stops listening (or `None` while NDI is off or the runtime is
   missing). There is one receiver per source however many subscribe, closed when the last one leaves. `on_frame`
-  gets `{"width", "height", "fps", "fourcc", "data"}` on the receiver's thread and must not block.
-- `ndi_register_output(name, width=1280, height=720, fps=30)` returns an object with `send({"data": BGRA bytes})` and
-  `close()`, or None (off, missing runtime, or the name is taken).
+  gets an `NdiFrame` (`width`, `height`, `fps`, `fourcc`, `data` borrowed for the call) on the receiver's thread and must not block.
+- `register_output(name, width, height, fps)` returns an `NdiOutput` (`send(bgra)`, `close()`), or `None` (off, missing runtime, or the
+  name is taken). Close it only after the last `send`.
 - `modules.provide("ndi.outputs.<your id>", fn)` in `attach()` offers pages as NDI outputs (#299): `fn()` returns
   `[{"id", "name", "url", "alpha", "group"}]`, where `url` is a path on the viewer port or `http://127.0.0.1:<port>/...` for
   a page on a port of its own (anything else is ignored). The NDI page lists them for the operator to switch on; the NDI

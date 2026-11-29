@@ -639,8 +639,10 @@ announces a device, so a whole scan runs. The six Python test files' scenarios a
 
 ### NDI (#658)
 
-`native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It mounts only
-with `RELAY_RUST_NDI=1` until the Done-when measurement below is made (the Python module owns the NDI runtime otherwise). In it: discovery,
+`native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It is the
+only NDI there is: `app/modules/ndi` keeps its manifest, permissions, page, scripts, styles and saved settings (the server draws `/admin`
+from them, and the app's config cleaning would drop `modules.ndi` if the module went), and starts nothing. Without the Rust server NDI is
+off and the page says so. In it: discovery,
 one receiver per source, the MJPEG viewer (JPEG encoded in Rust at `view_fps`), multiviews, analysis, the router and its presets, test
 patterns, page outputs in headless Chromium, browser listening and NDI sound on the bus. Its settings keep config.json's keys and limits
 unchanged.
@@ -674,7 +676,7 @@ unchanged.
   the end of the name. Destroying a sender under a call that is sending makes the runtime raise a C++ exception and abort the process; `Sender`
   holds a read lock across each send and `close` takes the write lock, with a test that closes under a live sender. Not yet run against real
   cameras: the router and the bus sound, and the Done-when load below.
-- **Load measurement** (`tools/stress.py http --loaded --ndi 1080:N [--rust]`, `RELAY_RUST_NDI=1 NDI_RUNTIME_DIR_V6=...`, 2026-11-28, N 1080p30 cameras
+- **Load measurement** (`tools/stress.py http --rust --loaded --ndi 1080:N`, `NDI_RUNTIME_DIR_V6=...`, 2026-11-28, N 1080p30 cameras
   each its own sender process, 32 lanes patched, three 8-channel NDI outputs, 32 meters, the six pictures open; one MacBook running the cameras,
   the server and the load generator):
 
@@ -687,11 +689,9 @@ unchanged.
   The canary p99 is far under 100 ms in every Rust run, and the server used 111% CPU mean against 183% for Python and 19% with no cameras at
   all. The 537 requests a second at 50 workers is **not reached**: the same load with no cameras gives 511, so the load generator (one Python
   process sharing the machine with the cameras) is the ceiling at 50 workers, not the server. Measure again from a second machine to show
-  the 3x; until then the Python module and the `RELAY_RUST_NDI` switch stay. The stress harness switches NDI on in the first config under
+  the 3x; the numbers above were accepted as enough (2026-11-29) and the Python NDI code and the `RELAY_RUST_NDI` switch were removed. The stress harness switches NDI on in the first config under
   `--rust` (the server starts only the modules that are on when it starts) and lifts the per-address limits, which would refuse one
   address's load.
-- **Left for the cut-over.** The measurement from a second machine, then remove the `RELAY_RUST_NDI` switch and `app/modules/ndi`. With the
-  switch set, the Python NDI module starts nothing and registers no hooks or bus sound (`rust_owns_ndi`), as Crew does.
 
 ## Live captions (#659)
 

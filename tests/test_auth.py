@@ -697,27 +697,6 @@ for method, path, perm in (
     ("POST", "/api/admin/lighting/press", "lighting.control"),          # no cue named: refused
     ("POST", "/api/admin/lighting/release", "lighting.control"),
     ("POST", "/api/admin/lighting/level", "lighting.control"),           # no cue named: refused
-    ("GET", "/api/admin/ndi", "ndi.view"),
-    ("PUT", "/api/admin/ndi/settings", "ndi.manage"),                   # an empty body changes nothing
-    ("POST", "/api/admin/ndi/scan", "ndi.manage"),                      # not running: refused, nothing is sent
-    ("PUT", "/api/admin/ndi/bridge", "ndi.manage"),                     # no list: refused
-    ("PUT", "/api/admin/ndi/outputs", "ndi.manage"),                    # an empty body changes nothing
-    ("PUT", "/api/admin/ndi/tests", "ndi.manage"),                      # an empty body changes nothing
-    ("PUT", "/api/admin/ndi/tests/{tid}/image", "ndi.manage"),          # no such test source: refused
-    ("POST", "/api/admin/ndi/router/outputs", "ndi.manage"),            # no name: refused
-    ("DELETE", "/api/admin/ndi/router/outputs/{oid}", "ndi.manage"),    # no such output: refused
-    ("PUT", "/api/admin/ndi/router/outputs/{oid}/source", "ndi.manage"),
-    ("PUT", "/api/admin/ndi/router/outputs/{oid}/audio", "ndi.manage"),
-    ("POST", "/api/admin/ndi/router/salvos", "ndi.manage"),             # no name: refused
-    ("DELETE", "/api/admin/ndi/router/salvos/{sid}", "ndi.manage"),
-    ("POST", "/api/admin/ndi/router/salvos/{sid}/take", "ndi.manage"),
-    ("POST", "/api/admin/ndi/analysis/open", "ndi.view"),               # no such source: refused
-    ("GET", "/api/admin/ndi/analysis", "ndi.view"),                     # needs ?source=; not open: refused
-    ("DELETE", "/api/admin/ndi/analysis", "ndi.view"),
-    ("POST", "/api/admin/ndi/analysis/reset", "ndi.view"),              # not open: refused
-    ("POST", "/api/admin/ndi/analysis/record", "ndi.manage"),           # seconds are checked, no such source: refused
-    ("POST", "/api/admin/ndi/analysis/record/stop", "ndi.manage"),
-    ("GET", "/api/admin/ndi/analysis/recording", "ndi.view"),           # needs ?source=
     ("GET", "/api/admin/youtube", "youtube.view"),
     ("PUT", "/api/admin/youtube/settings", "youtube.manage"),             # an empty body changes nothing
     ("POST", "/api/admin/youtube/check", "youtube.manage"),               # not connected: nothing is sent
