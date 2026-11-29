@@ -2,8 +2,8 @@
 //! "N minutes before each service time of today's plan" or "a weekday at a clock time" in Planning Center's time zone. It never fires late: the minute after
 //! its time is the only chance, and each rule fires once per occasion (a plan time, or a date).
 //!
-//! A rule aimed at a named schedule pages `minutes` before each window of that schedule that starts today (in Relay's zone). A window that only a plan's
-//! service times add (`plan_times`) is not one of them here.
+//! A rule aimed at a named schedule pages `minutes` before each window of that schedule that starts today (in Relay's zone), including the windows a plan's
+//! service times add (`plan_times`, `plan_before` minutes ahead of each service).
 
 use relay_core::caps::{Directory, LinkTrack};
 use relay_core::timewin;
@@ -21,6 +21,9 @@ pub const TEAM_MAX: usize = 80;
 pub const MAX_BEFORE_MIN: i64 = 24 * 60;
 
 type Dir<'a> = Option<&'a dyn Directory>;
+
+/// The service starts in `[from, to)`, epoch seconds each (`PlanCap::times`); `None` while Planning Center is off.
+pub type PlanTimes<'a> = Option<&'a (dyn Fn(i64, i64) -> Vec<i64> + Send + Sync)>;
 
 /// A rule from the admin page, checked.
 pub fn clean(dir: Dir<'_>, raw: &Value, schedules: &Value) -> Result<Value> {
@@ -166,11 +169,11 @@ fn text(v: &Value) -> String {
 
 /// The moments this rule is aimed at today (`occasions`), `zone` being the plan's. A rule on a named schedule has none here.
 pub fn occasions(rule: &Value, tracks: &[LinkTrack], now: f64, zone: &str) -> Vec<Occasion> {
-    occasions_on(rule, tracks, now, zone, &Value::Null, relay_core::schedules::DEFAULT_TIMEZONE)
+    occasions_on(rule, tracks, now, zone, &Value::Null, relay_core::schedules::DEFAULT_TIMEZONE, None)
 }
 
 /// As [`occasions`], with the named schedules and Relay's own zone, which a rule aimed at a schedule needs.
-pub fn occasions_on(rule: &Value, tracks: &[LinkTrack], now: f64, zone: &str, schedules: &Value, relay_zone: &str) -> Vec<Occasion> {
+pub fn occasions_on(rule: &Value, tracks: &[LinkTrack], now: f64, zone: &str, schedules: &Value, relay_zone: &str, plan: PlanTimes<'_>) -> Vec<Occasion> {
     let (reference, team) = (rule["team_ref"].as_str().unwrap_or(""), rule["team"].as_str().unwrap_or(""));
     if serving_for(tracks, reference, team, None).is_empty() {
         return Vec::new(); // nobody on that team is serving today
@@ -178,7 +181,7 @@ pub fn occasions_on(rule: &Value, tracks: &[LinkTrack], now: f64, zone: &str, sc
     let kind = rule["kind"].as_str().unwrap_or("");
     if kind == "before" {
         if let Some(named) = rule["schedule_ref"].as_str().filter(|s| !s.is_empty()) {
-            return schedule_occasions(rule, named, schedules, now, relay_zone);
+            return schedule_occasions(rule, named, schedules, now, relay_zone, plan);
         }
         let minutes = rule["minutes"].as_i64().unwrap_or(0) as f64;
         let mut out = Vec::new();
@@ -207,7 +210,7 @@ pub fn occasions_on(rule: &Value, tracks: &[LinkTrack], now: f64, zone: &str, sc
 
 /// Each window of the rule's named schedule that starts today (Relay's zone), `minutes` before it. A schedule that is gone or off has none, so its call
 /// times go quiet rather than fire at the wrong time.
-fn schedule_occasions(rule: &Value, named: &str, schedules: &Value, now: f64, relay_zone: &str) -> Vec<Occasion> {
+fn schedule_occasions(rule: &Value, named: &str, schedules: &Value, now: f64, relay_zone: &str, plan: PlanTimes<'_>) -> Vec<Occasion> {
     use relay_core::schedules::{find, local_of_utc, localize};
     let Some(sched) = find(schedules, named).filter(|s| s["enabled"] != false) else { return Vec::new() };
     let zone = relay_core::schedules::clean_zone(relay_zone);
@@ -229,12 +232,22 @@ fn schedule_occasions(rule: &Value, named: &str, schedules: &Value, now: f64, re
             out.push(Occasion { key: format!("{named}:{}", timewin::iso(at * 60)), at: at as f64 * 60.0 - minutes * 60.0, time_id: None });
         }
     }
+    if let (Some(times), true) = (plan, sched["plan_times"] == true) {
+        let (before, after) = (sched["plan_before"].as_i64().unwrap_or(30) * 60, sched["plan_after"].as_i64().unwrap_or(120) * 60);
+        let (from, to) = (day_from * 60, day_to * 60);
+        for at in times(from - after, to + before) {
+            let start = at - before;
+            if (from..to).contains(&start) {
+                out.push(Occasion { key: format!("{named}:{}", timewin::iso(start)), at: start as f64 - minutes * 60.0, time_id: None });
+            }
+        }
+    }
     out
 }
 
 /// The next call time for this person (booth-off screen, #234): the soonest enabled rule for a team they serve on today whose moment has not passed.
 /// `{"ts", "team"}`, or `None`.
-pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now: f64, schedules: &Value, relay_zone: &str) -> Option<Value> {
+pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now: f64, schedules: &Value, relay_zone: &str, plan: PlanTimes<'_>) -> Option<Value> {
     let zone = tracks.first().map(|t| t.zone.as_str()).filter(|z| !z.is_empty())?;
     let mine = plan::held(person, tracks);
     let mut best: Option<(f64, String)> = None;
@@ -243,7 +256,7 @@ pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now
         if rule["enabled"] != true || !mine.iter().any(|m| plan::holds(m, reference, team)) {
             continue;
         }
-        for o in occasions_on(rule, tracks, now, zone, schedules, relay_zone) {
+        for o in occasions_on(rule, tracks, now, zone, schedules, relay_zone, plan) {
             let serves = serving_for(tracks, reference, team, o.time_id.as_deref()).iter().any(|r| Some(r["person"].as_str().unwrap_or("")) == person);
             if serves && o.at >= now && best.as_ref().is_none_or(|b| o.at < b.0) {
                 best = Some((o.at, team.to_owned()));
@@ -254,7 +267,7 @@ pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now
 }
 
 /// Notify every rule whose moment is this minute. Returns how many notifications were sent. Never late, once per occasion.
-pub async fn run(pool: &SqlitePool, dir: Dir<'_>, schedules: &Value, relay_zone: &str, tracks: &[LinkTrack], now: f64) -> Result<Vec<(i64, String, usize)>> {
+pub async fn run(pool: &SqlitePool, dir: Dir<'_>, schedules: &Value, relay_zone: &str, tracks: &[LinkTrack], now: f64, plan: PlanTimes<'_>) -> Result<Vec<(i64, String, usize)>> {
     let Some(zone) = tracks.first().map(|t| t.zone.clone()).filter(|z| !z.is_empty()) else { return Ok(Vec::new()) };
     let mut sent = Vec::new();
     for rule in list_rules(pool, dir, schedules).await? {
@@ -262,7 +275,7 @@ pub async fn run(pool: &SqlitePool, dir: Dir<'_>, schedules: &Value, relay_zone:
             continue;
         }
         let rid = rule["id"].as_i64().unwrap_or(0);
-        for o in occasions_on(&rule, tracks, now, &zone, schedules, relay_zone) {
+        for o in occasions_on(&rule, tracks, now, &zone, schedules, relay_zone, plan) {
             if !(o.at <= now && now < o.at + GRACE_S) {
                 continue; // early, or the minute has passed: never late
             }

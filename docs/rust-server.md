@@ -101,8 +101,8 @@ What it needed from core, now there:
 | `unifi.presence` (`PresenceCap`) | who is on the network, for Wi-Fi check-in; offered by a network-controller module once one is in Rust |
 | `crew.notify` (`CrewNotify`) | another module notifies chosen accounts (the audio mixers' watchdog, #150) |
 
-Not here: a named schedule that a plan's service times add to (`plan_times`) is not expanded, and Crew's registration of a part with core's phones list
-(`describe_core`) is not shown on that list.
+Not here: Crew's registration of a part with core's phones list (`describe_core`) is not shown on that list. A named schedule that a plan's service times
+add to (`plan_times`) is expanded for call times from the `plan` capability's `times`.
 
 ### Admin pages (#719)
 

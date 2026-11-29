@@ -27,7 +27,8 @@ pub async fn once(host: &Host, pool: &SqlitePool, at: f64) -> usize {
         d.0.refresh().await;
     }
     let schedules = host.settings("schedules").unwrap_or(Value::Null);
-    match calltimes::run(pool, dir.as_ref().map(|d| &*d.0), &schedules, host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).as_deref().unwrap_or(""), &tracks, at).await {
+    let plan = host.using::<PlanCap>(PLAN);
+    match calltimes::run(pool, dir.as_ref().map(|d| &*d.0), &schedules, host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).as_deref().unwrap_or(""), &tracks, at, plan.as_ref().map(|p| &*p.times)).await {
         Ok(sent) => {
             for (rule, team, people) in &sent {
                 host.record("crew.calltime", &format!("Sent a scheduled call-time notification to {people} on {team}"), &rule.to_string()).await;

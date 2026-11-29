@@ -1326,7 +1326,8 @@ async fn crew_today(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
-    let call = calltimes::next_for(&rules, pid.as_deref(), &tracks, now(), &schedules, ctx.host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).as_deref().unwrap_or(""));
+    let plan = ctx.host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN);
+    let call = calltimes::next_for(&rules, pid.as_deref(), &tracks, now(), &schedules, ctx.host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).as_deref().unwrap_or(""), plan.as_ref().map(|p| &*p.times));
     let role = store::crew_role(&c.pool, c.me.id, &*name).await.unwrap_or_default();
     let running = match ctx.host.using::<CaptureCap>(CAPTURE) {
         Some(cap) => cap.0.state().await.is_some_and(|s| s["running"] == true),
