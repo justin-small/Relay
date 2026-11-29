@@ -56,10 +56,6 @@ pub const PERMISSIONS: &[Permission] = &[
 
 pub type Slot = Arc<Mutex<Option<Arc<Service>>>>;
 
-/// Until the rest of the module is ported, the Rust NDI runs only when asked (`RELAY_RUST_NDI=1`): otherwise the Python module keeps
-/// answering `/api/admin/ndi` and owns the NDI runtime, and two programs must not both hold it.
-pub const SWITCH: &str = "RELAY_RUST_NDI";
-
 pub struct Ndi {
     host: OnceLock<Host>,
     slot: Slot,
@@ -74,7 +70,7 @@ impl Default for Ndi {
 
 impl Ndi {
     pub fn new() -> Self {
-        Self::switched(std::env::var(SWITCH).is_ok_and(|v| v != "0" && !v.eq_ignore_ascii_case("false") && !v.is_empty()))
+        Self::switched(true)
     }
 
     /// A module that serves its routes and starts only when `live`.

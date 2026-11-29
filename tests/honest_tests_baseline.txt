@@ -39,9 +39,6 @@ sleep 4 tests/test_lighting_tlc.py
 sleep 2 tests/test_lighting_vista.py
 mock 22 tests/test_module_traffic.py
 sleep 3 tests/test_module_traffic.py
-sleep 2 tests/test_ndi.py
-sleep 4 tests/test_ndi_multiview.py
-sleep 2 tests/test_ndi_viewer.py
 mock 8 tests/test_net_serving.py
 patch 4 tests/test_net_serving.py
 timeout 1 tests/test_net_serving.py

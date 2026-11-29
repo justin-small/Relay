@@ -673,6 +673,8 @@ def main() -> int:
     ap.add_argument("--out", default=str(REPO / "stress-results"))
     args = ap.parse_args()
 
+    if args.loaded and not args.rust:
+        ap.error("--loaded needs --rust: NDI, the cameras' receivers and the audio bus's NDI sound run in the Rust server")
     global RUST
     RUST = args.rust
     if args.loaded:
