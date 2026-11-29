@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 
 use crate::store::{self, Invalid};
 use crate::web::{detail, object};
-use crate::{calltimes, chat, checkin, checklists, devices, notifications, settings, Ctx, KEY};
+use crate::{calltimes, chat, checkin, checklists, devices, notifications, resources, settings, Ctx, KEY};
 
 fn pool(ctx: &Ctx) -> Result<SqlitePool, Response> {
     ctx.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().ok_or_else(|| detail(503, "The user database is not available."))
@@ -94,6 +94,12 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/api/admin/crew/notifications", gate(&h, "crew.page", get(notifications_get)).merge(gate(&h, "crew.page", post(notifications_send))))
         .route("/api/admin/crew/calltimes", view(get(calltimes_get)).merge(manage(post(calltimes_add))))
         .route("/api/admin/crew/calltimes/{rule_id}", manage(put(calltimes_change)).merge(manage(delete(calltimes_delete))))
+        .route("/crew/api/resources", gate(&h, "crew.resources", get(resources_mine)))
+        .route("/crew/api/resources/manage", gate(&h, "crew.resources", get(resources_manage)))
+        .route("/crew/api/resources/link", gate(&h, "crew.resources", post(resources_add_link)))
+        .route("/crew/api/resources/file", gate(&h, "crew.resources", post(resources_add_file)))
+        .route("/crew/api/resources/{rid}", gate(&h, "crew.resources", put(resources_change)).merge(gate(&h, "crew.resources", delete(resources_delete))))
+        .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
         .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
         .route("/crew/api/chat/history", gate(&h, "crew.chat", get(chat_history)))
         .route("/crew/api/chat/send", gate(&h, "crew.chat", post(chat_send)))
@@ -858,3 +864,180 @@ async fn chat_stream(State(ctx): State<Ctx>, req: Request) -> Response {
 
 /// How long a quiet stream waits before it says it is still there.
 pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);
+
+// ----------------------------------------------------------------------------------------------------------- resources
+fn hosts(ctx: &Ctx) -> Vec<String> {
+    settings::clean_hosts(&current_settings(ctx)["embed_hosts"])
+}
+
+async fn my_resources(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
+    let tracks = tracks(ctx);
+    let operator = c.me.can("crew.resources_edit");
+    let leads = checklists::leads_of(&c.pool, dir_of(&c.dir), c.me.id).await.map_err(fail)?;
+    let list = resources::mine(&c.pool, dir_of(&c.dir), c.me.id, &tracks).await.map_err(fail)?;
+    Ok(json!({"resources": list, "editor": operator || !leads.is_empty(), "all": operator}))
+}
+
+async fn resources_mine(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    my_resources(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn res_edit(c: &Call, position: &str, reference: &str) -> Result<(), Response> {
+    if checklists::can_edit(&c.pool, dir_of(&c.dir), &c.me, position, "crew.resources_edit", reference).await.map_err(fail)? {
+        return Ok(());
+    }
+    Err(detail(
+        403,
+        if position.is_empty() && reference.is_empty() { "Only an operator adds a resource for everyone." } else { "You can add resources only for the positions you lead." },
+    ))
+}
+
+async fn manage_body(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
+    let all = c.me.can("crew.resources_edit");
+    let leads = checklists::leads_of(&c.pool, dir_of(&c.dir), c.me.id).await.map_err(fail)?;
+    if !all && leads.is_empty() {
+        return Err(detail(403, "You cannot edit resources."));
+    }
+    let mut editable = Vec::new();
+    for r in resources::all_rows(&c.pool, dir_of(&c.dir)).await.map_err(fail)? {
+        if checklists::can_edit(&c.pool, dir_of(&c.dir), &c.me, r["position"].as_str().unwrap_or(""), "crew.resources_edit", r["position_ref"].as_str().unwrap_or("")).await.map_err(fail)? {
+            editable.push(r);
+        }
+    }
+    let picks = if all { picks(dir_of(&c.dir)) } else { lead_picks(c).await? };
+    Ok(json!({"resources": editable, "picks": picks, "all": all, "leads": leads, "embed_hosts": hosts(ctx), "limit": resources::FILE_LIMIT}))
+}
+
+async fn resources_manage(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    manage_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn resources_add_link(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let (reference, position) = match resources::clean_position(dir_of(&c.dir), &c.body["position"], &c.body["position_ref"]) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    if let Err(r) = res_edit(&c, &position, &reference).await {
+        return r;
+    }
+    let id = match resources::add_url(&c.pool, dir_of(&c.dir), c.me.id, &c.body["kind"], &c.body["title"], &c.body["position"], &c.body["url"], &hosts(&ctx), &c.body["position_ref"]).await {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+    ctx.host.note(&c.parts, "crew.resource_add", "Added a crew resource", &id.to_string(), Some(json!({"kind": c.body["kind"]}))).await;
+    manage_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+/// A file, sent as the raw request body. The position is checked before any of it is read.
+async fn resources_add_file(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (pool, me) = match (pool(&ctx), me(&ctx, &parts).await) {
+        (Ok(p), Ok(w)) => (p, w),
+        (Err(r), _) | (_, Err(r)) => return r,
+    };
+    let c = Call { parts, body: Value::Null, pool, me, dir: directory(&ctx).await };
+    let (title, position, position_ref) = (query_value(&query, "title").unwrap_or_default(), query_value(&query, "position").unwrap_or_default(), query_value(&query, "position_ref").unwrap_or_default());
+    let pick = match resources::clean_position(dir_of(&c.dir), &json!(position), &json!(position_ref)) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    if let Err(r) = res_edit(&c, &pick.1, &pick.0).await {
+        return r;
+    }
+    let declared = c.parts.headers.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > resources::FILE_LIMIT + 1024) {
+        return detail(413, "That file is too large. Files can be up to 25 MB.");
+    }
+    let id = match resources::add_file(&c.pool, c.me.id, &title, pick, body, &resources::folder()).await {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+    ctx.host.note(&c.parts, "crew.resource_add", "Added a crew resource", &id.to_string(), Some(json!({"kind": "file"}))).await;
+    manage_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn resources_change(State(ctx): State<Ctx>, Path(rid): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, true);
+    let old = match resources::get(&c.pool, rid).await {
+        Ok(Some(o)) => o,
+        Ok(None) => return detail(404, "No such resource."),
+        Err(e) => return fail(e),
+    };
+    if let Err(r) = res_edit(&c, old["position"].as_str().unwrap_or(""), old["position_ref"].as_str().unwrap_or("")).await {
+        return r;
+    }
+    let (reference, position) = match resources::clean_position(dir_of(&c.dir), &c.body["position"], &c.body["position_ref"]) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    if let Err(r) = res_edit(&c, &position, &reference).await {
+        return r;
+    }
+    if let Err(e) = resources::change(&c.pool, dir_of(&c.dir), rid, &c.body["title"], &c.body["position"], &c.body["url"], &hosts(&ctx), &c.body["position_ref"]).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.resource_change", "Changed a crew resource", &rid.to_string(), None).await;
+    manage_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+async fn resources_delete(State(ctx): State<Ctx>, Path(rid): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let old = match resources::get(&c.pool, rid).await {
+        Ok(Some(o)) => o,
+        Ok(None) => return detail(404, "No such resource."),
+        Err(e) => return fail(e),
+    };
+    if let Err(r) = res_edit(&c, old["position"].as_str().unwrap_or(""), old["position_ref"].as_str().unwrap_or("")).await {
+        return r;
+    }
+    if let Err(e) = resources::delete(&c.pool, rid, &resources::folder()).await {
+        return fail(e);
+    }
+    ctx.host.note(&c.parts, "crew.resource_delete", "Removed a crew resource", &rid.to_string(), Some(json!({"kind": old["kind"]}))).await;
+    manage_body(&ctx, &c).await.map_or_else(|r| r, |v| Json(v).into_response())
+}
+
+/// A stored file, for a person it is shared with or who may edit its position. Pictures and text are shown with a locked-down policy; PDFs show in the
+/// browser; Office files download.
+async fn resources_file(State(ctx): State<Ctx>, Path(rid): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let row = match resources::get(&c.pool, rid).await {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let tracks = tracks(&ctx);
+    let Some(row) = row.filter(|r| r["kind"] == "file") else { return detail(404, "No such file.") };
+    let shared = match resources::sees(&c.pool, dir_of(&c.dir), c.me.id, rid, &tracks).await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let editor = match checklists::can_edit(&c.pool, dir_of(&c.dir), &c.me, row["position"].as_str().unwrap_or(""), "crew.resources_edit", row["position_ref"].as_str().unwrap_or("")).await {
+        Ok(e) => e,
+        Err(e) => return fail(e),
+    };
+    if !(shared || editor) {
+        return detail(404, "No such file.");
+    }
+    let Some(path) = resources::file_path(&row, &resources::folder()) else { return detail(404, "That file is no longer on this machine.") };
+    let ext = row["ext"].as_str().unwrap_or("");
+    let Some((mime, inline)) = resources::kind_of(ext) else { return detail(404, "No such file.") };
+    let Ok(bytes) = tokio::fs::read(&path).await else { return detail(404, "That file is no longer on this machine.") };
+    let clean: String = row["title"].as_str().unwrap_or("").chars().map(|ch| if ch.is_alphanumeric() || " ._-".contains(ch) { ch } else { '_' }).collect();
+    let clean = if clean.trim().is_empty() { "file".to_owned() } else { clean.trim().to_owned() };
+    let mut resp = Response::new(Body::from(bytes));
+    let h = resp.headers_mut();
+    h.insert("content-type", HeaderValue::from_static(mime));
+    h.insert("cache-control", HeaderValue::from_static("private, no-store"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    if ext != "pdf" {
+        h.insert("content-security-policy", HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"));
+    }
+    let disposition = format!("{}; filename=\"{clean}.{ext}\"", if inline { "inline" } else { "attachment" });
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        h.insert("content-disposition", v);
+    }
+    resp
+}

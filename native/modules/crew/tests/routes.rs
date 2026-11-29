@@ -673,3 +673,136 @@ impl Rig {
         self.module.hub().len()
     }
 }
+
+/// A zip with these (empty) entries: a local header and a central directory record each, then the end record. Only the names matter to Relay.
+fn zip(names: &[&str]) -> Vec<u8> {
+    let (mut data, mut central) = (Vec::new(), Vec::new());
+    for n in names {
+        let at = data.len() as u32;
+        data.extend_from_slice(b"PK\x03\x04");
+        data.extend_from_slice(&[0u8; 26]); // version, flags, method, time, date, crc, sizes, name length, extra length
+        let len = (n.len() as u16).to_le_bytes();
+        data[at as usize + 26..at as usize + 28].copy_from_slice(&len);
+        data.extend_from_slice(n.as_bytes());
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&[0u8; 42]);
+        let last = central.len() - 46;
+        central[last + 28..last + 30].copy_from_slice(&len);
+        central[last + 42..last + 46].copy_from_slice(&at.to_le_bytes());
+        central.extend_from_slice(n.as_bytes());
+    }
+    let start = data.len() as u32;
+    data.extend_from_slice(&central);
+    data.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    data.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    data.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    data.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    data.extend_from_slice(&start.to_le_bytes());
+    data.extend_from_slice(&[0, 0]);
+    data
+}
+
+impl Rig {
+    async fn upload(&self, uri: &str, who: &str, perms: &str, bytes: Vec<u8>) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(Method::POST).uri(uri).header("x-user", who).header("x-perms", perms).header("content-length", bytes.len()).body(Body::from(bytes)).unwrap();
+        req.extensions_mut().insert(Peer([10, 0, 0, 9].into()));
+        let res = self.module.routes().oneshot(req).await.unwrap();
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+}
+
+const RES: &str = "crew.use,crew.resources,crew.resources_edit,crew.checklist_edit";
+const SEE: &str = "crew.use,crew.resources";
+
+#[tokio::test]
+async fn resources_are_files_links_and_embeds_shared_with_the_people_on_a_team() {
+    let home = std::env::temp_dir().join(format!("relay-crew-res-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("RELAY_HOME", &home);
+    let r = rig().await;
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(|| vec![today_plan()]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    let link = "/crew/api/resources/link";
+
+    for (payload, want) in [
+        (json!({"kind": "page", "title": "x", "url": "https://a.org/"}), "Choose a link or an embedded page."),
+        (json!({"kind": "link", "title": " ", "url": "https://a.org/"}), "Give the resource a title."),
+        (json!({"kind": "link", "title": "x", "url": ""}), "Give the web address."),
+        (json!({"kind": "link", "title": "x", "url": "ftp://a.org/"}), "Use a web address that starts with https:// and names a site."),
+        (json!({"kind": "link", "title": "x", "url": "https://user:pw@a.org/"}), "Use a web address that starts with https:// and names a site."),
+        (json!({"kind": "link", "title": "x", "url": "https://a b.org/"}), "That is not a web address Relay can keep."),
+        (json!({"kind": "embed", "title": "x", "url": "http://vimeo.com/1"}), "An embedded page must use https."),
+        (json!({"kind": "embed", "title": "x", "url": "https://evil.example.org/"}), "Relay only embeds pages from the sites the operator allows. Add it as a link instead."),
+        (json!({"kind": "embed", "title": "x", "url": "https://youtu.be/a"}), "That video address is not one Relay can embed."),
+    ] {
+        let (code, body) = r.as_user(Method::POST, link, "1", RES, Some(payload)).await;
+        assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, want));
+    }
+    assert_eq!(r.as_user(Method::POST, link, "2", SEE, Some(json!({"kind": "link", "title": "x", "url": "https://a.org/"}))).await.1["detail"], "Only an operator adds a resource for everyone.");
+
+    let (code, body) = r.as_user(Method::POST, link, "1", RES, Some(json!({"kind": "embed", "title": "Stage plot video", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "position_ref": "team:pco:12"}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["resources"][0]["url"], "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ", "a watch address becomes its embeddable form");
+    assert_eq!(body["resources"][0]["position"], "Band");
+    r.as_user(Method::POST, link, "1", RES, Some(json!({"kind": "link", "title": "Everyone's map", "url": "https://maps.example.org/church"}))).await;
+
+    // A file's type is decided from its bytes, not its name.
+    let up = |t: &str| format!("/crew/api/resources/file?title={t}&position_ref=team%3Apco%3A12");
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"data"].concat();
+    let (code, body) = r.upload(&up("Chart"), "1", RES, png.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let file = body["resources"].as_array().unwrap().iter().find(|x| x["title"] == "Chart").unwrap().clone();
+    assert_eq!((file["ext"].clone(), file["size"].clone(), file["inline"].clone(), file["kind"].clone()), (json!("png"), json!(png.len()), json!(true), json!("file")));
+    let stored: String = sqlx::query_scalar("select stored from crew_resources where id = ?").bind(file["id"].as_i64().unwrap()).fetch_one(&r.pool).await.unwrap();
+    assert!(relay_module_crew::resources::stored_name_ok(&stored), "a random name, never the title: {stored}");
+    assert!(home.join("crew/resources").join(&stored).is_file());
+    let office = zip(&["[Content_Types].xml", "word/document.xml"]);
+    assert_eq!(r.upload(&up("Notes"), "1", RES, office).await.1["resources"].as_array().unwrap().iter().find(|x| x["title"] == "Notes").unwrap()["ext"], "docx");
+    assert_eq!(r.upload(&up("Zip"), "1", RES, zip(&["a.txt"])).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE, "a zip that is not Office is refused");
+    assert_eq!(r.upload(&up("Prog"), "1", RES, b"\x7fELF\0\0\0".to_vec()).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(r.upload(&up("Empty"), "1", RES, Vec::new()).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(r.upload(&up("Words"), "1", RES, "plain text é".as_bytes().to_vec()).await.1["resources"].as_array().unwrap().iter().find(|x| x["title"] == "Words").unwrap()["ext"], "txt");
+    let leftovers = std::fs::read_dir(home.join("crew/resources")).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with(".upload-")).count();
+    assert_eq!(leftovers, 0, "a refused upload leaves nothing behind");
+    assert_eq!(r.upload(&up("Nope"), "2", SEE, png.clone()).await.0, StatusCode::FORBIDDEN, "the position is checked before any of the file is read");
+
+    // Ben is on the Band: he sees the Band's and everyone's, not Cy's nothing; Cy sees only the all-crew one.
+    let (_, ben) = r.as_user(Method::GET, "/crew/api/resources", "2", SEE, None).await;
+    assert_eq!(ben["resources"].as_array().unwrap().len(), 5);
+    assert_eq!((ben["editor"].clone(), ben["all"].clone()), (json!(false), json!(false)));
+    let (_, cy) = r.as_user(Method::GET, "/crew/api/resources", "3", SEE, None).await;
+    assert_eq!(cy["resources"].as_array().unwrap().len(), 1);
+
+    // The file, with the headers that keep it from running.
+    let uri = format!("/crew/api/resources/{}/file", file["id"]);
+    let mut req = Request::builder().uri(&uri).header("x-user", "2").header("x-perms", SEE).body(Body::empty()).unwrap();
+    req.extensions_mut().insert(Peer([10, 0, 0, 9].into()));
+    let res = r.module.routes().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let h = res.headers().clone();
+    assert_eq!((h["content-type"].to_str().unwrap(), h["x-content-type-options"].to_str().unwrap(), h["cache-control"].to_str().unwrap()), ("image/png", "nosniff", "private, no-store"));
+    assert!(h["content-security-policy"].to_str().unwrap().contains("sandbox"));
+    assert_eq!(h["content-disposition"], "inline; filename=\"Chart.png\"");
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes().as_ref(), png.as_slice());
+    assert_eq!(r.as_user(Method::GET, &uri, "3", SEE, None).await.0, StatusCode::NOT_FOUND, "a file of a team they are not on does not exist for them");
+    assert_eq!(r.as_user(Method::GET, "/crew/api/resources/9999/file", "1", RES, None).await.1["detail"], "No such file.");
+
+    // Managing: a lead edits only their own team's.
+    assert_eq!(r.as_user(Method::GET, "/crew/api/resources/manage", "2", SEE, None).await.1["detail"], "You cannot edit resources.");
+    r.as_user(Method::POST, "/api/admin/crew/checklist-leads", "1", RES, Some(json!({"user_id": 2, "position_ref": "team:pco:12"}))).await;
+    let (_, m) = r.as_user(Method::GET, "/crew/api/resources/manage", "2", SEE, None).await;
+    assert_eq!((m["resources"].as_array().unwrap().len(), m["all"].clone(), m["limit"].clone()), (4, json!(false), json!(26_214_400)), "the Band's four only");
+    let id = file["id"].as_i64().unwrap();
+    let (code, body) = r.as_user(Method::PUT, &format!("/crew/api/resources/{id}"), "2", SEE, Some(json!({"title": "Chart v2", "position_ref": "team:pco:12"}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body["resources"].as_array().unwrap().iter().any(|x| x["title"] == "Chart v2"));
+    assert_eq!(r.as_user(Method::PUT, &format!("/crew/api/resources/{id}"), "2", SEE, Some(json!({"title": "x", "position_ref": "team:pco:20"}))).await.0, StatusCode::FORBIDDEN, "not onto another team");
+    assert_eq!(r.as_user(Method::DELETE, &format!("/crew/api/resources/{id}"), "2", SEE, None).await.0, StatusCode::OK);
+    assert!(!home.join("crew/resources").join(&stored).exists(), "deleting the row deletes the file");
+    assert_eq!(r.as_user(Method::DELETE, &format!("/crew/api/resources/{id}"), "2", SEE, None).await.1["detail"], "No such resource.");
+    let _ = std::fs::remove_dir_all(&home);
+}

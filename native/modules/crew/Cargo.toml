@@ -16,10 +16,11 @@ axum = { version = "0.8", default-features = false, features = ["json", "tokio",
 http-body-util = "0.1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
-tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "fs", "io-util"] }
 tracing = "0.1"
 tokio-stream = "0.1"
 bytes = "1"
+url = "2"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [dev-dependencies]

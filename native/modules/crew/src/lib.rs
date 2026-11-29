@@ -21,6 +21,7 @@ pub mod pager;
 pub mod people;
 pub mod plan;
 pub mod refs;
+pub mod resources;
 pub mod routes;
 pub mod settings;
 pub mod similar;
