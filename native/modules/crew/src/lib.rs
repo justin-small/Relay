@@ -225,6 +225,26 @@ impl Module for Crew {
                     })
                 }))),
             );
+            // The parts of a phone this module holds, for core's phones list: Wi-Fi check-in and paging.
+            for (kind, label, table, push) in [(devices::PART, "Wi-Fi check-in", "crew_devices", false), (notifications::PART, "Crew notifications", "crew_push_subs", true)] {
+                let part_pool = (*pool).clone();
+                host.provide(
+                    MANIFEST.id,
+                    &format!("{}{kind}", relay_core::caps::DEVICE_PART_PREFIX),
+                    Arc::new(relay_core::caps::DevicePart {
+                        kind: kind.to_owned(),
+                        label: label.to_owned(),
+                        table: table.to_owned(),
+                        describe: Box::new(move |id: i64| {
+                            let pool = part_pool.clone();
+                            Box::pin(async move {
+                                let found = if push { notifications::describe_core(&pool, id).await } else { devices::describe_core(&pool, id).await };
+                                found.unwrap_or_default()
+                            })
+                        }),
+                    }),
+                );
+            }
             // Planning Center's followed plans changed: look again at who is on them (heard only while the module is on).
             let (h, p, seen) = (host.clone(), (*pool).clone(), Arc::clone(&c.seen));
             host.listen(MANIFEST.id, relay_core::caps::PLAN_CHANGED, Arc::new(move |_: &str| {

@@ -309,6 +309,17 @@ async fn devices_are_parts_of_core_devices_and_belong_to_one_person() {
     let core: (String, String) = sqlx::query_as("select d.name, d.platform from devices d join crew_devices c on c.device_id = d.id").fetch_one(&r.pool).await.unwrap();
     assert_eq!(core, ("Ben's phone".to_owned(), "ios".to_owned()), "a core device was made for it, named for the phone");
 
+    // Core's phones list asks each part what it holds on a device.
+    let core_id: i64 = sqlx::query_scalar("select id from devices").fetch_one(&r.pool).await.unwrap();
+    let parts = r.host.using_all::<relay_core::caps::DevicePart>(relay_core::caps::DEVICE_PART_PREFIX);
+    let mut kinds: Vec<_> = parts.iter().map(|(k, p)| (k.clone(), p.label.clone(), p.table.clone())).collect();
+    kinds.sort();
+    assert_eq!(kinds, vec![("crew_checkin".into(), "Wi-Fi check-in".into(), "crew_devices".into()), ("crew_push".into(), "Crew notifications".into(), "crew_push_subs".into())]);
+    let checkin = parts.iter().find(|(k, _)| k == "crew_checkin").unwrap();
+    assert_eq!((checkin.1.describe)(core_id).await, vec!["Wi-Fi check-in by address 3c:22:fb:5e:90:40".to_owned()]);
+    let push = parts.iter().find(|(k, _)| k == "crew_push").unwrap();
+    assert!((push.1.describe)(core_id).await.is_empty(), "no push page on that device");
+
     for (payload, want) in [
         (json!({"kind": "mac", "value": "3c:22:fb:5e:90:40"}), "That device is already yours."),
         (json!({"kind": "mac", "value": "nope"}), "That is not a MAC address. It looks like 3c:22:fb:5e:90:40."),

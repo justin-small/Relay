@@ -99,9 +99,11 @@ What it needed from core, now there:
 | `plan.rundown_now` (`RundownNow`), `LinkTrack.team`, `times`, `zone` | the plan on the page, who serves today, when a call time is due |
 | `core.capture` (`CaptureCap`) | whether capture is running and the "No sound?" walk, asked of the app while the engine is still there (`GET /api/internal/front/capture`) |
 | `unifi.presence` (`PresenceCap`) | who is on the network, for Wi-Fi check-in; offered by a network-controller module once one is in Rust |
+| `devices.part.<kind>` (`DevicePart`) | a module's part of a phone, for core's phones list (Crew: Wi-Fi check-in, paging) |
 | `crew.notify` (`CrewNotify`) | another module notifies chosen accounts (the audio mixers' watchdog, #150) |
 
-Not here: Crew's registration of a part with core's phones list (`describe_core`) is not shown on that list. A named schedule that a plan's service times
+Crew provides its two phone parts (`crew_checkin`, `crew_push`) as `devices.part.<kind>` (`DevicePart`: label, table, `describe`); core's phones list
+(`/api/admin/phones`, not yet in Rust) reads them with `using_all`. A named schedule that a plan's service times
 add to (`plan_times`) is expanded for call times from the `plan` capability's `times`.
 
 ### Admin pages (#719)
