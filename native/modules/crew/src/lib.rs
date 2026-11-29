@@ -26,6 +26,7 @@ pub mod routes;
 pub mod settings;
 pub mod similar;
 pub mod store;
+pub mod sync;
 pub mod web;
 
 use std::sync::{Arc, OnceLock};
@@ -91,6 +92,8 @@ pub struct Ctx {
     pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
     pub hub: Arc<chat::Hub>,
     pub rate: Arc<chat::Rate>,
+    /// The last list of Planning Center people matched, so an unchanged list is not matched again.
+    pub seen: Arc<std::sync::Mutex<String>>,
 }
 
 #[derive(Default)]
@@ -172,7 +175,7 @@ impl Module for Crew {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default(), seen: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
@@ -196,6 +199,16 @@ impl Module for Crew {
             host.listen(MANIFEST.id, relay_core::caps::USER_SIGNED_OUT, Arc::new(move |id: &str| {
                 if let Ok(id) = id.parse() {
                     hub.drop_user(id);
+                }
+            }));
+            // Planning Center's followed plans changed: look again at who is on them (heard only while the module is on).
+            let (h, p, seen) = (host.clone(), (*pool).clone(), Arc::clone(&c.seen));
+            host.listen(MANIFEST.id, relay_core::caps::PLAN_CHANGED, Arc::new(move |_: &str| {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    let (h, p, seen) = (h.clone(), p.clone(), Arc::clone(&seen));
+                    tokio::spawn(async move {
+                        pager::sync_now(&h, &p, &seen, false).await;
+                    });
                 }
             }));
             // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).

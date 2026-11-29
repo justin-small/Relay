@@ -56,6 +56,28 @@ pub struct PlanCap {
     pub teams: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
 }
 
+// ----------------------------------------------------------------------------------------------------------------- pages
+/// `Arc<PagesCap>`: what a module that serves a page of its own needs of the server (`modules.page_gate`, `modules.templates` and the crew navs).
+pub const PAGES: &str = "core.pages";
+
+pub struct PagesCap(pub Arc<dyn PageService>);
+
+pub trait PageService: Send + Sync + 'static {
+    /// For a server-rendered page: the signed-in account, or the response to send instead (sign-in, a forced password change, or "not allowed").
+    fn gate<'a>(&'a self, request: &'a axum::http::request::Parts, permission: &'a str) -> BoxFuture<'a, Result<crate::access::Caller, axum::response::Response>>;
+    /// A template (`<module id>/<file>`) rendered with `context`, as a no-store HTML response with `status`. A template that fails is a 500.
+    fn render(&self, template: &str, context: &Value, status: u16) -> axum::response::Response;
+    /// The home-page links, the crew tabs and the crew scripts and styles of the modules that are on, for an account holding what `can` says.
+    fn user_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value>;
+    fn crew_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value>;
+    fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String>;
+    fn crew_styles(&self, can: &dyn Fn(&str) -> bool) -> Vec<String>;
+    /// The HTTPS port the operator pages are served on.
+    fn admin_port(&self) -> u16;
+    /// Relay's own certificate (public: the key never leaves the machine), for a phone to install, or `None` before there is one.
+    fn certificate(&self) -> Option<Vec<u8>>;
+}
+
 /// `Arc<RundownNow>`: the rundown as it stands (`plan.rundown_now`), provided by Planning Center while it is on. Called with a service type id and the
 /// plan time wanted (`""` for the first and for the current).
 pub const RUNDOWN_NOW: &str = "plan.rundown_now";

@@ -23,6 +23,35 @@ fn signin_refused(r: Refusal) -> &'static str {
 
 
 impl Accounts {
+    /// For a server-rendered page of a module (`_page_gate`): the signed-in account, or the response to send instead (the sign-in form, the forced password
+    /// change, or "not allowed"). `permission` is checked when given.
+    pub async fn module_gate(acc: &Accounts, parts: &axum::http::request::Parts, permission: Option<&str>) -> Result<relay_core::access::Caller, Response> {
+        let who = Who::of(&parts.headers, parts.extensions.get::<crate::forward::Conn>().cloned());
+        match acc.any_users().await {
+            Ok(true) => {}
+            Ok(false) => return Err(Accounts::login_page(acc, &who, "", 200, "", false, None).await),
+            Err(e) => return Err(failure(e)),
+        }
+        let user = match acc.auth.session_user(&who.cookie(ADMIN_COOKIE)).await {
+            Ok(Some(u)) => u,
+            Ok(None) => return Err(Accounts::login_page(acc, &who, "", 200, "", false, None).await),
+            Err(e) => return Err(failure(e)),
+        };
+        if user.must_change_password {
+            return Err(Accounts::password_page(acc, "", 200, false));
+        }
+        if permission.is_some_and(|p| !user.can(p)) {
+            let mut r = (StatusCode::FORBIDDEN, Html("<!doctype html><title>Not allowed</title><p>Not allowed.</p>")).into_response();
+            r = no_store(r);
+            return Err(r);
+        }
+        Ok(relay_core::access::Caller { id: user.id, username: user.username.clone(), name: user.name.clone(), role: user.role.clone(), permissions: user.permissions() })
+    }
+
+    pub fn render_page(acc: &Accounts, template: &str, ctx: Value, status: u16) -> Response {
+        Accounts::render(acc, template, ctx, status)
+    }
+
     pub(super) fn render(acc: &Accounts, template: &str, ctx: Value, status: u16) -> Response {
         match acc.pages.render(template, &ctx) {
             Ok(html) => no_store((StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Html(html)).into_response()),

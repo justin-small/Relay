@@ -99,3 +99,44 @@ pub fn register_permissions(modules: &[Arc<dyn relay_core::Module>]) -> Result<(
     }
     Ok(())
 }
+
+/// The pages a module serves itself: the sign-in gate and templates from the accounts, and the navs from the registry.
+pub struct ModulePages {
+    pub accounts: Shared,
+    pub registry: Arc<relay_core::Registry>,
+    pub config_path: std::path::PathBuf,
+}
+
+impl relay_core::caps::PageService for ModulePages {
+    fn gate<'a>(&'a self, request: &'a Parts, permission: &'a str) -> BoxFuture<'a, Result<relay_core::access::Caller, Response>> {
+        Box::pin(async move { crate::accounts::Accounts::module_gate(&self.accounts, request, Some(permission)).await })
+    }
+
+    fn render(&self, template: &str, context: &Value, status: u16) -> Response {
+        crate::accounts::Accounts::render_page(&self.accounts, template, context.clone(), status)
+    }
+
+    fn user_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        self.registry.user_nav(can)
+    }
+
+    fn crew_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        self.registry.crew_nav(can)
+    }
+
+    fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.registry.crew_scripts(can)
+    }
+
+    fn crew_styles(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.registry.crew_styles(can)
+    }
+
+    fn admin_port(&self) -> u16 {
+        relay_core::Config::load(&self.config_path).map_or(crate::listen::DEFAULT_ADMIN_PORT, |c| crate::app::Settings::read(&c).admin_port)
+    }
+
+    fn certificate(&self) -> Option<Vec<u8>> {
+        std::fs::read(crate::tls::cert_dir().join("admin.crt")).ok()
+    }
+}

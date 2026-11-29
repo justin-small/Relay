@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::access::{Caller, Peer};
-use relay_core::caps::{DirectoryCap, LinkTrack, PlanLink, RundownNow, DIRECTORY, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{DirectoryCap, LinkTrack, PagesCap, PlanLink, RundownNow, DIRECTORY, PAGES, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -77,12 +77,19 @@ pub fn router(ctx: Ctx) -> Router {
     let manage = |r| gate(&h, "crew.manage", r);
     let checkin_gate = |r| gate(&h, "crew.checkin", r);
     Router::new()
+        .route("/crew", get(crew_page))
+        .route("/crew-join", get(join_page))
+        .route("/crew-join/relay.crt", get(join_cert))
+        .route("/api/admin/crew/join", view(get(join_get)))
+        .route("/crew/notification/{token}", get(notification_open).merge(post(notification_confirm)))
+        .route("/crew/page/{token}", get(notification_open).merge(post(notification_confirm)))
         .route("/crew/_/manifest.webmanifest", get(manifest))
         .route("/crew/_/sw.js", get(service_worker))
         .route("/crew/_/offline", get(offline))
         .route("/crew-join/mark.svg", get(join_mark))
         .route("/api/admin/crew", view(get(admin_get)).merge(manage(post(admin_save))))
         .route("/api/admin/crew/people", view(get(people_get)))
+        .route("/api/admin/crew/people/scan", manage(post(people_scan)))
         .route("/api/admin/crew/people/{user_id}/role", manage(put(people_role)))
         .route("/api/admin/crew/people/{user_id}/name", manage(post(people_name)))
         .route("/api/admin/crew/people/{user_id}/match", manage(delete(people_unlink)))
@@ -1087,4 +1094,142 @@ async fn crew_plan(State(ctx): State<Ctx>) -> Response {
     Json(json!({"available": true, "plan": {"title": msg["plan"]["title"], "dates": msg["plan"]["dates"], "time": msg["time"]["hhmm"], "zone": msg["zone"],
                                            "current": msg["header"]["current"], "items": items}}))
     .into_response()
+}
+
+// ----------------------------------------------------------------------------------------------------------------- pages
+fn pages(ctx: &Ctx) -> Result<std::sync::Arc<PagesCap>, Response> {
+    ctx.host.using::<PagesCap>(PAGES).ok_or_else(|| detail(503, "The pages are not available."))
+}
+
+/// The crew page: sign-in for a signed-out visitor, "not allowed" for a role without `crew.use`.
+async fn crew_page(State(ctx): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let pages = match pages(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let me = match pages.0.gate(&parts, "crew.use").await {
+        Ok(me) => me,
+        Err(response) => return response,
+    };
+    let s = current_settings(&ctx);
+    // The role is a label: the page works without it.
+    let role = match pool(&ctx) {
+        Ok(pool) => {
+            let name = namer(&ctx).await;
+            store::crew_role(&pool, me.id, &*name).await.unwrap_or_default()
+        }
+        Err(_) => String::new(),
+    };
+    let can = |p: &str| me.can(p);
+    pages.0.render(
+        "crew/crew.html",
+        &json!({"app_name": s["name"], "show_plan": s["show_plan"], "user": {"id": me.id, "name": me.name, "username": me.username, "role": me.role}, "crew_role": role,
+                "tools": pages.0.user_nav(&can), "tabs": pages.0.crew_nav(&can), "module_scripts": pages.0.crew_scripts(&can), "module_styles": pages.0.crew_styles(&can)}),
+        200,
+    )
+}
+
+/// `scheme://host[:port]path`, leaving the port out when it is the scheme's own.
+fn link(scheme: &str, host: &str, port: u16, path: &str) -> String {
+    let default = if scheme == "https" { 443 } else { 80 };
+    if port == default { format!("{scheme}://{host}{path}") } else { format!("{scheme}://{host}:{port}{path}") }
+}
+
+/// The two addresses of the crew page for a phone (#236): the HTTPS one, on Relay's current LAN address and the HTTPS port (not the viewer port), and the
+/// plain-HTTP join page the QR code points at, which explains the certificate first. `host` is what the phone itself reached, when it is the one asking.
+fn join_addresses(ctx: &Ctx, host: Option<&str>) -> Value {
+    let ips = ctx.host.using::<relay_core::screens::LinksCap>(relay_core::screens::LINKS).map(|l| (l.0)("crew")).unwrap_or_default();
+    let mut at = host.map(str::to_owned).or_else(|| ips.first().cloned()).unwrap_or_default();
+    if at.contains(':') && !at.starts_with('[') {
+        at = format!("[{at}]");
+    }
+    let join_port = u16::try_from(current_settings(ctx)["join_port"].as_u64().unwrap_or(8095)).unwrap_or(8095);
+    let admin = ctx.host.using::<PagesCap>(PAGES).map_or(443, |p| p.0.admin_port());
+    json!({"host": at, "crew_url": if at.is_empty() { String::new() } else { link("https", &at, admin, "/crew") },
+           "join_url": if at.is_empty() { String::new() } else { link("http", &at, join_port, "/crew-join") }})
+}
+
+async fn join_get(State(ctx): State<Ctx>) -> Response {
+    Json(join_addresses(&ctx, None)).into_response()
+}
+
+/// Public, on the join port only: how to trust Relay's certificate, then on to the crew page. Plain HTTP on purpose: a phone that does not trust the
+/// certificate cannot show an HTTPS page, only a browser warning.
+async fn join_page(State(ctx): State<Ctx>, req: Request) -> Response {
+    let pages = match pages(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let raw = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    // The name without its port; a bracketed IPv6 address keeps its brackets (Python kept the port on one: "[fd00::5]:8095").
+    let host = match raw.strip_prefix('[').and_then(|rest| rest.find(']')) {
+        Some(end) => &raw[..end + 2],
+        None if raw.matches(':').count() == 1 => raw.split_once(':').map_or(raw, |h| h.0),
+        None => raw,
+    };
+    let addr = join_addresses(&ctx, Some(host).filter(|h| !h.is_empty()));
+    pages.0.render("crew/join.html", &json!({"app_name": current_settings(&ctx)["name"], "crew_url": addr["crew_url"], "have_cert": pages.0.certificate().is_some()}), 200)
+}
+
+/// Relay's certificate, which is public (the key never leaves the machine), for a phone to install.
+async fn join_cert(State(ctx): State<Ctx>) -> Response {
+    let Some(cert) = pages(&ctx).ok().and_then(|p| p.0.certificate()) else { return detail(404, "Relay has no certificate yet.") };
+    let mut r = Response::new(Body::from(cert));
+    let h = r.headers_mut();
+    h.insert("content-type", HeaderValue::from_static("application/x-x509-ca-cert"));
+    h.insert("content-disposition", HeaderValue::from_static("attachment; filename=\"relay.crt\""));
+    h.insert("cache-control", HeaderValue::from_static("no-cache"));
+    r
+}
+
+/// A person's own confirm page: the token is the proof, so no sign-in is needed, because it can do nothing but confirm that one notification.
+fn notification_page(ctx: &Ctx, row: Option<Value>) -> Response {
+    let pages = match pages(ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let found = row.is_some();
+    let row = row.unwrap_or(Value::Null);
+    pages.0.render(
+        "crew/notification.html",
+        &json!({"app_name": current_settings(ctx)["name"], "found": found, "message": row["message"].as_str().unwrap_or(""), "sender": row["sender"].as_str().unwrap_or(""),
+                "sent_ts": row["sent_ts"].as_i64().unwrap_or(0), "confirmed": !row["confirmed_at"].is_null() && found}),
+        if found { 200 } else { 404 },
+    )
+}
+
+async fn notification_open(State(ctx): State<Ctx>, Path(token): Path<String>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match notifications::by_token(&pool, &token).await {
+        Ok(row) => notification_page(&ctx, row),
+        Err(e) => fail(e),
+    }
+}
+
+async fn notification_confirm(State(ctx): State<Ctx>, Path(token): Path<String>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match notifications::confirm(&pool, &token).await {
+        Ok(row) => notification_page(&ctx, row),
+        Err(e) => fail(e),
+    }
+}
+
+/// Match names now, instead of waiting for Planning Center to change.
+async fn people_scan(State(ctx): State<Ctx>) -> Response {
+    if ctx.host.using::<PlanLink>(PLAN_LINK).is_none() {
+        return detail(400, "Turn Planning Center on to match names.");
+    }
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    crate::pager::sync_now(&ctx.host, &pool, &ctx.seen, true).await;
+    people_get(State(ctx)).await
 }

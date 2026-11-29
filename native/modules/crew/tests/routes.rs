@@ -873,3 +873,162 @@ async fn the_crew_page_shows_the_plan_without_the_people_mics_and_notes() {
     assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await.1["available"], false, "the operator turned the plan off");
     assert_eq!(r.call(Method::GET, uri, None, [10, 0, 0, 9], None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+/// The server's pages, as far as Crew uses them: the gate reads the same headers as the other fakes, and a render says which template it got.
+struct Pages;
+
+impl relay_core::caps::PageService for Pages {
+    fn gate<'a>(&'a self, request: &'a Parts, permission: &'a str) -> BoxFuture<'a, Result<Caller, Response>> {
+        Box::pin(async move {
+            match caller_of(request) {
+                None => Err(denied(StatusCode::OK)), // the sign-in form
+                Some(c) if c.can(permission) => Ok(c),
+                Some(_) => Err(denied(StatusCode::FORBIDDEN)),
+            }
+        })
+    }
+    fn render(&self, template: &str, context: &Value, status: u16) -> Response {
+        let mut r = Response::new(Body::from(json!({"template": template, "context": context}).to_string()));
+        *r.status_mut() = StatusCode::from_u16(status).unwrap();
+        r
+    }
+    fn user_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        if can("crew.use") { vec![json!({"title": "Crew", "path": "/crew"}), json!({"title": "Intercom", "path": "/intercom"})] } else { Vec::new() }
+    }
+    fn crew_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        if can("crew.chat") { vec![json!({"id": "chat", "title": "Chat", "template": "crew/chat.html"})] } else { Vec::new() }
+    }
+    fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        if can("crew.chat") { vec!["crew/chat.js".into()] } else { Vec::new() }
+    }
+    fn crew_styles(&self, _can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        Vec::new()
+    }
+    fn admin_port(&self) -> u16 {
+        8443
+    }
+    fn certificate(&self) -> Option<Vec<u8>> {
+        Some(b"-----BEGIN CERTIFICATE-----\n".to_vec())
+    }
+}
+
+async fn page(r: &Rig, method: Method, uri: &str, who: Option<(&str, &str)>, host: &str) -> (StatusCode, Value, axum::http::HeaderMap) {
+    let mut req = Request::builder().method(method).uri(uri).header("host", host);
+    if let Some((id, perms)) = who {
+        req = req.header("x-user", id).header("x-perms", perms);
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    req.extensions_mut().insert(Peer([10, 0, 0, 9].into()));
+    let res = r.module.routes().oneshot(req).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), headers)
+}
+
+#[tokio::test]
+async fn the_crew_page_the_join_page_and_a_notifications_own_link() {
+    let r = rig().await;
+    r.host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(Pages))));
+    r.host.provide("core", relay_core::screens::LINKS, Arc::new(relay_core::screens::LinksCap(Box::new(|class| if class == "crew" { vec!["10.0.0.5".into()] } else { Vec::new() }))));
+    r.as_user(Method::PUT, "/api/admin/crew/people/2/role", "1", MOD, Some(json!({"crew_role": "FOH"}))).await;
+
+    // The crew page is the member's own: sign-in when signed out, "not allowed" without crew.use.
+    assert_eq!(page(&r, Method::GET, "/crew", None, "relay").await.1, Value::Null, "signed out gets the form the gate gives");
+    assert_eq!(page(&r, Method::GET, "/crew", Some(("2", "")), "relay").await.0, StatusCode::FORBIDDEN);
+    let (code, body, _) = page(&r, Method::GET, "/crew", Some(("2", CHAT)), "relay").await;
+    assert_eq!((code, body["template"].clone()), (StatusCode::OK, json!("crew/crew.html")));
+    let ctx = &body["context"];
+    assert_eq!((ctx["app_name"].clone(), ctx["show_plan"].clone(), ctx["crew_role"].clone(), ctx["user"]["id"].clone()), (json!("Relay crew"), json!(true), json!("FOH"), json!(2)));
+    assert_eq!(ctx["tabs"][0]["template"], "crew/chat.html");
+    assert_eq!((ctx["tools"].as_array().unwrap().len(), ctx["module_scripts"].clone()), (2, json!(["crew/chat.js"])));
+
+    // The addresses a phone is given.
+    let (_, join, _) = page(&r, Method::GET, "/api/admin/crew/join", Some(("1", MOD)), "relay").await;
+    assert_eq!(join, json!({"host": "10.0.0.5", "crew_url": "https://10.0.0.5:8443/crew", "join_url": "http://10.0.0.5:8095/crew-join"}));
+    let (code, body, _) = page(&r, Method::GET, "/crew-join", None, "192.168.1.9:8095").await;
+    assert_eq!((code, body["template"].clone(), body["context"]["crew_url"].clone(), body["context"]["have_cert"].clone()), (StatusCode::OK, json!("crew/join.html"), json!("https://192.168.1.9:8443/crew"), json!(true)), "the host the phone reached, without its port");
+    let (_, body, _) = page(&r, Method::GET, "/crew-join", None, "[fd00::5]:8095").await;
+    assert_eq!(body["context"]["crew_url"], "https://[fd00::5]:8443/crew");
+    let (code, _, headers) = page(&r, Method::GET, "/crew-join/relay.crt", None, "relay").await;
+    assert_eq!((code, headers["content-type"].to_str().unwrap(), headers["content-disposition"].to_str().unwrap()), (StatusCode::OK, "application/x-x509-ca-cert", "attachment; filename=\"relay.crt\""));
+
+    // A notification's own link needs no sign-in: the token is the proof, and it only confirms that one.
+    let (code, body, _) = page(&r, Method::GET, "/crew/notification/nonsense-token-that-is-long-enough", None, "relay").await;
+    assert_eq!((code, body["context"]["found"].clone()), (StatusCode::NOT_FOUND, json!(false)));
+    let note = relay_module_crew::notifications::create(&r.pool, &json!("Load in now"), Some(1), &[2], 1_795_000_000.0).await.unwrap();
+    let token: String = sqlx::query_scalar("select token from crew_notification_recipients where notification_id = ?").bind(note).fetch_one(&r.pool).await.unwrap();
+    for path in ["notification", "page"] {
+        let (code, body, _) = page(&r, Method::GET, &format!("/crew/{path}/{token}"), None, "relay").await;
+        assert_eq!((code, body["template"].clone(), body["context"]["message"].clone(), body["context"]["sender"].clone(), body["context"]["confirmed"].clone()), (StatusCode::OK, json!("crew/notification.html"), json!("Load in now"), json!("Ada Admin"), json!(false)), "{path}");
+    }
+    let (_, body, _) = page(&r, Method::POST, &format!("/crew/notification/{token}"), None, "relay").await;
+    assert_eq!(body["context"]["confirmed"], true, "confirmed on their own link");
+    let (_, body, _) = page(&r, Method::GET, &format!("/crew/page/{token}"), None, "relay").await;
+    assert_eq!(body["context"]["confirmed"], true, "and it stays read");
+}
+
+fn plan_cap(people: Vec<Value>) -> Arc<relay_core::caps::PlanCap> {
+    Arc::new(relay_core::caps::PlanCap {
+        service_types: Box::new(Vec::new),
+        offered: Box::new(Vec::new),
+        label: Box::new(String::new),
+        starts_at: Box::new(|| None),
+        times: Box::new(|_, _| Vec::new()),
+        people: Box::new(move || people.clone()),
+        teams: Box::new(Vec::new),
+    })
+}
+
+#[tokio::test]
+async fn accounts_are_matched_to_the_people_on_the_plan_and_saved_names_get_their_refs() {
+    let r = rig().await;
+    let uri = "/api/admin/crew/people/scan";
+    assert_eq!(r.as_user(Method::POST, uri, "1", ADMIN, None).await.1["detail"], "Turn Planning Center on to match names.");
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(|| vec![today_plan()]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    r.host.provide("planning_center", relay_core::caps::PLAN, plan_cap(vec![json!({"id": "77", "name": "Benjamin Member"}), json!({"id": "88", "name": "Cy Other"}), json!({"id": "99", "name": "Dee Nobody"})]));
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    // Names saved before there were refs, and a lead.
+    sqlx::query("insert into crew_checklists (title, position, position_ref) values ('Tune', 'band', ''), ('Odd', 'No such team', '')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert into crew_resources (position, position_ref, kind, title, url, created_at) values ('DRUMS', '', 'link', 'Kit', 'https://a.org', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert into crew_calltimes (team, team_ref, kind, minutes, message, enabled, created_at) values ('video', '', 'before', 5, 'Go', 1, '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+
+    let (code, body) = r.as_user(Method::POST, uri, "1", ADMIN, None).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let by_name = |n: &str| body["people"].as_array().unwrap().iter().find(|p| p["name"] == n).unwrap().clone();
+    assert_eq!((by_name("Ben Member")["linked"].clone(), by_name("Ben Member")["suggested_name"].clone()), (json!(true), json!("Benjamin Member")), "a different spelling is suggested, not applied");
+    assert_eq!((by_name("Cy Other")["linked"].clone(), by_name("Cy Other")["suggested_name"].clone()), (json!(true), json!("")));
+    assert_eq!(by_name("Ada Admin")["linked"], false, "nobody on the plan is close to Ada");
+    let held: Vec<(i64, String)> = sqlx::query_as("select user_id, external_id from person_links order by user_id").fetch_all(&r.pool).await.unwrap();
+    assert_eq!(held, [(2, "77".to_owned()), (3, "88".to_owned())], "Dee Nobody matches no account");
+
+    // Saved names are adopted by ref, and the name becomes the directory's own.
+    let lists: Vec<(String, String)> = sqlx::query_as("select position, position_ref from crew_checklists order by id").fetch_all(&r.pool).await.unwrap();
+    assert_eq!(lists, [("Band".to_owned(), "team:pco:12".to_owned()), ("No such team".to_owned(), String::new())], "one that matches nothing stays a name");
+    let res: (String, String) = sqlx::query_as("select position, position_ref from crew_resources").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(res, ("Drums".to_owned(), "position:pco:12/35".to_owned()));
+    let call: (String, String) = sqlx::query_as("select team, team_ref from crew_calltimes").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(call, ("Video".to_owned(), "team:pco:20".to_owned()), "a call time is for a team");
+
+    // Today's plan teaches each person's usual position, so they have a role without being given one.
+    let (_, people) = r.as_user(Method::GET, "/api/admin/crew/people", "1", ADMIN, None).await;
+    let ben = people["people"].as_array().unwrap().iter().find(|p| p["name"] == "Ben Member").unwrap();
+    assert_eq!((ben["usual_position"].clone(), ben["crew_role"].clone(), ben["crew_role_set"].clone()), (json!("Drums"), json!("Drums"), json!("")));
+
+    // An unchanged list is not matched again; a plan that changes is.
+    sqlx::query("delete from person_links where user_id = 3").execute(&r.pool).await.unwrap();
+    let seen = Arc::new(Mutex::new(String::new()));
+    assert_eq!(relay_module_crew::pager::sync_now(&r.host, &r.pool, &seen, false).await, 1, "Cy is matched again");
+    assert_eq!(relay_module_crew::pager::sync_now(&r.host, &r.pool, &seen, false).await, 0, "the same people are not looked at twice");
+    sqlx::query("delete from person_links where user_id = 3").execute(&r.pool).await.unwrap();
+    r.host.provide("planning_center", relay_core::caps::PLAN, plan_cap(vec![json!({"id": "77", "name": "Benjamin Member"}), json!({"id": "88", "name": "Cy Other"}), json!({"id": "100", "name": "Eve Extra"})]));
+    r.host.announce(relay_core::caps::PLAN_CHANGED, "");
+    for _ in 0..100 {
+        let n: i64 = sqlx::query_scalar("select count(*) from person_links where user_id = 3").fetch_one(&r.pool).await.unwrap();
+        if n > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let n: i64 = sqlx::query_scalar("select count(*) from person_links where user_id = 3").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(n, 1, "the followed plans changed, so the people were matched again");
+}
