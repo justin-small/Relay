@@ -808,6 +808,16 @@ async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
     };
     ctx.hub.publish(msg["channel"].as_str().unwrap_or(""), &json!({"type": "message", "message": msg}));
     ctx.host.note(&c.parts, "crew.chat_send", "Sent a chat message", msg["channel"].as_str().unwrap_or(""), None).await;
+    // The quiet notifications go in the background: the sender does not wait for the push services.
+    let sender = ctx.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    if let Some(sender) = sender {
+        let (host, pool, hub, message, current) = (ctx.host.clone(), c.pool.clone(), ctx.hub.watching(), msg.clone(), namer(&ctx).await);
+        tokio::spawn(async move {
+            if let Err(e) = chat::notify(&pool, &host, &message, &hub, &sender, &*current, now() as u64).await {
+                tracing::warn!("crew: chat notification failed: {}", e.text);
+            }
+        });
+    }
     Json(json!({"message": msg})).into_response()
 }
 

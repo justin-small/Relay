@@ -67,6 +67,12 @@ pub trait Authorizer: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
+    /// Whether this account (by id, not a request) holds `permission`: a module that acts on someone else's behalf (a quiet push to a person who opted in)
+    /// asks it. `false` for an account that is off or unknown.
+    fn user_can<'a>(&'a self, _user_id: i64, _permission: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+
     /// Search the audit log (`audit.search`): `actor` is a user id or `"system"`, `kind` an area (`"crew"`) or a whole action, newest first. `None` when the
     /// server keeps no log. `{"entries": [...], "more": bool}`.
     fn audit_search<'a>(&'a self, _actor: Option<&'a str>, _kind: &'a str, _days: Option<i64>, _before: Option<i64>) -> BoxFuture<'a, Option<serde_json::Value>> {

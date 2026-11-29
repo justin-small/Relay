@@ -65,6 +65,10 @@ impl Authorizer for AccountsAuthorizer {
         })
     }
 
+    fn user_can<'a>(&'a self, user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { self.0.user_can(user_id, permission).await })
+    }
+
     fn audit_search<'a>(&'a self, actor: Option<&'a str>, kind: &'a str, days: Option<i64>, before: Option<i64>) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move { self.0.audit_search(actor, kind, days, before).await })
     }

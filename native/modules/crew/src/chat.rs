@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use relay_core::access::Caller;
+use relay_core::Host;
 use relay_core::text::fold;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
@@ -236,4 +237,53 @@ impl Hub {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+// ------------------------------------------------------------------------------------------------------- quiet notifications
+/// A person's own channel and whether they may read `channel`, from what is stored about them (not from a request).
+async fn may_read(pool: &SqlitePool, host: &Host, user_id: i64, channel: &str, current: &Namer) -> Result<bool> {
+    if channel == TEAM {
+        return Ok(true);
+    }
+    if !channel.starts_with("role:") || channel.chars().count() > 50 {
+        return Ok(false);
+    }
+    Ok(host.user_can(user_id, "crew.moderate").await || own_channel(pool, user_id, current).await?.as_deref() == Some(channel))
+}
+
+/// Who gets a quiet notification: opted in for this channel, allowed to read it, not the author, and not already looking at the chat.
+pub async fn push_targets(pool: &SqlitePool, host: &Host, channel: &str, author_id: Option<i64>, watching: &BTreeSet<i64>, current: &Namer) -> Result<Vec<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar("select p.user_id from crew_chat_push p join users u on u.id = p.user_id where p.channel = ? and u.disabled = 0").bind(channel).fetch_all(pool).await?;
+    let mut out = Vec::new();
+    for uid in ids {
+        if Some(uid) == author_id || watching.contains(&uid) {
+            continue;
+        }
+        if host.user_can(uid, "crew.chat").await && may_read(pool, host, uid, channel, current).await? {
+            out.push(uid);
+        }
+    }
+    Ok(out)
+}
+
+/// Send the quiet pushes for one message. Returns how many people took it.
+pub async fn notify(pool: &SqlitePool, host: &Host, message: &Value, watching: &BTreeSet<i64>, sender: &crate::webpush::Sender, current: &Namer, now: u64) -> Result<usize> {
+    let channel = message["channel"].as_str().unwrap_or("");
+    let ids = push_targets(pool, host, channel, message["user_id"].as_i64(), watching, current).await?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let secrets = host.using::<relay_core::caps::SecretsCap>(relay_core::caps::SECRETS);
+    let key = crate::notifications::vapid_key(pool, secrets.as_ref().map(|s| &*s.0)).await?;
+    let title = if channel == TEAM { "Team" } else { message["role"].as_str().filter(|r| !r.is_empty()).unwrap_or("Chat") };
+    let body: String = message["body"].as_str().unwrap_or("").chars().take(80).collect();
+    let tag: String = channel.chars().take(40).collect();
+    let payload = json!({"title": title, "body": format!("{}: {body}", message["author"].as_str().unwrap_or("")), "url": "/crew#chat", "tag": format!("chat-{tag}"), "quiet": true});
+    let mut took = 0;
+    for uid in ids {
+        if crate::notifications::push_user(pool, &key, sender, uid, &payload, now).await {
+            took += 1;
+        }
+    }
+    Ok(took)
 }

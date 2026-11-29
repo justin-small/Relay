@@ -18,6 +18,11 @@ struct AuditQuery {
 }
 
 impl Accounts {
+    /// Whether the account holds `permission` and is not turned off.
+    pub async fn user_can(&self, user_id: i64, permission: &str) -> bool {
+        matches!(self.auth.get_user(user_id).await, Ok(Some(u)) if !u.disabled && u.can(permission))
+    }
+
     /// The log searched for a module (`audit.search`): `{"entries", "more"}`.
     pub async fn audit_search(&self, actor: Option<&str>, kind: &str, days: Option<i64>, before: Option<i64>) -> Option<Value> {
         let actor = match actor {

@@ -51,6 +51,10 @@ impl Authorizer for Accounts {
     fn caller<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<Caller>> {
         Box::pin(async move { caller_of(request) })
     }
+    fn user_can<'a>(&'a self, user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
+        // Ada (1) moderates; everyone may chat.
+        Box::pin(async move { permission == "crew.chat" || (permission == "crew.moderate" && user_id == 1) })
+    }
     fn audit_search<'a>(&'a self, actor: Option<&'a str>, kind: &'a str, days: Option<i64>, before: Option<i64>) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.searches.lock().unwrap().push((actor.map(str::to_owned), kind.to_owned(), days, before));
@@ -1151,4 +1155,43 @@ async fn a_phone_subscribes_and_is_pushed_until_it_confirms() {
     let (sub, _) = phone("https://fcm.googleapis.com/fcm/send/ben-phone-2");
     r.as_user(Method::POST, uri, "2", MEMBER, Some(sub.clone())).await;
     assert_eq!(r.as_user(Method::DELETE, uri, "2", MEMBER, Some(json!({"endpoint": sub["endpoint"]}))).await.1, json!({"enabled": false}));
+}
+
+#[tokio::test]
+async fn a_quiet_notification_reaches_who_chose_it_and_is_not_already_looking() {
+    let r = rig().await;
+    let uri = "/crew/api/push";
+    for (id, endpoint) in [("2", "https://fcm.googleapis.com/fcm/send/ben"), ("3", "https://fcm.googleapis.com/fcm/send/cy")] {
+        r.as_user(Method::POST, uri, id, MEMBER, Some(phone(endpoint).0)).await;
+        r.as_user(Method::PUT, "/crew/api/chat/push", id, CHAT, Some(json!({"channel": "team", "on": true}))).await;
+    }
+    r.as_user(Method::PUT, "/crew/api/people/2/role", "1", MOD, None).await;
+    let say = |who: &'static str, text: &'static str| {
+        let r = &r;
+        async move { r.as_user(Method::POST, "/crew/api/chat/send", who, CHAT, Some(json!({"channel": "team", "body": text}))).await }
+    };
+    let posted = || r.posted.lock().unwrap().iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+    let settle = |n: usize| {
+        let posted = Arc::clone(&r.posted);
+        async move {
+        for _ in 0..100 {
+            if posted.lock().unwrap().len() >= n {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        }
+    };
+
+    say("2", "Anyone in early?").await;
+    settle(1).await;
+    assert_eq!(posted(), ["https://fcm.googleapis.com/fcm/send/cy"], "Cy chose it; Ben wrote it");
+
+    let mut cys = Stream::open(&r, "3", CHAT).await;
+    assert_eq!(cys.next().await, Some(json!({"type": "ready"})));
+    say("2", "Still there?").await;
+    // Give a (wrong) push time to happen; Cy is looking at the chat, so none should.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(posted().len(), 1, "someone with the chat open is not also buzzed");
+    assert_eq!(cys.next().await.unwrap()["type"], "message");
 }
