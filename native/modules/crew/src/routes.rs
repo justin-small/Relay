@@ -461,23 +461,37 @@ async fn people_role(State(ctx): State<Ctx>, Path(user_id): Path<i64>, req: Requ
     }
 }
 
-/// Dismiss the spelling Planning Center suggested. Accepting it renames the account, which core's accounts do: it is not reachable from a module yet.
+/// Accept or dismiss the Planning Center spelling suggested for a person's name.
 async fn people_name(State(ctx): State<Ctx>, Path(user_id): Path<i64>, req: Request) -> Response {
-    let (_, body) = req.into_parts();
+    let (parts, body) = req.into_parts();
     let payload = match object(body).await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let pool = match pool(&ctx) {
-        Ok(p) => p,
-        Err(r) => return r,
+    let (pool, who) = match (pool(&ctx), me(&ctx, &parts).await) {
+        (Ok(p), Ok(w)) => (p, w),
+        (Err(r), _) | (_, Err(r)) => return r,
     };
     match payload["action"].as_str() {
+        Some("accept") => {
+            let name = match store::suggestion(&pool, user_id).await {
+                Ok(Some(n)) => n,
+                Ok(None) => return detail(404, "There is no name to accept."),
+                Err(e) => return fail(e),
+            };
+            if let Err(sentence) = ctx.host.rename_user(&parts, user_id, &name).await {
+                return detail(403, sentence);
+            }
+            if let Err(e) = store::clear_suggestion(&pool, user_id, who.id).await {
+                return fail(e);
+            }
+            ctx.host.note(&parts, "crew.name", "Accepted the Planning Center spelling of a name", &user_id.to_string(), None).await;
+            Json(json!({"name": name})).into_response()
+        }
         Some("dismiss") => match store::dismiss_name(&pool, user_id).await {
             Ok(()) => Json(json!({"ok": true})).into_response(),
             Err(e) => fail(e),
         },
-        Some("accept") => detail(501, "Accepting a spelling is not available in this server yet."),
         _ => detail(400, "Choose accept or dismiss."),
     }
 }
@@ -1312,7 +1326,7 @@ async fn crew_today(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
-    let call = calltimes::next_for(&rules, pid.as_deref(), &tracks, now());
+    let call = calltimes::next_for(&rules, pid.as_deref(), &tracks, now(), &schedules, ctx.host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).as_deref().unwrap_or(""));
     let role = store::crew_role(&c.pool, c.me.id, &*name).await.unwrap_or_default();
     let running = match ctx.host.using::<CaptureCap>(CAPTURE) {
         Some(cap) => cap.0.state().await.is_some_and(|s| s["running"] == true),

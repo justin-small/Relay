@@ -18,6 +18,13 @@ struct AuditQuery {
 }
 
 impl Accounts {
+    /// Change an account's name as the account behind `request` (a module's "accept the spelling"). The sentence is for the page.
+    pub async fn rename_user(&self, parts: &axum::http::request::Parts, user_id: i64, name: &str) -> Result<(), &'static str> {
+        const REFUSED: &str = "You cannot change that account's name.";
+        let actor = self.caller(&parts.headers, parts.extensions.get::<Conn>().cloned(), None).await.map_err(|_| REFUSED)?;
+        self.auth.update_user(user_id, relay_auth::UserChanges { name: Some(name), role: None, disabled: None }, Some(&actor.user)).await.map(|_| ()).map_err(|_| REFUSED)
+    }
+
     /// Whether the account holds `permission` and is not turned off.
     pub async fn user_can(&self, user_id: i64, permission: &str) -> bool {
         matches!(self.auth.get_user(user_id).await, Ok(Some(u)) if !u.disabled && u.can(permission))

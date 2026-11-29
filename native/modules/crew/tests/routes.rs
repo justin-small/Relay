@@ -24,6 +24,7 @@ type Search = (Option<String>, String, Option<i64>, Option<i64>);
 struct Accounts {
     notes: Mutex<Vec<(String, String, String)>>,
     searches: Mutex<Vec<Search>>,
+    renames: Mutex<Vec<(i64, String)>>,
 }
 
 fn denied(code: StatusCode) -> Response {
@@ -54,6 +55,15 @@ impl Authorizer for Accounts {
     fn user_can<'a>(&'a self, user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
         // Ada (1) moderates; everyone may chat.
         Box::pin(async move { permission == "crew.chat" || (permission == "crew.moderate" && user_id == 1) })
+    }
+    fn rename_user<'a>(&'a self, _r: &'a Parts, user_id: i64, name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
+        Box::pin(async move {
+            if user_id == 1 {
+                return Err("You cannot change that account's name.");
+            }
+            self.renames.lock().unwrap().push((user_id, name.to_owned()));
+            Ok(())
+        })
     }
     fn audit_search<'a>(&'a self, actor: Option<&'a str>, kind: &'a str, days: Option<i64>, before: Option<i64>) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
@@ -136,7 +146,7 @@ async fn rig() -> Rig {
             .expect("user");
     }
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let accounts = Arc::new(Accounts { notes: Mutex::new(Vec::new()), searches: Mutex::new(Vec::new()) });
+    let accounts = Arc::new(Accounts { notes: Mutex::new(Vec::new()), searches: Mutex::new(Vec::new()), renames: Mutex::new(Vec::new()) });
     let host = Host::new(Shutdown::new()).with_store(store.clone());
     host.set_authorizer(accounts.clone());
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
@@ -237,6 +247,16 @@ async fn people_get_a_crew_role_and_a_wrong_match_can_be_undone() {
 
     let name = "/api/admin/crew/people/2/name";
     assert_eq!(r.as_user(Method::POST, name, "1", ADMIN, Some(json!({"action": "nonsense"}))).await.1["detail"], "Choose accept or dismiss.");
+    assert_eq!(r.as_user(Method::POST, "/api/admin/crew/people/3/name", "1", ADMIN, Some(json!({"action": "accept"}))).await.1["detail"], "There is no name to accept.");
+    let (code, body) = r.as_user(Method::POST, name, "1", ADMIN, Some(json!({"action": "accept"}))).await;
+    assert_eq!((code, body.clone()), (StatusCode::OK, json!({"name": "Benjamin Member"})), "the account is renamed to Planning Center's spelling");
+    assert_eq!(r.accounts.renames.lock().unwrap().as_slice(), [(2, "Benjamin Member".to_owned())]);
+    let (_, after) = r.as_user(Method::GET, "/api/admin/crew/people", "1", ADMIN, None).await;
+    assert_eq!(after["people"][1]["suggested_name"], "", "and it is not suggested again");
+    sqlx::query("update person_links set suggested_name = 'Benjamin Member' where user_id = 2").execute(&r.pool).await.unwrap();
+    sqlx::query("update person_links set user_id = 1 where user_id = 2").execute(&r.pool).await.unwrap();
+    assert_eq!(r.as_user(Method::POST, "/api/admin/crew/people/1/name", "1", ADMIN, Some(json!({"action": "accept"}))).await.0, StatusCode::FORBIDDEN, "an account the actor may not rename is refused");
+    sqlx::query("update person_links set user_id = 2 where user_id = 1").execute(&r.pool).await.unwrap();
     assert_eq!(r.as_user(Method::POST, name, "1", ADMIN, Some(json!({"action": "dismiss"}))).await.1, json!({"ok": true}));
     let (_, body) = r.as_user(Method::GET, "/api/admin/crew/people", "1", ADMIN, None).await;
     assert_eq!(body["people"][1]["suggested_name"], "", "a refused spelling is not suggested again");
@@ -611,7 +631,20 @@ fn a_fixed_call_time_is_that_clock_time_on_that_weekday_in_the_plans_zone() {
     let video = json!({"kind": "fixed", "team": "Video", "team_ref": "team:pco:20", "weekday": 0, "clock": "07:30", "minutes": null, "schedule_ref": ""});
     assert!(occasions(&video, &tracks, sunday_noon_utc, "America/New_York").is_empty(), "nobody on that team is serving today");
     let named = json!({"kind": "before", "team": "Band", "team_ref": "team:pco:12", "minutes": 30, "weekday": null, "schedule_ref": "schedule:relay:abc"});
-    assert!(occasions(&named, &tracks, sunday_noon_utc, "America/New_York").is_empty(), "a named schedule's windows are not expanded here yet");
+    assert!(occasions(&named, &tracks, sunday_noon_utc, "America/New_York").is_empty(), "a schedule that is gone has no call times");
+
+    // A rule aimed at a named schedule pages before each window of it that starts today, in Relay's zone.
+    let schedules = json!([{"id": "abc", "name": "Sunday", "enabled": true, "windows": [{"repeat": "weekly", "days": [0], "start_time": "09:00", "stop_time": "11:00"}]}]);
+    let before = |schedules: &Value, now: f64| relay_module_crew::calltimes::occasions_on(&named, &tracks, now, "America/New_York", schedules, "America/New_York");
+    let got = before(&schedules, sunday_noon_utc);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].at, 1_795_959_000.0, "09:00 in New York is 14:00 UTC; 30 minutes before is 13:30");
+    assert!(got[0].key.starts_with("schedule:relay:abc:"), "claimed under the schedule and its start");
+    assert!(before(&schedules, sunday_noon_utc + 86_400.0).is_empty(), "Monday has no window");
+    let off = json!([{"id": "abc", "name": "Sunday", "enabled": false, "windows": [{"repeat": "weekly", "days": [0], "start_time": "09:00", "stop_time": "11:00"}]}]);
+    assert!(before(&off, sunday_noon_utc).is_empty(), "a schedule that is off goes quiet rather than fire at the wrong time");
+    let once = json!([{"id": "abc", "name": "Special", "enabled": true, "windows": [{"repeat": "once", "start_date": "2026-11-29", "start_time": "19:00", "stop_time": "20:00"}]}]);
+    assert_eq!(before(&once, sunday_noon_utc)[0].at, 1_795_959_000.0 + 10.0 * 3600.0, "a one-off date, 19:00 in New York");
 }
 
 const CHAT: &str = "crew.use,crew.chat";

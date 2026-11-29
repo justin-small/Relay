@@ -65,6 +65,10 @@ impl Authorizer for AccountsAuthorizer {
         })
     }
 
+    fn rename_user<'a>(&'a self, request: &'a Parts, user_id: i64, name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
+        Box::pin(async move { self.0.rename_user(request, user_id, name).await })
+    }
+
     fn user_can<'a>(&'a self, user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move { self.0.user_can(user_id, permission).await })
     }

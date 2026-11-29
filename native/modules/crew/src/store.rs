@@ -241,3 +241,18 @@ pub async fn arrival(pool: &SqlitePool, user_id: i64, key: &str) -> Result<Optio
 pub async fn clear_arrivals(pool: &SqlitePool, key: &str) -> Result<u64> {
     Ok(sqlx::query("delete from crew_arrivals where plan_id = ?").bind(key).execute(pool).await?.rows_affected())
 }
+
+/// The spelling Planning Center suggested for this person's name, if any.
+pub async fn suggestion(pool: &SqlitePool, user_id: i64) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar::<_, Option<String>>("select suggested_name from person_links where user_id = ? and provider = 'pco'").bind(user_id).fetch_optional(pool).await?.flatten().filter(|n| !n.is_empty()))
+}
+
+/// The suggestion was accepted (the account was renamed): clear it, noting who confirmed.
+pub async fn clear_suggestion(pool: &SqlitePool, user_id: i64, confirmed_by: i64) -> Result<()> {
+    sqlx::query("update person_links set suggested_name = null, confirmed_by = coalesce(?, confirmed_by), at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') where user_id = ? and provider = 'pco'")
+        .bind(Some(confirmed_by).filter(|c| *c > 0))
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

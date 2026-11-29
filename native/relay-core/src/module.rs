@@ -229,6 +229,14 @@ impl Host {
         self.authorizer()?.caller(request).await
     }
 
+    /// Change an account's display name as whoever made `request`.
+    pub async fn rename_user(&self, request: &axum::http::request::Parts, user_id: i64, name: &str) -> Result<(), &'static str> {
+        match self.authorizer() {
+            Some(a) => a.rename_user(request, user_id, name).await,
+            None => Err("You cannot change that account's name."),
+        }
+    }
+
     /// Whether the account `user_id` holds `permission` and is not turned off.
     pub async fn user_can(&self, user_id: i64, permission: &str) -> bool {
         match self.authorizer() {

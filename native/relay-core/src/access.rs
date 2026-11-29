@@ -73,6 +73,11 @@ pub trait Authorizer: Send + Sync + 'static {
         Box::pin(async { false })
     }
 
+    /// Change an account's display name on behalf of whoever made `request` (they need the standing to change that account). `Err` is the sentence to show.
+    fn rename_user<'a>(&'a self, _request: &'a Parts, _user_id: i64, _name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
+        Box::pin(async { Err("You cannot change that account's name.") })
+    }
+
     /// Search the audit log (`audit.search`): `actor` is a user id or `"system"`, `kind` an area (`"crew"`) or a whole action, newest first. `None` when the
     /// server keeps no log. `{"entries": [...], "more": bool}`.
     fn audit_search<'a>(&'a self, _actor: Option<&'a str>, _kind: &'a str, _days: Option<i64>, _before: Option<i64>) -> BoxFuture<'a, Option<serde_json::Value>> {
