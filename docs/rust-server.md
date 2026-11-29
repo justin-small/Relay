@@ -134,7 +134,7 @@ clients through the real sockets and TLS (`owner()`, `user("operator")`, `viewer
 `restart_server()` restarts only the Rust side). `tests/test_live_server.py` is the model; `test_audit_live.py`, `test_auth_live.py`, `test_users_live.py` and `test_credentials_live.py`
 are the audit log, sign-in, accounts, devices and tokens of `test_audit.py` and `test_auth.py` moved over, and `test_crew_live.py`,
 `test_crew_chat_live.py` and `test_crew_checklists_live.py` are the Crew page, chat and checklists (the Rust Crew module, `RELAY_RUST_CREW`),
-and `test_alerts_live.py` is the alerts and panels routes (`RELAY_RUST_SHOW`).
+`test_alerts_live.py` is the alerts and panels routes (`RELAY_RUST_SHOW`), and `test_signage_live.py` is signage's id, player and stream edges.
 The module switch route is still the app's, so a test that switches a module on restarts the Rust server (`restart_server()`).
 
 A test written against `Live` is a black-box HTTP test: the same assertions check a route before and after it is ported, and it
