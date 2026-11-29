@@ -8,6 +8,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use crate::calltimes;
+use relay_core::caps::{PresenceCap, PRESENCE};
 
 pub const EVERY: Duration = Duration::from_secs(5);
 
@@ -73,6 +74,9 @@ pub async fn run(host: Host, pool: SqlitePool, sender: crate::webpush::Sender) {
         if beat.is_multiple_of(EVERY.as_secs()) {
             once(&host, &pool, at).await;
         }
+        if beat.is_multiple_of(15) {
+            wifi(&host, &pool, at).await; // the controller is read every 30 seconds by default
+        }
         beat += 1;
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -126,4 +130,27 @@ pub async fn sync_now(host: &Host, pool: &SqlitePool, seen: &std::sync::Mutex<St
 
 async fn today(pool: &SqlitePool) -> String {
     sqlx::query_scalar("select strftime('%Y-%m-%d', 'now')").fetch_one(pool).await.unwrap_or_default()
+}
+
+/// Wi-Fi check-in (#356): mark arrived everyone whose device the network controller sees. Does nothing while no controller module is on.
+pub async fn wifi(host: &Host, pool: &SqlitePool, at: f64) -> usize {
+    let Some(presence) = host.using::<PresenceCap>(PRESENCE) else { return 0 };
+    let clients = presence.0.online();
+    if clients.is_empty() {
+        return 0;
+    }
+    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map(|l| (l.tracks)()).unwrap_or_default();
+    let key = crate::checkin::plan_key(&tracks, at);
+    match crate::devices::arrive_present(pool, &clients, &key, at).await {
+        Ok(new) => {
+            for uid in &new {
+                host.record("crew.checkin", "Checked in at the church (Wi-Fi)", &uid.to_string()).await;
+            }
+            new.len()
+        }
+        Err(e) => {
+            tracing::warn!("crew: Wi-Fi check-in failed: {}", e.text);
+            0
+        }
+    }
 }

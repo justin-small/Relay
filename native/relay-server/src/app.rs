@@ -218,6 +218,9 @@ impl App {
                 accounts.set_rejections(Arc::clone(&hard.rejections));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 provide_core(&host, &auth_pool, &opts);
+                if let Some(front) = &front {
+                    host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(crate::modulehost::AppCapture(front.clone())))));
+                }
                 host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
                 let mut audio_api = None;
                 if opts.rust_audio {

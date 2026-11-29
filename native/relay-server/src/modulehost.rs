@@ -161,3 +161,12 @@ impl relay_core::caps::Secrets for SealedSecrets {
         relay_config::secretbox::is_sealed(value)
     }
 }
+
+/// The caption engine's state, asked of the app while the engine is still there.
+pub struct AppCapture(pub crate::front::Front);
+
+impl relay_core::caps::Capture for AppCapture {
+    fn state(&self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move { self.0.capture().await.ok() })
+    }
+}

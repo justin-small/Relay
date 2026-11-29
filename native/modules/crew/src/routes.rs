@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::access::{Caller, Peer};
-use relay_core::caps::{DirectoryCap, LinkTrack, PagesCap, PlanLink, RundownNow, DIRECTORY, PAGES, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{CaptureCap, DirectoryCap, LinkTrack, PagesCap, PlanLink, RundownNow, CAPTURE, DIRECTORY, PAGES, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -95,6 +95,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/api/admin/crew/people/{user_id}/match", manage(delete(people_unlink)))
         .route("/crew/api/checkin", checkin_gate(get(checkin_state)).merge(checkin_gate(post(checkin_now))))
         .route("/crew/api/devices", checkin_gate(get(devices_get)).merge(checkin_gate(post(devices_add))))
+        .route("/crew/api/devices/this", checkin_gate(post(devices_this)))
         .route("/crew/api/devices/{device_id}", checkin_gate(delete(devices_remove)))
         .route("/api/admin/crew/devices", view(get(admin_devices)).merge(manage(post(admin_devices_add))))
         .route("/api/admin/crew/devices/{device_id}", manage(delete(admin_devices_remove)))
@@ -109,6 +110,8 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
         .route("/crew/api/push/key", gate(&h, "crew.use", get(push_key)))
         .route("/crew/api/push", gate(&h, "crew.use", get(push_state)).merge(gate(&h, "crew.use", post(push_subscribe))).merge(gate(&h, "crew.use", delete(push_unsubscribe))))
+        .route("/crew/api/today", gate(&h, "crew.use", get(crew_today)))
+        .route("/crew/api/nosound", gate(&h, "crew.nosound", get(nosound_walk)))
         .route("/crew/api/plan", gate(&h, "crew.use", get(crew_plan)))
         .route("/crew/api/activity", gate(&h, "crew.activity", get(activity)))
         .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
@@ -538,15 +541,21 @@ async fn checkin_now(State(ctx): State<Ctx>, req: Request) -> Response {
 }
 
 // ------------------------------------------------------------------------------------------------------------- devices
-async fn my_devices(pool: &SqlitePool, who: &Caller) -> Result<Value, Response> {
+async fn my_devices(ctx: &Ctx, pool: &SqlitePool, who: &Caller, parts: &Parts) -> Result<Value, Response> {
     let mine: Vec<Value> = devices::mine(pool, who.id)
         .await
         .map_err(fail)?
         .into_iter()
         .map(|d| json!({"id": d["id"], "kind": d["kind"], "value": d["value"], "label": d["label"], "added_by": d["added_by"]}))
         .collect();
-    // Wi-Fi check-in needs the UniFi module, which is not in this server: no phone is seen and the page offers the typed forms.
-    Ok(json!({"devices": mine, "wifi": false, "this": null}))
+    let presence = ctx.host.using::<relay_core::caps::PresenceCap>(relay_core::caps::PRESENCE);
+    let here = presence.as_ref().and_then(|p| p.0.by_ip(&peer_ip(parts)));
+    let this = here.map(|h| {
+        let owned = mine.iter().any(|d| d["kind"] == "mac" && d["value"] == h["mac"]);
+        let text = |k: &str| h[k].as_str().unwrap_or("").to_owned();
+        json!({"name": if text("name").is_empty() { text("hostname") } else { text("name") }, "hostname": text("hostname"), "private": h["private"] == true, "yours": owned})
+    });
+    Ok(json!({"devices": mine, "wifi": presence.is_some(), "this": this}))
 }
 
 async fn devices_get(State(ctx): State<Ctx>, req: Request) -> Response {
@@ -555,7 +564,7 @@ async fn devices_get(State(ctx): State<Ctx>, req: Request) -> Response {
         (Ok(p), Ok(w)) => (p, w),
         (Err(r), _) | (_, Err(r)) => return r,
     };
-    my_devices(&pool, &who).await.map_or_else(|r| r, |v| Json(v).into_response())
+    my_devices(&ctx, &pool, &who, &parts).await.map_or_else(|r| r, |v| Json(v).into_response())
 }
 
 async fn devices_add(State(ctx): State<Ctx>, req: Request) -> Response {
@@ -572,7 +581,7 @@ async fn devices_add(State(ctx): State<Ctx>, req: Request) -> Response {
         return fail(e);
     }
     ctx.host.note(&parts, "crew.device_add", "Added a device for Wi-Fi check-in", "", Some(json!({"kind": payload["kind"]}))).await;
-    my_devices(&pool, &who).await.map_or_else(|r| r, |v| Json(v).into_response())
+    my_devices(&ctx, &pool, &who, &parts).await.map_or_else(|r| r, |v| Json(v).into_response())
 }
 
 async fn devices_remove(State(ctx): State<Ctx>, Path(device_id): Path<i64>, req: Request) -> Response {
@@ -587,19 +596,19 @@ async fn devices_remove(State(ctx): State<Ctx>, Path(device_id): Path<i64>, req:
         Err(e) => return fail(e),
     }
     ctx.host.note(&parts, "crew.device_remove", "Removed a device from Wi-Fi check-in", "", None).await;
-    my_devices(&pool, &who).await.map_or_else(|r| r, |v| Json(v).into_response())
+    my_devices(&ctx, &pool, &who, &parts).await.map_or_else(|r| r, |v| Json(v).into_response())
 }
 
-async fn admin_devices_body(pool: &SqlitePool) -> Response {
+async fn admin_devices_body(ctx: &Ctx, pool: &SqlitePool) -> Response {
     match devices::everyone(pool).await {
-        Ok(d) => Json(json!({"devices": d, "wifi": false})).into_response(),
+        Ok(d) => Json(json!({"devices": d, "wifi": ctx.host.using::<relay_core::caps::PresenceCap>(relay_core::caps::PRESENCE).is_some()})).into_response(),
         Err(e) => fail(e),
     }
 }
 
 async fn admin_devices(State(ctx): State<Ctx>) -> Response {
     match pool(&ctx) {
-        Ok(p) => admin_devices_body(&p).await,
+        Ok(p) => admin_devices_body(&ctx, &p).await,
         Err(r) => r,
     }
 }
@@ -625,7 +634,7 @@ async fn admin_devices_add(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(row) => ctx.host.note(&parts, "crew.device_add", "Added a device for Wi-Fi check-in", &uid.to_string(), Some(json!({"kind": row["kind"]}))).await,
         Err(e) => return fail(e),
     }
-    admin_devices_body(&pool).await
+    admin_devices_body(&ctx, &pool).await
 }
 
 async fn admin_devices_remove(State(ctx): State<Ctx>, Path(device_id): Path<i64>, req: Request) -> Response {
@@ -640,7 +649,7 @@ async fn admin_devices_remove(State(ctx): State<Ctx>, Path(device_id): Path<i64>
         Err(e) => return fail(e),
     }
     ctx.host.note(&parts, "crew.device_remove", "Removed a device from Wi-Fi check-in", &device_id.to_string(), None).await;
-    admin_devices_body(&pool).await
+    admin_devices_body(&ctx, &pool).await
 }
 
 
@@ -1284,4 +1293,77 @@ async fn push_unsubscribe(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(on) => Json(json!({"enabled": on})).into_response(),
         Err(e) => fail(e),
     }
+}
+
+// ------------------------------------------------------------------------------------------- booth-off and "No sound?"
+/// The booth-off screen (#234): is capture running, and this person's call time and position. Only the person's own teams and next call time; nothing about
+/// anyone else.
+async fn crew_today(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let tracks = tracks(&ctx);
+    let name = namer(&ctx).await;
+    let pid = match checklists::external_id(&c.pool, c.me.id).await {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    let teams = crate::plan::teams_of(pid.as_deref(), &tracks);
+    let schedules = schedules_of(&ctx);
+    let rules = match calltimes::list_rules(&c.pool, dir_of(&c.dir), &schedules).await {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let call = calltimes::next_for(&rules, pid.as_deref(), &tracks, now());
+    let role = store::crew_role(&c.pool, c.me.id, &*name).await.unwrap_or_default();
+    let running = match ctx.host.using::<CaptureCap>(CAPTURE) {
+        Some(cap) => cap.0.state().await.is_some_and(|s| s["running"] == true),
+        None => false,
+    };
+    let zone = tracks.first().map(|t| t.zone.clone()).filter(|z| !z.is_empty());
+    Json(json!({"running": running, "teams": teams, "role": role, "zone": zone, "call": call})).into_response()
+}
+
+/// The "No sound?" walk, for a volunteer who cannot open the operator panel.
+async fn nosound_walk(State(ctx): State<Ctx>) -> Response {
+    let state = match ctx.host.using::<CaptureCap>(CAPTURE) {
+        Some(cap) => cap.0.state().await,
+        None => None,
+    };
+    match state {
+        Some(s) => Json(s["nosound"].clone()).into_response(),
+        None => detail(503, "The sound check is not available right now."),
+    }
+}
+
+/// "This is my phone": add the network client the request came from, and check in now.
+async fn devices_this(State(ctx): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let (pool, who) = match (pool(&ctx), me(&ctx, &parts).await) {
+        (Ok(p), Ok(w)) => (p, w),
+        (Err(r), _) | (_, Err(r)) => return r,
+    };
+    let here = ctx.host.using::<relay_core::caps::PresenceCap>(relay_core::caps::PRESENCE).and_then(|p| p.0.by_ip(&peer_ip(&parts)));
+    let Some(here) = here else { return detail(409, "Relay cannot see this phone on the church Wi-Fi. Join the Wi-Fi and try again.") };
+    let label = match payload["label"].as_str().filter(|l| !l.is_empty()) {
+        Some(l) => json!(l),
+        None => here["name"].clone(),
+    };
+    if let Err(e) = devices::add(&pool, who.id, &json!("mac"), &here["mac"], &label, "self", &user_agent(&parts)).await {
+        return fail(e);
+    }
+    let key = plan_key(&ctx);
+    match store::arrival(&pool, who.id, &key).await {
+        Ok(None) => {
+            if let Err(e) = store::arrive(&pool, who.id, &key, "wifi", now()).await {
+                return fail(e);
+            }
+        }
+        Ok(Some(_)) => {}
+        Err(e) => return fail(e),
+    }
+    ctx.host.note(&parts, "crew.device_add", "Added a phone for Wi-Fi check-in", "", Some(json!({"kind": "mac", "how": "this"}))).await;
+    my_devices(&ctx, &pool, &who, &parts).await.map_or_else(|r| r, |v| Json(v).into_response())
 }

@@ -1195,3 +1195,83 @@ async fn a_quiet_notification_reaches_who_chose_it_and_is_not_already_looking() 
     assert_eq!(posted().len(), 1, "someone with the chat open is not also buzzed");
     assert_eq!(cys.next().await.unwrap()["type"], "message");
 }
+
+struct Engine(Mutex<Option<Value>>);
+
+impl relay_core::caps::Capture for Engine {
+    fn state(&self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move { self.0.lock().unwrap().clone() })
+    }
+}
+
+#[tokio::test]
+async fn the_booth_off_screen_and_the_no_sound_walk() {
+    use relay_core::caps::{CaptureCap, CAPTURE};
+    let r = rig().await;
+    let start = 1_795_964_400.0;
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(move || vec![service_at(start)]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert into crew_calltimes (team, team_ref, kind, minutes, message, enabled, created_at) values ('Band', 'team:pco:12', 'before', 30, 'Go', 1, '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+
+    // Nothing asking the engine: capture is not running, the person's own teams and role are still shown.
+    let (code, body) = r.as_user(Method::GET, "/crew/api/today", "2", MEMBER, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!((body["running"].clone(), body["teams"].clone(), body["zone"].clone()), (json!(false), json!(["Band"]), json!("America/New_York")));
+    assert!(body["call"].is_object() || body["call"].is_null(), "the next call time, if one is still to come");
+    assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", "crew.nosound", None).await.1["detail"], "The sound check is not available right now.");
+
+    let engine = Arc::new(Engine(Mutex::new(Some(json!({"running": true, "nosound": {"verdict": "unknown", "steps": [{"id": "source"}]}})))));
+    r.host.provide("core", CAPTURE, Arc::new(CaptureCap(engine.clone())));
+    assert_eq!(r.as_user(Method::GET, "/crew/api/today", "2", MEMBER, None).await.1["running"], true);
+    assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", "crew.nosound", None).await.1, json!({"verdict": "unknown", "steps": [{"id": "source"}]}));
+    assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", MEMBER, None).await.0, StatusCode::FORBIDDEN, "it takes crew.nosound");
+    let (_, cy) = r.as_user(Method::GET, "/crew/api/today", "3", MEMBER, None).await;
+    assert_eq!((cy["teams"].clone(), cy["call"].clone()), (json!([]), Value::Null), "Cy is not on the plan: no team and no call time");
+}
+
+struct Wifi(Vec<Value>);
+
+impl relay_core::caps::Presence for Wifi {
+    fn online(&self) -> Vec<Value> {
+        self.0.clone()
+    }
+    fn by_ip(&self, ip: &str) -> Option<Value> {
+        (ip == "10.0.0.9").then(|| self.0[0].clone())
+    }
+}
+
+#[tokio::test]
+async fn a_phone_the_network_sees_checks_its_owner_in() {
+    use relay_core::caps::{PresenceCap, PRESENCE};
+    let r = rig().await;
+    let devices = "/crew/api/devices";
+    assert_eq!(r.as_user(Method::GET, devices, "2", MEMBER, None).await.1, json!({"devices": [], "wifi": false, "this": null}), "no network controller: the typed forms only");
+    assert_eq!(r.as_user(Method::POST, "/crew/api/devices/this", "2", MEMBER, Some(json!({}))).await.1["detail"], "Relay cannot see this phone on the church Wi-Fi. Join the Wi-Fi and try again.");
+
+    r.as_user(Method::POST, devices, "2", MEMBER, Some(json!({"kind": "hostname", "value": "Bens-iPhone"}))).await;
+    let clients = vec![
+        json!({"mac": "3c:22:fb:5e:90:40", "hostname": "cys-pixel", "name": "Cy's Pixel", "private": false, "missing": null}),
+        json!({"mac": "aa:bb:cc:dd:ee:ff", "hostname": "bens-iphone", "name": "", "private": true, "missing": null}),
+        json!({"mac": "11:22:33:44:55:66", "hostname": "gone", "name": "", "private": false, "missing": "2026-11-28T09:00:00Z"}),
+    ];
+    r.host.provide("unifi", PRESENCE, Arc::new(PresenceCap(Arc::new(Wifi(clients)))));
+
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    assert_eq!(relay_module_crew::pager::wifi(&r.host, &r.pool, at).await, 1, "Ben's phone is on the Wi-Fi: Ben arrived");
+    assert_eq!(relay_module_crew::pager::wifi(&r.host, &r.pool, at + 30.0).await, 0, "and only the first time");
+    let (_, mine) = r.as_user(Method::GET, "/crew/api/checkin", "2", MEMBER, None).await;
+    assert_eq!((mine["arrived"].clone(), mine["method"].clone()), (json!(true), json!("wifi")));
+    assert_eq!(r.as_user(Method::GET, "/crew/api/checkin", "3", MEMBER, None).await.1["arrived"], false, "Cy's phone is not one anyone added");
+
+    // "This is my phone": the client behind the request's address.
+    let (_, body) = r.as_user(Method::GET, devices, "3", MEMBER, None).await;
+    assert_eq!((body["wifi"].clone(), body["this"].clone()), (json!(true), json!({"name": "Cy's Pixel", "hostname": "cys-pixel", "private": false, "yours": false})));
+    let (code, body) = r.as_user(Method::POST, "/crew/api/devices/this", "3", MEMBER, Some(json!({}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!((body["devices"][0]["kind"].clone(), body["devices"][0]["value"].clone(), body["devices"][0]["label"].clone(), body["this"]["yours"].clone()), (json!("mac"), json!("3c:22:fb:5e:90:40"), json!("Cy's Pixel"), json!(true)));
+    let (_, cy) = r.as_user(Method::GET, "/crew/api/checkin", "3", MEMBER, None).await;
+    assert_eq!(cy["arrived"], true, "adding it checks them in now");
+    let (_, admin) = r.as_user(Method::GET, "/api/admin/crew/devices", "1", MOD, None).await;
+    assert_eq!(admin["wifi"], true);
+}

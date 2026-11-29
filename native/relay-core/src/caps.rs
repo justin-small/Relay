@@ -100,6 +100,28 @@ pub trait PageService: Send + Sync + 'static {
     fn certificate(&self) -> Option<Vec<u8>>;
 }
 
+/// `Arc<PresenceCap>` provided as `unifi.presence` while a network-controller module is on and reading its clients: who is on the network right now.
+pub const PRESENCE: &str = "unifi.presence";
+
+pub struct PresenceCap(pub Arc<dyn Presence>);
+
+pub trait Presence: Send + Sync + 'static {
+    /// The clients on the network now, `{"mac", "hostname", "name", "private", "missing"}` each (`missing` is `null` while the client is seen).
+    fn online(&self) -> Vec<Value>;
+    /// The client with this address, if the controller sees it.
+    fn by_ip(&self, ip: &str) -> Option<Value>;
+}
+
+/// `Arc<CaptureCap>`: whether the caption engine is capturing and the "No sound?" walk as it is now, while the engine is not in this program.
+pub const CAPTURE: &str = "core.capture";
+
+pub struct CaptureCap(pub Arc<dyn Capture>);
+
+pub trait Capture: Send + Sync + 'static {
+    /// `{"running": bool, "nosound": {...}}`, or `None` when the engine cannot be asked.
+    fn state(&self) -> BoxFuture<'_, Option<Value>>;
+}
+
 /// `Arc<RundownNow>`: the rundown as it stands (`plan.rundown_now`), provided by Planning Center while it is on. Called with a service type id and the
 /// plan time wanted (`""` for the first and for the current).
 pub const RUNDOWN_NOW: &str = "plan.rundown_now";

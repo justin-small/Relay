@@ -268,6 +268,18 @@ async def front_admin(request: Request):
     return await asyncio.to_thread(modules.admin_listing)
 
 
+@router.get("/api/internal/front/capture")
+async def front_capture(request: Request):
+    """Whether the caption engine is capturing and the "No sound?" walk as it is now, for the Rust crew module's booth-off screen and No sound? tab."""
+    _authorised(request)
+    import asyncio
+
+    from . import nosound
+    from .engine import engine
+
+    return {"running": bool(engine.running), "nosound": await asyncio.to_thread(nosound.current)}
+
+
 @router.post("/api/internal/front")
 async def front_report(request: Request):
     _authorised(request)

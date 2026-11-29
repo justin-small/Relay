@@ -247,3 +247,15 @@ pub async fn describe_core(pool: &SqlitePool, core_id: i64) -> Result<Vec<String
         .map(|r| format!("{}{}", if r.get::<String, _>("kind") == "mac" { "Wi-Fi check-in by address " } else { "Wi-Fi check-in by name " }, r.get::<String, _>("value")))
         .collect())
 }
+
+/// Mark everyone with a device on the network arrived for this plan. Returns who arrived just now.
+pub async fn arrive_present(pool: &SqlitePool, clients: &[Value], key: &str, now: f64) -> Result<Vec<i64>> {
+    let mut new = Vec::new();
+    for uid in present(pool, clients).await? {
+        if crate::store::arrival(pool, uid, key).await?.is_none() {
+            crate::store::arrive(pool, uid, key, "wifi", now).await?;
+            new.push(uid);
+        }
+    }
+    Ok(new)
+}
