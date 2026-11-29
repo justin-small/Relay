@@ -610,6 +610,11 @@ pub const MESSAGE_SENT: &str = "alerts.message_sent";
 /// `Arc<GearFeed>` provided as `gear.reaper` while the REAPER module is on: the computers it records on, for the network map (`{"devices": [...]}`).
 pub const GEAR_REAPER: &str = "gear.reaper";
 
+// ---------------------------------------------------------------------------------------------------------------- UniFi (#678)
+/// `Arc<GearFeed>` provided as `gear.unifi` while the UniFi module is on: its switches, access points and gateway with their ports, and the clients on the
+/// network with the switch port each is on (`{"devices": [...]}`), for the network map.
+pub const GEAR_UNIFI: &str = "gear.unifi";
+
 // ---------------------------------------------------------------------------------------------------------------- Blackmagic (#670)
 /// `Arc<GearFeed>` provided as `gear.blackmagic` while the Blackmagic module is on: its devices for the network map (`{"devices": [...]}`), and the connectors
 /// and video channels of each device that is connected (`"ports"` and `"channels"`; core's gear registry is the Python app's, so none names a gear id).

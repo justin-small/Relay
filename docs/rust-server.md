@@ -774,6 +774,50 @@ entry "from a ProPresenter slide tag") and `board.widgets.lighting` (the cue but
 function changes, and a TCP server that speaks the Live API (login, list, presses, faders, pushes). The Python tests' scenarios are ported onto them, and the held connections are
 cut to show each comes back by itself.
 
+### UniFi (#678)
+
+`native/modules/unifi` (`relay-module-unifi`) is `app/modules/unifi`: it reads the church's UniFi Network console, read-only, with an API key (and a local user for the
+live event stream): internet health with 30 days of history, the gear's ports, PoE and firmware, Wi-Fi quality, NDI and Dante traffic from the console's flows, its
+change log, and who is on the network (joins, roams, leaves). It depends on `relay-core` only. Settings are Python's (`host`, `port`, `site`, `api_key`, `fingerprint`,
+`username`, `password`, `probe_target`, `poll_s`, `away_s`; `api_key` and `password` are sealed), so an existing `config.json` loads unchanged, and the four admin pages
+(tabs of the core Network page), their script, their styles and the two permissions are Python's, unchanged. The history is in `relay.db`, in the tables Python's migration
+made (the module applies `0001_wan.sql` itself, under the namespace `unifi`, the first time it starts).
+
+| Python | Rust (`modules/unifi/src/`) |
+|---|---|
+| `controller.py` | `controller.rs`: HTTPS to the console through `Host::net()` for the `unifi` class, rustls with the certificate checked against the saved fingerprint on every connection; the client list from v2, then `stat/sta`, then the integration API |
+| `readings.py` | `readings.rs`: pure functions over the console's JSON; everything stays a JSON object, so the page reads exactly what it read |
+| `presence.py` | `presence.rs` |
+| `history.py` | `history.rs`: sqlx over the same two tables, and the TCP probe of the gateway and an outside address |
+| `service.py` | `service.rs`: the poll loop, the parts on their own schedules, the event stream and what the page, health and the network map read |
+| `routes.py`, `__init__.py` | `routes.rs`, `settings.rs`, `lib.rs` |
+
+**What core now offers modules**: the name `gear.unifi` (`relay_core::caps::GEAR_UNIFI`), a `GearFeed` provided while the module is on: its switches, access points and gateway
+and the clients with the switch port each is on. Who is on the network is `unifi.presence` (`PresenceCap`, which the crew module already reads), offered while the module is on.
+
+**The certificate.** Relay never turns verification off silently. With no saved fingerprint the connection is checked against the public roots; when that fails
+because the certificate is not trusted, the page is given its SHA-256 fingerprint (read over a connection that sends nothing), and only an admin's `POST .../trust` with that
+exact fingerprint saves it. A saved fingerprint replaces the roots: the handshake accepts any certificate, still checking its signatures, and the fingerprint is compared before
+a single request is sent, so a different certificate is "changed since it was trusted". The event stream is checked the same way, before the cookie is sent.
+
+**What changed and why.**
+
+- **Health detail is a fixed sentence** ("Reading the UniFi network", "Relay could not read the controller"), not the controller's problem or the client count, because
+  `Health::detail` is a `&'static str`. The page shows the problem and the counts itself.
+- **Not in the trait yet:** the top-bar pill (`Service::pill` builds it, nothing shows it until the trait has `pills`), `network_changed` (a changed network port is picked up by the
+  next poll, up to `poll_s` seconds later), the module's `status` summary and its `test` hook.
+- **A refused connection says the same sentence for every cause** ("Relay could not reach the controller at <host>."): `RouteError` is generic, and Python's `netsock.failure` wording
+  for a route that is down is not carried over.
+- **The public roots are `webpki-roots`**, not the computer's certificate store, as Planning Center's client does; a console with a certificate from a private authority is trusted by
+  its fingerprint.
+- **The event stream stops with the module**: a stop aborts its tasks and then signs the local user out once, so it does not wait on a socket.
+- **The app's UniFi module and this one are both on until the Python one is removed.** Both read the console (read-only), and both sign in as the local user if one is saved.
+
+**Not run against a real console from this Mac.** The fake is a real TLS server on loopback with a fresh self-signed certificate, answering the paths a UCG Max on Network
+10.6.109 answered (values made up), and an event stream that takes the sign-in cookie and sends the frames a test pushes. `test_unifi.py`'s scenarios are ported onto it: cleaning
+what an admin types, the certificate (untrusted, pinned, changed), the three client APIs, presence, the readings over the recorded answers, the history, the admin routes with their
+audit entries, and switching the module off and on while Relay runs.
+
 ### NDI (#658)
 
 `native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It is the

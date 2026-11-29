@@ -1,0 +1,173 @@
+//! The module through its routes and its loops against the fake console (`test_unifi.py`'s "the admin routes", plus the crew's Wi-Fi check-in's side of it, the
+//! live event stream and switching the module off while Relay runs).
+
+mod fake;
+
+use axum::http::StatusCode;
+use fake::{console, rig, until, Console, Rig, KEY, PHONE};
+use relay_core::caps::{GearFeed, PresenceCap, GEAR_UNIFI, PRESENCE};
+use relay_core::HealthState;
+use relay_module_unifi::settings::show_fingerprint;
+use serde_json::{json, Value};
+
+async fn set_up() -> (Rig, Console) {
+    let c = console().await;
+    let r = rig().await;
+    r.start().await;
+    (r, c)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_shows_the_certificate_to_trust_and_trusting_it_starts_the_readings() {
+    let (r, c) = set_up().await;
+    let (status, d, text) = r.put("/api/admin/unifi/settings", json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "probe_target": "127.0.0.1"})).await;
+    assert_eq!((status.as_u16(), &d["level"], &d["untrusted"]), (200, &json!("warn"), &json!(show_fingerprint(&c.fp))), "saving shows the certificate to trust");
+    assert!(!text.contains(KEY), "the key is never sent back");
+    assert_eq!(r.saved()["api_key"], json!(KEY), "and it is what was saved, for the store to seal");
+    assert_eq!(r.get("/api/admin/unifi").await.1["settings"]["api_key_set"], json!(true));
+    assert_eq!(r.post("/api/admin/unifi/trust", json!({"fingerprint": "AB".repeat(32)})).await.0, StatusCode::CONFLICT, "trusting another certificate is refused");
+    assert_eq!(r.post("/api/admin/unifi/trust", json!({})).await.0, StatusCode::CONFLICT, "so is trusting none");
+    let (_, d, _) = r.post("/api/admin/unifi/trust", json!({"fingerprint": d["untrusted"]})).await;
+    assert!(matches!(d["level"].as_str(), Some("ok" | "warn")), "trusted and reading: {}", d["detail"]);
+    assert_eq!((&d["api"], d["clients"].as_array().map(Vec::len)), (&json!("v2"), Some(3)));
+    assert_eq!(r.saved()["fingerprint"], json!(c.fp), "the trusted certificate is kept");
+
+    let (_, d, _) = r.post("/api/admin/unifi/refresh", json!({})).await;
+    let mut parts: Vec<&String> = d["part_at"].as_object().unwrap().keys().collect();
+    parts.sort();
+    assert_eq!(parts, ["av", "changes", "fold", "gear", "internet", "neighbours", "speedtests"], "everything read: {}", d["part_problems"]);
+    assert_eq!((d["changes"].as_array().map(Vec::len), &d["signins"]), (Some(1), &json!(1)), "the change log hides sign-ins and counts them");
+    assert!(d["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("100 Mbps")), "warnings reach the page");
+    assert_eq!(d["gear"][0]["kind"], json!("gateway"));
+    assert_eq!(d["av"]["flows"], json!(3));
+    let who = d["clients"].as_array().unwrap().iter().find(|x| x["mac"] == json!(PHONE)).unwrap();
+    assert_eq!((&who["where"], &who["name"]), (&json!("U7 Pro XG · Church"), &json!("Pat's iPhone")), "where a phone is");
+    let tv = d["clients"].as_array().unwrap().iter().find(|x| x["mac"] == json!(fake::TV)).unwrap();
+    assert_eq!(tv["where"], json!("Booth switch port 2"), "where a wired client is");
+
+    let pills = r.service().pill();
+    assert!(pills.iter().any(|p| p["id"] == json!("unifi-internet") && p["href"] == json!("#network/unifi")), "the internet pill is on the top bar: {pills:?}");
+    let h = r.get("/api/admin/unifi/history?hours=24").await.1;
+    assert!(h["rows"].is_array() && h["peaks"].is_object() && h["hours"] == json!(24.0), "history answers: {h}");
+    assert_eq!(r.get("/api/admin/unifi/history?hours=9999").await.1["hours"], json!(720.0), "up to 30 days");
+    assert_eq!(r.get("/api/admin/unifi/history?hours=lots").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(h["rows"].as_array().unwrap().len(), 1, "the minute just read");
+    assert_eq!(r.health().state, HealthState::Warn, "a port to look at is a warning");
+
+    r.as_role("viewer");
+    assert_eq!(r.get("/api/admin/unifi").await.0, StatusCode::OK, "a viewer reads the page");
+    assert_eq!(r.put("/api/admin/unifi/settings", json!({"poll_s": 20})).await.0, StatusCode::FORBIDDEN, "a viewer cannot change it");
+    assert_eq!(r.post("/api/admin/unifi/check", json!({})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.post("/api/admin/unifi/refresh", json!({})).await.0, StatusCode::OK, "but can refresh");
+    r.as_role("admin");
+
+    let (_, d, text) = r.put("/api/admin/unifi/settings", json!({"username": "relay-ro", "password": "local-pass"})).await;
+    assert!(!text.contains("local-pass") && d["settings"]["password_set"] == json!(true), "the local user's password is never sent back");
+    let (_, d, _) = r.put("/api/admin/unifi/settings", json!({"host": "https://192.168.1.1/x"})).await;
+    assert_eq!(d["settings"]["fingerprint"], json!(""), "a new address forgets the trusted certificate");
+    assert_eq!(r.put("/api/admin/unifi/settings", json!({"host": "not a host!"})).await.0, StatusCode::BAD_REQUEST, "an address that is not one is refused");
+    r.put("/api/admin/unifi/settings", json!({"host": "127.0.0.1"})).await;
+    let (_, d, _) = r.post("/api/admin/unifi/trust", json!({"fingerprint": show_fingerprint(&c.fp)})).await;
+    assert_eq!(d["api"], json!("v2"), "trusted again");
+    let (_, d, _) = r.send(axum::http::Method::DELETE, "/api/admin/unifi/trust", None).await;
+    assert_eq!(d["untrusted"], json!(show_fingerprint(&c.fp)), "no longer trusted: the certificate is offered again");
+    assert_eq!(r.put("/api/admin/unifi/settings", json!({"clear_user": true})).await.1["settings"]["password_set"], json!(false), "the local user can be removed");
+
+    let actions: Vec<String> = r.notes().into_iter().map(|n| n.0).collect();
+    for want in ["unifi.key", "unifi.controller", "unifi.trust", "unifi.untrust", "unifi.user"] {
+        assert!(actions.iter().any(|a| a == want), "{want} was written to the audit log: {actions:?}");
+    }
+    let trust = r.notes().into_iter().find(|n| n.0 == "unifi.trust").unwrap();
+    assert_eq!((trust.2.as_str(), &trust.3), ("127.0.0.1", &Some(json!({"fingerprint": &c.fp[..16]}))), "what the trust entry names");
+    assert!(r.notes().iter().all(|n| !format!("{n:?}").contains(KEY)), "the key is never in the audit log");
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_is_on_the_network_is_offered_to_the_crew_only_while_the_module_is_on() {
+    let (r, c) = set_up().await;
+    assert!(r.host.using::<PresenceCap>(PRESENCE).is_some() && r.host.using::<GearFeed>(GEAR_UNIFI).is_some(), "offered while on");
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "fingerprint": c.fp, "probe_target": "127.0.0.1"}));
+    r.service().check().await;
+    let wifi = r.host.using::<PresenceCap>(PRESENCE).unwrap();
+    assert_eq!(wifi.0.online().len(), 3, "the crew page reads who is on");
+    r.service().set_client(PHONE, "ip", json!("192.168.1.20"));
+    assert_eq!(wifi.0.by_ip("192.168.1.20").unwrap()["name"], json!("Pat's iPhone"), "'this is my phone' by address");
+    r.service().extras(true).await;
+    let feed = r.host.using::<GearFeed>(GEAR_UNIFI).unwrap();
+    let devices = (feed.0)().unwrap()["devices"].clone();
+    let sw = devices.as_array().unwrap().iter().find(|d| d["mac"] == json!(fake::SW)).unwrap();
+    assert_eq!((&sw["kind"], &sw["uplink_mac"], &sw["uplink_port"], &sw["poe_budget_w"]), (&json!("switch"), &json!(fake::GW), &json!(4), &Value::Null), "the gear for the network map");
+    let tv = devices.as_array().unwrap().iter().find(|d| d["mac"] == json!(fake::TV)).unwrap();
+    assert_eq!((&tv["uplink_mac"], &tv["uplink_port"], &tv["speed"], &tv["ndi"], &tv["dante"]), (&json!(fake::SW), &json!(2), &json!(100.0), &json!(false), &json!(false)), "a client with its switch and port, and the traffic flows' verdict");
+    let cam = devices.as_array().unwrap().iter().find(|d| d["mac"] == json!(fake::CAM)).unwrap();
+    assert_eq!((&cam["ndi"], &cam["identified_by"]), (&json!(true), &json!(["traffic flows"])), "NDI by the flows");
+
+    r.stop().await;
+    assert!(r.host.using::<PresenceCap>(PRESENCE).is_none() && r.host.using::<GearFeed>(GEAR_UNIFI).is_none(), "withdrawn when switched off");
+    assert_eq!(r.service().online().len(), 0, "and nothing is remembered");
+    let before = c.seen().len();
+    r.start().await;
+    assert!(until(3.0, || c.seen().len() > before).await, "switched on again, it reads again");
+    r.stop().await;
+    let after = c.seen().len();
+    // allow-sleep: shows that nothing more is sent once the module is off
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(c.seen().len(), after, "off: it sends nothing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_live_event_stream_signs_in_holds_a_connection_and_polls_when_a_client_changes() {
+    let (r, c) = set_up().await;
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "fingerprint": c.fp, "username": "relay-ro", "password": "local-pass", "probe_target": "127.0.0.1"}));
+    r.service().poke();
+    assert!(until(5.0, || r.service().snapshot()["stream"]["state"] == json!("live")).await, "the stream is live: {}", r.service().snapshot()["stream"]);
+    assert_eq!(c.state.stream_cookies.lock().unwrap().as_slice(), ["TOKEN=abc"], "it signed in and opened the stream with the session cookie");
+    let polls = || c.seen().iter().filter(|(_, p)| p.contains("clients/active")).count();
+    let before = polls();
+    c.push(&json!({"meta": {"message": "sta:sync"}}).to_string());
+    c.push("not json");
+    c.push(&json!({"meta": {"message": "something:else"}}).to_string());
+    assert!(until(5.0, || polls() > before).await, "a client event polls at once");
+    assert_eq!(r.service().snapshot()["stream"]["events"], json!(1), "only the client events are counted");
+    r.stop().await;
+    assert!(until(3.0, || *c.state.logouts.lock().unwrap() >= 1).await, "switching the module off signs the local user out");
+    assert_eq!(r.service().snapshot()["stream"]["state"], json!("off"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_local_user_is_said_and_retried() {
+    let (r, c) = set_up().await;
+    *c.state.login_ok.lock().unwrap() = false;
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "fingerprint": c.fp, "username": "relay-ro", "password": "wrong", "probe_target": "127.0.0.1"}));
+    r.service().poke();
+    assert!(until(5.0, || r.service().snapshot()["stream"]["state"] == json!("error")).await);
+    let s = r.service().snapshot()["stream"].clone();
+    assert!(s["detail"].as_str().unwrap().contains("refused the local user"), "{s}");
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_says_what_is_wrong_in_a_sentence() {
+    let (r, c) = set_up().await;
+    assert_eq!((r.health().state, r.service().health().0), (HealthState::Idle, "idle"), "nothing saved: not set up");
+    assert!(r.service().health().1.starts_with("Not set up"));
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "probe_target": "127.0.0.1"}));
+    r.service().check().await;
+    assert_eq!(r.service().health(), ("warn", "Waiting for an admin to trust the controller's certificate.".to_owned()));
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": "wrong", "fingerprint": c.fp}));
+    r.service().check().await;
+    let (level, detail) = r.service().health();
+    assert_eq!(level, "error");
+    assert!(detail.contains("API key"), "{detail}");
+    assert_eq!(r.health().state, HealthState::Error);
+    r.save(json!({"host": "127.0.0.1", "port": 1, "api_key": KEY}));
+    r.service().check().await;
+    assert!(r.service().health().1.starts_with("Relay could not reach the controller"));
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "fingerprint": c.fp, "probe_target": "127.0.0.1"}));
+    r.service().check().await;
+    assert_eq!(r.service().health().0, "ok");
+    assert_eq!(r.service().health().1, "Reading Default: 3 clients online");
+    assert_eq!(r.health().state, HealthState::Ok);
+    r.stop().await;
+}
