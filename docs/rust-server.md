@@ -99,10 +99,12 @@ What it needed from core, now there:
 | `plan.rundown_now` (`RundownNow`), `LinkTrack.team`, `times`, `zone` | the plan on the page, who serves today, when a call time is due |
 | `core.capture` (`CaptureCap`) | whether capture is running and the "No sound?" walk, asked of the app while the engine is still there (`GET /api/internal/front/capture`) |
 | `unifi.presence` (`PresenceCap`) | who is on the network, for Wi-Fi check-in; offered by a network-controller module once one is in Rust |
+| `devices.part.<kind>` (`DevicePart`) | a module's part of a phone, for core's phones list (Crew: Wi-Fi check-in, paging) |
 | `crew.notify` (`CrewNotify`) | another module notifies chosen accounts (the audio mixers' watchdog, #150) |
 
-Not here: a named schedule that a plan's service times add to (`plan_times`) is not expanded, and Crew's registration of a part with core's phones list
-(`describe_core`) is not shown on that list.
+Crew provides its two phone parts (`crew_checkin`, `crew_push`) as `devices.part.<kind>` (`DevicePart`: label, table, `describe`); core's phones list
+(`/api/admin/phones`, not yet in Rust) reads them with `using_all`. A named schedule that a plan's service times
+add to (`plan_times`) is expanded for call times from the `plan` capability's `times`.
 
 ### Admin pages (#719)
 
@@ -287,7 +289,7 @@ handler; `AUDIT_ROUTES` stays in Python until the routes it names are ported.
 
 **Not here.** First-run setup (`/admin/setup`, `/admin/import`) stays with Python: it stores the OpenAI key as a sealed secret, which
 is #656. The pages (`/admin`, `/home`, the sign-in form) arrive with the settings and modules they list. Preferences are read (for `/me`)
-but written by Python. Phones (`/api/admin/phones`) wait for the modules that hold a phone's other parts.
+but written by Python. Phones (`/api/admin/phones*`, `/api/admin/me/phones*`) are built (`accounts/phones.rs`, `relay-auth` `Phone`) and read each module's `devices.part.<kind>`, but are served only with `RELAY_RUST_PHONES` set: a part held by a Python module (the intercom) cannot be described from here yet.
 
 **The check.** `native/relay-auth/tests/auth.rs` (the rules of `test_users.py` and `test_audit.py`, a database the Python server made in
 `tests/fixtures/python-made.db`, scrypt and argon2id) and `native/relay-server/tests/accounts.rs` (the routes of `test_auth.py`). The

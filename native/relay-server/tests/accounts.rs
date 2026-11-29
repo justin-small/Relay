@@ -451,3 +451,65 @@ async fn a_token_owner_revokes_anyones_token_and_the_audit_page_is_for_admins() 
     assert_eq!(s.get("/api/admin/audit?who=system", &adm).await.json()["entries"].as_array().unwrap().len(), 0);
     assert_eq!(s.get("/api/admin/audit?q=ci&days=1", &adm).await.json()["entries"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be_renamed_merged_and_forgotten() {
+    use relay_core::caps::{DevicePart, DEVICE_PART_PREFIX};
+    use relay_core::{Host, Shutdown};
+    let mut s = site("phones").await;
+    s.router = routes(s.acc.clone()).merge(relay_server::accounts::phone_routes(s.acc.clone()));
+    let host = Host::new(Shutdown::new());
+    s.acc.set_host(host.clone());
+    s.user("boss", "owner", false).await;
+    s.user("fran", "operator", false).await;
+    let boss = s.sign_in("boss").await;
+    let fran = s.sign_in("fran").await;
+    for name in ["Booth iPad", "Stage iPad"] {
+        assert_eq!(s.api(Method::POST, "/api/admin/trusted-devices", &boss, json!({"name": name})).await.status, StatusCode::OK);
+    }
+    host.provide(
+        "crew",
+        &format!("{DEVICE_PART_PREFIX}crew_checkin"),
+        Arc::new(DevicePart {
+            kind: "crew_checkin".into(),
+            label: "Wi-Fi check-in".into(),
+            table: "crew_devices".into(),
+            describe: Box::new(|id| Box::pin(async move { if id == 1 { vec!["Wi-Fi check-in by name booth".to_owned()] } else { Vec::new() } })),
+        }),
+    );
+
+    let all = s.get("/api/admin/phones", &boss).await.json();
+    let phones = all["phones"].as_array().unwrap();
+    assert_eq!(phones.len(), 2);
+    let first = phones.iter().find(|p| p["name"] == "Booth iPad").unwrap();
+    assert_eq!((first["user"].clone(), first["ref"].clone()), (json!("boss"), json!(format!("device:relay:{}", first["id"]))));
+    let kinds = |p: &Value| p["parts"].as_array().unwrap().iter().map(|x| x["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(kinds(first), vec!["signin", "crew_checkin"], "its sign-in trust, then what the module describes");
+    assert_eq!(first["parts"][1]["detail"], json!(["Wi-Fi check-in by name booth"]));
+    assert_eq!(kinds(phones.iter().find(|p| p["name"] == "Stage iPad").unwrap()), vec!["signin"]);
+    assert_eq!(s.get("/api/admin/phones", &fran).await.status, StatusCode::FORBIDDEN, "an operator cannot see everyone's phones");
+    assert_eq!(s.get("/api/admin/me/phones", &fran).await.json(), json!({"phones": []}));
+    assert_eq!(s.get("/api/admin/me/phones", &boss).await.json()["phones"].as_array().unwrap().len(), 2, "one's own");
+
+    let (a, b) = (first["id"].as_i64().unwrap(), phones.iter().find(|p| p["name"] == "Stage iPad").unwrap()["id"].as_i64().unwrap());
+    let (sr, br) = (&s, &boss);
+    let put = |id: i64, name: &'static str| async move { sr.api(Method::PUT, &format!("/api/admin/phones/{id}"), br, json!({"name": name})).await };
+    assert_eq!(put(a, "   ").await.json(), json!({"detail": "Give the phone a name."}));
+    assert_eq!(put(999, "Nope").await.status, StatusCode::NOT_FOUND);
+    let renamed = put(a, "  Main   booth ").await.json();
+    assert!(renamed["phones"].as_array().unwrap().iter().any(|p| p["name"] == "Main booth"));
+
+    let merge = |id: i64, body: Value| async move { sr.api(Method::POST, &format!("/api/admin/phones/{id}/merge"), br, body).await };
+    assert_eq!(merge(a, json!({})).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(merge(a, json!({"into": a})).await.json(), json!({"detail": "Choose another phone to join it with."}));
+    let joined = merge(b, json!({"into": a})).await.json();
+    assert_eq!(joined["phones"].as_array().unwrap().len(), 1, "the other went into the keeper");
+    assert_eq!(kinds(&joined["phones"][0]).iter().filter(|k| *k == "signin").count(), 1);
+
+    let gone = s.api(Method::DELETE, &format!("/api/admin/me/phones/{a}"), &fran, json!({})).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "nobody forgets another person's phone");
+    assert_eq!(s.api(Method::DELETE, &format!("/api/admin/phones/{a}"), &boss, json!({})).await.json(), json!({"phones": []}));
+    assert!(s.auth.list_devices().await.unwrap().is_empty(), "its sign-in trust went with it");
+    let log = s.auth.search_audit(relay_auth::Search { kind: Some("phone"), ..Default::default() }).await.unwrap();
+    assert!(log.entries.iter().any(|e| e.action == "phone.revoke" && e.target == "Main booth"), "forgetting is in the audit log");
+}

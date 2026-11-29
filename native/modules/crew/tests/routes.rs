@@ -309,6 +309,17 @@ async fn devices_are_parts_of_core_devices_and_belong_to_one_person() {
     let core: (String, String) = sqlx::query_as("select d.name, d.platform from devices d join crew_devices c on c.device_id = d.id").fetch_one(&r.pool).await.unwrap();
     assert_eq!(core, ("Ben's phone".to_owned(), "ios".to_owned()), "a core device was made for it, named for the phone");
 
+    // Core's phones list asks each part what it holds on a device.
+    let core_id: i64 = sqlx::query_scalar("select id from devices").fetch_one(&r.pool).await.unwrap();
+    let parts = r.host.using_all::<relay_core::caps::DevicePart>(relay_core::caps::DEVICE_PART_PREFIX);
+    let mut kinds: Vec<_> = parts.iter().map(|(k, p)| (k.clone(), p.label.clone(), p.table.clone())).collect();
+    kinds.sort();
+    assert_eq!(kinds, vec![("crew_checkin".into(), "Wi-Fi check-in".into(), "crew_devices".into()), ("crew_push".into(), "Crew notifications".into(), "crew_push_subs".into())]);
+    let checkin = parts.iter().find(|(k, _)| k == "crew_checkin").unwrap();
+    assert_eq!((checkin.1.describe)(core_id).await, vec!["Wi-Fi check-in by address 3c:22:fb:5e:90:40".to_owned()]);
+    let push = parts.iter().find(|(k, _)| k == "crew_push").unwrap();
+    assert!((push.1.describe)(core_id).await.is_empty(), "no push page on that device");
+
     for (payload, want) in [
         (json!({"kind": "mac", "value": "3c:22:fb:5e:90:40"}), "That device is already yours."),
         (json!({"kind": "mac", "value": "nope"}), "That is not a MAC address. It looks like 3c:22:fb:5e:90:40."),
@@ -635,7 +646,7 @@ fn a_fixed_call_time_is_that_clock_time_on_that_weekday_in_the_plans_zone() {
 
     // A rule aimed at a named schedule pages before each window of it that starts today, in Relay's zone.
     let schedules = json!([{"id": "abc", "name": "Sunday", "enabled": true, "windows": [{"repeat": "weekly", "days": [0], "start_time": "09:00", "stop_time": "11:00"}]}]);
-    let before = |schedules: &Value, now: f64| relay_module_crew::calltimes::occasions_on(&named, &tracks, now, "America/New_York", schedules, "America/New_York");
+    let before = |schedules: &Value, now: f64| relay_module_crew::calltimes::occasions_on(&named, &tracks, now, "America/New_York", schedules, "America/New_York", None);
     let got = before(&schedules, sunday_noon_utc);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].at, 1_795_959_000.0, "09:00 in New York is 14:00 UTC; 30 minutes before is 13:30");
@@ -645,6 +656,15 @@ fn a_fixed_call_time_is_that_clock_time_on_that_weekday_in_the_plans_zone() {
     assert!(before(&off, sunday_noon_utc).is_empty(), "a schedule that is off goes quiet rather than fire at the wrong time");
     let once = json!([{"id": "abc", "name": "Special", "enabled": true, "windows": [{"repeat": "once", "start_date": "2026-11-29", "start_time": "19:00", "stop_time": "20:00"}]}]);
     assert_eq!(before(&once, sunday_noon_utc)[0].at, 1_795_959_000.0 + 10.0 * 3600.0, "a one-off date, 19:00 in New York");
+
+    // A schedule that adds the plan's service times is open `plan_before` minutes ahead of each one that starts today.
+    let by_plan = json!([{"id": "abc", "name": "Services", "enabled": true, "windows": [], "plan_times": true, "plan_before": 30, "plan_after": 120}]);
+    let service = 1_795_963_800_i64; // 09:30 in New York
+    let times = move |from: i64, to: i64| [service, service + 86_400].into_iter().filter(|t| (from..to).contains(t)).collect::<Vec<i64>>();
+    let planned = relay_module_crew::calltimes::occasions_on(&named, &tracks, sunday_noon_utc, "America/New_York", &by_plan, "America/New_York", Some(&times));
+    assert_eq!(planned.len(), 1, "tomorrow's service is not today's");
+    assert_eq!(planned[0].at, service as f64 - 30.0 * 60.0 - 30.0 * 60.0, "30 minutes before the window that opens 30 minutes before the service");
+    assert!(relay_module_crew::calltimes::occasions_on(&named, &tracks, sunday_noon_utc, "America/New_York", &by_plan, "America/New_York", None).is_empty(), "no plan, no plan windows");
 }
 
 const CHAT: &str = "crew.use,crew.chat";

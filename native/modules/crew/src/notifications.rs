@@ -346,3 +346,12 @@ pub async fn tick(pool: &SqlitePool, key: &Arc<crate::webpush::VapidKey>, sender
     }
     Ok(due.len())
 }
+
+/// The kind of device part paging holds (`notifications.PART`).
+pub const PART: &str = "crew_push";
+
+/// What paging holds for a core device, for the phones list.
+pub async fn describe_core(pool: &SqlitePool, core_id: i64) -> Result<Vec<String>> {
+    let n: i64 = sqlx::query_scalar("select count(*) from crew_push_subs where device_id = ?").bind(core_id).fetch_one(pool).await?;
+    Ok(if n > 0 { vec!["Crew notifications on this browser".to_owned()] } else { Vec::new() })
+}

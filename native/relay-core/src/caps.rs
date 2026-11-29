@@ -64,6 +64,20 @@ pub type NotifyFn = dyn Fn(String, Vec<i64>) -> BoxFuture<'static, Option<i64>> 
 
 pub struct CrewNotify(pub Box<NotifyFn>);
 
+/// `Arc<DevicePart>` provided as `devices.part.<kind>` while its module is on: a part a module holds of a core device (a phone), for the phones list
+/// (`app/devices.py` `register`). `describe` gives short sentences for what the part holds on that device, empty for none.
+pub const DEVICE_PART_PREFIX: &str = "devices.part.";
+
+pub type DescribeFn = dyn Fn(i64) -> BoxFuture<'static, Vec<String>> + Send + Sync;
+
+pub struct DevicePart {
+    pub kind: String,
+    pub label: String,
+    /// The module's table whose `device_id` column names the part's device.
+    pub table: String,
+    pub describe: Box<DescribeFn>,
+}
+
 /// `Arc<SecretsCap>`: the machine's key for what a module keeps sealed in relay.db (`secretbox.seal` and `unseal`), bound to a purpose so a value cannot be
 /// moved to another field.
 pub const SECRETS: &str = "core.secrets";
