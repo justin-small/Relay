@@ -2,8 +2,8 @@
 //!
 //! The deciding is `relay-ndi`'s `Watcher` (a fault must last the hold time before it is raised, and be gone for a few seconds before it is
 //! cleared). This holds a low-bandwidth receiver for each watched source, asks the service what is wrong with each about every two seconds, and
-//! keeps what is raised for the page. A problem is logged; the stage alert button the Python module flashed has no Rust capability yet (alerts
-//! live in `relay-show`, which a module cannot depend on), so it is left until the modules that raise alerts are ported (#661).
+//! keeps what is raised for the page. A problem is logged, and the first one in a quiet moment flashes the operator's stage alert button named
+//! "NDI" (if they made one) through core's alert buttons; the button stops when the last problem clears.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -26,7 +26,12 @@ pub trait Ctx {
     /// Whether the named schedule is open now.
     fn in_service(&self, schedule: &str) -> bool;
     fn changed(&self);
+    /// Flash (`on`, with the sentence that raised it) or stop the stage alert button named "NDI". The default does nothing.
+    fn stage(&self, _why: &str, _on: bool) {}
 }
+
+/// The stage alert button's name.
+pub const STAGE_BUTTON: &str = "NDI";
 
 pub struct Watch {
     watcher: Mutex<Watcher>,
@@ -90,16 +95,25 @@ impl Watch {
         }
         drop((w, leases));
         if !events.is_empty() {
-            Self::settle(&events);
+            let active = self.watcher.lock().map_or(0, |w| w.active().len());
+            Self::settle(&events, active, ctx);
             ctx.changed();
         }
     }
 
-    fn settle(events: &[Event]) {
+    /// Log what was raised and move the stage alert: the first problem in a quiet moment flashes it, the last one clearing stops it.
+    fn settle(events: &[Event], active: usize, ctx: &dyn Ctx) {
+        let raised: Vec<&String> = events.iter().filter_map(|e| if let Event::Raised { why, .. } = e { Some(why) } else { None }).collect();
+        let cleared = events.iter().any(|e| matches!(e, Event::Cleared { .. }));
         for e in events {
             if let Event::Raised { source, why, .. } = e {
                 tracing::warn!("NDI source {source}: {why}");
             }
+        }
+        if !raised.is_empty() && active == raised.len() {
+            ctx.stage(raised[0], true);
+        } else if cleared && active == 0 {
+            ctx.stage("", false);
         }
     }
 

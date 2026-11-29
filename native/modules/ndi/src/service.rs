@@ -15,7 +15,7 @@ use relay_core::{AppError, ErrorCode, Health, HealthState, Host, Net};
 use serde_json::{json, Value};
 
 use crate::discovery::{self, Found};
-use crate::settings::{self, split_server};
+use crate::settings::{self, split_server, squeeze};
 use crate::analysis::{self, Analyzer};
 use crate::pool::{Changes, Lease, Pool, LOW};
 use crate::bus::{Driver, Guard};
@@ -58,6 +58,11 @@ pub struct Service {
     settings: Arc<Mutex<Value>>,
     seen: Mutex<BTreeMap<String, Seen>>,
     servers: Mutex<Vec<Value>>,
+    bridge_status: Mutex<Value>,
+    /// Outputs other modules registered (`ndi.register_output`), by NDI name.
+    foreign: Mutex<HashMap<String, Arc<dyn crate::outputs::Sink>>>,
+    /// The settings the NDI runtime started with; `None` until it has (a change after that needs a restart).
+    applied: Mutex<Option<Value>>,
     pub changes: Arc<Changes>,
     pool: Arc<Pool>,
     analysis: Arc<Analyzer>,
@@ -120,6 +125,15 @@ impl Service {
                 let host = host.clone();
                 move || local_clock(&host)
             }),
+            cameras: Arc::new({
+                let host = host.clone();
+                move || host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map(|t| t.0.cameras()).unwrap_or_default()
+            }),
+            service_start: Arc::new({
+                let host = host.clone();
+                move || host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).and_then(|p| (p.starts_at)())
+            }),
+            now: Arc::new(now_secs),
         });
         let kept = Arc::clone(&maker);
         let tests = Tests::new(testpatterns::Deps {
@@ -182,6 +196,9 @@ impl Service {
             router: Mutex::default(),
             seen: Mutex::default(),
             servers: Mutex::default(),
+            bridge_status: Mutex::new(json!({})),
+            foreign: Mutex::default(),
+            applied: Mutex::default(),
             running: AtomicBool::new(false),
             scanning: AtomicBool::new(false),
             last_scan: Mutex::new(0.0),
@@ -208,6 +225,9 @@ impl Service {
         let folder = relay_core::paths::state_dir().join("ndi");
         if std::fs::create_dir_all(&folder).is_ok() {
             let cfg = settings::sdk_config(&self.settings());
+            if let Ok(mut a) = self.applied.lock() {
+                *a = Some(settings::sdk_keys(&self.settings()));
+            }
             let _ = std::fs::write(folder.join("ndi-config.v1.json"), serde_json::to_vec_pretty(&cfg).unwrap_or_default());
             if std::env::var_os("NDI_CONFIG_DIR").is_none() {
                 // SAFETY: set once at module start, before any thread reads it through the NDI runtime, which is not loaded yet.
@@ -291,6 +311,9 @@ impl Service {
         }
         if let Ok(mut s) = self.servers.lock() {
             s.clear();
+        }
+        if let Ok(mut b) = self.bridge_status.lock() {
+            *b = json!({});
         }
         self.bump();
     }
@@ -383,6 +406,11 @@ impl Service {
     }
 
     /// The Schedules page's schedules, for the watch card's "Only during" list: `[{"ref", "name"}]`.
+    /// Whether the Schedules page has a schedule `named` (a ref or an id).
+    pub fn schedule_exists(&self, named: &str) -> bool {
+        self.host.settings("schedules").is_some_and(|all| relay_core::schedules::find(&all, named).is_some())
+    }
+
     fn named_schedules(&self) -> Value {
         let all = self.host.settings("schedules").filter(Value::is_array).unwrap_or_else(|| json!([]));
         json!(all.as_array().into_iter().flatten().filter(|s| s["enabled"] == true).map(|s| json!({"ref": format!("schedule:relay:{}", s["id"].as_str().unwrap_or("")), "name": s["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| relay_core::schedules::summary(s), str::to_owned)})).collect::<Vec<_>>())
@@ -431,7 +459,7 @@ impl Service {
             .map(|s| json!({"key": format!("src:{}", s["name"].as_str().unwrap_or("")), "kind": "video", "direction": "source",
                             "gear_name": if s["source"].as_str().is_some_and(|x| !x.is_empty()) { s["source"].clone() } else { s["name"].clone() }}))
             .collect();
-        found.extend(self.tests.names().into_iter().chain(self.pages.names()).map(|n| json!({"key": format!("out:{n}"), "kind": "video", "direction": "destination", "gear_name": n})));
+        found.extend(self.tests.names().into_iter().chain(self.pages.names()).chain(self.foreign.lock().map(|f| f.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()).map(|n| json!({"key": format!("out:{n}"), "kind": "video", "direction": "destination", "gear_name": n})));
         found.extend(self.settings()["router_outputs"].as_array().into_iter().flatten().map(|r| {
             json!({"key": format!("route:{}", r["id"].as_str().unwrap_or("")), "kind": "video", "direction": "destination", "gear_name": router::ndi_name(r["name"].as_str().unwrap_or(""))})
         }));
@@ -560,6 +588,7 @@ impl Service {
     fn senders(&self) -> Vec<String> {
         let mut v = self.pages.names();
         v.extend(self.tests.names());
+        v.extend(self.foreign.lock().map(|f| f.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
         v.sort();
         v
     }
@@ -570,6 +599,56 @@ impl Service {
 
     pub fn close_viewer(&self, feed: &Arc<crate::viewer::Feed>) {
         self.viewers.close(feed);
+    }
+
+    /// Receive `source`'s pictures for another module (`ndi.subscribe`). `None` while not running or when it cannot be received.
+    pub fn hook_subscribe(&self, source: &str, on_frame: relay_core::ndi::OnFrame) -> Option<relay_core::ndi::Unsubscribe> {
+        if !self.running() {
+            return None;
+        }
+        let cb: crate::pool::OnVideo = Arc::new(move |v: &relay_ndi::recv::Video| {
+            on_frame(&relay_core::ndi::NdiFrame { width: v.width, height: v.height, fps: v.fps, fourcc: v.fourcc, data: &v.data });
+        });
+        let lease = self.pool.acquire(source, false, cb, None)?;
+        Some(Box::new(move || drop(lease)))
+    }
+
+    /// An NDI source for another module to send to (`ndi.register_output`).
+    pub fn hook_output(self: &Arc<Self>, name: &str, width: u32, height: u32, fps: f64) -> Option<Arc<dyn relay_core::ndi::NdiOutput>> {
+        let name = squeeze(name).chars().take(80).collect::<String>();
+        if !self.running() || name.is_empty() || self.senders().contains(&name) {
+            return None;
+        }
+        let sink = self.maker.sink(&name, width as usize, height as usize, fps)?;
+        self.foreign.lock().ok()?.insert(name.clone(), Arc::clone(&sink));
+        self.bump();
+        let me = Arc::clone(self);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let again = Arc::clone(&me);
+            rt.spawn(async move { again.report_channels().await });
+        }
+        Some(Arc::new(crate::hooks::Output { service: Arc::downgrade(&me), name, sink, closed: std::sync::atomic::AtomicBool::new(false) }))
+    }
+
+    /// A registered output was closed.
+    pub(crate) async fn output_closed(&self, name: &str) {
+        let had = self.foreign.lock().ok().and_then(|mut f| f.remove(name)).is_some();
+        if had {
+            self.bump();
+            self.report_channels().await;
+        }
+    }
+
+    /// What the board widgets of NDI show now.
+    pub fn board_data(&self, items: &[Value]) -> Value {
+        let sources = if self.running() { self.sources() } else { Vec::new() };
+        let cameras = self.host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map(|t| t.0.cameras()).unwrap_or_default();
+        crate::widgets::data(items, &sources, &self.settings()["tally"], &cameras)
+    }
+
+    /// The saved multiview with this id.
+    pub fn multiview(&self, id: &str) -> Option<Value> {
+        self.multiviews.get(id)
     }
 
     pub fn open_multiview(&self, id: &str) -> Option<Arc<crate::multiview::Compositor>> {
@@ -665,6 +744,7 @@ impl Service {
         let mdns = s["mdns"].as_bool().unwrap_or(true);
         let mut found = if mdns { discovery::visible(discovery::scan(&self.net, 2.5, &extra).await, &groups) } else { Vec::new() };
         let checked = self.check_servers(&servers).await;
+        self.check_bridge().await;
         let reported = if !servers.is_empty() || !mdns { tokio::task::spawn_blocking(find_via_sdk).await.unwrap_or_default() } else { Vec::new() };
         self.scanning.store(false, Ordering::SeqCst);
         self.via_server.store(reported.len() as u64, Ordering::SeqCst);
@@ -713,7 +793,6 @@ impl Service {
     /// Every source seen, offline ones too, ordered by machine then source name.
     pub fn sources(&self) -> Vec<Value> {
         let bridge: Vec<Value> = self.settings()["bridge"].as_array().cloned().unwrap_or_default();
-        let _ = bridge;
         let users = self.pool.counts();
         let Ok(seen) = self.seen.lock() else { return Vec::new() };
         let mut out: Vec<Value> = seen
@@ -726,7 +805,7 @@ impl Service {
                 json!({"name": f.name, "machine": f.machine, "source": f.source, "host": f.host, "address": f.address, "port": f.port, "groups": f.groups,
                        "converter": f.converter.as_ref().map(|c| json!({"name": c.name, "source": c.source, "source_ip": c.source_ip})),
                        "width": width, "height": height, "fps": fps, "audio_only": r.audio_only || self.analysis.audio_only(&f.name), "online": r.missed < GONE_AFTER,
-                       "listeners": users.get(&f.name).copied().unwrap_or(0), "via_bridge": Value::Null, "audio_channels": self.analysis.audio_channels(&f.name), "health": health.0, "health_why": health.1})
+                       "listeners": users.get(&f.name).copied().unwrap_or(0), "via_bridge": crate::bridge::via(&f.address, &bridge), "audio_channels": self.analysis.audio_channels(&f.name), "health": health.0, "health_why": health.1})
             })
             .collect();
         out.sort_by_key(|v| (v["machine"].as_str().unwrap_or("").to_lowercase(), v["source"].as_str().unwrap_or("").to_lowercase()));
@@ -740,7 +819,25 @@ impl Service {
                "running": self.running(), "scanning": self.scanning.load(Ordering::SeqCst), "last_scan": self.last_scan.lock().map(|l| *l).unwrap_or(0.0),
                "sources": self.sources(), "settings": self.settings(), "servers": self.servers.lock().map(|s| s.clone()).unwrap_or_default(),
                "via_server": self.via_server.load(Ordering::SeqCst), "watch": self.watch.snapshot(&self.settings()["watch"], &self.auto_names()),
-               "schedules": self.named_schedules(), "outputs": self.senders(), "pages": self.pages.status(), "tests": self.tests.status(), "pages_error": crate::render::available()})
+               "schedules": self.named_schedules(), "outputs": self.senders(), "pages": self.pages.status(), "tests": self.tests.status(), "pages_error": crate::render::available(),
+               "bridge": crate::bridge::view(self.settings()["bridge"].as_array().map_or(&[], Vec::as_slice), &self.bridge_status.lock().map(|b| b.clone()).unwrap_or_default()),
+               "restart_needed": self.restart_needed()})
+    }
+
+    /// True when the settings the NDI runtime reads once differ from what it started with.
+    pub fn restart_needed(&self) -> bool {
+        let applied = self.applied.lock().ok().and_then(|a| a.clone());
+        applied.is_some_and(|a| a != settings::sdk_keys(&self.settings()))
+    }
+
+    /// Check each Bridge Host's port and remember the answer for the page.
+    pub async fn check_bridge(&self) {
+        let machines: Vec<Value> = self.settings()["bridge"].as_array().cloned().unwrap_or_default();
+        let status = crate::bridge::check(&self.net, &machines).await;
+        if let Ok(mut b) = self.bridge_status.lock() {
+            *b = status;
+        }
+        self.bump();
     }
 
     pub fn health(&self) -> Health {
@@ -829,5 +926,22 @@ impl Ctx for Service {
 
     fn changed(&self) {
         self.bump();
+    }
+
+    fn stage(&self, why: &str, on: bool) {
+        use relay_core::caps::{AlertButtonsCap, ALERT_BUTTONS};
+        let Some(alerts) = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return };
+        let button = alerts.0.buttons().into_iter().find(|(_, name)| relay_core::text::same_name(name, crate::watch::STAGE_BUTTON));
+        let Some((id, _)) = button else {
+            if on {
+                tracing::info!("ndi: no stage alert button named {}, so the problem shows on the NDI page only ({why})", crate::watch::STAGE_BUTTON);
+            }
+            return;
+        };
+        if on {
+            alerts.0.press(&id, "NDI");
+        } else if alerts.0.is_on(&id) {
+            alerts.0.cancel(&id);
+        }
     }
 }

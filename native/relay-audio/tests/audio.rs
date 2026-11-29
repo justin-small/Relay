@@ -337,6 +337,21 @@ async fn a_preset_takes_a_set_of_routes_in_one_go() {
 }
 
 #[tokio::test]
+async fn an_old_preset_is_kept_without_applying_anything() {
+    let w = world().await;
+    let screen = Arc::new(Output { told: Mutex::new(Vec::new()), exclusive: true, gain: false });
+    w.routing.set_external(HashMap::from([("ndi".to_owned(), screen.clone() as Arc<dyn Provider>)]));
+    w.channels.sync("ndi", &[report("cam1", "video", "source", "Camera 1", 1), report("tv", "video", "destination", "Lobby TV", 1)], None, "").await.unwrap();
+    let kept = w.routing.import_salvo("  Old  ", "ndi", &[(json!("channel:relay:2"), json!("channel:relay:1")), (json!("channel:relay:99"), json!("channel:relay:1"))]).await.unwrap().expect("kept");
+    assert_eq!(kept["name"], "Old");
+    assert_eq!(kept["routes"].as_array().unwrap().len(), 1, "a cell whose channel is gone is left out");
+    assert!(screen.told.lock().unwrap().is_empty(), "nothing is applied");
+    assert!(w.routing.import_salvo("old", "ndi", &[]).await.unwrap().is_none(), "the name is taken");
+    assert!(w.routing.import_salvo("old", "other", &[]).await.unwrap().is_some(), "in another scope it is free");
+    assert!(w.routing.import_salvo("  ", "ndi", &[]).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn with_no_module_to_apply_a_route_is_kept_and_said_so() {
     let w = world().await;
     w.channels.sync("x", &[report("s", "audio", "source", "Src", 1), report("d", "audio", "destination", "Dst", 1)], None, "").await.unwrap();

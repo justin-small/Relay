@@ -3,7 +3,7 @@
 use crate::ffi::{self, Api, AudioFrame, Handle, SendCreate, VideoFrame};
 use crate::find::cstr;
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// A frame rate as NDI wants it, a fraction: the broadcast rates keep their 1001 denominator.
 pub fn frame_rate(fps: f64) -> (i32, i32) {
@@ -18,7 +18,8 @@ pub fn frame_rate(fps: f64) -> (i32, i32) {
 
 pub struct Sender {
     api: Arc<Api>,
-    h: Mutex<Option<usize>>,
+    /// Held for reading across every send and for writing to close, so the SDK never destroys the sender under a call that is using it.
+    h: RwLock<Option<usize>>,
     width: i32,
     height: i32,
     rate: (i32, i32),
@@ -51,7 +52,7 @@ impl Sender {
         if h.is_null() {
             return Err("NDI would not create the output.".into());
         }
-        Ok(Sender { api, h: Mutex::new(Some(h as usize)), width: width as i32, height: height as i32, rate: frame_rate(fps), fourcc, bytes_per_pixel, audio_offset_ms, sent: Mutex::new((0, 0)) })
+        Ok(Sender { api, h: RwLock::new(Some(h as usize)), width: width as i32, height: height as i32, rate: frame_rate(fps), fourcc, bytes_per_pixel, audio_offset_ms, sent: Mutex::new((0, 0)) })
     }
 
     /// Send one picture of `width * height * bytes_per_pixel` bytes and, if given, planar float audio (`channels` rows of
@@ -67,7 +68,8 @@ impl Sender {
         if bgra.len() < need {
             return Err(format!("a {}x{} picture is {need} bytes; got {}", self.width, self.height, bgra.len()));
         }
-        let Some(h) = *self.h.lock().unwrap_or_else(|p| p.into_inner()) else { return Err("closed".into()) };
+        let open = self.h.read().unwrap_or_else(|p| p.into_inner());
+        let Some(h) = *open else { return Err("closed".into()) };
         let h = h as Handle;
         let (n_video, n_samples) = {
             let mut c = self.sent.lock().unwrap_or_else(|p| p.into_inner());
@@ -118,7 +120,7 @@ impl Sender {
     }
 
     pub fn close(&self) {
-        if let Some(h) = self.h.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(h) = self.h.write().unwrap_or_else(|p| p.into_inner()).take() {
             // SAFETY: taken out of `h`, so destroyed once.
             unsafe { (self.api.send_destroy)(h as Handle) }
         }

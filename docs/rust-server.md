@@ -637,6 +637,62 @@ read by nobody until it does.
 rate requests and takes both write formats (the 0x3010 packet and the 0x3410 page), a heartbeat sender, a box that pushes meters, and an mDNS responder that
 announces a device, so a whole scan runs. The six Python test files' scenarios are ported onto them, along with the byte-for-byte captures of real packets.
 
+### NDI (#658)
+
+`native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It mounts only
+with `RELAY_RUST_NDI=1` until the Done-when measurement below is made (the Python module owns the NDI runtime otherwise). In it: discovery,
+one receiver per source, the MJPEG viewer (JPEG encoded in Rust at `view_fps`), multiviews, analysis, the router and its presets, test
+patterns, page outputs in headless Chromium, browser listening and NDI sound on the bus. Its settings keep config.json's keys and limits
+unchanged.
+
+- **Core capabilities it uses.** Routes (`relay-core/src/routes.rs`, with `import_salvo` for old presets) carry the router's outputs; lanes
+  (`relay-core/src/lanes.rs`) carry NDI sound to and from the 32-lane bus; the tally board (`TallyBoard::cameras`), the plan (`PlanCap`) and the
+  alert buttons give a multiview its tally border, its "next service" countdown and the stage alert.
+- **Hooks for other modules** (`relay-core/src/ndi.rs`, `hooks.rs`). `NdiHooks` is provided as `ndi`: `sources`, `subscribe` (a shared receiver,
+  frames borrowed for the call) and `register_output` (a sender of the caller's own). A caller looks it up each time and gets nothing while NDI is
+  off. `gear.ndi` is a `GearFeed`, and `board.widgets.ndi` (`BoardWidgets`, `widgets.rs`) offers the four board widgets (`ndi.summary`,
+  `ndi.sources`, `ndi.source`, `ndi.view`) and what each shows. Nothing in the server draws module widgets on a board yet; the capability is
+  what Boards will read.
+- **Picture detail** (`view_bandwidth`, `high` or `low`, default `high`). Low takes NDI's reduced-size stream for the viewer and multiviews
+  only; analysis and the router always take the full picture. A feed keeps the receiver it opened with until its last viewer leaves, and a
+  low receiver reports no frame size, so the sources list takes it from the scan.
+- **Routes.** `PUT /api/admin/ndi/settings` validates like Python's and re-scans; `PUT /api/admin/ndi/bridge` keeps the booth's Bridge machines
+  and checks each Host's port (`bridge.rs`: `check`, `via`, `start_text`). The snapshot carries `bridge` and `restart_needed` (the SDK reads
+  servers, mDNS, groups and extra addresses once, when it loads). `/ndi/view/{source}` and `/ndi/multiview/{id}` are drawn through
+  `core.pages` with the same templates Python used. `panel_prefixes` keeps `/ndi` on the operator port.
+- **Old routes.** Routes and presets saved before core routes (#544) move into core on the first start, once (`Router::migrate`); the old
+  `routes` and `salvos` keys are emptied after, and the move is tried again at the next start when the database is down.
+- **Page outputs.** The status carries the CPU Chromium and its helpers used over the last two seconds, as a percent of one core (`ps` where
+  there is one, 0 on Windows). Transparent pages are screencast as PNG, which keeps alpha: 47 frames a second at 720p against 15 to 20 with
+  screenshots.
+- **Tests.** `tests/` has the module against fakes (receivers, senders, Chromium for the page tests, routes in memory), properties
+  (`properties.rs`) and `admin_routes.rs` for the routes with the permission check. `cargo mutants` on `bridge.rs`, `widgets.rs` and the
+  settings and Bridge routes leaves no mutant alive.
+- **Proved on real NDI.** `tests/loopback.rs` runs a sender, the finder, the receiver, the viewer's JPEG, the service's scan and the hooks
+  (`register_output`, `subscribe`) against the runtime, and skips without it. The runtime ships in NDI Tools: point `NDI_RUNTIME_DIR_V6` at a
+  folder holding its `libndi` (on a Mac, an NDI Tools app's `Contents/Frameworks`). NDI names a source `<machine> (<name>)`, so a test matches
+  the end of the name. Destroying a sender under a call that is sending makes the runtime raise a C++ exception and abort the process; `Sender`
+  holds a read lock across each send and `close` takes the write lock, with a test that closes under a live sender. Not yet run against real
+  cameras: the router and the bus sound, and the Done-when load below.
+- **Load measurement** (`tools/stress.py http --loaded --ndi 1080:N [--rust]`, `RELAY_RUST_NDI=1 NDI_RUNTIME_DIR_V6=...`, 2026-11-28, N 1080p30 cameras
+  each its own sender process, 32 lanes patched, three 8-channel NDI outputs, 32 meters, the six pictures open; one MacBook running the cameras,
+  the server and the load generator):
+
+  | cameras | Python 10 workers | Python 50 | Rust 10 | Rust 50 (canary p99) |
+  |---|---|---|---|---|
+  | 6 | 106 req/s | 204 (271 ms) | | 429 (41 ms) |
+  | 8 | 288 | 278 (50 ms) | 755 | 442 (47 ms) |
+  | 10 | 284 | 266 (46 ms) | 731 | 386 (43 ms) |
+
+  The canary p99 is far under 100 ms in every Rust run, and the server used 111% CPU mean against 183% for Python and 19% with no cameras at
+  all. The 537 requests a second at 50 workers is **not reached**: the same load with no cameras gives 511, so the load generator (one Python
+  process sharing the machine with the cameras) is the ceiling at 50 workers, not the server. Measure again from a second machine to show
+  the 3x; until then the Python module and the `RELAY_RUST_NDI` switch stay. The stress harness switches NDI on in the first config under
+  `--rust` (the server starts only the modules that are on when it starts) and lifts the per-address limits, which would refuse one
+  address's load.
+- **Left for the cut-over.** The measurement from a second machine, then remove the `RELAY_RUST_NDI` switch and `app/modules/ndi`. With the
+  switch set, the Python NDI module starts nothing and registers no hooks or bus sound (`rust_owns_ndi`), as Crew does.
+
 ## Live captions (#659)
 
 `native/relay-captions` is `app/redact.py`, `app/realtime.py`, `app/transcribe.py`, `app/texttranslate.py`, `app/recorder.py`,

@@ -2,7 +2,8 @@
 //!
 //! Chromium is driven over the DevTools protocol on its own WebSocket, with no browser crate: a small client sends `{id, method, params}`
 //! and matches the answers. One browser per output, a throwaway profile, killed when the renderer is dropped. With `alpha` the page background
-//! is transparent (a PNG capture), so a lower third keys over video; without it frames are JPEG, which is cheaper for Chromium to encode.
+//! is transparent (PNG frames, which keep alpha), so a lower third keys over video; without it frames are JPEG, which is cheaper for Chromium to encode. Both are
+//! pushed by a screencast whenever the picture changes.
 //!
 //! Chromium is the operator's install (Chrome, Chromium or Edge); `RELAY_CHROME` names one. Without it the outputs page says so and the
 //! router still works.
@@ -196,6 +197,13 @@ fn decode(data: &[u8], alpha: bool) -> Result<Bgra, String> {
 }
 
 /// One headless Chromium page at a fixed size.
+impl Renderer {
+    /// The browser's process id, while it runs.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+}
+
 pub struct Renderer {
     cdp: Cdp,
     session: String,
@@ -273,9 +281,13 @@ impl Renderer {
         })
         .await
         .map_err(|_| "The page did not finish loading.".to_owned())?;
-        if !self.alpha {
+        {
             let rx = self.cdp.subscribe();
-            let params = json!({"format": "jpeg", "quality": 85, "maxWidth": self.width, "maxHeight": self.height, "everyNthFrame": 1});
+            let params = if self.alpha {
+                json!({"format": "png", "maxWidth": self.width, "maxHeight": self.height, "everyNthFrame": 1})
+            } else {
+                json!({"format": "jpeg", "quality": 85, "maxWidth": self.width, "maxHeight": self.height, "everyNthFrame": 1})
+            };
             if self.cdp.call("Page.startScreencast", params, Some(&self.session)).await.is_ok() {
                 self.cast = Some(tokio::sync::Mutex::new(rx));
             }
@@ -307,7 +319,8 @@ impl Renderer {
             }
         }
         let data = base64::engine::general_purpose::STANDARD.decode(newest?).ok()?;
-        tokio::task::spawn_blocking(move || decode(&data, false)).await.ok()?.ok()
+        let alpha = self.alpha;
+        tokio::task::spawn_blocking(move || decode(&data, alpha)).await.ok()?.ok()
     }
 
     /// The page as it is now, BGRA. A page that has not changed within `wait` gives the last picture again (an NDI output keeps sending).
@@ -348,4 +361,45 @@ impl Drop for Renderer {
         let _ = self.child.start_kill();
         let _ = std::fs::remove_dir_all(&self.profile);
     }
+}
+
+// ------------------------------------------------------------------------------------------------- what Chromium costs
+/// `[[dd-]hh:]mm:ss[.ff]` (what `ps -o time` prints) as seconds.
+pub fn parse_cpu_time(t: &str) -> Option<f64> {
+    let number = |p: &str| (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then(|| p.parse::<f64>().ok()).flatten();
+    let (days, rest) = match t.split_once('-') {
+        Some((d, r)) => (number(d)?, r),
+        None => (0.0, t),
+    };
+    let mut secs = 0.0;
+    for part in rest.split(':') {
+        secs = secs * 60.0 + number(part)?;
+    }
+    Some(days * 86400.0 + secs)
+}
+
+/// The CPU seconds used so far by `root` and every process under it, from the output of `ps -A -o pid=,ppid=,time=`.
+pub fn tree_cpu_seconds(ps: &str, root: u32) -> f64 {
+    let rows: Vec<(u32, u32, f64)> = ps
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, parse_cpu_time(f.next()?)?))
+        })
+        .collect();
+    let mut tree = vec![root];
+    let mut i = 0;
+    while i < tree.len() {
+        let at = tree[i];
+        let kids: Vec<u32> = rows.iter().filter(|(pid, ppid, _)| *ppid == at && !tree.contains(pid)).map(|(pid, _, _)| *pid).collect();
+        tree.extend(kids);
+        i += 1;
+    }
+    rows.iter().filter(|(pid, _, _)| tree.contains(pid)).map(|(_, _, t)| t).sum()
+}
+
+/// The CPU seconds Chromium (the browser and the processes it started) has used, or `None` where `ps` is not there (Windows).
+pub fn chromium_cpu_seconds(pid: u32) -> Option<f64> {
+    let out = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,time="]).output().ok().filter(|o| o.status.success())?;
+    Some(tree_cpu_seconds(&String::from_utf8_lossy(&out.stdout), pid))
 }

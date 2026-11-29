@@ -270,6 +270,9 @@
             <input id="ndiWidth" type="number" min="320" max="1920" step="10"><span class="hint">320 to 1920.</span></div>
           <div class="field"><label for="ndiMax">Sources watched at once</label>
             <input id="ndiMax" type="number" min="1" max="8" step="1"><span class="hint">1 to 8. Multiviews do not count.</span></div>
+          <div class="field" id="ndiDetailField" hidden><label for="ndiDetail">Picture detail</label>
+            <select id="ndiDetail"><option value="high">High</option><option value="low">Low</option></select>
+            <span class="hint">High is the full picture. Low is NDI's reduced-size stream: far less memory with many viewers, a softer picture. Open pictures keep their setting until the last viewer leaves. Does not change analysis or the router.</span></div>
         </div>
         <div class="ctl"><button type="button" class="primary" id="ndiViewSave">Save</button></div>
       </section>

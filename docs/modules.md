@@ -726,7 +726,10 @@ MJPEG (`/ndi/stream/<source>`), on the HTTPS operator port only (`panel_prefixes
 the LAN. A source is a **feed**: one lease on the shared pool, one JPEG encode at most `view_fps` times a second (Rust, `relay_ndi.jpeg`),
 sent to every browser watching it; nothing is encoded with no viewer, and the lease is given back with the last one.
 `view_fps` (1-30, 15), `view_quality` (20-90, 60), `view_width` (320-1920, 1280) and `view_max` (1-8, 4 sources at once;
-the next is a 503) are settings. A source with a camera number in `tally` (source name -> number) gets a red or green
+the next is a 503) are settings, and so is `view_bandwidth` (`high`, the default, or `low`; the Rust server only): "Picture detail" on the
+NDI page. Low takes NDI's reduced-size stream for the viewer and multiviews, not for analysis or the router (a bare 1080p full receiver grows
+about 800 MB, a low one stays near 90 MB); an open feed keeps its receiver until its last viewer leaves, and a low receiver does not report
+frame size, so the sources list takes it from the scan. A source with a camera number in `tally` (source name -> number) gets a red or green
 border from core's tally state (`app/tally.py`, filled by the ATEM, OBS and Tally Arbiter modules, which NDI lists in
 `uses`). The audio meter reads a peak level the receiver sends alongside video (`audio_db`, from the Rust receiver;
 proved on a real NDI stream carrying a -23 dBFS tone, #606). WebRTC would add lower latency and audio; it is not built. The `ndi.view` board

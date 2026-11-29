@@ -566,6 +566,37 @@ impl Routing {
         self.salvo(id).await?.ok_or(Error::Refused("no_salvo"))
     }
 
+    /// Keep a preset a module held before routes moved here: `cells` are `(destination, source or null)`. Nothing is applied. `None` when the
+    /// name is empty or already taken in the scope; a cell whose channel is gone is left out.
+    pub async fn import_salvo(&self, name: &str, scope: &str, cells: &[(Value, Value)]) -> Result<Option<Value>> {
+        let name = squeeze(name, NAME_MAX);
+        let scope = Self::scope(scope);
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let mut rows: Vec<(i64, Option<i64>)> = Vec::new();
+        for (d, src) in cells {
+            let did = self.cid(d).await?;
+            let sid = if src.is_null() { None } else { self.cid(src).await? };
+            match (did, sid, src.is_null()) {
+                (Some(did), sid, is_null) if sid.is_some() || is_null => rows.push((did, sid)),
+                _ => {}
+            }
+        }
+        let mut tx = self.pool.begin().await?;
+        let all = sqlx::query("select name, scope from salvos").fetch_all(&mut *tx).await?;
+        if all.iter().any(|r| r.get::<String, _>("scope") == scope && r.get::<String, _>("name").to_lowercase() == name.to_lowercase()) {
+            return Ok(None);
+        }
+        let id = sqlx::query("insert into salvos (name, scope, created_at) values (?, ?, ?)").bind(&name).bind(&scope).bind(now()).execute(&mut *tx).await?.last_insert_rowid();
+        for (d, s) in rows {
+            sqlx::query("insert or ignore into salvo_routes (salvo_id, destination, source, gain_db) values (?, ?, ?, ?)").bind(id).bind(d).bind(s).bind(None::<f64>).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.salvo(id).await
+    }
+
     pub async fn delete_salvo(&self, sid: i64) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         if sqlx::query("select 1 x from salvos where id = ?").bind(sid).fetch_optional(&mut *tx).await?.is_none() {

@@ -82,7 +82,7 @@ fn env(settings: Value) -> Env {
     let pool = Pool::with_opener(changes, Some(Arc::clone(&analysis)), Arc::new(|_, _| Err("no such source".to_owned())));
     let s = clean_settings(&settings);
     let limits = Limits::from_settings(&s);
-    Env { pool, analysis, limits: Arc::new(move || limits), settings: Arc::new(move || s.clone()), clock: Arc::new(|| Clock { secs_of_day: 9 * 3600 }) }
+    Env { pool, analysis, limits: Arc::new(move || limits), settings: Arc::new(move || s.clone()), clock: Arc::new(|| Clock { secs_of_day: 9 * 3600 }), cameras: Arc::new(Vec::new), service_start: Arc::new(|| None), now: Arc::new(|| 0.0) }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -120,6 +120,7 @@ struct Fake {
     problem: Mutex<Vec<(Kind, String)>>,
     in_service: Mutex<bool>,
     changed: AtomicUsize,
+    stage: Mutex<Vec<(String, bool)>>,
 }
 
 impl Ctx for Fake {
@@ -141,10 +142,13 @@ impl Ctx for Fake {
     fn changed(&self) {
         self.changed.fetch_add(1, Ordering::SeqCst);
     }
+    fn stage(&self, why: &str, on: bool) {
+        self.stage.lock().expect("lock").push((why.to_owned(), on));
+    }
 }
 
 fn fake(cfg: Value) -> Fake {
-    Fake { cfg: Mutex::new(cfg), problem: Mutex::default(), in_service: Mutex::new(true), changed: AtomicUsize::new(0) }
+    Fake { cfg: Mutex::new(cfg), problem: Mutex::default(), in_service: Mutex::new(true), changed: AtomicUsize::new(0), stage: Mutex::default() }
 }
 
 #[test]
@@ -164,6 +168,21 @@ fn the_watch_raises_a_problem_only_after_the_hold_and_clears_it_later() {
     w.tick(118.0, &f);
     assert!(w.active().is_empty());
     assert_eq!(f.changed.load(Ordering::SeqCst), 2);
+    assert_eq!(*f.stage.lock().expect("lock"), vec![("CAM is offline".to_owned(), true), (String::new(), false)], "the stage alert flashes with the problem and stops when it clears");
+}
+
+#[test]
+fn only_the_first_problem_in_a_quiet_moment_flashes_the_stage_alert() {
+    let w = Watch::new();
+    let f = fake(json!({"on": true, "auto": false, "sources": ["A", "B"], "hold": 3, "schedule": "", "sound": false}));
+    *f.problem.lock().expect("lock") = vec![(Kind::Offline, "offline".to_owned())];
+    w.tick(0.0, &f);
+    w.tick(4.0, &f);
+    assert_eq!(f.stage.lock().expect("lock").len(), 1, "two sources raised together flash it once");
+    *f.cfg.lock().expect("lock") = json!({"on": true, "auto": false, "sources": ["A", "B", "C"], "hold": 3, "schedule": "", "sound": false});
+    w.tick(10.0, &f);
+    w.tick(14.0, &f);
+    assert_eq!(f.stage.lock().expect("lock").len(), 1, "a problem while another is active does not flash it again");
 }
 
 #[test]
@@ -190,4 +209,45 @@ fn the_watch_follows_its_switch_the_schedule_and_the_auto_list() {
     w.tick(60.0, &f);
     assert!(w.active().is_empty(), "turning it off clears what was raised");
     assert!(!w.stop());
+}
+
+fn env_with(settings: Value, cameras: Vec<Value>, start: Option<f64>) -> Env {
+    let mut e = env(settings);
+    e.cameras = Arc::new(move || cameras.clone());
+    e.service_start = Arc::new(move || start);
+    e.now = Arc::new(|| 1000.0);
+    e
+}
+
+fn red_pixels(p: &relay_module_ndi::multiview::Canvas) -> usize {
+    p.rgb.chunks(3).filter(|c| *c == [224, 49, 49]).count()
+}
+
+#[test]
+fn a_source_on_program_has_a_red_border_and_one_on_preview_a_green_one() {
+    let cfg = json!({"tally": {"CAM": 2}, "multiviews": [{"id": "m", "name": "M", "layout": "2x2", "boxes": [{"kind": "source", "source": "CAM"}]}]});
+    let none = env_with(cfg.clone(), vec![], None);
+    let mvs = Multiviews::new(env_with(cfg.clone(), vec![], None));
+    let c = mvs.open("m").expect("open");
+    assert_eq!(red_pixels(&c.compose(&none)), 0, "no tally, no border");
+    let program = env_with(cfg.clone(), vec![json!({"n": 2, "program": true, "preview": true})], None);
+    assert!(red_pixels(&c.compose(&program)) > 1000, "program wins over preview");
+    let preview = env_with(cfg.clone(), vec![json!({"n": 2, "program": false, "preview": true})], None);
+    let p = c.compose(&preview);
+    assert_eq!(red_pixels(&p), 0);
+    assert!(p.rgb.chunks(3).filter(|c| *c == [47, 158, 68]).count() > 1000);
+    let other = env_with(cfg, vec![json!({"n": 3, "program": true, "preview": false})], None);
+    assert_eq!(red_pixels(&c.compose(&other)), 0, "another camera's tally is not this source's");
+    mvs.close_all();
+}
+
+#[test]
+fn the_service_timer_counts_down_to_the_plans_next_start() {
+    let cfg = json!({"multiviews": [{"id": "m", "name": "M", "layout": "2x2", "boxes": [{"kind": "timer", "mode": "service"}]}]});
+    let mvs = Multiviews::new(env(cfg.clone()));
+    let c = mvs.open("m").expect("open");
+    let none = c.compose(&env_with(cfg.clone(), vec![], None));
+    let soon = c.compose(&env_with(cfg, vec![], Some(1000.0 + 3725.0)));
+    assert_ne!(none.rgb, soon.rgb, "a start time changes the box from the words No service time to a countdown");
+    mvs.close_all();
 }
