@@ -603,6 +603,10 @@ async fn override_set(State(c): State<Ctx>, req: Request) -> Response {
         Some(Value::String(s)) => s.trim().parse().ok(),
         _ => None,
     };
+    // A playlist id that is not a number is "not found", as on every other route that takes an id; a bad target is a 400.
+    if num("playlist_id").is_none() {
+        return detail(404, "Not Found");
+    }
     let (Some(target_id), Some(playlist_id)) = (num("target_id"), num("playlist_id")) else { return error(400, "Choose a screen or a group.") };
     let target = payload.get("target").and_then(Value::as_str).unwrap_or("").to_owned();
     match s.store.override_set(&target, target_id, playlist_id, &until).await {

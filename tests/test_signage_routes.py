@@ -2,6 +2,7 @@
 that takes one, a database that is down is a 503 with a fixed sentence (never a 500 or the error's own text),
 the player's small posts refuse bad bodies, and a screen's event stream sends a state only when it changes,
 says "gone" for a deleted screen, keeps alive, and skips a beat while the database is down.
+Its black-box half is tests/test_signage_live.py (against the Rust module); this one keeps what needs the app's own store.
 Offline. Run: python tests/test_signage_routes.py
 """
 import asyncio
