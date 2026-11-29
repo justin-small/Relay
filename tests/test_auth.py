@@ -1,6 +1,8 @@
 """The web layer of the user system, end to end: first-run setup, sign-in, PIN sign-in on trusted devices,
 forced password change, every /api/admin route against every role, the users API and its rank rules.
 
+The same behaviour is checked over HTTP against the running servers in tests/test_auth_live.py, tests/test_users_live.py and
+tests/test_credentials_live.py (#663); this file keeps what needs the app's own state and goes with the app (#665).
 Runs against a real throwaway SQLite file (tests/_db.py). Offline: no OpenAI, no hardware.
 Run: .venv/bin/python tests/test_auth.py
 """

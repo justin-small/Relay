@@ -1,5 +1,6 @@
 """The crew web app (#226): the page is for a signed-in crew account, only on the HTTPS port, installable
 (manifest and service worker), and its plan and settings follow permissions. Run: python tests/test_crew.py
+Also checked over HTTP against the running servers in tests/test_crew_live.py (#663); this file goes with the app (#665).
 """
 import os
 import sys

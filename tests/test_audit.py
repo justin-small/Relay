@@ -1,6 +1,8 @@
 """The audit log (#172): sign-ins, failed sign-ins, user and role changes and every admin change, each tied to
 who made it; the page's API and its permission; retention; and that writing it never breaks a request.
 
+The routes are also checked over HTTP against the running servers in tests/test_audit_live.py (#663); this file keeps the
+in-process checks (the route table, record(), retention, a broken database) and goes with the app (#665).
 Runs against a real throwaway SQLite file (tests/_db.py). Offline: no OpenAI, no hardware.
 Run: .venv/bin/python tests/test_audit.py
 """

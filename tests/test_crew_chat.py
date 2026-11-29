@@ -1,5 +1,7 @@
 """Crew team chat (#230): a team channel and a channel per crew role, 30 days of history with the newest 100 shown,
-live delivery to open chats, quiet notifications that are off until chosen. Run: python tests/test_crew_chat.py"""
+live delivery to open chats, quiet notifications that are off until chosen. Run: python tests/test_crew_chat.py
+Also checked over HTTP against the running servers in tests/test_crew_chat_live.py (#663); this file goes with the app (#665).
+"""
 import asyncio
 import os
 import sys
