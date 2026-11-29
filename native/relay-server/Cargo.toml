@@ -28,6 +28,7 @@ relay-module-planning_center = { path = "../modules/planning_center" }
 relay-module-propresenter = { path = "../modules/propresenter" }
 relay-module-obs = { path = "../modules/obs" }
 relay-module-dante = { path = "../modules/dante" }
+relay-module-crew = { path = "../modules/crew" }
 relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }

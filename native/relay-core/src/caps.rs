@@ -17,6 +17,9 @@ use crate::future::BoxFuture;
 // ------------------------------------------------------------------------------------------------------------------ events
 /// Announced (`Host::announce`) when the followed plans change: the directory reads the teams again, crew and the ProPresenter link follow.
 pub const PLAN_CHANGED: &str = "plan.changed";
+/// Announced with the user's id when every sign-in of that user has ended (password changed, account turned off, "sign out everywhere"): a module that
+/// holds a stream open for them ends it (`users.signed_out_hooks`).
+pub const USER_SIGNED_OUT: &str = "users.signed_out";
 /// Announced with a provider id when a team or position was added, renamed or went missing.
 pub const DIRECTORY_CHANGED: &str = "directory.changed";
 /// Announced when the service feeds a panel can pick change (a service type was followed or dropped): the panels' status is pushed again.
@@ -52,6 +55,80 @@ pub struct PlanCap {
     /// The teams of the followed service types, `[{"id", "name", "positions": [{"id", "name"}]}]` (`directory.pco.teams`).
     pub teams: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
 }
+
+/// `Arc<CrewNotify>` provided as `crew.notify` while the crew module is on: notify chosen accounts (`message`, user ids), and the id of the notification, or
+/// `None` when it could not be made (a message that is empty or too long, nobody chosen). The audio mixers' watchdog uses it (#150).
+pub const CREW_NOTIFY: &str = "crew.notify";
+
+pub type NotifyFn = dyn Fn(String, Vec<i64>) -> BoxFuture<'static, Option<i64>> + Send + Sync;
+
+pub struct CrewNotify(pub Box<NotifyFn>);
+
+/// `Arc<SecretsCap>`: the machine's key for what a module keeps sealed in relay.db (`secretbox.seal` and `unseal`), bound to a purpose so a value cannot be
+/// moved to another field.
+pub const SECRETS: &str = "core.secrets";
+
+pub struct SecretsCap(pub Arc<dyn Secrets>);
+
+pub trait Secrets: Send + Sync + 'static {
+    /// `text` sealed for `purpose`, or `None` when this computer has no key to seal with.
+    fn seal(&self, text: &str, purpose: &str) -> Option<String>;
+    /// The plain text of a sealed value (a plain one as it is), or `None` when it cannot be opened.
+    fn unseal(&self, value: &str, purpose: &str) -> Option<String>;
+    fn is_sealed(&self, value: &str) -> bool;
+}
+
+// ----------------------------------------------------------------------------------------------------------------- pages
+/// `Arc<PagesCap>`: what a module that serves a page of its own needs of the server (`modules.page_gate`, `modules.templates` and the crew navs).
+pub const PAGES: &str = "core.pages";
+
+pub struct PagesCap(pub Arc<dyn PageService>);
+
+pub trait PageService: Send + Sync + 'static {
+    /// For a server-rendered page: the signed-in account, or the response to send instead (sign-in, a forced password change, or "not allowed").
+    fn gate<'a>(&'a self, request: &'a axum::http::request::Parts, permission: &'a str) -> BoxFuture<'a, Result<crate::access::Caller, axum::response::Response>>;
+    /// A template (`<module id>/<file>`) rendered with `context`, as a no-store HTML response with `status`. A template that fails is a 500.
+    fn render(&self, template: &str, context: &Value, status: u16) -> axum::response::Response;
+    /// The home-page links, the crew tabs and the crew scripts and styles of the modules that are on, for an account holding what `can` says.
+    fn user_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value>;
+    fn crew_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value>;
+    fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String>;
+    fn crew_styles(&self, can: &dyn Fn(&str) -> bool) -> Vec<String>;
+    /// The HTTPS port the operator pages are served on.
+    fn admin_port(&self) -> u16;
+    /// Relay's own certificate (public: the key never leaves the machine), for a phone to install, or `None` before there is one.
+    fn certificate(&self) -> Option<Vec<u8>>;
+}
+
+/// `Arc<PresenceCap>` provided as `unifi.presence` while a network-controller module is on and reading its clients: who is on the network right now.
+pub const PRESENCE: &str = "unifi.presence";
+
+pub struct PresenceCap(pub Arc<dyn Presence>);
+
+pub trait Presence: Send + Sync + 'static {
+    /// The clients on the network now, `{"mac", "hostname", "name", "private", "missing"}` each (`missing` is `null` while the client is seen).
+    fn online(&self) -> Vec<Value>;
+    /// The client with this address, if the controller sees it.
+    fn by_ip(&self, ip: &str) -> Option<Value>;
+}
+
+/// `Arc<CaptureCap>`: whether the caption engine is capturing and the "No sound?" walk as it is now, while the engine is not in this program.
+pub const CAPTURE: &str = "core.capture";
+
+pub struct CaptureCap(pub Arc<dyn Capture>);
+
+pub trait Capture: Send + Sync + 'static {
+    /// `{"running": bool, "nosound": {...}}`, or `None` when the engine cannot be asked.
+    fn state(&self) -> BoxFuture<'_, Option<Value>>;
+}
+
+/// `Arc<RundownNow>`: the rundown as it stands (`plan.rundown_now`), provided by Planning Center while it is on. Called with a service type id and the
+/// plan time wanted (`""` for the first and for the current).
+pub const RUNDOWN_NOW: &str = "plan.rundown_now";
+
+pub type RundownFn = dyn Fn(&str, &str) -> Value + Send + Sync;
+
+pub struct RundownNow(pub Box<RundownFn>);
 
 // -------------------------------------------------------------------------------------------------------------- the panels
 /// `Arc<PanelsCap>`: the caption panels' registry, as far as a module that moves LIVE from a panel needs it.
@@ -190,6 +267,22 @@ pub trait Directory: Send + Sync + 'static {
     fn describe(&self, reference: &str, saved: &str) -> Described;
     /// Whether this team or position ref is one the provider lists or listed (`directory.item` is not `None`).
     fn knows(&self, reference: &str) -> bool;
+    /// Every team the provider lists or listed, by name (`directory.teams`); `parent` and `team` are empty.
+    fn teams(&self) -> Vec<DirItem> {
+        Vec::new()
+    }
+    /// What is cached for a team or position ref (`directory.item`), or `None` when it was never heard of.
+    fn item(&self, _reference: &str) -> Option<DirItem> {
+        None
+    }
+    /// The ref of the one team (`kind` is `"team"`) or position whose name is `text` by `text::same_name`, or `None` when none or several
+    /// have it, and never one that is missing (`directory.match_name`).
+    fn match_name(&self, kind: &str, text: &str) -> Option<String> {
+        let all = if kind == "team" { self.teams() } else { self.positions() };
+        let mut found = all.into_iter().filter(|i| !i.missing && crate::text::same_name(&i.name, text));
+        let first = found.next()?;
+        found.next().is_none().then_some(first.reference)
+    }
     /// Bring what the methods above read up to date. A caller awaits this once before it reads, so the methods stay plain functions.
     fn refresh(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -286,6 +379,12 @@ pub struct LinkTrack {
     pub items: Vec<Value>,
     /// Planning Center's LIVE answer: `{"current": {"item"}, "controller": {"id", "name"}}`.
     pub live: Option<Value>,
+    /// Who is scheduled on the plan, one row per person per position: `{"person", "name", "team", "team_id", "position", "position_id", "status"}`.
+    pub team: Vec<Value>,
+    /// The plan's service times (`plan["times"]`): `{"id", "type", "name", "starts_at", ...}`, `starts_at` in epoch seconds.
+    pub times: Vec<Value>,
+    /// The zone plan days are read in (an IANA id such as `America/New_York`): Planning Center's, else Relay's. The same on every track.
+    pub zone: String,
 }
 
 /// How a try at moving LIVE ended: a fixed code, the steps pressed, and the name of whoever holds control when it was someone else.

@@ -52,6 +52,31 @@ impl Authorizer for AccountsAuthorizer {
         })
     }
 
+    fn caller<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<relay_core::access::Caller>> {
+        Box::pin(async move {
+            let c = self.0.caller(&request.headers, request.extensions.get::<Conn>().cloned(), None).await.ok()?;
+            Some(relay_core::access::Caller {
+                id: c.user.id,
+                username: c.user.username.clone(),
+                name: c.user.name.clone(),
+                role: c.user.role.clone(),
+                permissions: c.user.permissions(),
+            })
+        })
+    }
+
+    fn rename_user<'a>(&'a self, request: &'a Parts, user_id: i64, name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
+        Box::pin(async move { self.0.rename_user(request, user_id, name).await })
+    }
+
+    fn user_can<'a>(&'a self, user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { self.0.user_can(user_id, permission).await })
+    }
+
+    fn audit_search<'a>(&'a self, actor: Option<&'a str>, kind: &'a str, days: Option<i64>, before: Option<i64>) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move { self.0.audit_search(actor, kind, days, before).await })
+    }
+
     fn record<'a>(&'a self, action: &'a str, summary: &'a str, target: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.0.record_system(action, summary, target).await })
     }
@@ -81,4 +106,71 @@ pub fn register_permissions(modules: &[Arc<dyn relay_core::Module>]) -> Result<(
         relay_auth::perms::register(&perms).map_err(|e| format!("module {}: {e}", module.manifest().id))?;
     }
     Ok(())
+}
+
+/// The pages a module serves itself: the sign-in gate and templates from the accounts, and the navs from the registry.
+pub struct ModulePages {
+    pub accounts: Shared,
+    pub registry: Arc<relay_core::Registry>,
+    pub config_path: std::path::PathBuf,
+}
+
+impl relay_core::caps::PageService for ModulePages {
+    fn gate<'a>(&'a self, request: &'a Parts, permission: &'a str) -> BoxFuture<'a, Result<relay_core::access::Caller, Response>> {
+        Box::pin(async move { crate::accounts::Accounts::module_gate(&self.accounts, request, Some(permission)).await })
+    }
+
+    fn render(&self, template: &str, context: &Value, status: u16) -> Response {
+        crate::accounts::Accounts::render_page(&self.accounts, template, context.clone(), status)
+    }
+
+    fn user_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        self.registry.user_nav(can)
+    }
+
+    fn crew_nav(&self, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+        self.registry.crew_nav(can)
+    }
+
+    fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.registry.crew_scripts(can)
+    }
+
+    fn crew_styles(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.registry.crew_styles(can)
+    }
+
+    fn admin_port(&self) -> u16 {
+        relay_core::Config::load(&self.config_path).map_or(crate::listen::DEFAULT_ADMIN_PORT, |c| crate::app::Settings::read(&c).admin_port)
+    }
+
+    fn certificate(&self) -> Option<Vec<u8>> {
+        std::fs::read(crate::tls::cert_dir().join("admin.crt")).ok()
+    }
+}
+
+/// The machine's secret key, for the modules that keep something sealed in relay.db.
+pub struct SealedSecrets(pub Arc<relay_config::Settings>);
+
+impl relay_core::caps::Secrets for SealedSecrets {
+    fn seal(&self, text: &str, purpose: &str) -> Option<String> {
+        self.0.secretbox().seal(text, purpose).ok()
+    }
+
+    fn unseal(&self, value: &str, purpose: &str) -> Option<String> {
+        self.0.secretbox().unseal(value, purpose)
+    }
+
+    fn is_sealed(&self, value: &str) -> bool {
+        relay_config::secretbox::is_sealed(value)
+    }
+}
+
+/// The caption engine's state, asked of the app while the engine is still there.
+pub struct AppCapture(pub crate::front::Front);
+
+impl relay_core::caps::Capture for AppCapture {
+    fn state(&self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move { self.0.capture().await.ok() })
+    }
 }

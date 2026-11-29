@@ -18,6 +18,30 @@ struct AuditQuery {
 }
 
 impl Accounts {
+    /// Change an account's name as the account behind `request` (a module's "accept the spelling"). The sentence is for the page.
+    pub async fn rename_user(&self, parts: &axum::http::request::Parts, user_id: i64, name: &str) -> Result<(), &'static str> {
+        const REFUSED: &str = "You cannot change that account's name.";
+        let actor = self.caller(&parts.headers, parts.extensions.get::<Conn>().cloned(), None).await.map_err(|_| REFUSED)?;
+        self.auth.update_user(user_id, relay_auth::UserChanges { name: Some(name), role: None, disabled: None }, Some(&actor.user)).await.map(|_| ()).map_err(|_| REFUSED)
+    }
+
+    /// Whether the account holds `permission` and is not turned off.
+    pub async fn user_can(&self, user_id: i64, permission: &str) -> bool {
+        matches!(self.auth.get_user(user_id).await, Ok(Some(u)) if !u.disabled && u.can(permission))
+    }
+
+    /// The log searched for a module (`audit.search`): `{"entries", "more"}`.
+    pub async fn audit_search(&self, actor: Option<&str>, kind: &str, days: Option<i64>, before: Option<i64>) -> Option<Value> {
+        let actor = match actor {
+            Some("system") => Some(Actor::System),
+            Some(id) if !id.is_empty() && id.len() < 10 && id.bytes().all(|b| b.is_ascii_digit()) => id.parse().ok().map(Actor::Id),
+            _ => None,
+        };
+        let search = Search { actor, kind: Some(kind).filter(|k| !k.is_empty()), q: None, days: days.filter(|d| (1..=3650).contains(d)), before: before.filter(|b| *b > 0), limit: None };
+        let found = self.auth.search_audit(search).await.ok()?;
+        Some(json!({"entries": found.entries, "more": found.more}))
+    }
+
     pub(super) async fn api_audit(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let _ = need!(acc, who, Need { perm: Some("audit.view"), ..SIGNED });

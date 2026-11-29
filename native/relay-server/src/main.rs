@@ -76,8 +76,9 @@ async fn run() -> Result<(), String> {
     let viewer_port = relay_core::ViewerPort::default();
     let host = Host::new(shutdown.clone())
         .with_viewer_port(viewer_port.clone())
-        .with_store(Arc::new(relay_server::modulehost::SealedStore(sealed)))
+        .with_store(Arc::new(relay_server::modulehost::SealedStore(Arc::clone(&sealed))))
         .with_net(relay_core::Net::new(Arc::new(relay_server::netsock::RoutedNet::new(Arc::clone(&config), std::collections::BTreeMap::new()))));
+    host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(relay_server::modulehost::SealedSecrets(sealed)))));
     let mut registry = Registry::new(Arc::clone(&config), host.clone());
     modules::register_all(&mut registry).map_err(|e| e.to_string())?;
     let registry = Arc::new(registry);

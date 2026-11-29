@@ -274,3 +274,79 @@ fn a_module_hears_what_another_announces_until_it_is_withdrawn() {
     host.announce("directory.changed", "pco");
     assert_eq!(other.load(Ordering::SeqCst), 1, "and the others keep listening");
 }
+
+static CREW_MANIFEST: Manifest = Manifest {
+    id: "crewish",
+    name: "Crewish",
+    version: "1.0.0",
+    summary: "A module with crew tabs, for the tests",
+    settings_key: "crewish",
+    guide: "",
+    uses: &[],
+    route_prefixes: &["/crewish"],
+    renamed_from: "",
+    section: "",
+};
+
+struct Crewish;
+
+impl Module for Crewish {
+    fn manifest(&self) -> &Manifest {
+        &CREW_MANIFEST
+    }
+    fn user_pages(&self) -> &'static [relay_core::UserPage] {
+        &[relay_core::UserPage { title: "Crew", path: "/crewish", permission: "crewish.use", note: "The plan" }]
+    }
+    fn crew_tabs(&self) -> &'static [relay_core::CrewTab] {
+        &[
+            relay_core::CrewTab { id: "chat", title: "Chat", template: "chat.html", permission: "crewish.chat" },
+            relay_core::CrewTab { id: "log", title: "Activity", template: "log.html", permission: "crewish.log" },
+        ]
+    }
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["chat.js"]
+    }
+    fn crew_styles(&self) -> &'static [&'static str] {
+        &["crew.css"]
+    }
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &["/crewish"]
+    }
+    fn geolocation_pages(&self) -> &'static [&'static str] {
+        &["/crewish"]
+    }
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn a_user_sees_only_the_crew_tabs_and_links_their_permissions_allow_while_the_module_is_on() {
+    let dir = folder("crewnav");
+    std::fs::write(dir.join("config.json"), "{}").expect("config");
+    let config = Arc::new(Config::load(&dir.join("config.json")).expect("load"));
+    let mut registry = Registry::new(Arc::clone(&config), Host::new(Shutdown::new()));
+    registry.register(Arc::new(Crewish)).expect("register");
+    let member = |p: &str| matches!(p, "crewish.use" | "crewish.chat");
+    let nobody = |_: &str| false;
+
+    assert!(registry.crew_nav(&member).is_empty() && registry.user_nav(&member).is_empty(), "off: nothing is listed");
+    assert!(registry.panel_prefixes().is_empty() && registry.geolocation_pages().is_empty());
+
+    registry.set_enabled("crewish", true).await.expect("on");
+    assert_eq!(registry.user_nav(&member), [json!({"title": "Crew", "note": "The plan", "path": "/crewish"})]);
+    assert_eq!(registry.crew_nav(&member), [json!({"id": "chat", "title": "Chat", "template": "crewish/chat.html"})], "the activity tab needs its own permission");
+    assert_eq!(registry.crew_scripts(&member), ["crewish/chat.js"]);
+    assert_eq!(registry.crew_styles(&member), ["crewish/crew.css"]);
+    assert_eq!((registry.panel_prefixes(), registry.geolocation_pages()), (vec!["/crewish"], vec!["/crewish"]));
+
+    assert!(registry.user_nav(&nobody).is_empty() && registry.crew_nav(&nobody).is_empty());
+    assert!(registry.crew_scripts(&nobody).is_empty() && registry.crew_styles(&nobody).is_empty(), "no tab, so no scripts");
+
+    registry.set_enabled("crewish", false).await.expect("off");
+    assert!(registry.crew_nav(&member).is_empty() && registry.panel_prefixes().is_empty(), "off again: gone");
+    let _ = std::fs::remove_dir_all(&dir);
+}

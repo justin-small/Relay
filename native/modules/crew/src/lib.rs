@@ -1,0 +1,263 @@
+//! Crew app (#226; ported from `app/modules/crew` in #683): an installable page for the people who serve, signed in with a Relay account. Crew are ordinary
+//! users made by an admin; what the page shows follows the permissions their role holds. It is served only on the HTTPS operator port, because a service
+//! worker, the microphone and web push need a secure context.
+//!
+//! A module (#157): switched on and off at run time; while off it adds no route, tab, link or background task.
+//!
+//! Ported so far: the settings, people and roles, check-in and Wi-Fi devices. Call times, notifications, chat, checklists and resources follow.
+
+// axum's `Response` is the error half of route helpers: the shape of the Python it ports.
+#![allow(clippy::result_large_err)]
+
+pub const KEY: &str = "crew";
+
+pub mod calltimes;
+pub mod chat;
+pub mod checkin;
+pub mod checklists;
+pub mod devices;
+pub mod notifications;
+pub mod pager;
+pub mod people;
+pub mod plan;
+pub mod refs;
+pub mod resources;
+pub mod routes;
+pub mod settings;
+pub mod similar;
+pub mod store;
+pub mod sync;
+pub mod web;
+pub mod webpush;
+
+use std::sync::{Arc, OnceLock};
+
+use axum::Router;
+use relay_core::future::BoxFuture;
+use relay_core::{AdminPage, AppError, CrewTab, Health, HealthState, Host, Listener, Manifest, Module, Permission, UserPage};
+use serde_json::Value;
+use sqlx::SqlitePool;
+
+pub const MANIFEST: Manifest = Manifest {
+    id: "crew",
+    name: "Crew app",
+    version: "1.11.0",
+    summary: "An installable page for the crew, signed in with a Relay account, that shows the plan and hosts the other crew features. Served over HTTPS on this network only.",
+    settings_key: KEY,
+    guide: "https://github.com/justin-small/relay#crew-app",
+    uses: &["planning_center", "unifi"],
+    route_prefixes: &["/api/admin/crew", "/crew", "/crew-join"],
+    renamed_from: "",
+    section: "Crew",
+};
+
+pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: "crew.use", label: "Open the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.view", label: "See how the crew page is set up", group: "Crew app", min_role: "viewer" },
+    Permission { id: "crew.manage", label: "Change the crew page's name and what it shows", group: "Crew app", min_role: "admin" },
+    Permission { id: "crew.page", label: "Notify the crew and see who has read it", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.chat", label: "Use the crew team chat", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.checkin", label: "Check in at the church from the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.checklist", label: "Tick your position's checklists on the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.checklist_edit", label: "Write checklists for every position and name team leads", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.resources", label: "See your position's resources on the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.resources_edit", label: "Add resources for every position", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.activity", label: "See who did what on the crew page", group: "Crew app", min_role: "operator" },
+    Permission { id: "crew.nosound", label: "Run the \"No sound?\" check from the crew page", group: "Crew app", min_role: "member" },
+    Permission { id: "crew.moderate", label: "Read every role channel and delete anyone's chat message", group: "Crew app", min_role: "operator" },
+];
+
+const PAGES: &[AdminPage] = &[AdminPage {
+    id: "crew",
+    title: "Crew app",
+    template: "admin.html",
+    icon: r##"<circle cx="6" cy="5" r="2.5"/><circle cx="11.5" cy="6" r="2"/><path d="M1.5 13c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M10 9.2c2.5-.3 4.5.9 4.5 3.8"/>"##,
+    permission: "",
+    tab_of: "",
+}];
+
+const TABS: &[CrewTab] = &[
+    CrewTab { id: "chat", title: "Chat", template: "chat.html", permission: "crew.chat" },
+    CrewTab { id: "checklists", title: "Checklists", template: "checklists.html", permission: "crew.checklist" },
+    CrewTab { id: "resources", title: "Resources", template: "resources.html", permission: "crew.resources" },
+    CrewTab { id: "activity", title: "Activity", template: "activity.html", permission: "crew.activity" },
+    CrewTab { id: "nosound", title: "No sound?", template: "nosound.html", permission: "crew.nosound" },
+];
+
+const USER_PAGES: &[UserPage] = &[UserPage { title: "Crew", path: "/crew", permission: "crew.use", note: "The plan and your team's tools" }];
+
+/// What the routes share once the module is attached.
+#[derive(Clone)]
+pub struct Ctx {
+    pub host: Host,
+    pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
+    pub hub: Arc<chat::Hub>,
+    pub rate: Arc<chat::Rate>,
+    /// The last list of Planning Center people matched, so an unchanged list is not matched again.
+    pub seen: Arc<std::sync::Mutex<String>>,
+    /// How a push reaches a push service: over the network by default, a recording one in a test.
+    pub sender: Arc<std::sync::Mutex<Option<webpush::Sender>>>,
+}
+
+#[derive(Default)]
+pub struct Crew {
+    ctx: OnceLock<Ctx>,
+    wanted_sender: OnceLock<webpush::Sender>,
+    pager: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Crew {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Push through `sender` instead of over the network (a test hands one that records what it was given).
+    #[must_use]
+    pub fn with_sender(self, sender: webpush::Sender) -> Self {
+        self.wanted_sender.set(sender).ok();
+        self
+    }
+
+    /// The chats open right now (what a test or the status counts).
+    pub fn hub(&self) -> Arc<chat::Hub> {
+        self.ctx.get().map(|c| Arc::clone(&c.hub)).unwrap_or_default()
+    }
+}
+
+impl Module for Crew {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+
+    fn defaults(&self) -> Value {
+        settings::defaults()
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        PERMISSIONS
+    }
+
+    fn clean(&self, raw: &Value) -> Value {
+        settings::clean(raw)
+    }
+
+    fn admin_pages(&self) -> &'static [AdminPage] {
+        PAGES
+    }
+
+    fn admin_scripts(&self) -> &'static [&'static str] {
+        &["crewadmin.js"]
+    }
+
+    fn admin_styles(&self) -> &'static [&'static str] {
+        &["crewadmin.css"]
+    }
+
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        TABS
+    }
+
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["chat.js", "checklists.js", "resources.js", "activity.js", "nosound.js"]
+    }
+
+    fn user_pages(&self) -> &'static [UserPage] {
+        USER_PAGES
+    }
+
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &["/crew"]
+    }
+
+    fn geolocation_pages(&self) -> &'static [&'static str] {
+        &["/crew"]
+    }
+
+    fn listeners(&self) -> Vec<Listener> {
+        // Phones join on the crew network: the plain-HTTP page the QR code points at (#236).
+        vec![Listener { name: "join", label: "the crew join page", port_setting: "join_port", default_port: settings::JOIN_PORT, prefixes: &["/crew-join"], traffic: "crew" }]
+    }
+
+    fn routes(&self) -> Router {
+        match self.ctx.get() {
+            Some(c) => routes::router(c.clone()),
+            None => Router::new(),
+        }
+    }
+
+    fn attach(&self, host: &Host) {
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default(), seen: Arc::default(), sender: Arc::default() });
+    }
+
+    fn detach(&self, host: &Host) {
+        host.withdraw_all(MANIFEST.id);
+    }
+
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return Ok(()) };
+            let Some(pool) = host.using::<SqlitePool>(relay_core::screens::DB) else {
+                tracing::warn!("crew: there is no database, so the crew page cannot keep anything");
+                return Ok(());
+            };
+            if let Err(e) = store::migrate(&pool).await {
+                tracing::warn!("crew: its tables could not be made: {e}");
+                return Ok(());
+            }
+            *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            // Someone signed out everywhere, was turned off or had their password changed: their open chats end and reconnect fresh.
+            let hub = Arc::clone(&c.hub);
+            host.listen(MANIFEST.id, relay_core::caps::USER_SIGNED_OUT, Arc::new(move |id: &str| {
+                if let Ok(id) = id.parse() {
+                    hub.drop_user(id);
+                }
+            }));
+            // Another module notifies chosen accounts (the audio mixers' watchdog, #150).
+            let notify_pool = (*pool).clone();
+            host.provide(
+                MANIFEST.id,
+                relay_core::caps::CREW_NOTIFY,
+                Arc::new(relay_core::caps::CrewNotify(Box::new(move |message: String, users: Vec<i64>| {
+                    let pool = notify_pool.clone();
+                    Box::pin(async move {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                        notifications::create(&pool, &serde_json::json!(message), None, &users, now).await.ok()
+                    })
+                }))),
+            );
+            // Planning Center's followed plans changed: look again at who is on them (heard only while the module is on).
+            let (h, p, seen) = (host.clone(), (*pool).clone(), Arc::clone(&c.seen));
+            host.listen(MANIFEST.id, relay_core::caps::PLAN_CHANGED, Arc::new(move |_: &str| {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    let (h, p, seen) = (h.clone(), p.clone(), Arc::clone(&seen));
+                    tokio::spawn(async move {
+                        pager::sync_now(&h, &p, &seen, false).await;
+                    });
+                }
+            }));
+            // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).
+            let sender = self.wanted_sender.get().cloned().unwrap_or_else(|| webpush::over_net(host.net().clone()));
+            *c.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender.clone());
+            let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone(), sender));
+            *self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(handle) = self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                handle.abort();
+            }
+            if let Some(c) = self.ctx.get() {
+                c.hub.drop_all();
+                *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                c.host.withdraw_all(MANIFEST.id);
+            }
+        })
+    }
+
+    fn health(&self) -> Health {
+        Health::new(HealthState::Ok, "The crew page is at /crew on the HTTPS port")
+    }
+}

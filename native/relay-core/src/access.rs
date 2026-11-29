@@ -25,6 +25,28 @@ pub struct Permission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer(pub std::net::IpAddr);
 
+/// Who made a request, as a module that keeps a person's own rows needs to know them: the account and everything its role may do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub id: i64,
+    pub username: String,
+    /// The display name, else empty.
+    pub name: String,
+    pub role: String,
+    pub permissions: std::collections::BTreeSet<String>,
+}
+
+impl Caller {
+    pub fn can(&self, permission: &str) -> bool {
+        self.permissions.contains(permission)
+    }
+
+    /// The name to show: the display name, else the username.
+    pub fn shown(&self) -> &str {
+        if self.name.is_empty() { &self.username } else { &self.name }
+    }
+}
+
 pub trait Authorizer: Send + Sync + 'static {
     /// Is the caller of this request signed in (or holding an API token) with `permission`? `Err` is the response to send.
     fn require<'a>(&'a self, request: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>>;
@@ -37,6 +59,28 @@ pub trait Authorizer: Send + Sync + 'static {
     /// The name of whoever made `request` (their display name, else their username), for a module that puts it in its own history. `None` when it is
     /// not known; the default knows nobody.
     fn who<'a>(&'a self, _request: &'a Parts) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// The signed-in account behind `request` (cookie or API token), or `None`. The default knows nobody.
+    fn caller<'a>(&'a self, _request: &'a Parts) -> BoxFuture<'a, Option<Caller>> {
+        Box::pin(async { None })
+    }
+
+    /// Whether this account (by id, not a request) holds `permission`: a module that acts on someone else's behalf (a quiet push to a person who opted in)
+    /// asks it. `false` for an account that is off or unknown.
+    fn user_can<'a>(&'a self, _user_id: i64, _permission: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+
+    /// Change an account's display name on behalf of whoever made `request` (they need the standing to change that account). `Err` is the sentence to show.
+    fn rename_user<'a>(&'a self, _request: &'a Parts, _user_id: i64, _name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
+        Box::pin(async { Err("You cannot change that account's name.") })
+    }
+
+    /// Search the audit log (`audit.search`): `actor` is a user id or `"system"`, `kind` an area (`"crew"`) or a whole action, newest first. `None` when the
+    /// server keeps no log. `{"entries": [...], "more": bool}`.
+    fn audit_search<'a>(&'a self, _actor: Option<&'a str>, _kind: &'a str, _days: Option<i64>, _before: Option<i64>) -> BoxFuture<'a, Option<serde_json::Value>> {
         Box::pin(async { None })
     }
 

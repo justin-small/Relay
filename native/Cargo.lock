@@ -3084,6 +3084,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-crew"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff",
+ "quickcheck",
+ "relay-core",
+ "ring",
+ "rustls",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tower",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "relay-module-dante"
 version = "0.1.0"
 dependencies = [
@@ -3302,6 +3328,7 @@ dependencies = [
  "relay-captions",
  "relay-config",
  "relay-core",
+ "relay-module-crew",
  "relay-module-dante",
  "relay-module-ndi",
  "relay-module-obs",

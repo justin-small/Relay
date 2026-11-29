@@ -139,6 +139,12 @@ impl Front {
         serde_json::from_slice(&bytes).map_err(|_| "the app's module pages were not understood")
     }
 
+    /// Whether the app's caption engine is capturing and the "No sound?" walk as it stands (`GET /api/internal/front/capture`).
+    pub async fn capture(&self) -> Result<serde_json::Value, &'static str> {
+        let bytes = self.call(Method::GET, "/api/internal/front/capture", None).await?;
+        serde_json::from_slice(&bytes).map_err(|_| "the app's capture state was not understood")
+    }
+
     /// Tell the app what is really bound.
     pub async fn report(&self, report: &Report) -> Result<(), &'static str> {
         let body = serde_json::to_vec(report).map_err(|_| "report")?;

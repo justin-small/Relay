@@ -8,7 +8,13 @@ use relay_core::{AppError, Module};
 
 /// Every module, in the order they start (they stop in reverse).
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(relay_module_remote_access::RemoteAccess::new()), Arc::new(relay_module_ndi::Ndi::new()), Arc::new(relay_module_signage::Signage::new()), Arc::new(relay_module_signage_web::SignageWeb::new()), Arc::new(relay_module_planning_center::PlanningCenter::new()), Arc::new(relay_module_propresenter::ProPresenter::new()), Arc::new(relay_module_obs::Obs::new()), Arc::new(relay_module_dante::Dante::new())]
+    let mut modules: Vec<Arc<dyn Module>> = vec![Arc::new(relay_module_remote_access::RemoteAccess::new()), Arc::new(relay_module_ndi::Ndi::new()), Arc::new(relay_module_signage::Signage::new()), Arc::new(relay_module_signage_web::SignageWeb::new()), Arc::new(relay_module_planning_center::PlanningCenter::new()), Arc::new(relay_module_propresenter::ProPresenter::new()), Arc::new(relay_module_obs::Obs::new()), Arc::new(relay_module_dante::Dante::new())];
+    // Crew is ported in slices (#683): until every route is in Rust, the Rust server serves it only when asked to, so an install that
+    // has run Python keeps all of /crew in the app.
+    if std::env::var_os("RELAY_RUST_CREW").is_some() {
+        modules.push(Arc::new(relay_module_crew::Crew::new()));
+    }
+    modules
 }
 
 /// Registered into `registry` by `main`; returns the first problem a module's manifest has.

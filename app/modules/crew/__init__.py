@@ -23,6 +23,13 @@ DEFAULT_NAME = "Relay crew"
 JOIN_PORT = 8095          # the plain-HTTP "join" page the QR code points at (#236)
 
 
+def rust_owns_crew() -> bool:
+    """True when the Rust server serves the crew page (it was started with RELAY_RUST_CREW): it runs the pager, so this process must not."""
+    import os
+
+    return os.environ.get("RELAY_RUST_CREW", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class Crew(Module):
     manifest = Manifest(
         id="crew",
@@ -102,6 +109,8 @@ class Crew(Module):
         from . import notifications
 
         notifications.pending = True      # a notification sent before a restart may still be buzzing
+        if rust_owns_crew():
+            return      # the Rust server's crew module fires the call times and the pushes (#683): two pagers would send every one twice
         self._task = asyncio.create_task(self._pager(), name="crew-pager")
 
     async def stop(self) -> None:

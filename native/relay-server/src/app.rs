@@ -210,11 +210,18 @@ impl App {
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
             Ok(auth) => {
                 let auth_pool = auth.pool().clone();
+                // Every sign-in of a user ended (password changed, account turned off, sign out everywhere): tell the modules that hold a stream for them.
+                let signed_out = host.clone();
+                auth.on_signed_out(move |id| signed_out.announce(relay_core::caps::USER_SIGNED_OUT, &id.to_string()));
                 let auth_pool_show = auth.pool().clone();
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
                 accounts.set_rejections(Arc::clone(&hard.rejections));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 provide_core(&host, &auth_pool, &opts);
+                if let Some(front) = &front {
+                    host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(crate::modulehost::AppCapture(front.clone())))));
+                }
+                host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
                 let mut audio_api = None;
                 if opts.rust_audio {
                     let app = match (&opts.upstream, &opts.token) {
