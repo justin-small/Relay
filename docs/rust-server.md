@@ -818,6 +818,48 @@ a single request is sent, so a different certificate is "changed since it was tr
 what an admin types, the certificate (untrusted, pinned, changed), the three client APIs, presence, the readings over the recorded answers, the history, the admin routes with their
 audit entries, and switching the module off and on while Relay runs.
 
+### YouTube (#673)
+
+`native/modules/youtube` (`relay-module-youtube`) is `app/modules/youtube`: whether the church's channel is live and how many are watching (in the shared stream status),
+its live streams scheduled ahead of time (weekly rules and the plans of Planning Center service types, bound to a stream key), and each stream's link written into the Planning
+Center Publishing episodes the operator linked. It depends on `relay-core` only. Settings are Python's (`account`, `client_id`, `client_secret`, `live_s`, `idle_s`, `schedule`,
+`links`, `created`; `account` and `client_secret` are sealed), so an existing `config.json` loads unchanged, including rule days saved before #522 (Monday = 0), which are renumbered
+as they are read. The admin page, its two scripts, its two styles and the three permissions are Python's, unchanged.
+
+| Python | Rust (`modules/youtube/src/`) |
+|---|---|
+| `service.py` `clean_settings`, `public`; `schedule.py` `clean_schedule`, `clean_links`, `clean_created` | `settings.rs` |
+| `app/oauth.py` (Connect, wait, refresh, disconnect) with `service.py`'s `Google` provider | `account.rs`: the device flow (RFC 8628) with the church's own app, and relay-cloud's start / result / refresh with Relay's; the tokens in the `account` setting |
+| `netsock.fetch` | `http.rs`: hyper and rustls through `Host::net()` for the `youtube` class, the public roots |
+| `service.py` `Service` | `service.rs`: the check loop (every `live_s` while YouTube or another stream is on air, `idle_s` otherwise), quota, health, the stream status entry |
+| `schedule.py` `Planner` and its pure functions | `schedule.rs`: rule times, titles, which broadcast an episode gets, creating and binding broadcasts, sending links |
+| `routes.py` and `oauth.add_routes` | `routes.rs` |
+
+**What core gained, and from whom.** `relay_core::caps::PLAN_API` (`PlanApi`, `PlanServices`): the connected Planning Center account's service types, plans, Publishing channels and
+episodes, and the call that puts a video link on an episode's times. Planning Center provides it while it is on (`planning_center/src/publishing.rs`, over new `Client::channels`,
+`episodes`, `episode_times`, `set_episode_video` and a JSON `PATCH`); the YouTube module reads it by name, as Python's `using("plan.api")` did, and an answer is Planning Center's
+fixed sentence, never its reply. The stream status entry gained `viewers`, and `StreamBoard::others_on_air(source)` says whether a stream other than the asker's is on air (how often
+YouTube checks).
+
+**What changed and why.**
+
+- **Health detail is a fixed sentence** ("Live on YouTube", "YouTube needs a look", "Connected; not live"), not the live title or the problem, because `Health::detail` is a
+  `&'static str`. The admin page shows the title and the problem itself.
+- **The audit entries of a sign-in carry no actor.** `Connected YouTube` and `YouTube stopped accepting Relay's sign-in` are written with `Host::record`, which takes no actor and no
+  detail; the name of whoever pressed Connect is still kept in the account's `connected_by`. The routes' own entries (client, schedule, links, send, disconnect) are as Python's.
+- **OAuth lives in this crate.** Facebook (when it is ported) needs the same sign-in; move `account.rs` to core then, with its provider trait.
+- **A refused connection says the same sentence for every cause** ("Could not reach YouTube."): `RouteError` is generic, and Python's `netsock.failure` wording for a route that is down
+  is not carried over.
+- **A time that does not exist** (a rule at 02:30 on the night the clocks go forward) is made at 03:00 the same day, where Python's `zoneinfo` made 03:30.
+- **Not in the trait yet:** the module's `test` hook (`Module.test`: "Not connected" or the checked health).
+- **The app's YouTube module and this one are both on until the Python one is removed.** Both check the channel (quota is shared, so each costs a unit per check) and both would create a
+  broadcast for a service; the planner takes a broadcast already scheduled within 45 minutes of a service before it makes one, so a second Relay does not make a second.
+
+**Not run against real Google from this Mac.** The fake is a real HTTP server on loopback (the module is told to talk plain HTTP to it in tests only) answering the paths the Python
+module's `FakeGoogle` and `FakeYouTube` stood in for. `test_youtube.py`'s and `test_youtube_schedule.py`'s scenarios are ported onto it: cleaning what is saved, connecting through relay-cloud
+and the device flow, the channel's name, live broadcasts and viewers, quota and every refusal, how often it checks, the admin routes with their permissions and audit entries, creating and
+binding each service's broadcast once, taking one made in Studio, sending a link once and on Send, the Publishing calls, and switching the module off and on while Relay runs.
+
 ### NDI (#658)
 
 `native/modules/ndi` (`relay-module-ndi`) is the `app/modules/ndi` module on `relay-ndi` directly, so no frame enters Python. It is the

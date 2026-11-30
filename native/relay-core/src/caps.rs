@@ -56,6 +56,28 @@ pub struct PlanCap {
     pub teams: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
 }
 
+// ------------------------------------------------------------------------------------------------------- Planning Center, for other modules
+/// `Arc<PlanApi>` provided as `plan.api` while Planning Center is on: what a module that works with the church's plans and Publishing needs of the
+/// connected account (`plan.api` in Python). Every call answers JSON shaped as Python's client returned it, or a fixed sentence for the operator.
+pub const PLAN_API: &str = "plan.api";
+
+pub struct PlanApi(pub Arc<dyn PlanServices>);
+
+pub trait PlanServices: Send + Sync + 'static {
+    /// A token is saved (the module is on and connected).
+    fn connected(&self) -> bool;
+    /// The service types on the account, `[{"id", "name"}]`.
+    fn service_types(&self) -> BoxFuture<'_, Result<Value, String>>;
+    /// The service type's next plans from `after` (epoch seconds), each `{"id", "title", "series_title", "sort_date", "times": [...]}`.
+    fn plans_from(&self, service_type: String, after: i64) -> BoxFuture<'_, Result<Value, String>>;
+    /// Publishing channels that are not archived, `[{"id", "name", "watch_live", "url"}]`.
+    fn channels(&self) -> BoxFuture<'_, Result<Value, String>>;
+    /// A channel's latest episodes with their times, `[{"id", "title", "live_at", "url", "times": [{"id", "starts_at", "video_url"}]}]`.
+    fn episodes(&self, channel_id: String) -> BoxFuture<'_, Result<Value, String>>;
+    /// Put the video link on every time of the episode that lacks it; the episode's times as they are now.
+    fn set_episode_video(&self, episode_id: String, video_url: String) -> BoxFuture<'_, Result<Value, String>>;
+}
+
 /// `Arc<CrewNotify>` provided as `crew.notify` while the crew module is on: notify chosen accounts (`message`, user ids), and the id of the notification, or
 /// `None` when it could not be made (a message that is empty or too long, nobody chosen). The audio mixers' watchdog uses it (#150).
 pub const CREW_NOTIFY: &str = "crew.notify";
@@ -463,6 +485,8 @@ pub struct StreamEntry {
     pub health: String,
     /// When the stream went live, epoch seconds, so a screen counts the elapsed time itself.
     pub live_since: Option<f64>,
+    /// How many are watching; `None` when the provider gives no count.
+    pub viewers: Option<i64>,
     /// For the admin page only.
     pub detail: String,
 }
@@ -473,6 +497,10 @@ pub trait StreamBoard: Send + Sync + 'static {
     fn clear(&self, source: &str);
     /// Any source says the stream is on air (`any(e.on_air for e in streams.entries())`). A board that cannot be read says no.
     fn on_air(&self) -> bool {
+        false
+    }
+    /// Any source other than `source` says it is on air: how often a module that spends quota (YouTube) checks.
+    fn others_on_air(&self, _source: &str) -> bool {
         false
     }
 }

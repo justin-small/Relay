@@ -1,0 +1,261 @@
+//! YouTube admin routes (`routes.py`, #252, #411, and `oauth.add_routes`). Mounted by the registry, so each answers 404 while the module is off.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, Request, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use relay_core::gate::gate;
+use relay_core::Host;
+use serde_json::{json, Map, Value};
+
+use crate::schedule::{Planner, NO_PC};
+use crate::service::Service;
+use crate::settings::{clean_links, clean_schedule, clean_settings, is_pid, is_rid};
+use crate::web::{error, object};
+use crate::KEY;
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub host: Host,
+    pub service: Arc<Service>,
+    pub planner: Arc<Planner>,
+}
+
+// ---------------------------------------------------------------- the account (Connect, Cancel, Disconnect)
+async fn account_status(State(c): State<Ctx>) -> Response {
+    Json(c.service.account.status()).into_response()
+}
+
+async fn account_connect(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let actor = c.host.who(&parts).await;
+    match c.service.account.connect(actor).await {
+        Ok(out) => {
+            c.host.note(&parts, "youtube.connect_start", "Started connecting YouTube", "", None).await;
+            Json(merged(json!({"ok": true}), out)).into_response()
+        }
+        Err(e) => Json(merged(json!({"ok": false, "error": e.message()}), c.service.account.status())).into_response(),
+    }
+}
+
+async fn account_cancel(State(c): State<Ctx>) -> Response {
+    c.service.account.cancel().await;
+    Json(merged(json!({"ok": true}), c.service.account.status())).into_response()
+}
+
+async fn account_disconnect(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let done = c.service.account.disconnect().await;
+    if let Some(revoked) = done.revoked {
+        c.host.note(&parts, "youtube.disconnect", "Disconnected YouTube", &done.name, Some(json!({"revoked": revoked}))).await;
+    }
+    Json(merged(json!({"ok": true}), done.status)).into_response()
+}
+
+/// `a | b`: the keys of `a`, then those of `b` (which win).
+fn merged(mut a: Value, b: Value) -> Value {
+    if let (Some(a), Some(b)) = (a.as_object_mut(), b.as_object()) {
+        for (k, v) in b {
+            a.insert(k.clone(), v.clone());
+        }
+    }
+    a
+}
+
+// ---------------------------------------------------------------- live status
+async fn admin_state(State(c): State<Ctx>) -> Response {
+    Json(c.service.snapshot()).into_response()
+}
+
+/// How often to check, and the church's own Google app (bring your own). A blank secret keeps the saved one; `clear_client` removes both. Changing the app
+/// does not change an account already connected.
+async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let cur = c.service.settings();
+    let mut new = cur.clone();
+    for k in ["live_s", "idle_s"] {
+        if let Some(v) = payload.get(k) {
+            new[k] = v.clone();
+        }
+    }
+    if payload["clear_client"] == json!(true) {
+        new["client_id"] = json!("");
+        new["client_secret"] = json!("");
+    } else {
+        if let Some(id) = payload["client_id"].as_str() {
+            new["client_id"] = json!(id);
+        }
+        if let Some(secret) = payload["client_secret"].as_str().filter(|s| !s.trim().is_empty()) {
+            new["client_secret"] = json!(secret);
+        }
+    }
+    let new = clean_settings(&new);
+    if new["client_id"].as_str().is_some_and(|id| !id.is_empty() && !id.ends_with(".apps.googleusercontent.com")) {
+        return error(400, "That is not a Google client ID: it ends in .apps.googleusercontent.com.");
+    }
+    let changes: Map<String, Value> = ["client_id", "client_secret", "live_s", "idle_s"].iter().map(|k| ((*k).to_owned(), new[*k].clone())).collect();
+    if c.host.save_settings(KEY, &Value::Object(changes)).is_err() {
+        return error(500, "The settings could not be saved.");
+    }
+    if (&new["client_id"], &new["client_secret"]) != (&cur["client_id"], &cur["client_secret"]) {
+        let own = new["client_id"].as_str().is_some_and(|id| !id.is_empty());
+        c.host.note(&parts, "youtube.client", "Changed the Google app YouTube signs in with", "", Some(json!({"own_app": own}))).await;
+    }
+    c.service.poke();
+    Json(c.service.snapshot()).into_response()
+}
+
+/// Check now (costs quota, so only for the people who set it up).
+async fn admin_check(State(c): State<Ctx>) -> Response {
+    c.service.check().await;
+    Json(c.service.snapshot()).into_response()
+}
+
+// ---------------------------------------------------------------- scheduled streams and Publishing links (#411)
+async fn schedule_state(State(c): State<Ctx>) -> Response {
+    Json(c.planner.snapshot()).into_response()
+}
+
+/// The schedule's settings: on, privacy, stream key, title, days ahead, plan service types and weekly rules.
+async fn schedule_save(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let cur = c.planner.stored().schedule;
+    // days_from stays the stored one: the page always sends days counted from Sunday.
+    let mut merged_in = cur.clone();
+    for (k, v) in payload.as_object().into_iter().flatten() {
+        if k != "days_from" && cur.get(k).is_some() {
+            merged_in[k] = v.clone();
+        }
+    }
+    let new = clean_schedule(&merged_in);
+    if c.host.save_settings(KEY, &json!({"schedule": new})).is_err() {
+        return error(500, "The settings could not be saved.");
+    }
+    if new["on"] != cur["on"] {
+        let word = if new["on"] == json!(true) { "on" } else { "off" };
+        c.host.note(&parts, "youtube.schedule", &format!("Turned scheduled YouTube streams {word}"), "", None).await;
+    } else if new != cur {
+        c.host.note(&parts, "youtube.schedule", "Changed the YouTube stream schedule", "", None).await;
+    }
+    c.planner.poke();
+    Json(c.planner.snapshot()).into_response()
+}
+
+/// Check now: list upcoming broadcasts, create any that are due, and send changed links.
+async fn schedule_check(State(c): State<Ctx>) -> Response {
+    c.planner.run(true, true).await;
+    Json(c.planner.snapshot()).into_response()
+}
+
+/// The channel's stream keys, to bind new broadcasts to (1 unit of quota).
+async fn stream_keys(State(c): State<Ctx>) -> Response {
+    match c.planner.list_streams().await {
+        Ok(streams) => Json(json!({"streams": streams})).into_response(),
+        Err(e) => error(400, e.words()),
+    }
+}
+
+/// Planning Center's Publishing channels, and the service types Relay follows (for scheduling from plans).
+async fn publishing_channels(State(c): State<Ctx>) -> Response {
+    let Some(pc) = c.planner.plans() else { return error(409, NO_PC) };
+    let channels = match pc.0.channels().await {
+        Ok(v) => v,
+        Err(e) => return error(502, &e),
+    };
+    let followed: Vec<String> = c.host.settings("planning_center").map(|p| p["service_types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let types: Vec<Value> = match pc.0.service_types().await {
+        Ok(v) => v.as_array().into_iter().flatten().filter(|t| t["id"].as_str().is_some_and(|i| followed.iter().any(|f| f == i))).cloned().collect(),
+        Err(_) => Vec::new(),
+    };
+    Json(json!({"channels": channels, "service_types": types})).into_response()
+}
+
+async fn publishing_episodes(State(c): State<Ctx>, Path(channel_id): Path<String>) -> Response {
+    if !is_pid(&channel_id) {
+        return error(404, "That is not a Planning Center channel.");
+    }
+    let Some(pc) = c.planner.plans() else { return error(409, NO_PC) };
+    match pc.0.episodes(channel_id).await {
+        Ok(episodes) => Json(json!({"episodes": episodes})).into_response(),
+        Err(e) => error(502, &e),
+    }
+}
+
+/// The episodes Relay keeps the stream link in. What was last sent is kept for links that stay.
+async fn links_save(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let old = c.planner.stored().links;
+    let mut raw: Vec<Value> = payload["links"].as_array().cloned().unwrap_or_default();
+    for r in &mut raw {
+        let Some(obj) = r.as_object_mut() else { continue };
+        let prev = obj.get("id").and_then(Value::as_str).and_then(|id| old.iter().find(|x| x["id"] == id));
+        let (pushed, at) = match prev {
+            Some(p) if obj.get("episode_id") == Some(&p["episode_id"]) && obj.get("match") == Some(&p["match"]) && obj.get("video") == Some(&p["video"]) => (p["pushed"].clone(), p["pushed_at"].clone()),
+            _ => (json!(""), json!(0.0)),
+        };
+        obj.insert("pushed".into(), pushed);
+        obj.insert("pushed_at".into(), at);
+    }
+    let links = clean_links(&Value::Array(raw));
+    if c.host.save_settings(KEY, &json!({"links": links})).is_err() {
+        return error(500, "The settings could not be saved.");
+    }
+    let episodes: Vec<Value> = links.as_array().into_iter().flatten().map(|x| x["episode"].clone()).collect();
+    c.host.note(&parts, "youtube.links", "Changed which Planning Center episodes get the YouTube link", "", Some(json!({"episodes": episodes}))).await;
+    c.planner.poke();
+    Json(c.planner.snapshot()).into_response()
+}
+
+/// Send the link's broadcast to its episode now, even if it was sent already.
+async fn link_send(State(c): State<Ctx>, Path(link_id): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    if !is_rid(&link_id) {
+        return error(404, "That link is gone. Reload the page.");
+    }
+    let out = c.planner.push(&link_id, true).await;
+    if out["ok"] != json!(true) {
+        return error(409, out["error"].as_str().unwrap_or(""));
+    }
+    let episode = c.planner.stored().links.iter().find(|x| x["id"] == link_id.as_str()).map(|x| x["episode"].as_str().unwrap_or("").to_owned()).unwrap_or_default();
+    c.host.note(&parts, "youtube.send", "Sent the YouTube link to Planning Center", &episode, Some(json!({"video": out["video"]}))).await;
+    let mut body = c.planner.snapshot();
+    body["sent"] = out;
+    Json(body).into_response()
+}
+
+pub fn router(c: Ctx) -> Router {
+    let h = c.host.clone();
+    let view = |r| gate(&h, "youtube.view", r);
+    let manage = |r| gate(&h, "youtube.manage", r);
+    let publish = |r| gate(&h, "youtube.publish", r);
+    Router::new()
+        .route("/api/admin/youtube/account", view(get(account_status)))
+        .route("/api/admin/youtube/account/connect", manage(post(account_connect)))
+        .route("/api/admin/youtube/account/cancel", manage(post(account_cancel)))
+        .route("/api/admin/youtube/account/disconnect", manage(post(account_disconnect)))
+        .route("/api/admin/youtube", view(get(admin_state)))
+        .route("/api/admin/youtube/settings", manage(put(admin_settings)))
+        .route("/api/admin/youtube/check", manage(post(admin_check)))
+        .route("/api/admin/youtube/schedule", view(get(schedule_state)).merge(manage(put(schedule_save))))
+        .route("/api/admin/youtube/schedule/check", manage(post(schedule_check)))
+        .route("/api/admin/youtube/streams", manage(get(stream_keys)))
+        .route("/api/admin/youtube/publishing", manage(get(publishing_channels)))
+        .route("/api/admin/youtube/publishing/{channel_id}/episodes", manage(get(publishing_episodes)))
+        .route("/api/admin/youtube/links", manage(put(links_save)))
+        .route("/api/admin/youtube/links/{link_id}/send", publish(post(link_send)))
+        .with_state(c)
+}

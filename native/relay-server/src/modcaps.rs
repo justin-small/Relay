@@ -271,7 +271,7 @@ pub struct StreamBoardForModules(pub Arc<crate::status::StreamStatus>);
 
 impl relay_core::caps::StreamBoard for StreamBoardForModules {
     fn publish(&self, source: &str, e: relay_core::caps::StreamEntry) -> Result<(), &'static str> {
-        self.0.publish(source, crate::status::Publish { label: &e.label, on_air: e.on_air, health: &e.health, live_since: e.live_since, viewers: None, detail: &e.detail })
+        self.0.publish(source, crate::status::Publish { label: &e.label, on_air: e.on_air, health: &e.health, live_since: e.live_since, viewers: e.viewers, detail: &e.detail })
     }
 
     fn clear(&self, source: &str) {
@@ -280,6 +280,10 @@ impl relay_core::caps::StreamBoard for StreamBoardForModules {
 
     fn on_air(&self) -> bool {
         self.0.entries(true).iter().any(|e| e["on_air"] == serde_json::Value::Bool(true))
+    }
+
+    fn others_on_air(&self, source: &str) -> bool {
+        self.0.entries(true).iter().any(|e| e["source"] != source && e["on_air"] == serde_json::Value::Bool(true))
     }
 }
 
