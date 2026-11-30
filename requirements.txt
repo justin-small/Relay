@@ -31,7 +31,7 @@ cryptography==48.0.1; sys_platform == "darwin" and platform_machine == "x86_64"
 keyring==25.7.0
 # IANA zone data for the scheduler (zoneinfo). The slim base image's system
 # zone files are not something to rely on; zoneinfo falls back to this.
-tzdata==2026.4
+tzdata==2026.6
 # ProPresenter's own files (songs, playlists) are Protocol Buffers; app/modules/propresenter/ppfile.py (#497).
 protobuf==7.36.2
 # Reads the text of an imported PDF lyric or chord sheet (app/modules/propresenter/ppsongparse.py, #633). Pure Python.
