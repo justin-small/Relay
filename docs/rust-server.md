@@ -1039,3 +1039,24 @@ header, a slow body, oversize headers, too many connections, a wrong Host, a cro
 waits on the log's own change signal, never a sleep. `tests/test_rust_hardening.py` does the same to the real server in front of the app
 and then loads the panel, the crew pages, the viewer pages and the overlay in a browser, requiring no CSP violation and that an
 injected script does not run.
+
+### Alert events out (#682)
+
+`native/modules/alert_events` (`relay-module-alert_events`) is `app/modules/alert_events`: a webhook (POST JSON, `http://` or `https://`) and an OSC message (UDP) when an alert or
+stage message is sent or an alert is acknowledged, and the alert state Bitfocus Companion reads (`GET /api/admin/alert-events/state`). It depends on `relay-core` only. The settings
+(`alert_events`: `webhook`, `osc`) are Python's, so an existing `config.json` loads unchanged; the admin page, its script and the two permissions are Python's, unchanged.
+
+| Python | Rust (`modules/alert_events/src/`) |
+|---|---|
+| `events.py` `clean_stored`, `validate`, `body`, `osc_message`, `osc_for` | `events.rs` |
+| `events.send_webhook` through `netsock.urlopen` | `http.rs`: hyper and rustls through `Host::net()` for the `alert_events` class; any status of 400 or more is "The webhook answered with an error." |
+| `events.send_osc` through `netsock.udp_socket` | `service.rs`: `Host::net().udp`, the address looked up through core |
+| `AlertEvents` (listener, queue of 64, worker) | `service.rs`: the listener only queues; one worker sends in order; a full queue drops the event and says so |
+| `routes.py` | `routes.rs`: `/api/admin/alert-events`, `/test`, `/state` |
+
+What it needed from core: `core.alert_events` (`AlertEventsCap`: `listen(name, f)`, `unlisten(name)`, `buttons()`), provided by the server while it runs the alerts (`--rust-show`,
+`RELAY_RUST_SHOW`). The module is mounted only then (`relay-server/src/modules.rs`), as Crew is with `RELAY_RUST_CREW`: with the app's alerts it would have nothing to listen to, and the
+app's own module keeps the job. It listens while it is on and stops listening when it is switched off.
+
+Two small differences from Python: the webhook body is compact JSON (no space after `:` and `,`), and a redirect from the webhook is not followed. `tests/test_alert_events_live.py`
+is the black-box half of `tests/test_alert_events.py` against the Rust server; the rest of that script (the listener on the app's own `Alerts`) stays until the app is removed (#665).

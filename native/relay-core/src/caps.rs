@@ -656,3 +656,20 @@ pub const RECORDING: &str = "reaper.recording";
 pub type RecordingFn = dyn Fn(String, String, String) -> BoxFuture<'static, Result<Vec<String>, String>> + Send + Sync;
 
 pub struct RecordingCap(pub Box<RecordingFn>);
+
+// ---------------------------------------------------------------------------------------------------------- Alert events out (#682)
+/// `Arc<AlertEventsCap>`: what the alerts hand a module that tells other products about them (`alerts.listeners` and `alerts.state()["buttons"]`).
+/// Provided by the server while it runs the alerts.
+pub const ALERT_EVENTS: &str = "core.alert_events";
+
+pub struct AlertEventsCap(pub Arc<dyn AlertEvents>);
+
+pub trait AlertEvents: Send + Sync + 'static {
+    /// Call `f` with each event (`{"event": "alert.sent" | "alert.acknowledged" | "alert.ended" | "message.sent", ...}`) from now on, replacing the
+    /// listener of the same `name`. `f` runs on the sender's thread and must not block.
+    fn listen(&self, name: &str, f: Box<dyn Fn(&Value) + Send + Sync>);
+    /// Stop calling the listener `name`.
+    fn unlisten(&self, name: &str);
+    /// Every button and how its newest alert stands: `{"id", "name", "state", "from", "seen_on", "reply"}`, in the operator's order.
+    fn buttons(&self) -> Vec<Value>;
+}

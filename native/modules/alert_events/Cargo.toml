@@ -1,0 +1,32 @@
+[package]
+name = "relay-module-alert_events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Alert events out (#219, ported in #682): a webhook or an OSC message when an alert or stage message is sent or an alert is acknowledged, and the alert state for Bitfocus Companion."
+
+[lib]
+name = "relay_module_alert_events"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+url = "2"
+webpki-roots = "0.26"
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
