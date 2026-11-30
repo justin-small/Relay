@@ -312,6 +312,23 @@ impl relay_core::caps::AlertButtons for AlertButtonsForModules {
     }
 }
 
+/// Alert events out: the alerts' listeners and the buttons' state.
+pub struct AlertEventsForModules(pub Arc<relay_show::alerts::Alerts>);
+
+impl relay_core::caps::AlertEvents for AlertEventsForModules {
+    fn listen(&self, name: &str, f: Box<dyn Fn(&serde_json::Value) + Send + Sync>) {
+        self.0.add_listener(name, f);
+    }
+
+    fn unlisten(&self, name: &str) {
+        self.0.remove_listener(name);
+    }
+
+    fn buttons(&self) -> Vec<serde_json::Value> {
+        self.0.state()["buttons"].as_array().cloned().unwrap_or_default()
+    }
+}
+
 /// This computer's network ports, for a module that must tell "this computer" from another one.
 pub fn interfaces_for_modules() -> relay_core::caps::InterfacesCap {
     relay_core::caps::InterfacesCap(Box::new(|| {

@@ -256,6 +256,7 @@ impl App {
                             }))),
                         );
                         host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(crate::modcaps::AlertButtonsForModules(Arc::clone(&api.alerts))))));
+                        host.provide("core", relay_core::caps::ALERT_EVENTS, Arc::new(relay_core::caps::AlertEventsCap(Arc::new(crate::modcaps::AlertEventsForModules(Arc::clone(&api.alerts))))));
                         host.provide("core", relay_core::caps::PANELS, Arc::new(relay_core::caps::PanelsCap(Arc::new(crate::show::PanelsForModules(Arc::clone(&api.panels))))));
                         // ProPresenter, while it is on: the lyrics a panel may pick, a panel's own timer thresholds, an alert on the stage display.
                         let offers = host.clone();

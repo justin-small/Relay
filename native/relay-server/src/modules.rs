@@ -14,7 +14,17 @@ pub fn all() -> Vec<Arc<dyn Module>> {
     if std::env::var_os("RELAY_RUST_CREW").is_some() {
         modules.push(Arc::new(relay_module_crew::Crew::new()));
     }
+    // Alert events out hears the alerts through what the Rust alerts offer (#682), so it is served here only when they are: otherwise the app's own
+    // alerts and its module keep that.
+    if rust_show() {
+        modules.push(Arc::new(relay_module_alert_events::AlertEvents::new()));
+    }
     modules
+}
+
+/// `--rust-show` / `RELAY_RUST_SHOW`, read as `main` reads it.
+fn rust_show() -> bool {
+    std::env::var("RELAY_RUST_SHOW").is_ok_and(|v| v != "0" && !v.eq_ignore_ascii_case("false")) || std::env::args().any(|a| a == "--rust-show")
 }
 
 /// Registered into `registry` by `main`; returns the first problem a module's manifest has.
