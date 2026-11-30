@@ -155,12 +155,17 @@ fn a_module_asks_whether_any_source_says_the_stream_is_on_air() {
     let status = Arc::new(relay_server::status::StreamStatus::new());
     let board = relay_server::modcaps::StreamBoardForModules(Arc::clone(&status));
     assert!(!board.on_air(), "no source: not on air");
-    let entry = |on_air| StreamEntry { label: "OBS".into(), on_air, health: "ok".into(), live_since: None, detail: String::new() };
+    let entry = |on_air| StreamEntry { label: "OBS".into(), on_air, health: "ok".into(), live_since: None, viewers: None, detail: String::new() };
     board.publish("obs", entry(Some(false))).unwrap();
     board.publish("youtube", entry(None)).unwrap();
     assert!(!board.on_air(), "off air and unknown are not on air");
     board.publish("youtube", entry(Some(true))).unwrap();
     assert!(board.on_air(), "any source on air");
+    assert!(board.others_on_air("obs"), "another source is on air");
+    assert!(!board.others_on_air("youtube"), "and the one asking does not count itself");
+    board.publish("youtube", StreamEntry { viewers: Some(142), ..entry(Some(true)) }).unwrap();
+    let shown = status.entries(false);
+    assert_eq!(shown.iter().find(|e| e["source"] == "youtube").unwrap()["viewers"], serde_json::json!(142), "the viewer count reaches the status feed");
     board.clear("youtube");
     assert!(!board.on_air(), "cleared with its module");
 }

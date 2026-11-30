@@ -3359,6 +3359,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-youtube"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff",
+ "quickcheck",
+ "relay-core",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "relay-ndi"
 version = "0.1.0"
 dependencies = [
@@ -3422,6 +3444,7 @@ dependencies = [
  "relay-module-signage",
  "relay-module-signage_web",
  "relay-module-unifi",
+ "relay-module-youtube",
  "relay-show",
  "rustls",
  "serde",

@@ -41,6 +41,8 @@ pub const DEFAULT_WAIT_S: f64 = 20.0;
 pub const PAGE_SIZE: usize = 100;
 pub const MAX_PAGES: usize = 20;
 pub const PLANS_PER_CHECK: usize = 25;
+/// A channel's newest episodes offered for linking (#411).
+pub const EPISODES: usize = 25;
 /// A JSON answer larger than this is not read.
 const DOC_LIMIT: usize = 32 * 1024 * 1024;
 
@@ -150,6 +152,10 @@ pub enum Op {
     TeamMembers { st: String, plan: String },
     NeededPositions { st: String, plan: String },
     Teams { st: String },
+    /// Publishing (#411): the Church Center channels, a channel's episodes, and a video link on an episode's times.
+    Channels,
+    Episodes { channel: String },
+    SetEpisodeVideo { episode: String, url: String },
 }
 
 /// A downloaded file arriving in chunks; the last item is an error when the file is too large or the connection dropped.
@@ -309,6 +315,10 @@ impl Client {
     }
 
     async fn request(&self, method: &str, path: &str, params: &[(&str, String)]) -> Result<Value, PcError> {
+        self.request_with(method, path, params, None).await
+    }
+
+    async fn request_with(&self, method: &str, path: &str, params: &[(&str, String)], json_body: Option<&Value>) -> Result<Value, PcError> {
         let mut url = Url::parse(&format!("{}{path}", self.base)).map_err(|_| PcError::new(Kind::Http, "That is not a Planning Center address."))?;
         if !params.is_empty() {
             url.query_pairs_mut().extend_pairs(params.iter().map(|(k, v)| (*k, v.as_str())));
@@ -322,8 +332,15 @@ impl Client {
                     self.set_rate(|r| r.count = None);
                 }
             }
-            let body = (method == "POST").then(Vec::new);
-            let reply = self.send(method, &url, self.headers(path), body).await?;
+            let body = match json_body {
+                Some(b) => Some(serde_json::to_vec(b).unwrap_or_default()),
+                None => (method == "POST").then(Vec::new),
+            };
+            let mut headers = self.headers(path);
+            if json_body.is_some() {
+                headers.push(("Content-Type".into(), "application/json".into()));
+            }
+            let reply = self.send(method, &url, headers, body).await?;
             self.note_rate(&reply.headers);
             let status = reply.status;
             if status == 429 {
@@ -362,7 +379,81 @@ impl Client {
         self.request("POST", path, params).await
     }
 
+    /// Change a record (a Publishing episode time's video link, #411). A 429 is retried: Planning Center did not make the change.
+    pub async fn patch(&self, path: &str, body: &Value) -> Result<Value, PcError> {
+        self.request_with("PATCH", path, &[], Some(body)).await
+    }
+
     // -- calls ----------------------------------------------------------------------------------------------------------------------
+    // -- Publishing (#411): the Church Center channels, their episodes, and each episode time's video link -----------------------------
+    /// Publishing channels that are not archived, in Planning Center's order.
+    pub async fn channels(&self) -> Result<Value, PcError> {
+        let doc = self.get("/publishing/v2/channels", &[("per_page", PAGE_SIZE.to_string())]).await?;
+        let out: Vec<Value> = data(&doc)
+            .iter()
+            .filter(|row| !truthy(&attrs(Some(row))["archived"]))
+            .map(|row| {
+                let a = attrs(Some(row));
+                json!({"id": id_of(row), "name": text(&a["name"]).chars().take(120).collect::<String>(), "watch_live": truthy(&a["enable_watch_live"]),
+                       "url": text(&a["church_center_url"]).chars().take(300).collect::<String>()})
+            })
+            .collect();
+        Ok(Value::Array(out))
+    }
+
+    /// A channel's latest episodes (newest live date first), each with its times and their video links.
+    pub async fn episodes(&self, channel_id: &str) -> Result<Value, PcError> {
+        let cid = pid(channel_id)?;
+        let doc = self
+            .get(&format!("/publishing/v2/channels/{cid}/episodes"), &[("per_page", EPISODES.to_string()), ("order", "-published_live_at".into()), ("include", "episode_times".into())])
+            .await?;
+        let inc = included(&doc);
+        let mut out = Vec::new();
+        for row in data(&doc) {
+            let a = attrs(Some(row));
+            let ids = rel_ids(row, "episode_times");
+            let times: Vec<Value> = if ids.is_empty() {
+                data(&self.get(&format!("/publishing/v2/episodes/{}/episode_times", pid(&id_of(row))?), &[]).await?).to_vec()
+            } else {
+                ids.iter().filter_map(|i| find(&inc, "EpisodeTime", Some(i)).cloned()).collect()
+            };
+            out.push(json!({"id": id_of(row), "title": text(&a["title"]).chars().take(200).collect::<String>(), "live_at": parse_time(&a["published_live_at"]),
+                            "url": text(&a["church_center_url"]).chars().take(300).collect::<String>(),
+                            "times": times.iter().map(episode_time).collect::<Vec<_>>()}));
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// The times of one episode.
+    pub async fn episode_times(&self, episode_id: &str) -> Result<Vec<Value>, PcError> {
+        let doc = self.get(&format!("/publishing/v2/episodes/{}/episode_times", pid(episode_id)?), &[]).await?;
+        Ok(data(&doc).iter().map(episode_time).collect())
+    }
+
+    /// Put `video_url` on every time of the episode that does not have it already; Planning Center makes the embed itself. The episode's times as they
+    /// are now.
+    pub async fn set_episode_video(&self, episode_id: &str, video_url: &str) -> Result<Value, PcError> {
+        let episode = pid(episode_id)?;
+        let mut out = Vec::new();
+        for t in self.episode_times(episode).await? {
+            let mut t = t;
+            if s(&t, "video_url") != video_url {
+                let tid = s(&t, "id");
+                let body = json!({"data": {"type": "EpisodeTime", "id": tid, "attributes": {"video_url": video_url}}});
+                let doc = self.patch(&format!("/publishing/v2/episodes/{episode}/episode_times/{}", pid(&tid)?), &body).await?;
+                t = match doc.get("data").filter(|d| d.is_object() && !d.as_object().is_some_and(serde_json::Map::is_empty)) {
+                    Some(d) => episode_time(d),
+                    None => {
+                        t["video_url"] = json!(video_url);
+                        t
+                    }
+                };
+            }
+            out.push(t);
+        }
+        Ok(Value::Array(out))
+    }
+
     /// Every service type on the account as `{"id", "name"}`, by name. Archived and deleted ones are left out: there is nothing live to follow in them.
     pub async fn service_types(&self) -> Result<Value, PcError> {
         let mut out: Vec<Value> = Vec::new();
@@ -680,6 +771,15 @@ impl Client {
     }
 }
 
+/// One episode time as the page and the YouTube module read it.
+fn episode_time(row: &Value) -> Value {
+    let a = attrs(Some(row));
+    json!({"id": id_of(row), "starts_at": parse_time(&a["starts_at"]), "ends_at": parse_time(&a["ends_at"]),
+           "video_url": text(&a["video_url"]).chars().take(300).collect::<String>(),
+           "service": text(&a["streaming_service"]).chars().take(40).collect::<String>(),
+           "state": text(&a["current_state"]).chars().take(20).collect::<String>()})
+}
+
 /// `text`, or `fallback` when it is empty (Python's `a or b`).
 fn or_text(text: String, fallback: &str) -> String {
     if text.is_empty() { fallback.to_owned() } else { text }
@@ -720,7 +820,7 @@ where
         builder = builder.header(k, v);
     }
     let bytes = Bytes::from(body.unwrap_or_default());
-    if method == "POST" {
+    if method == "POST" || !bytes.is_empty() {
         builder = builder.header("Content-Length", bytes.len());
     }
     let request = builder.body(Full::new(bytes)).map_err(|_| "bad request".to_owned())?;
@@ -767,6 +867,9 @@ impl Services for Client {
                 Op::TeamMembers { st, plan } => self.team_members(&st, &plan).await,
                 Op::NeededPositions { st, plan } => self.needed_positions(&st, &plan).await,
                 Op::Teams { st } => self.teams(&st).await,
+                Op::Channels => self.channels().await,
+                Op::Episodes { channel } => self.episodes(&channel).await,
+                Op::SetEpisodeVideo { episode, url } => self.set_episode_video(&episode, &url).await,
             }
         })
     }

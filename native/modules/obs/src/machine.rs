@@ -723,7 +723,7 @@ impl Machine {
             (live, (live == Some(true)).then(|| epoch() - int(&st.stream["outputDuration"]) as f64 / 1000.0))
         };
         if let Some(s) = self.host.using::<StreamsCap>(STREAMS) {
-            let _ = s.0.publish(&self.source(), StreamEntry { label: self.cfg.name.clone(), on_air: live, health: health.to_owned(), live_since: since, detail });
+            let _ = s.0.publish(&self.source(), StreamEntry { label: self.cfg.name.clone(), on_air: live, health: health.to_owned(), live_since: since, viewers: None, detail });
         }
         self.publish_tally();
         self.alert(health);

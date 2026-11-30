@@ -15,6 +15,7 @@ pub mod control;
 pub mod feed;
 pub mod follower;
 pub mod plan;
+pub mod publishing;
 pub mod routes;
 pub mod rundown;
 pub mod settings;
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
-use relay_core::caps::{FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{PlanApi, PLAN_API, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
@@ -203,6 +204,8 @@ impl Module for PlanningCenter {
             let Some(p) = self.parts.get() else { return Ok(()) };
             // What core and other modules ask for by name (#523), offered only while the module is on.
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
+            // The connected account's plans and Publishing, for the YouTube module's scheduled streams (#673).
+            host.provide(MANIFEST.id, PLAN_API, Arc::new(PlanApi(Arc::new(publishing::Publishing::new(host.clone(), Arc::clone(&p.ctx.make_client))))));
             // What ProPresenter says of itself (which plan item it has up) changed: the Service feed is sent again.
             let feed = Arc::clone(&p.ctx.feed);
             host.listen(MANIFEST.id, FEED_REFRESH, Arc::new(move |_: &str| feed.refresh()));
