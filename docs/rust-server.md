@@ -1215,3 +1215,22 @@ permissions (`signalmap.view`, `signalmap.manage`) are Python's, unchanged, and 
 It needed nothing new from core: it reads `dante.routing` (`DeviceList`), `gear.unifi` (`GearFeed`), `patch.audio_mixers` (`PatchList`) and `core.interfaces` (`InterfacesCap`) by name, at the moment of need, so it works whichever module came on first and with each of them off.
 `tests/test_signalmap_live.py` is the black-box half of `tests/test_signalmap.py` against the Rust server (the routes, who may do what, the audit trail, the switch); reading, joining and the desk import are `native/modules/signalmap/tests/` (with a quickcheck
 property over any text). The in-process script stays until the app is removed (#665).
+
+### Wireless mics (#677)
+
+`native/modules/wireless_mics` (`relay-module-wireless_mics`) is `app/modules/wireless_mics`: battery, signal, audio and mute for Shure wireless receivers (TCP 2202), and manual mics and in-ear packs, each tied to a Planning Center position. **Unproven on real receivers**, as in Python:
+the client was written from Shure's command strings and tested against a fake receiver. It depends on `relay-core` only. Its settings are the same under `wireless_mics` in `config.json`, so an existing file loads unchanged; the admin page, its script and styles, the routes' answers
+(`{"detail": ...}`) and the two permissions (`wireless_mics.view`, `wireless_mics.manage`) are Python's, unchanged.
+
+| Python | Rust |
+|---|---|
+| `shure.py` | `shure.rs`: `parse`, `apply`, `rf_percent`, `audio_percent` and `Receiver` (a routed connection through the `wireless_mics` traffic class that keeps itself alive and backs off) |
+| `service.py` | `settings.rs` (`clean_settings`, `validate`) and `service.rs` (`Wireless`: the receivers, the cards, health, the test, who is scheduled) |
+| `routes.py` | `routes.rs`: `GET /api/admin/wireless-mics`, `PUT .../settings` |
+
+It needed nothing new from core. It reads the positions from `core.directory` (`DirectoryCap`) and who is scheduled from `plan.rundown_now` (`RundownNow`) at the moment of need, so it works with Planning Center off (receivers and manual gear still show, with no names), and it hears
+`directory.changed` through `Host::listen` (registered in `start`, withdrawn in `stop`) to keep the saved position names current. Python's `split()`, `strip()` and `isdigit()` are kept where they decide what a setting or a message means.
+
+Differences from Python: a connection that cannot be made says "Could not reach the receiver" unless the traffic class's network port gave its own sentence; Python's `ValueError` and `TypeError` on a `receivers`, `manual` or `assign` of the wrong type answered 500, the Rust answers the 400 for the field.
+`tests/test_wireless_mics_live.py` is the black-box half of `tests/test_wireless_mics.py` against the Rust server (the routes, who may do what, the audit trail, the switch); framing, state, the receiver against a fake on loopback, settings, warnings and positions are
+`native/modules/wireless_mics/tests/` (with quickcheck properties over any bytes and any settings). The in-process script stays until the app is removed (#665).

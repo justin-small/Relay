@@ -3493,6 +3493,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-wireless_mics"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "quickcheck",
+ "regex",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-youtube"
 version = "0.1.0"
 dependencies = [
@@ -3586,6 +3601,7 @@ dependencies = [
  "relay-module-talkback",
  "relay-module-tally_arbiter",
  "relay-module-unifi",
+ "relay-module-wireless_mics",
  "relay-module-youtube",
  "relay-show",
  "rustls",
