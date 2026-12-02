@@ -213,7 +213,16 @@ impl Router for RoutedNet {
                 _ => Ipv4Addr::UNSPECIFIED,
             }
         };
-        sock.bind(&SockAddr::from(SocketAddr::new(IpAddr::V4(local), o.port))).map_err(|_| in_use())?;
+        // A group is bound by its own address (a socket bound to the port's unicast address never sees a group's packets on Linux or macOS); Windows cannot
+        // bind a group, so there the interface's address receives what was joined on it.
+        let bound = match o.group {
+            Some(group) if !cfg!(windows) => group,
+            _ => local,
+        };
+        sock.bind(&SockAddr::from(SocketAddr::new(IpAddr::V4(bound), o.port))).map_err(|_| in_use())?;
+        if let Some(group) = o.group {
+            sock.join_multicast_v4(&group, &local).map_err(|_| RouteError::new(format!("UDP port {} for {group} on {name} is already in use or cannot be opened.", o.port)))?;
+        }
         sock.set_nonblocking(true).map_err(|_| in_use())?;
         UdpSocket::from_std(sock.into()).map_err(|_| in_use())
     }

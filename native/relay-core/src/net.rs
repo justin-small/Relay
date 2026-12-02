@@ -54,6 +54,9 @@ pub struct UdpOptions {
     /// The receive buffer to ask for, in bytes; 0 leaves the system's (REAPER's refresh is a burst of about 3,000 messages). The router applies it; the
     /// unrouted fallback keeps the system's.
     pub recv_buffer: usize,
+    /// A multicast group to receive (`netsock.multicast_socket`): the socket joins it on the class's network port (or on `host`, or the system's choice when
+    /// neither is set) and hears what is sent to it on `port`. Not bound to a unicast address, which on Linux and macOS never sees a group's packets.
+    pub group: Option<Ipv4Addr>,
 }
 
 pub trait Router: Send + Sync + 'static {
@@ -137,11 +140,22 @@ impl Router for Unrouted {
     }
 
     fn udp(&self, _class: &str, o: &UdpOptions) -> Result<UdpSocket, RouteError> {
-        let addr = SocketAddr::new(o.host.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), o.port);
+        let local = o.host.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let addr = match o.group {
+            Some(group) if !cfg!(windows) => SocketAddr::new(IpAddr::V4(group), o.port),
+            _ => SocketAddr::new(local, o.port),
+        };
         let std = std::net::UdpSocket::bind(addr)
             .map_err(|_| RouteError::new(format!("UDP port {} is already in use or cannot be opened.", o.port)))?;
         if o.broadcast {
             let _ = std.set_broadcast(true);
+        }
+        if let Some(group) = o.group {
+            let iface = match local {
+                IpAddr::V4(a) => a,
+                IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+            };
+            std.join_multicast_v4(&group, &iface).map_err(|_| RouteError::new(format!("UDP port {} for {group} is already in use or cannot be opened.", o.port)))?;
         }
         std.set_nonblocking(true).map_err(|_| RouteError::new("The socket could not be set up."))?;
         UdpSocket::from_std(std).map_err(|_| RouteError::new("The socket could not be set up."))

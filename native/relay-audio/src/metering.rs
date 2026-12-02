@@ -306,21 +306,28 @@ impl Metering {
         self.bus.report("metering", &found).await;
     }
 
-    pub async fn register_source(&self, id: &str, label: &str) {
-        {
-            let mut s = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-            let label: String = label.chars().take(40).collect();
-            if let Some((_, e)) = s.iter_mut().find(|(k, _)| k == id) {
-                e.label = label;
-            } else if s.len() < MAX_SOURCES {
-                s.push((id.to_owned(), External { label, reading: None, at: None }));
-            }
+    /// Add a source without telling the bus yet (a module registers, then publishes at once); [`Self::report_sources`] tells it.
+    pub fn add_source(&self, id: &str, label: &str) {
+        let mut s = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        let label: String = label.chars().take(40).collect();
+        if let Some((_, e)) = s.iter_mut().find(|(k, _)| k == id) {
+            e.label = label;
+        } else if s.len() < MAX_SOURCES {
+            s.push((id.to_owned(), External { label, reading: None, at: None }));
         }
+    }
+
+    pub fn remove_source(&self, id: &str) {
+        self.sources.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| k != id);
+    }
+
+    pub async fn register_source(&self, id: &str, label: &str) {
+        self.add_source(id, label);
         self.report_sources().await;
     }
 
     pub async fn unregister_source(&self, id: &str) {
-        self.sources.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| k != id);
+        self.remove_source(id);
         self.report_sources().await;
     }
 

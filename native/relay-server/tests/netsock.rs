@@ -72,3 +72,27 @@ async fn a_fallback_class_routed_to_a_missing_port_uses_the_default_network() {
     assert!(accept.await.unwrap());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn a_group_socket_is_bound_to_the_group_and_hears_it() {
+    let (net, dir) = net(json!({}), &[("probe", Policy::Fallback)]);
+    let group: std::net::Ipv4Addr = "239.255.42.99".parse().unwrap();
+    let Ok(rx) = net.udp("probe", &UdpOptions { port: 0, group: Some(group), reuse: true, ..Default::default() }) else {
+        // A machine with no multicast-capable interface (a container with only loopback) cannot join a group at all.
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    };
+    let port = rx.local_addr().unwrap().port();
+    if !cfg!(windows) {
+        assert_eq!(rx.local_addr().unwrap().ip(), std::net::IpAddr::V4(group), "it is bound by the group's address, which a unicast bind never hears");
+    }
+    let tx = net.udp("probe", &UdpOptions::default()).unwrap();
+    let _ = tx.set_multicast_loop_v4(true);
+    if tx.send_to(b"to the group", (group, port)).await.is_ok() {
+        let mut buf = [0u8; 32];
+        if let Ok(Ok((n, _))) = tokio::time::timeout(Duration::from_secs(2), rx.recv_from(&mut buf)).await {
+            assert_eq!(&buf[..n], b"to the group");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

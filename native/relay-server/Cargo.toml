@@ -35,6 +35,8 @@ relay-module-unifi = { path = "../modules/unifi" }
 relay-module-youtube = { path = "../modules/youtube" }
 relay-module-alert_events = { path = "../modules/alert_events" }
 relay-module-tally_arbiter = { path = "../modules/tally_arbiter" }
+relay-module-open_sound_meter = { path = "../modules/open_sound_meter" }
+relay-module-prodmesh_rta = { path = "../modules/prodmesh_rta" }
 relay-module-parent_paging = { path = "../modules/parent_paging" }
 relay-module-crew = { path = "../modules/crew" }
 relay-show = { path = "../relay-show" }
