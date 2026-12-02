@@ -231,6 +231,14 @@ pub trait SignageContent: Send + Sync + 'static {
     fn playlists(&self) -> BoxFuture<'_, ContentResult<Vec<Value>>>;
     fn playlist_create<'a>(&'a self, name: &'a str) -> BoxFuture<'a, ContentResult<Value>>;
     fn playlist_set_items<'a>(&'a self, id: i64, items: &'a Value) -> BoxFuture<'a, ContentResult<()>>;
+    /// The address of the player showing the screen with this core id (the Screens page links it), `""` when it has none.
+    fn screen_path(&self, _core_id: i64) -> BoxFuture<'_, ContentResult<String>> {
+        Box::pin(async { Ok(String::new()) })
+    }
+    /// A screen set to show a playlist needs a player of its own: make one when it has none.
+    fn ensure_screen<'a>(&'a self, _core_screen: &'a Value) -> BoxFuture<'a, ContentResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Keep a small picture for a media row (its thumbnail in the admin page). A library without thumbnails keeps nothing.
     fn media_thumb<'a>(&'a self, _id: &'a str, _data: &'a [u8]) -> BoxFuture<'a, ContentResult<()>> {
         Box::pin(async { Ok(()) })
@@ -619,6 +627,13 @@ pub const SCHEDULE_USERS_PREFIX: &str = "schedules.used.";
 pub type ScheduleUsersFn = dyn Fn(String) -> BoxFuture<'static, Vec<Value>> + Send + Sync;
 
 pub struct ScheduleUsers(pub Box<ScheduleUsersFn>);
+
+// ---------------------------------------------------------------------------------------------------------------- /screen (#767)
+/// `screen_pages.<param>`: a page a module serves at `/screen?<param>=...` (`app/main.py` `page_screen`). The value is the module's own
+/// path, which `/screen` sends the browser on to with the query as it came.
+pub const SCREEN_PAGE_PREFIX: &str = "screen_pages.";
+
+pub struct ScreenPage(pub &'static str);
 
 // ---------------------------------------------------------------------------------------------------------------- REAPER (#669)
 /// `Arc<ScheduleOpenCap>`: one of the schedules the operator picked for the engine has a window open now (`schedule_open` in the Python REAPER). The

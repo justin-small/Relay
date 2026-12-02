@@ -5,6 +5,7 @@
 //! * [`alerts`] is the alert and stage-message state machine, its settings rules and its wire frames;
 //! * [`panels`] is the registry of caption panels: check-ins, feeds, rotation, lock, firmware offers;
 //! * [`screens`] is the `screens`, `places` and `screen_keys` tables on `relay.db`;
+//! * [`overlays`] is the broadcast overlays' options, presets and saved list;
 //! * [`tally`] is the shared tally the switcher modules publish into and the tally screens read.
 //!
 //! Time is injected ([`Clock`]), so a test moves a clock instead of sleeping.
@@ -13,6 +14,7 @@ pub mod alerts;
 pub mod boards;
 pub mod firmware;
 pub mod layout;
+pub mod overlays;
 pub mod panels;
 pub mod schedules;
 pub mod screens;

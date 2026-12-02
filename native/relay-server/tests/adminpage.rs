@@ -56,8 +56,9 @@ async fn site(tag: &str, on: &[&str]) -> Site {
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::with_fail_delay(auth.clone(), Pages::new(&app_dir), dir.join("config.json"), Duration::ZERO);
+    let registry_for_routes = Arc::clone(&registry);
     let shell = Arc::new(Shell { registry: Arc::clone(&registry), front: None });
-    Site { dir, auth, registry, router: admin_route(acc, shell) }
+    Site { dir, auth, registry, router: admin_route(Arc::clone(&acc), shell).merge(relay_server::modules_routes::routes(acc, registry_for_routes)) }
 }
 
 /// A module that is only a declaration: the server's tests may not name a module crate (`tests/test_rust_modules.py`), and what is
@@ -231,4 +232,75 @@ fn the_look_is_every_key_with_an_allowed_value() {
     let v = shell_view(&json!({"ui_preset": "brutalist", "ui_mode": "purple", "ui_collapsed": true, "ui_font": 3}));
     assert_eq!((v["ui_preset"].as_str(), v["ui_mode"].as_str(), v["ui_font"].as_str(), v["ui_collapsed"].as_bool()), (Some("brutalist"), Some("dark"), Some("system"), Some(true)));
     let _: Value = v;
+}
+
+impl Site {
+    async fn change(&self, method: Method, uri: &str, cookie: &str, body: Value) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(method).uri(uri).header("cookie", cookie).header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
+        req.extensions_mut().insert(Conn { peer: "192.168.1.50:5000".parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+        let (parts, body) = self.router.clone().oneshot(req).await.unwrap().into_parts();
+        (parts.status, serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn a_person_keeps_their_own_preferences_and_the_audit_log_does_not() {
+    let s = site("prefs", &[]).await;
+    let me = s.sign_in_as("vic", "viewer").await;
+    let at = "/api/admin/me/prefs/core/ui_mode";
+    assert_eq!(s.change(Method::PUT, at, "", json!({"value": "light"})).await.0, StatusCode::UNAUTHORIZED);
+    let (status, body) = s.change(Method::PUT, at, &me, json!({"value": "light"})).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "scope": "core", "name": "ui_mode", "value": "light"})));
+    assert_eq!(s.change(Method::PUT, "/api/admin/me/prefs/signage/layout.v2", &me, json!({"value": {"columns": 2}})).await.0, StatusCode::OK);
+    assert_eq!(s.change(Method::GET, "/api/admin/me/prefs", &me, Value::Null).await.1, json!({"prefs": {"core": {"ui_mode": "light"}, "signage": {"layout.v2": {"columns": 2}}}}));
+    let refused = [
+        ("/api/admin/me/prefs/nothing/x", json!({"value": 1}), 404, "There is no such preference scope."),
+        ("/api/admin/me/prefs/core/Bad-Name", json!({"value": 1}), 400, "That is not a valid preference name."),
+        (at, json!({}), 400, "Send the preference as {\"value\": ...}."),
+        (at, json!({"value": "x".repeat(4000)}), 400, "A preference can be at most 4000 bytes."),
+    ];
+    for (uri, send, status, why) in refused {
+        let (got, body) = s.change(Method::PUT, uri, &me, send).await;
+        assert_eq!((got.as_u16(), body["detail"].as_str()), (status, Some(why)), "{uri}");
+    }
+    assert_eq!(s.change(Method::DELETE, at, &me, Value::Null).await.1, json!({"ok": true, "deleted": true}));
+    assert_eq!(s.change(Method::PUT, "/api/admin/me/prefs/signage/layout.v2", &me, json!({"value": null})).await.0, StatusCode::OK);
+    assert_eq!(s.change(Method::GET, "/api/admin/me/prefs", &me, Value::Null).await.1, json!({"prefs": {}}));
+    let log = s.auth.search_audit(relay_auth::Search::default()).await.unwrap();
+    assert!(log.entries.iter().all(|e| !e.action.contains("pref")), "preferences are not audited");
+}
+
+#[tokio::test]
+async fn one_person_holds_at_most_two_hundred_preferences() {
+    let s = site("prefs-cap", &[]).await;
+    s.sign_in_as("vic", "viewer").await;
+    let id = s.auth.get_by_username("vic").await.unwrap().unwrap().id;
+    for n in 0..200 {
+        assert_eq!(s.auth.set_pref(id, "core", &format!("p{n}"), &json!(n)).await.unwrap(), Ok(()));
+    }
+    assert_eq!(s.auth.set_pref(id, "core", "one_more", &json!(1)).await.unwrap(), Err("A person can keep at most 200 preferences.".to_owned()));
+    assert_eq!(s.auth.set_pref(id, "core", "p0", &json!("changed")).await.unwrap(), Ok(()), "one already held may change");
+    assert_eq!(s.auth.set_pref(id + 99, "core", "x", &json!(1)).await.unwrap(), Err("That user does not exist.".to_owned()));
+}
+
+#[tokio::test]
+async fn the_modules_page_lists_and_switches_with_the_right_role_and_an_audit_line() {
+    let s = site("modules", &["signage"]).await;
+    let viewer = s.sign_in_as("vic", "viewer").await;
+    let owner = s.sign_in_as("olive", "owner").await;
+    assert_eq!(s.change(Method::GET, "/api/admin/modules", "", Value::Null).await.0, StatusCode::UNAUTHORIZED);
+    let (status, body) = s.change(Method::GET, "/api/admin/modules", &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let on: Vec<_> = body["modules"].as_array().unwrap().iter().map(|m| (m["id"].as_str().unwrap(), m["enabled"].as_bool().unwrap())).collect();
+    assert_eq!(on, [("remote_access", false), ("signage", true), ("signage_web", false)]);
+    assert_eq!(body["modules"][0]["health"], json!({"state": "idle", "detail": "Off"}));
+    let at = "/api/admin/modules/remote_access";
+    assert_eq!(s.change(Method::POST, at, &viewer, json!({"enabled": true})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.change(Method::POST, at, &owner, json!({"enabled": 1})).await, (StatusCode::BAD_REQUEST, json!({"error": "enabled must be true or false"})));
+    assert_eq!(s.change(Method::POST, "/api/admin/modules/nope", &owner, json!({"enabled": true})).await.0, StatusCode::NOT_FOUND);
+    let (status, body) = s.change(Method::POST, at, &owner, json!({"enabled": true})).await;
+    assert_eq!((status, body["enabled"].clone()), (StatusCode::OK, json!(true)));
+    assert!(s.registry.enabled("remote_access") && s.registry.running("remote_access"));
+    let log = s.auth.search_audit(relay_auth::Search { kind: Some("module"), ..Default::default() }).await.unwrap();
+    assert_eq!(log.entries.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), ["module.switch"]);
 }

@@ -142,5 +142,88 @@ impl Accounts {
 
 /// `GET /admin`.
 pub fn route(acc: Shared, shell: Arc<Shell>) -> axum::Router {
-    axum::Router::new().route("/admin", axum::routing::get(Accounts::admin_page)).with_state((acc, shell))
+    axum::Router::new()
+        .route("/admin", axum::routing::get(Accounts::admin_page))
+        .route("/api/admin/me/prefs", axum::routing::get(prefs::list))
+        .route("/api/admin/me/prefs/{scope}/{name}", axum::routing::put(prefs::set).delete(prefs::delete))
+        .with_state((acc, shell))
+}
+
+/// A person's own preferences (#173, `/api/admin/me/prefs`). Not entered in the audit log: they are the person's own, not a change
+/// to Relay.
+mod prefs {
+    use std::sync::Arc;
+
+    use axum::extract::{Path, Request, State};
+    use axum::http::HeaderMap;
+    use axum::response::{IntoResponse, Response};
+    use axum::Json;
+    use serde_json::{json, Value};
+
+    use super::Shell;
+    use crate::accounts::{detail, Shared};
+    use crate::forward::Conn;
+    use crate::schedules_routes::body_of;
+
+    type Ctx = State<(Shared, Arc<Shell>)>;
+    type Peer = Option<axum::Extension<Conn>>;
+
+    fn failed() -> Response {
+        detail(500, "Something went wrong inside Relay")
+    }
+
+    /// Core's scope, or a module there is (its own code may use any scope it likes).
+    fn known(shell: &Shell, scope: &str) -> bool {
+        scope == "core" || shell.registry.ids().contains(&scope)
+    }
+
+    pub async fn list(State((acc, _)): Ctx, conn: Peer, headers: HeaderMap) -> Response {
+        let who = match acc.caller(&headers, conn.map(|c| c.0), None).await {
+            Ok(w) => w,
+            Err(r) => return r,
+        };
+        if who.user.id == 0 {
+            return Json(json!({"prefs": {}})).into_response();
+        }
+        match acc.auth.all_prefs(who.user.id).await {
+            Ok(prefs) => Json(json!({"prefs": prefs})).into_response(),
+            Err(_) => failed(),
+        }
+    }
+
+    pub async fn set(State((acc, shell)): Ctx, Path((scope, name)): Path<(String, String)>, conn: Peer, req: Request) -> Response {
+        let who = match acc.caller(req.headers(), conn.map(|c| c.0), None).await {
+            Ok(w) => w,
+            Err(r) => return r,
+        };
+        let payload = match body_of(req).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        let Some(value) = payload.get("value").cloned() else { return detail(400, "Send the preference as {\"value\": ...}.") };
+        if !known(&shell, &scope) {
+            return detail(404, "There is no such preference scope.");
+        }
+        match acc.auth.set_pref(who.user.id, &scope, &name, &value).await {
+            Ok(Ok(())) => Json(json!({"ok": true, "scope": scope, "name": name, "value": value})).into_response(),
+            Ok(Err(why)) => detail(400, &why),
+            Err(_) => failed(),
+        }
+    }
+
+    pub async fn delete(State((acc, shell)): Ctx, Path((scope, name)): Path<(String, String)>, conn: Peer, headers: HeaderMap) -> Response {
+        let who = match acc.caller(&headers, conn.map(|c| c.0), None).await {
+            Ok(w) => w,
+            Err(r) => return r,
+        };
+        if !known(&shell, &scope) {
+            return detail(404, "There is no such preference scope.");
+        }
+        let gone: Value = match acc.auth.delete_pref(who.user.id, &scope, &name).await {
+            Ok(Ok(gone)) => json!(gone),
+            Ok(Err(why)) => return detail(400, why),
+            Err(_) => return failed(),
+        };
+        Json(json!({"ok": true, "deleted": gone})).into_response()
+    }
 }

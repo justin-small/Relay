@@ -1019,6 +1019,30 @@ in rehearsal mode (`RELAY_DEMO=1`) a scheduled start is skipped. The hold is in 
   that offers `schedules.used.<module>` (`ScheduleUsers`; signage, crew and NDI do) and the app's own modules (`/api/internal/schedules/used`),
   each line once; a schedule that is used is refused with a 409. A date is read as `YYYY-MM-DD` only (Python 3.11's `fromisoformat` also takes `20261122`).
 
+## Viewer pages, overlays, preferences and /healthz (#767)
+
+The first slice of the remaining core routes.
+
+- `viewer.rs`: `/`, `/transcription`, `/translation`, `/both`, `/present`, `/screen`, `/status`, `/tally`, `/overlay`, `/overlay/{oid}`,
+  `/healthz` and `/api/admin/overlays*` (rules in `relay-show/src/overlays.rs`). Mounted with `--rust-captions`, which says what is live and
+  owns config.json's writes; `/alert` only with `--rust-show` too, since its sign-in rule is the alerts'.
+- `/screen?<param>=...` that a module serves (`obs`, `lighting`) is sent on (307) to the module's own screen page, offered as
+  `screen_pages.<param>`.
+- `GET`, `PUT` and `DELETE /api/admin/me/prefs*` are always served (`accounts/page.rs`, `relay-auth/src/prefs.rs`), and not audited.
+- A request counts as on the operator port when it came over TLS.
+
+- `modules_routes.rs`: `GET /api/admin/modules` and `POST /api/admin/modules/{mid}`, only with no app behind the server (`--upstream`
+  unset), because the app holds the modules that are not in Rust. The captions are not in that list: they are not a module here.
+- `screens_routes.rs`: `/api/admin/screens*` and `/api/admin/places*`, with `--rust-captions` and `--rust-show`. Signage's players are
+  linked and made through `SignageContent::screen_path` and `ensure_screen`.
+
+- `system_routes.rs`: `/api/admin/state`, `/api/admin/urls`, `/api/admin/devices`, `/api/admin/nosound` (the walk is in
+  `nosound.rs`) and `/api/admin/mixreport*`, with `--rust-captions`. The report's rules, files and recorder are in
+  `relay-audio/src/mixreport.rs`; its sessions are named in the Relay time zone, as the captions' runs are, not the machine's.
+
+**Still in the app:** boards (module widgets are offered, but there is no press or follow hook yet), the Network page and its gear
+registry (except channels), and `connections*` (core has no serial, Modbus or MQTT transport yet, which Test and the live state need).
+
 ## Server hardening (#691)
 
 Caddy is gone and nothing sits in front of Relay, so the server limits and filters requests itself. It is built once, in Rust, as

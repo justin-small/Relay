@@ -534,3 +534,29 @@ async fn other_tools_readings_go_stale_and_junk_is_dropped() {
     assert!(w.channels.listing("audio").await.unwrap().iter().any(|c| c.shown == "Open Sound Meter"));
     w.bus.close();
 }
+
+#[tokio::test]
+async fn the_stream_mix_recorder_saves_the_seconds_that_carried_sound() {
+    use relay_audio::mixreport::{list_sessions, read_session, Recorder};
+    let w = world().await;
+    let root = std::env::temp_dir().join(format!("relay-mixreport-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mix = Recorder::new(&w.bus, root.clone(), |_| [2026, 12, 1, 10, 0, 30], Box::new(|| None));
+    let second = |sound| relay_bus::analysis::loudness::Row {
+        momentary: Some(-16.04), short_term: None, integrated: Some(-16.0), range_lu: 0.0, sample_peak_dbfs: -3.0,
+        true_peak_dbtp: -2.0, correlation: Some(0.5), octaves: [-20.0; 10], sound,
+    };
+    let saved = mix.record(&[second(true), second(false), second(true)], 1000.0);
+    assert_eq!(saved.iter().map(|r| r["t"].clone()).collect::<Vec<_>>(), [json!(998), json!(1000)]);
+    mix.record(&[second(true)], 1001.0);
+    let (head, rows) = read_session(&root, "day-20261201").unwrap();
+    assert_eq!((head["label"].clone(), head["started"].clone()), (json!("No captions session running"), json!(1000.0 - 36030.0)));
+    assert_eq!((rows.len(), rows[0]["m"].clone(), rows[0]["s"].clone()), (3, json!(-16.0), Value::Null));
+    assert_eq!(list_sessions(&root)[0]["seconds"], 3);
+    assert_eq!((mix.status()["rows"].clone(), mix.status()["running"].clone()), (json!(3), json!(false)));
+    mix.apply(&json!({"enabled": true}));
+    assert_eq!(mix.status()["running"], true);
+    mix.stop();
+    assert_eq!(mix.status()["running"], false);
+    std::fs::remove_dir_all(&root).unwrap();
+}
