@@ -11,7 +11,8 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use relay_auth::{Auth, Cost, NewUser};
-use relay_server::accounts::{routes, Accounts, Shared};
+use relay_config::{SecretBox, Settings, Store};
+use relay_server::accounts::{first_run_routes, routes, setupcode, Accounts, FirstRun, Shared};
 use relay_server::forward::Conn;
 use relay_server::pages::Pages;
 use serde_json::{json, Value};
@@ -70,10 +71,21 @@ async fn site(tag: &str) -> Site {
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::with_fail_delay(auth.clone(), Pages::new(&app_dir), dir.join("config.json"), Duration::ZERO);
-    let router = routes(acc.clone());
+    // The key in a file, never this machine's keyring; no setup code whatever the environment says.
+    acc.set_settings(store(&dir));
+    acc.set_setup_code(false);
+    // The app folder of the first run is a copy holding only the packaged blocklist beside it.
+    std::fs::write(dir.join("packaged-blocklist"), "").unwrap();
+    let first = Arc::new(FirstRun { app_dir: dir.join("packaged").join("app"), registry: None });
+    let router = routes(acc.clone()).merge(first_run_routes(acc.clone(), first));
     Site { dir, acc, auth, router }
 }
 
+fn store(dir: &Path) -> Arc<Settings> {
+    Arc::new(Settings::with_secretbox(&dir.join("config.json"), SecretBox::with_store(dir, Store::File)))
+}
+
+const LOCAL: &str = "127.0.0.1:5000";
 const LAN: &str = "192.168.1.50:5000";
 
 impl Site {
@@ -432,6 +444,119 @@ async fn the_setup_token_acts_as_an_owner_only_while_there_are_no_accounts() {
     assert_eq!(ask("wrong-token!!").await.status, StatusCode::UNAUTHORIZED);
     s.user("boss", "owner", false).await;
     assert_eq!(ask("letmein-token").await.status, StatusCode::UNAUTHORIZED, "once an account exists the token is dead");
+}
+
+#[tokio::test]
+async fn the_setup_token_works_when_python_sealed_it() {
+    let s = site("sealed").await;
+    // As either server leaves it: sealed for `config:admin_token`.
+    store(&s.dir).save(&json!({"admin_token": "letmein-token"}), &[]).unwrap();
+    assert!(std::fs::read_to_string(s.dir.join("config.json")).unwrap().contains("enc:v1:"));
+    let r = s.send(Method::GET, "/api/admin/users", &[("x-admin-token", "letmein-token")], None, LAN).await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+fn owner_form<'a>(token: &'a str, confirm: Option<&'a str>) -> Vec<(&'static str, &'a str)> {
+    vec![("token", token), ("username", "boss"), ("name", "The Boss"), ("password", secret("boss")), ("confirm", confirm.unwrap_or_else(|| secret("boss"))), ("api_key", "sk-test-1234")]
+}
+
+#[tokio::test]
+async fn first_run_makes_the_owner_seals_the_key_and_signs_them_in() {
+    let s = site("first").await;
+    let r = s.form("/admin/setup", "", &owner_form("", None), LAN).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "with no token or code, only from this computer");
+    assert!(r.body.contains("computer Relay runs on"));
+    let r = s.form("/admin/setup", "", &owner_form("", Some("different-one")), LOCAL).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("The two passwords do not match.") && r.body.contains("value=\"boss\""), "the username is kept");
+    assert_eq!(s.auth.count_users().await.unwrap(), 0);
+
+    let r = s.form("/admin/setup", "", &owner_form("", None), LOCAL).await;
+    assert_eq!((r.status, r.headers[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/admin"), "{}", r.body);
+    let session = format!("relay_admin={}", r.cookie("relay_admin").unwrap());
+    let me = s.get("/api/admin/me", &session).await.json();
+    assert_eq!(me["user"]["role"], "owner");
+    let saved = std::fs::read_to_string(s.dir.join("config.json")).unwrap();
+    assert!(!saved.contains("sk-test-1234") && saved.contains("enc:v1:"), "the key is sealed on disk");
+    assert_eq!(store(&s.dir).get().unwrap()["openai_api_key"], "sk-test-1234");
+    assert!(s.auth.list_users().await.unwrap()[0].last_login.is_some());
+
+    let r = s.form("/admin/setup", "", &owner_form("", None), LOCAL).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(r.body.contains("Relay is already set up. Sign in instead."));
+    let r = s.form("/admin/import", "", &[("folder", "/nowhere")], LOCAL).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "nothing is imported once anyone has an account");
+}
+
+#[tokio::test]
+async fn a_configured_admin_token_is_required_once_and_then_cleared() {
+    let s = site("token-setup").await;
+    store(&s.dir).save(&json!({"admin_token": "tok-old"}), &[]).unwrap();
+    let r = s.form("/admin/setup", "", &owner_form("wrong", None), LOCAL).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.body.contains("That admin token is not right."));
+    let r = s.form("/admin/setup", "", &owner_form("tok-old", None), LAN).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "the token stands in for being at the machine: {}", r.body);
+    assert_eq!(store(&s.dir).get().unwrap()["admin_token"], "");
+}
+
+#[tokio::test]
+async fn guessing_the_token_locks_the_address() {
+    let s = site("guess").await;
+    store(&s.dir).save(&json!({"admin_token": "tok-old"}), &[]).unwrap();
+    for _ in 0..5 {
+        assert_eq!(s.form("/admin/setup", "", &owner_form("wrong", None), LAN).await.status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(s.form("/admin/setup", "", &owner_form("tok-old", None), LAN).await.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_headless_install_takes_the_setup_code_from_any_device() {
+    let s = site("code").await;
+    // The site's own accounts have the code off (it is set once), so these have it on.
+    let acc = Accounts::with_fail_delay(s.auth.clone(), Pages::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app")), s.dir.join("config.json"), Duration::ZERO);
+    acc.set_settings(store(&s.dir));
+    acc.set_setup_code(true);
+    acc.announce_first_run().await;
+    let code = setupcode::active(&s.dir);
+    assert_eq!(code.len(), 14);
+    assert_eq!(setupcode::prepare(&s.dir).unwrap(), code, "kept across restarts");
+    let first = Arc::new(FirstRun { app_dir: s.dir.join("app"), registry: None });
+    let s2 = Site { router: first_run_routes(acc.clone(), first), acc, auth: s.auth.clone(), dir: s.dir.clone() };
+    assert_eq!(s2.form("/admin/setup", "", &owner_form("", None), LAN).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(s2.form("/admin/setup", "", &owner_form("AAAA-AAAA-AAAA", None), LAN).await.status, StatusCode::UNAUTHORIZED);
+    let typed = code.to_lowercase().replace('-', " ");
+    assert_eq!(s2.form("/admin/setup", "", &owner_form(&typed, None), LAN).await.status, StatusCode::SEE_OTHER);
+    assert_eq!(setupcode::active(&s.dir), "", "the code is spent");
+    std::mem::forget(s2); // `s` removes the folder
+}
+
+#[tokio::test]
+async fn an_old_docker_install_is_imported_once_and_its_token_then_works() {
+    let s = site("import").await;
+    let old = s.dir.join("old");
+    std::fs::create_dir_all(old.join("docker-config/recordings")).unwrap();
+    std::fs::write(old.join("docker-config/config.json"), r#"{"admin_token": "tok-old", "port": 8000, "blocklist_file": "/app/config/blocklist.txt", "audio_device": "pulse"}"#).unwrap();
+    std::fs::write(old.join("docker-config/recordings/a.txt"), "hello").unwrap();
+    let folder = format!("\"{}\"", old.display());
+
+    let r = s.form("/admin/import", "", &[("folder", &folder)], LAN).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = s.form("/admin/import", "", &[("folder", "")], LOCAL).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("has no config.json"));
+
+    let r = s.form("/admin/import", "", &[("folder", &folder)], LOCAL).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("Imported: config.json, recordings/ (1 files)."), "{}", r.body);
+    assert!(r.body.contains("PulseAudio") && r.body.contains("The old certificate was not imported"));
+    let saved = std::fs::read_to_string(s.dir.join("config.json")).unwrap();
+    assert!(!saved.contains("tok-old") && !saved.contains("/app/config"), "{saved}");
+    assert_eq!(std::fs::read_to_string(s.dir.join("recordings/a.txt")).unwrap(), "hello");
+    let r = s.form("/admin/import", "", &[("folder", &folder)], LOCAL).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "it now has a token of its own, which differs from the old file: {}", r.body);
+
+    assert_eq!(s.form("/admin/setup", "", &owner_form("tok-old", None), LAN).await.status, StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

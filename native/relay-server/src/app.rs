@@ -219,6 +219,16 @@ impl App {
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
                 accounts.set_rejections(Arc::clone(&hard.rejections));
                 accounts.set_host(host.clone());
+                let settings_store = relay_config::Settings::new(&opts.config_path);
+                for module in registry.modules() {
+                    for field in module.secret_settings() {
+                        settings_store.add_secret(module.manifest().settings_key, field);
+                    }
+                }
+                accounts.set_settings(Arc::new(settings_store));
+                accounts.announce_first_run().await;
+                let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
+                routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 provide_core(&host, &auth_pool, &opts);
                 if let Some(front) = &front {
@@ -325,7 +335,7 @@ impl App {
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),
                     }
                 }
-                let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone(), upstream: upstream.clone() });
+                let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone() });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
                 // Phones: only when asked, until the intercom (a part held in Python) is ported and its part can be described from here.

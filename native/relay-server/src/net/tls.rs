@@ -76,6 +76,11 @@ pub fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
+/// The fingerprint of the panel certificate saved in `dir`, if there is one.
+pub fn disk_fingerprint(dir: &Path) -> Option<String> {
+    read_pair(dir).map(|pair| fingerprint(&pair.der))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub fingerprint: String,

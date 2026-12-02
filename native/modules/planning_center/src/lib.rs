@@ -132,6 +132,10 @@ impl Module for PlanningCenter {
         settings::clean_stored(raw)
     }
 
+    fn configured(&self, settings: &Value) -> bool {
+        ["app_id", "secret"].iter().all(|k| settings[*k].as_str().is_some_and(|v| !v.is_empty()))
+    }
+
     fn admin_pages(&self) -> &'static [AdminPage] {
         PAGES
     }

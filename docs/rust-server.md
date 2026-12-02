@@ -149,9 +149,8 @@ and `statics.rs` serves them with the caching headers it serves every static fil
 While a module is still only in Python, the page lists it too: the server asks the app for `GET /api/internal/front/admin`
 (`ModuleRegistry.admin_listing`: every module that is on, its pages with the permission of each, its scripts and styles) and
 cuts it down to the signed-in user the way `admin_view` does. A module the server has is never listed from the app, so a ported
-module's page is drawn from the Rust declaration alone and the app's copy is ignored. With no account yet, `/admin` is still the
-app's first-run form (`/admin/setup` stores the OpenAI key, which needs the sealed store). When #664 removes the app, the
-listing call and the first-run hand-over go with it.
+module's page is drawn from the Rust declaration alone and the app's copy is ignored. With no account yet, `/admin` is the
+server's own first-run form (#768, below). When #664 removes the app, the listing call goes with it.
 
 ### Tests drive the running server (#663)
 
@@ -197,9 +196,9 @@ Adding a module is: `cargo new native/modules/<id>` as `relay-module-<id>`, one 
   renamed over. A missing file is an empty config; a file that is not a JSON object stops the server rather than being overwritten.
 - **Secrets** are `enc:v1:<kid>:<data>` (`app/secretbox.py`: AES-256-GCM, the key in the Keychain or Credential Manager, or
   `secret.key` on Linux). `relay-core` leaves them sealed; `relay-config` (#656, below) opens and seals them.
-- **Module switch**: `modules.<id>.enabled`. A module with no switch is off in Rust. Python writes every switch at startup
-  (and switches on a module that was already set up), so an install that has run Python has them all. A fresh install of the
-  Rust server has none, and #656 decides the first-run rule.
+- **Module switch**: `modules.<id>.enabled`. Both servers write every missing switch at startup, on for a module that was
+  already set up (`Module::configured`, `Registry::write_missing_switches`, #768), so a new install starts with every module
+  off and an upgraded or imported one keeps what it used. A renamed module keeps the switch saved under its old id.
 - **The database** is SQLite in WAL mode, `relay.db` beside config.json, with the `schema_migrations(namespace, version)` table
   recording which numbered `.sql` files of the core and of each module have run. `relay-auth` (#655) does **not** replay the
   migrations: a new file gets `native/relay-auth/schema.sql` (the auth tables as they are after migrations 0001 to 0004, 0009 and 0010)
@@ -265,8 +264,6 @@ last saw); the desktop shell's `sidecar` messages (#664).
 
 ## Questions for later issues
 
-- **The first-run switch rule** for a Rust-only install. #656 left it alone: Python's rule ("a module with no switch is on only if its
-  integration was already set up") needs each module's `configured`, so it is settled with the first ported module (#661).
 - **Axum's state**: `Registry::routes()` returns a `Router<()>`; shared state (accounts, the hub) will be a typed `AppState` that
   modules receive through `Host`. Settled in #655 and #656 when there is state to share.
 - **Windows config permissions**: Python restricts config.json with an owner-only ACL; `relay-config` makes the same `icacls` call
@@ -329,8 +326,12 @@ works in Python.)
 serves, with their notes, so a forwarded route is not audited twice). The route-to-action table is the `acc.note` call in each
 handler; `AUDIT_ROUTES` stays in Python until the routes it names are ported.
 
-**Not here.** First-run setup (`/admin/setup`, `/admin/import`) stays with Python: it stores the OpenAI key as a sealed secret, which
-is #656. The pages (`/admin`, `/home`, the sign-in form) arrive with the settings and modules they list. Preferences are read (for `/me`)
+**First run** (#768, `accounts/setup.rs`): `GET /admin` with no account draws the setup form, `POST /admin/setup` makes the
+Owner (the admin token, read opened from config.json, or the headless setup code, `accounts/setupcode.rs`, or else only from
+this machine) and seals the OpenAI key, and `POST /admin/import` brings in a Docker install (`relay-config/src/importdocker.rs`).
+Before serving, `main.rs` makes config.json from `config.example.json` and seeds blocklist.txt, as `run.py` does.
+
+**Not here.** The pages (`/admin`, `/home`, the sign-in form) arrive with the settings and modules they list. Preferences are read (for `/me`)
 but written by Python. Phones (`/api/admin/phones*`, `/api/admin/me/phones*`) are built (`accounts/phones.rs`, `relay-auth` `Phone`) and read each module's `devices.part.<kind>`, but are served only with `RELAY_RUST_PHONES` set: a part held by a Python module (the intercom) cannot be described from here yet.
 
 **The check.** `native/relay-auth/tests/auth.rs` (the rules of `test_users.py` and `test_audit.py`, a database the Python server made in
@@ -424,8 +425,6 @@ and the state of both is POSTed back so the Audio bus page shows it. The door an
 - PortAudio device labels ("Core Audio: Name") are mapped to cpal names by the part after the first `: ` and otherwise passed through;
   a device the engine cannot name is reported missing, as an unplugged one is. Not run on a real interface here (only the engine's fake
   sound card, and no sound card on the machine this was built on).
-- `setup_owner` (accounts, #655) compares `x-admin-token` to `admin_token` in config.json as stored; Python seals that secret, so the
-  setup token does not work against a config the Python app has started. Found while writing the end-to-end test; it signs in with a session instead.
 
 ## Alerts, stage messages, panels and screens (#660)
 

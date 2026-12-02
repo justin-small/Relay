@@ -8,8 +8,8 @@
 //! * A secret is `enc:v1:<kid>:<data>`; this layer neither opens nor changes one. Opening them is #656's job, with the
 //!   machine key from the OS store (`app/secretbox.py`). A save writes the sealed text back untouched.
 //! * A save is whole-file and atomic: a temp file beside it, owner-only, renamed over. A reader never sees half a file.
-//! * `modules.<id>.enabled` is the on/off switch. A module with no switch is off here; the Python server writes every
-//!   module's switch at startup (docs/modules.md, "Upgrades"), so an install that has run Python has them all.
+//! * `modules.<id>.enabled` is the on/off switch. A module with no switch is off here; both servers write every missing
+//!   switch at startup (`Registry::write_missing_switches`, docs/modules.md "Upgrades").
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -39,6 +39,19 @@ impl Config {
         Ok(Self { path: path.to_path_buf(), data: Mutex::new(data) })
     }
 
+    /// Read the file again, for what another writer (the settings store, an import) saved since.
+    pub fn reload(&self) -> Result<(), AppError> {
+        let fresh = Self::load(&self.path)?;
+        let fresh = fresh.data.into_inner().map_err(|_| AppError::new(ErrorCode::Internal).because("config lock poisoned"))?;
+        *self.data.lock().map_err(|_| AppError::new(ErrorCode::Internal).because("config lock poisoned"))? = fresh;
+        Ok(())
+    }
+
+    /// The saved on/off switch of a module, if there is one.
+    pub fn switch(&self, id: &str) -> Option<bool> {
+        self.data.lock().ok().and_then(|d| d.get("modules")?.get(id)?.get("enabled")?.as_bool())
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -54,11 +67,7 @@ impl Config {
     }
 
     pub fn module_enabled(&self, id: &str) -> bool {
-        self.data
-            .lock()
-            .ok()
-            .and_then(|d| d.get("modules")?.get(id)?.get("enabled")?.as_bool())
-            .unwrap_or(false)
+        self.switch(id).unwrap_or(false)
     }
 
     pub fn set_module_enabled(&self, id: &str, on: bool) -> Result<(), AppError> {

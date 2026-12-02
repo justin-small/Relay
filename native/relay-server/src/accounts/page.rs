@@ -15,7 +15,6 @@ use serde_json::{json, Map, Value};
 
 use super::request::*;
 use super::*;
-use crate::forward::Upstream;
 use crate::front::Front;
 
 /// What the page asks of the rest of the server: the modules it has, and the app that has the others.
@@ -23,8 +22,6 @@ pub struct Shell {
     pub registry: Arc<Registry>,
     /// Asked for the pages of the modules only the app has. `None` when no app runs behind this server.
     pub front: Option<Front>,
-    /// Takes the first-run form (no account yet), which is still the app's.
-    pub upstream: Option<Arc<Upstream>>,
 }
 
 const SHELL_CHOICES: [(&str, &[&str]); 7] = [
@@ -104,13 +101,7 @@ impl Accounts {
         let pw = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "pw=1"));
         match acc.any_users().await {
             Ok(true) => {}
-            Ok(false) => {
-                // No account yet: the first-run form is the app's (it stores the OpenAI key, which needs the sealed store).
-                return match &shell.upstream {
-                    Some(up) => up.forward(req).await,
-                    None => detail(503, "Relay is not set up yet and the app that sets it up is not running."),
-                };
-            }
+            Ok(false) => return acc.setup_page(&who, Default::default(), 200),
             Err(e) => return failure(e),
         }
         let user = match acc.auth.session_user(&who.cookie(ADMIN_COOKIE)).await {

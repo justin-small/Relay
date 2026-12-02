@@ -4,6 +4,7 @@
 //! secrets in it with the same key store, so an install upgrades in place and can go back. See `docs/rust-server.md`.
 
 pub mod backup;
+pub mod importdocker;
 pub mod private;
 pub mod secretbox;
 pub mod settings;

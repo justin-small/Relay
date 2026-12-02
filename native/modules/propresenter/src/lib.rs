@@ -215,6 +215,11 @@ impl Module for ProPresenter {
         settings::clean_stored(raw)
     }
 
+    fn configured(&self, settings: &Value) -> bool {
+        // Switched on, or an address entered: the operator had started setting it up.
+        settings["enabled"].as_bool() == Some(true) || settings["host"].as_str().is_some_and(|h| !h.is_empty())
+    }
+
     fn admin_pages(&self) -> &'static [AdminPage] {
         PAGES
     }
