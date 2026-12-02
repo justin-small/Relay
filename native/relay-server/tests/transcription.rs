@@ -1,0 +1,242 @@
+//! Talkback's seam (#680): `core.transcription` as the server gives it, on a real lane tap of the audio bus (the engine's fake sound card), the captions'
+//! real backends and a scripted transcription socket. A session of its own opens its own tap, so the captions' capture is untouched.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use relay_audio::{AudioBus, Backing, Channels, Routing};
+use relay_auth::{Auth, Cost};
+use relay_captions::capture::Consumers;
+use relay_captions::clock;
+use relay_captions::engine::{Capture, Captions, Parts};
+use relay_captions::recorder::Recorder;
+use relay_captions::session::{AudioFeed, Conn, Connect, Incoming, Outgoing, WsRequest};
+use relay_captions::transcribe::Backends;
+use relay_captions::translate::Chat;
+use relay_core::caps::{SessionRefused, SessionRequest, Transcription};
+use relay_core::future::BoxFuture;
+use relay_core::hub::Hub;
+use relay_server::captions::ConfigSettings;
+use relay_server::modcaps::TranscriptionForModules;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+/// A socket that counts the audio sent up it and says a line when told to.
+#[derive(Default)]
+struct Socket {
+    bytes: Arc<AtomicUsize>,
+    opened: Arc<AtomicUsize>,
+    say: Mutex<Option<mpsc::Sender<Incoming>>>,
+    urls: Mutex<Vec<String>>,
+}
+
+impl Connect for Socket {
+    fn open<'a>(&'a self, req: &'a WsRequest) -> BoxFuture<'a, Result<Conn, String>> {
+        Box::pin(async move {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            self.urls.lock().unwrap().push(req.url.clone());
+            let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(64);
+            let (inc_tx, inc_rx) = mpsc::channel::<Incoming>(64);
+            *self.say.lock().unwrap() = Some(inc_tx);
+            let bytes = Arc::clone(&self.bytes);
+            tokio::spawn(async move {
+                while let Some(o) = out_rx.recv().await {
+                    if let Outgoing::Binary(b) = o {
+                        bytes.fetch_add(b.len(), Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(Conn { out: out_tx, inc: inc_rx })
+        })
+    }
+}
+
+struct NoChat;
+
+impl Chat for NoChat {
+    fn complete<'a>(&'a self, _url: &'a str, _key: &'a str, _body: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("no translation here".to_owned()) })
+    }
+}
+
+struct Idle(Arc<Consumers>);
+
+impl Capture for Idle {
+    fn start(&self, _lane: &str, _gate: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&self) {}
+    fn status(&self) -> Value {
+        json!({"running": false})
+    }
+    fn add_consumer(&self) -> (u64, AudioFeed) {
+        self.0.add()
+    }
+    fn remove_consumer(&self, id: u64) {
+        self.0.remove(id);
+    }
+}
+
+struct Rig {
+    dir: PathBuf,
+    bus: Arc<AudioBus>,
+    socket: Arc<Socket>,
+    seam: TranscriptionForModules,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn rig(config: Value) -> Rig {
+    let dir = std::env::temp_dir().join(format!("relay-transcription-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
+    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.unwrap();
+    let cfg = Arc::new(relay_config::Settings::new(&dir.join("config.json")));
+    let store = Arc::new(relay_server::audio::ConfigStore(Arc::clone(&cfg)));
+    let channels = Channels::new(auth.pool().clone());
+    let routing = Routing::new(channels.clone(), auth.pool().clone());
+    let bus = AudioBus::new(Backing::fake(), store, channels, routing);
+    let settings = Arc::new(ConfigSettings::new(Arc::clone(&cfg), dir.clone()));
+    let socket = Arc::new(Socket::default());
+    let captions = Captions::new(Parts {
+        hub: Hub::with(relay_captions::redact::factory(), Box::new(clock::wall)),
+        settings: settings.clone(),
+        capture: Arc::new(Idle(Consumers::new())),
+        chat: Arc::new(NoChat),
+        connect: socket.clone(),
+        outside: relay_server::captions::AppOutside::new(None, None),
+        backends: Backends::builtin(),
+        recorder: Recorder::new(clock::wall, clock::relay_zone),
+    });
+    let seam = TranscriptionForModules::new(Arc::clone(&bus), settings, captions, socket.clone());
+    Rig { dir, bus, socket, seam }
+}
+
+fn request(lane: usize, backend: &str, language: &str, lines: &Arc<Mutex<Vec<String>>>, deltas: &Arc<Mutex<Vec<String>>>) -> SessionRequest {
+    let (l, d) = (Arc::clone(lines), Arc::clone(deltas));
+    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())) }
+}
+
+fn refused(r: Result<impl Sized, SessionRefused>) -> (&'static str, String) {
+    let e = r.err().expect("refused");
+    (e.key, e.message)
+}
+
+async fn until(secs: f64, mut cond: impl FnMut() -> bool) -> bool {
+    let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
+    while tokio::time::Instant::now() < end {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cond()
+}
+
+fn lanes_config() -> Value {
+    json!({"enabled": true, "lanes": [{"lane": 4, "name": "Room", "source": "portaudio", "device": "Fake Mic", "channel": 0}, {"lane": 3, "name": "Talkback", "source": "portaudio", "device": "Fake Mic", "channel": 0}], "outputs": [], "matrix": []})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_lists_what_to_pick_from() {
+    let r = rig(json!({"vercel_api_key": "vk_1", "audio_bus": {"lanes": [{"lane": 4, "name": "Room"}, {"lane": 3, "name": "Talkback"}, {"junk": 1}]}})).await;
+    let env = r.seam.environment();
+    assert_eq!(env["lanes"], json!([{"lane": 3, "name": "Talkback"}, {"lane": 4, "name": "Room"}]), "the lanes, in order, with what is not a lane left out");
+    assert_eq!((env["max_lane"].clone(), env["bus_running"].clone(), env["main_backend"].clone(), env["source_language"].clone()), (json!(32), json!(false), json!("scribe"), json!("ENGLISH")));
+    let backends: BTreeMap<String, bool> = env["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap().to_owned(), b["available"].as_bool().unwrap())).collect();
+    assert_eq!(backends, BTreeMap::from([("openai".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved");
+    assert_eq!(r.seam.main_billed(), json!({"running": false, "audio_s": 0.0, "cost_usd": null}), "the captions have streamed nothing");
+    assert!(!r.seam.demo());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_without_its_key_is_refused_or_falls_back() {
+    let r = rig(json!({})).await;
+    let (key, message) = refused(r.seam.plan("", ""));
+    assert_eq!((key, message.as_str()), ("no_vercel_key", "No Vercel AI Gateway API key set. Add one in the admin panel, or pick OpenAI to transcribe."), "the captions' backend wants a key it lacks");
+    assert_eq!(refused(r.seam.plan("openai", "")).0, "no_key");
+    let r = rig(json!({"openai_api_key": "sk-1"})).await;
+    let planned = r.seam.plan("", "").unwrap();
+    assert_eq!(planned["label"], json!("OpenAI"), "with only an OpenAI key, OpenAI runs");
+    assert!(planned["warning"].as_str().unwrap().contains("needs a Vercel AI Gateway key"), "and says why: {planned}");
+    let r = rig(json!({"vercel_api_key": "vk_1", "openai_api_key": "sk-1"})).await;
+    assert_eq!(r.seam.plan("scribe", "").unwrap()["warning"], Value::Null, "the backend that was chosen has no warning");
+    assert_eq!(r.seam.plan("nowhere", "").unwrap()["warning"].as_str().unwrap(), "The transcription backend \"nowhere\" is not installed or switched on, so OpenAI is used.", "an unknown backend falls back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lane_that_cannot_be_opened_is_the_taps_sentence() {
+    let r = rig(json!({"vercel_api_key": "vk_1"})).await;
+    let (none, deltas) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let (key, message) = refused(r.seam.open(request(3, "", "", &none, &deltas)).await);
+    assert_eq!(key, "capture");
+    assert_eq!(message, "The audio bus is not running, so there is no talkback mic to listen to. Set up the audio bus first.");
+    assert_eq!(r.socket.opened.load(Ordering::SeqCst), 0, "no session was opened");
+    assert_eq!(refused(rig(json!({})).await.seam.open(request(3, "", "", &none, &deltas)).await).0, "no_vercel_key", "a missing key comes before the lane");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lane_tap_feeds_a_session_of_its_own() {
+    let r = rig(json!({"vercel_api_key": "vk_1", "audio_bus": {"lanes": [{"lane": 3, "name": "Talkback"}]}})).await;
+    r.bus.apply(&lanes_config()).await;
+    assert!(r.bus.running());
+    assert_eq!(r.seam.environment()["bus_running"], json!(true));
+    let (lines, deltas) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let session = r.seam.open(request(3, "", "", &lines, &deltas)).await.expect("opens");
+    assert_eq!((session.language(), session.backend()["id"].clone(), session.backend()["warning"].clone()), ("ENGLISH".to_owned(), json!("scribe"), Value::Null));
+    assert_eq!(session.backend()["price_per_hour"], json!(0.39), "the price of the backend it runs on");
+    assert!(until(4.0, || !r.socket.urls.lock().unwrap().is_empty()).await, "it connects");
+    assert!(r.socket.urls.lock().unwrap()[0].contains("scribe-v2-realtime"), "it connected to the backend's own address");
+
+    // the room's sound reaches the session: the sound card is simulated, so time is moved here
+    let fake = r.bus.fake().expect("a fake sound card").clone();
+    let heard = until(8.0, || {
+        fake.advance(0.1);
+        r.socket.bytes.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    assert!(heard, "audio of the lane went up the socket");
+    assert_eq!(session.state().0, "connected");
+    assert!(session.audio()["running"].as_bool().unwrap(), "the tap is running");
+    assert!(session.health()["audio_s"].as_f64().unwrap() > 0.0, "and is counted, for the cost");
+    assert!(session.health()["cost_usd"].as_f64().is_some(), "with a price, the cost");
+
+    // what the service says arrives at the callbacks and nowhere else
+    let say = r.socket.say.lock().unwrap().clone().unwrap();
+    say.send(Incoming::Text(json!({"type": "transcript-final", "text": "Camera two, tight on the pastor."}).to_string())).await.unwrap();
+    assert!(until(4.0, || !lines.lock().unwrap().is_empty()).await, "a line is told");
+    assert_eq!(lines.lock().unwrap().clone(), ["Camera two, tight on the pastor."]);
+
+    session.stop().await;
+    assert!(!session.audio()["running"].as_bool().unwrap(), "stopping closes the tap");
+    assert_eq!(session.state().0, "idle");
+    let after = r.socket.bytes.load(Ordering::SeqCst);
+    fake.advance(0.5);
+    tokio::time::sleep(Duration::from_millis(100)).await; // allow-sleep: shows that no more audio arrives
+    assert_eq!(r.socket.bytes.load(Ordering::SeqCst), after, "nothing more is sent once it is stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_and_language_of_its_own_win() {
+    let r = rig(json!({"openai_api_key": "sk-1", "vercel_api_key": "vk_1"})).await;
+    r.bus.apply(&lanes_config()).await;
+    let (lines, deltas) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let session = r.seam.open(request(4, "openai", "ENGLISH", &lines, &deltas)).await.expect("opens");
+    assert_eq!((session.backend()["id"].clone(), session.language()), (json!("openai"), "ENGLISH".to_owned()));
+    assert!(until(4.0, || !r.socket.urls.lock().unwrap().is_empty()).await, "it connects");
+    assert!(r.socket.urls.lock().unwrap()[0].starts_with("wss://api.openai.com/"), "{:?}", r.socket.urls.lock().unwrap());
+    session.stop().await;
+}

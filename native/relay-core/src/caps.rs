@@ -731,3 +731,78 @@ pub trait MeterSources: Send + Sync + 'static {
     /// `warn_db` / `limit_db`. An unknown id, a junk number and a `bands` list that is not 31 numbers are dropped.
     fn publish(&self, id: &str, reading: &Value);
 }
+
+// ------------------------------------------------------------------------------------------------------------ Transcription (#680)
+/// `Arc<TranscriptionCap>`: core's transcription seam (`app/transcribe.py` and the audio bus), for a module that transcribes a bus lane on a session of its own
+/// (Talkback). The server provides it while it runs the captions (`--rust-captions`, which need `--rust-audio`); without it a module that asks gets `None`.
+/// What a session hears is told to the callbacks only: it never reaches the caption feeds.
+pub const TRANSCRIPTION: &str = "core.transcription";
+
+pub struct TranscriptionCap(pub Arc<dyn Transcription>);
+
+/// Text a session hands back: a partial that is still being said, or a line that is done.
+pub type OnText = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// What a session is asked to listen to and where its text goes.
+pub struct SessionRequest {
+    /// The session's name in the logs.
+    pub name: String,
+    /// The bus lane, 1 to 32.
+    pub lane: usize,
+    /// The backend, or `""` for the one the captions use.
+    pub backend: String,
+    /// The source language, or `""` for the captions'.
+    pub language: String,
+    pub on_delta: OnText,
+    pub on_final: OnText,
+}
+
+/// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_backend_key`, `capture`), `message` is what to
+/// show an operator (for `capture`, the device's own sentence).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRefused {
+    pub key: &'static str,
+    pub message: String,
+}
+
+pub trait Transcription: Send + Sync + 'static {
+    /// Rehearsal mode (`RELAY_DEMO=1`): nothing billed may be opened.
+    fn demo(&self) -> bool;
+    /// What a page that picks a lane, backend and language lists: `{"lanes": [{"lane", "name"}], "max_lane", "bus_running", "backends": [{"id", "label",
+    /// "available"}], "main_backend", "source_language"}`.
+    fn environment(&self) -> Value;
+    /// What the caption feed's own sessions have streamed: `{"running", "audio_s", "cost_usd"}`.
+    fn main_billed(&self) -> Value;
+    /// What a session would run on, `{"label", "warning"}` (`warning` is `null` when it is the backend that was chosen), or why it could not: no key saved.
+    fn plan(&self, backend: &str, language: &str) -> Result<Value, SessionRefused>;
+    /// Open the lane, connect a session and start it, or say why not. A session opens its own tap on the lane, so the captions' capture is untouched.
+    fn open(&self, request: SessionRequest) -> BoxFuture<'_, Result<Arc<dyn Session>, SessionRefused>>;
+}
+
+/// One live transcription session and the lane tap that feeds it.
+pub trait Session: Send + Sync + 'static {
+    /// The session's health (`state`, `error`, `reconnects`, `audio_s`, `cost_usd`, ...), as the captions' sessions report it.
+    fn health(&self) -> Value;
+    /// The state (`connecting`, `connected`, `reconnecting`, `error`, `idle`) and the error sentence, if any.
+    fn state(&self) -> (&'static str, Option<String>);
+    /// The lane tap's meter and speech indicator.
+    fn audio(&self) -> Value;
+    /// `{"id", "label", "warning", "price_per_hour"}`: what it runs on, and why that is not what was chosen.
+    fn backend(&self) -> Value;
+    /// The language it listens for.
+    fn language(&self) -> String;
+    /// Close the session and the tap.
+    fn stop(&self) -> BoxFuture<'_, ()>;
+}
+
+/// `Arc<TalkbackLines>` provided as `talkback.lines` while Talkback is on: its newest lines and a way to hear each new one (`modules.using("talkback.lines")`).
+pub const TALKBACK_LINES: &str = "talkback.lines";
+
+pub type Ear = Box<dyn Fn(&Value) + Send + Sync>;
+
+pub struct TalkbackLines {
+    /// The newest `limit` lines, `{"seq", "ts", "text"}` each, oldest first.
+    pub recent: Box<dyn Fn(usize) -> Vec<Value> + Send + Sync>,
+    /// Call `ear` with each event: `{"type": "delta", "text"}` while a line is open, `{"type": "line", "seq", "ts", "text"}` when it is done. Returns the way out.
+    pub subscribe: Box<dyn Fn(Ear) -> Box<dyn FnOnce() + Send> + Send + Sync>,
+}

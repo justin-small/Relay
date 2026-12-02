@@ -384,3 +384,155 @@ impl MeteringForModules {
         }
     }
 }
+
+// ------------------------------------------------------------------------------------------------------------- transcription (#680)
+/// A lane of the bus transcribed on a session of its own, for a module that does that (Talkback). Each session opens a tap and a capture of its own, so the
+/// captions' are untouched, and its text goes to the callbacks only: it never reaches the hub.
+pub struct TranscriptionForModules {
+    bus: Arc<relay_audio::AudioBus>,
+    settings: Arc<crate::captions::ConfigSettings>,
+    captions: Arc<relay_captions::engine::Captions>,
+    connect: Arc<dyn relay_captions::session::Connect>,
+}
+
+impl TranscriptionForModules {
+    pub fn new(bus: Arc<relay_audio::AudioBus>, settings: Arc<crate::captions::ConfigSettings>, captions: Arc<relay_captions::engine::Captions>, connect: Arc<dyn relay_captions::session::Connect>) -> Self {
+        Self { bus, settings, captions, connect }
+    }
+
+    /// The settings with the session's own backend in place of the captions', the backend that runs, and the sentence for why it is not the one chosen.
+    fn resolve(&self, backend: &str) -> (Value, relay_captions::transcribe::Backend, Option<String>) {
+        let mut cfg = self.settings.get_value();
+        if !backend.is_empty() {
+            if !cfg.get("realtime").is_some_and(Value::is_object) {
+                cfg["realtime"] = serde_json::json!({});
+            }
+            cfg["realtime"]["backend"] = serde_json::json!(backend);
+        }
+        let (b, warning) = {
+            let backends = self.captions.backends();
+            let (b, w) = backends.resolve(&cfg);
+            (b.clone(), w)
+        };
+        (cfg, b, warning)
+    }
+
+    /// The backend with its key, or why there is none.
+    fn checked(&self, backend: &str) -> Result<(Value, relay_captions::transcribe::Backend, Option<String>, String), relay_core::caps::SessionRefused> {
+        let (cfg, b, warning) = self.resolve(backend);
+        let key = b.key(&cfg);
+        if b.key_setting.is_some() && key.is_empty() {
+            let refusal = match b.key_setting.as_deref() {
+                Some("openai_api_key") => "no_key",
+                Some("vercel_api_key") => "no_vercel_key",
+                _ => "no_backend_key",
+            };
+            return Err(relay_core::caps::SessionRefused { key: refusal, message: relay_captions::engine::start_message(refusal).unwrap_or_default().to_owned() });
+        }
+        Ok((cfg, b, warning, key))
+    }
+}
+
+fn source_of(cfg: &Value, own: &str) -> String {
+    if own.is_empty() { cfg.get("source_language").and_then(Value::as_str).unwrap_or("ENGLISH").to_owned() } else { own.to_owned() }
+}
+
+impl relay_core::caps::Transcription for TranscriptionForModules {
+    fn demo(&self) -> bool {
+        relay_captions::demo::demo_mode()
+    }
+
+    fn environment(&self) -> Value {
+        let cfg = self.settings.get_value();
+        let mut lanes: Vec<Value> = cfg.pointer("/audio_bus/lanes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| Some(serde_json::json!({"lane": l.get("lane")?.as_i64()?, "name": l.get("name").and_then(Value::as_str).unwrap_or("")}))).collect();
+        lanes.sort_by_key(|l| l["lane"].as_i64().unwrap_or(0));
+        let backends: Vec<Value> = self.captions.backends().list().iter().map(|b| serde_json::json!({"id": b.id, "label": b.label, "available": b.available(&cfg)})).collect();
+        serde_json::json!({
+            "lanes": lanes,
+            "max_lane": 32,
+            "bus_running": self.bus.running(),
+            "backends": backends,
+            "main_backend": cfg.pointer("/realtime/backend").and_then(Value::as_str).filter(|b| !b.is_empty()).unwrap_or(relay_captions::transcribe::DEFAULT_BACKEND),
+            "source_language": source_of(&cfg, ""),
+        })
+    }
+
+    fn main_billed(&self) -> Value {
+        let status = self.captions.status();
+        let sessions: Vec<&Value> = status["sessions"].as_array().into_iter().flatten().collect();
+        let costs: Vec<f64> = sessions.iter().filter_map(|s| s["cost_usd"].as_f64()).collect();
+        let audio: f64 = sessions.iter().map(|s| s["audio_s"].as_f64().unwrap_or(0.0)).sum();
+        serde_json::json!({
+            "running": status["captions_running"].as_bool().unwrap_or(false),
+            "audio_s": (audio * 10.0).round() / 10.0,
+            "cost_usd": if costs.is_empty() { Value::Null } else { serde_json::json!((costs.iter().sum::<f64>() * 10_000.0).round() / 10_000.0) },
+        })
+    }
+
+    fn plan(&self, backend: &str, _language: &str) -> Result<Value, relay_core::caps::SessionRefused> {
+        let (_, b, warning, _) = self.checked(backend)?;
+        Ok(serde_json::json!({"label": b.label, "warning": warning}))
+    }
+
+    fn open(&self, request: relay_core::caps::SessionRequest) -> BoxFuture<'_, Result<Arc<dyn relay_core::caps::Session>, relay_core::caps::SessionRefused>> {
+        Box::pin(async move {
+            use relay_captions::engine::Capture;
+            let refuse = |message: String| relay_core::caps::SessionRefused { key: "capture", message };
+            let (cfg, backend, warning, key) = self.checked(&request.backend)?;
+            // A lane tap on a bus that is off would open and hear nothing, so say so, as Python's capture did.
+            if !self.bus.running() {
+                return Err(refuse("The audio bus is not running, so there is no talkback mic to listen to. Set up the audio bus first.".to_owned()));
+            }
+            let language = source_of(&cfg, &request.language);
+            let tap = crate::captions::TapCapture::new(Arc::clone(&self.bus));
+            let gate = cfg.pointer("/realtime/gate_silence").and_then(Value::as_bool).unwrap_or(true);
+            tap.start(&request.lane.to_string(), gate).map_err(|m| refuse(if m.is_empty() { "The audio input could not be opened.".to_owned() } else { m }))?;
+            let spec = (backend.session)(&cfg, &key, &language);
+            let session = Arc::new(relay_captions::session::Session::new(&request.name, spec, Arc::clone(&self.connect), request.on_delta, request.on_final, Arc::new(|| {})));
+            let (consumer, feed) = tap.add_consumer();
+            session.start(feed);
+            let view = serde_json::json!({"id": backend.id, "label": backend.label, "warning": warning, "price_per_hour": backend.price_per_hour});
+            Ok(Arc::new(TalkSession { session, tap, consumer, backend: view, language }) as Arc<dyn relay_core::caps::Session>)
+        })
+    }
+}
+
+struct TalkSession {
+    session: Arc<relay_captions::session::Session>,
+    tap: Arc<crate::captions::TapCapture>,
+    consumer: u64,
+    backend: Value,
+    language: String,
+}
+
+impl relay_core::caps::Session for TalkSession {
+    fn health(&self) -> Value {
+        self.session.health()
+    }
+
+    fn state(&self) -> (&'static str, Option<String>) {
+        (self.session.state(), self.session.error())
+    }
+
+    fn audio(&self) -> Value {
+        use relay_captions::engine::Capture;
+        self.tap.status()
+    }
+
+    fn backend(&self) -> Value {
+        self.backend.clone()
+    }
+
+    fn language(&self) -> String {
+        self.language.clone()
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            use relay_captions::engine::Capture;
+            self.session.stop().await;
+            self.tap.remove_consumer(self.consumer);
+            self.tap.stop();
+        })
+    }
+}

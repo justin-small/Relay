@@ -28,7 +28,17 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         modules.push(Arc::new(relay_module_open_sound_meter::OpenSoundMeter::new()));
         modules.push(Arc::new(relay_module_prodmesh_rta::ProdMeshRta::new()));
     }
+    // Talkback transcribes a lane of the audio bus through the captions' backends (`core.transcription`), so it is served here only with the Rust captions
+    // (which need the Rust audio bus): otherwise the app's own module keeps the job.
+    if rust_captions() {
+        modules.push(Arc::new(relay_module_talkback::Talkback::new()));
+    }
     modules
+}
+
+/// `--rust-captions` / `RELAY_RUST_CAPTIONS`, read as `main` reads it.
+fn rust_captions() -> bool {
+    std::env::var("RELAY_RUST_CAPTIONS").is_ok_and(|v| v != "0" && !v.eq_ignore_ascii_case("false")) || std::env::args().any(|a| a == "--rust-captions")
 }
 
 /// `--rust-audio` / `RELAY_RUST_AUDIO`, read as `main` reads it.
