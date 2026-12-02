@@ -242,6 +242,7 @@ impl App {
                         if let Some(token) = opts.token.as_deref().filter(|t| !t.is_empty()) {
                             routes = routes.merge(crate::internal::routes(api.clone(), token));
                         }
+                        host.provide("core", relay_core::caps::METERING, Arc::new(relay_core::caps::MeteringCap(Arc::new(crate::modcaps::MeteringForModules(Arc::clone(&api.metering))))));
                         audio_api = Some(Arc::clone(&api));
                         routes = routes.merge(crate::audio::routes(api));
                     }

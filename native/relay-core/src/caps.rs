@@ -714,3 +714,20 @@ pub trait MessageCalls: Send + Sync + 'static {
     /// A GET that acts (`/v1/message/<name>/clear`).
     fn action(&self, path: String) -> BoxFuture<'_, Result<Value, Failure>>;
 }
+
+// ------------------------------------------------------------------------------------------------------------ Sound readings (#675, #684)
+/// `Arc<MeteringCap>`: core's metering seam (`app/metering.py`): a module that reads a measurement from another product registers a source, publishes
+/// readings as they arrive, and withdraws it when it is switched off. Boards and the status feed carry them next to Relay's own meters. Provided by the
+/// server while it runs the audio bus (`--rust-audio`), which holds the meters; without it a module that asks gets `None` and publishes nothing.
+pub const METERING: &str = "core.metering";
+
+pub struct MeteringCap(pub Arc<dyn MeterSources>);
+
+pub trait MeterSources: Send + Sync + 'static {
+    /// Offer a source of readings under `id`, labelled `label` (cut to 40 characters). At most eight sources; one past that is not added.
+    fn register(&self, id: &str, label: &str);
+    fn unregister(&self, id: &str);
+    /// The newest reading of a registered source: levels in dB SPL (`a_fast`, `a_slow`, `c_fast`, `c_slow`, `leq_a`), optionally 31 `bands` and its own
+    /// `warn_db` / `limit_db`. An unknown id, a junk number and a `bands` list that is not 31 numbers are dropped.
+    fn publish(&self, id: &str, reading: &Value);
+}

@@ -3227,6 +3227,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-open_sound_meter"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "quickcheck",
+ "regex",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-parent_paging"
 version = "0.1.0"
 dependencies = [
@@ -3264,6 +3279,26 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-rustls",
+ "tower",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "relay-module-prodmesh_rta"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
  "tower",
  "tracing",
  "url",
@@ -3493,8 +3528,10 @@ dependencies = [
  "relay-module-lighting",
  "relay-module-ndi",
  "relay-module-obs",
+ "relay-module-open_sound_meter",
  "relay-module-parent_paging",
  "relay-module-planning_center",
+ "relay-module-prodmesh_rta",
  "relay-module-propresenter",
  "relay-module-reaper",
  "relay-module-remote_access",

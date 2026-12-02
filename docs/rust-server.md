@@ -1119,3 +1119,32 @@ What it needed from core, all new with this port:
 
 `tests/test_tally_arbiter_live.py` is the black-box half of `tests/test_tally_arbiter.py` against the Rust server (a real WebSocket server stands in for Tally Arbiter, and the camera screens'
 feed is read on the viewer port); the rest of that script stays until the app is removed (#665).
+
+### Open Sound Meter and ProdMesh RTA (#675, #684)
+
+`native/modules/open_sound_meter` and `native/modules/prodmesh_rta` (`relay-module-open_sound_meter`, `relay-module-prodmesh_rta`) are `app/modules/open_sound_meter` and `app/modules/prodmesh_rta`: Open Sound Meter hears the
+level an Open Sound Meter install broadcasts over UDP (multicast or plain), ProdMesh RTA follows a remote analyser over a WebSocket, and both publish what they read as a source in core's metering so boards and the status
+feed show it next to Relay's own meter. Each depends on `relay-core` only. The settings (`open_sound_meter`: `group`, `port`, `weighting`, `response`, `warn_db`, `limit_db`; `prodmesh_rta`: `url`, `warn_db`, `limit_db`)
+are Python's, so an existing `config.json` loads unchanged; the admin pages, their scripts and the permissions are Python's, unchanged, and so are the routes' answers (a refusal is `{"error": ...}`).
+
+| Python | Rust |
+|---|---|
+| `open_sound_meter/listener.py` `clean_settings` | `settings.rs` (Python's `strip`, `float()` and the multicast pattern by hand) |
+| `parse_packet`, `_flatten`, `_pairs`, `_slot` | `packet.rs`: the same tolerant reading, in the same order (the first of two keys that mean the same wins) |
+| `Service` | `service.rs`: a UDP socket from `Host::net()` for the `open_sound_meter` class, read by a task; the same counters, the five kept samples, the same health and test sentences |
+| `prodmesh_rta/client.py` `clean_settings`, `parse_message`, `_find` | `settings.rs`, `message.rs` (a `null` under a matching name ends the search at that level, as in Python) |
+| `Client`, `Service` | `client.rs`, `service.rs`: `Host::net()` for the `prodmesh_rta` class, `tokio-tungstenite` over the routed stream (through rustls for `wss://`), the same waits (`Timing`) and a fixed sentence for why it is not connected |
+| `routes.py` (both) | `routes.rs`: `GET /api/admin/<id>`, `PUT /api/admin/<id>/settings` |
+
+What they needed from core, all new with this port:
+
+- **`core.metering`** (`MeteringCap`: `register`, `unregister`, `publish`): provided by the server while it runs the audio bus (`--rust-audio`), from `relay_audio::metering::Metering`, which already held the sources, the
+  staleness rule and the clamping. The two modules are mounted only then; without it the app's own meters keep the boards and the app's modules keep the job. A module registers its source when it is switched on and
+  withdraws it when it is switched off.
+- **`UdpOptions::group`**: a socket that receives a multicast group (`netsock.multicast_socket`). It is bound by the group's address (a socket bound to the port's unicast address never hears a group on Linux or macOS; Windows
+  binds the interface's address) and joins the group on the class's network port, so the routed class and the pin work as for any other socket.
+
+Differences from Python: the ProdMesh client starts its backoff again after a connection that was made (Python's grew for the life of the module); the address check is by hand where Python used `urlsplit`, so a port out of
+range is not checked at the settings (it fails when it connects); the listener's error is the router's fixed sentence, as `netsock.failure` gave.
+`tests/test_sound_modules_live.py` is the black-box half of `tests/test_sound_modules.py` against the Rust server (a real UDP socket and a real WebSocket server stand in for the two products); the in-process script stays until
+the app is removed (#665). Multicast delivery is not tested end to end (CI runners have no multicast route); the crates' tests cover the unicast path and `relay-server/tests/netsock.rs` covers the group socket's binding.

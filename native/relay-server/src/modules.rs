@@ -22,7 +22,18 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         // tally keeps the screens and the app's module keeps the job.
         modules.push(Arc::new(relay_module_tally_arbiter::TallyArbiter::new()));
     }
+    // The sound-level modules publish into the meters the Rust audio bus holds (`core.metering`); without it the app's own meters keep the boards and the
+    // app's modules keep the job.
+    if rust_audio() {
+        modules.push(Arc::new(relay_module_open_sound_meter::OpenSoundMeter::new()));
+        modules.push(Arc::new(relay_module_prodmesh_rta::ProdMeshRta::new()));
+    }
     modules
+}
+
+/// `--rust-audio` / `RELAY_RUST_AUDIO`, read as `main` reads it.
+fn rust_audio() -> bool {
+    std::env::var("RELAY_RUST_AUDIO").is_ok_and(|v| v != "0" && !v.eq_ignore_ascii_case("false")) || std::env::args().any(|a| a == "--rust-audio")
 }
 
 /// `--rust-show` / `RELAY_RUST_SHOW`, read as `main` reads it.

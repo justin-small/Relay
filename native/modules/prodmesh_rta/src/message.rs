@@ -1,0 +1,61 @@
+//! What an analyser's message says (`client.py` `parse_message`): JSON, and which fields it has varies, so the parser looks (case-insensitively, at any
+//! depth up to three) for the level as `spl` / `dba` / `laeq`, loudness as `lufs` / `loudness`, a signal state as `signal` / `state`, and the analyser as a
+//! list of 31 numbers under `bands` / `rta` / `analyser` / `spectrum`. Not verified against a real ProdMesh install: the shape is the one the issue describes.
+
+use serde_json::{Map, Value};
+
+pub const BAND_N: usize = 31;
+const SPL: [&str; 5] = ["spl", "dba", "laeq", "la", "level"];
+const BANDS: [&str; 5] = ["bands", "rta", "analyser", "analyzer", "spectrum"];
+const MAX_DEPTH: usize = 3;
+const SIGNAL_MAX: usize = 20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    /// `a_slow` and `a_fast` (the level), and `bands`, when the message has them.
+    pub reading: Map<String, Value>,
+    pub lufs: Option<f64>,
+    pub signal: String,
+}
+
+/// The value of the first key at this level named like one of `names`, else the first such value found in a nested object. A key that is there with a `null`
+/// ends the search at that level, as it does in Python.
+fn find<'a>(obj: &'a Value, names: &[&str], depth: usize) -> Option<&'a Value> {
+    let map = obj.as_object().filter(|_| depth <= MAX_DEPTH)?;
+    if let Some((_, v)) = map.iter().find(|(k, _)| names.contains(&k.to_lowercase().as_str())) {
+        return Some(v);
+    }
+    map.values().find_map(|v| find(v, names, depth + 1).filter(|got| !got.is_null()))
+}
+
+fn number(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_number).and_then(serde_json::Number::as_f64)
+}
+
+/// A message, or `None` when it is not JSON, not an object, or has nothing recognisable in it.
+pub fn parse_message(text: &str) -> Option<Message> {
+    let obj: Value = serde_json::from_str(text).ok()?;
+    if !obj.is_object() {
+        return None;
+    }
+    let mut reading = Map::new();
+    if let Some(spl) = number(find(&obj, &SPL, 0)) {
+        reading.insert("a_slow".into(), Value::from(spl));
+        reading.insert("a_fast".into(), Value::from(spl));
+    }
+    if let Some(bands) = find(&obj, &BANDS, 0).and_then(Value::as_array).filter(|b| b.len() == BAND_N) {
+        let all: Option<Vec<f64>> = bands.iter().map(|b| number(Some(b))).collect();
+        if let Some(all) = all {
+            reading.insert("bands".into(), Value::from(all));
+        }
+    }
+    let lufs = number(find(&obj, &["lufs", "loudness"], 0));
+    let signal: String = find(&obj, &["signal", "state", "signalstate"], 0)
+        .and_then(Value::as_str)
+        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).take(SIGNAL_MAX).collect())
+        .unwrap_or_default();
+    if reading.is_empty() && lufs.is_none() && signal.is_empty() {
+        return None;
+    }
+    Some(Message { reading, lufs, signal })
+}

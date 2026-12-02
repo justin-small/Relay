@@ -355,3 +355,32 @@ pub fn interfaces_for_modules() -> relay_core::caps::InterfacesCap {
             .collect()
     }))
 }
+
+/// Other products' sound readings, for the modules that read them (Open Sound Meter, ProdMesh RTA).
+pub struct MeteringForModules(pub Arc<relay_audio::metering::Metering>);
+
+impl relay_core::caps::MeterSources for MeteringForModules {
+    fn register(&self, id: &str, label: &str) {
+        self.0.add_source(id, label);
+        self.report();
+    }
+
+    fn unregister(&self, id: &str) {
+        self.0.remove_source(id);
+        self.report();
+    }
+
+    fn publish(&self, id: &str, reading: &serde_json::Value) {
+        self.0.publish(id, reading);
+    }
+}
+
+impl MeteringForModules {
+    /// Tell the bus which sources there are now (a source is a channel you can meter).
+    fn report(&self) {
+        let m = Arc::clone(&self.0);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { m.report_sources().await });
+        }
+    }
+}
