@@ -125,6 +125,7 @@ struct Site {
     gateway: Arc<Gateway>,
     auth: Auth,
     router: Router,
+    api: relay_server::captions::Api,
     shutdown: relay_core::Shutdown,
     captions: Arc<Captions>,
     scheduler: Arc<relay_server::scheduler::Scheduler>,
@@ -206,7 +207,7 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
     let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, upstream: None, shutdown: shutdown.clone(), registry: None, app: None, host: None, fetch: gateway.clone() });
     let scheduler = Arc::clone(&api.scheduler);
     outside.set_scheduler(Arc::clone(&scheduler));
-    Site { dir, starts, lane, asked, gateway, auth, router: routes(api), shutdown, captions, scheduler, settings }
+    Site { api: Arc::clone(&api), dir, starts, lane, asked, gateway, auth, router: relay_server::viewer::routes(relay_server::viewer::Viewer { api: Arc::clone(&api), alerts: None, admin_port: Arc::new(std::sync::atomic::AtomicU16::new(8443)) }).merge(routes(api)), shutdown, captions, scheduler, settings }
 }
 
 impl Site {
@@ -830,4 +831,198 @@ async fn a_schedule_something_picks_is_not_deleted_and_the_page_says_where_it_is
     assert_eq!(saved(&s)["schedules"].as_array().unwrap().len(), 1, "it is still there");
     s.settings.save_checked(&json!({"boards": []})).unwrap();
     assert_eq!(s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_viewer_pages_are_drawn_for_anyone() {
+    let s = site("pages", config(false), vec![]).await;
+    for uri in ["/", "/transcription", "/translation", "/both", "/present?mode=both", "/screen?lang=spanish&lines=0&font=2", "/status", "/tally?view=board&camera=abc", "/overlay?stream=both&demo=1"] {
+        let r = s.viewer(uri).await;
+        let page = String::from_utf8_lossy(&r.body).into_owned();
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {page}");
+        assert!(page.to_lowercase().contains("<!doctype html"), "{uri}");
+    }
+    assert_eq!(s.viewer("/healthz").await.json(), json!({"ok": true, "running": false}));
+    assert_eq!(s.viewer("/overlay/none").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(s.viewer("/alert").await.status, StatusCode::NOT_FOUND, "/alert is only here with the Rust alerts");
+}
+
+#[tokio::test]
+async fn overlays_are_saved_checked_drawn_and_audited() {
+    let s = site("overlays", config(false), vec![]).await;
+    assert_eq!(s.admin(Method::GET, "/api/admin/overlays", "", None).await.status, StatusCode::UNAUTHORIZED);
+    let viewer = s.cookie("view1", "viewer").await;
+    let op = s.cookie("pat", "admin").await;
+    assert_eq!(s.admin(Method::POST, "/api/admin/overlays", &viewer, Some(json!({"name": "x"}))).await.status, StatusCode::FORBIDDEN);
+    let r = s.admin(Method::POST, "/api/admin/overlays", &op, Some(json!({"name": " "}))).await;
+    assert_eq!((r.status, r.json()["error"].clone()), (StatusCode::BAD_REQUEST, json!("Give the overlay a name.")));
+    let made = s.admin(Method::POST, "/api/admin/overlays", &op, Some(json!({"name": "Stream – Spanish", "settings": {"lang": "spanish", "font": 9999, "color": "red", "bg": "url(x)"}}))).await.json();
+    assert_eq!(made["saved"], "stream-spanish");
+    assert_eq!(made["overlays"][0]["settings"], json!({"lang": "SPANISH", "font": 400}), "bad values are dropped, never stored");
+    let again = s.admin(Method::POST, "/api/admin/overlays", &op, Some(json!({"name": "Stream Spanish"}))).await.json();
+    assert_eq!(again["saved"], "stream-spanish-2");
+    let taken = s.admin(Method::PUT, "/api/admin/overlays/stream-spanish-2", &op, Some(json!({"name": "b", "id": "stream-spanish"}))).await;
+    assert_eq!(taken.json()["error"], "Another overlay already uses that link name.");
+    let page = s.viewer("/overlay/stream-spanish?align=left").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&page.body).contains("Español") || String::from_utf8_lossy(&page.body).contains("SPANISH"));
+    assert_eq!(s.admin(Method::DELETE, "/api/admin/overlays/stream-spanish-2", &op, None).await.status, StatusCode::OK);
+    assert_eq!(s.admin(Method::DELETE, "/api/admin/overlays/stream-spanish-2", &op, None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(s.audited("overlays.create").await.len(), 2);
+    assert_eq!(s.audited("overlays.delete").await, ["overlays.delete"]);
+}
+
+#[tokio::test]
+async fn screens_and_places_are_set_up_held_flashed_and_audited() {
+    let mut cfg = config(false);
+    cfg["boards"] = json!([{"id": "lobby", "name": "Lobby"}]);
+    let s = site("screens", cfg, vec![]).await;
+    for sql in [include_str!("../../../app/migrations/0005_alert_history.sql"), include_str!("../../../app/migrations/0008_screens_places.sql")] {
+        sqlx::raw_sql(sql).execute(s.auth.pool()).await.unwrap();
+    }
+    let acc = Arc::clone(&s.api.acc);
+    let show = relay_server::show::start(s.auth.pool().clone(), acc, &s.dir.join("config.json"), None, s.shutdown.clone()).await.expect("the tables are there");
+    let routes = relay_server::screens_routes::routes(Arc::clone(&s.api), Arc::clone(&show));
+    let op = s.cookie("pat", "admin").await;
+    let viewer = s.cookie("view1", "viewer").await;
+    let call = |method: Method, uri: String, cookie: String, body: Option<Value>| {
+        let routes = routes.clone();
+        async move {
+            let mut req = Request::builder().method(method).uri(uri).header("cookie", cookie).header(header::CONTENT_TYPE, "application/json").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+            req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+            let (parts, body) = routes.oneshot(req).await.unwrap().into_parts();
+            (parts.status, serde_json::from_slice::<Value>(&body.collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+        }
+    };
+    let screen = show.screens.adopt("board:abc", "Foyer TV", "browser", "10.0.0.9", "lobby", true).await.unwrap();
+    let id = screen["id"].as_i64().unwrap();
+    assert_eq!(call(Method::GET, "/api/admin/screens".into(), String::new(), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(Method::POST, "/api/admin/places".into(), viewer.clone(), Some(json!({"name": "x"}))).await.0, StatusCode::FORBIDDEN);
+    let (status, frame) = call(Method::POST, "/api/admin/places".into(), op.clone(), Some(json!({"name": "Foyer"}))).await;
+    assert_eq!(status, StatusCode::OK, "{frame}");
+    let place = frame["places"][0]["id"].as_i64().unwrap();
+    let (_, frame) = call(Method::PUT, format!("/api/admin/screens/{id}"), op.clone(), Some(json!({"place_id": place, "normal": {"kind": "board", "ref": "lobby"}}))).await;
+    assert_eq!(frame["screens"][0]["now"], json!({"kind": "board", "ref": "lobby", "why": "all the time", "label": "Lobby"}));
+    assert_eq!((frame["screens"][0]["place"].clone(), frame["screens"][0]["online"].clone(), frame["signage_on"].clone()), (json!("Foyer"), json!(true), json!(false)));
+    let (_, frame) = call(Method::PUT, format!("/api/admin/screens/{id}/hold"), op.clone(), Some(json!({"kind": "board", "ref": "lobby"}))).await;
+    assert_eq!(frame["screens"][0]["now"]["why"], "held by hand");
+    let (_, frame) = call(Method::DELETE, format!("/api/admin/screens/{id}/hold"), op.clone(), None).await;
+    assert_eq!(frame["screens"][0]["hold"], json!({"kind": "", "ref": ""}));
+    assert_eq!(call(Method::PUT, format!("/api/admin/screens/{id}/hold"), op.clone(), Some(json!({"kind": "film", "ref": "x"}))).await, (StatusCode::BAD_REQUEST, json!({"error": "Choose a board or a signage playlist."})));
+    assert_eq!(call(Method::POST, format!("/api/admin/screens/{id}/flash"), op.clone(), None).await, (StatusCode::OK, json!({"took": 0})), "nothing is listening");
+    assert_eq!(call(Method::POST, format!("/api/admin/places/{place}/flash"), op.clone(), None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::DELETE, "/api/admin/places/999".into(), op.clone(), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(Method::DELETE, format!("/api/admin/places/{place}"), op.clone(), None).await.0, StatusCode::OK);
+    let (_, frame) = call(Method::DELETE, format!("/api/admin/screens/{id}"), op.clone(), None).await;
+    assert_eq!(frame["screens"], json!([]));
+    assert_eq!(s.audited("screens").await.len(), 8, "{:?}", s.audited("screens").await);
+}
+
+#[tokio::test]
+async fn the_shell_reads_state_urls_devices_and_the_no_sound_walk() {
+    let s = site_with("system", config(false), vec![], false).await;
+    let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
+    let channels = relay_audio::Channels::new(s.auth.pool().clone());
+    let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
+    let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store, channels, routing);
+    let serving = relay_server::system_routes::SharedServing::default();
+    serving.write().unwrap().urls = vec!["http://10.0.0.5".to_owned()];
+    serving.write().unwrap().serving = json!({"viewer_port": 80});
+    let mix = relay_server::system_routes::recorder(&s.api, &bus, &s.dir);
+    let routes = relay_server::system_routes::routes(relay_server::system_routes::Ctx { api: Arc::clone(&s.api), bus, serving, mix });
+    let viewer = s.cookie("view1", "viewer").await;
+    let get = |uri: &'static str, cookie: String| {
+        let routes = routes.clone();
+        async move {
+            let mut req = Request::builder().uri(uri).header("cookie", cookie).body(Body::empty()).unwrap();
+            req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+            let (parts, body) = routes.oneshot(req).await.unwrap().into_parts();
+            (parts.status, serde_json::from_slice::<Value>(&body.collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+        }
+    };
+    for uri in ["/api/admin/state", "/api/admin/urls", "/api/admin/devices", "/api/admin/nosound"] {
+        assert_eq!(get(uri, String::new()).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let (status, state) = get("/api/admin/state", viewer.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((state["urls"][0].clone(), state["serving"]["viewer_port"].clone(), state["status"]["running"].clone()), (json!("http://10.0.0.5"), json!(80), json!(false)));
+    assert!(!state["config"].to_string().contains("\"vk\""), "the key is never sent: {}", state["config"]);
+    assert_eq!(get("/api/admin/urls", viewer.clone()).await.1, json!({"urls": ["http://10.0.0.5"], "serving": {"viewer_port": 80}}));
+    let devices = get("/api/admin/devices", viewer.clone()).await.1;
+    assert_eq!((devices["devices"][1]["name"].clone(), devices["devices"][1]["kind"].clone(), devices["full_rescan"].clone(), devices["note"].clone()), (json!("Fake Mic"), json!(""), json!(true), Value::Null));
+    let walk = get("/api/admin/nosound", viewer).await.1;
+    assert_eq!((walk["verdict"].clone(), walk["stopped_at"].clone()), (json!("off"), json!("capture")));
+}
+
+#[test]
+fn the_no_sound_walk_stops_at_the_first_fault_upstream() {
+    use relay_server::nosound::walk;
+    let silent = json!({"running": true, "rms_dbfs": -60.0, "device": "DVS"});
+    let step = |id: &str, state: &str| json!({"id": id, "title": id, "state": state, "checked": "c", "look": "l"});
+    let got = walk(&silent, true, || vec![step("a", "ok"), step("b", "fail"), step("c", "ok")]);
+    assert_eq!((got["verdict"].clone(), got["stopped_at"].clone(), got["steps"][4]["state"].clone()), (json!("stopped"), json!("b"), json!("skipped")));
+    assert_eq!(got["steps"][1]["checked"], "Relay's input is silent (-60 dB) on DVS.");
+    assert_eq!(walk(&silent, true, Vec::new)["stopped_at"], "source");
+    assert_eq!(walk(&json!({"running": true, "error": "gone"}), true, Vec::new)["stopped_at"], "input");
+    let loud = walk(&json!({"running": true, "rms_dbfs": -3.0, "clipping": true}), true, || panic!("not asked while sound arrives"));
+    assert_eq!(loud["verdict"], "sound");
+}
+
+#[tokio::test]
+async fn the_stream_mix_report_is_set_read_and_downloaded() {
+    let s = site_with("mixreport", config(false), vec![], false).await;
+    let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
+    let channels = relay_audio::Channels::new(s.auth.pool().clone());
+    let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
+    let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store, channels, routing);
+    let mix = relay_server::system_routes::recorder(&s.api, &bus, &s.dir);
+    let routes = relay_server::system_routes::routes(relay_server::system_routes::Ctx { api: Arc::clone(&s.api), bus, serving: Default::default(), mix });
+    let folder = s.dir.join("mixreports");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("20261201-100000.jsonl"),
+        "{\"started\":5,\"label\":\"Captions session\"}\n{\"t\":10,\"m\":-16.0,\"s\":-16.0,\"i\":-16.0,\"pk\":-3.0}\nnot json\n{\"t\":11,\"m\":-12.0,\"r\":1}\n",
+    )
+    .unwrap();
+    let viewer = s.cookie("view1", "viewer").await;
+    let admin = s.cookie("pat", "admin").await;
+    let call = |method: Method, uri: &str, cookie: String, body: Option<Value>| {
+        let routes = routes.clone();
+        let mut req = Request::builder().method(method).uri(uri).header("cookie", cookie).header("content-type", "application/json").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+        req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+        async move {
+            let (parts, body) = routes.oneshot(req).await.unwrap().into_parts();
+            let kind = parts.headers.get("content-disposition").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+            (parts.status, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap(), kind)
+        }
+    };
+    let json_of = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(call(Method::GET, "/api/admin/mixreport", String::new(), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(Method::POST, "/api/admin/mixreport", viewer.clone(), Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+    let (status, text, _) = call(Method::GET, "/api/admin/mixreport", viewer.clone(), None).await;
+    let page = json_of(&text);
+    assert_eq!((status, page["status"]["running"].clone(), page["lanes"].clone()), (StatusCode::OK, json!(false), json!(32)));
+    assert_eq!(page["sessions"], json!([{"id": "20261201-100000", "started": 5, "label": "Captions session", "seconds": 3}]));
+
+    let (status, text, _) = call(Method::POST, "/api/admin/mixreport", admin.clone(), Some(json!({"enabled": true, "left": 3, "right": 99}))).await;
+    let saved = json_of(&text);
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!((saved["config"]["left"].clone(), saved["config"]["right"].clone(), saved["status"]["running"].clone()), (json!(3), json!(32), json!(true)));
+    assert_eq!(s.audited("audio.mixreport").await.len(), 1);
+    // What the body leaves out is kept.
+    let (_, text, _) = call(Method::POST, "/api/admin/mixreport", admin.clone(), Some(json!({"enabled": false}))).await;
+    let saved = json_of(&text);
+    assert_eq!((saved["config"]["left"].clone(), saved["status"]["running"].clone()), (json!(3), json!(false)));
+
+    let (_, text, _) = call(Method::GET, "/api/admin/mixreport/sessions/20261201-100000", viewer.clone(), None).await;
+    let one = json_of(&text);
+    assert_eq!((one["rehearsal_seconds"].clone(), one["report"]["seconds"].clone(), one["report"]["overall"].clone()), (json!(1), json!(1), json!("pass")), "{one}");
+    let (_, text, _) = call(Method::GET, "/api/admin/mixreport/sessions/20261201-100000?rehearsal=1", viewer.clone(), None).await;
+    assert_eq!(json_of(&text)["report"]["seconds"], 2);
+    let (status, text, disposition) = call(Method::GET, "/api/admin/mixreport/sessions/20261201-100000/csv", viewer.clone(), None).await;
+    assert_eq!((status, text.lines().count(), disposition.as_str()), (StatusCode::OK, 3, "attachment; filename=\"stream-mix-20261201-100000.csv\""));
+    for uri in ["/api/admin/mixreport/sessions/nope", "/api/admin/mixreport/sessions/..%2Fconfig/csv"] {
+        let (status, text, _) = call(Method::GET, uri, viewer.clone(), None).await;
+        assert_eq!((status, json_of(&text)), (StatusCode::NOT_FOUND, json!({"error": "That report is not there."})), "{uri}");
+    }
 }

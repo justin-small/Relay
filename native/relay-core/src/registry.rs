@@ -229,6 +229,11 @@ impl Registry {
         module.stream(name, query, headers)
     }
 
+    /// True while a module that is on owns the feed `name` (`name in modules.streams()` in Python).
+    pub fn offers_stream(&self, name: &str) -> bool {
+        self.modules.iter().any(|m| m.streams().contains(&name) && self.enabled(m.manifest().id))
+    }
+
     /// Every feed name a module owns, on or off.
     pub fn stream_names(&self) -> Vec<&'static str> {
         self.modules.iter().flat_map(|m| m.streams().iter().copied()).collect()
@@ -305,6 +310,21 @@ impl Registry {
         }
         view.nav.sort_by_key(|e| NAV_SECTIONS.iter().position(|s| Some(*s) == e["section"].as_str()));
         view
+    }
+
+    /// One module as the Modules page lists it (`modules.describe`), or `None` when there is no such module.
+    pub fn describe(&self, id: &str) -> Option<Value> {
+        let module = self.find(id)?;
+        let m = module.manifest();
+        let on = self.enabled(m.id);
+        let health = if on { module.health() } else { crate::module::Health::new(HealthState::Idle, "Off") };
+        let uses: Vec<Value> = m.uses.iter().map(|u| json!({"id": u, "name": self.find(u).map_or(*u, |o| o.manifest().name), "enabled": self.enabled(u)})).collect();
+        Some(json!({
+            "id": m.id, "name": m.name, "version": m.version, "summary": m.summary, "guide": m.guide, "uses": uses, "enabled": on,
+            "health": {"state": health_word(health.state), "detail": health.detail},
+            "pages": module.admin_pages().iter().map(|p| json!({"id": p.id, "title": p.title})).collect::<Vec<_>>(),
+            "has_test": module.has_test(),
+        }))
     }
 
     /// The home-page links of the modules that are on that a user who holds the permissions `can` says yes to may use (`user_nav`):

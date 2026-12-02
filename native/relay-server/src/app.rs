@@ -83,6 +83,7 @@ impl Net {
 }
 
 pub struct App {
+    serving: crate::system_routes::SharedServing,
     pub server: Arc<Server>,
     /// The limits, Host list and refusal log (#691), shared with the listeners and the accounts.
     pub hard: Arc<Hardening>,
@@ -181,6 +182,8 @@ impl App {
     pub async fn start(opts: Options, registry: Arc<Registry>, host: Host, shutdown: Shutdown) -> Result<Arc<Self>, String> {
         let cfg = Config::load(&opts.config_path).map_err(|e| format!("{e}"))?;
         let settings = Settings::read(&cfg);
+        let serving = crate::system_routes::SharedServing::default();
+        let panel_port = Arc::new(std::sync::atomic::AtomicU16::new(settings.admin_port));
         let net = Net::read(&cfg);
 
         let upstream = opts.upstream.as_deref().map(Upstream::new);
@@ -315,6 +318,10 @@ impl App {
                                 host: Some(host.clone()),
                             });
                             crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                            if front.is_none() {
+                                let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
+                                host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(capture))));
+                            }
                             // What a module that records with the service (REAPER) follows: Start and the engine's schedule windows.
                             let (engine, scheduler) = (Arc::clone(&api.captions), Arc::clone(&api.scheduler));
                             host.provide("core", relay_core::caps::STREAM_RUNNING, Arc::new(relay_core::caps::StreamRunningCap(Box::new(move || engine.running()))));
@@ -330,10 +337,19 @@ impl App {
                                     Arc::new(relay_captions::net::WebSockets::new(host.net().clone())),
                                 )))),
                             );
+                            routes = routes.merge(crate::viewer::routes(crate::viewer::Viewer { api: Arc::clone(&api), alerts: show_api.clone(), admin_port: Arc::clone(&panel_port) }));
+                            routes = routes.merge(crate::system_routes::routes(crate::system_routes::Ctx { api: Arc::clone(&api), bus: Arc::clone(&audio.bus), serving: Arc::clone(&serving), mix: crate::system_routes::recorder(&api, &audio.bus, &opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default()) }));
+                            if let Some(show) = &show_api {
+                                routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
+                            }
                             routes = routes.merge(crate::captions::routes(api));
                         }
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),
                     }
+                }
+                // With no app behind it, this server holds every module there is.
+                if opts.upstream.is_none() {
+                    routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
                 }
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone() });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
@@ -365,6 +381,9 @@ impl App {
         if let Err(e) = server.open(core_spec("panel", "operator panel", "crew", true, &settings.admin_host, settings.admin_port), &net) {
             server.close();
             return Err(e);
+        }
+        if let Some(g) = server.groups().iter().find(|g| g.spec.key == "panel") {
+            panel_port.store(g.port, std::sync::atomic::Ordering::Relaxed);
         }
         let mut taken: BTreeSet<u16> = server.groups().iter().map(|g| g.port).collect();
         let mut notices: Vec<String> = Vec::new();
@@ -433,10 +452,12 @@ impl App {
             last_report: Mutex::new(None),
             reported: Mutex::new(false),
             routes_seen: Mutex::default(),
+            serving,
             tick: opts.tick,
             shutdown,
         });
         app.announce(&net);
+        app.publish(&net);
         app.report().await;
         Ok(app)
     }
@@ -490,6 +511,32 @@ impl App {
             out.extend(panel.banner(primary, self.admin_port(), self.viewer_port()));
         }
         out
+    }
+
+    /// Write how Relay is reached now, for the admin shell (`_urls` and `_serving_info` in Python).
+    fn publish(&self, net: &Net) {
+        let addresses = |class: &str| {
+            let (label, policy) = netroute::core_classes().get(class).copied().unwrap_or((class, Policy::Fallback));
+            let found = netroute::link_addresses(&netroute::resolve(class, label, policy, &net.network, &net.ports), &net.ports);
+            if found.is_empty() {
+                vec!["127.0.0.1".to_owned()]
+            } else {
+                found
+            }
+        };
+        let (viewer_port, admin_port) = (self.viewer_port(), self.admin_port());
+        let mut urls: Vec<String> = addresses("viewers").iter().map(|ip| crate::listen::link("http", ip, viewer_port, "")).collect();
+        urls.push(crate::listen::link("http", "127.0.0.1", viewer_port, ""));
+        let mut hosts = addresses("crew");
+        if !self.settings.admin_fqdn.is_empty() {
+            hosts.insert(0, self.settings.admin_fqdn.clone());
+        }
+        let panel_urls: Vec<String> = hosts.iter().map(|h| crate::listen::link("https", h, admin_port, "/admin")).collect();
+        let certificate = self.panel.lock().ok().map(|p| p.report());
+        if let Ok(mut s) = self.serving.write() {
+            s.urls = urls;
+            s.serving = json!({"viewer_port": viewer_port, "admin_port": admin_port, "notices": self.notices(), "panel_urls": panel_urls, "certificate": certificate});
+        }
     }
 
     fn announce(&self, net: &Net) {
@@ -567,6 +614,7 @@ impl App {
             }
         }
         self.announce(&net);
+        self.publish(&net);
         self.tell_modules(&cfg);
         self.report().await;
     }

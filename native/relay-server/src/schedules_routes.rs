@@ -148,7 +148,7 @@ fn engine_refs(cfg: &Value, sid: &str, payload: &Value) -> Vec<Value> {
     refs
 }
 
-async fn body_of(req: Request) -> Result<Value, Response> {
+pub(crate) async fn body_of(req: Request) -> Result<Value, Response> {
     let raw = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap_or_default();
     match serde_json::from_slice::<Value>(&raw) {
         Ok(v @ Value::Object(_)) => Ok(v),

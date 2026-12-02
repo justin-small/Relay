@@ -373,6 +373,8 @@ pub struct CaptionsApi {
     pub scheduler: Arc<Scheduler>,
     /// The modules' host: where each module that picks a named schedule says so (`schedules.used.<module>`).
     pub host: Option<relay_core::Host>,
+    /// Which feeds the modules that are on offer (the pages ask for the rundown and the lyrics).
+    pub registry: Option<Arc<relay_core::Registry>>,
     pub streams: Arc<Streams>,
     pub settings: Arc<ConfigSettings>,
     /// The app behind the server: woken when the time zone changes, and asked for the modules' own view of the settings.
@@ -475,6 +477,7 @@ pub fn assemble(a: Assemble) -> Api {
         streams.provide("alert", Arc::new(move |_, _| Some(show::sender_stream(&api))));
         streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(show::tally_stream(&tally))));
     }
+    let registry_for_pages = a.registry.clone();
     if let Some(registry) = a.registry {
         for name in registry.stream_names() {
             let registry = Arc::clone(&registry);
@@ -489,7 +492,7 @@ pub fn assemble(a: Assemble) -> Api {
     scheduler.attach(&captions);
     scheduler.run(a.shutdown.clone());
     watch_blocklist(&captions, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, streams: Arc::new(streams), settings: a.settings, app: a.app, catalogue: Catalogue::default(), fetch: a.fetch })
+    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, app: a.app, catalogue: Catalogue::default(), fetch: a.fetch })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.

@@ -21,7 +21,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{TagAction, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
+use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, TagAction, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -141,6 +141,8 @@ impl Module for Obs {
             let Some(c) = self.ctx.get() else { return Ok(()) };
             // A slide-note tag `obs=<scene>`: every connected computer that has the scene switches to it.
             let service = Arc::clone(&c.service);
+            // `/screen?obs=...` goes on to this module's own screen page.
+            host.provide(MANIFEST.id, &format!("{SCREEN_PAGE_PREFIX}obs"), Arc::new(ScreenPage("/obs/screen")));
             host.provide(
                 MANIFEST.id,
                 &format!("{TAG_ACTION}obs"),

@@ -3,7 +3,8 @@
 //!
 //! * [`normalize`] is the saved bus setting's rules; [`channels`] and [`routing`] are the channel list, the routes and the presets;
 //! * [`bus`] runs the engine and keeps the crosspoint matrix cached in memory, written through to the routes;
-//! * [`metering`] opens a probe per meter and reads the numbers.
+//! * [`metering`] opens a probe per meter and reads the numbers;
+//! * [`mixreport`] records the stream mix's loudness and judges it.
 //!
 //! The library knows no HTTP and no integration: `relay-server` mounts the routes, and a module's gear is reached through the
 //! [`routing::Provider`] and [`channels::Gear`] traits.
@@ -12,6 +13,7 @@ pub mod bus;
 pub mod channels;
 pub mod error;
 pub mod metering;
+pub mod mixreport;
 pub mod normalize;
 pub mod routing;
 

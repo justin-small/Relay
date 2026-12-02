@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
+use crate::store::Store;
 use relay_core::caps::{ContentError, ContentResult, SignageContent, SignageControl};
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
@@ -24,6 +25,17 @@ impl SignageContent for Content {
 
     fn media_list(&self) -> BoxFuture<'_, ContentResult<Vec<Value>>> {
         Box::pin(async move { self.0.store.media_list().await.map_err(refused) })
+    }
+
+    fn screen_path(&self, core_id: i64) -> BoxFuture<'_, ContentResult<String>> {
+        Box::pin(async move {
+            let slug = self.0.store.core_screen_slug(core_id).await.map_err(refused)?;
+            Ok(if slug.is_empty() { slug } else { Store::player_path(&slug) })
+        })
+    }
+
+    fn ensure_screen<'a>(&'a self, core_screen: &'a Value) -> BoxFuture<'a, ContentResult<()>> {
+        Box::pin(async move { self.0.store.ensure_screen(core_screen).await.map(|_| ()).map_err(refused) })
     }
 
     fn receive(&self, body: Body) -> BoxFuture<'_, ContentResult<Option<(String, String, u64)>>> {

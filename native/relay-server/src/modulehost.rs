@@ -178,3 +178,19 @@ impl relay_core::caps::Capture for AppCapture {
         Box::pin(async move { self.0.capture().await.ok() })
     }
 }
+
+/// The same, from the engine in this program (no app behind it).
+pub struct EngineCapture {
+    pub captions: Arc<relay_captions::engine::Captions>,
+    pub host: relay_core::Host,
+}
+
+impl relay_core::caps::Capture for EngineCapture {
+    fn state(&self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move {
+            let (running, status) = (self.captions.running(), self.captions.status());
+            let walk = crate::nosound::walk(&status["audio"], running, || crate::nosound::module_steps(Some(&self.host), &status["audio"]));
+            Some(serde_json::json!({"running": running, "nosound": walk}))
+        })
+    }
+}
