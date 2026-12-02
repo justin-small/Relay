@@ -1199,3 +1199,19 @@ Differences from Python: the Rust core has no consumer yet for gear adoption, bo
 the board shows its strips, but a press on one goes through the admin route. A desk's UDP startup queries are sent with a wait, not dropped, when the socket's buffer is full (a burst to an X32 lost names without it).
 `tests/test_audio_mixers_live.py` is the black-box half of `tests/test_audio_mixers.py` against the Rust server (the routes, who may do what, the audit trail, the switch); the protocols, the watchdog and the show file are
 `native/modules/audio_mixers/tests/`, on real sockets. The in-process script stays until the app is removed (#665).
+
+### Signal map (#679)
+
+`native/modules/signalmap` (`relay-module-signalmap`) is `app/modules/signalmap`: a patch list the operator pastes (CH, NAME, PORT, SOCKET, UPSTREAM) joined with the live Dante routing, so each patched channel shows whether it is on the network, received and resolving. It depends on
+`relay-core` only. The module keeps nothing in `config.json` (the patch list is one row of `signalmap_patch` in the database, made by Python's own migration under the namespace `signalmap`, so an existing install loads unchanged); the admin page, its script and styles, and the two
+permissions (`signalmap.view`, `signalmap.manage`) are Python's, unchanged, and so are the routes' answers (`{"detail": ...}`).
+
+| Python | Rust |
+|---|---|
+| `patch.py` | `patch.rs`: `parse`, `join`, `from_desk`, `switch_ports` (Python's `splitlines` and `strip` are kept, so the same text gives the same rows) |
+| `routes.py` | `routes.rs`: `GET /api/admin/signalmap`, `PUT` and `DELETE .../patch`, `POST .../import` |
+| `migrations/0001_patch.sql` | the same file, `include_str!`ed and applied when the module starts |
+
+It needed nothing new from core: it reads `dante.routing` (`DeviceList`), `gear.unifi` (`GearFeed`), `patch.audio_mixers` (`PatchList`) and `core.interfaces` (`InterfacesCap`) by name, at the moment of need, so it works whichever module came on first and with each of them off.
+`tests/test_signalmap_live.py` is the black-box half of `tests/test_signalmap.py` against the Rust server (the routes, who may do what, the audit trail, the switch); reading, joining and the desk import are `native/modules/signalmap/tests/` (with a quickcheck
+property over any text). The in-process script stays until the app is removed (#665).

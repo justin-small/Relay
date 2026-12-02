@@ -3421,6 +3421,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-signalmap"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "relay-module-talkback"
 version = "0.1.0"
 dependencies = [
@@ -3568,6 +3582,7 @@ dependencies = [
  "relay-module-remote_access",
  "relay-module-signage",
  "relay-module-signage_web",
+ "relay-module-signalmap",
  "relay-module-talkback",
  "relay-module-tally_arbiter",
  "relay-module-unifi",
