@@ -518,8 +518,9 @@ pub struct BoardWidgets {
     pub data: Box<WidgetData>,
 }
 
-/// `Arc<TallyCap>`: the shared tally (`app/tally.py`): which cameras are on program and preview. No Rust server holds it yet, so a module that asks gets
-/// `None` and publishes nothing, as it does in Python with no tally screen.
+/// `Arc<TallyCap>`: the shared tally (`app/tally.py`): which cameras are on program and preview. Provided by the server while it runs the show
+/// (`--rust-show`), which also answers `/stream?stream=tally`; without it a module that asks gets `None` and publishes nothing, as the app's own
+/// tally keeps the screens.
 pub const TALLY: &str = "core.tally";
 
 pub struct TallyCap(pub Arc<dyn TallyBoard>);

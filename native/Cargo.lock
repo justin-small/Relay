@@ -3370,6 +3370,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-tally_arbiter"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-unifi"
 version = "0.1.0"
 dependencies = [
@@ -3484,6 +3500,7 @@ dependencies = [
  "relay-module-remote_access",
  "relay-module-signage",
  "relay-module-signage_web",
+ "relay-module-tally_arbiter",
  "relay-module-unifi",
  "relay-module-youtube",
  "relay-show",
@@ -3512,6 +3529,7 @@ name = "relay-show"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "quickcheck",
  "rand 0.8.8",
  "relay-auth",
  "relay-core",

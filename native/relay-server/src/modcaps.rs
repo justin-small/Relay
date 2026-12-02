@@ -312,6 +312,23 @@ impl relay_core::caps::AlertButtons for AlertButtonsForModules {
     }
 }
 
+/// The shared tally, for the switcher modules that publish into it.
+pub struct TallyForModules(pub Arc<relay_show::tally::Tally>);
+
+impl relay_core::caps::TallyBoard for TallyForModules {
+    fn publish(&self, source: &str, cameras: Vec<serde_json::Value>) {
+        self.0.publish(source, &cameras);
+    }
+
+    fn clear(&self, source: &str) {
+        self.0.clear(source);
+    }
+
+    fn cameras(&self) -> Vec<serde_json::Value> {
+        self.0.cameras()
+    }
+}
+
 /// Alert events out: the alerts' listeners and the buttons' state.
 pub struct AlertEventsForModules(pub Arc<relay_show::alerts::Alerts>);
 
