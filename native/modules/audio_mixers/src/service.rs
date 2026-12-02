@@ -1,0 +1,811 @@
+//! The Audio Mixers service (`service.py`): every desk the operator set up, its mirror and driver, and what the rest of Relay asks of them.
+//!
+//! * **Gear, channels and names.** Each desk's inputs are audio source channels and its mixes audio destination channels, offered through `gear.audio_mixers`
+//!   and reported to core's routes, so the Planning Center board and the Network page see them. A rename on the Network page goes to the desk
+//!   (`gear.rename.audio_mixers`) when its protocol takes names.
+//! * **Routes.** A mix is a destination that mixes several inputs, each at its own send level (`core.routes`, [`RouteProvider`]).
+//! * **Watchdog.** The operator saves a baseline (names, the mutes they tick, the scene). When the desk drifts from it without Relay doing it, one chosen person
+//!   gets a crew notification that buzzes until read (`crew.notify`), once per difference.
+//! * **Mic names from Planning Center.** With Planning Center on, the next service's mics (`plan.rundown_now`) give each board channel its person; the
+//!   operator previews the names and confirms before any goes to the desk.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use relay_core::caps::{CrewNotify, RundownNow, CREW_NOTIFY, RUNDOWN_NOW};
+use relay_core::future::BoxFuture;
+use relay_core::routes::{ReadSource, RouteProvider, RoutesCap, WantedSource, ROUTES};
+use relay_core::{AppError, Health, HealthState, Host};
+use serde_json::{json, Map, Value};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::drivers::{self, Cfg, Driver, Tuning, NOT_CONNECTED, NO_NAMES, NO_SENDS, NO_SUCH_STRIP};
+use crate::mirror::Mirror;
+use crate::models::{clamp_db, clean_name, db_text, default_name, has_strip, model, parse_strip, wall, KINDS, COLOURS, OFF_DB, TESTED};
+use crate::settings::clean_settings;
+
+pub const KEY: &str = "audio_mixers";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct DeskState {
+    grace_until: f64,
+    /// Relay recalled a scene: save what the desk shows as the baseline once it settles.
+    rebase: bool,
+    /// Watchdog differences already sent.
+    told: BTreeSet<String>,
+}
+
+pub struct Desk {
+    pub cfg: Cfg,
+    /// The cleaned settings entry this desk was made from (a changed desk reconnects).
+    pub raw: Value,
+    pub mirror: Arc<Mirror>,
+    pub driver: Arc<Driver>,
+    st: Mutex<DeskState>,
+}
+
+impl Desk {
+    pub fn id(&self) -> &str {
+        &self.cfg.id
+    }
+}
+
+pub struct Service {
+    host: Host,
+    tuning: Tuning,
+    desks: Mutex<Vec<Arc<Desk>>>,
+    version: watch::Sender<u64>,
+    running: AtomicBool,
+    gear: Mutex<Option<JoinHandle<()>>>,
+    watcher: Mutex<Option<JoinHandle<()>>>,
+    reloading: tokio::sync::Mutex<()>,
+    me: Weak<Service>,
+}
+
+/// A desk strip named by `<desk id>:<strip>`.
+type End = (Arc<Desk>, String);
+
+impl Service {
+    pub fn new(host: Host, tuning: Tuning) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            host,
+            tuning,
+            desks: Mutex::new(Vec::new()),
+            version: watch::channel(0).0,
+            running: AtomicBool::new(false),
+            gear: Mutex::new(None),
+            watcher: Mutex::new(None),
+            reloading: tokio::sync::Mutex::new(()),
+            me: me.clone(),
+        })
+    }
+
+    // -- settings -----------------------------------------------------------------------------------------------------
+    pub fn settings(&self) -> Value {
+        clean_settings(&self.host.settings(KEY).unwrap_or(Value::Null))
+    }
+
+    pub fn save(&self, changes: &Value) -> Result<Value, AppError> {
+        let mut merged = self.settings();
+        if let (Some(m), Some(c)) = (merged.as_object_mut(), changes.as_object()) {
+            for (k, v) in c {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        let new = clean_settings(&merged);
+        self.host.replace_settings(KEY, &new)?;
+        Ok(new)
+    }
+
+    // -- life ---------------------------------------------------------------------------------------------------------
+    pub async fn start(self: &Arc<Self>) {
+        self.running.store(true, Ordering::SeqCst);
+        self.reload().await;
+    }
+
+    pub async fn stop(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        let desks: Vec<Arc<Desk>> = std::mem::take(&mut *lock(&self.desks));
+        for d in &desks {
+            d.driver.stop().await;
+        }
+        for t in [&self.gear, &self.watcher] {
+            if let Some(t) = lock(t).take() {
+                t.abort();
+            }
+        }
+        self.bump();
+    }
+
+    /// Bring the running desks in line with the settings: a changed desk reconnects, a removed one stops.
+    pub async fn reload(self: &Arc<Self>) {
+        let _one = self.reloading.lock().await;
+        if !self.running.load(Ordering::SeqCst) {
+            return;
+        }
+        let want: Vec<Value> = self.settings()["desks"].as_array().cloned().unwrap_or_default();
+        let current: Vec<Arc<Desk>> = lock(&self.desks).clone();
+        let mut kept = Vec::new();
+        for d in current {
+            if want.iter().any(|w| *w == d.raw) {
+                kept.push(d);
+            } else {
+                d.driver.stop().await;
+            }
+        }
+        let mut out = Vec::new();
+        for w in &want {
+            let id = w["id"].as_str().unwrap_or("");
+            if let Some(d) = kept.iter().find(|d| d.id() == id) {
+                out.push(Arc::clone(d));
+                continue;
+            }
+            let Some(m) = w["model"].as_str().and_then(model) else { continue };
+            let cfg = Cfg::from_value(w, m);
+            let mirror = Mirror::new(m);
+            let driver = drivers::make(cfg.clone(), Arc::clone(&mirror), self.host.net().clone(), self.tuning.clone());
+            let desk = Arc::new(Desk { cfg, raw: w.clone(), mirror, driver, st: Mutex::new(DeskState::default()) });
+            let me = self.me.clone();
+            desk.mirror.on_change(Arc::new(move |what: &str, _key: &str| {
+                if let Some(s) = me.upgrade() {
+                    s.changed(what);
+                }
+            }));
+            if !desk.cfg.host.is_empty() {
+                desk.driver.start();
+            }
+            out.push(desk);
+        }
+        *lock(&self.desks) = out;
+        self.bump();
+        self.gear_soon();
+    }
+
+    fn changed(self: &Arc<Self>, what: &str) {
+        self.bump();
+        if matches!(what, "name" | "link") {
+            self.gear_soon();
+        }
+        if matches!(what, "name" | "mute" | "scene" | "link") {
+            self.watch_soon();
+        }
+    }
+
+    fn bump(&self) {
+        self.version.send_modify(|v| *v += 1);
+    }
+
+    pub fn version(&self) -> u64 {
+        *self.version.borrow()
+    }
+
+    pub fn versions(&self) -> watch::Receiver<u64> {
+        self.version.subscribe()
+    }
+
+    pub fn desks(&self) -> Vec<Arc<Desk>> {
+        lock(&self.desks).clone()
+    }
+
+    pub fn desk(&self, id: &str) -> Option<Arc<Desk>> {
+        lock(&self.desks).iter().find(|d| d.id() == id).cloned()
+    }
+
+    pub fn health(&self) -> Health {
+        let desks = self.desks();
+        if desks.is_empty() {
+            return Health::new(HealthState::Idle, "No desk set up");
+        }
+        let down: Vec<&str> = desks.iter().filter(|d| !d.cfg.host.is_empty() && !d.driver.connected()).map(|d| d.cfg.name.as_str()).collect();
+        if down.is_empty() {
+            let n = desks.len();
+            return Health::owned(HealthState::Ok, format!("{n} desk{} connected", if n == 1 { "" } else { "s" }));
+        }
+        let state = if down.len() == desks.len() { HealthState::Error } else { HealthState::Warn };
+        Health::owned(state, format!("Not connected: {}", down.join(", ")))
+    }
+
+    /// `{"ok", "detail"}` for the module's Test button.
+    pub fn test(&self) -> Value {
+        let desks = self.desks();
+        if desks.is_empty() {
+            return json!({"ok": false, "detail": "Add a desk first."});
+        }
+        let parts: Vec<String> = desks
+            .iter()
+            .map(|d| {
+                if d.driver.connected() {
+                    format!("{}: connected.", d.cfg.name)
+                } else {
+                    let e = d.driver.error();
+                    format!("{}: {}", d.cfg.name, if e.is_empty() { "not connected yet.".to_owned() } else { e })
+                }
+            })
+            .collect();
+        json!({"ok": desks.iter().all(|d| d.driver.connected()), "detail": parts.join(" ")})
+    }
+
+    // -- gear, channels and names ---------------------------------------------------------------------------------------
+    fn gear_soon(self: &Arc<Self>) {
+        let mut task = lock(&self.gear);
+        if task.as_ref().is_some_and(|t| !t.is_finished()) || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let me = Arc::clone(self);
+        let wait = self.tuning.gear_delay;
+        *task = Some(tokio::spawn(async move {
+            tokio::time::sleep(wait).await; // names arrive in a burst on connect: report once
+            me.report().await;
+        }));
+    }
+
+    /// Tell core what channels the desks have now: `{key, kind, direction, gear_name}`, none for a desk Relay cannot hear (what it has does not turn missing).
+    pub async fn report(&self) {
+        let Some(routes) = self.host.using::<RoutesCap>(ROUTES) else { return };
+        routes.0.report(KEY, self.channels()).await;
+    }
+
+    fn channels(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for d in self.desks() {
+            if d.cfg.host.is_empty() || !d.driver.connected() {
+                continue;
+            }
+            for s in &d.mirror.read().strips {
+                let Some((kind, _)) = parse_strip(&s.key) else { continue };
+                if matches!(kind, "in" | "mix") {
+                    let direction = if kind == "in" { "source" } else { "destination" };
+                    out.push(json!({"key": format!("{}:{}", d.id(), s.key), "kind": "audio", "direction": direction, "gear_name": s.name.clone().unwrap_or_else(|| default_name(&s.key))}));
+                }
+            }
+        }
+        out
+    }
+
+    /// The `gear.audio_mixers` feed: the desks as boxes for the network map and each connected desk's channels.
+    pub fn gear_list(&self) -> Value {
+        let (mut devices, mut chans) = (Vec::new(), Vec::new());
+        for d in self.desks() {
+            if d.cfg.host.is_empty() {
+                continue;
+            }
+            let addr = if d.cfg.host.parse::<std::net::IpAddr>().is_ok() { json!({"ip": d.cfg.host}) } else { json!({"host": d.cfg.host}) };
+            let mut dev = Map::new();
+            for (k, v) in addr.as_object().into_iter().flatten() {
+                dev.insert(k.clone(), v.clone());
+            }
+            dev.insert("name".into(), json!(d.cfg.name));
+            dev.insert("kind".into(), json!("mixer"));
+            dev.insert("model".into(), json!(d.mirror.model.label));
+            dev.insert("tags".into(), json!(["Audio mixer"]));
+            devices.push(Value::Object(dev));
+            if !d.driver.connected() {
+                continue;
+            }
+            let items: Vec<Value> = d
+                .mirror
+                .read()
+                .strips
+                .iter()
+                .filter_map(|s| {
+                    let (kind, n) = parse_strip(&s.key)?;
+                    matches!(kind, "in" | "mix").then(|| {
+                        json!({"key": format!("{}:{}", d.id(), s.key), "kind": "audio", "direction": if kind == "in" { "source" } else { "destination" }, "number": n,
+                               "gear_name": s.name.clone().unwrap_or_else(|| default_name(&s.key))})
+                    })
+                })
+                .collect();
+            chans.push(json!({"within": format!("{}:", d.id()), "items": items}));
+        }
+        json!({"devices": devices, "channels": chans})
+    }
+
+    fn end(&self, key: &str) -> Option<End> {
+        let (did, strip) = key.split_once(':')?;
+        let d = self.desk(did)?;
+        let has = d.mirror.read().strip(strip).is_some();
+        has.then(|| (d, strip.to_owned()))
+    }
+
+    pub fn can_rename(&self, key: &str) -> bool {
+        self.end(key).is_some_and(|(d, _)| d.driver.connected() && d.driver.can_name())
+    }
+
+    /// Send a channel name to the desk (the Network page). Fails with a fixed sentence.
+    pub fn rename(&self, key: &str, name: &str) -> Result<(), String> {
+        let Some((d, strip)) = self.end(key).filter(|(d, _)| d.driver.connected()) else {
+            return Err("The desk is not connected, so its channel name was not changed.".to_owned());
+        };
+        if !d.driver.can_name() {
+            return Err(NO_NAMES.to_owned());
+        }
+        let text = clean_name(name, d.mirror.model.name_len);
+        if text.is_empty() {
+            return Err("Write a name the desk can show (plain letters and numbers).".to_owned());
+        }
+        let said = d.driver.name(&strip, &text);
+        if !said.is_empty() {
+            return Err(said);
+        }
+        self.expect(&d, &strip, Expect::Name(text));
+        Ok(())
+    }
+
+    /// Every desk with a patch read from a show file.
+    pub fn patch_list(&self) -> Vec<Value> {
+        let s = self.settings();
+        let got = &s["patches"];
+        s["desks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| {
+                let p = got.get(d["id"].as_str()?)?.as_object()?;
+                let mut o = Map::new();
+                o.insert("desk".into(), d["id"].clone());
+                o.insert("name".into(), d["name"].clone());
+                o.insert("model".into(), d["model"].clone());
+                for (k, v) in p {
+                    o.insert(k.clone(), v.clone());
+                }
+                Some(Value::Object(o))
+            })
+            .collect()
+    }
+
+    // -- routes: an input's send to a mix -------------------------------------------------------------------------------
+    pub fn provider(self: &Arc<Self>) -> Arc<dyn RouteProvider> {
+        Arc::new(Provider(Arc::downgrade(self)))
+    }
+
+    /// Point the mix `end` at `wanted`. `""` or a sentence.
+    pub fn apply_route(&self, end: &Value, wanted: &[WantedSource]) -> String {
+        let Some((d, strip)) = self.end(end["key"].as_str().unwrap_or("")) else { return "That mix is not on a desk Relay knows.".to_owned() };
+        let Some(("mix", mix)) = parse_strip(&strip) else { return "Only a mix takes sends.".to_owned() };
+        if !d.driver.connected() {
+            return NOT_CONNECTED.to_owned();
+        }
+        if !d.driver.can_send() {
+            return NO_SENDS.to_owned();
+        }
+        let prefix = format!("{}:in", d.id());
+        let mut want: BTreeMap<u32, f64> = BTreeMap::new();
+        for w in wanted {
+            for e in &w.ends {
+                let key = e["key"].as_str().unwrap_or("");
+                if e["provider"] == json!(KEY) && key.starts_with(&prefix) {
+                    if let Some(("in", n)) = key.split_once(':').and_then(|(_, s)| parse_strip(s)) {
+                        want.insert(n, w.gain_db.unwrap_or(0.0));
+                        break;
+                    }
+                }
+            }
+        }
+        let mut problems: Vec<String> = Vec::new();
+        for n in 1..=d.mirror.model.count("in") {
+            let on = d.mirror.strip(&format!("in{n}")).and_then(|s| s.sends.get(&mix).and_then(|x| x.0));
+            let said = if let Some(db) = want.get(&n) {
+                d.driver.send(n, mix, Some(*db))
+            } else if on != Some(false) {
+                d.driver.send(n, mix, None)
+            } else {
+                continue;
+            };
+            if !said.is_empty() && !problems.contains(&said) {
+                problems.push(said);
+            }
+        }
+        problems.join(" ")
+    }
+
+    pub fn read_route(&self, end: &Value) -> Option<Vec<ReadSource>> {
+        let (d, strip) = self.end(end["key"].as_str().unwrap_or(""))?;
+        let Some(("mix", mix)) = parse_strip(&strip) else { return None };
+        if !d.driver.reads_sends() || !d.driver.connected() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for n in 1..=d.mirror.model.count("in") {
+            let (on, db) = d.mirror.strip(&format!("in{n}"))?.sends.get(&mix).copied().unwrap_or((None, None));
+            let on = on?;
+            if on && db.is_none_or(|v| v > OFF_DB) {
+                out.push(ReadSource { provider: Some(KEY.to_owned()), key: format!("{}:in{n}", d.id()), gain_db: db });
+            }
+        }
+        Some(out)
+    }
+
+    // -- control: each returns "" or a fixed sentence -------------------------------------------------------------------------
+    pub fn control(&self, did: &str, action: &str, strip: Option<&str>, value: &Value) -> String {
+        let Some(d) = self.desk(did) else { return "No such desk.".to_owned() };
+        if !d.driver.connected() {
+            return NOT_CONNECTED.to_owned();
+        }
+        if action == "scene" {
+            let n = value.as_i64().unwrap_or(0);
+            if !(1..=i64::from(d.mirror.model.scenes)).contains(&n) {
+                return "No such scene on this desk.".to_owned();
+            }
+            let said = d.driver.recall(n);
+            if said.is_empty() {
+                {
+                    let mut st = lock(&d.st);
+                    st.grace_until = wall() + self.tuning.relay_grace.as_secs_f64();
+                    st.rebase = true;
+                }
+                self.expect(&d, "", Expect::Scene(n));
+                if let Some(me) = self.me.upgrade() {
+                    me.watch_soon();
+                }
+            }
+            return said;
+        }
+        let Some(strip) = strip.filter(|s| d.mirror.read().strip(s).is_some()) else { return NO_SUCH_STRIP.to_owned() };
+        match action {
+            "mute" => {
+                let Some(on) = value.as_bool() else { return "Say whether to mute.".to_owned() };
+                let said = d.driver.mute(strip, on);
+                if said.is_empty() {
+                    self.expect(&d, strip, Expect::Muted(on));
+                }
+                said
+            }
+            "level" => value.as_f64().and_then(clamp_db).map_or_else(|| "Give a level in dB.".to_owned(), |db| d.driver.level(strip, db)),
+            "name" => {
+                if !d.driver.can_name() {
+                    return NO_NAMES.to_owned();
+                }
+                let text = clean_name(value.as_str().unwrap_or(""), d.mirror.model.name_len);
+                if text.is_empty() {
+                    return "Write a name the desk can show (plain letters and numbers).".to_owned();
+                }
+                let said = d.driver.name(strip, &text);
+                if said.is_empty() {
+                    self.expect(&d, strip, Expect::Name(text));
+                }
+                said
+            }
+            "colour" => match value.as_str().filter(|c| d.mirror.model.colours && COLOURS.contains(c)) {
+                Some(c) => d.driver.colour(strip, c),
+                None => "Pick one of the desk's colours.".to_owned(),
+            },
+            _ => "That does nothing.".to_owned(),
+        }
+    }
+
+    // -- watchdog ---------------------------------------------------------------------------------------------------------
+    pub fn baseline(&self, did: &str) -> Option<Value> {
+        self.settings()["baselines"].get(did).cloned()
+    }
+
+    pub fn save_baseline(&self, did: &str) -> Option<Value> {
+        let d = self.desk(did).filter(|d| d.driver.connected())?;
+        let (mut names, mut mutes) = (Map::new(), Map::new());
+        for s in &d.mirror.read().strips {
+            if let Some(n) = &s.name {
+                names.insert(s.key.clone(), json!(n));
+            }
+            if let Some(m) = s.muted {
+                mutes.insert(s.key.clone(), json!(m));
+            }
+        }
+        let b = json!({"names": names, "mutes": mutes, "scene": d.mirror.scene(), "saved_at": wall()});
+        let mut all = self.settings()["baselines"].as_object().cloned().unwrap_or_default();
+        all.insert(did.to_owned(), b.clone());
+        self.save(&json!({"baselines": all})).ok()?;
+        lock(&d.st).told.clear();
+        self.bump();
+        Some(b)
+    }
+
+    /// Something Relay itself did: the baseline follows it, so the watchdog does not page about it.
+    fn expect(&self, d: &Desk, strip: &str, what: Expect) {
+        let Some(mut b) = self.baseline(d.id()) else { return };
+        match what {
+            Expect::Name(n) => b["names"][strip] = json!(n),
+            Expect::Muted(m) => b["mutes"][strip] = json!(m),
+            Expect::Scene(s) => b["scene"] = json!(s),
+        }
+        let mut all = self.settings()["baselines"].as_object().cloned().unwrap_or_default();
+        all.insert(d.id().to_owned(), b);
+        let _ = self.save(&json!({"baselines": all}));
+    }
+
+    /// What differs from the saved baseline now: `[{"id", "text"}]`. Unknown values are not differences.
+    pub fn differences(&self, d: &Desk) -> Vec<Value> {
+        let s = self.settings();
+        let (w, Some(b)) = (&s["watchdog"], s["baselines"].get(d.id())) else { return Vec::new() };
+        if !d.driver.connected() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let st = d.mirror.read();
+        if let (true, Some(saved), Some(now)) = (w["scene"] == json!(true), b["scene"].as_i64(), st.scene) {
+            if now != saved {
+                let name = st.scene_name();
+                out.push(json!({"id": format!("scene:{now}"), "text": format!("scene {now}{} is recalled (saved: {saved})", if name.is_empty() { String::new() } else { format!(" {name}") })}));
+            }
+        }
+        if w["names"] == json!(true) {
+            for (k, was) in b["names"].as_object().into_iter().flatten() {
+                let now = st.strip(k).and_then(|s| s.name.clone());
+                if let (Some(now), Some(was)) = (now, was.as_str()) {
+                    if now != was {
+                        out.push(json!({"id": format!("name:{k}:{now}"), "text": format!("{} is named “{now}” (saved: “{was}”)", default_name(k))}));
+                    }
+                }
+            }
+        }
+        for r in w["mutes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let Some((did, k)) = r.split_once(':') else { continue };
+            let Some(was) = (did == d.id()).then(|| b["mutes"][k].as_bool()).flatten() else { continue };
+            if let Some((s, now)) = st.strip(k).and_then(|s| s.muted.map(|m| (s, m))) {
+                if now != was {
+                    let word = |m: bool| if m { "muted" } else { "unmuted" };
+                    out.push(json!({"id": format!("mute:{k}:{}", if now { "True" } else { "False" }), "text": format!("{} is {} (saved: {})", s.shown(), word(now), word(was))}));
+                }
+            }
+        }
+        out
+    }
+
+    fn watch_soon(self: &Arc<Self>) {
+        let mut task = lock(&self.watcher);
+        if task.as_ref().is_some_and(|t| !t.is_finished()) || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let me = Arc::clone(self);
+        *task = Some(tokio::spawn(async move {
+            tokio::time::sleep(me.tuning.watch_settle).await;
+            loop {
+                me.watch().await;
+                let until = me.desks().iter().map(|d| lock(&d.st).grace_until).fold(0.0, f64::max);
+                let wait = until - wall();
+                if wait <= 0.0 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs_f64(wait + 0.5)).await;
+            }
+        }));
+    }
+
+    /// Compare every desk with its baseline and notify the chosen person of new differences. The messages sent.
+    pub async fn watch(&self) -> Vec<String> {
+        let w = self.settings()["watchdog"].clone();
+        let mut sent = Vec::new();
+        for d in self.desks() {
+            {
+                let mut st = lock(&d.st);
+                if wall() < st.grace_until {
+                    continue;
+                }
+                if st.rebase {
+                    st.rebase = false;
+                    drop(st);
+                    if self.baseline(d.id()).is_some() {
+                        self.save_baseline(d.id());
+                    }
+                    continue;
+                }
+            }
+            let diffs = self.differences(&d);
+            let ids: BTreeSet<String> = diffs.iter().filter_map(|x| x["id"].as_str().map(str::to_owned)).collect();
+            let new: Vec<&Value> = {
+                let mut st = lock(&d.st);
+                let new = diffs.iter().filter(|x| !st.told.contains(x["id"].as_str().unwrap_or(""))).collect();
+                st.told = ids; // one that clears and comes back is sent again
+                new
+            };
+            let user = w["user_id"].as_i64().unwrap_or(0);
+            if new.is_empty() || w["on"] != json!(true) || user == 0 {
+                continue;
+            }
+            let mut text = format!("{}: {}", d.cfg.name, new.iter().take(3).filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("; "));
+            if new.len() > 3 {
+                text.push_str(&format!("; and {} more", new.len() - 3));
+            }
+            let text: String = text.chars().take(140).collect();
+            match self.host.using::<CrewNotify>(CREW_NOTIFY) {
+                None => tracing::warn!("audio mixers watchdog: {text} (crew is off, nobody notified)"),
+                Some(notify) => {
+                    if (notify.0)(text.clone(), vec![user]).await.is_some() {
+                        sent.push(text);
+                    } else {
+                        tracing::warn!("audio mixers watchdog could not notify");
+                    }
+                }
+            }
+        }
+        sent
+    }
+
+    // -- mic names from Planning Center ---------------------------------------------------------------------------------------
+    /// What the next service's mics would name each desk channel: `{"rows": [...], "problem": sentence or "", "plan"}`.
+    pub async fn name_preview(&self) -> Value {
+        let Some(rundown) = self.host.using::<RundownNow>(RUNDOWN_NOW) else {
+            return json!({"rows": [], "problem": "Turn on Planning Center to name channels from the plan."});
+        };
+        let msg = (rundown.0)("", "");
+        let world: Vec<Value> = match self.host.using::<RoutesCap>(ROUTES) {
+            Some(r) => r.0.channels().await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let style = self.settings()["names"]["style"].as_str().unwrap_or("first").to_owned();
+        let (mut rows, mut seen): (Vec<Value>, BTreeSet<String>) = (Vec::new(), BTreeSet::new());
+        for m in msg["mics"].as_array().into_iter().flatten() {
+            let person = m["person"]["name"].as_str().unwrap_or("");
+            let mut refs: Vec<&str> = vec![m["channel_ref"].as_str().unwrap_or("")];
+            refs.extend(m["channel_refs"].as_array().into_iter().flatten().filter_map(Value::as_str));
+            for r in refs.into_iter().filter(|r| !r.is_empty()) {
+                let Some(ch) = world.iter().find(|c| c["ref"].as_str() == Some(r)) else { continue };
+                for e in ch["ends"].as_array().into_iter().flatten() {
+                    let key = e["key"].as_str().unwrap_or("");
+                    if e["provider"] != json!(KEY) || e["missing"] == json!(true) || seen.contains(key) {
+                        continue;
+                    }
+                    let Some((d, strip)) = self.end(key) else { continue };
+                    seen.insert(key.to_owned());
+                    let proposed = if person.is_empty() { String::new() } else { clean_name(&style_name(person, &style), d.mirror.model.name_len) };
+                    rows.push(json!({"key": key, "desk": d.cfg.name, "strip": strip, "mic": m["mic"].as_str().unwrap_or(""), "position": m["position"].as_str().unwrap_or(""),
+                                     "person": person, "now": d.mirror.strip(&strip).and_then(|s| s.name), "proposed": proposed,
+                                     "can": d.driver.connected() && d.driver.can_name()}));
+                }
+            }
+        }
+        let plan = &msg["plan"];
+        let title = plan["title"].as_str().filter(|t| !t.is_empty()).or_else(|| plan["dates"].as_str()).unwrap_or("");
+        let problem = if rows.is_empty() { "No mics on the next plan are on a desk's channels yet. Pick desk channels on the Planning Center page's Team and mics tab." } else { "" };
+        json!({"rows": rows, "problem": problem, "plan": title})
+    }
+
+    /// Send the names the operator confirmed: `[{"key", "name"}]`. `{"sent": n, "problems": [sentences]}`.
+    pub fn push_names(&self, rows: &[Value]) -> Value {
+        let (mut sent, mut problems) = (0, Vec::<String>::new());
+        for r in rows.iter().filter(|r| r.is_object()) {
+            match self.rename(r["key"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or("")) {
+                Ok(()) => sent += 1,
+                Err(e) => {
+                    if !problems.contains(&e) {
+                        problems.push(e);
+                    }
+                }
+            }
+        }
+        json!({"sent": sent, "problems": problems})
+    }
+
+    // -- what pages and boards read ---------------------------------------------------------------------------------------------
+    pub fn snapshot(&self, meters: bool) -> Value {
+        let mut out = Vec::new();
+        for d in self.desks() {
+            let m = d.mirror.model;
+            let mut publ = d.mirror.public();
+            if !meters {
+                for s in publ["strips"].as_array_mut().into_iter().flatten() {
+                    if let Some(o) = s.as_object_mut() {
+                        o.remove("meter");
+                    }
+                }
+            }
+            let mut o = json!({
+                "id": d.id(), "name": d.cfg.name, "model": m.id, "label": m.label, "host": d.cfg.host, "connected": d.driver.connected(), "error": d.driver.error(),
+                "tested": TESTED.contains(&m.id), "can_name": d.driver.can_name(), "can_send": d.driver.can_send(), "name_len": m.name_len, "scenes": m.scenes,
+                "colours": m.colours, "meters": m.meters, "ahnet": d.driver.ahnet_state(), "gear_id": null,
+                "baseline_at": self.baseline(d.id()).map_or(json!(0), |b| b["saved_at"].clone()), "differences": self.differences(&d),
+            });
+            if let (Some(o), Some(p)) = (o.as_object_mut(), publ.as_object()) {
+                for (k, v) in p {
+                    o.insert(k.clone(), v.clone());
+                }
+            }
+            out.push(o);
+        }
+        json!({"version": self.version(), "desks": out})
+    }
+
+    /// Mic states for screens and panels: each named input, live or muted.
+    pub fn mic_lines(&self) -> Vec<String> {
+        let desks = self.desks();
+        let mut lines = Vec::new();
+        for d in &desks {
+            for s in &d.mirror.read().strips {
+                let Some(name) = s.name.as_deref().filter(|n| !n.is_empty() && s.key.starts_with("in")) else { continue };
+                let state = match s.muted {
+                    None => "?",
+                    Some(true) => "MUTED",
+                    Some(false) => "live",
+                };
+                let shown: String = name.chars().take(12).collect();
+                lines.push(format!("{shown:<12} {state}{}", if desks.len() > 1 { format!("  {}", d.cfg.name) } else { String::new() }));
+            }
+        }
+        lines
+    }
+
+    pub fn wall_lines(&self, did: &str, kinds: &[&str]) -> Vec<String> {
+        let Some(d) = self.desk(did).or_else(|| self.desks().into_iter().next()) else { return vec!["No desk set up".to_owned()] };
+        if !d.driver.connected() {
+            return vec![format!("{}: not connected", d.cfg.name)];
+        }
+        let kinds = if kinds.is_empty() { &KINDS[..] } else { kinds };
+        let mut out = Vec::new();
+        for s in &d.mirror.read().strips {
+            if parse_strip(&s.key).is_some_and(|(k, _)| kinds.contains(&k)) {
+                let mute = match s.muted {
+                    None => "?",
+                    Some(true) => "M",
+                    Some(false) => " ",
+                };
+                let shown: String = s.shown().chars().take(12).collect();
+                out.push(format!("{mute} {shown:<12} {:>6}", db_text(s.db)));
+            }
+        }
+        out
+    }
+
+    /// Offer routes: tell core this module takes sends on its mixes.
+    pub fn register_routes(self: &Arc<Self>) {
+        if let Some(r) = self.host.using::<RoutesCap>(ROUTES) {
+            r.0.register(KEY, self.provider());
+        }
+    }
+
+    pub fn withdraw_routes(&self) {
+        if let Some(r) = self.host.using::<RoutesCap>(ROUTES) {
+            r.0.withdraw(KEY);
+        }
+    }
+}
+
+enum Expect {
+    Name(String),
+    Muted(bool),
+    Scene(i64),
+}
+
+fn style_name(person: &str, style: &str) -> String {
+    let parts: Vec<&str> = person.split_whitespace().collect();
+    match (parts.first(), style) {
+        (None, _) => String::new(),
+        (_, "full") => person.to_owned(),
+        (_, "last") => parts[parts.len() - 1].to_owned(),
+        (Some(first), _) => (*first).to_owned(),
+    }
+}
+
+/// The route provider core calls to set and read a mix's sends.
+struct Provider(Weak<Service>);
+
+impl RouteProvider for Provider {
+    fn exclusive(&self) -> bool {
+        false
+    }
+
+    fn gain(&self) -> bool {
+        true
+    }
+
+    fn permission(&self) -> Option<String> {
+        Some(format!("{KEY}.control"))
+    }
+
+    fn apply<'a>(&'a self, end: &'a Value, wanted: &'a [WantedSource]) -> BoxFuture<'a, String> {
+        Box::pin(async move { self.0.upgrade().map_or_else(|| NOT_CONNECTED.to_owned(), |s| s.apply_route(end, wanted)) })
+    }
+
+    fn read<'a>(&'a self, end: &'a Value) -> BoxFuture<'a, Option<Vec<ReadSource>>> {
+        Box::pin(async move { self.0.upgrade().and_then(|s| s.read_route(end)) })
+    }
+}
+
+#[allow(dead_code)]
+fn unused() {
+    let _ = has_strip;
+}

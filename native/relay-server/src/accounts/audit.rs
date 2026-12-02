@@ -25,6 +25,12 @@ impl Accounts {
         self.auth.update_user(user_id, relay_auth::UserChanges { name: Some(name), role: None, disabled: None }, Some(&actor.user)).await.map(|_| ()).map_err(|_| REFUSED)
     }
 
+    /// The accounts that are turned on, as a module's person picker shows them.
+    pub async fn people(&self) -> Option<Vec<Value>> {
+        let rows = self.auth.list_users().await.ok()?;
+        Some(rows.into_iter().filter(|u| !u.disabled).map(|u| serde_json::json!({"id": u.id, "name": if !u.name.is_empty() { u.name.clone() } else if !u.username.is_empty() { u.username.clone() } else { format!("#{}", u.id) }})).collect())
+    }
+
     /// Whether the account holds `permission` and is not turned off.
     pub async fn user_can(&self, user_id: i64, permission: &str) -> bool {
         matches!(self.auth.get_user(user_id).await, Ok(Some(u)) if !u.disabled && u.can(permission))

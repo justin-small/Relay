@@ -1173,3 +1173,29 @@ Differences from Python: the audio bus being off is refused when the session ope
 `tests/test_talkback_live.py` is the black-box half of `tests/test_talkback.py` against the Rust server (the refusals that come before a session, who may do what, the audit trail, the switch); the engine itself (text, cost,
 restarts, following the captions) is `native/modules/talkback/tests/talkback.rs`, and the seam on a real lane tap of the bus and a scripted socket is `native/relay-server/tests/transcription.rs`. The in-process script stays
 until the app is removed (#665).
+
+### Audio Mixers (#676)
+
+`native/modules/audio_mixers` (`relay-module-audio_mixers`) is `app/modules/audio_mixers`: a mirror of the sound desks' channel names, mutes, faders and scenes, the watchdog that notices a desk drifting from a saved baseline, mic names from
+Planning Center, and the patch read from an Allen & Heath show file. It depends on `relay-core` only. The settings (`audio_mixers`: `desks`, `watchdog`, `names`) are Python's, so an existing `config.json` loads unchanged; the admin
+page, its script and the three permissions (`audio_mixers.view`, `.control`, `.manage`) are Python's, unchanged, and so are the routes' answers.
+
+| Python | Rust |
+|---|---|
+| `models.py` | `models.rs` (the desk table, the tested list) |
+| `osc.py`, `ah.py` (Allen & Heath MIDI, SQ NRPN, AH-Net) | `osc.rs`, `ah.rs` |
+| `behringer.py`, `yamaha.py` | `behringer.rs` (X32 / M32 and WING OSC), `yamaha.rs` (RCP) |
+| `mirror.py` | `mirror.rs` |
+| `showfile.py` | `showfile.rs` (tar.gz, with the same decompression cap) |
+| `drivers.py` | `drivers.rs`: one task per desk, TCP or UDP through `Host::net()` under the `audio_mixers` traffic class |
+| `service.py` | `service.rs`: the desks, the watchdog, the mic-name preview and push, health and test |
+| `walk.py`, `board.py` | `walk.rs` (the no-sound step), `board.rs` (the board's strip widgets) |
+| `routes.py` | `routes.rs`: state, `wait`, settings, `people`, `names`, `{did}/control`, `{did}/baseline`, `{did}/patch` |
+
+What it needed from core, all new with this port: the capabilities `gear.audio_mixers` and `nosound.audio_mixers`, `gear.rename.<id>` (`GearRename`) and `patch.<id>` (`PatchList`); and `Host::people()` (the enabled accounts as
+`{id, name}`, through `Authorizer::people`), for the mic-name picker. It also uses `core.routes`, `dante.routing`, the crew notifier and the rundown.
+
+Differences from Python: the Rust core has no consumer yet for gear adoption, board button presses, the status feed, the pills or the Network page's rename, so the module offers those by name and they take effect as each is ported;
+the board shows its strips, but a press on one goes through the admin route. A desk's UDP startup queries are sent with a wait, not dropped, when the socket's buffer is full (a burst to an X32 lost names without it).
+`tests/test_audio_mixers_live.py` is the black-box half of `tests/test_audio_mixers.py` against the Rust server (the routes, who may do what, the audit trail, the switch); the protocols, the watchdog and the show file are
+`native/modules/audio_mixers/tests/`, on real sockets. The in-process script stays until the app is removed (#665).

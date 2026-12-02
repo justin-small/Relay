@@ -254,6 +254,11 @@ impl Host {
         self.authorizer()?.audit_search(actor, kind, days, before).await
     }
 
+    /// The accounts that are turned on, `[{"id", "name"}]`; `None` while the server cannot list them.
+    pub async fn people(&self) -> Option<Vec<Value>> {
+        self.authorizer()?.people().await
+    }
+
     pub async fn who(&self, request: &axum::http::request::Parts) -> Option<String> {
         self.authorizer()?.who(request).await
     }

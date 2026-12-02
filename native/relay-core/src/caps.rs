@@ -806,3 +806,30 @@ pub struct TalkbackLines {
     /// Call `ear` with each event: `{"type": "delta", "text"}` while a line is open, `{"type": "line", "seq", "ts", "text"}` when it is done. Returns the way out.
     pub subscribe: Box<dyn Fn(Ear) -> Box<dyn FnOnce() + Send> + Send + Sync>,
 }
+
+// ------------------------------------------------------------------------------------------------------------ Audio Mixers (#676)
+/// `Arc<GearFeed>` provided as `gear.audio_mixers` while the Audio Mixers module is on: its desks for the network map and each connected desk's inputs
+/// (audio sources) and mixes (audio destinations) as core channels (`{"devices": [...], "channels": [{"within": "<desk id>:", "items": [...]}]}`).
+pub const GEAR_AUDIO_MIXERS: &str = "gear.audio_mixers";
+
+/// `Arc<NoSoundSteps>` provided as `nosound.audio_mixers`: the sound desk step of the "No sound?" walk (is the desk channel that feeds Relay muted).
+pub const NOSOUND_AUDIO_MIXERS: &str = "nosound.audio_mixers";
+
+/// `Arc<GearRename>` provided as `gear.rename.<module id>` while a module that holds gear with channels it can name is on: the Network page's rename of a
+/// channel goes to the gear itself (`can_rename` and `rename` of Python's `gear.<module>`).
+pub const GEAR_RENAME_PREFIX: &str = "gear.rename.";
+
+/// Send a new name to the gear: `Ok`, or a fixed sentence for the page.
+pub type RenameFn = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
+
+pub struct GearRename {
+    /// Whether a channel key (`<desk id>:<strip>`) can be renamed now: the gear is reachable and its protocol takes names.
+    pub can: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    pub rename: Box<RenameFn>,
+}
+
+/// `Arc<PatchList>` provided as `patch.<module id>`: the I/O patches a module read from an exported show, for the signal map (`patch_list` in Python).
+/// Each is `{"desk", "name", "model", "family", "firmware", "file", "read_at", "verified", "inputs", "outputs"}`.
+pub const PATCH_PREFIX: &str = "patch.";
+
+pub struct PatchList(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);

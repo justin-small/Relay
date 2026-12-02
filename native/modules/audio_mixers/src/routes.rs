@@ -1,0 +1,297 @@
+//! The admin routes (`routes.py`). Mounted by the registry, so each answers 404 while the module is off.
+//!
+//! Reading needs `audio_mixers.view`; anything that moves a desk (mute, fader, name, colour, scene, the name push) needs `audio_mixers.control`, and the server
+//! refuses it (403) otherwise; setting desks up and saving the watchdog's baseline needs `audio_mixers.manage`. Refusals are fixed sentences, never an
+//! exception's text.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, Query, Request, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use relay_core::gate::gate;
+use relay_core::Host;
+use serde_json::{json, Value};
+
+use crate::models::{model, COLOURS, FAMILIES, MODELS, TESTED};
+use crate::service::Service;
+use crate::settings::{clean_settings, new_id, strip, MAX_DESKS};
+use crate::showfile;
+use crate::web::{bad, bytes, object};
+use crate::KEY;
+
+pub const WAIT: Duration = Duration::from_secs(10);
+const ACTIONS: [&str; 5] = ["mute", "level", "name", "colour", "scene"];
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub host: Host,
+    pub service: Arc<Service>,
+}
+
+fn models() -> Vec<Value> {
+    MODELS
+        .iter()
+        .map(|m| {
+            let family = FAMILIES.iter().find(|(id, _)| *id == m.family).map_or("", |(_, l)| *l);
+            json!({"id": m.id, "label": m.label, "family": family, "port": m.port, "tested": TESTED.contains(&m.id), "names": m.name_len > 0, "note": m.note, "ahnet": m.id == "avantis"})
+        })
+        .collect()
+}
+
+async fn state(c: &Ctx, parts: &axum::http::request::Parts) -> Value {
+    let s = c.service.settings();
+    let manage = c.host.caller(parts).await.is_some_and(|u| u.can("audio_mixers.manage"));
+    let mut out = c.service.snapshot(true);
+    out["settings"] = if manage { s } else { json!({"desks": s["desks"], "names": s["names"]}) };
+    out["models"] = json!(models());
+    out["colours"] = json!(COLOURS);
+    out["max_desks"] = json!(MAX_DESKS);
+    out
+}
+
+async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    Json(state(&c, &parts).await).into_response()
+}
+
+/// The state once it differs from version `since`, or after [`WAIT`] anyway (the page asks again at once).
+async fn admin_wait(State(c): State<Ctx>, Query(q): Query<BTreeMap<String, String>>, req: Request) -> Response {
+    let since: i64 = q.get("since").and_then(|s| s.trim().parse().ok()).unwrap_or(-1);
+    let (parts, _) = req.into_parts();
+    let mut rx = c.service.versions();
+    let _ = tokio::time::timeout(WAIT, rx.wait_for(|v| i64::try_from(*v).ok() != Some(since))).await;
+    Json(state(&c, &parts).await).into_response()
+}
+
+async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let mut changes = serde_json::Map::new();
+    if let Some(sent) = payload.get("desks") {
+        let Some(sent) = sent.as_array().filter(|l| l.len() <= MAX_DESKS) else { return bad(&format!("Send a list of at most {MAX_DESKS} desks."), 400) };
+        let saved: Vec<String> = c.service.settings()["desks"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str().map(str::to_owned)).collect();
+        let mut desks = Vec::new();
+        for d in sent {
+            if !d.is_object() {
+                return bad("Send each desk as an object.", 400);
+            }
+            if d["model"].as_str().and_then(model).is_none() {
+                return bad("Pick the desk's model.", 400);
+            }
+            if let Some(h) = d["host"].as_str().filter(|h| !strip(h).is_empty()) {
+                let _ = h;
+                if clean_settings(&json!({"desks": [d]}))["desks"][0]["host"] == json!("") {
+                    return bad("That is not an address: use the desk's IP address, like 192.168.1.70.", 400);
+                }
+            }
+            let mut d = d.clone();
+            if !d["id"].as_str().is_some_and(|i| saved.iter().any(|s| s == i)) {
+                d["id"] = json!(new_id());
+            }
+            desks.push(d);
+        }
+        changes.insert("desks".into(), json!(desks));
+    }
+    for k in ["watchdog", "names"] {
+        if payload.get(k).is_some_and(Value::is_object) {
+            changes.insert(k.into(), payload[k].clone());
+        }
+    }
+    if changes.is_empty() {
+        return bad("Nothing to save.", 400);
+    }
+    let new = match c.service.save(&Value::Object(changes)) {
+        Ok(n) => n,
+        Err(_) => return bad("The settings could not be saved.", 400),
+    };
+    c.service.reload().await;
+    let desks: Vec<String> = new["desks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let label = d["model"].as_str().and_then(model).map_or("", |m| m.label);
+            let host = d["host"].as_str().filter(|h| !h.is_empty()).unwrap_or("no address");
+            format!("{} ({label}, {host})", d["name"].as_str().unwrap_or(""))
+        })
+        .collect();
+    c.host.note(&parts, "audio_mixers.settings", "Changed the audio mixer setup", "", Some(json!({"desks": desks, "watchdog": new["watchdog"]["on"]}))).await;
+    Json(state(&c, &parts).await).into_response()
+}
+
+/// How Python printed a value in the audit line.
+fn shown(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "None".to_owned(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(action) = payload["action"].as_str().filter(|a| ACTIONS.contains(a)) else { return bad("That does nothing.", 400) };
+    let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
+    let strip_key = payload["strip"].as_str();
+    let said = c.service.control(&did, action, strip_key, &payload["value"]);
+    if !said.is_empty() {
+        return bad(&said, 409);
+    }
+    let name = strip_key.and_then(|s| d.mirror.strip(s)).map(|s| s.shown()).unwrap_or_default();
+    let value = &payload["value"];
+    let what = match action {
+        "mute" => format!("{} {name}", if truthy(value) { "muted" } else { "unmuted" }),
+        "level" => format!("set {name} to {} dB", shown(value)),
+        "name" => format!("named {} {}", strip_key.unwrap_or("None"), shown(value)),
+        "colour" => format!("coloured {name} {}", shown(value)),
+        _ => format!("recalled scene {}", shown(value)),
+    };
+    c.host.note(&parts, &format!("audio_mixers.{action}"), &format!("{}: {what}", d.cfg.name), "", None).await;
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn admin_baseline(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
+    let svc = Arc::clone(&c.service);
+    let got = tokio::task::spawn_blocking(move || svc.save_baseline(&did)).await.ok().flatten();
+    if got.is_none() {
+        return bad("Connect the desk before saving what it should look like.", 409);
+    }
+    c.host.note(&parts, "audio_mixers.baseline", &format!("Saved the watchdog baseline for {}", d.cfg.name), "", None).await;
+    Json(state(&c, &parts).await).into_response()
+}
+
+async fn admin_people(State(c): State<Ctx>) -> Response {
+    Json(json!({"people": c.host.people().await.unwrap_or_default()})).into_response()
+}
+
+async fn admin_names_preview(State(c): State<Ctx>) -> Response {
+    Json(c.service.name_preview().await).into_response()
+}
+
+async fn admin_names_push(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(rows) = payload["rows"].as_array().filter(|r| !r.is_empty()) else { return bad("Tick the names to send.", 400) };
+    if !truthy(&payload["confirm"]) {
+        return bad("Confirm before sending names to the desk.", 400);
+    }
+    let got = c.service.push_names(&rows[..rows.len().min(256)]);
+    let n = got["sent"].as_i64().unwrap_or(0);
+    c.host.note(&parts, "audio_mixers.names", &format!("Sent {n} mic name{} from Planning Center to the desks", if n == 1 { "" } else { "s" }), "", None).await;
+    Json(got).into_response()
+}
+
+// -- I/O patch from an exported show file (#261) --------------------------------------------------------------------------
+fn desk_entry(c: &Ctx, did: &str) -> Option<Value> {
+    c.service.settings()["desks"].as_array()?.iter().find(|d| d["id"] == json!(did)).cloned()
+}
+
+async fn admin_patch(State(c): State<Ctx>, Path(did): Path<String>) -> Response {
+    if desk_entry(&c, &did).is_none() {
+        return bad("No such desk.", 404);
+    }
+    let patch = c.service.settings()["patches"].get(&did).cloned().unwrap_or(Value::Null);
+    Json(json!({"patch": patch})).into_response()
+}
+
+fn set_patches(c: &Ctx, did: &str, patch: Option<Value>) -> Result<Value, Response> {
+    let mut all = c.service.settings()["patches"].as_object().cloned().unwrap_or_default();
+    match patch {
+        Some(p) => all.insert(did.to_owned(), p),
+        None => all.remove(did),
+    };
+    c.service.save(&json!({"patches": all})).map_err(|_| bad("The settings could not be saved.", 400))
+}
+
+/// The body is the exported show (.tar.gz). A file Relay cannot read is refused with a sentence and nothing is saved: the desk's stored patch stays as it was.
+async fn admin_patch_read(State(c): State<Ctx>, Path(did): Path<String>, Query(q): Query<BTreeMap<String, String>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let Some(desk) = desk_entry(&c, &did) else { return bad("No such desk.", 404) };
+    let model_id = desk["model"].as_str().unwrap_or("").to_owned();
+    if !showfile::MODELS.contains(&model_id.as_str()) {
+        let more = if model_id.starts_with("qu") { " Qu shows are not supported yet." } else { "" };
+        return bad(&format!("Reading a patch from a show file works for the Avantis and dLive only.{more}"), 400);
+    }
+    let data = match bytes(body, showfile::MAX_UPLOAD, bad("That file is too large to be a show.", 413)).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let got = match tokio::task::spawn_blocking(move || showfile::read(&data)).await {
+        Ok(Ok(g)) => g,
+        Ok(Err(e)) => return bad(&e.to_string(), 400),
+        Err(_) => return bad("That file could not be read.", 400),
+    };
+    let family = got["family"].as_str().unwrap_or("");
+    if family != model_id {
+        let label = model(&model_id).map_or("", |m| m.label);
+        return bad(&format!("That is {} show, but this desk is a {label}. Nothing was changed.", if family == "avantis" { "an Avantis" } else { "a dLive" }), 400);
+    }
+    let mut patch = got.clone();
+    patch["file"] = json!(strip(q.get("name").map_or("", String::as_str)).chars().take(120).collect::<String>());
+    patch["read_at"] = json!(crate::models::wall());
+    let saved = match set_patches(&c, &did, Some(patch)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let count = |k: &str| got[k].as_array().map_or(0, Vec::len);
+    c.host
+        .note(&parts, "audio_mixers.patch", &format!("Read the I/O patch of {} from a show file", desk["name"].as_str().unwrap_or("")), "", Some(json!({"inputs": count("inputs"), "outputs": count("outputs"), "firmware": got["firmware"]})))
+        .await;
+    Json(json!({"patch": saved["patches"][&did]})).into_response()
+}
+
+async fn admin_patch_clear(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let Some(desk) = desk_entry(&c, &did) else { return bad("No such desk.", 404) };
+    if let Err(r) = set_patches(&c, &did, None) {
+        return r;
+    }
+    c.host.note(&parts, "audio_mixers.patch", &format!("Cleared the I/O patch of {}", desk["name"].as_str().unwrap_or("")), "", None).await;
+    Json(json!({"patch": null})).into_response()
+}
+
+pub fn router(c: Ctx) -> Router {
+    let h = c.host.clone();
+    let view = |r| gate(&h, "audio_mixers.view", r);
+    let control = |r| gate(&h, "audio_mixers.control", r);
+    let manage = |r| gate(&h, "audio_mixers.manage", r);
+    let base = format!("/api/admin/{KEY}");
+    Router::new()
+        .route(&base, view(get(admin_state)))
+        .route(&format!("{base}/wait"), view(get(admin_wait)))
+        .route(&format!("{base}/settings"), manage(put(admin_settings)))
+        .route(&format!("{base}/people"), manage(get(admin_people)))
+        .route(&format!("{base}/names"), control(get(admin_names_preview)).merge(control(post(admin_names_push))))
+        .route(&format!("{base}/{{did}}/control"), control(post(admin_control)))
+        .route(&format!("{base}/{{did}}/baseline"), manage(post(admin_baseline)))
+        .route(&format!("{base}/{{did}}/patch"), view(get(admin_patch)).merge(manage(post(admin_patch_read))).merge(manage(delete(admin_patch_clear))))
+        .with_state(c)
+}

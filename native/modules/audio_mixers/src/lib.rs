@@ -1,0 +1,203 @@
+//! Audio Mixers (`app/modules/audio_mixers`, #150, #486; ported in #676): mirrors and controls the sound desks, Allen & Heath Avantis, dLive, GLD, Qu and SQ,
+//! Behringer X32 / Midas M32 and WING, and Yamaha CL, QL, TF and DM, several at once. A module (#157): switched on and off at run time; while off it adds no
+//! route, page, connection or capability.
+//!
+//! Each desk's channel names, colours, mutes, faders and scene are mirrored on one model (`models`, `mirror`). Its inputs and mixes are core audio channels (so
+//! Planning Center's board and the Network page see them), a mix's sends are core routes, a watchdog notifies one chosen person when the desk drifts from a
+//! saved baseline, and the next service's mic names from Planning Center go to the desk after a preview and a confirm. Moving a desk always needs
+//! `audio_mixers.control`; nothing moves a desk on its own. Every driver is built from the published protocols and is untested until someone runs it against the
+//! real desk (`models::TESTED`).
+
+// axum's `Response` is the error half of route helpers: the shape of the Python it ports.
+#![allow(clippy::result_large_err)]
+
+pub const KEY: &str = "audio_mixers";
+
+pub mod ah;
+pub mod behringer;
+pub mod board;
+pub mod drivers;
+pub mod mirror;
+pub mod models;
+pub mod osc;
+pub mod routes;
+pub mod service;
+pub mod settings;
+pub mod showfile;
+pub mod walk;
+pub mod web;
+pub mod yamaha;
+
+use std::sync::{Arc, OnceLock};
+
+use axum::Router;
+use relay_core::caps::{BoardWidgets, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
+use relay_core::future::BoxFuture;
+use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
+use serde_json::Value;
+
+use crate::drivers::Tuning;
+use crate::routes::Ctx;
+use crate::service::Service;
+
+pub const MANIFEST: Manifest = Manifest {
+    id: "audio_mixers",
+    name: "Audio Mixers",
+    version: "1.0.0",
+    summary: "Mirrors and controls your sound desks (Allen & Heath, Behringer, Midas, Yamaha): channel names, mutes, faders and scenes on screens and boards, a watchdog for unexpected changes, and mic names from Planning Center.",
+    settings_key: KEY,
+    guide: "https://github.com/justin-small/relay#audio-mixers",
+    uses: &["planning_center", "crew", "dante"],
+    route_prefixes: &["/api/admin/audio_mixers"],
+    renamed_from: "",
+    section: "Sound",
+};
+
+pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: "audio_mixers.view", label: "See the sound desks' channels, mutes, faders and scenes", group: "Audio Mixers", min_role: "viewer" },
+    Permission { id: "audio_mixers.control", label: "Mute, move faders, rename channels, recall scenes and send mic names to the sound desks", group: "Audio Mixers", min_role: "operator" },
+    Permission { id: "audio_mixers.manage", label: "Set up the sound desks, the watchdog and its baseline", group: "Audio Mixers", min_role: "admin" },
+];
+
+const PAGES: &[AdminPage] = &[AdminPage {
+    id: "audio_mixers",
+    title: "Audio Mixers",
+    template: "audio_mixers.html",
+    icon: r#"<path d="M4 3v10M8 3v10M12 3v10"/><rect x="2.5" y="5" width="3" height="2" rx=".5"/><rect x="6.5" y="9" width="3" height="2" rx=".5"/><rect x="10.5" y="6" width="3" height="2" rx=".5"/>"#,
+    permission: "",
+    tab_of: "",
+}];
+
+pub struct AudioMixers {
+    ctx: OnceLock<Ctx>,
+    tuning: Tuning,
+}
+
+impl Default for AudioMixers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioMixers {
+    pub fn new() -> Self {
+        Self::with_tuning(Tuning::default())
+    }
+
+    /// Shorter waits, for a test that runs a desk's connection for real.
+    pub fn with_tuning(tuning: Tuning) -> Self {
+        Self { ctx: OnceLock::new(), tuning }
+    }
+
+    pub fn service(&self) -> Option<&Arc<Service>> {
+        self.ctx.get().map(|c| &c.service)
+    }
+
+    /// What the module offers the rest of Relay while it is on: the gear and channels, a rename on the Network page, the patch read from a show file,
+    /// the "No sound?" step, the routes of a mix and the board's widgets.
+    fn offer(host: &Host, s: &Arc<Service>) {
+        let id = MANIFEST.id;
+        let feed = Arc::clone(s);
+        host.provide(id, GEAR_AUDIO_MIXERS, Arc::new(GearFeed(Box::new(move || Some(feed.gear_list())))));
+        let (can, rename) = (Arc::clone(s), Arc::clone(s));
+        host.provide(id, &format!("{GEAR_RENAME_PREFIX}{id}"), Arc::new(GearRename { can: Box::new(move |k: &str| can.can_rename(k)), rename: Box::new(move |k: &str, n: &str| rename.rename(k, n)) }));
+        let patches = Arc::clone(s);
+        host.provide(id, &format!("{PATCH_PREFIX}{id}"), Arc::new(PatchList(Box::new(move || patches.patch_list()))));
+        let (walk, h) = (Arc::clone(s), host.clone());
+        host.provide(id, NOSOUND_AUDIO_MIXERS, Arc::new(NoSoundSteps { order: 20, steps: Box::new(move |audio: &Value| walk::run(&h, &walk, audio)) }));
+        let (defs, data) = (Arc::clone(s), Arc::clone(s));
+        host.provide(id, &format!("{BOARD_WIDGETS}{id}"), Arc::new(BoardWidgets { definitions: Box::new(move || board::definitions(&defs)), data: Box::new(move |items: &[Value]| board::data(&data, items)) }));
+    }
+}
+
+impl Module for AudioMixers {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+
+    fn defaults(&self) -> Value {
+        settings::defaults()
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        PERMISSIONS
+    }
+
+    fn clean(&self, raw: &Value) -> Value {
+        settings::clean_settings(raw)
+    }
+
+    fn admin_pages(&self) -> &'static [AdminPage] {
+        PAGES
+    }
+
+    fn admin_scripts(&self) -> &'static [&'static str] {
+        &["audio_mixers.js"]
+    }
+
+    fn admin_styles(&self) -> &'static [&'static str] {
+        &["audio_mixers.css"]
+    }
+
+    fn routes(&self) -> Router {
+        match self.ctx.get() {
+            Some(c) => routes::router(c.clone()),
+            None => Router::new(),
+        }
+    }
+
+    fn attach(&self, host: &Host) {
+        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()) };
+        Self::offer(host, &ctx.service);
+        let _ = self.ctx.set(ctx);
+    }
+
+    fn detach(&self, host: &Host) {
+        if let Some(c) = self.ctx.get() {
+            c.service.withdraw_routes();
+        }
+        host.withdraw_all(MANIFEST.id);
+    }
+
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                c.service.register_routes();
+                c.service.start().await;
+            }
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                c.service.withdraw_routes();
+                c.service.stop().await;
+            }
+        })
+    }
+
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move { self.ctx.get().map_or_else(|| serde_json::json!({"ok": false, "detail": "Not running."}), |c| c.service.test()) })
+    }
+
+    fn health(&self) -> Health {
+        self.ctx.get().map_or_else(Health::idle, |c| c.service.health())
+    }
+
+    /// Every desk leaves by the network port its traffic class goes out by: connect again.
+    fn network_changed(&self) {
+        if let Some(c) = self.ctx.get() {
+            let service = Arc::clone(&c.service);
+            tokio::spawn(async move {
+                service.stop().await;
+                service.start().await;
+            });
+        }
+    }
+}
