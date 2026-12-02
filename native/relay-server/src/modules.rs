@@ -14,6 +14,11 @@ pub fn all() -> Vec<Arc<dyn Module>> {
     if std::env::var_os("RELAY_RUST_CREW").is_some() {
         modules.push(Arc::new(relay_module_crew::Crew::new()));
     }
+    // Intercom is ported in slices (#662): until its phone socket, media server and live page are in Rust, the Rust server serves its channels, phones
+    // and log only when asked to, so an install that has run Python keeps the whole module in the app.
+    if std::env::var_os("RELAY_RUST_INTERCOM").is_some() {
+        modules.push(Arc::new(relay_module_intercom::Intercom::new()));
+    }
     // Alert events out hears the alerts through what the Rust alerts offer (#682), so it is served here only when they are: otherwise the app's own
     // alerts and its module keep that.
     if rust_show() {

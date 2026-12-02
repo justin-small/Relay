@@ -1,0 +1,411 @@
+//! Intercom's admin and phone routes (`routes.py`): channels and members, the production label, the connection log, signed-in phones, and a phone
+//! signing itself in. Mounted by the registry, so every one answers 404 while the module is off. A route gated with [`gate`] answers 401 or 403 first.
+//!
+//! Not here yet: the live page, the phone's socket, the media server and its webhook (the next slices of #662).
+
+use axum::body::Body;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::request::Parts;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use http_body_util::BodyExt;
+use relay_core::gate::gate;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+
+use crate::store::{self, Invalid};
+use crate::{devices, settings, Ctx};
+
+const LOG_HOURS: [i64; 4] = [1, 24, 168, 720];
+
+fn error(status: u16, text: &str) -> Response {
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"error": text}))).into_response()
+}
+
+fn pool(ctx: &Ctx) -> Result<SqlitePool, Response> {
+    ctx.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().ok_or_else(|| error(503, "The user database is not available."))
+}
+
+fn fail(e: Invalid) -> Response {
+    error(e.status, e.text)
+}
+
+/// The body as a JSON object up to `limit` bytes; anything else is `{}` (Python's `_json`).
+async fn object(body: Body, limit: usize) -> Value {
+    let mut out = Vec::new();
+    let mut body = body;
+    while let Some(Ok(frame)) = body.frame().await {
+        if let Some(d) = frame.data_ref() {
+            out.extend_from_slice(d);
+            if out.len() > limit {
+                return json!({});
+            }
+        }
+    }
+    serde_json::from_slice::<Value>(&out).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+fn user_agent(parts: &Parts) -> String {
+    parts.headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned()
+}
+
+async fn actor(ctx: &Ctx, parts: &Parts) -> Option<i64> {
+    ctx.host.caller(parts).await.map(|c| c.id)
+}
+
+pub fn router(ctx: Ctx) -> Router {
+    let h = ctx.host.clone();
+    let (view, manage, member) = (|r| gate(&h, "intercom.view", r), |r| gate(&h, "intercom.manage", r), |r| gate(&h, "intercom.use", r));
+    Router::new()
+        .route("/api/admin/intercom/events", view(get(events_list)))
+        .route("/api/admin/intercom/events.csv", view(get(events_csv)))
+        .route("/api/admin/intercom/production", view(get(production_get)).merge(manage(put(production_set))))
+        .route("/api/admin/intercom/health/thresholds", manage(put(thresholds_save)))
+        .route("/api/admin/intercom/phones", manage(get(phones)))
+        .route("/api/admin/intercom/phones/signout-all", manage(post(phones_sign_out_all)))
+        .route("/api/admin/intercom/phones/{id}/rename", manage(post(phone_rename)))
+        .route("/api/admin/intercom/phones/{id}", manage(delete(phone_sign_out)))
+        .route("/api/admin/intercom/channels", manage(get(channels_list)).merge(manage(post(channel_new))))
+        .route("/api/admin/intercom/channels/reorder", manage(post(channels_reorder)))
+        .route("/api/admin/intercom/channels/{id}", manage(get(channel_get)).merge(manage(put(channel_save))).merge(manage(delete(channel_delete))))
+        .route("/api/admin/intercom/people", manage(get(people)))
+        .route("/intercom/api/phones", member(post(phone_sign_in)))
+        .route("/intercom/api/my-phones", member(get(my_phones)))
+        .route("/intercom/api/my-phones/{id}/rename", member(post(my_phone_rename)))
+        .route("/intercom/api/my-phones/{id}", member(delete(my_phone_sign_out)))
+        .with_state(ctx)
+}
+
+// ---------------------------------------------------------------------------------------------------------- the log
+
+fn since(hours: Option<&str>) -> (String, i64) {
+    let h = hours.and_then(|h| h.trim().parse::<i64>().ok()).filter(|h| LOG_HOURS.contains(h)).unwrap_or(24);
+    (format!("-{h} hours"), h)
+}
+
+fn query_of(raw: &Option<String>, key: &str) -> Option<String> {
+    raw.as_deref()?.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.replace('+', " ")))
+}
+
+async fn since_iso(pool: &SqlitePool, modifier: &str) -> Result<String, Invalid> {
+    Ok(sqlx::query_scalar("select strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)").bind(modifier).fetch_one(pool).await?)
+}
+
+async fn events_list(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let (modifier, hours) = since(query_of(&q, "hours").as_deref());
+    let kind: String = query_of(&q, "kind").unwrap_or_default().chars().take(40).collect();
+    let from = match since_iso(&pool, &modifier).await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    match store::events_since(&pool, &from, 1000).await {
+        Ok(rows) => {
+            let rows: Vec<Value> = rows.into_iter().filter(|r| kind.is_empty() || r["kind"].as_str().is_some_and(|k| k.starts_with(&kind))).take(500).collect();
+            Json(json!({"events": rows, "hours": hours})).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// A CSV cell a spreadsheet will not run as a formula.
+fn cell(v: &Value) -> String {
+    let text = v.as_str().map_or_else(|| compact(v), str::to_owned);
+    let text = if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text };
+    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text }
+}
+
+/// JSON with sorted keys and no spaces (`json.dumps(sort_keys=True, separators=(",", ":"))`).
+fn compact(v: &Value) -> String {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            format!("{{{}}}", keys.iter().map(|k| format!("{}:{}", Value::String((*k).clone()), compact(&m[*k]))).collect::<Vec<_>>().join(","))
+        }
+        Value::Array(a) => format!("[{}]", a.iter().map(compact).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
+}
+
+async fn events_csv(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let (modifier, _) = since(query_of(&q, "hours").as_deref());
+    let rows = match since_iso(&pool, &modifier).await {
+        Ok(from) => store::events_since(&pool, &from, 50000).await,
+        Err(e) => Err(e),
+    };
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let mut out = String::from("\u{feff}time (UTC),event,person,phone,channel,by,detail\r\n");
+    for r in &rows {
+        let detail = r.get("detail").filter(|d| d.as_object().is_some_and(|o| !o.is_empty())).map(cell).unwrap_or_default();
+        let mut cells: Vec<String> = ["at", "kind", "user", "device", "channel", "actor"].iter().map(|k| cell(&r[*k])).collect();
+        cells.push(detail);
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
+    }
+    let stamp: String = sqlx::query_scalar("select strftime('%Y%m%d-%H%M', 'now')").fetch_one(&pool).await.unwrap_or_default();
+    Response::builder()
+        .header(CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(CONTENT_DISPOSITION, format!("attachment; filename=\"intercom-log-{stamp}.csv\""))
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(out))
+        .unwrap_or_else(|_| error(500, "Internal error"))
+}
+
+async fn thresholds_save(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let d = object(body, 2048).await;
+    let mut saved = ctx.host.settings(settings::KEY).filter(Value::is_object).unwrap_or_else(settings::defaults);
+    saved["thresholds"] = settings::clean_thresholds(d.get("thresholds").unwrap_or(&Value::Null));
+    if ctx.host.replace_settings(settings::KEY, &saved).is_err() {
+        return error(500, "Internal error");
+    }
+    if let Ok(pool) = pool(&ctx) {
+        let who = actor(&ctx, &parts).await;
+        if let Ok(mut tx) = pool.begin().await {
+            if store::log_event(&mut tx, "thresholds_changed", None, None, None, who, &json!({})).await.is_ok() {
+                tx.commit().await.ok();
+            }
+        }
+    }
+    Json(json!({"thresholds": saved["thresholds"]})).into_response()
+}
+
+// ---------------------------------------------------------------------------------------------------------- phones
+
+/// A phone as the pages see it: no credential, no hash. A phone is "On intercom" only while its socket is open, which the next slice adds.
+fn phone(row: &Value) -> Value {
+    let status = if row["stale"] == json!(true) { "Expired" } else { "Idle" };
+    json!({"id": row["id"], "user_id": row["user_id"], "user": row["user"], "name": row["name"], "platform": row["platform"], "signed_in": row["signed_in"],
+           "last_seen": row["last_seen"], "renews_at": row["renews_at"], "status": status})
+}
+
+async fn phone_sign_in(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let (pool, Some(me)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.host.caller(&parts).await) else { return error(401, "Sign in required") };
+    let d = object(body, 2048).await;
+    match devices::create(&pool, me.id, d.get("name").unwrap_or(&Value::Null), &user_agent(&parts), d.get("platform").unwrap_or(&Value::Null), None).await {
+        Ok((credential, row)) => Json(json!({"credential": credential, "phone": row})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn my_phones(State(ctx): State<Ctx>, parts: Parts) -> Response {
+    let (pool, Some(me)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.host.caller(&parts).await) else { return error(401, "Sign in required") };
+    match devices::listing(&pool, Some(me.id)).await {
+        Ok(rows) => Json(json!({"phones": rows.iter().map(phone).collect::<Vec<_>>()})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn my_phone_rename(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts, body: Body) -> Response {
+    let (pool, Some(me)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.host.caller(&parts).await) else { return error(401, "Sign in required") };
+    let d = object(body, 2048).await;
+    match devices::rename(&pool, id, d.get("name").unwrap_or(&Value::Null), Some(me.id)).await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn my_phone_sign_out(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts) -> Response {
+    let (pool, Some(me)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.host.caller(&parts).await) else { return error(401, "Sign in required") };
+    sign_out(&pool, id, Some(me.id), Some(me.id)).await
+}
+
+async fn sign_out(pool: &SqlitePool, id: i64, owner: Option<i64>, by: Option<i64>) -> Response {
+    match devices::revoke(pool, id, owner, by).await {
+        Ok(Some(_)) => Json(json!({"ok": true})).into_response(),
+        Ok(None) => error(404, "That phone is not signed in any more."),
+        Err(e) => fail(e),
+    }
+}
+
+async fn phones(State(ctx): State<Ctx>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match devices::listing(&pool, None).await {
+        Ok(rows) => Json(json!({"phones": rows.iter().map(phone).collect::<Vec<_>>()})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn phones_sign_out_all(State(ctx): State<Ctx>, parts: Parts) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match devices::revoke_all(&pool, actor(&ctx, &parts).await).await {
+        Ok(gone) => Json(json!({"signed_out": gone.len()})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn phone_rename(State(ctx): State<Ctx>, Path(id): Path<i64>, body: Body) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let d = object(body, 2048).await;
+    match devices::rename(&pool, id, d.get("name").unwrap_or(&Value::Null), None).await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn phone_sign_out(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    sign_out(&pool, id, None, actor(&ctx, &parts).await).await
+}
+
+// ---------------------------------------------------------------------------------------------------------- channels
+
+async fn channels_list(State(ctx): State<Ctx>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match store::channel_table(&pool).await {
+        Ok(rows) => Json(json!({"channels": rows})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// A change to channels or members: the phones that were on them are told (the next slice's socket), the page gets the row.
+fn told(ctx: &Ctx, users: Option<&[i64]>) {
+    let ids: Vec<String> = users.map(|u| u.iter().map(ToString::to_string).collect()).unwrap_or_default();
+    ctx.host.announce(crate::CONFIG_CHANGED, &ids.join(","));
+}
+
+async fn channel_new(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let d = object(body, 65536).await;
+    match store::new_channel(&pool, &d, actor(&ctx, &parts).await).await {
+        Ok(row) => {
+            told(&ctx, Some(&[]));
+            Json(json!({"channel": row})).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
+async fn channels_reorder(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let d = object(body, 65536).await;
+    match store::reorder_channels(&pool, d.get("ids").unwrap_or(&Value::Null), actor(&ctx, &parts).await).await {
+        Ok(()) => {
+            told(&ctx, None);
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
+async fn channel_get(State(ctx): State<Ctx>, Path(id): Path<i64>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match store::channel_view(&pool, id).await {
+        Ok(Some(row)) => Json(json!({"channel": row})).into_response(),
+        Ok(None) => error(404, "That channel does not exist."),
+        Err(e) => fail(e),
+    }
+}
+
+async fn channel_save(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts, body: Body) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let d = object(body, 65536).await;
+    match store::update_channel(&pool, id, &d, actor(&ctx, &parts).await).await {
+        Ok(saved) => {
+            let mut who = saved.touched.clone();
+            if saved.settings_changed {
+                who.extend(saved.members.iter().copied());
+            }
+            told(&ctx, Some(&who));
+            Json(json!({"channel": saved.channel})).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
+async fn channel_delete(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match store::remove_channel(&pool, id, actor(&ctx, &parts).await).await {
+        Ok(Some(users)) => {
+            told(&ctx, Some(&users));
+            Json(json!({"ok": true})).into_response()
+        }
+        Ok(None) => error(404, "That channel does not exist."),
+        Err(e) => fail(e),
+    }
+}
+
+/// Relay accounts that may use the intercom, for the Add a user search (name or username contains `q`, at most 50).
+async fn people(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
+    let needle: String = query_of(&q, "q").unwrap_or_default().trim().to_lowercase().chars().take(60).collect();
+    let Some(list) = ctx.host.people().await else { return Json(json!({"people": []})).into_response() };
+    let mut out = Vec::new();
+    for p in list {
+        let id = p["id"].as_i64().unwrap_or(0);
+        let name = p["name"].as_str().unwrap_or("");
+        if (needle.is_empty() || name.to_lowercase().contains(&needle)) && ctx.host.user_can(id, "intercom.use").await {
+            out.push(json!({"id": id, "name": name, "username": p.get("username").and_then(Value::as_str).unwrap_or("")}));
+        }
+    }
+    out.truncate(50);
+    Json(json!({"people": out})).into_response()
+}
+
+async fn production_get(State(ctx): State<Ctx>) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match store::production(&pool).await {
+        Ok(label) => Json(json!({"label": label, "plan_available": false})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn production_set(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let d = object(body, 1024).await;
+    match store::set_production(&pool, d.get("label").unwrap_or(&Value::Null), actor(&ctx, &parts).await).await {
+        Ok(label) => {
+            told(&ctx, None);
+            Json(json!({"label": label})).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}

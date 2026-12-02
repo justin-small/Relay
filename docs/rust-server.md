@@ -106,6 +106,17 @@ Crew provides its two phone parts (`crew_checkin`, `crew_push`) as `devices.part
 (`/api/admin/phones`, not yet in Rust) reads them with `using_all`. A named schedule that a plan's service times
 add to (`plan_times`) is expanded for call times from the `plan` capability's `times`.
 
+### Intercom (#662, in slices)
+
+`native/modules/intercom` is the data half of the intercom: channels and members (with the version check that refuses a second admin's stale save), each
+person's choices, the production label, the connection log with its CSV export and pruning, signed-in phones and their credentials (a SHA-256 of 32 random
+bytes, rotated after 30 days with ten minutes of grace, expired after 30 unused days, each a part of a core device and offered to the phones list as
+`devices.part.intercom`), the thresholds and the settings. Its tables are Python's migrations, recorded under the namespace `intercom`.
+
+The server mounts it only with `RELAY_RUST_INTERCOM` set. Still in the app, and so not yet reachable through the Rust routes: the phone socket and
+presence, talk leases, the supervised livekit-server with its signalling proxy and webhook, the watchdog's cards, the live page, and the plan label on the
+production page. `intercom_remote` (the LiveKit bridge and TURN relay-only rule) is not started. `remote_access` landed in #704.
+
 ### Admin pages (#719)
 
 `Module::admin_pages()` returns `AdminPage { id, title, template, icon, permission, tab_of }` (empty `permission` is
