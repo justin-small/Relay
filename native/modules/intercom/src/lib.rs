@@ -7,7 +7,11 @@
 
 #![allow(clippy::result_large_err)]
 
+pub mod arbiter;
 pub mod devices;
+pub mod livekit;
+pub mod presence;
+pub mod rooms;
 pub mod routes;
 pub mod settings;
 pub mod store;
@@ -24,6 +28,8 @@ pub use settings::KEY;
 
 /// Announced (`Host::announce`) with the user ids whose phones should be sent their channels again, comma separated; empty for every phone.
 pub const CONFIG_CHANGED: &str = "intercom.config_changed";
+/// Announced with `<user id>,<channel id>` after a member's rights on a channel changed, or `-,<channel id>` after the channel went.
+pub const MEMBER_CHANGED: &str = "intercom.member_changed";
 
 pub const MANIFEST: Manifest = Manifest {
     id: "intercom",
@@ -71,16 +77,35 @@ const TABS: &[CrewTab] = &[CrewTab { id: "intercom", title: "Intercom", template
 pub struct Ctx {
     pub host: Host,
     pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
+    /// The live side (phones connected, talk leases, LiveKit rooms), while the module is on.
+    pub live: Arc<std::sync::Mutex<Option<Arc<presence::Presence>>>>,
 }
 
 #[derive(Default)]
 pub struct Intercom {
     ctx: OnceLock<Ctx>,
+    signal_port: OnceLock<u16>,
+    key_folder: OnceLock<std::path::PathBuf>,
+    tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Intercom {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keep the media server's API key pair in `folder` (a test's own) instead of the install's state folder.
+    #[must_use]
+    pub fn with_key_folder(self, folder: std::path::PathBuf) -> Self {
+        self.key_folder.set(folder).ok();
+        self
+    }
+
+    /// Reach the media server on another port than LiveKit's own (a test's fake).
+    #[must_use]
+    pub fn with_signal_port(self, port: u16) -> Self {
+        self.signal_port.set(port).ok();
+        self
     }
 }
 
@@ -138,7 +163,7 @@ impl Module for Intercom {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
@@ -172,14 +197,55 @@ impl Module for Intercom {
                     }),
                 }),
             );
+            // The live side: the talk leases, LiveKit's rooms and the phones' sockets.
+            let rooms = rooms::Rooms::build(&host, (*pool).clone(), self.signal_port.get().copied().unwrap_or(livekit::SIGNAL_PORT), self.key_folder.get().cloned().unwrap_or_else(livekit::state_folder));
+            let arbiter = Arc::new(arbiter::Arbiter::default());
+            let live = presence::Presence::new((*pool).clone(), Arc::clone(&rooms), Arc::clone(&arbiter));
+            *c.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&live));
             // Someone signed out everywhere or was turned off: their phones are signed out of the intercom too.
-            let signed_out = (*pool).clone();
+            let me = Arc::clone(&live);
             host.listen(MANIFEST.id, relay_core::caps::USER_SIGNED_OUT, Arc::new(move |id: &str| {
                 if let (Ok(id), true) = (id.parse::<i64>(), tokio::runtime::Handle::try_current().is_ok()) {
-                    let pool = signed_out.clone();
-                    tokio::spawn(async move {
-                        devices::revoke_user(&pool, id, None, "signed_out").await.ok();
-                    });
+                    let me = Arc::clone(&me);
+                    tokio::spawn(async move { me.user_signed_out(id).await });
+                }
+            }));
+            // What phones may use changed (`CONFIG_CHANGED`: user ids, or `*` for every phone), or someone's rights on a channel did (`MEMBER_CHANGED`).
+            let me = Arc::clone(&live);
+            host.listen(MANIFEST.id, CONFIG_CHANGED, Arc::new(move |who: &str| {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    let me = Arc::clone(&me);
+                    let users: Option<std::collections::HashSet<i64>> = (who != "*").then(|| who.split(',').filter_map(|u| u.parse().ok()).collect());
+                    tokio::spawn(async move { me.push_config(users.as_ref()).await });
+                }
+            }));
+            let me = Arc::clone(&live);
+            host.listen(MANIFEST.id, MEMBER_CHANGED, Arc::new(move |arg: &str| {
+                let Some((user, channel)) = arg.split_once(',').and_then(|(u, c)| Some((u, c.parse::<i64>().ok()?))) else { return };
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    let (me, user) = (Arc::clone(&me), user.parse::<i64>().ok());
+                    tokio::spawn(async move { me.member_changed(user, channel).await });
+                }
+            }));
+            let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Talk leases are swept twice a second; armed rooms are watched every 0.3 s and reconciled every 10 s.
+            let sweeper = Arc::clone(&arbiter);
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs_f64(arbiter::SWEEP_EVERY_S)).await;
+                    sweeper.sweep().await;
+                }
+            }));
+            let watched = Arc::clone(&rooms);
+            tasks.push(tokio::spawn(async move {
+                let mut last: Option<std::time::Instant> = None;
+                loop {
+                    let due = last.is_none_or(|t| t.elapsed().as_secs_f64() >= rooms::RECONCILE_EVERY_S);
+                    if due {
+                        last = Some(std::time::Instant::now());
+                    }
+                    watched.watch_once(due).await;
+                    tokio::time::sleep(std::time::Duration::from_secs_f64(rooms::WATCH_EVERY_S)).await;
                 }
             }));
             // The connection log is kept `log_days` days, pruned now and daily.
@@ -200,7 +266,15 @@ impl Module for Intercom {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            for task in self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+                task.abort();
+            }
             if let Some(c) = self.ctx.get() {
+                if let Some(live) = c.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                    for conn in live.connected() {
+                        live.drop_device(conn.device_id, 1001, "server_stopping");
+                    }
+                }
                 *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 c.host.withdraw_all(MANIFEST.id);
             }

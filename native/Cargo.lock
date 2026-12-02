@@ -3183,13 +3183,18 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "bytes",
+ "futures-util",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "quickcheck",
  "relay-core",
  "ring",
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tower",
  "tracing",
 ]

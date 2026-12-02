@@ -54,10 +54,23 @@ async fn an_unrouted_class_connects_and_sends() {
 async fn a_strict_class_routed_to_a_missing_port_says_so_in_a_fixed_sentence() {
     let network = json!({ "routes": { "probe": { "port": "gone", "key": "mac:aa:bb:cc:dd:ee:ff" } }, "policy": { "probe": "strict" } });
     let (net, dir) = net(network, &[("probe", Policy::Strict)]);
-    let err = net.connect_tcp("probe", "127.0.0.1", 9, Duration::from_secs(1)).await.unwrap_err();
+    let err = net.connect_tcp("probe", "192.0.2.1", 9, Duration::from_secs(1)).await.unwrap_err();
     assert!(err.message.contains("not connected to this computer"), "{}", err.message);
     let err = net.udp("probe", &UdpOptions::default()).unwrap_err();
     assert!(err.message.contains("not connected to this computer"), "{}", err.message);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn traffic_to_this_computer_is_not_held_to_a_missing_port() {
+    // A module's own media server is on 127.0.0.1: no network port carries that, so a port that is down does not refuse it.
+    let network = json!({ "routes": { "probe": { "port": "gone", "key": "mac:aa:bb:cc:dd:ee:ff" } }, "policy": { "probe": "strict" } });
+    let (net, dir) = net(network, &[("probe", Policy::Strict)]);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept = tokio::spawn(async move { listener.accept().await.is_ok() });
+    net.connect_tcp("probe", "127.0.0.1", port, Duration::from_secs(4)).await.expect("loopback is reached");
+    assert!(accept.await.unwrap());
     let _ = std::fs::remove_dir_all(dir);
 }
 

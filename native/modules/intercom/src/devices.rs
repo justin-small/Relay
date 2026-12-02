@@ -32,7 +32,7 @@ pub fn hash(credential: &str) -> String {
 }
 
 /// 32 random bytes, base64url.
-fn new_credential() -> String {
+pub fn new_credential() -> String {
     let mut bytes = [0u8; 32];
     // A machine with no randomness cannot make a credential, and the sign-in then fails like any other.
     SystemRandom::new().fill(&mut bytes).ok();
@@ -119,6 +119,8 @@ pub struct Authenticated {
     pub device_id: i64,
     pub user_id: i64,
     pub name: String,
+    /// The account's name, shown to the other phones as who is talking.
+    pub user_name: String,
     pub fresh: Option<String>,
 }
 
@@ -138,10 +140,8 @@ pub async fn authenticate(pool: &SqlitePool, credential: &Value) -> Result<Optio
     .await?;
     let Some(row) = found else { return Ok(None) };
     let (id, user_id): (i64, i64) = (row.get("id"), row.get("user_id"));
-    let on: Option<i64> = sqlx::query_scalar("select disabled from users where id = ?").bind(user_id).fetch_optional(&mut *tx).await?;
-    if on.is_none_or(|disabled| disabled != 0) {
-        return Ok(None);
-    }
+    let account: Option<(i64, String)> = sqlx::query_as("select disabled, name from users where id = ?").bind(user_id).fetch_optional(&mut *tx).await?;
+    let Some((_, user_name)) = account.filter(|(disabled, _)| *disabled == 0) else { return Ok(None) };
     let expired: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select coalesce(last_seen_at, issued_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{EXPIRE_DAYS} days') from intercom_devices where id = ?"
     )))
@@ -176,7 +176,7 @@ pub async fn authenticate(pool: &SqlitePool, credential: &Value) -> Result<Optio
         sqlx::query(sqlx::AssertSqlSafe(format!("update devices set last_seen = {NOW} where id = ?"))).bind(core).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(Some(Authenticated { device_id: id, user_id, name: row.get("name"), fresh }))
+    Ok(Some(Authenticated { device_id: id, user_id, name: row.get("name"), user_name, fresh }))
 }
 
 /// Rename a phone; `user_id` limits it to that user's own.
@@ -311,4 +311,26 @@ pub async fn set_choice(pool: &SqlitePool, user_id: i64, channel_id: i64, talk_s
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// What a user may do on a channel, with whether they have Talk selected there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rights {
+    pub can_talk: bool,
+    pub can_listen: bool,
+    pub priority: i64,
+    pub talk_selected: bool,
+}
+
+/// A user's rights on a channel (`None` when not a member).
+pub async fn rights(pool: &SqlitePool, user_id: i64, channel_id: i64) -> Result<Option<Rights>> {
+    let row = sqlx::query(
+        "select m.can_talk, m.can_listen, m.priority, coalesce(u.talk_selected, 0) as talk_selected from intercom_channel_members m \
+         left join intercom_user_choices u on u.channel_id = m.channel_id and u.user_id = m.user_id where m.user_id = ? and m.channel_id = ?",
+    )
+    .bind(user_id)
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| Rights { can_talk: r.get::<i64, _>("can_talk") != 0, can_listen: r.get::<i64, _>("can_listen") != 0, priority: r.get("priority"), talk_selected: r.get::<i64, _>("talk_selected") != 0 }))
 }

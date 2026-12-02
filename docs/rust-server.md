@@ -113,9 +113,25 @@ person's choices, the production label, the connection log with its CSV export a
 bytes, rotated after 30 days with ten minutes of grace, expired after 30 unused days, each a part of a core device and offered to the phones list as
 `devices.part.intercom`), the thresholds and the settings. Its tables are Python's migrations, recorded under the namespace `intercom`.
 
-The server mounts it only with `RELAY_RUST_INTERCOM` set. Still in the app, and so not yet reachable through the Rust routes: the phone socket and
-presence, talk leases, the supervised livekit-server with its signalling proxy and webhook, the watchdog's cards, the live page, and the plan label on the
-production page. `intercom_remote` (the LiveKit bridge and TURN relay-only rule) is not started. `remote_access` landed in #704.
+The second slice adds the phone socket and the rooms. `GET /intercom/ws` is the phone's websocket: one task owns each socket and everything else
+reaches it through a queue (`presence.rs`), so a sign-out, a replaced phone or a rate limit can close it from anywhere. A phone says hello with its
+credential (a bad one, or ten bad ones a minute from one address, is closed 4401 or 4429; a second socket for the same phone closes the first with 4409;
+a sign-out closes it 4403), is welcomed with its channels and who is talking, and then sends `ping`, `choice`, `token`, `talk.request`, `talk.release`,
+`talk.beat` and `stats`. Talk leases are decided in `arbiter.rs`: one lock around a synchronous decision (Pre-empt, Party line, One at a time; a
+heartbeat that stops for 6 s ends a lease; a latch warns 5 s before its limit; 10 requests a second per phone) and the effects (sending to phones,
+muting in LiveKit, the log, telling listeners) awaited after it. Rooms are `rooms.rs` and `livekit.rs`: one LiveKit room per channel, a token that cannot
+publish at join, a phone with Talk selected is "armed" (it publishes at once, muted) and a lease only unmutes it, and a 0.3 s watch re-mutes any track
+that is open without a lease. The API key pair is `state_dir/livekit/keys.json`, its secret sealed with `core.secrets`. LiveKit's room service is
+reached through `Host::net()` on 127.0.0.1:7880 under the traffic class `intercom`; **traffic to loopback is never held to a missing network port or
+pinned to one** (`relay-server/src/net/netsock.rs`), because no port carries it.
+
+The server mounts it only with `RELAY_RUST_INTERCOM` set. Still in the app, and so not yet reachable through the Rust routes: the `/intercom/rtc`
+signalling proxy and the LiveKit webhook (`Rooms::event` is ready for it), the supervised livekit-server, the watchdog's cards, the live page, and the
+plan label on the production page. `intercom_remote` (the LiveKit bridge and TURN relay-only rule) is not started. `remote_access` landed in #704.
+
+**Not run against real phones or a real LiveKit from this Mac.** The tests are `tests/arbiter.rs` (the real arbiter, a clock the test moves),
+`tests/rooms.rs` (the real `Rooms` against a stand-in room service that checks each call's signed token and keeps rooms, phones and tracks) and
+`tests/live.rs` (a websocket client over TCP to the module's router, with the stand-in behind it).
 
 ### Admin pages (#719)
 

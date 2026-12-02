@@ -409,3 +409,62 @@ pub async fn gear_list(pool: &SqlitePool) -> Result<Value> {
         rows.iter().map(|r| json!({"key": format!("ch{}", r.get::<i64, _>("id")), "kind": "talk", "direction": "source", "number": r.get::<i64, _>("id"), "gear_name": r.get::<String, _>("name")})).collect();
     Ok(json!({"channels": [{"items": items}]}))
 }
+
+// ---------------------------------------------------------------------------------------------------------- what the live side reads
+
+/// How a channel works, as the talk leases need it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub mode: String,
+    pub max_talkers: i64,
+    pub latch_seconds: i64,
+}
+
+pub async fn channel(pool: &SqlitePool, id: i64) -> Result<Option<ChannelInfo>> {
+    let row = sqlx::query("select mode, max_talkers, latch_seconds from intercom_channels where id = ?").bind(id).fetch_optional(pool).await?;
+    Ok(row.map(|r| ChannelInfo { mode: r.get("mode"), max_talkers: r.get("max_talkers"), latch_seconds: r.get("latch_seconds") }))
+}
+
+pub async fn channel_ids(pool: &SqlitePool) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar("select id from intercom_channels order by sort, id").fetch_all(pool).await?)
+}
+
+/// A channel's members: `(user id, can talk, can listen)`.
+pub async fn members(pool: &SqlitePool, channel_id: i64) -> Result<Vec<(i64, bool, bool)>> {
+    let rows = sqlx::query("select user_id, can_talk, can_listen from intercom_channel_members where channel_id = ? order by priority, user_id").bind(channel_id).fetch_all(pool).await?;
+    Ok(rows.iter().map(|r| (r.get("user_id"), r.get::<i64, _>("can_talk") != 0, r.get::<i64, _>("can_listen") != 0)).collect())
+}
+
+/// A phone connected: one `intercom_sessions` row and a log line. Returns the session id.
+pub async fn open_session(pool: &SqlitePool, device_id: i64, user_id: i64, via: &str) -> Result<i64> {
+    let mut tx = pool.begin().await?;
+    let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("insert into intercom_sessions (device_id, user_id, via, started_at) values (?, ?, ?, {NOW}) returning id")))
+        .bind(device_id)
+        .bind(user_id)
+        .bind(via)
+        .fetch_one(&mut *tx)
+        .await?;
+    log_event(&mut tx, "device_connected", Some(user_id), Some(device_id), None, None, &json!({})).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// The phone's socket closed: the session ends with its reason, and the log says so unless the phone was signed out meanwhile.
+pub async fn close_session(pool: &SqlitePool, session_id: i64, device_id: i64, user_id: i64, reason: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("update intercom_sessions set ended_at = {NOW}, end_reason = ? where id = ?"))).bind(reason).bind(session_id).execute(&mut *tx).await?;
+    let there: i64 = sqlx::query_scalar("select count(*) from intercom_devices where id = ?").bind(device_id).fetch_one(&mut *tx).await?;
+    if there > 0 {
+        log_event(&mut tx, "device_disconnected", Some(user_id), Some(device_id), None, None, &json!({"reason": reason})).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// One line in the log from the live side (a talk lease preempted, a phone rate limited).
+pub async fn record(pool: &SqlitePool, kind: &str, user_id: i64, device_id: i64, channel_id: Option<i64>, detail: &Value) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    log_event(&mut tx, kind, Some(user_id), Some(device_id), channel_id, None, detail).await?;
+    tx.commit().await?;
+    Ok(())
+}

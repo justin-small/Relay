@@ -166,11 +166,16 @@ impl Router for RoutedNet {
     ) -> BoxFuture<'a, Result<TcpStream, RouteError>> {
         Box::pin(async move {
             let (r, p) = self.resolve(class);
-            require(&r)?;
             let addr = relay_core::net::resolve_v4(host, port).await?;
+            // Traffic to this computer never leaves a network port, so it is neither refused for a port that is down nor pinned to one
+            // (a socket bound to the LAN address cannot reach 127.0.0.1): a module's own media server is reached this way.
+            let local = addr.ip().is_loopback();
+            if !local {
+                require(&r)?;
+            }
             let refused = || RouteError::new(format!("The connection through {} could not be made.", name_of(&r, p.as_ref())));
             let sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).map_err(|_| refused())?;
-            if pinned(&r) {
+            if pinned(&r) && !local {
                 pin(&sock, &r, p.as_ref())?;
                 let local: Ipv4Addr = r.address.as_deref().and_then(|a| a.parse().ok()).ok_or_else(refused)?;
                 sock.bind(&SockAddr::from(SocketAddr::new(IpAddr::V4(local), 0))).map_err(|_| refused())?;
