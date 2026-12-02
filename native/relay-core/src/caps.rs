@@ -673,3 +673,43 @@ pub trait AlertEvents: Send + Sync + 'static {
     /// Every button and how its newest alert stands: `{"id", "name", "state", "from", "seen_on", "reply"}`, in the operator's order.
     fn buttons(&self) -> Vec<Value>;
 }
+
+// ------------------------------------------------------------------------------------------------------------ Parent paging (#681)
+/// Why a read or a write a module asked another module for did not work: a short `kind` the asker turns into its own fixed sentence, and the HTTP status
+/// when there was one. Never the other product's own text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// Planning Center: `auth`, `rate`, `network`, `http`. ProPresenter: `view_only`, `http`, `network`, `timeout`, `bad`, `invalid`.
+    pub kind: &'static str,
+    /// The HTTP status of a refusal, else 0.
+    pub status: u16,
+}
+
+/// `Arc<PlanCheckins>` provided as `plan.checkins` while Planning Center is on: a read of the connected account's Check-Ins (`plan.api`'s `client.get`
+/// for `/check-ins/...` paths in Python). The answer is the JSON:API document as Planning Center sent it.
+pub const PLAN_CHECKINS: &str = "plan.checkins";
+
+pub struct PlanCheckins(pub Arc<dyn CheckinsReads>);
+
+pub trait CheckinsReads: Send + Sync + 'static {
+    /// A token is saved (the module is on and connected).
+    fn connected(&self) -> bool;
+    /// `GET path?params`, for a path under `/check-ins/`; anything else is refused as `http`.
+    fn get(&self, path: String, params: Vec<(String, String)>) -> BoxFuture<'_, Result<Value, Failure>>;
+}
+
+/// `Arc<ProMessages>` provided as `propresenter.messages` while ProPresenter is on: the calls that read a message, write its text tokens and trigger or clear
+/// it (`propresenter.follower` and `propresenter.api` in Python). A path is ProPresenter's (`/v1/message/<name>`).
+pub const PRO_MESSAGES: &str = "propresenter.messages";
+
+pub struct ProMessages(pub Arc<dyn MessageCalls>);
+
+pub trait MessageCalls: Send + Sync + 'static {
+    /// ProPresenter's address is saved.
+    fn configured(&self) -> bool;
+    fn read(&self, path: String) -> BoxFuture<'_, Result<Value, Failure>>;
+    fn put(&self, path: String, body: Value) -> BoxFuture<'_, Result<Value, Failure>>;
+    fn post(&self, path: String, body: Option<Value>) -> BoxFuture<'_, Result<Value, Failure>>;
+    /// A GET that acts (`/v1/message/<name>/clear`).
+    fn action(&self, path: String) -> BoxFuture<'_, Result<Value, Failure>>;
+}

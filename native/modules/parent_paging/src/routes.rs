@@ -1,0 +1,400 @@
+//! Parent paging's routes (`routes.py`). Mounted by the registry, so each answers 404 while the module is off.
+//!
+//! The room pages (`/paging/<secret>`) need no sign-in: the secret in the link is the room's key. They list children's names, so they answer only on the
+//! operator (HTTPS) port (`panel_prefixes`) and never through the remote access tunnel, and a link an admin replaces stops working at once.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use relay_core::caps::{PagesCap, PAGES};
+use relay_core::gate::gate;
+use relay_core::Host;
+use serde_json::{json, Value};
+
+use crate::checkins::{self, Cache, Unavailable};
+use crate::pager::{self, Pager, Refused};
+use crate::settings::{self, MAX_ROOMS};
+use crate::web::{detail, object};
+use crate::KEY;
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub host: Host,
+    pub pager: Arc<Pager>,
+    pub cache: Arc<Cache>,
+}
+
+const NOT_FOUND: &str = "Not Found";
+
+fn error(message: &str, status: u16) -> Response {
+    (axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::BAD_GATEWAY), Json(json!({"error": message}))).into_response()
+}
+
+fn refused(r: &Refused) -> Response {
+    error(r.message, r.status)
+}
+
+fn unavailable(u: &Unavailable) -> Response {
+    error(u.0, 502)
+}
+
+fn epoch() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// A request that came in through the remote access tunnel (Cloudflare marks every one it forwards).
+pub fn via_tunnel(headers: &HeaderMap) -> bool {
+    ["cf-ray", "cf-connecting-ip", "cf-visitor"].iter().any(|h| headers.contains_key(*h))
+}
+
+impl Ctx {
+    fn settings(&self) -> Value {
+        self.pager.settings()
+    }
+
+    fn save(&self, s: &Value) -> bool {
+        self.host.replace_settings(KEY, s).is_ok()
+    }
+
+    /// The Check-Ins reads, or the sentence for why there are none.
+    fn reads(&self) -> Result<Arc<relay_core::caps::PlanCheckins>, Refused> {
+        checkins::reads(&self.host).filter(|r| r.0.connected()).ok_or(Refused::new("Planning Center is not set up. Save its application ID and secret first.", 409))
+    }
+
+    fn room_for(&self, secret: &str, headers: &HeaderMap) -> Option<Value> {
+        if via_tunnel(headers) {
+            return None;
+        }
+        let s = self.settings();
+        settings::room_by_secret(s["rooms"].as_array().map_or(&[][..], Vec::as_slice), secret).cloned()
+    }
+
+    fn status(&self) -> Value {
+        let s = self.settings();
+        let mode = s["mode"].as_str().unwrap_or("queue").to_owned();
+        let now = pager::now();
+        json!({
+            "settings": settings::public(&s),
+            "pages": self.pager.pages().iter().map(|p| Pager::view(p, now, &mode)).collect::<Vec<_>>(),
+            "on_screen": self.pager.codes(&mode),
+            "error": self.pager.error(),
+            "rev": self.pager.rev(),
+            "needs": self.needs(),
+        })
+    }
+
+    /// Planning Center and ProPresenter, by name, for each that is off.
+    pub fn needs(&self) -> Vec<&'static str> {
+        let mut off = Vec::new();
+        if checkins::reads(&self.host).is_none() {
+            off.push("Planning Center");
+        }
+        if self.host.using::<relay_core::caps::ProMessages>(relay_core::caps::PRO_MESSAGES).is_none() {
+            off.push("ProPresenter");
+        }
+        off
+    }
+}
+
+// ============================================================================ the room's page (no sign-in, the link's secret)
+fn not_found() -> Response {
+    detail(404, NOT_FOUND)
+}
+
+async fn room_page(State(c): State<Ctx>, Path(secret): Path<String>, req: Request) -> Response {
+    let Some(room) = c.room_for(&secret, req.headers()) else { return not_found() };
+    let Some(pages) = c.host.using::<PagesCap>(PAGES) else { return detail(503, "The pages are not available.") };
+    let mut r = pages.0.render("parent_paging/room.html", &json!({"room": settings::public_room(&room)}), 200);
+    let h = r.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    r
+}
+
+fn room_state(c: &Ctx, room: &Value, kids: &[Value], note: &str) -> Value {
+    let mode = c.settings()["mode"].as_str().unwrap_or("queue").to_owned();
+    let up = c.pager.for_room(room["id"].as_str().unwrap_or(""));
+    let now = pager::now();
+    let kids: Vec<Value> = kids
+        .iter()
+        .map(|k| {
+            let page = up.iter().find(|p| !p.kid.is_empty() && Some(p.kid.as_str()) == k["id"].as_str()).map_or("", |p| p.id.as_str());
+            json!({"id": k["id"], "name": k["name"], "code": k["code"], "page": page})
+        })
+        .collect();
+    json!({"room": room["name"], "mode": mode, "kids": kids, "pages": up.iter().map(|p| Pager::view(p, now, &mode)).collect::<Vec<_>>(), "note": note})
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn room_state_route(State(c): State<Ctx>, Path(secret): Path<String>, req: Request) -> Response {
+    let Some(room) = c.room_for(&secret, req.headers()) else { return not_found() };
+    let loc = room["location_id"].as_str().unwrap_or("").to_owned();
+    let read = match c.reads() {
+        Ok(reads) => c.cache.kids(&*reads.0, &loc, epoch()).await.map_err(|u| u.0),
+        Err(r) => Err(r.message),
+    };
+    let body = match read {
+        Ok(kids) => room_state(&c, &room, &kids, ""),
+        Err(note) => room_state(&c, &room, &c.cache.known(&loc), note),
+    };
+    no_store(Json(body).into_response())
+}
+
+async fn room_send(State(c): State<Ctx>, Path(secret): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let Some(room) = c.room_for(&secret, &parts.headers) else { return not_found() };
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let kid_id = match &payload["kid"] {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    // The code comes from Relay's own list for the room, never from the page: a link can only page a child who is checked in to its room.
+    let known = c.cache.known(room["location_id"].as_str().unwrap_or(""));
+    let Some(kid) = known.iter().find(|k| k["id"] == kid_id.as_str()) else {
+        return error("That child is not on this room's list any more. Refresh and try again.", 404);
+    };
+    match c.pager.page(&room, kid) {
+        Ok((page, fresh)) => {
+            if fresh {
+                c.host.record("parent_paging.page", &format!("Paged a parent from {}", room["name"].as_str().unwrap_or("")), &page.code).await;
+            }
+            c.pager.poke();
+            let mode = c.settings()["mode"].as_str().unwrap_or("queue").to_owned();
+            Json(json!({"ok": true, "page": Pager::view(&page, pager::now(), &mode)})).into_response()
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+async fn room_arrived(State(c): State<Ctx>, Path((secret, pid)): Path<(String, String)>, req: Request) -> Response {
+    let Some(room) = c.room_for(&secret, req.headers()) else { return not_found() };
+    match c.pager.end(&pid, room["id"].as_str()) {
+        Ok(_) => {
+            c.pager.poke();
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+// ================================================================================================================== admin
+async fn admin_state(State(c): State<Ctx>) -> Response {
+    Json(c.status()).into_response()
+}
+
+async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let s = c.settings();
+    let mut merged = s.clone();
+    for k in ["mode", "message", "token", "timeout_min"] {
+        if let Some(v) = payload.get(k) {
+            merged[k] = v.clone();
+        }
+    }
+    let merged = settings::clean_stored(&merged);
+    if !c.save(&merged) {
+        return detail(500, "The settings could not be saved.");
+    }
+    c.host.note(&parts, "parent_paging.settings", "Changed the parent paging setup", "", None).await;
+    if merged["mode"] != s["mode"] || merged["message"] != s["message"] || merged["token"] != s["token"] {
+        c.pager.force_if_sent(); // A different message or way: write it again.
+    }
+    c.pager.poke();
+    Json(c.status()).into_response()
+}
+
+async fn admin_locations(State(c): State<Ctx>) -> Response {
+    let reads = match c.reads() {
+        Ok(r) => r,
+        Err(r) => return refused(&r),
+    };
+    match checkins::locations(&*reads.0).await {
+        Ok(rows) => Json(json!({"locations": rows})).into_response(),
+        Err(u) => unavailable(&u),
+    }
+}
+
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+async fn admin_add_room(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let s = c.settings();
+    let rooms = s["rooms"].as_array().cloned().unwrap_or_default();
+    if rooms.len() >= MAX_ROOMS {
+        return error(&format!("At most {MAX_ROOMS} rooms can be set up."), 400);
+    }
+    let loc = text_of(&payload["location_id"]);
+    if !settings::is_location(&loc) {
+        return error("Choose a Check-Ins room.", 400);
+    }
+    let room = settings::new_room(&rooms, &text_of(&payload["name"]), &loc, &text_of(&payload["event"]));
+    let mut next = s.clone();
+    next["rooms"] = Value::Array(rooms.into_iter().chain([room.clone()]).collect());
+    if !c.save(&next) {
+        return detail(500, "The settings could not be saved.");
+    }
+    c.host.note(&parts, "parent_paging.room_add", "Added a parent paging room", room["name"].as_str().unwrap_or(""), None).await;
+    let mut out = c.status();
+    out["room"] = settings::public_room(&room);
+    Json(out).into_response()
+}
+
+/// Save the rooms with room `rid` changed (`Some`) or removed (`None`); the room as it was, or `None` when there is no such room.
+fn save_room(c: &Ctx, rid: &str, change: impl FnOnce(&Value) -> Option<Value>) -> Result<Value, Response> {
+    let s = c.settings();
+    let rooms = s["rooms"].as_array().cloned().unwrap_or_default();
+    let Some(old) = settings::room_by_id(&rooms, rid).cloned() else { return Err(not_found()) };
+    let new = change(&old);
+    let rooms: Vec<Value> = rooms.into_iter().filter_map(|r| if r["id"] == rid { new.clone() } else { Some(r) }).collect();
+    let mut next = s;
+    next["rooms"] = Value::Array(rooms);
+    if !c.save(&next) {
+        return Err(detail(500, "The settings could not be saved."));
+    }
+    Ok(old)
+}
+
+fn link_of(c: &Ctx, rid: &str, headers: &HeaderMap) -> Response {
+    let s = c.settings();
+    let Some(room) = settings::room_by_id(s["rooms"].as_array().map_or(&[][..], Vec::as_slice), rid) else { return not_found() };
+    // Built from the address the admin is using now: the operator (HTTPS) port, which is where the page answers.
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).filter(|h| !h.is_empty()).unwrap_or("localhost");
+    let path = format!("/paging/{}", room["secret"].as_str().unwrap_or(""));
+    Json(json!({"path": path, "url": format!("https://{host}{path}")})).into_response()
+}
+
+async fn admin_room_link(State(c): State<Ctx>, Path(rid): Path<String>, req: Request) -> Response {
+    link_of(&c, &rid, req.headers())
+}
+
+async fn admin_room_new_link(State(c): State<Ctx>, Path(rid): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let old = match save_room(&c, &rid, |r| {
+        let mut r = r.clone();
+        r["secret"] = json!(settings::token_secret());
+        Some(r)
+    }) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    c.host.note(&parts, "parent_paging.room_link", "Replaced a parent paging room's link", old["name"].as_str().unwrap_or(""), None).await;
+    link_of(&c, &rid, &parts.headers)
+}
+
+async fn admin_rename_room(State(c): State<Ctx>, Path(rid): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let name = settings::text(&payload["name"], 80);
+    if name.is_empty() {
+        return error("Give the room a name.", 400);
+    }
+    let old = match save_room(&c, &rid, |r| {
+        let mut r = r.clone();
+        r["name"] = json!(name);
+        Some(r)
+    }) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    c.host.note(&parts, "parent_paging.room_rename", "Renamed a parent paging room", old["name"].as_str().unwrap_or(""), None).await;
+    Json(c.status()).into_response()
+}
+
+async fn admin_delete_room(State(c): State<Ctx>, Path(rid): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let old = match save_room(&c, &rid, |_| None) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    c.pager.end_room(&rid);
+    c.pager.poke();
+    c.host.note(&parts, "parent_paging.room_delete", "Removed a parent paging room", old["name"].as_str().unwrap_or(""), None).await;
+    Json(c.status()).into_response()
+}
+
+async fn admin_show(State(c): State<Ctx>, Path(pid): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    match c.pager.show(&pid) {
+        Ok(page) => {
+            c.host.note(&parts, "parent_paging.show", "Showed a parent page", &page.code, None).await;
+            c.pager.poke();
+            Json(c.status()).into_response()
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+async fn admin_clear(State(c): State<Ctx>, Path(pid): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    match c.pager.end(&pid, None) {
+        Ok(_) => {
+            c.host.note(&parts, "parent_paging.clear", "Cleared a parent page", "", None).await;
+            c.pager.poke();
+            Json(c.status()).into_response()
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+async fn admin_clear_all(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let n = c.pager.end_all();
+    c.host.note(&parts, "parent_paging.clear_all", "Cleared every parent page", "", Some(json!({"pages": n}))).await;
+    c.pager.poke();
+    Json(c.status()).into_response()
+}
+
+pub fn router(c: Ctx) -> Router {
+    let h = c.host.clone();
+    let view = |r| gate(&h, "parent_paging.view", r);
+    let control = |r| gate(&h, "parent_paging.control", r);
+    let manage = |r| gate(&h, "parent_paging.manage", r);
+    let a = "/api/admin/parent-paging";
+    Router::new()
+        .route("/paging/{secret}", get(room_page))
+        .route("/paging/{secret}/state", get(room_state_route))
+        .route("/paging/{secret}/page", post(room_send))
+        .route("/paging/{secret}/arrived/{pid}", post(room_arrived))
+        .route(a, view(get(admin_state)))
+        .route(&format!("{a}/settings"), manage(put(admin_settings)))
+        .route(&format!("{a}/locations"), manage(get(admin_locations)))
+        .route(&format!("{a}/rooms"), manage(post(admin_add_room)))
+        .route(&format!("{a}/rooms/{{rid}}"), manage(put(admin_rename_room)).merge(manage(delete(admin_delete_room))))
+        .route(&format!("{a}/rooms/{{rid}}/link"), manage(get(admin_room_link)))
+        .route(&format!("{a}/rooms/{{rid}}/new-link"), manage(post(admin_room_new_link)))
+        .route(&format!("{a}/pages/{{pid}}/show"), control(post(admin_show)))
+        .route(&format!("{a}/pages/{{pid}}/clear"), control(post(admin_clear)))
+        .route(&format!("{a}/pages/clear"), control(post(admin_clear_all)))
+        .with_state(c)
+}

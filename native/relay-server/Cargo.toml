@@ -34,6 +34,7 @@ relay-module-lighting = { path = "../modules/lighting" }
 relay-module-unifi = { path = "../modules/unifi" }
 relay-module-youtube = { path = "../modules/youtube" }
 relay-module-alert_events = { path = "../modules/alert_events" }
+relay-module-parent_paging = { path = "../modules/parent_paging" }
 relay-module-crew = { path = "../modules/crew" }
 relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }

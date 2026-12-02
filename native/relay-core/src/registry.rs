@@ -305,6 +305,11 @@ impl Registry {
         self.active().flat_map(|m| m.panel_prefixes().iter().copied()).collect()
     }
 
+    /// Every path prefix a module answers on the HTTPS operator port only, whether the module is on or not (the server's port gate is made once).
+    pub fn all_panel_prefixes(&self) -> Vec<String> {
+        self.modules.iter().flat_map(|m| m.panel_prefixes().iter().map(|p| (*p).to_owned())).collect()
+    }
+
     /// The page paths of the modules that are on that may use the location (`geolocation_pages`).
     pub fn geolocation_pages(&self) -> Vec<&'static str> {
         self.active().flat_map(|m| m.geolocation_pages().iter().copied()).collect()

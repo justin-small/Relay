@@ -3227,6 +3227,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-parent_paging"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "http-body-util",
+ "jiff",
+ "quickcheck",
+ "relay-core",
+ "ring",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-planning_center"
 version = "0.1.0"
 dependencies = [
@@ -3460,6 +3477,7 @@ dependencies = [
  "relay-module-lighting",
  "relay-module-ndi",
  "relay-module-obs",
+ "relay-module-parent_paging",
  "relay-module-planning_center",
  "relay-module-propresenter",
  "relay-module-reaper",

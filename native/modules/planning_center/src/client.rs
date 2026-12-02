@@ -156,6 +156,8 @@ pub enum Op {
     Channels,
     Episodes { channel: String },
     SetEpisodeVideo { episode: String, url: String },
+    /// A read under `/check-ins/` for another module (parent paging, #681): the path and its query, answered as Planning Center sent it.
+    CheckinsGet { path: String, params: Vec<(String, String)> },
 }
 
 /// A downloaded file arriving in chunks; the last item is an error when the file is too large or the connection dropped.
@@ -870,6 +872,15 @@ impl Services for Client {
                 Op::Channels => self.channels().await,
                 Op::Episodes { channel } => self.episodes(&channel).await,
                 Op::SetEpisodeVideo { episode, url } => self.set_episode_video(&episode, &url).await,
+                Op::CheckinsGet { path, params } => {
+                    // Only Check-Ins, and only a plain path: nothing a caller sends can reach another part of the account.
+                    let plain = path.starts_with("/check-ins/") && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-')) && !path.contains("//");
+                    if !plain {
+                        return Err(PcError::new(Kind::Http, "That is not a Check-Ins path."));
+                    }
+                    let params: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    self.get(&path, &params).await
+                }
             }
         })
     }
