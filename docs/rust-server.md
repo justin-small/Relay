@@ -1060,3 +1060,33 @@ app's own module keeps the job. It listens while it is on and stops listening wh
 
 Two small differences from Python: the webhook body is compact JSON (no space after `:` and `,`), and a redirect from the webhook is not followed. `tests/test_alert_events_live.py`
 is the black-box half of `tests/test_alert_events.py` against the Rust server; the rest of that script (the listener on the app's own `Alerts`) stays until the app is removed (#665).
+
+### Parent paging (#681)
+
+`native/modules/parent_paging` (`relay-module-parent_paging`) is `app/modules/parent_paging`: a kids worker taps a child on their room's page (`/paging/<secret>`, no sign-in, the link is the key)
+and the child's Check-Ins security code goes to a ProPresenter message, never the child's name. It depends on `relay-core` only. The settings (`parent_paging`: `mode`, `message`, `token`,
+`timeout_min`, `rooms`) are Python's, so an existing `config.json` loads unchanged; the admin page, its script and style, the room page's template and the three permissions are Python's, unchanged.
+
+| Python | Rust (`modules/parent_paging/src/`) |
+|---|---|
+| `paging.py` `clean_stored`, `clean_room`, `new_room`, `room_by_secret` | `settings.rs` (a link's secret is compared without stopping at the first difference) |
+| `checkins.py` | `checkins.rs`: the rooms and a room's kids, `Cache` of 20 seconds that keeps the last good list when a read fails |
+| `paging.py` `Pager`, `with_token`, `_pp_refusal` | `pager.rs`: the pages in memory, one write to ProPresenter at a time, a fixed sentence for each way it fails |
+| the worker (`start`, a round every 5 seconds or when poked) | `lib.rs`: one task that expires pages and syncs; `stop` ends every page |
+| `routes.py` | `routes.rs`: `/api/admin/parent-paging/...` and `/paging/<secret>/...` |
+
+What it needed from core and the other modules, by name, so none imports another:
+
+| Capability | Offered by | What for |
+|---|---|---|
+| `plan.checkins` (`PlanCheckins`: `connected`, `get(path, params)`) | Planning Center while it is on | the Check-Ins reads, under the saved token; only plain `/check-ins/...` paths are reachable |
+| `propresenter.messages` (`ProMessages`: `read`, `put`, `post`, `action`) | ProPresenter while it is on | read a message, write its token, trigger and clear it; only `/v1/message/...` is reachable, and view-only mode refuses a write before it leaves |
+| `Registry::all_panel_prefixes` | the server | `/paging` is answered on the HTTPS operator port only: the server's port gate now adds every module's `panel_prefixes` to the app's |
+
+A failure crosses a capability as a short kind and status (`Failure`), and the module turns it into its own fixed sentence. The room page also answers 404 through the remote access tunnel
+(Cloudflare's headers) and for a link an admin has replaced. Mounted always, like YouTube: both capabilities are asked at the moment of need, so with Planning Center or ProPresenter off nothing is
+paged and the module's health says which is off.
+
+Differences from Python: the health sentence for rooms and pages is made once per count; the audit entry for a page has no `detail` (`Host::record` takes none); the module `test` button is not in the trait yet.
+`tests/test_parent_paging_live.py` is the black-box half of `tests/test_parent_paging.py` against the Rust server (Planning Center and ProPresenter cannot be reached from a test, so the page reaching ProPresenter is
+covered by the crate's tests and `propresenter/tests/messages.rs`).

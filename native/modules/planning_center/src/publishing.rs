@@ -2,12 +2,12 @@
 //! (the YouTube module reads plans to schedule its live streams and writes each stream's link into an episode, #411/#673). Every call builds the
 //! client for the token saved now, so a token saved or removed is used at once, and an error is Planning Center's fixed sentence, never its reply.
 
-use relay_core::caps::PlanServices;
+use relay_core::caps::{CheckinsReads, Failure, PlanServices};
 use relay_core::future::BoxFuture;
 use relay_core::Host;
 use serde_json::Value;
 
-use crate::client::{Op, PcError};
+use crate::client::{Kind, Op, PcError};
 use crate::follower::MakeClient;
 use crate::{plan, settings, KEY};
 
@@ -58,5 +58,23 @@ impl PlanServices for Publishing {
 
     fn set_episode_video(&self, episode_id: String, video_url: String) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move { self.call(Op::SetEpisodeVideo { episode: episode_id, url: video_url }).await })
+    }
+}
+
+/// The Check-Ins reads that parent paging asks for (`plan.checkins`, #681): the same client and the token saved now, and a failure as a short kind and
+/// status for the asker's own sentence, never Planning Center's reply.
+impl CheckinsReads for Publishing {
+    fn connected(&self) -> bool {
+        PlanServices::connected(self)
+    }
+
+    fn get(&self, path: String, params: Vec<(String, String)>) -> BoxFuture<'_, Result<Value, Failure>> {
+        Box::pin(async move {
+            let Some(client) = (self.make)(&self.saved()) else { return Err(Failure { kind: "off", status: 0 }) };
+            client.call(Op::CheckinsGet { path, params }).await.map_err(|e: PcError| {
+                tracing::warn!("planning center: {}", e.detail());
+                Failure { kind: match e.kind { Kind::Auth => "auth", Kind::Rate => "rate", Kind::Network => "network", Kind::Http => "http" }, status: e.status.unwrap_or(0) }
+            })
+        })
     }
 }

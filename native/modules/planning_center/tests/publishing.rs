@@ -150,3 +150,29 @@ async fn the_capability_uses_the_token_saved_now_and_answers_in_fixed_sentences(
     let err = api.0.episodes("1/../x".into()).await.unwrap_err();
     assert_eq!(err, "Planning Center sent something Relay could not read.", "a fixed sentence, never the detail");
 }
+
+#[tokio::test]
+async fn check_ins_reads_use_the_saved_token_and_reach_only_check_ins() {
+    use relay_core::caps::{PlanCheckins, PLAN_CHECKINS};
+    let (base, seen) = fake().await;
+    let store = Arc::new(Store(Mutex::new(json!({}))));
+    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let make: MakeClient = Arc::new(move |s: &Value| {
+        let (id, secret) = (s["app_id"].as_str()?, s["secret"].as_str()?);
+        (!id.is_empty() && !secret.is_empty()).then(|| Arc::new(Client::new(Net::unrouted(), id, secret).with_base(&base)) as Arc<dyn Services>)
+    });
+    host.provide("planning_center", PLAN_CHECKINS, Arc::new(PlanCheckins(Arc::new(Publishing::new(host.clone(), make)))));
+    let reads = host.using::<PlanCheckins>(PLAN_CHECKINS).expect("offered");
+    assert!(!reads.0.connected());
+    assert_eq!(reads.0.get("/check-ins/v2/events".into(), vec![]).await.unwrap_err().kind, "off", "no token: off");
+    *store.0.lock().unwrap() = json!({"app_id": "id", "secret": "secret"});
+    assert!(reads.0.connected());
+    let doc = reads.0.get("/check-ins/v2/events".into(), vec![("filter".into(), "not_archived".into())]).await.unwrap();
+    assert_eq!(doc, json!({"data": []}));
+    assert!(seen.lock().unwrap().iter().any(|r| r.0 == "GET" && r.1.starts_with("/check-ins/v2/events?") && r.1.contains("filter=not_archived")), "the read went out with its query");
+    let before = seen.lock().unwrap().len();
+    for path in ["/services/v2/service_types", "/check-ins/../services/v2", "/check-ins/v2//events", "/check-ins/v2/events?x=1", "check-ins/v2/events"] {
+        assert_eq!(reads.0.get(path.into(), vec![]).await.unwrap_err().kind, "http", "{path}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), before, "nothing but Check-Ins is ever asked");
+}

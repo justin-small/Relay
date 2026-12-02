@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
-use relay_core::caps::{PlanApi, PLAN_API, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{PlanApi, PlanCheckins, PLAN_API, PLAN_CHECKINS, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
@@ -206,6 +206,8 @@ impl Module for PlanningCenter {
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
             // The connected account's plans and Publishing, for the YouTube module's scheduled streams (#673).
             host.provide(MANIFEST.id, PLAN_API, Arc::new(PlanApi(Arc::new(publishing::Publishing::new(host.clone(), Arc::clone(&p.ctx.make_client))))));
+            // Check-Ins reads for parent paging (#681), under the same token.
+            host.provide(MANIFEST.id, PLAN_CHECKINS, Arc::new(PlanCheckins(Arc::new(publishing::Publishing::new(host.clone(), Arc::clone(&p.ctx.make_client))))));
             // What ProPresenter says of itself (which plan item it has up) changed: the Service feed is sent again.
             let feed = Arc::clone(&p.ctx.feed);
             host.listen(MANIFEST.id, FEED_REFRESH, Arc::new(move |_: &str| feed.refresh()));

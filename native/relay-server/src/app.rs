@@ -322,10 +322,17 @@ impl App {
         }
         let mut listener_prefixes = plan.listener_prefixes.clone();
         listener_prefixes.extend(registry.listener_prefixes());
+        // The Rust modules' own panel-only prefixes join the app's (`/paging`: a room page lists children's names).
+        let mut panel_prefixes = plan.panel_prefixes.clone();
+        for p in registry.all_panel_prefixes() {
+            if !panel_prefixes.contains(&p) {
+                panel_prefixes.push(p);
+            }
+        }
         let server = Arc::new(
             Server::new(routes, upstream)
                 .with_hardening(Arc::clone(&hard))
-                .with_prefixes(Prefixes { listener: listener_prefixes, panel: plan.panel_prefixes.clone() })
+                .with_prefixes(Prefixes { listener: listener_prefixes, panel: panel_prefixes })
                 .with_tls(panel.server_config()),
         );
 

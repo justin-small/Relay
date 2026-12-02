@@ -17,6 +17,7 @@ pub mod discover;
 pub mod feeds;
 pub mod follower;
 pub mod lobby;
+pub mod messages;
 pub mod pclink;
 pub mod plmatch;
 pub mod ppfile;
@@ -38,7 +39,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
-use relay_core::caps::{BoardFollow, BOARD_FOLLOW, FeedExtra, ProOffers, FEED_EXTRA, PLAN_CHANGED, SignageLayer, ALERT_STAGE, PANEL_TIMERS_CHANGED, PRO_OFFERS, SIGNAGE_LAYER};
+use relay_core::caps::{BoardFollow, BOARD_FOLLOW, ProMessages, PRO_MESSAGES, FeedExtra, ProOffers, FEED_EXTRA, PLAN_CHANGED, SignageLayer, ALERT_STAGE, PANEL_TIMERS_CHANGED, PRO_OFFERS, SIGNAGE_LAYER};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -289,6 +290,8 @@ impl Module for ProPresenter {
         Box::pin(async move {
             let Some(p) = self.parts.get() else { return Ok(()) };
             let c = &p.ctx;
+            // The message calls parent paging makes (#681), while this module is on.
+            host.provide(MANIFEST.id, PRO_MESSAGES, Arc::new(ProMessages(Arc::new(messages::Messages::new(Arc::clone(&c.follower))))));
             // What a panel's menu may offer, asked for by name while this module is on.
             host.provide(MANIFEST.id, PRO_OFFERS, Arc::new(offers(&c.follower)));
             // What a board page set to follow ProPresenter reads: the presentation up now, the slide's group and label, and names to pick from.
