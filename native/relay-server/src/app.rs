@@ -309,6 +309,17 @@ impl App {
                             let (engine, scheduler) = (Arc::clone(&api.captions), Arc::clone(&api.scheduler));
                             host.provide("core", relay_core::caps::STREAM_RUNNING, Arc::new(relay_core::caps::StreamRunningCap(Box::new(move || engine.running()))));
                             host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(move || scheduler.window_open()))));
+                            // Talkback transcribes a lane of the bus on a session of its own, through the captions' backends.
+                            host.provide(
+                                "core",
+                                relay_core::caps::TRANSCRIPTION,
+                                Arc::new(relay_core::caps::TranscriptionCap(Arc::new(crate::modcaps::TranscriptionForModules::new(
+                                    Arc::clone(&audio.bus),
+                                    Arc::clone(&api.settings),
+                                    Arc::clone(&api.captions),
+                                    Arc::new(relay_captions::net::WebSockets::new(host.net().clone())),
+                                )))),
+                            );
                             routes = routes.merge(crate::captions::routes(api));
                         }
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),

@@ -1,0 +1,143 @@
+//! Talkback (`app/modules/talkback`, #93; ported in #680): the crew's talkback mic, transcribed on a session of its own. A module (#157): switched on and off
+//! at run time; while off it adds no route, page or session.
+//!
+//! A bus lane carries the mic; this module listens to it through core's transcription seam (`core.transcription`,
+//! [`relay_core::caps::Transcription`]), keeps the text, and tells other modules about it (`talkback.lines`). It is separate from the caption feed: it starts and
+//! stops on its own, fails on its own, and its text never reaches the transcription or translation feeds, a recording or an export. It is billed as a second
+//! stream of audio seconds, shown next to the main feed's.
+
+// axum's `Response` is the error half of route helpers: the shape of the Python it ports.
+#![allow(clippy::result_large_err)]
+
+pub const KEY: &str = "talkback";
+
+pub mod routes;
+pub mod service;
+pub mod settings;
+pub mod web;
+
+use std::sync::OnceLock;
+
+use axum::Router;
+use relay_core::future::BoxFuture;
+use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
+use serde_json::Value;
+
+use crate::routes::Ctx;
+use crate::service::Service;
+
+pub const MANIFEST: Manifest = Manifest {
+    id: "talkback",
+    name: "Talkback",
+    version: "1.0.0",
+    summary: "Transcribes the crew's talkback mic on a session of its own, apart from the caption feed.",
+    settings_key: KEY,
+    guide: "https://github.com/justin-small/relay#talkback",
+    uses: &[],
+    route_prefixes: &["/api/admin/talkback"],
+    renamed_from: "",
+    section: "Sound",
+};
+
+pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: "talkback.view", label: "See the talkback text and what it costs", group: "Talkback", min_role: "operator" },
+    Permission { id: "talkback.control", label: "Start, stop and restart talkback transcription", group: "Talkback", min_role: "operator" },
+    Permission { id: "talkback.manage", label: "Choose the talkback lane, backend and language", group: "Talkback", min_role: "admin" },
+];
+
+const PAGES: &[AdminPage] = &[AdminPage {
+    id: "talkback",
+    title: "Talkback",
+    template: "talkback.html",
+    icon: r#"<path d="M3 3h10v7H8l-3 3v-3H3z"/>"#,
+    permission: "",
+    tab_of: "",
+}];
+
+#[derive(Default)]
+pub struct Talkback {
+    ctx: OnceLock<Ctx>,
+}
+
+impl Talkback {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn service(&self) -> Option<&std::sync::Arc<Service>> {
+        self.ctx.get().map(|c| &c.service)
+    }
+}
+
+impl Module for Talkback {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+
+    fn defaults(&self) -> Value {
+        settings::defaults()
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        PERMISSIONS
+    }
+
+    fn clean(&self, raw: &Value) -> Value {
+        settings::clean_settings(raw)
+    }
+
+    fn admin_pages(&self) -> &'static [AdminPage] {
+        PAGES
+    }
+
+    fn admin_scripts(&self) -> &'static [&'static str] {
+        &["talkback.js"]
+    }
+
+    fn routes(&self) -> Router {
+        match self.ctx.get() {
+            Some(c) => routes::router(c.clone()),
+            None => Router::new(),
+        }
+    }
+
+    /// What a later screen needs to show the text: the newest lines, and a way to hear each new one.
+    fn attach(&self, host: &Host) {
+        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone()) };
+        ctx.service.provide();
+        let _ = self.ctx.set(ctx);
+    }
+
+    fn detach(&self, host: &Host) {
+        host.withdraw_all(MANIFEST.id);
+    }
+
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                c.service.bind();
+            }
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(c) = self.ctx.get() {
+                c.service.shutdown().await;
+            }
+        })
+    }
+
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move { self.ctx.get().map_or_else(|| serde_json::json!({"ok": false, "detail": "Not running."}), |c| c.service.test()) })
+    }
+
+    fn health(&self) -> Health {
+        self.ctx.get().map_or_else(Health::idle, |c| c.service.health())
+    }
+}

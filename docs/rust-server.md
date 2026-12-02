@@ -1148,3 +1148,28 @@ Differences from Python: the ProdMesh client starts its backoff again after a co
 range is not checked at the settings (it fails when it connects); the listener's error is the router's fixed sentence, as `netsock.failure` gave.
 `tests/test_sound_modules_live.py` is the black-box half of `tests/test_sound_modules.py` against the Rust server (a real UDP socket and a real WebSocket server stand in for the two products); the in-process script stays until
 the app is removed (#665). Multicast delivery is not tested end to end (CI runners have no multicast route); the crates' tests cover the unicast path and `relay-server/tests/netsock.rs` covers the group socket's binding.
+
+### Talkback (#680)
+
+`native/modules/talkback` (`relay-module-talkback`) is `app/modules/talkback`: the crew's talkback mic, transcribed on a session of its own, apart from the caption feed. It depends on `relay-core` only. The settings
+(`talkback`: `lane`, `backend`, `source_language`) are Python's, so an existing `config.json` loads unchanged; the admin page, its script and the three permissions are Python's, unchanged, and so are the routes' answers (a
+refusal is `{"error": ..., "key": ...}` with a 409).
+
+| Python | Rust |
+|---|---|
+| `service.py` `clean_settings` | `settings.rs` |
+| `TalkbackEngine` | `service.rs`: the ring of 200 lines, the listeners, the second stream of billed seconds kept across restarts, the same sentences, health and test |
+| `routes.py` | `routes.rs`: `GET /api/admin/talkback`, `PUT .../settings`, `POST .../start`, `.../stop`, `.../restart` |
+| `modules.provide("talkback.lines", ...)` | `core.caps::TALKBACK_LINES` (`TalkbackLines`: `recent`, `subscribe`) |
+
+What it needed from core, all new with this port:
+
+- **`core.transcription`** (`TranscriptionCap`: `demo`, `environment`, `main_billed`, `plan`, `open`, and a `Session` with `health`, `state`, `audio`, `backend`, `language`, `stop`): provided by the server while it runs the Rust captions
+  (`--rust-captions`, which need `--rust-audio`), from `modcaps::TranscriptionForModules`. A session opens a tap of its own on the lane (`TapCapture`), resolves the backend from the captions' registry (`Backends::resolve`, so a
+  module's own backend works too, and a missing key or an unknown backend is the captions' own sentence), and connects the same `Session` the captions use. Its text goes to the callbacks only: it never reaches the hub, so it
+  cannot reach the caption feeds, a recording or an export. The module is mounted only then; without it the app's own module keeps the job.
+
+Differences from Python: the audio bus being off is refused when the session opens (a tap on a bus that is off opens and hears nothing); the health detail for a failed session is the session's own sentence, as in Python.
+`tests/test_talkback_live.py` is the black-box half of `tests/test_talkback.py` against the Rust server (the refusals that come before a session, who may do what, the audit trail, the switch); the engine itself (text, cost,
+restarts, following the captions) is `native/modules/talkback/tests/talkback.rs`, and the seam on a real lane tap of the bus and a scripted socket is `native/relay-server/tests/transcription.rs`. The in-process script stays
+until the app is removed (#665).

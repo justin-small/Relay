@@ -1,0 +1,491 @@
+//! Talkback (`tests/test_talkback.py` ported): the settings, the refusals (no lane, no key, rehearsal, no lane to open), text arriving, the cost beside the main
+//! feed's, a restart, following the captions' backend and language, the lines other modules ask for, and the admin routes with the module on and off.
+//!
+//! The transcription service is a [`Transcription`] of this test's own, as a module registers a backend: it records what a session was asked to listen to and
+//! says what it is told to. Everything of Talkback's is real.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use axum::body::Body;
+use axum::http::request::Parts;
+use axum::http::{Method, Request, StatusCode};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use relay_core::caps::{Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, TALKBACK_LINES, TRANSCRIPTION};
+use relay_core::future::BoxFuture;
+use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
+use relay_module_talkback::service::{start_message, Refused};
+use relay_module_talkback::settings::clean_settings;
+use relay_module_talkback::Talkback;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const A: &str = "/api/admin/talkback";
+
+// ------------------------------------------------------------------ the settings
+#[test]
+fn cleans_settings() {
+    assert_eq!(clean_settings(&Value::Null), json!({"lane": 0, "backend": "", "source_language": ""}), "the defaults mean no lane, the captions' backend and language");
+    let lanes: Vec<i64> = [json!(0), json!(33), json!(-1), json!(true), json!("4"), json!(7), json!(3.0), json!(32)].iter().map(|n| clean_settings(&json!({"lane": n}))["lane"].as_i64().unwrap()).collect();
+    assert_eq!(lanes, [0, 0, 0, 0, 0, 7, 0, 32], "a lane outside 1 to 32 is no lane");
+    assert_eq!(clean_settings(&json!({"backend": " TbFake ", "source_language": "NOWHERE"})), json!({"lane": 0, "backend": "tbfake", "source_language": ""}), "a backend is kept lower case and a language only when it exists");
+    assert_eq!(clean_settings(&json!({"lane": 9, "junk": 1})), json!({"lane": 9, "backend": "", "source_language": ""}), "only what the module allows is kept");
+    assert_eq!(clean_settings(&json!({"backend": "x".repeat(60)}))["backend"].as_str().unwrap().len(), 40, "a backend is cut at 40");
+    assert_eq!(clean_settings(&json!({"source_language": "ENGLISH"}))["source_language"], json!("ENGLISH"));
+}
+
+// ------------------------------------------------------------------ what the module is given
+struct Store(Mutex<HashMap<String, Value>>);
+
+impl SettingsStore for Store {
+    fn read(&self, key: &str) -> Option<Value> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
+        let mut m = self.0.lock().unwrap();
+        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
+        for (k, v) in changes.as_object().into_iter().flatten() {
+            cur[k] = v.clone();
+        }
+        m.insert(key.to_owned(), cur);
+        Ok(())
+    }
+    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
+        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
+        Ok(())
+    }
+    fn add_secret(&self, _key: &str, _field: &str) {}
+}
+
+#[derive(Default)]
+struct Board {
+    notes: Mutex<Vec<(String, String)>>,
+    refuse: Mutex<Vec<&'static str>>,
+}
+
+impl Authorizer for Board {
+    fn require<'a>(&'a self, _r: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>> {
+        Box::pin(async move {
+            if self.refuse.lock().unwrap().contains(&permission) {
+                let mut r = Response::new(Body::empty());
+                *r.status_mut() = StatusCode::FORBIDDEN;
+                return Err(r);
+            }
+            Ok(())
+        })
+    }
+    fn note<'a>(&'a self, _r: &'a Parts, action: &'a str, _s: &'a str, target: &'a str, _d: Option<Value>) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.notes.lock().unwrap_or_else(PoisonError::into_inner).push((action.to_owned(), target.to_owned())) })
+    }
+    fn record<'a>(&'a self, _a: &'a str, _s: &'a str, _t: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A transcription backend that never leaves the machine: $1 a second, so cost is easy to read.
+struct FakeSession {
+    request_on_delta: relay_core::caps::OnText,
+    request_on_final: relay_core::caps::OnText,
+    backend: String,
+    language: String,
+    audio_s: Mutex<f64>,
+    reconnects: AtomicU64,
+    stopped: AtomicBool,
+}
+
+impl FakeSession {
+    fn say(&self, text: &str) {
+        (self.request_on_delta)(text);
+        (self.request_on_final)(text);
+    }
+    fn sent(&self, seconds: f64) {
+        *self.audio_s.lock().unwrap() += seconds;
+    }
+}
+
+impl Session for FakeSession {
+    fn health(&self) -> Value {
+        let s = *self.audio_s.lock().unwrap();
+        json!({"name": "talkback", "state": "connected", "reconnects": self.reconnects.load(Ordering::SeqCst), "audio_s": s, "price_per_hour": 3600.0, "cost_usd": s})
+    }
+    fn state(&self) -> (&'static str, Option<String>) {
+        ("connected", None)
+    }
+    fn audio(&self) -> Value {
+        json!({"running": !self.stopped.load(Ordering::SeqCst), "device": "Lane"})
+    }
+    fn backend(&self) -> Value {
+        json!({"id": self.backend, "label": "Fake", "warning": null, "price_per_hour": 3600.0})
+    }
+    fn language(&self) -> String {
+        self.language.clone()
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.stopped.store(true, Ordering::SeqCst) })
+    }
+}
+
+#[derive(Default)]
+struct Service {
+    demo: AtomicBool,
+    /// The key the chosen backend lacks, if any.
+    missing_key: Mutex<Option<&'static str>>,
+    /// Why the lane cannot be opened, if it cannot.
+    no_capture: Mutex<Option<String>>,
+    asked: Mutex<Vec<(usize, String, String)>>,
+    sessions: Mutex<Vec<Arc<FakeSession>>>,
+    main: Mutex<Value>,
+}
+
+impl Service {
+    fn last(&self) -> Arc<FakeSession> {
+        self.sessions.lock().unwrap().last().cloned().expect("a session was opened")
+    }
+}
+
+impl Transcription for Service {
+    fn demo(&self) -> bool {
+        self.demo.load(Ordering::SeqCst)
+    }
+    fn environment(&self) -> Value {
+        json!({"lanes": [{"lane": 3, "name": "Talkback"}, {"lane": 4, "name": "Room"}], "max_lane": 32, "bus_running": true,
+               "backends": [{"id": "tbfake", "label": "Fake", "available": true}, {"id": "tbkey", "label": "Keyed", "available": false}],
+               "main_backend": "scribe", "source_language": "ENGLISH"})
+    }
+    fn main_billed(&self) -> Value {
+        self.main.lock().unwrap().clone()
+    }
+    fn plan(&self, backend: &str, _language: &str) -> Result<Value, SessionRefused> {
+        match *self.missing_key.lock().unwrap() {
+            Some(key) => Err(SessionRefused { key, message: start_message(key).unwrap().to_owned() }),
+            None => Ok(json!({"label": "Fake", "warning": if backend == "tbkey" { json!("Keyed needs a key, so Fake is used.") } else { Value::Null }})),
+        }
+    }
+    fn open(&self, request: SessionRequest) -> BoxFuture<'_, Result<Arc<dyn Session>, SessionRefused>> {
+        Box::pin(async move {
+            if let Some(message) = self.no_capture.lock().unwrap().clone() {
+                return Err(SessionRefused { key: "capture", message });
+            }
+            self.asked.lock().unwrap().push((request.lane, request.backend.clone(), request.language.clone()));
+            let s = Arc::new(FakeSession {
+                request_on_delta: request.on_delta,
+                request_on_final: request.on_final,
+                backend: if request.backend.is_empty() { "scribe".to_owned() } else { request.backend },
+                language: if request.language.is_empty() { "ENGLISH".to_owned() } else { request.language },
+                audio_s: Mutex::new(0.0),
+                reconnects: AtomicU64::new(0),
+                stopped: AtomicBool::new(false),
+            });
+            self.sessions.lock().unwrap().push(Arc::clone(&s));
+            Ok(s as Arc<dyn Session>)
+        })
+    }
+}
+
+struct Rig {
+    module: Arc<Talkback>,
+    host: Host,
+    store: Arc<Store>,
+    board: Arc<Board>,
+    service: Arc<Service>,
+}
+
+fn rig() -> Rig {
+    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let board = Arc::new(Board::default());
+    host.set_authorizer(board.clone());
+    let service = Arc::new(Service { main: Mutex::new(json!({"running": false, "audio_s": 0.0, "cost_usd": null})), ..Service::default() });
+    host.provide("core", TRANSCRIPTION, Arc::new(TranscriptionCap(service.clone())));
+    let module = Arc::new(Talkback::new());
+    module.attach(&host);
+    Rig { module, host, store, board, service }
+}
+
+impl Rig {
+    async fn start_module(&self) {
+        self.module.start(self.host.clone(), json!({})).await.expect("start");
+    }
+    fn settings(&self, v: Value) {
+        self.store.replace("talkback", &v).unwrap();
+    }
+    fn engine(&self) -> &Arc<relay_module_talkback::service::Service> {
+        self.module.service().unwrap()
+    }
+    async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let req = Request::builder().method(method).uri(uri).header("content-type", "application/json").header("host", "relay.local:8443").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+        let res = self.module.routes().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+}
+
+fn refusal(r: Result<Value, Refused>) -> Option<&'static str> {
+    r.err().map(|e| e.key)
+}
+
+// ------------------------------------------------------------------ tests
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_cannot_go_ahead_says_why() {
+    let r = rig();
+    // before the module is on there is nothing to start
+    assert_eq!(refusal(r.engine().start().await), Some("no_loop"));
+    r.start_module().await;
+
+    assert_eq!(refusal(r.engine().start().await), Some("no_lane"), "no lane chosen: refused");
+    assert!(r.engine().status()["error"].as_str().unwrap().contains("lane"), "the sentence is shown in status");
+    r.settings(json!({"lane": 3, "backend": "tbkey"}));
+    *r.service.missing_key.lock().unwrap() = Some("no_vercel_key");
+    assert_eq!(refusal(r.engine().start().await), Some("no_vercel_key"), "a backend whose key is missing names it");
+    assert_eq!(r.engine().status()["error"], json!(start_message("no_vercel_key").unwrap()));
+
+    *r.service.missing_key.lock().unwrap() = None;
+    r.service.demo.store(true, Ordering::SeqCst);
+    assert_eq!(refusal(r.engine().start().await), Some("rehearsal"), "rehearsal mode refuses, like the main engine");
+    assert_eq!(r.engine().status()["error"], Value::Null, "and leaves no sticky error");
+    assert!(r.service.sessions.lock().unwrap().is_empty(), "and opened no session");
+    r.service.demo.store(false, Ordering::SeqCst);
+
+    *r.service.no_capture.lock().unwrap() = Some("The audio bus is not running.".to_owned());
+    let e = r.engine().start().await.unwrap_err();
+    assert_eq!((e.key, e.sentence()), ("capture", "The talkback lane could not be opened. Check the audio bus is on and a mic is patched to it."), "with the audio bus off it is the capture's own refusal");
+    assert_eq!(r.engine().status()["error"], json!("The audio bus is not running."));
+    assert_eq!(r.engine().status()["running"], json!(false), "a refused start leaves it stopped");
+    let h = r.module.health();
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Error, "The audio bus is not running."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn talkback_text_arrives_and_is_told_to_others() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = Arc::clone(&heard);
+    let lines = r.host.using::<TalkbackLines>(TALKBACK_LINES).expect("it offers its lines to other modules");
+    let leave = (lines.subscribe)(Box::new(move |e| sink.lock().unwrap().push(e.clone())));
+
+    let st = r.engine().start().await.unwrap();
+    assert_eq!((st["running"].clone(), st["lane"].clone(), st["backend"]["id"].clone()), (json!(true), json!(3), json!("tbfake")), "running on its lane and backend");
+    assert_eq!(r.service.asked.lock().unwrap().clone(), vec![(3, "tbfake".to_owned(), String::new())]);
+    let h = r.module.health();
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Ok, "Listening to the talkback mic"));
+
+    r.service.last().say("Camera two, tight on the pastor.");
+    let texts = |v: Vec<Value>| v.iter().map(|l| l["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(texts(r.engine().recent(50)), ["Camera two, tight on the pastor."], "the line is kept");
+    assert_eq!(heard.lock().unwrap().iter().map(|e| e["type"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["delta", "line"], "and told to listeners as a delta, then a line");
+    assert_eq!(heard.lock().unwrap()[1]["seq"], json!(1));
+    assert_eq!((lines.recent)(50)[0]["text"], json!("Camera two, tight on the pastor."), "the lines other modules ask for are the same ones");
+    assert!((lines.recent)(50)[0]["ts"].as_f64().unwrap() > 1.0e9, "with the time they were said");
+
+    // an empty line is not kept, and ends the open one
+    let before = heard.lock().unwrap().len();
+    r.service.last().say("   ");
+    assert_eq!(r.engine().recent(50).len(), 1);
+    assert_eq!(r.engine().status()["partial"], json!(""));
+    assert_eq!(heard.lock().unwrap().len(), before + 1, "only the delta is told");
+
+    // the open line grows, and is cut at the end
+    let s = r.service.last();
+    (s.request_on_delta)("one ");
+    (s.request_on_delta)("two");
+    assert_eq!(r.engine().status()["partial"], json!("one two"));
+    (s.request_on_delta)(&"é".repeat(2500));
+    assert_eq!(r.engine().status()["partial"].as_str().unwrap().chars().count(), 2000, "the newest 2000 characters");
+    (s.request_on_final)(&format!("  {}  ", "é".repeat(2500)));
+    assert_eq!(r.engine().recent(50).last().unwrap()["text"].as_str().unwrap().chars().count(), 2000, "a line is cut at 2000 characters");
+
+    // a listener that has left hears no more, and one that fails stops nothing
+    leave();
+    let n = heard.lock().unwrap().len();
+    s.say("After.");
+    assert_eq!(heard.lock().unwrap().len(), n, "a listener that left hears no more");
+    let _ = (lines.subscribe)(Box::new(|_| panic!("a listener's fault")));
+    s.say("Still here.");
+    assert_eq!(r.engine().recent(50).last().unwrap()["text"], json!("Still here."), "a failing listener never stops the session");
+
+    // the ring keeps 200 lines, the newest
+    for i in 0..210 {
+        s.say(&format!("line {i}"));
+    }
+    let all = r.engine().recent(1000);
+    assert_eq!((all.len(), all.last().unwrap()["text"].clone()), (200, json!("line 209")));
+    assert_eq!(r.engine().recent(0).len(), 1, "at least one is asked for");
+    assert!(all.windows(2).all(|w| w[0]["seq"].as_u64() < w[1]["seq"].as_u64()), "in order");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cost_restart_and_the_captions_beside_it() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    r.engine().start().await.unwrap();
+    let first = r.service.last();
+    first.sent(2.0);
+    *r.service.main.lock().unwrap() = json!({"running": true, "audio_s": 5.5, "cost_usd": 0.0006});
+    let st = r.engine().status();
+    assert_eq!(st["billed"], json!({"audio_s": 2.0, "cost_usd": 2.0}));
+    assert_eq!(st["main_billed"], json!({"running": true, "audio_s": 5.5, "cost_usd": 0.0006}), "status shows talkback's time beside the main feed's");
+    first.reconnects.store(1, Ordering::SeqCst);
+    assert_eq!(r.engine().status()["session"]["reconnects"], json!(1), "a reconnect is counted");
+
+    let st = r.engine().restart().await.unwrap();
+    assert_eq!(r.service.sessions.lock().unwrap().len(), 2, "a restart opens a new session");
+    assert!(first.stopped.load(Ordering::SeqCst), "and closes the old one");
+    assert_eq!((st["running"].clone(), st["billed"].clone()), (json!(true), json!({"audio_s": 2.0, "cost_usd": 2.0})), "and keeps what was billed so far");
+    r.service.last().sent(0.25);
+    assert_eq!(r.engine().status()["billed"], json!({"audio_s": 2.3, "cost_usd": 2.25}), "seconds to a tenth, cost to a hundredth of a cent");
+
+    let st = r.engine().stop().await;
+    assert_eq!((st["running"].clone(), st["session"].clone(), st["backend"].clone(), st["billed"]["audio_s"].clone()), (json!(false), Value::Null, Value::Null, json!(2.3)), "stopping keeps the billing");
+    assert_eq!(r.engine().restart().await.unwrap()["running"], json!(false), "restarting what is stopped does not start it");
+    let h = r.module.health();
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Idle, "Not running"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_a_price_has_no_cost() {
+    let r = rig();
+    r.start_module().await;
+    assert_eq!(r.engine().status()["billed"], json!({"audio_s": 0.0, "cost_usd": null}), "nothing streamed, no cost");
+    assert_eq!(r.engine().status()["audio"], json!({}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_follows_the_captions_until_told_otherwise() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3}));
+    let st = r.engine().start().await.unwrap();
+    assert_eq!((st["backend"]["id"].clone(), st["language"].clone()), (json!("scribe"), json!("ENGLISH")), "the captions' backend and language");
+    r.engine().stop().await;
+    r.settings(json!({"lane": 4, "backend": "tbkey", "source_language": "ENGLISH"}));
+    let st = r.engine().start().await.unwrap();
+    assert_eq!((st["backend"]["id"].clone(), st["language"].clone(), st["lane"].clone()), (json!("tbkey"), json!("ENGLISH"), json!(4)), "a backend of its own wins over the captions'");
+    assert_eq!(r.service.asked.lock().unwrap().last().cloned(), Some((4, "tbkey".to_owned(), "ENGLISH".to_owned())));
+    r.engine().stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connection_test_says_ready_or_why_not() {
+    let r = rig();
+    r.start_module().await;
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Pick the audio bus lane that carries the talkback mic."}));
+    r.settings(json!({"lane": 3, "backend": "tbkey"}));
+    assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Ready: lane 3 through Fake. Keyed needs a key, so Fake is used."}));
+    r.settings(json!({"lane": 3}));
+    assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Ready: lane 3 through Fake."}));
+    *r.service.missing_key.lock().unwrap() = Some("no_key");
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "No OpenAI API key set. Add one in the admin panel."}));
+    assert!(r.module.has_test());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_the_module_off_stops_it() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    r.engine().start().await.unwrap();
+    let session = r.service.last();
+    r.module.stop().await;
+    assert!(session.stopped.load(Ordering::SeqCst), "the session is closed");
+    assert_eq!(r.engine().status()["running"], json!(false), "nothing is left running");
+    assert_eq!(refusal(r.engine().start().await), Some("no_loop"), "and it does not start until it is on again");
+    r.module.detach(&r.host);
+    assert!(r.host.using::<TalkbackLines>(TALKBACK_LINES).is_none(), "the lines go with the module");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_routes() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    let (status, state) = r.send(Method::GET, A, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let keys: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["settings", "status", "lines", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language"]);
+    assert_eq!(state["settings"], json!({"lane": 3, "backend": "tbfake", "source_language": ""}));
+    assert_eq!((state["max_lane"].clone(), state["bus_running"].clone(), state["languages"].clone()), (json!(32), json!(true), json!([{"id": "ENGLISH", "label": "English"}])));
+    assert_eq!(state["lanes"][0], json!({"lane": 3, "name": "Talkback"}));
+    assert_eq!(state["status"]["running"], json!(false));
+    assert_eq!(state["status"]["lane"], json!(3), "stopped, it shows the lane it would use");
+
+    // start
+    let (status, state) = r.send(Method::POST, &format!("{A}/start"), None).await;
+    assert_eq!((status, state["status"]["running"].clone()), (StatusCode::OK, json!(true)));
+    r.service.last().say("Standby.");
+    assert_eq!(r.send(Method::GET, A, None).await.1["lines"][0]["text"], json!("Standby."), "the page lists the lines");
+
+    // a change while running restarts it
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"backend": 5}))).await, (StatusCode::BAD_REQUEST, json!({"error": "Pick a transcription backend from the list."})));
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(json!([1]))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.store.read("talkback"), Some(json!({"lane": 3, "backend": "tbfake"})), "a refused change saves nothing");
+    let (status, state) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lane": 4, "backend": " TbFake ", "junk": 1}))).await;
+    assert_eq!((status, state["settings"].clone(), state["status"]["lane"].clone()), (StatusCode::OK, json!({"lane": 4, "backend": "tbfake", "source_language": ""}), json!(4)));
+    assert_eq!(r.service.sessions.lock().unwrap().len(), 2, "a running session starts again on the new lane");
+    assert_eq!(r.store.read("talkback"), Some(json!({"lane": 4, "backend": "tbfake", "source_language": ""})));
+
+    // the restart can be refused
+    *r.service.missing_key.lock().unwrap() = Some("no_backend_key");
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lane": 5}))).await, (StatusCode::CONFLICT, json!({"error": "The transcription backend needs a key that is not set. Add it in the admin panel."})));
+    *r.service.missing_key.lock().unwrap() = None;
+    assert_eq!(r.send(Method::GET, A, None).await.1["status"]["running"], json!(false), "a restart that is refused leaves it stopped, with the sentence");
+    assert_eq!(r.send(Method::POST, &format!("{A}/restart"), None).await.1["status"]["running"], json!(false), "and a restart does not start what is stopped");
+    r.send(Method::POST, &format!("{A}/start"), None).await;
+
+    let (status, state) = r.send(Method::POST, &format!("{A}/restart"), None).await;
+    assert_eq!((status, state["status"]["running"].clone()), (StatusCode::OK, json!(true)));
+    let (status, state) = r.send(Method::POST, &format!("{A}/stop"), None).await;
+    assert_eq!((status, state["status"]["running"].clone()), (StatusCode::OK, json!(false)));
+
+    // a refused start says why, with its key
+    r.settings(json!({}));
+    assert_eq!(r.send(Method::POST, &format!("{A}/start"), None).await, (StatusCode::CONFLICT, json!({"error": "Pick the audio bus lane that carries the talkback mic.", "key": "no_lane"})));
+    r.settings(json!({"lane": 3}));
+    *r.service.no_capture.lock().unwrap() = Some("a device sentence".to_owned());
+    assert_eq!(r.send(Method::POST, &format!("{A}/start"), None).await, (StatusCode::CONFLICT, json!({"error": "The talkback lane could not be opened. Check the audio bus is on and a mic is patched to it.", "key": "capture"})), "a fixed sentence, never the device's own");
+
+    // who may do what
+    r.board.refuse.lock().unwrap().extend(["talkback.control", "talkback.manage"]);
+    assert_eq!(r.send(Method::POST, &format!("{A}/start"), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.send(Method::POST, &format!("{A}/stop"), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.send(Method::POST, &format!("{A}/restart"), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lane": 1}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.send(Method::GET, A, None).await.0, StatusCode::OK, "a viewer can look");
+    r.board.refuse.lock().unwrap().clear();
+
+    let notes = r.board.notes.lock().unwrap().clone();
+    assert_eq!(
+        notes,
+        [("talkback.start", ""), ("talkback.settings", "lane 4"), ("talkback.restart", ""), ("talkback.start", ""), ("talkback.restart", ""), ("talkback.stop", "")].map(|(a, t)| (a.to_owned(), t.to_owned())),
+        "each change is recorded, a refused one is not"
+    );
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_saves_no_lane_as_no_lane() {
+    let r = rig();
+    r.start_module().await;
+    let (status, state) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lane": 0}))).await;
+    assert_eq!((status, state["settings"]["lane"].clone()), (StatusCode::OK, json!(0)));
+    assert_eq!(r.board.notes.lock().unwrap().clone(), vec![("talkback.settings".to_owned(), "no lane".to_owned())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_transcription_seam_it_says_it_is_not_ready() {
+    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let host = Host::new(Shutdown::new()).with_store(store);
+    let module = Talkback::new();
+    module.attach(&host);
+    module.start(host.clone(), json!({})).await.unwrap();
+    let s = module.service().unwrap();
+    assert_eq!(refusal(s.start().await), Some("no_loop"));
+    let st = s.snapshot();
+    assert_eq!((st["lanes"].clone(), st["bus_running"].clone(), st["backends"].clone()), (json!([]), json!(false), json!([])), "the page lists nothing to pick from");
+    assert_eq!(module.test().await["ok"], json!(false));
+}
