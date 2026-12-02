@@ -1,0 +1,26 @@
+[package]
+name = "relay-module-tally_arbiter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Tally Arbiter (#244, ported in #672): follows a Tally Arbiter server's tally over Socket.IO and shows it on Relay's camera screens."
+
+[lib]
+name = "relay_module_tally_arbiter"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+http-body-util = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tracing = "0.1"
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }

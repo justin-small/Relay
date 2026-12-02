@@ -119,7 +119,7 @@ async fn health_says_what_to_do_and_an_alert_event_reaches_the_stage_display() {
     r.start().await;
     let f = Arc::clone(&r.ctx().follower);
     assert!(until(6.0, || f.is_up()).await);
-    assert_eq!((r.module.health().state, r.module.health().detail), (HealthState::Ok, "Connected"));
+    assert_eq!((r.module.health().state, r.module.health().detail.as_ref()), (HealthState::Ok, "Connected"));
     r.host.announce(ALERT_STAGE, &json!({"id": "a1", "text": "Nursery"}).to_string());
     assert!(until(6.0, || r.fake.lock().stage == "Nursery").await, "an alert on a stage button shows on the stage display");
     r.host.announce(ALERT_STAGE, "not json");

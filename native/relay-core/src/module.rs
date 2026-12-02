@@ -132,13 +132,17 @@ pub enum HealthState {
 #[derive(Clone, Debug)]
 pub struct Health {
     pub state: HealthState,
-    /// A fixed sentence the module wrote, never an error's text.
-    pub detail: &'static str,
+    /// A sentence the module wrote (a fixed one, or one with a count in it), never an error's text.
+    pub detail: std::borrow::Cow<'static, str>,
 }
 
 impl Health {
     pub const fn new(state: HealthState, detail: &'static str) -> Self {
-        Self { state, detail }
+        Self { state, detail: std::borrow::Cow::Borrowed(detail) }
+    }
+    /// With a sentence built at run time (a count). Still the module's own words, never an error's text.
+    pub fn owned(state: HealthState, detail: String) -> Self {
+        Self { state, detail: std::borrow::Cow::Owned(detail) }
     }
     pub const fn idle() -> Self {
         Self::new(HealthState::Idle, "")
@@ -463,4 +467,19 @@ pub trait Module: Send + Sync + 'static {
     fn health(&self) -> Health {
         Health::idle()
     }
+
+    /// True when the module has a connection test (`Module.test`): the server then answers `POST /api/admin/modules/<id>/test` for it. A module
+    /// without one leaves that route to the app, which answers for every module it holds.
+    fn has_test(&self) -> bool {
+        false
+    }
+
+    /// Test the connection with the saved settings: `{"ok": bool, "detail": str}`. Called only while the module is on.
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async { serde_json::json!({"ok": false, "detail": "This module has no connection test."}) })
+    }
+
+    /// The network port its traffic class (named like the module) goes out by now resolves differently: it went away, came back, changed address,
+    /// or the operator routed it elsewhere (`Module.network_changed`). Called only while the module is running; start work with tasks, do not block.
+    fn network_changed(&self) {}
 }

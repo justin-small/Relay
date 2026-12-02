@@ -4,7 +4,8 @@
 //! * [`text`] is the one-line cleaners every name and sentence goes through;
 //! * [`alerts`] is the alert and stage-message state machine, its settings rules and its wire frames;
 //! * [`panels`] is the registry of caption panels: check-ins, feeds, rotation, lock, firmware offers;
-//! * [`screens`] is the `screens`, `places` and `screen_keys` tables on `relay.db`.
+//! * [`screens`] is the `screens`, `places` and `screen_keys` tables on `relay.db`;
+//! * [`tally`] is the shared tally the switcher modules publish into and the tally screens read.
 //!
 //! Time is injected ([`Clock`]), so a test moves a clock instead of sleeping.
 
@@ -15,6 +16,7 @@ pub mod layout;
 pub mod panels;
 pub mod schedules;
 pub mod screens;
+pub mod tally;
 pub mod text;
 pub mod timewin;
 

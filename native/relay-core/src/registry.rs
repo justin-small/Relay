@@ -173,8 +173,21 @@ impl Registry {
             let id = module.manifest().id;
             let gated = module.routes().layer(middleware::from_fn_with_state((Arc::clone(self), id), require_enabled));
             app = app.merge(gated);
+            if module.has_test() {
+                let route = axum::routing::post(module_test).with_state((Arc::clone(self), id));
+                app = app.route(&format!("/api/admin/modules/{id}/test"), crate::gate::gate(&self.host, "modules.manage", route));
+            }
         }
         app
+    }
+
+    /// Tell a running module its network route changed (`Module.network_changed`). Nothing for one that is not running.
+    pub fn network_changed(&self, id: &str) {
+        if self.running(id) {
+            if let Some(m) = self.find(id) {
+                m.network_changed();
+            }
+        }
     }
 
     /// The feed `name` of whichever module owns it, while that module is on. `None` for an unknown feed, a module that is off, or one that refuses.
@@ -323,6 +336,16 @@ impl Registry {
     pub fn states(&self) -> BTreeMap<&'static str, (bool, bool)> {
         self.ids().into_iter().map(|id| (id, (self.enabled(id), self.running(id)))).collect()
     }
+}
+
+/// `POST /api/admin/modules/<id>/test`: the module's own connection test, as the app answers it (409 while the module is off).
+async fn module_test(State((registry, id)): State<(Arc<Registry>, &'static str)>) -> Response {
+    if !registry.enabled(id) {
+        return (axum::http::StatusCode::CONFLICT, axum::Json(json!({"ok": false, "detail": "Switch the module on first."}))).into_response();
+    }
+    let Some(module) = registry.find(id) else { return AppError::new(ErrorCode::NotFound).into_response() };
+    let got = module.test().await;
+    axum::Json(json!({"ok": got["ok"] == json!(true), "detail": got["detail"].as_str().unwrap_or("")})).into_response()
 }
 
 async fn require_enabled(State((registry, id)): State<(Arc<Registry>, &'static str)>, request: Request, next: Next) -> Response {

@@ -1090,3 +1090,32 @@ paged and the module's health says which is off.
 Differences from Python: the health sentence for rooms and pages is made once per count; the audit entry for a page has no `detail` (`Host::record` takes none); the module `test` button is not in the trait yet.
 `tests/test_parent_paging_live.py` is the black-box half of `tests/test_parent_paging.py` against the Rust server (Planning Center and ProPresenter cannot be reached from a test, so the page reaching ProPresenter is
 covered by the crate's tests and `propresenter/tests/messages.rs`).
+
+### Tally Arbiter (#672)
+
+`native/modules/tally_arbiter` (`relay-module-tally_arbiter`) is `app/modules/tally_arbiter`: it joins a Tally Arbiter server as a listener client, the way a tally light does (no login),
+and shows the tally it serves (ATEM, OBS, vMix and others) on Relay's camera screens. Each Tally Arbiter device is a camera, numbered in the order the server lists them. It depends on
+`relay-core` only. The settings (`tally_arbiter`: `host`, `port`) are Python's, so an existing `config.json` loads unchanged; the admin page, its script and the two permissions are Python's,
+unchanged, and so are the routes' answers (a refusal is `{"error": ...}`, not `{"detail": ...}`).
+
+| Python | Rust (`modules/tally_arbiter/src/`) |
+|---|---|
+| `listener.py` `clean_settings` | `settings.rs` (Python's `strip` and the host pattern, by hand) |
+| `encode_event`, `decode`, `cameras_from` | `proto.rs` |
+| `Listener` over `netsock.websocket_session` | `listener.rs`: `Host::net()` for the `tally_arbiter` class, `tokio-tungstenite` over the routed stream; the same waits (`Timing`), a growing backoff, and a fixed sentence for why it is not connected |
+| `Service` | `service.rs`: publishes into `core.tally` while connected and clears it when not, on stop and on detach |
+| `routes.py` | `routes.rs`: `GET /api/admin/tally-arbiter`, `PUT /api/admin/tally-arbiter/settings` |
+
+What it needed from core, all new with this port:
+
+- **The tally** (`relay_show::tally::Tally`, `app/tally.py`): the shared state the switcher modules publish into and the camera screens read. The server provides it as `core.tally` and
+  answers `/stream?stream=tally` (the whole state now, again on each change, and every five seconds) while it runs the show (`--rust-show`, `RELAY_RUST_SHOW`), which is also the only time
+  this module is mounted: otherwise the app's own tally keeps the screens and the app's module keeps the job. The OBS and Blackmagic modules publish into it too. Not ported: a camera's `channel`
+  link (Rust core holds no channels yet), so a camera keeps the name its source gave it (#753). The flag gate goes when the tally is served without it (#754).
+- **`Module::test`** (with `has_test`): the connection test. A module that has one gets `POST /api/admin/modules/<id>/test` from the registry (409 while it is off, behind `modules.manage`);
+  one without it leaves the route to the app.
+- **`Module::network_changed`**: the server compares, at each look, where each running module's traffic class (named like the module) goes out by, and tells the module when that moves.
+- **`Health::detail` is a `Cow<'static, str>`**: `Health::new` still takes a fixed sentence, and `Health::owned` takes one built at run time (the camera count), still the module's own words.
+
+`tests/test_tally_arbiter_live.py` is the black-box half of `tests/test_tally_arbiter.py` against the Rust server (a real WebSocket server stands in for Tally Arbiter, and the camera screens'
+feed is read on the viewer port); the rest of that script stays until the app is removed (#665).

@@ -96,6 +96,8 @@ pub struct App {
     notices: Vec<String>,
     last_report: Mutex<Option<Report>>,
     reported: Mutex<bool>,
+    /// Where each running module's traffic class went out by at the last look, to tell a module when that moves.
+    routes_seen: Mutex<std::collections::BTreeMap<String, String>>,
     tick: Duration,
     shutdown: Shutdown,
 }
@@ -257,6 +259,7 @@ impl App {
                         );
                         host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(crate::modcaps::AlertButtonsForModules(Arc::clone(&api.alerts))))));
                         host.provide("core", relay_core::caps::ALERT_EVENTS, Arc::new(relay_core::caps::AlertEventsCap(Arc::new(crate::modcaps::AlertEventsForModules(Arc::clone(&api.alerts))))));
+                        host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(crate::modcaps::TallyForModules(Arc::clone(&api.tally))))));
                         host.provide("core", relay_core::caps::PANELS, Arc::new(relay_core::caps::PanelsCap(Arc::new(crate::show::PanelsForModules(Arc::clone(&api.panels))))));
                         // ProPresenter, while it is on: the lyrics a panel may pick, a panel's own timer thresholds, an alert on the stage display.
                         let offers = host.clone();
@@ -407,6 +410,7 @@ impl App {
             notices,
             last_report: Mutex::new(None),
             reported: Mutex::new(false),
+            routes_seen: Mutex::default(),
             tick: opts.tick,
             shutdown,
         });
@@ -541,7 +545,33 @@ impl App {
             }
         }
         self.announce(&net);
+        self.tell_modules(&cfg);
         self.report().await;
+    }
+
+    /// Tell each running module whose traffic class (named like the module) now resolves differently (`Module.network_changed`). A module that has just
+    /// started is only recorded: it resolved its class itself when it connected.
+    fn tell_modules(&self, cfg: &Config) {
+        let network = cfg.get("network").unwrap_or(Value::Null);
+        let ports = netinfo::interfaces();
+        let mut told = Vec::new();
+        {
+            let Ok(mut seen) = self.routes_seen.lock() else { return };
+            let running: Vec<&'static str> = self.registry.ids().into_iter().filter(|id| self.registry.running(id)).collect();
+            seen.retain(|id, _| running.contains(&id.as_str()));
+            for id in running {
+                let r = netroute::resolve(id, id, Policy::Fallback, &network, &ports);
+                let key = format!("{:?}|{:?}|{}|{}", r.port_id, r.address, r.available, r.fallback);
+                if let Some(before) = seen.insert(id.to_owned(), key.clone()) {
+                    if before != key {
+                        told.push(id);
+                    }
+                }
+            }
+        }
+        for id in told {
+            self.registry.network_changed(id);
+        }
     }
 
     /// Look every tick until shutdown, then stop accepting and say goodbye on the LAN.

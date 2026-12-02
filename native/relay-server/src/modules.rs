@@ -18,6 +18,9 @@ pub fn all() -> Vec<Arc<dyn Module>> {
     // alerts and its module keep that.
     if rust_show() {
         modules.push(Arc::new(relay_module_alert_events::AlertEvents::new()));
+        // Tally Arbiter publishes into the tally the Rust show holds (`core.tally`, which also answers `/stream?stream=tally`); without it the app's own
+        // tally keeps the screens and the app's module keeps the job.
+        modules.push(Arc::new(relay_module_tally_arbiter::TallyArbiter::new()));
     }
     modules
 }

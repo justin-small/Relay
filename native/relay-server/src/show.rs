@@ -128,6 +128,8 @@ pub struct ShowApi {
     pub alerts: Arc<Alerts>,
     pub panels: Arc<Registry>,
     pub screens: Arc<Screens>,
+    /// Which cameras are on program and preview (`/stream?stream=tally`), filled by the switcher modules.
+    pub tally: Arc<relay_show::tally::Tally>,
     fw: Arc<firmware::Store>,
     pool: SqlitePool,
     upstream: Option<Arc<Upstream>>,
@@ -185,7 +187,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path,
         });
     }
     prune(&pool).await;
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, upstream, clock }))
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, tally: Arc::new(relay_show::tally::Tally::new()), fw, pool, upstream, clock }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
@@ -497,11 +499,37 @@ async fn alert_screen_stream(State(api): State<Api>, req: Request) -> Response {
     stream_of(rx, move || a.screen_closed(&name), None)
 }
 
-/// `/stream`: the alert feed here, every other feed to the app behind the server (the caption feeds are still published there).
+/// `/stream?stream=tally`: the whole state now, again on each change, and again every few seconds so a screen's silence timer never fires.
+pub fn tally_stream(api: &Api) -> Response {
+    let tally = Arc::clone(&api.tally);
+    event_stream(move |tx| async move {
+        let (mut last, mut sent) = (None, tokio::time::Instant::now());
+        loop {
+            let version = tally.version();
+            if last != Some(version) || sent.elapsed().as_secs_f64() >= relay_show::tally::TICK_S {
+                last = Some(version);
+                sent = tokio::time::Instant::now();
+                let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                if tx.send(Bytes::from(format!("data: {}\n\n", tally.payload(epoch)))).await.is_err() {
+                    break;
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(250)) => {}
+                () = tx.closed() => break,
+            }
+        }
+    })
+}
+
+/// `/stream`: the alert and tally feeds here, every other feed to the app behind the server (the caption feeds are still published there).
 async fn stream_or_forward(State(api): State<Api>, req: Request) -> Response {
     let q = Query::parse(req.uri().query());
     if q.get("stream") == Some("alert") {
         return sender_stream(&api);
+    }
+    if q.get("stream") == Some(relay_show::tally::STREAM) {
+        return tally_stream(&api);
     }
     match &api.upstream {
         Some(up) => up.forward(req).await,
