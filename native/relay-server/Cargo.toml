@@ -40,6 +40,7 @@ relay-module-prodmesh_rta = { path = "../modules/prodmesh_rta" }
 relay-module-talkback = { path = "../modules/talkback" }
 relay-module-parent_paging = { path = "../modules/parent_paging" }
 relay-module-crew = { path = "../modules/crew" }
+relay-module-intercom = { path = "../modules/intercom" }
 relay-module-audio_mixers = { path = "../modules/audio_mixers" }
 relay-module-signalmap = { path = "../modules/signalmap" }
 relay-module-wireless_mics = { path = "../modules/wireless_mics" }

@@ -1,0 +1,493 @@
+//! The phones that are connected right now, and the socket they talk to Relay over (`presence.py`, #273, #239).
+//!
+//! A phone opens `/intercom/ws` and sends its device credential (never a password or a LiveKit key). Relay answers with what that phone may use, and later
+//! with LiveKit tokens for the channels it asks to join. The live set is in memory; `intercom_sessions` keeps the history. Signing a phone out closes its
+//! socket and takes it out of LiveKit at once.
+//!
+//! Every socket is one task that owns it. Anything else that wants to say something to a phone, or hang up on it, puts it on that task's queue ([`Out`]).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use relay_core::future::BoxFuture;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+use crate::arbiter::{Arbiter, Effects};
+use crate::devices::{self, Rights};
+use crate::rooms::Rooms;
+use crate::store::{self, ChannelInfo};
+
+pub const HELLO_WAIT: Duration = Duration::from_secs(10);
+/// A phone pings every 25 s or so; silence this long is a dead connection.
+pub const IDLE: Duration = Duration::from_secs(90);
+pub const MAX_MESSAGE: usize = 4096;
+/// Per device.
+pub const TOKENS_PER_MIN: usize = 30;
+/// Per address.
+pub const BAD_HELLOS_PER_MIN: usize = 10;
+pub const CODE_BAD_CREDENTIAL: u16 = 4401;
+pub const CODE_SIGNED_OUT: u16 = 4403;
+pub const CODE_TIMEOUT: u16 = 4408;
+pub const CODE_REPLACED: u16 = 4409;
+pub const CODE_RATE: u16 = 4429;
+pub const CODE_TRY_AGAIN: u16 = 1013;
+
+/// What another task asks a socket's own task to do.
+#[derive(Debug)]
+pub enum Out {
+    Text(String),
+    Close(u16, &'static str),
+}
+
+pub struct Conn {
+    pub device_id: i64,
+    pub user_id: i64,
+    pub name: String,
+    pub session_id: i64,
+    id: u64,
+    tx: UnboundedSender<Out>,
+    stats: Mutex<Value>,
+}
+
+impl Conn {
+    /// The phone's last receive statistics (packets lost, jitter, round trip), for the watchdog: numbers only.
+    pub fn stats(&self) -> Value {
+        self.stats.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// A phone's receive statistics: numbers in range, else null.
+pub fn clean_stats(data: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in ["packets_lost", "packets_received", "jitter_ms", "rtt_ms", "tracks"] {
+        let v = data.get(key).filter(|v| v.is_number()).filter(|v| v.as_f64().is_some_and(|f| (0.0..1e9).contains(&f))).cloned().unwrap_or(Value::Null);
+        out.insert(key.to_owned(), v);
+    }
+    Value::Object(out)
+}
+
+pub struct Presence {
+    pool: SqlitePool,
+    rooms: Arc<Rooms>,
+    arbiter: Arc<Arbiter>,
+    conns: Mutex<HashMap<i64, Arc<Conn>>>,
+    bad: Mutex<HashMap<String, VecDeque<f64>>>,
+    token_times: Mutex<HashMap<i64, VecDeque<f64>>>,
+    token_logged: Mutex<HashMap<i64, f64>>,
+    next: AtomicU64,
+    start: std::time::Instant,
+    /// Told whenever who is connected changes (the live page, the top bar's pill).
+    changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Presence {
+    pub fn new(pool: SqlitePool, rooms: Arc<Rooms>, arbiter: Arc<Arbiter>) -> Arc<Self> {
+        let me = Arc::new(Self {
+            pool,
+            rooms,
+            arbiter,
+            conns: Mutex::default(),
+            bad: Mutex::default(),
+            token_times: Mutex::default(),
+            token_logged: Mutex::default(),
+            next: AtomicU64::new(1),
+            start: std::time::Instant::now(),
+            changed: Mutex::default(),
+        });
+        me.arbiter.bind(Arc::new(Fx(Arc::downgrade(&me))));
+        me
+    }
+
+    pub fn on_change(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.changed) = Some(f);
+    }
+
+    fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    // ---------------------------------------------------------------- state
+    pub fn online(&self, device_id: i64) -> bool {
+        lock(&self.conns).contains_key(&device_id)
+    }
+
+    pub fn count(&self) -> usize {
+        lock(&self.conns).len()
+    }
+
+    /// The connected phones, by device id.
+    pub fn connected(&self) -> Vec<Arc<Conn>> {
+        let mut all: Vec<Arc<Conn>> = lock(&self.conns).values().cloned().collect();
+        all.sort_by_key(|c| c.device_id);
+        all
+    }
+
+    fn notify(&self) {
+        if let Some(f) = lock(&self.changed).clone() {
+            f();
+        }
+    }
+
+    /// Hang up on a phone.
+    pub fn drop_device(&self, device_id: i64, code: u16, reason: &'static str) {
+        if let Some(conn) = lock(&self.conns).get(&device_id) {
+            conn.tx.send(Out::Close(code, reason)).ok();
+        }
+    }
+
+    pub fn drop_user(&self, user_id: i64) {
+        for conn in lock(&self.conns).values().filter(|c| c.user_id == user_id) {
+            conn.tx.send(Out::Close(CODE_SIGNED_OUT, "signed_out")).ok();
+        }
+    }
+
+    // ---------------------------------------------------------------- the account and phone hooks
+    /// A password change or reset, a turned-off or deleted account, sign out everywhere.
+    pub async fn user_signed_out(&self, user_id: i64) {
+        devices::revoke_user(&self.pool, user_id, None, "account").await.ok();
+        self.drop_user(user_id);
+        self.rooms.remove_user(user_id).await;
+    }
+
+    /// A phone was signed out: close it and take it out of LiveKit, both at once.
+    pub async fn revoked(&self, device_id: i64, user_id: i64) {
+        self.drop_device(device_id, CODE_SIGNED_OUT, "signed_out");
+        self.rooms.remove_device(device_id, user_id).await;
+    }
+
+    /// A member's rights on a channel changed (or, with no user, the channel went).
+    pub async fn member_changed(&self, user_id: Option<i64>, channel_id: i64) {
+        tokio::join!(self.rooms.member_changed(user_id, channel_id), self.arbiter.member_changed(user_id, channel_id));
+    }
+
+    /// Send phones what they may use, within a moment of a change: `users` `None` is every connected phone.
+    pub async fn push_config(&self, users: Option<&HashSet<i64>>) {
+        let label = store::production(&self.pool).await.unwrap_or_default();
+        self.notify();
+        let mut cache: HashMap<i64, Vec<Value>> = HashMap::new();
+        for conn in self.connected() {
+            if users.is_some_and(|u| !u.contains(&conn.user_id)) {
+                continue;
+            }
+            let channels = match cache.entry(conn.user_id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(devices::phone_config(&self.pool, conn.user_id).await.unwrap_or_default()),
+            };
+            self.send_to(conn.device_id, &json!({"type": "config", "production": label, "channels": channels}));
+        }
+    }
+
+    // ---------------------------------------------------------------- talk leases
+    fn send_to(&self, device_id: i64, msg: &Value) {
+        if let Some(conn) = lock(&self.conns).get(&device_id) {
+            // the phone is going away; its disconnect releases what it held
+            conn.tx.send(Out::Text(msg.to_string())).ok();
+        }
+    }
+
+    pub fn activity(&self, channel_id: i64) -> Value {
+        let talkers: Vec<Value> = self.arbiter.talkers(channel_id).into_iter().map(|(user_id, name)| json!({"user_id": user_id, "name": name})).collect();
+        json!({"type": "activity", "channel": channel_id, "talkers": talkers, "waiting": self.arbiter.waiting(channel_id)})
+    }
+
+    /// Tell everyone who listens on the channel who is talking now.
+    async fn tell_activity(&self, channel_id: i64) {
+        self.notify();
+        let mut msg = self.activity(channel_id);
+        let rows = store::members(&self.pool, channel_id).await.unwrap_or_default();
+        let listeners: HashSet<i64> = rows.iter().filter(|r| r.1 || r.2).map(|r| r.0).collect();
+        let hearing: HashSet<i64> = rows.iter().filter(|r| r.2).map(|r| r.0).collect();
+        let conns = self.connected();
+        msg["listening"] = json!(conns.iter().filter(|c| hearing.contains(&c.user_id)).map(|c| c.user_id).collect::<HashSet<_>>().len());
+        for c in conns.iter().filter(|c| listeners.contains(&c.user_id)) {
+            self.send_to(c.device_id, &msg);
+        }
+    }
+
+    // ---------------------------------------------------------------- the socket
+    fn too_many_bad(&self, ip: &str, add: bool) -> bool {
+        let now = self.now();
+        let mut all = lock(&self.bad);
+        let q = all.entry(ip.to_owned()).or_default();
+        while q.front().is_some_and(|t| now - t > 60.0) {
+            q.pop_front();
+        }
+        if add {
+            q.push_back(now);
+        }
+        let many = q.len() >= BAD_HELLOS_PER_MIN;
+        if q.is_empty() {
+            all.remove(ip);
+        }
+        many
+    }
+
+    /// 30 token requests a minute per device (#278), counted across reconnects, so a phone cannot reset its count by opening a new socket. A refusal is
+    /// logged once a minute, not per request.
+    fn allow_token(&self, device_id: i64) -> bool {
+        let now = self.now();
+        let mut all = lock(&self.token_times);
+        let q = all.entry(device_id).or_default();
+        while q.front().is_some_and(|t| now - t > 60.0) {
+            q.pop_front();
+        }
+        if q.len() >= TOKENS_PER_MIN {
+            let mut logged = lock(&self.token_logged);
+            if now - logged.get(&device_id).copied().unwrap_or(-60.0) >= 60.0 {
+                logged.insert(device_id, now);
+                tracing::warn!("intercom: phone {device_id} asked for more than {TOKENS_PER_MIN} tokens a minute; refused");
+            }
+            return false;
+        }
+        q.push_back(now);
+        if all.len() > 2000 {
+            let gone: Vec<i64> = all.iter().filter(|(_, v)| v.back().is_none_or(|t| now - t > 60.0)).map(|(k, _)| *k).collect();
+            let mut logged = lock(&self.token_logged);
+            for k in gone {
+                all.remove(&k);
+                logged.remove(&k);
+            }
+        }
+        true
+    }
+
+    async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
+        ws.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await.ok();
+    }
+
+    /// Serve one phone's socket until it ends. `ip` is the address it came from, for the bad-sign-in limit.
+    pub async fn serve(self: &Arc<Self>, mut ws: WebSocket, ip: &str) {
+        if self.too_many_bad(ip, false) {
+            Self::close(&mut ws, CODE_RATE, "slow_down").await;
+            return;
+        }
+        let Some(auth) = self.hello(&mut ws, ip).await else { return };
+        if let Some(old) = lock(&self.conns).get(&auth.device_id) {
+            old.tx.send(Out::Close(CODE_REPLACED, "replaced")).ok();
+        }
+        let Ok(session_id) = store::open_session(&self.pool, auth.device_id, auth.user_id, "local").await else {
+            Self::close(&mut ws, CODE_TRY_AGAIN, "try_again").await;
+            return;
+        };
+        let (tx, mut rx) = unbounded_channel();
+        let conn = Arc::new(Conn {
+            device_id: auth.device_id,
+            user_id: auth.user_id,
+            name: auth.user_name.clone(),
+            session_id,
+            id: self.next.fetch_add(1, Ordering::SeqCst),
+            tx,
+            stats: Mutex::new(json!({})),
+        });
+        lock(&self.conns).insert(conn.device_id, Arc::clone(&conn));
+        self.notify();
+        let mut reason = "closed";
+        let welcome = self.welcome(&auth).await;
+        if ws.send(Message::Text(welcome.to_string().into())).await.is_ok() {
+            reason = self.run(&conn, &mut ws, &mut rx).await;
+        }
+        let current = {
+            let mut all = lock(&self.conns);
+            if all.get(&conn.device_id).is_some_and(|c| c.id == conn.id) {
+                all.remove(&conn.device_id);
+                true
+            } else {
+                false
+            }
+        };
+        if current {
+            self.notify();
+            self.arbiter.disconnected(conn.device_id).await;
+        }
+        store::close_session(&self.pool, session_id, conn.device_id, conn.user_id, reason).await.ok();
+    }
+
+    async fn hello(&self, ws: &mut WebSocket, ip: &str) -> Option<devices::Authenticated> {
+        let first = match tokio::time::timeout(HELLO_WAIT, ws.recv()).await {
+            Err(_) => {
+                Self::close(ws, CODE_TIMEOUT, "timeout").await;
+                return None;
+            }
+            Ok(None | Some(Err(_))) => return None,
+            Ok(Some(Ok(m))) => m,
+        };
+        let data: Option<Value> = match first {
+            Message::Text(t) if t.chars().count() <= MAX_MESSAGE => serde_json::from_str(t.as_str()).ok(),
+            Message::Text(_) => None,
+            _ => return None,
+        };
+        let mut got = None;
+        if let Some(data) = data.as_ref().filter(|d| d.is_object() && d["type"] == "hello") {
+            match devices::authenticate(&self.pool, &data["credential"]).await {
+                Ok(found) => got = found,
+                Err(_) => {
+                    Self::close(ws, CODE_TRY_AGAIN, "try_again").await;
+                    return None;
+                }
+            }
+        }
+        if got.is_none() {
+            self.too_many_bad(ip, true);
+            Self::close(ws, CODE_BAD_CREDENTIAL, "sign_in_again").await;
+        }
+        got
+    }
+
+    async fn welcome(&self, auth: &devices::Authenticated) -> Value {
+        let channels = devices::phone_config(&self.pool, auth.user_id).await.unwrap_or_default();
+        let label = store::production(&self.pool).await.unwrap_or_default();
+        let activity: serde_json::Map<String, Value> = channels.iter().filter_map(|c| c["id"].as_i64()).map(|id| (id.to_string(), self.activity(id))).collect();
+        let mut out = json!({"type": "welcome", "device": {"id": auth.device_id, "name": auth.name}, "org_id": 1, "production": label,
+                             "user": {"id": auth.user_id, "name": auth.user_name}, "channels": channels, "rtc_path": "/intercom/rtc", "activity": activity});
+        if let Some(fresh) = &auth.fresh {
+            out["credential"] = json!(fresh); // the phone replaces what it holds
+        }
+        out
+    }
+
+    /// Read the phone and answer it until the socket ends. Returns why.
+    async fn run(&self, conn: &Arc<Conn>, ws: &mut WebSocket, rx: &mut UnboundedReceiver<Out>) -> &'static str {
+        loop {
+            tokio::select! {
+                got = tokio::time::timeout(IDLE, ws.recv()) => {
+                    let text = match got {
+                        Err(_) => {
+                            Self::close(ws, CODE_TIMEOUT, "timeout").await;
+                            return "timeout";
+                        }
+                        Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => return "closed",
+                        Ok(Some(Ok(Message::Text(t)))) => t,
+                        Ok(Some(Ok(_))) => continue, // ping, pong and binary frames are not messages
+                    };
+                    if text.chars().count() > MAX_MESSAGE {
+                        if ws.send(Message::Text(json!({"type": "error", "text": "Message too large."}).to_string().into())).await.is_err() {
+                            return "closed";
+                        }
+                        continue;
+                    }
+                    let Some(data) = serde_json::from_str::<Value>(text.as_str()).ok().filter(Value::is_object) else { continue };
+                    if self.handle(conn, &data).await {
+                        // What the phone is owed (the sentence that says why) goes out before the hang-up.
+                        while let Ok(Out::Text(t)) = rx.try_recv() {
+                            ws.send(Message::Text(t.into())).await.ok();
+                        }
+                        Self::close(ws, CODE_RATE, "slow_down").await;
+                        return "slow_down";
+                    }
+                }
+                out = rx.recv() => match out {
+                    Some(Out::Text(t)) => {
+                        if ws.send(Message::Text(t.into())).await.is_err() {
+                            return "closed";
+                        }
+                    }
+                    Some(Out::Close(code, reason)) => {
+                        Self::close(ws, code, reason).await;
+                        return "closed";
+                    }
+                    None => return "closed",
+                },
+            }
+        }
+    }
+
+    /// Answer one message. `true` when the socket is to be closed because of it.
+    async fn handle(&self, conn: &Arc<Conn>, data: &Value) -> bool {
+        let reply = |msg: Value| self.send_to(conn.device_id, &msg);
+        match data["type"].as_str().unwrap_or("") {
+            "ping" => reply(json!({"type": "pong"})),
+            "token" => {
+                if !self.allow_token(conn.device_id) {
+                    reply(json!({"type": "error", "text": "Too many requests. Wait a moment."}));
+                    return true;
+                }
+                match self.rooms.issue(conn.user_id, conn.device_id, &conn.name, &data["channel"]).await {
+                    Ok(mut got) => {
+                        got["type"] = json!("token");
+                        reply(got);
+                    }
+                    Err(refusal) => reply(json!({"type": "error", "for": "token", "text": refusal.0})),
+                }
+            }
+            "choice" => {
+                let Some(channel) = data["channel"].as_i64().filter(|_| !data["channel"].is_boolean()) else { return false };
+                let truthy = |v: &Value| v.as_bool().unwrap_or_else(|| v.as_i64().is_some_and(|i| i != 0) || v.as_str().is_some_and(|s| !s.is_empty()));
+                let volume = data.get("volume").cloned().unwrap_or_else(|| json!(100));
+                match devices::set_choice(&self.pool, conn.user_id, channel, truthy(&data["talk_selected"]), truthy(&data["listen_selected"]), &volume).await {
+                    // Talk selected or cleared: arm or disarm. LiveKit not being up is the watch loop's to settle.
+                    Ok(()) => drop(self.rooms.apply(conn.user_id, channel).await),
+                    Err(e) => reply(json!({"type": "error", "for": "choice", "text": e.text})),
+                }
+            }
+            "talk.request" => {
+                self.arbiter.request(conn.user_id, conn.device_id, &conn.name, &data["channels"], &data["seq"], data["latched"] == json!(true)).await;
+            }
+            "talk.release" => self.arbiter.release(conn.user_id, conn.device_id, &data["channels"]).await,
+            "talk.beat" => self.arbiter.beat(conn.device_id),
+            "stats" => *lock(&conn.stats) = clean_stats(data), // the live page picks it up on its next refresh
+            _ => {}
+        }
+        false
+    }
+}
+
+/// The arbiter's hands: the database, the phones' sockets and LiveKit. Weak, so the arbiter does not keep the presence alive.
+struct Fx(std::sync::Weak<Presence>);
+
+impl Effects for Fx {
+    fn lookup(&self, user_id: i64, channel_id: i64) -> BoxFuture<'static, (Option<Rights>, Option<ChannelInfo>)> {
+        let Some(p) = self.0.upgrade() else { return Box::pin(async { (None, None) }) };
+        Box::pin(async move {
+            let rights = devices::rights(&p.pool, user_id, channel_id).await.unwrap_or(None);
+            let channel = store::channel(&p.pool, channel_id).await.unwrap_or(None);
+            (rights, channel)
+        })
+    }
+
+    fn send(&self, device_id: i64, message: Value) -> BoxFuture<'static, ()> {
+        let p = self.0.upgrade();
+        Box::pin(async move {
+            if let Some(p) = p {
+                p.send_to(device_id, &message);
+            }
+        })
+    }
+
+    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, ()> {
+        let p = self.0.upgrade();
+        Box::pin(async move {
+            if let Some(p) = p {
+                if p.rooms.set_talking(channel_id, user_id, device_id, on).await.is_err() {
+                    tracing::warn!("intercom: could not switch a talker in LiveKit");
+                }
+            }
+        })
+    }
+
+    fn record(&self, kind: &'static str, user_id: i64, device_id: i64, channel_id: Option<i64>, detail: Value) -> BoxFuture<'static, ()> {
+        let p = self.0.upgrade();
+        Box::pin(async move {
+            if let Some(p) = p {
+                store::record(&p.pool, kind, user_id, device_id, channel_id, &detail).await.ok();
+            }
+        })
+    }
+
+    fn changed(&self, channel_id: i64) -> BoxFuture<'static, ()> {
+        let p = self.0.upgrade();
+        Box::pin(async move {
+            if let Some(p) = p {
+                p.tell_activity(channel_id).await;
+            }
+        })
+    }
+}

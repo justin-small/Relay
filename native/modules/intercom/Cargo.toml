@@ -1,0 +1,36 @@
+[package]
+name = "relay-module-intercom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Intercom (#237, ported in #662): channels and members, phones and their credentials, the production label and the connection log. The phone socket, the media server and the live page follow."
+
+[lib]
+name = "relay_module_intercom"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query", "ws"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+base64 = "0.22"
+http-body-util = "0.1"
+ring = "0.17"
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+tracing = "0.1"
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query", "ws", "http1"] }
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }

@@ -3178,6 +3178,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-intercom"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "quickcheck",
+ "relay-core",
+ "ring",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-lighting"
 version = "0.1.0"
 dependencies = [
@@ -3585,6 +3607,7 @@ dependencies = [
  "relay-module-blackmagic",
  "relay-module-crew",
  "relay-module-dante",
+ "relay-module-intercom",
  "relay-module-lighting",
  "relay-module-ndi",
  "relay-module-obs",
