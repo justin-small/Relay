@@ -1,0 +1,25 @@
+[package]
+name = "relay-module-signalmap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Signal map (#262, ported in #679): a pasted patch list joined with the live Dante routing, so each patched channel shows whether it is on the network, received and resolving."
+
+[lib]
+name = "relay_module_signalmap"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+http-body-util = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
