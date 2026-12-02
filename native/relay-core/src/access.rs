@@ -73,6 +73,12 @@ pub trait Authorizer: Send + Sync + 'static {
         Box::pin(async { false })
     }
 
+    /// The accounts that are turned on, `[{"id", "name"}]` (name, else username, else `#id`), for a module's page that picks a person (the audio desks'
+    /// watchdog). `None` when the server cannot list them.
+    fn people(&self) -> BoxFuture<'_, Option<Vec<serde_json::Value>>> {
+        Box::pin(async { None })
+    }
+
     /// Change an account's display name on behalf of whoever made `request` (they need the standing to change that account). `Err` is the sentence to show.
     fn rename_user<'a>(&'a self, _request: &'a Parts, _user_id: i64, _name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
         Box::pin(async { Err("You cannot change that account's name.") })

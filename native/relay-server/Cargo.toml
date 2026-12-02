@@ -40,6 +40,7 @@ relay-module-prodmesh_rta = { path = "../modules/prodmesh_rta" }
 relay-module-talkback = { path = "../modules/talkback" }
 relay-module-parent_paging = { path = "../modules/parent_paging" }
 relay-module-crew = { path = "../modules/crew" }
+relay-module-audio_mixers = { path = "../modules/audio_mixers" }
 relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }

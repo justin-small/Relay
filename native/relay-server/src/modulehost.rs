@@ -77,6 +77,10 @@ impl Authorizer for AccountsAuthorizer {
         Box::pin(async move { self.0.audit_search(actor, kind, days, before).await })
     }
 
+    fn people(&self) -> BoxFuture<'_, Option<Vec<Value>>> {
+        Box::pin(async move { self.0.people().await })
+    }
+
     fn record<'a>(&'a self, action: &'a str, summary: &'a str, target: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.0.record_system(action, summary, target).await })
     }

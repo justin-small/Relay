@@ -3106,6 +3106,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-audio_mixers"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "flate2",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "relay-module-blackmagic"
 version = "0.1.0"
 dependencies = [
@@ -3536,6 +3552,7 @@ dependencies = [
  "relay-config",
  "relay-core",
  "relay-module-alert_events",
+ "relay-module-audio_mixers",
  "relay-module-blackmagic",
  "relay-module-crew",
  "relay-module-dante",
