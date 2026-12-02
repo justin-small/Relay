@@ -57,6 +57,43 @@ pub trait Fetch: Send + Sync + 'static {
     fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Reply, FetchError>>;
 }
 
+/// NAT64 (an IPv6-only network, a phone hotspot): an IPv4 address comes back as IPv6 inside a translation prefix, which looks public
+/// whatever it holds. The bytes each prefix length keeps the IPv4 address in (RFC 6052).
+const V4_AT: [(usize, [usize; 4]); 6] = [(4, [4, 5, 6, 7]), (5, [5, 6, 7, 9]), (6, [6, 7, 9, 10]), (7, [7, 9, 10, 11]), (8, [9, 10, 11, 12]), (12, [12, 13, 14, 15])];
+/// `64:ff9b::/96`, always a translation prefix.
+const WELL_KNOWN: [u8; 12] = [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+
+fn embedded(octets: &[u8; 16], at: [usize; 4]) -> Ipv4Addr {
+    Ipv4Addr::from(at.map(|i| octets[i]))
+}
+
+/// The translation prefixes in use, from the addresses `ipv4only.arpa` answered with (RFC 7050), and the well-known one.
+pub fn nat64_prefixes(ipv4only: &[IpAddr]) -> Vec<Vec<u8>> {
+    let mut found = vec![WELL_KNOWN.to_vec()];
+    for ip in ipv4only {
+        let IpAddr::V6(v6) = ip else { continue };
+        let octets = v6.octets();
+        found.extend(V4_AT.iter().filter(|(_, at)| matches!(embedded(&octets, *at).octets(), [192, 0, 0, 170 | 171])).map(|(n, _)| octets[..*n].to_vec()));
+    }
+    found
+}
+
+/// [`is_public`], on a network whose translation prefixes are `prefixes`: an address inside one is judged by the IPv4 address it holds.
+pub fn is_public_on(ip: IpAddr, prefixes: &[Vec<u8>]) -> bool {
+    if let IpAddr::V6(v6) = ip {
+        if v6.to_ipv4_mapped().is_none() {
+            let octets = v6.octets();
+            for prefix in prefixes {
+                let at = V4_AT.iter().find(|(n, _)| *n == prefix.len());
+                if let Some((_, at)) = at.filter(|_| octets.starts_with(prefix)) {
+                    return public_v4(embedded(&octets, *at));
+                }
+            }
+        }
+    }
+    is_public(ip)
+}
+
 /// True when `ip` is a public address: not private, loopback, link-local, shared (carrier-grade NAT), documentation, benchmarking,
 /// reserved or multicast (what Python's `ipaddress` calls "global").
 pub fn is_public(ip: IpAddr) -> bool {
@@ -91,6 +128,8 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     !(ip.is_unspecified()
         || ip.is_loopback()
         || ip.is_multicast()
+        // The local-use translation prefix (RFC 8215).
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
         || (s[0] & 0xfe00) == 0xfc00
         || (s[0] & 0xffc0) == 0xfe80
         || (s[0] == 0x2001 && s[1] == 0x0db8)
@@ -158,7 +197,9 @@ impl Web {
         let https = url.scheme() == "https";
         let port = url.port_or_known_default().ok_or(FetchError::Private)?;
         let found = relay_core::net::resolve_all(host.trim_start_matches('[').trim_end_matches(']'), port).await.map_err(|_| FetchError::Private)?;
-        if found.is_empty() || !found.iter().all(|a| is_public(*a)) {
+        let ipv4only = if found.iter().any(IpAddr::is_ipv6) { relay_core::net::resolve_all("ipv4only.arpa", port).await.unwrap_or_default() } else { Vec::new() };
+        let prefixes = nat64_prefixes(&ipv4only);
+        if found.is_empty() || !found.iter().all(|a| is_public_on(*a, &prefixes)) {
             return Err(FetchError::Private);
         }
         // Relay's networks are IPv4: connect to the first IPv4 address that was just checked, not to a second lookup of the name.

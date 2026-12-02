@@ -174,6 +174,19 @@ async fn youtube_is_checked_through_oembed() {
     assert_eq!(check::check(&a, &link).await.state, "offline");
 }
 
+#[test]
+fn an_address_inside_a_translation_prefix_is_judged_by_what_it_holds() {
+    let ip = |a: &str| a.parse::<std::net::IpAddr>().unwrap();
+    let hotspot = check::nat64_prefixes(&[ip("2607:7700:0:43::c000:aa")]);
+    assert!(!check::is_public_on(ip("2607:7700:0:43::c0a8:114"), &hotspot));
+    assert!(check::is_public_on(ip("2607:7700:0:43::808:808"), &hotspot));
+    let none = check::nat64_prefixes(&[]);
+    assert!(!check::is_public_on(ip("64:ff9b::a00:1"), &none), "the well-known prefix needs no discovery");
+    assert!(!check::is_public_on(ip("64:ff9b:1::808:808"), &none), "the local-use prefix");
+    let shorter = check::nat64_prefixes(&[ip("2001:67c:2b0:4:c0:0:aa00:0")]);
+    assert!(!check::is_public_on(ip("2001:67c:2b0:4:c0:a801:1400:0"), &shorter), "a /64 skips the ninth octet");
+}
+
 #[tokio::test]
 async fn the_real_fetcher_refuses_private_addresses() {
     let web = Web::new(relay_core::Net::unrouted());
