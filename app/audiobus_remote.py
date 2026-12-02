@@ -58,7 +58,10 @@ def _open(path: str, query: dict | None = None, data: bytes | None = None, json_
         headers["content-type"] = "application/octet-stream"
     url = base_url() + path + ("?" + urllib.parse.urlencode(query) if query else "")
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
-    return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310 - the server's loopback door, http only
+    # RELAY_RUST_URL is the operator's own setting, but urlopen would also read file: and other schemes.
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("RELAY_RUST_URL must be an http address")
+    return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310  # nosec B310 - the scheme is checked above
 
 
 def get_json(path: str, query: dict | None = None, timeout: float = CALL_TIMEOUT_S) -> Any:

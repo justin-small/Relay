@@ -17,11 +17,13 @@ fn held(r: &common::rig::Rig, perms: &[&str]) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_and_permissions() {
-    let fx = Osc::start(false).await;
+    // A desk that never answers, so "not connected" holds however long the machine takes.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
     let r = rig(json!({}));
     r.start().await;
     held(&r, &["audio_mixers.manage", "audio_mixers.control", "audio_mixers.view"]);
-    let (st, body) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"desks": [{"model": "x32", "name": "FOH", "host": "127.0.0.1", "port": fx.port}]}))).await;
+    let (st, body) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"desks": [{"model": "x32", "name": "FOH", "host": "127.0.0.1", "port": port}]}))).await;
     assert_eq!(st, StatusCode::OK);
     let did = body["settings"]["desks"][0]["id"].as_str().unwrap().to_owned();
     assert!(did.starts_with('d') && did.len() == 8, "a new id: {did}");

@@ -67,9 +67,28 @@ fn fingerprint() -> Result<(), String> {
     Ok(())
 }
 
+/// What `run.py` makes before serving: the state folder and config.json from the packaged example, and on a new install the
+/// packaged blocklist beside it. Both are found next to the app folder. An existing file is only made owner-only.
+fn first_run_files(config: &std::path::Path, app_dir: &std::path::Path) -> Result<(), String> {
+    let root = app_dir.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let new_install = !config.exists();
+    relay_config::Settings::new(config).ensure_file(Some(&root.join("config.example.json"))).map_err(|e| e.cause().unwrap_or("config.json could not be made").to_owned())?;
+    if new_install {
+        let blocklist = config.with_file_name("blocklist.txt");
+        if !blocklist.exists() {
+            if let Err(e) = std::fs::copy(root.join("blocklist.txt"), &blocklist) {
+                tracing::warn!("the packaged blocklist was not copied: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), String> {
     let path = paths::config_path();
     tracing::info!(config = %path.display(), "reading config");
+    let app_dir: std::path::PathBuf = arg("--app-dir", "RELAY_APP_DIR").map(Into::into).unwrap_or_else(|| "app".into());
+    first_run_files(&path, &app_dir)?;
     let config = Arc::new(Config::load(&path).map_err(|e| e.to_string())?);
     let shutdown = Shutdown::new();
     let sealed = Arc::new(relay_config::Settings::new(&path));
@@ -81,11 +100,12 @@ async fn run() -> Result<(), String> {
     host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(relay_server::modulehost::SealedSecrets(sealed)))));
     let mut registry = Registry::new(Arc::clone(&config), host.clone());
     modules::register_all(&mut registry).map_err(|e| e.to_string())?;
+    registry.write_missing_switches().map_err(|e| e.to_string())?;
     let registry = Arc::new(registry);
 
     let options = Options {
         config_path: path,
-        app_dir: arg("--app-dir", "RELAY_APP_DIR").map(Into::into).unwrap_or_else(|| "app".into()),
+        app_dir,
         upstream: arg("--upstream", "RELAY_UPSTREAM"),
         token: arg("--front-token", "RELAY_FRONT_TOKEN"),
         version: std::env::var("RELAY_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "dev".to_owned()),

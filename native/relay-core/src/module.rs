@@ -383,6 +383,12 @@ pub trait Module: Send + Sync + 'static {
         raw.clone()
     }
 
+    /// Whether the operator had set this integration up (its cleaned settings). It decides the switch of an install that has
+    /// none saved for this module (`Module.configured`).
+    fn configured(&self, _settings: &Value) -> bool {
+        false
+    }
+
     /// The routes it adds. The registry mounts them behind the on/off switch.
     fn routes(&self) -> Router {
         Router::new()

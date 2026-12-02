@@ -3029,6 +3029,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "keyring",
+ "quickcheck",
  "rand 0.8.8",
  "relay-core",
  "scrypt",

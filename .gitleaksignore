@@ -16,3 +16,7 @@ fd81f66870d3aa73ed47ed2e8f209e11eb12a2f9:docker-config/certs/admin.key:private-k
 # Test fixtures (fake keys in relay-config tests), not credentials.
 a2f1403f39d1976325f93b80959276052055ca5f:native/relay-config/tests/config.rs:generic-api-key:263
 a2f1403f39d1976325f93b80959276052055ca5f:native/relay-config/tests/config.rs:generic-api-key:315
+
+# The public sample Sec-WebSocket-Key from RFC 6455, in the cross-site websocket tests: not a credential.
+cfebae7e51cf9632b6d7bfcb00e0eac9cc71238e:tests/test_rust_hardening.py:generic-api-key:257
+cfebae7e51cf9632b6d7bfcb00e0eac9cc71238e:native/relay-server/tests/hardening.rs:generic-api-key:351

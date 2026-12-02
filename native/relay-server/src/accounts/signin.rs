@@ -64,6 +64,10 @@ impl Accounts {
 
     /// The sign-in form again, with a sentence. On a trusted device with PIN users it is the PIN picker unless `pw`.
     pub(super) async fn login_page(acc: &Accounts, who: &Who, error: &str, status: u16, username: &str, pw: bool, pin_user: Option<i64>) -> Response {
+        // With no account yet every one of these is the first-run form.
+        if matches!(acc.any_users().await, Ok(false)) {
+            return acc.setup_page(who, setup::Shown { error, ..Default::default() }, status);
+        }
         let (device, pins) = acc.auth.pin_picker(&who.cookie(DEVICE_COOKIE)).await.unwrap_or_default();
         let mode = if !pins.is_empty() && !pw { "pin" } else { "signin" };
         let pin_users: Vec<Value> = pins.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
@@ -102,7 +106,7 @@ impl Accounts {
             return Accounts::login_page(&acc, &who, &lockout::sentence(left), 429, &username, true, None).await;
         }
         match acc.auth.count_users().await {
-            Ok(0) => return see_other("/admin"), // no accounts yet: the first-run form is Python's
+            Ok(0) => return see_other("/admin"), // no accounts yet: that is the first-run form
             Ok(_) => {}
             Err(e) => return failure(e),
         }

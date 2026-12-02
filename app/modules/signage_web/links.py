@@ -5,6 +5,7 @@ editing a link's address changes every playlist that uses it.
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -160,12 +161,58 @@ TRAFFIC = "signage_web"   # the checks go out through this class's port (#348)
 _OPENER = netsock.opener(TRAFFIC, _NoRedirect, context=_SSL)
 
 
-def public_host(host: str) -> bool:
+# NAT64 (an IPv6-only network, a phone hotspot): an IPv4 address comes back as IPv6 inside a translation prefix, which
+# `ipaddress` calls global whatever it holds. Where each prefix length keeps the IPv4 bytes is RFC 6052's table, the
+# network's own prefix is found as RFC 7050 says, and 64:ff9b::/96 is the well-known one.
+_V4_AT = {4: (4, 5, 6, 7), 5: (5, 6, 7, 9), 6: (6, 7, 9, 10), 7: (7, 9, 10, 11), 8: (9, 10, 11, 12), 12: (12, 13, 14, 15)}
+_IPV4ONLY = {ipaddress.IPv4Address("192.0.0.170"), ipaddress.IPv4Address("192.0.0.171")}
+_NAT64_WELL_KNOWN = bytes.fromhex("0064ff9b") + bytes(8)
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")   # RFC 8215
+
+
+def _embedded(packed: bytes, length: int) -> ipaddress.IPv4Address:
+    return ipaddress.IPv4Address(bytes(packed[i] for i in _V4_AT[length]))
+
+
+def nat64_prefixes(ipv4only: list) -> list[bytes]:
+    """The translation prefixes in use, from the addresses `ipv4only.arpa` answered with."""
+    found = [_NAT64_WELL_KNOWN]
+    for a in ipv4only:
+        if a.version == 6:
+            found += [a.packed[:n] for n in _V4_AT if _embedded(a.packed, n) in _IPV4ONLY]
+    return found
+
+
+def public_address(address, prefixes: list[bytes]) -> bool:
+    if address.version == 6:
+        if address.ipv4_mapped:
+            return address.ipv4_mapped.is_global
+        if address in _NAT64_LOCAL_USE:
+            return False
+        for prefix in prefixes:
+            if address.packed.startswith(prefix):
+                return _embedded(address.packed, len(prefix)).is_global
+    return address.is_global
+
+
+def _addresses(host: str, resolve) -> set:
+    return {ipaddress.ip_address(i[4][0].split("%")[0]) for i in resolve(host, None)}
+
+
+def public_host(host: str, resolve=socket.getaddrinfo) -> bool:
     """True when every address `host` resolves to is a public one. The check never reaches into the network Relay
     runs on: a saved address is fetched from this machine, so it must not be a way to probe it."""
     try:
-        found = {i[4][0] for i in socket.getaddrinfo(host, None)}
-        return bool(found) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in found)
+        try:
+            found = {ipaddress.ip_address(host)}      # judged as written: a lookup may translate it
+        except ValueError:
+            found = _addresses(host, resolve)
+        ipv4only = []
+        if any(a.version == 6 for a in found):
+            with contextlib.suppress(OSError, ValueError):
+                ipv4only = list(_addresses("ipv4only.arpa", resolve))
+        prefixes = nat64_prefixes(ipv4only)
+        return bool(found) and all(public_address(a, prefixes) for a in found)
     except (OSError, ValueError):
         return False
 

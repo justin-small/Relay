@@ -5,8 +5,7 @@
 //!
 //! The session cookie and the API token are the same ones the Python app reads (`relay_admin`, sha256 in `sessions`), so a
 //! route still forwarded to Python sees the user this server signed in. Python keeps writing the audit entry for the routes it
-//! still serves; this file writes it for these. First-run setup (`/admin/setup`, `/admin/import`) stays with Python until #656:
-//! it stores the OpenAI key, which needs the sealed secret store.
+//! still serves; this file writes it for these. First-run setup (`/admin/setup`, `/admin/import`) is in `setup.rs`.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]
@@ -22,7 +21,6 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_auth::lockout::{self, Lockout, FAIL_DELAY};
 use relay_auth::{Actor, Auth, Error, NewUser, Record, Refusal, Search, User, UserChanges};
-use relay_core::Config;
 use serde_json::{json, Map, Value};
 use subtle::ConstantTimeEq;
 
@@ -44,9 +42,12 @@ mod me;
 mod page;
 mod phones;
 mod request;
+mod setup;
+pub mod setupcode;
 mod signin;
 
 pub use phones::routes as phone_routes;
+pub use setup::{routes as first_run_routes, FirstRun};
 pub use page::{merge as merge_admin, route as admin_route, shell_view, Shell};
 pub(crate) use request::detail;
 use request::{failure, Need, Who};
@@ -74,6 +75,11 @@ pub struct Accounts {
     rejections: std::sync::OnceLock<Arc<crate::harden::Rejections>>,
     /// The modules, which hold the parts of a phone (`devices.part.<kind>`); unset until the server hands it over.
     host: std::sync::OnceLock<relay_core::Host>,
+    /// config.json with its secrets opened: the admin token and the first-run OpenAI key.
+    settings: std::sync::OnceLock<Arc<relay_config::Settings>>,
+    /// `RELAY_SETUP_CODE=1`, unless the server says otherwise.
+    setup_code: std::sync::OnceLock<bool>,
+    first_run_lock: tokio::sync::Mutex<()>,
 }
 
 pub type Shared = Arc<Accounts>;
@@ -96,7 +102,25 @@ impl Accounts {
             Some(dir) => Lockout::persisted(dir.join("lockouts.json")),
             None => Lockout::new(),
         };
-        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new(), host: std::sync::OnceLock::new() })
+        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new(), host: std::sync::OnceLock::new(), settings: std::sync::OnceLock::new(), setup_code: std::sync::OnceLock::new(), first_run_lock: tokio::sync::Mutex::new(()) })
+    }
+
+    /// Hand over the settings store, which knows the modules' secrets too; without it one is opened beside config.json.
+    pub fn set_settings(&self, settings: Arc<relay_config::Settings>) {
+        let _ = self.settings.set(settings);
+    }
+
+    fn settings(&self) -> &relay_config::Settings {
+        self.settings.get_or_init(|| Arc::new(relay_config::Settings::new(&self.config_path)))
+    }
+
+    /// Whether this install uses a one-time setup code, instead of what `RELAY_SETUP_CODE` says.
+    pub fn set_setup_code(&self, on: bool) {
+        let _ = self.setup_code.set(on);
+    }
+
+    fn setup_code(&self) -> bool {
+        *self.setup_code.get_or_init(setupcode::enabled_by_env)
     }
 
     /// Hand over the refusal log, so a sign-in refused for a lock-out shows on the Security page.
@@ -187,11 +211,8 @@ impl Accounts {
         if supplied.is_empty() || self.any_users().await? {
             return Ok(None);
         }
-        let real = Config::load(&self.config_path)
-            .ok()
-            .and_then(|c| c.get("admin_token"))
-            .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
-            .unwrap_or_default();
+        // Sealed on disk, by either server.
+        let real = self.admin_token();
         if real.is_empty() || !bool::from(supplied.as_bytes().ct_eq(real.as_bytes())) {
             return Ok(None);
         }

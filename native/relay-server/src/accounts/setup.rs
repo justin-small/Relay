@@ -1,0 +1,223 @@
+//! First run (#768, `admin_setup` and `admin_import` of `app/main.py`): the form that makes the first Owner and signs them in, and
+//! the import of an old Docker install. Both work only while no account exists.
+
+use std::path::{Path, PathBuf};
+
+use relay_config::importdocker::{self, Failure};
+use relay_core::Registry;
+
+use super::request::*;
+use super::*;
+
+const BAD_TOKEN: &str = "That admin token is not right.";
+const BAD_CODE: &str = "That setup code is not right.";
+const LOCAL_ONLY: &str = "Finish setting up Relay on the computer it runs on: open this page there.";
+const ALREADY_SET_UP: &str = "Relay is already set up. Sign in instead.";
+const UNREADABLE: &str = "The old folder could not be read.";
+
+/// What first run needs beyond the accounts.
+pub struct FirstRun {
+    /// The folder holding `static/` and `templates/`; the packaged blocklist.txt is beside it.
+    pub app_dir: PathBuf,
+    /// Modules an import sets up are switched on and started. `None` in a test with no modules.
+    pub registry: Option<Arc<Registry>>,
+}
+
+type FirstState = State<(Arc<Accounts>, Arc<FirstRun>)>;
+
+/// Done from the machine itself. Behind a proxy `who.ip` is the client the proxy reports, not the peer.
+fn local(who: &Who) -> bool {
+    ["127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"].contains(&who.ip.as_str())
+}
+
+/// What a setup page shows besides the form itself.
+#[derive(Default)]
+pub(super) struct Shown<'a> {
+    pub error: &'a str,
+    pub notice: &'a str,
+    pub username: &'a str,
+    pub name: &'a str,
+}
+
+impl Accounts {
+    fn state_dir(&self) -> &Path {
+        self.config_path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+    }
+
+    /// The admin token in config.json, opened; `""` when there is none.
+    pub(super) fn admin_token(&self) -> String {
+        match self.settings().get() {
+            Ok(cfg) => cfg.get("admin_token").and_then(Value::as_str).unwrap_or("").trim().to_owned(),
+            Err(e) => {
+                tracing::error!("config.json could not be read for the admin token: {}", e.cause().unwrap_or(""));
+                String::new()
+            }
+        }
+    }
+
+    pub(super) fn setup_page(&self, who: &Who, shown: Shown<'_>, status: u16) -> Response {
+        let token_set = !self.admin_token().is_empty();
+        let code_set = !token_set && self.setup_code() && !setupcode::active(self.state_dir()).is_empty();
+        Accounts::render(
+            self,
+            "login.html",
+            json!({"mode": "setup", "error": shown.error, "notice": shown.notice, "username": shown.username, "name": shown.name,
+                   "token_set": token_set, "code_set": code_set, "remote": !token_set && !code_set && !local(who)}),
+            status,
+        )
+    }
+
+    /// At start-up: say how to finish setting up, or drop a setup code that is no longer needed.
+    pub async fn announce_first_run(&self) {
+        if !self.admin_token().is_empty() {
+            return;
+        }
+        match self.any_users().await {
+            Ok(true) if self.setup_code() => setupcode::clear(self.state_dir()),
+            Ok(false) if self.setup_code() => match setupcode::prepare(self.state_dir()) {
+                Ok(code) => println!(
+                    "\n  Relay is waiting for its first Owner. From any device on this network open the operator panel\n  and enter this setup code:\n      {code}\n  (shown again by: journalctl -u relay | grep -A1 'setup code')\n"
+                ),
+                Err(e) => tracing::error!("the setup code could not be written: {e}"),
+            },
+            Ok(false) => tracing::info!("No users yet: open the operator panel on this computer to finish setting up Relay."),
+            Ok(true) => {}
+            Err(e) => tracing::warn!("could not tell whether anyone has an account: {e:?}"),
+        }
+    }
+
+    async fn admin_setup(State((acc, _)): FirstState, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
+        let who = Who::of(req.headers(), conn.map(|c| c.0));
+        let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
+        let f = form(&body);
+        let (username, name) = (field(&f, "username", 100), field(&f, "name", 200));
+        let again = |error: &'static str| Shown { error, username: &username, name: &name, ..Default::default() };
+        if let Some(left) = acc.locked_for(&who.ip, None, "/admin/setup") {
+            let sentence = lockout::sentence(left);
+            return acc.setup_page(&who, Shown { error: &sentence, username: &username, name: &name, ..Default::default() }, 429);
+        }
+
+        // One first-run setup at a time, so two valid posts arriving together cannot both create an Owner.
+        let guard = acc.first_run_lock.lock().await;
+        match acc.any_users().await {
+            Ok(false) => {}
+            Ok(true) => return Accounts::login_page(&acc, &who, ALREADY_SET_UP, 403, "", false, None).await,
+            Err(e) => return failure(e),
+        }
+        let token = f.get("token").map(String::as_str).unwrap_or("").trim();
+        let real = acc.admin_token();
+        let wrong = if !real.is_empty() {
+            (!bool::from(token.as_bytes().ct_eq(real.as_bytes()))).then_some((BAD_TOKEN, "admin token"))
+        } else if acc.setup_code() && !setupcode::active(acc.state_dir()).is_empty() {
+            // A headless install: the code printed by the installer stands in for being at the machine.
+            (!setupcode::matches(acc.state_dir(), token)).then_some((BAD_CODE, "setup code"))
+        } else if !local(&who) {
+            return acc.setup_page(&who, Shown { error: LOCAL_ONLY, ..Default::default() }, 403);
+        } else {
+            None
+        };
+        if let Some((sentence, what)) = wrong {
+            drop(guard);
+            acc.auth.record("setup.failed", &format!("First-run setup refused: wrong {what}"), Record { ip: &who.ip, ..Default::default() }).await;
+            acc.fail(&who.ip, None).await;
+            return acc.setup_page(&who, again(sentence), 401);
+        }
+        let password = f.get("password").map(String::as_str).unwrap_or("");
+        if password != f.get("confirm").map(String::as_str).unwrap_or("") {
+            return acc.setup_page(&who, again(MISMATCH), 400);
+        }
+        let new = NewUser { username: &username, name: &name, role: "owner", password, temporary: false };
+        let user = match acc.auth.create_user(new, None).await {
+            Ok(u) => u,
+            Err(Error::Refused(r)) => return acc.setup_page(&who, again(r.message()), r.status()),
+            Err(e) => return failure(e),
+        };
+        let api_key: String = f.get("api_key").map(|k| k.trim().chars().take(300).collect()).unwrap_or_default();
+        let mut changes = Map::new();
+        if !api_key.is_empty() {
+            changes.insert("openai_api_key".into(), json!(api_key));
+        }
+        if !real.is_empty() {
+            // The shared token did its one job (it made the first Owner); accounts replace it.
+            changes.insert("admin_token".into(), json!(""));
+        }
+        if !changes.is_empty() {
+            if let Err(e) = acc.settings().save(&Value::Object(changes), &[]) {
+                tracing::error!("first-run settings could not be saved: {}", e.cause().unwrap_or(""));
+                return detail(500, "Something went wrong inside Relay");
+            }
+        }
+        // Setup signs the Owner in without a password check, so the sign-in is stamped here.
+        if let Err(e) = acc.auth.stamp_sign_in(user.id).await {
+            return failure(e);
+        }
+        let extra = (!api_key.is_empty()).then(|| json!({"openai_key": true}));
+        acc.auth
+            .record("setup.owner", "Set up Relay and made the first Owner", Record { actor: Some(&user), target: &user.username, detail: extra.as_ref(), ip: &who.ip })
+            .await;
+        setupcode::clear(acc.state_dir());
+        match acc.auth.start_session(&user, "password", None, who.user_agent()).await {
+            Ok(s) => {
+                acc.lockout.clear(&who.ip);
+                let mut resp = see_other(home_for(&user));
+                set_cookie(&mut resp, &who, ADMIN_COOKIE, &s.token, s.max_age);
+                resp
+            }
+            Err(e) => failure(e),
+        }
+    }
+
+    async fn admin_import(State((acc, first)): FirstState, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
+        let who = Who::of(req.headers(), conn.map(|c| c.0));
+        let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
+        let folder = field(&form(&body), "folder", 1000);
+        let _guard = acc.first_run_lock.lock().await;
+        match acc.any_users().await {
+            Ok(false) => {}
+            Ok(true) => return Accounts::login_page(&acc, &who, ALREADY_SET_UP, 403, "", false, None).await,
+            Err(e) => return failure(e),
+        }
+        let refused = |error: &'static str, status: u16| acc.setup_page(&who, Shown { error, ..Default::default() }, status);
+        if !local(&who) {
+            return refused(LOCAL_ONLY, 403);
+        }
+        let config_path = acc.config_path.clone();
+        let blocklist = first.app_dir.parent().unwrap_or_else(|| Path::new("")).join("blocklist.txt");
+        let copied = tokio::task::spawn_blocking(move || importdocker::import_from(folder.trim().trim_matches('"'), &config_path, &blocklist)).await;
+        let report = match copied {
+            Ok(Ok(r)) => r,
+            Ok(Err(Failure::Refused(sentence))) => return refused(sentence, 400),
+            Ok(Err(Failure::Io(e))) => {
+                tracing::warn!("the import failed: {e}");
+                return refused(UNREADABLE, 400);
+            }
+            Err(e) => {
+                tracing::error!("the import did not finish: {e}");
+                return refused(UNREADABLE, 400);
+            }
+        };
+        // Seal what the old file kept in plain text, then switch on what it had set up.
+        if let Err(e) = acc.settings().load() {
+            tracing::error!("the imported settings could not be read: {}", e.cause().unwrap_or(""));
+        }
+        if let Some(registry) = &first.registry {
+            match registry.write_missing_switches() {
+                Ok(()) => registry.start_enabled().await,
+                Err(e) => tracing::error!("the module switches could not be saved: {e}"),
+            }
+        }
+        acc.auth.record("setup.import", "Imported the settings of a Docker install", Record { detail: Some(&json!({"copied": report.copied})), ip: &who.ip, ..Default::default() }).await;
+        let what = if report.copied.is_empty() { "nothing new".to_owned() } else { report.copied.join(", ") };
+        let mut parts = vec![format!("Imported: {what}.")];
+        parts.extend(report.notes);
+        if let Some(fp) = crate::tls::disk_fingerprint(&crate::tls::cert_dir()) {
+            parts.push(format!("New certificate fingerprint (SHA-256): {fp}"));
+        }
+        acc.setup_page(&who, Shown { notice: &parts.join(" "), ..Default::default() }, 200)
+    }
+}
+
+/// `POST /admin/setup` and `POST /admin/import`.
+pub fn routes(acc: Shared, first: Arc<FirstRun>) -> Router {
+    Router::new().route("/admin/setup", post(Accounts::admin_setup)).route("/admin/import", post(Accounts::admin_import)).with_state((acc, first))
+}

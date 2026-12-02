@@ -83,6 +83,12 @@ impl Auth {
 
     // ------------------------------------------------------------ reading
 
+    /// Note a sign-in that checked no password (first-run setup signs the new Owner straight in).
+    pub async fn stamp_sign_in(&self, id: i64) -> Result<()> {
+        sqlx::query("update users set last_login = ? where id = ?").bind(now()).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn count_users(&self) -> Result<i64> {
         Ok(sqlx::query_scalar("select count(*) from users").fetch_one(&self.pool).await?)
     }

@@ -111,6 +111,36 @@ impl Registry {
         self.modules.iter().find(|m| m.manifest().id == id)
     }
 
+    /// Give every module without a saved switch one (`ModuleRegistry.clean_config`): on when its integration was already set
+    /// up, so an upgraded or imported install changes nothing; off on a new one. A renamed module keeps the switch saved under
+    /// its old id.
+    pub fn write_missing_switches(&self) -> Result<(), AppError> {
+        self.config.reload()?;
+        let missing: Vec<(&str, bool)> = self
+            .modules
+            .iter()
+            .filter(|module| self.config.switch(module.manifest().id).is_none())
+            .map(|module| {
+                let m = module.manifest();
+                let old = (!m.renamed_from.is_empty()).then(|| self.config.switch(m.renamed_from)).flatten();
+                let on = old.unwrap_or_else(|| module.configured(&module.clean(&self.host.settings(m.settings_key).unwrap_or_else(|| module.defaults()))));
+                (m.id, on)
+            })
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        self.config.update(|root| {
+            let switches = root.entry("modules").or_insert_with(|| json!({}));
+            if !switches.is_object() {
+                *switches = json!({});
+            }
+            for (id, on) in missing {
+                switches[id] = json!({"enabled": on});
+            }
+        })
+    }
+
     /// Switch a module on or off now, and remember the choice in config.json.
     pub async fn set_enabled(&self, id: &str, on: bool) -> Result<(), AppError> {
         let module = self.find(id).ok_or_else(|| AppError::new(ErrorCode::NotFound))?;

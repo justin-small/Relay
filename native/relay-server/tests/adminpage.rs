@@ -56,7 +56,7 @@ async fn site(tag: &str, on: &[&str]) -> Site {
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::with_fail_delay(auth.clone(), Pages::new(&app_dir), dir.join("config.json"), Duration::ZERO);
-    let shell = Arc::new(Shell { registry: Arc::clone(&registry), front: None, upstream: None });
+    let shell = Arc::new(Shell { registry: Arc::clone(&registry), front: None });
     Site { dir, auth, registry, router: admin_route(acc, shell) }
 }
 
@@ -146,7 +146,8 @@ impl Site {
 async fn the_gates_answer_as_the_apps_page_gate_does() {
     let s = site("gates", &[]).await;
     let r = s.get("/admin", "").await;
-    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "no account yet and no app to take the first-run form: a sentence, not a loop");
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("action=\"/admin/setup\""), "no account yet: the first-run form");
     let member = s.sign_in_as("mem", "member").await;
     let r = s.get("/admin", "").await;
     assert_eq!(r.status, StatusCode::OK);

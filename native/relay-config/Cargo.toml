@@ -21,3 +21,6 @@ tracing = "0.1"
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[dev-dependencies]
+quickcheck = "1"

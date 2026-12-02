@@ -141,6 +141,29 @@ eq("a LAN address is private", links.public_host("192.168.1.20"), False)
 eq("link-local is private", links.public_host("169.254.169.254"), False)
 eq("a name that doesn't resolve is refused", links.public_host("nope.invalid"), False)
 eq("a public address is fine", links.public_host("8.8.8.8"), True)
+
+
+def network(**names):
+    """A resolver that answers from a table: what an IPv6-only network with NAT64 would say."""
+    def resolve(host, port):
+        found = names.get(host.split(".")[0])
+        if found is None:
+            raise OSError("no such name")
+        return [(0, 0, 0, "", (a, 0)) for a in found]
+    return resolve
+
+
+# The network's own prefix, /96, as `ipv4only.arpa` shows it (192.0.0.170 inside it).
+hotspot = network(ipv4only=["2607:7700:0:43::c000:aa"], lan=["2607:7700:0:43::c0a8:114"], web=["2607:7700:0:43::808:808"],
+                  known=["64:ff9b::a00:1"], local=["64:ff9b:1::808:808"])
+eq("a LAN address behind the network's NAT64 prefix is private", links.public_host("lan.test", hotspot), False)
+eq("a public one behind it is fine", links.public_host("web.test", hotspot), True)
+eq("the well-known prefix is read too", links.public_host("known.test", hotspot), False)
+eq("the local-use prefix is private", links.public_host("local.test", hotspot), False)
+eq("an address written out is not looked up", links.public_host("192.168.1.20", network(**{"192": ["2607:7700::1"]})), False)
+# A /64 prefix: the IPv4 bytes skip the ninth octet.
+eq("a shorter prefix is read", links.public_host("lan.test", network(ipv4only=["2001:67c:2b0:4:c0:0:aa00:0"],
+                                                                   lan=["2001:67c:2b0:4:c0:a801:1400:0"])), False)
 try:
     real_fetch("http://127.0.0.1:9/")
     eq("fetch refuses loopback", True, False)
