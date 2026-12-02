@@ -185,7 +185,7 @@ class Live:
 
     def client(self, url: str | None = None, **kwargs):
         """An httpx client for `url` (the operator panel by default). Redirects are not followed unless asked for."""
-        import httpx
+        import httpx2 as httpx        # what CI installs (starlette's TestClient uses it too)
         url = url or self.admin_url
         kwargs.setdefault("follow_redirects", False)
         kwargs.setdefault("timeout", 10)

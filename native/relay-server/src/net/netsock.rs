@@ -76,6 +76,7 @@ fn pinned(r: &Resolved) -> bool {
 }
 
 /// The OS's index for an interface name, which macOS and Windows pin by.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn index_of(name: &str) -> Option<u32> {
     netdev::get_interfaces().into_iter().find(|i| i.name == name).map(|i| i.index).filter(|i| *i != 0)
 }
