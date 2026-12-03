@@ -109,3 +109,17 @@ async fn a_group_socket_is_bound_to_the_group_and_hears_it() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn only_a_class_that_cannot_use_its_port_has_a_problem() {
+    let route = json!({ "port": "gone", "key": "mac:aa:bb:cc:dd:ee:ff" });
+    let (strict, a) = net(json!({ "routes": { "probe": route }, "policy": { "probe": "strict" } }), &[("probe", Policy::Strict)]);
+    assert!(strict.problem("probe").contains("not connected"), "{}", strict.problem("probe"));
+    let (fallback, b) = net(json!({ "routes": { "probe": route } }), &[("probe", Policy::Fallback)]);
+    assert!(fallback.problem("probe").contains("not connected"), "{}", fallback.problem("probe"));
+    let (plain, c) = net(json!({}), &[("probe", Policy::Strict)]);
+    assert_eq!(plain.problem("probe"), "", "not routed: no problem");
+    for dir in [a, b, c] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

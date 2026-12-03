@@ -74,12 +74,25 @@ impl Accounts {
     }
 
     async fn phone_forget(&self, id: i64, who: &Who, user: &User, scope: Option<i64>) -> Response {
+        // Every module's part ends before the device goes. Whose phone it is comes first, so nobody ends another person's.
+        let mut kinds: Vec<String> = Vec::new();
+        match self.auth.phone_of(id, scope).await {
+            Ok(Some(_)) => {
+                for (_, part) in self.parts() {
+                    if !(part.describe)(id).await.is_empty() {
+                        kinds.push(part.kind.clone());
+                    }
+                    (part.revoke)(id).await;
+                }
+            }
+            Ok(None) => return refused(PhoneRefusal::NoDevice),
+            Err(e) => return failure(e),
+        }
         let gone = match self.auth.revoke_phone(id, scope).await {
             Ok(Some(g)) => g,
             Ok(None) => return refused(PhoneRefusal::NoDevice),
             Err(e) => return failure(e),
         };
-        let mut kinds: Vec<String> = Vec::new();
         if gone.pin_sign_in {
             kinds.push(SIGNIN.into());
         }

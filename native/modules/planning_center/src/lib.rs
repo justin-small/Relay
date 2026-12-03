@@ -276,6 +276,25 @@ impl Module for PlanningCenter {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(p) = self.parts.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            routes::connection_test(&p.ctx).await
+        })
+    }
+
+    fn network_changed(&self) {
+        // Every request resolves its port again; ask Planning Center now rather than at the next poll.
+        if let Some(p) = self.parts.get() {
+            let follower = Arc::clone(&p.ctx.follower);
+            tokio::spawn(async move { follower.poke().await });
+        }
+    }
+
     fn health(&self) -> Health {
         let Some(p) = self.parts.get() else { return Health::idle() };
         let st = p.ctx.follower.settings();
@@ -286,10 +305,10 @@ impl Module for PlanningCenter {
         if n == 0 {
             return Health::new(HealthState::Warn, "Connected, no service types followed");
         }
-        if p.ctx.follower.tracks().iter().any(|t| t.error.is_some()) {
-            return Health::new(HealthState::Error, "Planning Center is not answering");
+        if let Some(error) = p.ctx.follower.tracks().into_iter().find_map(|t| t.error) {
+            return Health::owned(HealthState::Error, error);
         }
-        Health::new(HealthState::Ok, if n == 1 { "Following 1 service type" } else { "Following service types" })
+        Health::owned(HealthState::Ok, format!("Following {n} service type{}", if n == 1 { "" } else { "s" }))
     }
 }
 

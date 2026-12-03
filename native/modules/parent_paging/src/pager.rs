@@ -270,10 +270,7 @@ impl Pager {
                 st.rev += 1;
             }
             Err(e) => {
-                let why = match &e {
-                    Fault::Refused(r) => r.message,
-                    Fault::Pro(f) => pro_refusal(*f),
-                };
+                let why = e.sentence();
                 tracing::warn!("parent paging: ProPresenter was not updated: {why}");
                 self.st().error = why;
             }
@@ -327,6 +324,16 @@ const ENDED: Refused = Refused::new("That page has already ended.", 404);
 pub enum Fault {
     Refused(Refused),
     Pro(Failure),
+}
+
+impl Fault {
+    /// The fixed sentence the operator is shown.
+    pub fn sentence(&self) -> &'static str {
+        match self {
+            Self::Refused(r) => r.message,
+            Self::Pro(f) => pro_refusal(*f),
+        }
+    }
 }
 
 impl From<Refused> for Fault {

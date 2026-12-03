@@ -323,9 +323,11 @@ impl Module for SignageWeb {
     }
 
     fn health(&self) -> Health {
-        if self.host.get().is_none() {
-            return Health::idle();
+        let Some(host) = self.host.get() else { return Health::idle() };
+        if host.using::<relay_core::caps::ContentCap>(relay_core::caps::SIGNAGE_CONTENT).is_none() {
+            return Health::new(HealthState::Warn, "Signage is off, so these items are not shown anywhere");
         }
-        Health::new(HealthState::Ok, "Saved links are offered to signage playlists")
+        let n = saved(host).len();
+        Health::owned(HealthState::Ok, format!("{n} saved link{}", if n == 1 { "" } else { "s" }))
     }
 }

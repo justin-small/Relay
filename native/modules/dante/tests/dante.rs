@@ -289,3 +289,45 @@ async fn the_state_route_reads_what_the_page_reads() {
     let notes = r.board.notes.lock().unwrap().clone();
     assert!(notes.iter().any(|n| n.0 == "dante.scan"), "and is written to the audit log: {notes:?}");
 }
+
+#[tokio::test]
+async fn the_status_and_health_count_what_is_wrong() {
+    let r = rig().await;
+    let one = |name: &str, reachable: bool| {
+        let mut d = relay_module_dante::service::device(name, &["127.0.0.1"], Some(4440), &[]);
+        d["reachable"] = json!(reachable);
+        d["subscriptions"] = Value::Null;
+        d["clock"] = Value::Null;
+        d
+    };
+    r.service().record(vec![one("A", true), one("B", false)]);
+    let status = r.module.status();
+    assert_eq!((status["dante"]["devices"].clone(), status["dante"]["online"].clone(), status["dante"]["unreachable"].clone(), status["dante"]["broken_subscriptions"].clone()), (json!(2), json!(1), json!(1), json!(0)));
+    let health = Module::health(&*r.module);
+    assert_eq!((health.state, health.detail.as_ref()), (HealthState::Warn, "1 of 2 devices did not answer on their control port"));
+
+    let boxed = FakeDevice::start(&[(1, "Lead Vox@STAGE"), (2, "Pastor@STAGE")]).await;
+    let monitor = &r.service().monitor;
+    boxed.subscribe_as(1, "Lead Vox@STAGE", 4);
+    let broken = fake::record(&r, "STAGE", &boxed, &["Lead Vox"], true).await;
+    monitor.observe(std::slice::from_ref(&broken)).await;
+    r.service().record(vec![broken]);
+    assert_eq!(Module::health(&*r.module).detail, "STAGE receive channel 1 cannot find Lead Vox@STAGE");
+    boxed.subscribe_as(2, "Pastor@STAGE", 4);
+    let broken = fake::record(&r, "STAGE", &boxed, &["Lead Vox"], true).await;
+    monitor.observe(std::slice::from_ref(&broken)).await;
+    r.service().record(vec![broken]);
+    assert_eq!(Module::health(&*r.module).detail, "STAGE receive channel 1 cannot find Lead Vox@STAGE (and 1 more)");
+}
+
+#[tokio::test]
+async fn a_changed_network_port_restarts_a_running_module_and_leaves_a_stopped_one_alone() {
+    let r = rig().await;
+    r.service().restart().await;
+    assert!(!r.service().running(), "a stopped module stays stopped");
+    r.module.start(r.host.clone(), json!({})).await.unwrap();
+    let before = until_listening(&r).await;
+    r.module.network_changed();
+    assert!(until(4.0, || r.service().heartbeats.local().is_some_and(|a| a != before)).await, "it listens again on a new socket");
+    r.module.stop().await;
+}

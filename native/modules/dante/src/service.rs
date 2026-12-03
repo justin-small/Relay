@@ -101,6 +101,8 @@ pub struct Service {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wake: Notify,
     running: AtomicBool,
+    /// Held across a stop and a restart, so one never undoes the other.
+    life: tokio::sync::Mutex<()>,
 }
 
 impl Service {
@@ -116,6 +118,7 @@ impl Service {
             tasks: Mutex::new(Vec::new()),
             wake: Notify::new(),
             running: AtomicBool::new(false),
+            life: tokio::sync::Mutex::default(),
         });
         service.monitor.set_stage(Some(Arc::new(move |_why: &str, on: bool| monitor::stage_alert(&host, on))));
         service
@@ -302,6 +305,16 @@ impl Service {
         }
     }
 
+    /// Stop and start again, unless the module is stopping or stopped (a switch-off must not be undone by a changed network port).
+    pub async fn restart(self: &Arc<Self>) {
+        let _turn = self.life.lock().await;
+        if !self.running() {
+            return;
+        }
+        self.halt().await;
+        self.start();
+    }
+
     /// Begin scanning and listening. Every listener is a task, so a stop ends them at once.
     pub fn start(self: &Arc<Self>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -351,6 +364,11 @@ impl Service {
     }
 
     pub async fn stop(&self) {
+        let _turn = self.life.lock().await;
+        self.halt().await;
+    }
+
+    async fn halt(&self) {
         self.running.store(false, Ordering::SeqCst);
         // Devices asked for meters are told to stop, then every listener ends: tasks, so none of it waits on a thread.
         self.meters.release(self.tuning.control_port).await;

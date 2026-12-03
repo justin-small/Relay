@@ -177,7 +177,7 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
             {"id": "x/image", "type": "image"},
         ]}))),
     });
-    let outside = relay_server::captions::AppOutside::new(None, None);
+    let outside = relay_server::captions::AppOutside::new(None, None, None);
     let captions = Captions::new(Parts {
         hub: Arc::clone(&hub),
         settings: settings.clone(),

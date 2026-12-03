@@ -592,6 +592,8 @@ async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be
     for name in ["Booth iPad", "Stage iPad"] {
         assert_eq!(s.api(Method::POST, "/api/admin/trusted-devices", &boss, json!({"name": name})).await.status, StatusCode::OK);
     }
+    let revoked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ended = Arc::clone(&revoked);
     host.provide(
         "crew",
         &format!("{DEVICE_PART_PREFIX}crew_checkin"),
@@ -599,6 +601,10 @@ async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be
             kind: "crew_checkin".into(),
             label: "Wi-Fi check-in".into(),
             table: "crew_devices".into(),
+            revoke: Box::new(move |id| {
+                ended.lock().unwrap().push(id);
+                Box::pin(async {})
+            }),
             describe: Box::new(|id| Box::pin(async move { if id == 1 { vec!["Wi-Fi check-in by name booth".to_owned()] } else { Vec::new() } })),
         }),
     );
@@ -633,8 +639,11 @@ async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be
 
     let gone = s.api(Method::DELETE, &format!("/api/admin/me/phones/{a}"), &fran, json!({})).await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "nobody forgets another person's phone");
+    assert!(revoked.lock().unwrap().is_empty(), "and no module ends anything of it");
     assert_eq!(s.api(Method::DELETE, &format!("/api/admin/phones/{a}"), &boss, json!({})).await.json(), json!({"phones": []}));
+    assert_eq!(*revoked.lock().unwrap(), vec![a], "each module's part was ended first");
     assert!(s.auth.list_devices().await.unwrap().is_empty(), "its sign-in trust went with it");
     let log = s.auth.search_audit(relay_auth::Search { kind: Some("phone"), ..Default::default() }).await.unwrap();
-    assert!(log.entries.iter().any(|e| e.action == "phone.revoke" && e.target == "Main booth"), "forgetting is in the audit log");
+    let entry = log.entries.iter().find(|e| e.action == "phone.revoke" && e.target == "Main booth").expect("forgetting is in the audit log");
+    assert!(entry.detail.to_string().contains("crew_checkin"), "and says which parts went: {}", entry.detail);
 }

@@ -324,7 +324,8 @@ impl App {
                                 host: Some(host.clone()),
                             });
                             crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
-                            if front.is_none() {
+                            // The engine here is the one capturing, so booth-off and "No sound?" read it even while the app is behind.
+                            {
                                 let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
                                 host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(capture))));
                             }

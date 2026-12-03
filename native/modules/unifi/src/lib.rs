@@ -190,14 +190,40 @@ impl Module for UniFi {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            c.service.check().await;
+            let (level, detail) = c.service.health();
+            json!({"ok": level == "ok", "detail": detail})
+        })
+    }
+
+    fn network_changed(&self) {
+        if let Some(c) = self.ctx.get() {
+            c.service.poke();
+        }
+    }
+
+    fn pills(&self) -> Vec<Value> {
+        self.ctx.get().map(|c| c.service.pill()).unwrap_or_default()
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
-        match c.service.health() {
-            ("ok", _) => Health::new(HealthState::Ok, "Reading the UniFi network"),
-            ("warn", _) if !c.service.untrusted().is_empty() => Health::new(HealthState::Warn, "Waiting for an admin to trust the controller's certificate"),
-            ("warn", _) => Health::new(HealthState::Warn, "Something on the network needs a look"),
-            ("error", _) => Health::new(HealthState::Error, "Relay could not read the controller"),
-            _ => Health::new(HealthState::Idle, "Not connected to a controller yet"),
-        }
+        let (level, detail) = c.service.health();
+        Health::owned(
+            match level {
+                "ok" => HealthState::Ok,
+                "warn" => HealthState::Warn,
+                "error" => HealthState::Error,
+                _ => HealthState::Idle,
+            },
+            detail,
+        )
     }
 }

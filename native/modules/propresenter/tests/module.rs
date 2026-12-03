@@ -127,3 +127,28 @@ async fn health_says_what_to_do_and_an_alert_event_reaches_the_stage_display() {
     assert!(until(6.0, || r.fake.lock().stage.is_empty()).await, "and goes when it ends");
     r.module.stop().await;
 }
+
+#[tokio::test]
+async fn the_connection_test_and_health_say_which_computer_and_why_not() {
+    let r = rig().await;
+    r.configure(json!({"host": ""}));
+    r.start().await;
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Enter the machine's address and ProPresenter's port first."}));
+    r.configure(json!({"port": 0}));
+    assert_eq!(r.module.test().await["detail"], json!("Enter the machine's address and ProPresenter's port first."), "an address with no port");
+    r.configure(json!({}));
+    assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Connected to Studio-Mac."}));
+    let f = Arc::clone(&r.ctx().follower);
+    assert!(until(6.0, || f.is_up()).await);
+    let streams = r.fake.lock().stream_count;
+    r.module.network_changed();
+    assert!(until(6.0, || r.fake.lock().stream_count > streams).await, "the live connection is opened again");
+    r.configure(json!({"computers": [{"id": "a", "name": "Booth", "host": "127.0.0.1", "port": r.fake.port}, {"id": "b", "name": "Spare", "host": "127.0.0.1", "port": 1}], "primary": "a"}));
+    assert!(until(6.0, || f.is_up() && r.module.health().detail.starts_with("Connected to Booth")).await, "{}", r.module.health().detail);
+    r.configure(json!({"port": 1}));
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Could not reach ProPresenter at the saved address and port."}));
+    assert!(until(6.0, || f.state()["error"].as_str().is_some_and(|e| !e.is_empty()) && f.state()["connecting"] != json!(true)).await, "{}", f.state());
+    let health = r.module.health();
+    assert_eq!((health.state, health.detail.as_ref()), (HealthState::Error, f.state()["error"].as_str().unwrap()));
+    r.module.stop().await;
+}

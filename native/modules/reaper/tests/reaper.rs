@@ -652,3 +652,36 @@ fn a_computers_saved_settings_are_what_the_machine_follows() {
 
     assert_eq!((clock(0.0), clock(59.0), clock(60.0), clock(3599.0), clock(3600.0), clock(3725.0), clock(-5.0)), ("0:00".to_owned(), "0:59".to_owned(), "1:00".to_owned(), "59:59".to_owned(), "1:00:00".to_owned(), "1:02:05".to_owned(), "0:00".to_owned()));
 }
+
+#[tokio::test]
+async fn health_pills_the_connection_test_and_a_changed_port() {
+    use relay_core::Module;
+    let r = rig().await;
+    r.configure(json!({}));
+    r.start().await;
+    let m = r.machine();
+    assert!(until(6.0, || m.reached()).await);
+    assert!(r.module.pills().is_empty());
+    assert_eq!(r.module.test().await["ok"], json!(true));
+    assert_eq!(r.service().health().1, m.health().1, "one computer is not named");
+    r.service().record("");
+    assert!(until(4.0, || m.link.state().recording).await);
+    assert_eq!(r.module.pills(), vec![json!({"id": "reaper", "text": "REC", "href": "#reaper"})]);
+    let refreshes = r.fake.refreshes();
+    r.module.network_changed();
+    assert!(until(6.0, || r.fake.refreshes() > refreshes).await, "it connects again");
+    r.stop().await;
+
+    r.store.replace("reaper", &json!({"machines": [
+        {"id": "rec1", "name": "Record PC", "host": "127.0.0.1", "port": r.fake.port, "listen_port": r.relay_port},
+        {"id": "rec2", "name": "Spare", "host": "127.0.0.1", "port": 1, "listen_port": fake::free_udp_port(), "silent_s": 5}]})).unwrap();
+    r.start().await;
+    assert!(until(6.0, || r.machine().reached()).await);
+    let spare = r.service().machine("rec2").unwrap();
+    let (level, detail) = r.service().health();
+    assert!(detail.starts_with("Record PC: ") && detail.contains(" Spare: "), "{detail}");
+    let rank = |h: &str| ["idle", "ok", "warn", "error"].iter().position(|x| *x == h).unwrap();
+    assert_eq!(rank(level), rank(spare.health().0).max(rank(r.machine().health().0)), "the worst level");
+    assert_eq!(r.module.test().await["ok"], json!(false), "one that does not answer fails the test");
+    r.stop().await;
+}

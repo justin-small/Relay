@@ -104,6 +104,22 @@ impl Blackmagic {
     }
 }
 
+fn text<'a>(d: &'a Value, key: &str) -> &'a str {
+    d[key].as_str().unwrap_or("")
+}
+
+fn or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
+    if value.is_empty() { fallback } else { value }
+}
+
+/// `word`, and what the device says it is.
+fn connected_to(d: &Value, word: &str) -> String {
+    match text(d, "product") {
+        "" => word.to_owned(),
+        product => format!("{word} to {product}"),
+    }
+}
+
 impl Module for Blackmagic {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
@@ -181,6 +197,36 @@ impl Module for Blackmagic {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            let live = c.service.live();
+            if live.is_empty() {
+                return json!({"ok": false, "detail": "Add a device first."});
+            }
+            let parts: Vec<String> = live
+                .iter()
+                .map(|d| {
+                    let how = if d["connected"] == json!(true) { connected_to(d, "connected") } else { or(text(d, "error"), "not connected yet").to_owned() };
+                    format!("{}: {how}", text(d, "name"))
+                })
+                .collect();
+            json!({"ok": live.iter().all(|d| d["connected"] == json!(true)), "detail": format!("{}.", parts.join("; "))})
+        })
+    }
+
+    fn network_changed(&self) {
+        // Its port went away, came back or was re-chosen: open every connection again through where it goes now.
+        if let Some(c) = self.ctx.get() {
+            let service = Arc::clone(&c.service);
+            tokio::spawn(async move { service.restart().await });
+        }
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
         let live = c.service.live();
@@ -189,12 +235,12 @@ impl Module for Blackmagic {
         }
         let down: Vec<&Value> = live.iter().filter(|d| d["connected"] != json!(true)).collect();
         if down.is_empty() {
-            return Health::new(HealthState::Ok, if live.len() == 1 { "Connected" } else { "All devices connected" });
+            return match live.as_slice() {
+                [only] => Health::owned(HealthState::Ok, connected_to(only, "Connected")),
+                _ => Health::owned(HealthState::Ok, format!("All {} devices connected", live.len())),
+            };
         }
-        if down.iter().any(|d| d["error"] != json!("")) {
-            Health::new(HealthState::Error, "Some devices cannot be reached")
-        } else {
-            Health::new(HealthState::Warn, "Some devices are not connected yet")
-        }
+        let state = if down.iter().any(|d| !text(d, "error").is_empty()) { HealthState::Error } else { HealthState::Warn };
+        Health::owned(state, down.iter().map(|d| format!("{}: {}", text(d, "name"), or(text(d, "error"), "connecting"))).collect::<Vec<_>>().join("; "))
     }
 }

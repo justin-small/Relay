@@ -223,10 +223,43 @@ impl Module for Reaper {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            let machines = c.service.machines();
+            if machines.is_empty() {
+                return json!({"ok": false, "detail": "Add a REAPER computer first."});
+            }
+            let (mut ok, mut detail) = (true, Vec::new());
+            for m in &machines {
+                let got = routes::test_machine(m, c.service.test_wait()).await;
+                ok &= got["ok"] == json!(true);
+                detail.push(got["detail"].as_str().unwrap_or("").to_owned());
+            }
+            json!({"ok": ok, "detail": detail.join(" ")})
+        })
+    }
+
+    fn network_changed(&self) {
+        if let Some(c) = self.ctx.get() {
+            let service = Arc::clone(&c.service);
+            tokio::spawn(async move { service.restart().await });
+        }
+    }
+
+    fn pills(&self) -> Vec<Value> {
+        let recording = self.ctx.get().is_some_and(|c| c.service.recording());
+        if recording { vec![json!({"id": "reaper", "text": "REC", "href": "#reaper"})] } else { Vec::new() }
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
         let (level, detail) = c.service.health();
-        Health::new(
+        Health::owned(
             match level {
                 "error" => HealthState::Error,
                 "warn" => HealthState::Warn,

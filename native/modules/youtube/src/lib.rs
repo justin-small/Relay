@@ -25,7 +25,7 @@ use std::time::Duration;
 use axum::Router;
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::account::{Account, Client, Endpoints, Provider};
 use crate::routes::Ctx;
@@ -206,13 +206,33 @@ impl Module for YouTube {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            if !c.service.account.connected() {
+                return json!({"ok": false, "detail": "Not connected. Press Connect on the YouTube page."});
+            }
+            c.service.check().await;
+            let (level, detail) = c.service.health();
+            json!({"ok": level == "ok" || level == "idle", "detail": detail})
+        })
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
-        match c.service.health().0 {
-            "ok" => Health::new(HealthState::Ok, "Live on YouTube"),
-            "warn" => Health::new(HealthState::Warn, "YouTube needs a look"),
-            _ if c.service.account.connected() => Health::new(HealthState::Idle, "Connected; not live"),
-            _ => Health::new(HealthState::Idle, "Not connected to a YouTube channel yet"),
-        }
+        let (level, detail) = c.service.health();
+        Health::owned(
+            match level {
+                "ok" => HealthState::Ok,
+                "warn" => HealthState::Warn,
+                "error" => HealthState::Error,
+                _ => HealthState::Idle,
+            },
+            detail,
+        )
     }
 }

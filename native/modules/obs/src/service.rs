@@ -162,20 +162,10 @@ impl Service {
         }
     }
 
-    /// The worst health of any computer.
-    pub fn health(&self) -> (&'static str, &'static str) {
-        let machines = self.machines();
-        if machines.is_empty() {
-            return ("warn", "Not set up: add an OBS computer");
-        }
+    /// The worst health of any computer, in that computer's own sentence.
+    pub fn health(&self) -> (&'static str, String) {
         let order = |h: &str| ["error", "warn", "ok", "idle"].iter().position(|x| *x == h).unwrap_or(3);
-        let worst = machines.iter().map(|m| m.health().0).min_by_key(|h| order(h)).unwrap_or("idle");
-        (worst, match worst {
-            "error" => "An OBS computer needs attention",
-            "warn" => "An OBS computer has a warning",
-            "ok" => "Streaming or recording",
-            _ => "Connected, standing by",
-        })
+        self.machines().iter().map(|m| m.health()).min_by_key(|h| order(h.0)).unwrap_or_else(|| ("warn", "Not set up: add an OBS computer".to_owned()))
     }
 
     pub fn snapshot(&self) -> Value {

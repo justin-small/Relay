@@ -77,6 +77,12 @@ pub trait Router: Send + Sync + 'static {
     fn routed_address(&self, _class: &str) -> Option<IpAddr> {
         None
     }
+
+    /// A sentence while the class is routed to a network port it cannot use (strict and missing, or fallen back to the default network),
+    /// else empty (`netroute.health_problem`).
+    fn problem(&self, _class: &str) -> String {
+        String::new()
+    }
 }
 
 /// What a module holds: cheap to clone, the same router everywhere.
@@ -104,6 +110,11 @@ impl Net {
     /// See [`Router::routed_address`].
     pub fn routed_address(&self, class: &str) -> Option<IpAddr> {
         self.0.routed_address(class)
+    }
+
+    /// See [`Router::problem`].
+    pub fn problem(&self, class: &str) -> String {
+        self.0.problem(class)
     }
 }
 

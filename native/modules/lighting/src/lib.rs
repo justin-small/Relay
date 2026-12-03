@@ -239,18 +239,34 @@ impl Module for Lighting {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            routes::run_test(c, "").await
+        })
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
         let programs = c.service.programs();
         if programs.is_empty() {
             return Health::new(HealthState::Warn, "Not set up: choose the lighting program");
         }
-        if programs.iter().any(|p| !c.service.is_open(p["id"].as_str().unwrap_or(""))) {
-            return Health::new(HealthState::Error, "A program is not available in this version of Relay");
+        let missing: Vec<&str> = programs.iter().filter(|p| !c.service.is_open(p["id"].as_str().unwrap_or(""))).map(|p| p["name"].as_str().unwrap_or("")).collect();
+        if !missing.is_empty() {
+            return Health::owned(HealthState::Error, format!("Not available in this version of Relay: {}", missing.join(", ")));
         }
-        if !c.service.error().is_empty() {
-            return Health::new(HealthState::Warn, "A lighting program did not answer");
+        let error = c.service.error();
+        if !error.is_empty() {
+            return Health::owned(HealthState::Warn, error.to_string());
         }
-        Health::new(HealthState::Ok, if programs.len() == 1 { "Ready" } else { "All programs ready" })
+        match programs.len() {
+            1 => Health::new(HealthState::Ok, "Ready"),
+            n => Health::owned(HealthState::Ok, format!("{n} programs ready")),
+        }
     }
 }

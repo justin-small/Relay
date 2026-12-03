@@ -249,6 +249,8 @@ impl Module for Crew {
                         kind: kind.to_owned(),
                         label: label.to_owned(),
                         table: table.to_owned(),
+                        // Nothing is held open for a phone here: its rows go with the device.
+                        revoke: Box::new(|_| Box::pin(async {})),
                         describe: Box::new(move |id: i64| {
                             let pool = part_pool.clone();
                             Box::pin(async move {

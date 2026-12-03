@@ -163,6 +163,22 @@ impl Service {
         }
     }
 
+    pub async fn restart_tunnel(&self) {
+        let _guard = self.lock.lock().await;
+        self.tunnel.restart().await;
+    }
+
+    /// Whether cloudflared is in this install and Relay's cloud answers.
+    pub async fn test(&self) -> Value {
+        if crate::tunnel::find_binary().is_none() {
+            return json!({"ok": false, "detail": "cloudflared is missing from this install of Relay. Reinstall Relay."});
+        }
+        match self.cloud.health(&text(&self.settings(), "cloud_url")).await {
+            Ok(_) => json!({"ok": true, "detail": "Relay's cloud answered, and cloudflared is in place."}),
+            Err(e) => json!({"ok": false, "detail": e.message()}),
+        }
+    }
+
     /// Spend an enrollment code.
     pub async fn enroll(&self, code: &str) -> Result<(), CloudError> {
         {

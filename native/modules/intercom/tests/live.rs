@@ -333,3 +333,13 @@ async fn a_change_to_a_channel_reaches_the_phones_on_it() {
     assert_eq!((ch["name"].clone(), ch["can_talk"].clone()), (json!("Main stage"), json!(1)));
     let (_, _) = s.rig.admin(Method::PUT, "/api/admin/intercom/settings", Some(json!({"production": "Sunday"}))).await;
 }
+
+#[tokio::test]
+async fn forgetting_the_phone_in_core_signs_it_out_and_hangs_up() {
+    let s = site().await;
+    let (mut ws, _) = s.phone(&s.ada).await;
+    let core: i64 = sqlx::query_scalar("select device_id from intercom_devices where id = ?").bind(s.ada.0).fetch_one(&s.rig.pool).await.unwrap();
+    let parts = s.rig.host.using_all::<relay_core::caps::DevicePart>(relay_core::caps::DEVICE_PART_PREFIX);
+    (parts[0].1.revoke)(core).await;
+    assert_eq!(closed_with(&mut ws).await, 4403);
+}

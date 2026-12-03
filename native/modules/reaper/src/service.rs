@@ -251,20 +251,22 @@ impl Service {
     }
 
     // -- reading ---------------------------------------------------------------------------------------------------------------------
-    /// The worst health of any computer, in a fixed sentence.
-    pub fn health(&self) -> (&'static str, &'static str) {
+    /// The worst health of any computer, with each computer's own sentence (named when there are several).
+    pub fn health(&self) -> (&'static str, String) {
         let machines = self.machines();
         if machines.is_empty() {
-            return ("idle", "Add a REAPER computer");
+            return ("idle", "Add a REAPER computer".to_owned());
         }
         let rank = |h: &str| ["idle", "ok", "warn", "error"].iter().position(|x| *x == h).unwrap_or(0);
-        let worst = machines.iter().map(|m| m.health().0).max_by_key(|h| rank(h)).unwrap_or("idle");
-        (worst, match worst {
-            "error" => "A REAPER computer needs attention",
-            "warn" => "A REAPER computer has a warning",
-            "ok" => "Recording",
-            _ => "Connected, not recording",
-        })
+        let (mut worst, mut parts) = ("idle", Vec::new());
+        for m in &machines {
+            let (level, detail) = m.health();
+            if rank(level) > rank(worst) {
+                worst = level;
+            }
+            parts.push(if machines.len() > 1 { format!("{}: {detail}", m.cfg().name) } else { detail });
+        }
+        (worst, parts.join(" "))
     }
 
     pub fn recording(&self) -> bool {

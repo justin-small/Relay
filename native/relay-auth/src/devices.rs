@@ -291,7 +291,8 @@ impl Auth {
         Ok(q.fetch_all(&self.pool).await?.iter().map(phone).collect())
     }
 
-    async fn phone_of(&self, id: i64, user_id: Option<i64>) -> Result<Option<Phone>> {
+    /// The phone, or `None` when there is none (or it is not `user_id`'s).
+    pub async fn phone_of(&self, id: i64, user_id: Option<i64>) -> Result<Option<Phone>> {
         Ok(self.list_phones(user_id).await?.into_iter().find(|p| p.id == id))
     }
 
