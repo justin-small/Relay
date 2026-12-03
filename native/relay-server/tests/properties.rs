@@ -155,3 +155,27 @@ mod hardening {
         assert_eq!(Rate::new(3, 60).window.as_secs(), 60);
     }
 }
+
+quickcheck! {
+    fn a_helper_name_is_squeezed_short_and_never_empty(raw: String) -> bool {
+        let name = relay_server::helperhub::clean_name(&serde_json::json!(raw), "Show computer");
+        !name.is_empty() && name.chars().count() <= 60 && !name.contains("  ") && !name.contains('\n')
+    }
+
+    fn what_a_helper_says_it_can_do_is_only_well_formed_ids(ids: Vec<String>, ops: Vec<String>) -> bool {
+        let caps: Vec<_> = ids.iter().map(|id| serde_json::json!({"id": id, "ops": ops})).collect();
+        let ok = |s: &str| (1..=32).contains(&s.len()) && s.as_bytes()[0].is_ascii_lowercase() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let cut = relay_server::helperhub::clean_caps(&serde_json::json!(caps));
+        cut.len() <= 32 && cut.iter().all(|c| {
+            ok(c["id"].as_str().unwrap_or("")) && c["ops"].as_array().is_some_and(|o| o.len() <= 64 && o.iter().all(|o| ok(o.as_str().unwrap_or(""))))
+        })
+    }
+}
+
+#[test]
+fn well_formed_capabilities_are_kept() {
+    let said = serde_json::json!([{"id": "propresenter", "version": 1, "ops": ["status", "BAD NAME", 5, "open_files"]}, {"id": "Bad Id"}, "junk", {"id": "x".repeat(40)}]);
+    assert_eq!(relay_server::helperhub::clean_caps(&said), [serde_json::json!({"id": "propresenter", "version": 1, "ops": ["status", "open_files"]})]);
+    let many: Vec<_> = (0..100).map(|i| serde_json::json!({"id": format!("c{i}")})).collect();
+    assert_eq!(relay_server::helperhub::clean_caps(&serde_json::json!(many)).len(), 32);
+}

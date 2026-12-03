@@ -93,6 +93,8 @@ pub struct App {
     settings: Settings,
     front: Option<Front>,
     panel: Mutex<Panel>,
+    /// The certificate's fingerprint as the Helpers page gets it.
+    shown_fingerprint: crate::helperhub::Fingerprint,
     announcer: Mutex<Option<Announcer>>,
     notices: Vec<String>,
     last_report: Mutex<Option<Report>>,
@@ -207,6 +209,7 @@ impl App {
         }
 
         let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names_for(&settings, &net))?;
+        let fingerprint: crate::helperhub::Fingerprint = Arc::new(std::sync::RwLock::new(panel.fingerprint().to_owned()));
         let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
         hard.hosts.set(allowed_hosts(&settings, &net, &opts.install_name, &registry));
         let mut routes = registry.routes().merge(crate::statics::routes(&opts.app_dir));
@@ -229,7 +232,8 @@ impl App {
                         settings_store.add_secret(module.manifest().settings_key, field);
                     }
                 }
-                accounts.set_settings(Arc::new(settings_store));
+                let settings_store = Arc::new(settings_store);
+                accounts.set_settings(Arc::clone(&settings_store));
                 accounts.announce_first_run().await;
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
@@ -353,8 +357,11 @@ impl App {
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),
                     }
                 }
-                // With no app behind it, this server holds every module there is.
+                // With no app behind it, this server holds every module there is, and the helpers' sockets.
                 if opts.upstream.is_none() {
+                    let hub = Arc::new(crate::helperhub::Hub::new(settings_store, opts.version.clone()));
+                    host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(hub.clone())));
+                    routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
                     match crate::connections_routes::check_tables(&core_pool).await {
                         Ok(()) => routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::new(relay_config::Settings::new(&opts.config_path)) })),
@@ -483,6 +490,7 @@ impl App {
             settings,
             front,
             panel: Mutex::new(panel),
+            shown_fingerprint: fingerprint,
             announcer: Mutex::new(announcer),
             notices,
             last_report: Mutex::new(None),
@@ -646,7 +654,12 @@ impl App {
         let names = names_for(&self.settings, &net);
         if let Ok(mut panel) = self.panel.lock() {
             match panel.refresh(&names) {
-                Ok(true) => tracing::info!(fingerprint = %panel.fingerprint(), "the panel certificate was renewed"),
+                Ok(true) => {
+                    tracing::info!(fingerprint = %panel.fingerprint(), "the panel certificate was renewed");
+                    if let Ok(mut shown) = self.shown_fingerprint.write() {
+                        panel.fingerprint().clone_into(&mut shown);
+                    }
+                }
                 Ok(false) => {}
                 Err(e) => tracing::error!("the panel certificate could not be renewed: {e}"),
             }

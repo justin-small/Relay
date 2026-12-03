@@ -597,8 +597,7 @@ reader panic is "could not be read". Reading runs off the request's thread.
 
 **Not here, and why.**
 
-- **The helper hub.** `app/helperhub.py` (pairing, the `/ws/helper` sessions) is core and is not ported; the module asks for `core.helpers` and, with nobody
-  providing it, answers "No connected helper can do 'propresenter'" as Python does with no helper paired. The `Helpers` trait is what the port provides.
+- **The helper hub.** The module asks for `core.helpers`, which the server provides ([The helper hub](#the-helper-hub-762)).
 - `gear.propresenter` (the network map's list of the ProPresenter computers) and the `Module.network_changed` / `test` hooks: the Rust trait has no such
   hooks yet. A changed network port is picked up on the next reconnect.
 - `capture-start` and `capture-stop` tell the scheduler (`manual_start`, `manual_stop`) as the Start and Stop buttons do (#723): a stop inside a scheduled window holds that window.
@@ -1302,3 +1301,13 @@ It needed nothing new from core. It reads the positions from `core.directory` (`
 Differences from Python: a connection that cannot be made says "Could not reach the receiver" unless the traffic class's network port gave its own sentence; Python's `ValueError` and `TypeError` on a `receivers`, `manual` or `assign` of the wrong type answered 500, the Rust answers the 400 for the field.
 `tests/test_wireless_mics_live.py` is the black-box half of `tests/test_wireless_mics.py` against the Rust server (the routes, who may do what, the audit trail, the switch); framing, state, the receiver against a fake on loopback, settings, warnings and positions are
 `native/modules/wireless_mics/tests/` (with quickcheck properties over any bytes and any settings). The in-process script stays until the app is removed (#665).
+
+## The helper hub (#762)
+
+`relay-server/src/helperhub.rs` is `app/helperhub.py` and its routes: `/ws/helper`, `/api/admin/helpers*`, the one-use pairing codes with their
+lock-out, and the `Helpers` capability (`core.helpers`). The saved helpers are the same `helpers` key of config.json, so a helper paired with the
+Python app stays paired. It is served only when no app runs behind the server, because a helper holds one socket and the app's modules would not see
+one held here. `ws::Sender` is the sending half of a socket, for the calls that are written from outside the socket's handler.
+
+`tests/helperhub.rs` starts the server, pairs the real `relay-helper` with its HTTPS panel (pinned) and calls the operations the ProPresenter
+module asks for on a helper whose opener records the files. Not run against a real ProPresenter.

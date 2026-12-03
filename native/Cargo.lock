@@ -3669,6 +3669,7 @@ dependencies = [
  "relay-captions",
  "relay-config",
  "relay-core",
+ "relay-helper",
  "relay-links",
  "relay-module-alert_events",
  "relay-module-audio_mixers",

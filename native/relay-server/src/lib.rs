@@ -20,6 +20,7 @@ pub mod network_routes;
 pub mod captions;
 pub mod gate;
 pub mod harden;
+pub mod helperhub;
 pub mod modcaps;
 pub mod modulehost;
 pub mod modules_routes;
