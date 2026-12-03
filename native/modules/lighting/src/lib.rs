@@ -27,7 +27,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, BoardWidgets, TagAction, BOARD_WIDGETS, TAG_ACTION};
+use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, BoardPress, BoardWidgets, Pressing, BOARD_PRESS, TagAction, BOARD_WIDGETS, TAG_ACTION};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -138,6 +138,10 @@ impl Module for Lighting {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "lighting", label: "Lighting program control (QLC+ web API)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::default_settings()
     }
@@ -186,6 +190,11 @@ impl Module for Lighting {
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return Ok(()) };
+            let press = c.clone();
+            host.provide(MANIFEST.id, &format!("{BOARD_PRESS}{}", MANIFEST.id), Arc::new(BoardPress(Box::new(move |p: Pressing| {
+                let c = press.clone();
+                Box::pin(async move { board_press(&c, &p.item, Some(&p.parts)).await })
+            }))));
             // Offered only while on, and taken back by `stop`. A slide-note tag `light=<cue name>` fires the cue of that name on a cue page.
             let ctx = c.clone();
             // `/screen?lighting=...` goes on to this module's own screen page.

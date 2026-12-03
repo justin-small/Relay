@@ -1040,8 +1040,26 @@ The first slice of the remaining core routes.
   `nosound.rs`) and `/api/admin/mixreport*`, with `--rust-captions`. The report's rules, files and recorder are in
   `relay-audio/src/mixreport.rs`; its sessions are named in the Relay time zone, as the captions' runs are, not the machine's.
 
-**Still in the app:** boards (module widgets are offered, but there is no press or follow hook yet), the Network page and its gear
-registry (except channels), and `connections*` (core has no serial, Modbus or MQTT transport yet, which Test and the live state need).
+- `boards_routes.rs`: `/board/{bid}`, its `_/data` and `_/press/{item_id}`, and `/api/admin/boards*`, with `--rust-captions`,
+  `--rust-show` and no app behind the server, because the app holds the widgets of modules that are not in Rust. A module offers its
+  widgets as `board.widgets.<id>` (`board.fetch.<id>` too when its data has to wait), its presses as `board.press.<id>` and what a
+  board can follow as `board.follow.<source>`. A press writes the module's own audit entry.
+
+- `network_routes.rs`: the Network page (`/api/admin/network`, `map*`, `cables*`, `classes*`, `ports*`; `channels*` is in
+  `audio`), with no app behind the server, because a module's devices, connectors and channels are asked for by name
+  (`gear.<id>`, `gear.rename.<id>`). The gear registry and the map's pure rules are `relay-show/src/gear.rs` and `netmap.rs`,
+  on the tables the Python migrations make; discovery is `net/mdnsscan.rs`; Test is `netsock::probe`. What modules say is
+  written down every 5 seconds and when the cables are read.
+- `connections_routes.rs`: `/api/admin/connections*`, with no app behind the server. The transports are the `relay-links`
+  crate: serial (TCP, UDP, local port), Modbus (TCP and RTU) and MQTT 3.1.1 (plain and TLS), written on core's `Net` so their
+  traffic follows the Network page. An MQTT password is sealed in `relay.db` as Python seals it.
+
+A port's link speed comes from the OS (`ifconfig` on macOS), a route says "changed" until its listener has moved and its
+module has been told, and Intercom offers its talk channels as `gear.intercom`. Mark and space parity work on Linux and
+Windows (`relay-links/src/parity.rs`, the crate's only `unsafe` is the Windows call); macOS refuses them, as the app does.
+
+No module opens a saved connection yet (in either server), so `state` is null and there are no shared handles; the first module that needs
+one brings them. Nothing here has been tried against real serial, Modbus or MQTT hardware.
 
 ## Server hardening (#691)
 

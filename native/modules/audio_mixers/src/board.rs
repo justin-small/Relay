@@ -1,13 +1,10 @@
 //! Board widgets (`board_widgets` and `board_data` in `__init__.py`): fader banks, mute and scene buttons, a channel wall, mic states and meters.
-//!
-//! The press half (`board_press`) has no Rust seam yet: core's boards run a press in the Python app, which still holds this module's `audio_mixers.control`
-//! for it. The widgets draw from here; a press goes to the desk through `POST /api/admin/audio_mixers/{desk}/control`.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::models::{db_text, db_to_pos, has_strip, Model};
+use crate::models::{db_text, db_to_pos, has_strip, pos_to_db, Model};
 use crate::service::{Desk, Service};
 
 pub const MAX_FADERS: usize = 16;
@@ -157,4 +154,41 @@ fn one(d: &Desk, t: &str, p: &Value) -> Value {
         }
         _ => Value::Null,
     }
+}
+
+/// A press on a mute or scene button, or a move on a fader bank. `Ok` is what was done, in words for the audit log, with its action.
+pub fn press(service: &Service, item: &Value, body: &Value) -> Result<(String, String), String> {
+    let (t, p) = (item["type"].as_str().unwrap_or(""), &item["props"]);
+    let Some(d) = p["desk"].as_str().and_then(|i| service.desk(i)).or_else(|| service.desks().into_iter().next()) else { return Err("No desk is set up.".to_owned()) };
+    let (said, what) = match t {
+        "audio_mixers.mute" => {
+            let strip = p["strip"].as_str().unwrap_or("");
+            let Some(s) = d.mirror.strip(strip) else { return Err("Set which channel this button mutes.".to_owned()) };
+            let mute = s.muted != Some(true);
+            (service.control(d.id(), "mute", Some(strip), &json!(mute)), format!("{} {}", if mute { "muted" } else { "unmuted" }, s.shown()))
+        }
+        "audio_mixers.scene" => {
+            let raw = p["scene"].as_str().map_or_else(|| p["scene"].to_string(), |s| s.trim().to_owned());
+            let Some(n) = raw.parse::<u32>().ok().filter(|_| raw.bytes().all(|c| c.is_ascii_digit())) else { return Err("Set the scene number for this button.".to_owned()) };
+            (service.control(d.id(), "scene", None, &json!(n)), format!("recalled scene {n}"))
+        }
+        "audio_mixers.faders" => {
+            let on_bank = strip_list(p["strips"].as_str().unwrap_or(""), d.mirror.model);
+            let Some(strip) = body["strip"].as_str().filter(|s| on_bank.iter().any(|k| k == s)) else { return Err("That fader is not on this bank.".to_owned()) };
+            let shown = d.mirror.strip(strip).map_or_else(|| strip.to_owned(), |s| s.shown());
+            if let Some(mute) = body["mute"].as_bool() {
+                (service.control(d.id(), "mute", Some(strip), &json!(mute)), format!("{} {shown}", if mute { "muted" } else { "unmuted" }))
+            } else if let Some(pos) = body["pos"].as_f64() {
+                let db = pos_to_db(pos);
+                (service.control(d.id(), "level", Some(strip), &json!(db)), format!("set {shown} to {db:.1} dB"))
+            } else {
+                return Err("Move the fader or press its mute.".to_owned());
+            }
+        }
+        _ => return Err("That button does nothing.".to_owned()),
+    };
+    if !said.is_empty() {
+        return Err(said);
+    }
+    Ok((format!("audio_mixers.{}", t.split_once('.').map_or(t, |x| x.1)), format!("{}: {what} (from a board)", d.cfg.name)))
 }

@@ -74,6 +74,10 @@ impl Module for OpenSoundMeter {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "open_sound_meter", label: "Open Sound Meter (UDP)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::defaults()
     }

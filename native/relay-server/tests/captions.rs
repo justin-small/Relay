@@ -1026,3 +1026,122 @@ async fn the_stream_mix_report_is_set_read_and_downloaded() {
         assert_eq!((status, json_of(&text)), (StatusCode::NOT_FOUND, json!({"error": "That report is not there."})), "{uri}");
     }
 }
+
+#[tokio::test]
+async fn boards_are_built_shown_pressed_and_audited() {
+    use relay_core::caps::{BoardFollow, BoardPress, BoardWidgets, Pressing};
+    let s = site_with("boards", config(false), vec![], false).await;
+    for sql in [include_str!("../../../app/migrations/0005_alert_history.sql"), include_str!("../../../app/migrations/0008_screens_places.sql")] {
+        sqlx::raw_sql(sql).execute(s.auth.pool()).await.unwrap();
+    }
+    let acc = Arc::clone(&s.api.acc);
+    let show = relay_server::show::start(s.auth.pool().clone(), Arc::clone(&acc), &s.dir.join("config.json"), None, s.shutdown.clone()).await.expect("the tables are there");
+    let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
+    let channels = relay_audio::Channels::new(s.auth.pool().clone());
+    let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
+    let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store.clone(), channels.clone(), routing.clone());
+    let metering = relay_audio::Metering::new(bus.clone(), store);
+    let audio = Arc::new(relay_server::audio::AudioApi { acc, bus, routing, channels, metering, app: None });
+
+    // A module's widgets, follow source and press, as a module that is on offers them.
+    let host = relay_core::Host::new(s.shutdown.clone());
+    let presses: Arc<Mutex<Vec<Value>>> = Arc::default();
+    host.provide("demo", "board.widgets.demo", Arc::new(BoardWidgets {
+        definitions: Box::new(|| vec![json!({"type": "demo.go", "name": "Go", "kind": "button", "w": 2, "h": 1, "fields": []}), json!({"type": "demo.bad", "name": "Bad", "kind": "button", "press_permission": "demo.nothing"})]),
+        data: Box::new(|items: &[Value]| Value::Object(items.iter().map(|i| (i["id"].as_str().unwrap().to_owned(), json!({"lit": true}))).chain([("other".to_owned(), json!({}))]).collect())),
+    }));
+    let heard = Arc::clone(&presses);
+    host.provide("demo", "board.press.demo", Arc::new(BoardPress(Box::new(move |p: Pressing| {
+        heard.lock().unwrap().push(p.body.clone());
+        Box::pin(async move { if p.body["fail"] == true { json!({"ok": false, "error": "No."}) } else { json!({"ok": true}) } })
+    }))));
+    host.provide("demo", "board.follow.propresenter", Arc::new(BoardFollow(Box::new(|| Some(json!({"name": "ProPresenter", "connected": true, "now": {"group": "Sermon"}, "suggest": {"group": ["Sermon", " "]}}))))));
+
+    let routes = relay_server::boards_routes::routes(relay_server::boards_routes::Boards { api: Arc::clone(&s.api), show: Arc::clone(&show), audio, host });
+    let op = s.cookie("pat", "admin").await;
+    let viewer = s.cookie("view1", "viewer").await;
+    let call = |method: Method, uri: &str, cookie: &str, secure: bool, body: Option<Value>| {
+        let routes = routes.clone();
+        let mut req = Request::builder().method(method).uri(uri).header("cookie", cookie).header(header::CONTENT_TYPE, "application/json").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+        req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure });
+        async move {
+            let (parts, body) = routes.oneshot(req).await.unwrap().into_parts();
+            let bytes = body.collect().await.unwrap().to_bytes();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            (parts.status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), text, parts.headers)
+        }
+    };
+
+    assert_eq!(call(Method::GET, "/api/admin/boards", "", true, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(Method::POST, "/api/admin/boards", &viewer, true, Some(json!({"name": "x"}))).await.0, StatusCode::FORBIDDEN);
+    let (status, refused, ..) = call(Method::POST, "/api/admin/boards", &op, true, Some(json!({"name": " "}))).await;
+    assert_eq!((status, refused["error"].clone()), (StatusCode::BAD_REQUEST, json!("Give the board a name.")));
+    let (status, frame, text, _) = call(Method::POST, "/api/admin/boards", &op, true, Some(json!({"name": "Lobby", "place": "Foyer"}))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!((frame["saved"].clone(), frame["boards"][0]["place"].clone()), (json!("lobby"), json!("Foyer")));
+    assert!(frame["boards"][0]["place_ref"].as_str().unwrap().starts_with("place:relay:"), "the place is a core place: {text}");
+    let types: Vec<&str> = frame["catalogue"].as_array().unwrap().iter().filter_map(|d| d["type"].as_str()).collect();
+    assert!(types.contains(&"demo.go") && !types.contains(&"demo.bad"), "{types:?}");
+    assert_eq!(frame["follow"]["propresenter"]["suggest"]["group"], json!(["Sermon"]));
+
+    // Two pages that follow ProPresenter, a module button and a route button.
+    let pages = json!([{"id": "p1", "items": [{"id": "go", "type": "demo.go", "x": 0, "y": 0, "w": 2, "h": 1}, {"id": "rt", "type": "route", "x": 2, "y": 0, "w": 3, "h": 1}]}, {"id": "p2", "items": []}]);
+    let rotation = json!({"mode": "follow", "follow": {"source": "propresenter", "rules": [{"match": "group", "value": "sermon", "page": "p2"}], "none": "keep"}});
+    let (status, frame, text, _) = call(Method::PUT, "/api/admin/boards/lobby", &op, true, Some(json!({"pages": pages, "rotation": rotation}))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!((frame["live"]["lobby"]["page"].clone(), frame["board"]["pages"][0]["items"][0]["id"].clone()), (json!("p2"), json!("go")));
+    let (_, held, ..) = call(Method::POST, "/api/admin/boards/lobby/page", &op, true, Some(json!({"page": "p1"}))).await;
+    assert_eq!((held["live"]["lobby"]["page"].clone(), held["live"]["lobby"]["override"].clone()), (json!("p1"), json!(true)));
+    assert_eq!(call(Method::POST, "/api/admin/boards/lobby/page", &op, true, Some(json!({"page": "p9"}))).await.1["error"], "That page is not on this board.");
+
+    // The board itself: signed in on the panel only, until it is public.
+    assert_eq!(call(Method::GET, "/board/lobby", &viewer, false, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(Method::GET, "/board/lobby/_/data", "", true, None).await.0, StatusCode::NOT_FOUND);
+    let (status, _, page, headers) = call(Method::GET, "/board/lobby", &viewer, true, None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Lobby") && headers["referrer-policy"] == "no-referrer");
+    assert_eq!(call(Method::GET, "/board/lobby?edit=1", &op, true, None).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(call(Method::GET, "/board/none", &op, true, None).await.0, StatusCode::NOT_FOUND);
+    let (status, data, text, _) = call(Method::GET, "/board/lobby/_/data?screen=scr-AAAA1111", &viewer, true, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!((data["items"].clone(), data["goto"].clone()), (json!({"go": {"lit": true}}), json!("")), "only the module's own items");
+    let (_, live, ..) = call(Method::GET, "/api/admin/boards/live", &viewer, true, None).await;
+    assert_eq!(live["live"]["lobby"]["screens"][0]["id"], "scr-AAAA1111");
+    let (status, named, text, _) = call(Method::PUT, "/api/admin/boards/lobby/screens/scr-AAAA1111", &op, true, Some(json!({"name": "Foyer TV"}))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(named["live"]["lobby"]["screens"][0]["name"], "Foyer TV");
+    assert_eq!(call(Method::POST, "/api/admin/boards/lobby/reload", &op, true, None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::GET, "/board/lobby/_/data", &viewer, true, None).await.1["reload"], 1);
+
+    // Presses.
+    assert_eq!(call(Method::POST, "/board/lobby/_/press/go", "", true, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(Method::POST, "/board/lobby/_/press/go", &op, false, None).await.0, StatusCode::FORBIDDEN, "never on the viewer port");
+    assert_eq!(call(Method::POST, "/board/lobby/_/press/rt", &viewer, true, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(Method::POST, "/board/lobby/_/press/gone", &op, true, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(Method::POST, "/board/lobby/_/press/rt", &op, true, None).await.1["error"], "Choose the destination and the source for this button.");
+    assert_eq!(call(Method::POST, "/board/lobby/_/press/go", &viewer, true, Some(json!({"pos": 0.5}))).await.1, json!({"ok": true}));
+    let (status, failed, ..) = call(Method::POST, "/board/lobby/_/press/go", &op, true, Some(json!({"fail": true}))).await;
+    assert_eq!((status, failed["error"].clone()), (StatusCode::BAD_GATEWAY, json!("No.")));
+    assert_eq!(presses.lock().unwrap().len(), 2);
+    let mut last = StatusCode::OK;
+    for _ in 0..relay_server::boards_routes::MAX_PRESSES {
+        last = call(Method::POST, "/board/lobby/_/press/go", &op, true, None).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+
+    // Public boards are drawn on either port; copies, exports, imports and deletes.
+    assert_eq!(call(Method::PUT, "/api/admin/boards/lobby", &op, true, Some(json!({"public": true}))).await.0, StatusCode::OK);
+    assert_eq!(call(Method::GET, "/board/lobby", "", false, None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::GET, "/board/lobby/_/data", "", false, None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::POST, "/api/admin/boards/lobby/duplicate", &op, true, None).await.1["saved"], "lobby-copy");
+    let (_, file, _, headers) = call(Method::GET, "/api/admin/boards/lobby/export", &viewer, true, None).await;
+    assert_eq!((file["relay_board"].clone(), headers["content-disposition"].to_str().unwrap()), (json!(2), "attachment; filename=\"lobby.relayboard.json\""));
+    assert_eq!(call(Method::POST, "/api/admin/boards/import", &op, true, Some(file)).await.1["saved"], "lobby-2");
+    assert_eq!(call(Method::POST, "/api/admin/boards/import", &op, true, Some(json!({}))).await.1["error"], "That is not a Relay board file.");
+    assert_eq!(call(Method::DELETE, "/api/admin/boards/lobby-2", &op, true, None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::DELETE, "/api/admin/boards/lobby-2", &op, true, None).await.0, StatusCode::NOT_FOUND);
+    let actions = s.audited("boards").await;
+    for want in ["boards.create", "boards.change", "boards.page", "boards.screen_name", "boards.reload", "boards.duplicate", "boards.import", "boards.delete"] {
+        assert!(actions.iter().any(|a| a == want), "{want}: {actions:?}");
+    }
+}

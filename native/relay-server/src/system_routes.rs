@@ -30,6 +30,10 @@ pub struct Serving {
     pub urls: Vec<String>,
     /// `{"viewer_port", "admin_port", "notices", "panel_urls", "certificate"}`.
     pub serving: Value,
+    /// Each routed listener's traffic class and the addresses it answers on.
+    pub bound: Vec<(String, Vec<String>)>,
+    /// The address each running module's traffic class went out by when the server last looked.
+    pub told: std::collections::BTreeMap<String, Option<String>>,
 }
 
 pub type SharedServing = Arc<RwLock<Serving>>;

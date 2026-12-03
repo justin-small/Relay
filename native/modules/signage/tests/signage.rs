@@ -429,6 +429,21 @@ async fn takeovers_banner_and_the_player_routes() {
     s.finish_playing("alone", pushed["id"].as_i64().unwrap());
     assert_eq!(s.takeover_pick(&lone, &taken).unwrap()["kind"], "live");
 
+    // what a board shows of it, and the button that ends it
+    let items = vec![json!({"id": "t", "type": "signage.takeovers"}), json!({"id": "r", "type": "signage.return"})];
+    let shown = relay_module_signage::board::data(Arc::clone(&r.store), items.clone()).await;
+    assert_eq!((shown["t"]["rows"][0]["text"].clone(), shown["r"]["lit"].clone()), (json!("Alone: Push.jpg"), json!(true)));
+    let press = |kind: &str| {
+        let parts = Request::builder().body(()).unwrap().into_parts().0;
+        relay_module_signage::board::press(Arc::clone(&r.store), r.host.clone(), relay_core::caps::Pressing { item: json!({"id": "r", "type": kind}), body: Value::Null, parts })
+    };
+    assert_eq!(press("signage.takeovers").await, json!({"ok": false, "error": "That button is off."}));
+    assert_eq!(press("signage.return").await, json!({"ok": true}));
+    let shown = relay_module_signage::board::data(Arc::clone(&r.store), items).await;
+    assert_eq!((shown["t"]["rows"][0]["text"].clone(), shown["r"]["lit"].clone()), (json!("Every screen is playing its playlist"), json!(false)));
+    s.live_view_set("all", 0, "captions").await.unwrap();
+    s.push_set("screen", lone["id"].as_i64().unwrap(), mid, "once", 0).await.unwrap();
+
     // alerts show as a banner on the chosen screens
     r.host.provide("test", ALERTS, Arc::new(AlertsCap(Box::new(|| vec![json!({"id": "a1", "to": "FOH booth", "from": "Drums"}), json!({"id": "a2", "to": "Stage", "from": ""})]))));
     assert_eq!(s.banner(&lone).unwrap(), json!({"text": "FOH booth (from Drums)", "count": 2}));

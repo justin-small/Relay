@@ -260,6 +260,10 @@ impl Module for SignageWeb {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "signage_web", label: "Signage web page checks (over the internet)", media: false, exclusive: false }]
+    }
+
     fn permissions(&self) -> &'static [Permission] {
         PERMISSIONS
     }

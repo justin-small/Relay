@@ -27,19 +27,28 @@ use crate::netroute::{self, Policy, Resolved};
 /// the Network page applies to the next connection.
 pub struct RoutedNet {
     config: Arc<Config>,
-    /// Classes a module declared, id -> (label, default policy), beside core's.
-    classes: BTreeMap<String, (String, Policy)>,
+    /// Classes a module declared, id -> (label, default policy), beside core's. Filled once the modules are registered.
+    classes: std::sync::OnceLock<BTreeMap<String, (String, Policy)>>,
 }
 
 impl RoutedNet {
     pub fn new(config: Arc<Config>, module_classes: BTreeMap<String, (String, Policy)>) -> Self {
-        Self { config, classes: module_classes }
+        let classes = std::sync::OnceLock::new();
+        if !module_classes.is_empty() {
+            let _ = classes.set(module_classes);
+        }
+        Self { config, classes }
+    }
+
+    /// The registered modules' classes: the router is made before the registry, so they arrive after.
+    pub fn set_classes(&self, module_classes: BTreeMap<String, (String, Policy)>) {
+        let _ = self.classes.set(module_classes);
     }
 
     fn resolve(&self, class: &str) -> (Resolved, Option<Port>) {
         let network = self.config.get("network").unwrap_or(Value::Null);
         let ports = netinfo::interfaces();
-        let (label, policy) = match self.classes.get(class) {
+        let (label, policy) = match self.classes.get().and_then(|c| c.get(class)) {
             Some((l, p)) => (l.clone(), *p),
             None => match netroute::core_classes().get(class) {
                 Some((l, p)) => ((*l).to_owned(), *p),
@@ -232,4 +241,79 @@ impl Router for RoutedNet {
         sock.set_nonblocking(true).map_err(|_| in_use())?;
         UdpSocket::from_std(sock.into()).map_err(|_| in_use())
     }
+}
+
+/// What the Network page's warnings say about how well a routed class can be steered: reverse-path filtering and a shared subnet.
+pub fn notes(r: &Resolved, ports: &[Port]) -> Vec<String> {
+    if !pinned(r) {
+        return Vec::new();
+    }
+    let Some(at) = ports.iter().position(|p| Some(&p.id) == r.port_id.as_ref()) else { return Vec::new() };
+    let port = &ports[at];
+    let mut out = Vec::new();
+    if cfg!(target_os = "linux") && rp_filter(&port.name) == Some(1) {
+        out.push(format!("Strict reverse-path filtering on {0} can drop replies that arrive on another port. Set net.ipv4.conf.{0}.rp_filter=2 if replies go missing.", port.name));
+    }
+    let called = |p: &Port| if p.friendly_name.is_empty() { p.name.clone() } else { p.friendly_name.clone() };
+    for (a, b, network) in netroute::overlapping(ports) {
+        let other = match (a == at, b == at) {
+            (true, _) => b,
+            (_, true) => a,
+            _ => continue,
+        };
+        out.push(format!("{} and {} are both on {network}: this computer cannot reliably choose between them. Put them on different networks.", called(port), called(&ports[other])));
+    }
+    out
+}
+
+/// Linux reverse-path filtering for an interface: the larger of its own and "all".
+fn rp_filter(name: &str) -> Option<u8> {
+    ["all", name].iter().filter_map(|which| std::fs::read_to_string(format!("/proc/sys/net/ipv4/conf/{which}/rp_filter")).ok()?.trim().parse().ok()).max()
+}
+
+/// The Test button (#347): where a class's traffic would leave from now, without sending anything. A pinned UDP socket
+/// connected to an address on the port's own network (or a documentation address for an unrouted class) makes the OS choose its
+/// route and source address.
+pub async fn probe(net: &relay_core::Net, r: &Resolved, ports: &[Port]) -> serde_json::Value {
+    let answer = |ok: bool, detail: String, source: Option<String>, was_pinned: bool, notes: Vec<String>| {
+        serde_json::json!({"ok": ok, "detail": detail, "source": source, "pinned": was_pinned, "notes": notes})
+    };
+    if !r.available {
+        let why = if r.reason.is_empty() { "The chosen network port cannot be used right now.".to_owned() } else { r.reason.clone() };
+        return answer(false, why, None, false, Vec::new());
+    }
+    let port = ports.iter().find(|p| Some(&p.id) == r.port_id.as_ref());
+    let called = if pinned(r) {
+        port.map_or_else(|| "the chosen network port".to_owned(), |p| if p.friendly_name.is_empty() { p.name.clone() } else { p.friendly_name.clone() })
+    } else {
+        "the system's default network".to_owned()
+    };
+    let target = port
+        .filter(|_| pinned(r))
+        .and_then(|p| neighbour(p.ipv4.first()?, r.address.as_deref()?))
+        .unwrap_or_else(|| "192.0.2.1".to_owned()); // TEST-NET-1: any routed destination makes the OS pick the default route
+    let Ok(sock) = net.udp(&r.traffic, &UdpOptions::default()) else {
+        return answer(false, format!("Relay could not open a socket on {called} at {}.", r.address.as_deref().unwrap_or("")), None, false, Vec::new());
+    };
+    let source = match sock.connect((target.as_str(), 9)).await {
+        Ok(()) => sock.local_addr().map(|a| a.ip().to_string()),
+        Err(e) => Err(e),
+    };
+    let Ok(source) = source else { return answer(false, format!("This computer has no route out through {called}."), None, false, notes(r, ports)) };
+    let expected = r.address.clone().filter(|_| pinned(r));
+    let ok = expected.as_ref().is_none_or(|e| *e == source);
+    let detail = match &expected {
+        Some(e) if !ok => format!("Left from {source}, not {e}: the OS sent it another way."),
+        _ => format!("Leaves from {source} on {called}."),
+    };
+    answer(ok, detail, Some(source), pinned(r), notes(r, ports))
+}
+
+/// An address next to ours on the port's network, for the probe.
+fn neighbour(cidr: &str, own: &str) -> Option<String> {
+    let (addr, bits) = cidr.split_once('/')?;
+    let addr: Ipv4Addr = addr.parse().ok()?;
+    let bits: u32 = bits.parse().ok().filter(|b| *b < 31)?;
+    let network = u32::from(addr) & u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+    [1, 2].iter().map(|n| Ipv4Addr::from(network + n).to_string()).find(|h| h != own)
 }

@@ -1,0 +1,428 @@
+//! The Network page, the gear registry and Connections over HTTP (#767), on a real relay.db with the app's migrations and a
+//! real config.json, through the routers the server serves. The one module is played by the test: what it reports is fixed.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use relay_auth::{Auth, Cost, NewUser};
+use relay_core::caps::{GearFeed, GearRename};
+use relay_core::module::{Host, Manifest, Module, Traffic};
+use relay_core::future::BoxFuture;
+use relay_core::{AppError, Registry};
+use relay_server::accounts::Accounts;
+use relay_server::connections_routes::{self, Connections};
+use relay_server::forward::Conn as Peer;
+use relay_server::network_routes::{self, Network};
+use relay_server::pages::Pages;
+use relay_server::serve::LocalIp;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tower::ServiceExt;
+
+static MANIFEST: Manifest = Manifest {
+    id: "fakegear",
+    name: "Fake gear",
+    version: "1.0.0",
+    summary: "Plays a switch for the tests.",
+    settings_key: "fakegear",
+    guide: "",
+    uses: &[],
+    route_prefixes: &[],
+    renamed_from: "",
+    section: "",
+};
+
+struct Fake;
+
+impl Module for Fake {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+    fn traffic(&self) -> &'static [Traffic] {
+        &[Traffic { id: "fakegear", label: "Fake traffic", media: false, exclusive: false }]
+    }
+    fn network_map_adds(&self) -> &'static str {
+        "A switch and the camera on it."
+    }
+}
+
+fn devices() -> Value {
+    json!({"devices": [
+        {"name": "core-switch", "kind": "switch", "mac": "aa:bb:cc:00:00:01", "ips": ["10.9.0.2"], "identified_by": ["test"],
+         "ports": [{"port": 1, "label": "Port 1", "up": true}, {"port": 2, "label": "Port 2", "up": true}]},
+        {"name": "camera", "kind": "camera", "mac": "aa:bb:cc:00:00:02", "ips": ["10.9.0.3"], "uplink_mac": "aa:bb:cc:00:00:01", "uplink_port": 2, "identified_by": ["test"]},
+    ],
+    "ports": [{"gear": null, "key": "blackmagic:hub", "items": [{"key": "in1", "kind": "sdi", "direction": "in", "gear_name": "Input 1"}]}]})
+}
+
+fn password() -> &'static str {
+    static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    P.get_or_init(|| format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()))
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Site {
+    dir: Dir,
+    auth: Auth,
+    router: Router,
+    renamed: Arc<Mutex<Vec<(String, String)>>>,
+    sync: Arc<network_routes::Ctx>,
+}
+
+async fn site(tag: &str) -> Site {
+    let dir = std::env::temp_dir().join(format!("relay-network-{tag}-{}-{:x}", std::process::id(), rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.json");
+    std::fs::write(&config, json!({"modules": {"fakegear": {"enabled": true}}}).to_string()).unwrap();
+    let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
+    for sql in [
+        include_str!("../../../app/migrations/0008_screens_places.sql"),
+        include_str!("../../../app/migrations/0011_gear_racks.sql"),
+        include_str!("../../../app/migrations/0012_ports.sql"),
+        include_str!("../../../app/migrations/0013_cables.sql"),
+        include_str!("../../../app/migrations/0016_connections.sql"),
+    ] {
+        sqlx::raw_sql(sql).execute(auth.pool()).await.unwrap();
+    }
+    let pool = auth.pool().clone();
+    relay_show::gear::check_tables(&pool).await.unwrap();
+    connections_routes::check_tables(&pool).await.unwrap();
+    let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
+    let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), config.clone());
+    let host = Host::new(relay_core::Shutdown::new());
+    host.provide("fakegear", "gear.fakegear", Arc::new(GearFeed(Box::new(|| Some(devices())))));
+    let renamed: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let heard = Arc::clone(&renamed);
+    host.provide("fakegear", "gear.rename.fakegear", Arc::new(GearRename {
+        can: Box::new(|_| true),
+        rename: Box::new(move |k, n| {
+            heard.lock().unwrap().push((k.to_owned(), n.to_owned()));
+            Ok(())
+        }),
+    }));
+    let mut registry = Registry::new(Arc::new(relay_core::Config::load(&config).unwrap()), host.clone());
+    registry.register(Arc::new(Fake)).unwrap();
+    let registry = Arc::new(registry);
+    let settings = Arc::new(relay_config::Settings::new(&config));
+    let (network, sync) = network_routes::routes(Network {
+        acc: Arc::clone(&acc),
+        host: host.clone(),
+        modules: Arc::clone(&registry),
+        gear: Arc::new(relay_show::gear::Registry::new(pool.clone())),
+        places: relay_show::screens::Screens::new(pool.clone()),
+        settings: Arc::clone(&settings),
+        channels: None,
+        discovery: false,
+        serving: Arc::default(),
+    });
+    let connections = connections_routes::routes(Connections { acc, pool, net: host.net().clone(), modules: registry, settings });
+    Site { dir: Dir(dir), auth, router: network.merge(connections), renamed, sync }
+}
+
+impl Site {
+    async fn cookie(&self, username: &str, role: &str) -> String {
+        let user = self.auth.create_user(NewUser { username, name: username, role, password: password(), temporary: false }, None).await.unwrap();
+        format!("relay_admin={}", self.auth.start_session(&user, "password", None, "").await.unwrap().token)
+    }
+
+    async fn send(&self, method: Method, uri: &str, cookie: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        if !cookie.is_empty() {
+            req = req.header("cookie", cookie);
+        }
+        let body = match body {
+            Some(b) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let mut req = req.body(body).unwrap();
+        req.extensions_mut().insert(Peer { peer: "192.168.1.50:5000".parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+        req.extensions_mut().insert(LocalIp(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    async fn get(&self, uri: &str, cookie: &str) -> Value {
+        let (status, body) = self.send(Method::GET, uri, cookie, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        body
+    }
+
+    async fn post(&self, uri: &str, cookie: &str, body: Value) -> (StatusCode, Value) {
+        self.send(Method::POST, uri, cookie, Some(body)).await
+    }
+
+    async fn audited(&self) -> Vec<String> {
+        let found = self.auth.search_audit(relay_auth::Search::default()).await.unwrap();
+        found.entries.iter().map(|e| e.action.clone()).collect()
+    }
+}
+
+fn named<'a>(list: &'a Value, key: &str, value: &str) -> &'a Value {
+    list.as_array().unwrap().iter().find(|d| d[key] == value).unwrap_or_else(|| panic!("no {key} {value} in {list}"))
+}
+
+#[tokio::test]
+async fn every_route_asks_for_its_permission() {
+    let s = site("perms").await;
+    let viewer = s.cookie("view1", "viewer").await;
+    let gets = ["/api/admin/network", "/api/admin/network/map", "/api/admin/network/cables", "/api/admin/connections"];
+    let posts = [
+        "/api/admin/network/map/labels",
+        "/api/admin/network/map/places",
+        "/api/admin/network/cables",
+        "/api/admin/network/cables/1/note",
+        "/api/admin/network/ports/relay/1/rename",
+        "/api/admin/network/classes/crew",
+        "/api/admin/network/classes/crew/test",
+        "/api/admin/network/ports/port:relay:1/forget",
+        "/api/admin/connections",
+        "/api/admin/connections/test",
+        "/api/admin/connections/1",
+    ];
+    for uri in gets {
+        assert_eq!(s.send(Method::GET, uri, "", None).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    for uri in posts {
+        assert_eq!(s.post(uri, "", json!({})).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(s.post(uri, &viewer, json!({})).await.0, StatusCode::FORBIDDEN, "{uri}");
+    }
+    for uri in ["/api/admin/network/cables/1", "/api/admin/connections/1"] {
+        assert_eq!(s.send(Method::DELETE, uri, &viewer, None).await.0, StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert!(!s.audited().await.iter().any(|a| a.starts_with("network.") || a.starts_with("connection.")));
+}
+
+#[tokio::test]
+async fn the_map_adopts_gear_and_keeps_what_the_operator_typed() {
+    let s = site("map").await;
+    let admin = s.cookie("pat", "admin").await;
+    let map = s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let camera = named(&map["devices"], "name", "camera").clone();
+    let switch = named(&map["devices"], "name", "core-switch").clone();
+    let (cam, sw) = (camera["id"].as_str().unwrap(), switch["id"].as_str().unwrap());
+    assert_eq!(camera["parent"], switch["id"]);
+    assert_eq!(named(&map["sources"], "id", "fakegear")["count"], 2);
+    // The cable the module reports is a core cable, marked as reported.
+    let cables = map["cables"].as_array().unwrap();
+    assert_eq!(cables.len(), 1, "{cables:?}");
+    assert_eq!(cables[0]["by"], "fakegear");
+
+    let (status, saved) = s.post("/api/admin/network/map/labels", &admin, json!({"names": {cam: "Balcony cam"}, "notes": {cam: "Check the mount", format!("{sw}#2"): "PoE"}})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["names"][cam], "Balcony cam");
+    assert_eq!(saved["notes"][format!("{sw}#2")], "PoE");
+    assert_eq!(s.post("/api/admin/network/map/labels", &admin, json!({"names": []})).await, (StatusCode::BAD_REQUEST, json!({"error": "names and notes must be objects"})));
+
+    let (status, saved) = s.post("/api/admin/network/map/places", &admin, json!({"places": [{"name": "Booth closet", "gear": [sw, cam]}]})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["places"], json!([{"name": "Booth closet", "gear": [sw, cam]}]));
+    assert_eq!(s.post("/api/admin/network/map/places", &admin, json!({})).await.1, json!({"error": "places must be a list"}));
+    assert_eq!(s.post("/api/admin/network/map/places", &admin, json!({"places": []})).await.1["places"], json!([]));
+
+    let map = s.get("/api/admin/network/map", &admin).await;
+    let camera = named(&map["devices"], "id", cam);
+    assert_eq!((&camera["name"], &camera["own_name"]), (&json!("Balcony cam"), &json!("camera")));
+    let audited = s.audited().await;
+    for action in ["network.labels", "network.places"] {
+        assert!(audited.iter().any(|a| a == action), "{action}: {audited:?}");
+    }
+}
+
+#[tokio::test]
+async fn names_saved_in_config_move_onto_gear_once() {
+    let s = site("legacy").await;
+    let admin = s.cookie("pat", "admin").await;
+    let path = s.dir.0.join("config.json");
+    std::fs::write(&path, json!({"modules": {"fakegear": {"enabled": true}}, "network_map": {"names": {"mac:aa:bb:cc:00:00:09": "Old printer"}, "notes": {}, "places": []}}).to_string()).unwrap();
+    let (status, saved) = s.post("/api/admin/network/map/labels", &admin, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["names"]["mac:aa:bb:cc:00:00:09"], "Old printer");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(config["network_map"]["names"], json!({}));
+}
+
+#[tokio::test]
+async fn cables_are_recorded_noted_and_removed() {
+    let s = site("cables").await;
+    let admin = s.cookie("pat", "admin").await;
+    s.sync.sync_gear().await;
+    s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let read = s.get("/api/admin/network/cables", &admin).await;
+    let gear = read["gear"].as_array().unwrap();
+    let port = |kind: &str, key: &str| {
+        let g = gear.iter().find(|g| g["name"] == kind).unwrap_or_else(|| panic!("{read}"));
+        named(&g["ports"], "key", key)["ref"].as_str().unwrap().to_owned()
+    };
+    // The connector the module reports for its own gear is there without the map having run.
+    let hub = gear.iter().find(|g| g["ports"].as_array().unwrap().iter().any(|p| p["key"] == "in1")).expect("the hub's connector");
+    let a = hub["ports"][0]["ref"].as_str().unwrap().to_owned();
+    let b = port("core-switch", "1");
+
+    assert_eq!(s.post("/api/admin/network/cables", &admin, json!({"a": a, "b": "nope"})).await.1, json!({"error": "Pick a port for each end of the cable."}));
+    let (status, made) = s.post("/api/admin/network/cables", &admin, json!({"a": a, "b": b, "note": "blue"})).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(s.post("/api/admin/network/cables", &admin, json!({"a": b, "b": a})).await.0, StatusCode::CONFLICT);
+    let id = named(&made["cables"], "ref", made["cable"].as_str().unwrap())["id"].as_i64().unwrap();
+
+    let (_, noted) = s.post(&format!("/api/admin/network/cables/{id}/note"), &admin, json!({"text": "red"})).await;
+    assert_eq!(named(&noted["cables"], "ref", made["cable"].as_str().unwrap())["note"], "red");
+    assert_eq!(s.post(&format!("/api/admin/network/cables/{id}/note"), &admin, json!({"text": "x".repeat(301)})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(s.post("/api/admin/network/cables/9999/note", &admin, json!({"text": ""})).await.0, StatusCode::NOT_FOUND);
+
+    let (status, after) = s.send(Method::DELETE, &format!("/api/admin/network/cables/{id}"), &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(s.send(Method::DELETE, &format!("/api/admin/network/cables/{id}"), &admin, None).await.0, StatusCode::NOT_FOUND);
+
+    let pid = b.rsplit(':').next().unwrap();
+    let (status, renamed) = s.post(&format!("/api/admin/network/ports/relay/{pid}/rename"), &admin, json!({"name": "Uplink"})).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!((&renamed["port"]["name"], &renamed["device_updated"]), (&json!("Uplink"), &json!(false)));
+    assert_eq!(s.post("/api/admin/network/ports/relay/9999/rename", &admin, json!({"name": "x"})).await.0, StatusCode::NOT_FOUND);
+    let audited = s.audited().await;
+    for action in ["network.cable_add", "network.cable_note", "network.cable_remove", "network.port_rename"] {
+        assert!(audited.iter().any(|a| a == action), "{action}: {audited:?}");
+    }
+    assert!(s.renamed.lock().unwrap().is_empty(), "a rename in Relay only never reaches the gear");
+}
+
+#[tokio::test]
+async fn routes_are_checked_before_they_are_saved() {
+    let s = site("routes").await;
+    let admin = s.cookie("pat", "admin").await;
+    let seen = s.get("/api/admin/network", &admin).await;
+    assert_eq!(seen["browsing_from"], "127.0.0.1");
+    assert_eq!(seen["policies"], json!(["strict", "fallback"]));
+    let class = named(&seen["classes"], "id", "fakegear");
+    assert_eq!((&class["owner"], &class["status"], &class["port_id"]), (&json!("Fake gear"), &json!("default"), &Value::Null));
+
+    assert_eq!(s.post("/api/admin/network/classes/nothing", &admin, json!({})).await, (StatusCode::CONFLICT, json!({"error": "There is no such traffic."})));
+    assert_eq!(s.post("/api/admin/network/classes/fakegear", &admin, json!({"port_id": 4})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(s.post("/api/admin/network/classes/fakegear", &admin, json!({"port_id": "mac:00:00:00:00:00:00"})).await.1, json!({"error": "Choose one of the network ports listed on this page."}));
+    assert_eq!(s.post("/api/admin/network/classes/fakegear", &admin, json!({"policy": "maybe"})).await.1, json!({"error": "Choose strict or use the default network."}));
+    // A test request sends nothing anywhere but asks the OS which way it would go.
+    let (status, probe) = s.post("/api/admin/network/classes/fakegear/test", &admin, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{probe}");
+    assert_eq!(probe["pinned"], false);
+    assert_eq!(s.post("/api/admin/network/classes/nothing/test", &admin, json!({})).await.0, StatusCode::NOT_FOUND);
+
+    let (status, after) = s.post("/api/admin/network/classes/fakegear", &admin, json!({"policy": "strict"})).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.0.join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved["network"]["policy"]["fakegear"], "strict");
+    assert_eq!(s.post("/api/admin/network/ports/port:relay:9999/forget", &admin, json!({})).await.1, json!({"error": "Relay does not know that network port."}));
+    assert!(s.audited().await.iter().any(|a| a == "network.route"));
+}
+
+/// A serial server that answers every command with `OK` and its first line.
+async fn serial_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                while let Ok(n @ 1..) = sock.read(&mut buf).await {
+                    let mut out = b"OK ".to_vec();
+                    out.extend(&buf[..n]);
+                    if sock.write_all(&out).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn connections_are_saved_sealed_tested_and_removed() {
+    let s = site("connections").await;
+    let admin = s.cookie("pat", "admin").await;
+    let secret = format!("pw-{:x}", rand::random::<u64>());
+    let port = serial_server().await;
+    let serial = json!({"name": "  Booth   projector ", "kind": "serial", "link": {"kind": "tcp", "host": "127.0.0.1", "port": port}});
+    let (status, made) = s.post("/api/admin/connections", &admin, serial.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!((&made["connection"]["name"], &made["connection"]["traffic"]), (&json!("Booth projector"), &json!("connections")));
+    let id = made["connection"]["id"].as_i64().unwrap();
+
+    let mut again = serial.clone();
+    again["name"] = json!("booth projector");
+    assert_eq!(s.post("/api/admin/connections", &admin, again).await, (StatusCode::CONFLICT, json!({"detail": "Another connection already has that name."})));
+    assert_eq!(s.post("/api/admin/connections", &admin, json!({"name": "x", "kind": "gpib"})).await.1, json!({"detail": "Choose serial, Modbus or MQTT."}));
+    assert_eq!(s.post("/api/admin/connections", &admin, json!({"name": "x", "kind": "serial", "traffic": "nothing", "link": {}})).await.1, json!({"detail": "Relay has no such kind of traffic."}));
+    assert_eq!(s.post("/api/admin/connections", &admin, json!({"name": "x", "kind": "serial", "link": {}})).await.1, json!({"detail": "Enter the address of the serial server."}));
+
+    let (status, tested) = s.post("/api/admin/connections/test", &admin, json!({"connection": serial, "probe": {"send": "PWR?"}})).await;
+    assert_eq!(status, StatusCode::OK, "{tested}");
+    assert_eq!((&tested["ok"], &tested["detail"], &tested["reply"]), (&json!(true), &json!("The device answered."), &json!("OK PWR?\\r")));
+    assert_eq!(tested["hex"], "4f 4b 20 50 57 52 3f 0d");
+    let quiet = s.post("/api/admin/connections/test", &admin, json!({"connection": serial})).await.1;
+    assert_eq!(quiet, json!({"ok": true, "detail": "Connected."}));
+
+    // The MQTT password is sealed in relay.db, never sent back, and kept by an edit that leaves it out.
+    let mqtt = json!({"name": "Broker", "kind": "mqtt", "mqtt": {"host": "10.9.0.9", "username": "relay", "password": secret}});
+    let (status, made) = s.post("/api/admin/connections", &admin, mqtt.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["connection"]["settings"]["mqtt"]["has_password"], true);
+    assert!(!made.to_string().contains(&secret));
+    let broker = made["connection"]["id"].as_i64().unwrap();
+    let mut edit = mqtt;
+    edit["mqtt"].as_object_mut().unwrap().remove("password");
+    let (status, changed) = s.post(&format!("/api/admin/connections/{broker}"), &admin, edit).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["connection"]["settings"]["mqtt"]["has_password"], true);
+    let stored: String = sqlx::query_scalar("select settings from connections where id = ?").bind(broker).fetch_one(s.auth.pool()).await.unwrap();
+    assert!(!stored.contains(&secret), "{stored}");
+
+    let listed = s.get("/api/admin/connections", &admin).await;
+    assert!(!listed.to_string().contains(&secret));
+    assert_eq!(listed["kinds"], json!(["serial", "modbus", "mqtt"]));
+    assert_eq!(listed["connections"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Booth projector", "Broker"]);
+    assert!(listed["traffic"].as_array().unwrap().iter().any(|t| t == "fakegear"));
+
+    assert_eq!(s.send(Method::DELETE, &format!("/api/admin/connections/{id}"), &admin, None).await, (StatusCode::OK, json!({"ok": true})));
+    assert_eq!(s.send(Method::DELETE, &format!("/api/admin/connections/{id}"), &admin, None).await.0, StatusCode::NOT_FOUND);
+    let audited = s.audited().await;
+    for action in ["connection.add", "connection.change", "connection.remove"] {
+        assert!(audited.iter().any(|a| a == action), "{action}: {audited:?}");
+    }
+}
+
+#[test]
+fn a_route_says_changed_until_the_listener_and_the_module_have_moved() {
+    let serving = relay_server::system_routes::SharedServing::default();
+    let changed = |class: &str, owner: Option<&str>| network_routes::changed(&serving, class, owner, "10.0.0.2");
+    assert_eq!(changed("crew", None), None);
+    serving.write().unwrap().bound = vec![("crew".into(), vec!["10.0.0.1".into(), "127.0.0.1".into()])];
+    assert_eq!(changed("crew", None).as_deref(), Some("10.0.0.2 is new; Relay is moving its listener there."));
+    assert_eq!(changed("viewers", None), None);
+    serving.write().unwrap().told.insert("fakegear".into(), Some("10.0.0.1".into()));
+    assert_eq!(changed("fakegear", Some("fakegear")).as_deref(), Some("10.0.0.2 is new; the module is being told."));
+    assert_eq!(changed("fakegear.other", Some("fakegear")), None);
+    serving.write().unwrap().told.insert("fakegear".into(), Some("10.0.0.2".into()));
+    assert_eq!(changed("fakegear", Some("fakegear")), None);
+}

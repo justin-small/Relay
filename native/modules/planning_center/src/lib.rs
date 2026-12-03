@@ -116,6 +116,10 @@ impl Module for PlanningCenter {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "planning_center", label: "Planning Center (over the internet)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::clean_stored(&json!({}))
     }

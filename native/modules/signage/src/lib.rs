@@ -17,6 +17,7 @@ pub mod live;
 pub mod media;
 pub mod schedule;
 pub mod store;
+pub mod board;
 pub mod takeover;
 
 mod routes;
@@ -195,6 +196,12 @@ impl Module for Signage {
                 let service = Arc::clone(&users);
                 Box::pin(async move { service.store.schedule_users(&named).await.unwrap_or_default() })
             }))));
+            let id = MANIFEST.id;
+            host.provide(id, &format!("{}{id}", relay_core::caps::BOARD_WIDGETS), Arc::new(relay_core::caps::BoardWidgets { definitions: Box::new(board::definitions), data: Box::new(|_: &[Value]| Value::Null) }));
+            let fetch = Arc::clone(&service);
+            host.provide(id, &format!("{}{id}", relay_core::caps::BOARD_FETCH), Arc::new(relay_core::caps::BoardFetch(Box::new(move |items: Vec<Value>| Box::pin(board::data(Arc::clone(&fetch), items))))));
+            let (press, h) = (Arc::clone(&service), host.clone());
+            host.provide(id, &format!("{}{id}", relay_core::caps::BOARD_PRESS), Arc::new(relay_core::caps::BoardPress(Box::new(move |p| Box::pin(board::press(Arc::clone(&press), h.clone(), p))))));
             let shutdown = host.shutdown.clone();
             let handle = tokio::spawn(async move {
                 loop {

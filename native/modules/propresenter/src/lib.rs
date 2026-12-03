@@ -203,6 +203,14 @@ impl Module for ProPresenter {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "propresenter", label: "ProPresenter (its network API)", media: false, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Marks the computer it controls as running ProPresenter."
+    }
+
     fn defaults(&self) -> Value {
         settings::default_settings()
     }
@@ -297,6 +305,13 @@ impl Module for ProPresenter {
             let c = &p.ctx;
             // The message calls parent paging makes (#681), while this module is on.
             host.provide(MANIFEST.id, PRO_MESSAGES, Arc::new(ProMessages(Arc::new(messages::Messages::new(Arc::clone(&c.follower))))));
+            // The computers it controls, for the network map (`gear.propresenter`).
+            let owner = host.clone();
+            host.provide(
+                MANIFEST.id,
+                relay_core::caps::GEAR_PROPRESENTER,
+                Arc::new(relay_core::caps::GearFeed(Box::new(move || Some(map_devices(&settings::clean_stored(&owner.settings(MANIFEST.settings_key).unwrap_or(Value::Null))))))),
+            );
             // What a panel's menu may offer, asked for by name while this module is on.
             host.provide(MANIFEST.id, PRO_OFFERS, Arc::new(offers(&c.follower)));
             // What a board page set to follow ProPresenter reads: the presentation up now, the slide's group and label, and names to pick from.
@@ -381,4 +396,23 @@ impl Module for ProPresenter {
         }
         Health::new(HealthState::Error, "Not connected")
     }
+}
+
+/// The configured ProPresenter computers as boxes for the network map.
+fn map_devices(settings: &Value) -> Value {
+    let computers = settings["computers"].as_array().cloned().unwrap_or_default();
+    let many = computers.len() > 1;
+    let devices: Vec<Value> = computers
+        .iter()
+        .filter_map(|c| {
+            let host = c["host"].as_str().filter(|h| !h.is_empty())?;
+            let mut d = relay_core::caps::map_address(host);
+            d["name"] = if many { c["name"].clone() } else { serde_json::json!("ProPresenter computer") };
+            d["kind"] = serde_json::json!("computer");
+            let primary = many && c["id"] == settings["primary"];
+            d["tags"] = if primary { serde_json::json!(["ProPresenter", "primary"]) } else { serde_json::json!(["ProPresenter"]) };
+            Some(d)
+        })
+        .collect();
+    serde_json::json!({ "devices": devices })
 }

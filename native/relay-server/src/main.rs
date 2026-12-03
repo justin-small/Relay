@@ -93,15 +93,17 @@ async fn run() -> Result<(), String> {
     let shutdown = Shutdown::new();
     let sealed = Arc::new(relay_config::Settings::new(&path));
     let viewer_port = relay_core::ViewerPort::default();
+    let router = Arc::new(relay_server::netsock::RoutedNet::new(Arc::clone(&config), std::collections::BTreeMap::new()));
     let host = Host::new(shutdown.clone())
         .with_viewer_port(viewer_port.clone())
         .with_store(Arc::new(relay_server::modulehost::SealedStore(Arc::clone(&sealed))))
-        .with_net(relay_core::Net::new(Arc::new(relay_server::netsock::RoutedNet::new(Arc::clone(&config), std::collections::BTreeMap::new()))));
+        .with_net(relay_core::Net::new(router.clone()));
     host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(relay_server::modulehost::SealedSecrets(sealed)))));
     let mut registry = Registry::new(Arc::clone(&config), host.clone());
     modules::register_all(&mut registry).map_err(|e| e.to_string())?;
     registry.write_missing_switches().map_err(|e| e.to_string())?;
     let registry = Arc::new(registry);
+    router.set_classes(relay_server::netroute::module_classes(&registry));
 
     let options = Options {
         config_path: path,

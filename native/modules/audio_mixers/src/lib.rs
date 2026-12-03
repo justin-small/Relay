@@ -31,7 +31,7 @@ pub mod yamaha;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use relay_core::caps::{BoardWidgets, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
+use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -105,6 +105,19 @@ impl AudioMixers {
         host.provide(id, &format!("{PATCH_PREFIX}{id}"), Arc::new(PatchList(Box::new(move || patches.patch_list()))));
         let (walk, h) = (Arc::clone(s), host.clone());
         host.provide(id, NOSOUND_AUDIO_MIXERS, Arc::new(NoSoundSteps { order: 20, steps: Box::new(move |audio: &Value| walk::run(&h, &walk, audio)) }));
+        let (press, h) = (Arc::clone(s), host.clone());
+        host.provide(id, &format!("{BOARD_PRESS}{id}"), Arc::new(BoardPress(Box::new(move |p: Pressing| {
+            let (service, host) = (Arc::clone(&press), h.clone());
+            Box::pin(async move {
+                match board::press(&service, &p.item, &p.body) {
+                    Ok((action, said)) => {
+                        host.note(&p.parts, &action, &said, "", None).await;
+                        serde_json::json!({"ok": true})
+                    }
+                    Err(why) => serde_json::json!({"ok": false, "error": why}),
+                }
+            })
+        }))));
         let (defs, data) = (Arc::clone(s), Arc::clone(s));
         host.provide(id, &format!("{BOARD_WIDGETS}{id}"), Arc::new(BoardWidgets { definitions: Box::new(move || board::definitions(&defs)), data: Box::new(move |items: &[Value]| board::data(&data, items)) }));
     }
@@ -113,6 +126,14 @@ impl AudioMixers {
 impl Module for AudioMixers {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
+    }
+
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "audio_mixers", label: "Audio mixers (MIDI, OSC, RCP)", media: false, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Adds the sound desks it controls."
     }
 
     fn defaults(&self) -> Value {

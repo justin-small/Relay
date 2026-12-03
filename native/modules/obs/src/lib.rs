@@ -92,6 +92,14 @@ impl Module for Obs {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "obs", label: "OBS Studio (obs-websocket)", media: false, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Marks the computers it controls as running OBS Studio."
+    }
+
     fn defaults(&self) -> Value {
         settings::default_settings()
     }
@@ -156,6 +164,27 @@ impl Module for Obs {
                         }
                         service.switch_scene(name, "a ProPresenter slide tag").await.map(|()| format!("OBS switched to {name}."))
                     })
+                }))),
+            );
+            // The computers it controls, for the network map (`gear.obs`).
+            let service = Arc::clone(&c.service);
+            host.provide(
+                MANIFEST.id,
+                relay_core::caps::GEAR_OBS,
+                Arc::new(relay_core::caps::GearFeed(Box::new(move || {
+                    let machines = service.settings()["machines"].as_array().cloned().unwrap_or_default();
+                    let devices: Vec<Value> = machines
+                        .iter()
+                        .filter_map(|m| {
+                            let host = m["host"].as_str().filter(|h| !h.is_empty())?;
+                            let mut d = relay_core::caps::map_address(host);
+                            d["name"] = serde_json::json!(m["name"].as_str().unwrap_or(""));
+                            d["kind"] = serde_json::json!("computer");
+                            d["tags"] = serde_json::json!(["OBS Studio"]);
+                            Some(d)
+                        })
+                        .collect();
+                    Some(serde_json::json!({ "devices": devices }))
                 }))),
             );
             // Relay's Start and Stop: each computer begins, and later ends, what it is set to begin with them.

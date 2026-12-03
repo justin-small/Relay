@@ -106,6 +106,14 @@ impl Module for UniFi {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "unifi", label: "UniFi controller", media: false, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Switches, access points and the gateway, which port each device is on, link speed, PoE and errors, and which devices carry NDI or Dante by the console's traffic flows."
+    }
+
     fn defaults(&self) -> Value {
         json!({"host": "", "port": 443, "site": "default", "api_key": "", "fingerprint": "", "username": "", "password": "", "probe_target": "1.1.1.1", "poll_s": 30, "away_s": 300})
     }

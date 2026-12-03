@@ -21,7 +21,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{BoardWidgets, GearFeed, RecordingCap, TagAction, BOARD_WIDGETS, GEAR_REAPER, MESSAGE_SENT, PRESENTATION_UP, RECORDING, TAG_ACTION};
+use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, RecordingCap, TagAction, BOARD_WIDGETS, GEAR_REAPER, MESSAGE_SENT, PRESENTATION_UP, RECORDING, TAG_ACTION};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -120,6 +120,14 @@ impl Module for Reaper {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "reaper", label: "REAPER (OSC)", media: false, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Marks the computers it records on as running REAPER."
+    }
+
     fn defaults(&self) -> Value {
         settings::default_settings()
     }
@@ -185,6 +193,16 @@ impl Module for Reaper {
             let service = Arc::clone(&c.service);
             host.provide(MANIFEST.id, GEAR_REAPER, Arc::new(GearFeed(Box::new(move || Some(service.gear_list())))));
             let (defs, service) = (widgets, Arc::clone(&c.service));
+            let press = Arc::clone(&service);
+            host.provide(MANIFEST.id, &format!("{BOARD_PRESS}{}", MANIFEST.id), Arc::new(BoardPress(Box::new(move |p: Pressing| {
+                let service = Arc::clone(&press);
+                Box::pin(async move {
+                    match service.board_press(p.item["type"].as_str().unwrap_or(""), &p.item["props"], Some(&p.parts)).await {
+                        Ok(_) => serde_json::json!({"ok": true}),
+                        Err(why) => serde_json::json!({"ok": false, "error": why}),
+                    }
+                })
+            }))));
             host.provide(MANIFEST.id, &format!("{BOARD_WIDGETS}{}", MANIFEST.id), Arc::new(BoardWidgets { definitions: Box::new(defs), data: Box::new(move |items: &[Value]| service.board_data(items)) }));
             // A new presentation and a stage message each add a marker.
             let service = Arc::clone(&c.service);
