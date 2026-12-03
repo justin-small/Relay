@@ -90,7 +90,7 @@ def tally_now(relay) -> dict:
     return {}
 
 
-with Live(config={"modules": {"tally_arbiter": {"enabled": True}}}, env={"RELAY_RUST_SHOW": "1"}) as relay:
+with Live(config={"modules": {"tally_arbiter": {"enabled": True}}}) as relay:
     admin = relay.owner()
     viewer = relay.viewer()
 

@@ -1,5 +1,5 @@
 //! Alerts, stage messages and panels over HTTP (#660): `app/main.py`'s `/api/alerts/*`, `/api/panels/*`, `/api/admin/alerts*`,
-//! `/api/admin/panels*` and `/stream?stream=alert`, on `relay-show`. The rules and the fixed sentences are the Python routes' own.
+//! `/api/admin/panels*` and the alert feed (`/stream?stream=alert`), on `relay-show`. The rules and the fixed sentences are the Python routes' own.
 //!
 //! The panels' and senders' routes are on the viewer port with no login, as they always were; what a stray client can do is
 //! bounded by `relay-show` (a few short strings, a fixed number of buttons, panels and streams). The admin routes sit behind the
@@ -31,7 +31,7 @@ use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
 use crate::accounts::{detail, Shared};
-use crate::forward::{Conn, Upstream};
+use crate::forward::Conn;
 use crate::streams::{event_stream, Query};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -128,11 +128,8 @@ pub struct ShowApi {
     pub alerts: Arc<Alerts>,
     pub panels: Arc<Registry>,
     pub screens: Arc<Screens>,
-    /// Which cameras are on program and preview (`/stream?stream=tally`), filled by the switcher modules.
-    pub tally: Arc<relay_show::tally::Tally>,
     fw: Arc<firmware::Store>,
     pool: SqlitePool,
-    upstream: Option<Arc<Upstream>>,
     clock: Arc<dyn relay_show::Clock>,
 }
 
@@ -144,7 +141,7 @@ fn lock<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 
 /// Start alerts and panels on `relay.db` and `config.json`. `None` (and the reason in the log) when the database does not have the
 /// screens and history tables yet: the app behind the server serves them instead.
-pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path, upstream: Option<Arc<Upstream>>, shutdown: relay_core::Shutdown) -> Option<Api> {
+pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path, shutdown: relay_core::Shutdown) -> Option<Api> {
     if let Err(why) = screens::check_tables(&pool).await {
         tracing::error!("alerts and panels are served by the app behind this server, not by it: {why}");
         return None;
@@ -187,7 +184,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path,
         });
     }
     prune(&pool).await;
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, tally: Arc::new(relay_show::tally::Tally::new()), fw, pool, upstream, clock }))
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
@@ -497,44 +494,6 @@ async fn alert_screen_stream(State(api): State<Api>, req: Request) -> Response {
     });
     let a = api.alerts.clone();
     stream_of(rx, move || a.screen_closed(&name), None)
-}
-
-/// `/stream?stream=tally`: the whole state now, again on each change, and again every few seconds so a screen's silence timer never fires.
-pub fn tally_stream(api: &Api) -> Response {
-    let tally = Arc::clone(&api.tally);
-    event_stream(move |tx| async move {
-        let (mut last, mut sent) = (None, tokio::time::Instant::now());
-        loop {
-            let version = tally.version();
-            if last != Some(version) || sent.elapsed().as_secs_f64() >= relay_show::tally::TICK_S {
-                last = Some(version);
-                sent = tokio::time::Instant::now();
-                let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                if tx.send(Bytes::from(format!("data: {}\n\n", tally.payload(epoch)))).await.is_err() {
-                    break;
-                }
-            }
-            tokio::select! {
-                () = tokio::time::sleep(Duration::from_millis(250)) => {}
-                () = tx.closed() => break,
-            }
-        }
-    })
-}
-
-/// `/stream`: the alert and tally feeds here, every other feed to the app behind the server (the caption feeds are still published there).
-async fn stream_or_forward(State(api): State<Api>, req: Request) -> Response {
-    let q = Query::parse(req.uri().query());
-    if q.get("stream") == Some("alert") {
-        return sender_stream(&api);
-    }
-    if q.get("stream") == Some(relay_show::tally::STREAM) {
-        return tally_stream(&api);
-    }
-    match &api.upstream {
-        Some(up) => up.forward(req).await,
-        None => crate::forward::nothing_here(),
-    }
 }
 
 // ------------------------------------------------------------------------------------------------------------------ alerts (admin)
@@ -922,14 +881,9 @@ async fn admin_panel_forget(State(api): State<Api>, Path(pid): Path<String>, con
     Json(json!({"ok": true})).into_response()
 }
 
-/// The routes, with `/stream` here (the alert feed, the rest forwarded to the app).
+/// The routes. `/stream` is not here: `tally.rs` or the caption engine answers it, and each hands the alert feed on to [`sender_stream`].
 pub fn routes(api: Api) -> Router {
-    routes_with(api, true)
-}
-
-/// The routes without `/stream` when the caption engine answers it (it hands the alert feed on to [`sender_stream`]).
-pub fn routes_with(api: Api, stream: bool) -> Router {
-    let router = Router::new()
+    Router::new()
         // panels, on the viewer port
         .route("/api/panels/checkin", post(panel_checkin))
         .route("/api/panels/firmware/{board}/{name}", get(panel_firmware_image))
@@ -953,9 +907,8 @@ pub fn routes_with(api: Api, stream: bool) -> Router {
         .route("/api/admin/panels/flash", get(admin_flash_get).post(admin_flash_upload).delete(admin_flash_delete))
         .route("/api/admin/panels/flash/{name}", get(admin_flash_file))
         .route("/api/admin/panels/{id}", post(admin_panel_update).delete(admin_panel_forget))
-        .route("/api/admin/panels/{id}/reboot", post(admin_panel_reboot));
-    let router = if stream { router.route("/stream", get(stream_or_forward)) } else { router };
-    router.with_state(api)
+        .route("/api/admin/panels/{id}/reboot", post(admin_panel_reboot))
+        .with_state(api)
 }
 
 /// What a module that moves LIVE from a panel needs of the panel registry (`relay_core::caps::PanelDirectory`).

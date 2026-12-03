@@ -500,9 +500,7 @@ pub fn assemble(a: Assemble) -> Api {
     });
     if let Some(api) = a.show {
         // The alert feed is the alerts' own: this server's `/stream` hands it on.
-        let tally = Arc::clone(&api);
         streams.provide("alert", Arc::new(move |_, _| Some(show::sender_stream(&api))));
-        streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(show::tally_stream(&tally))));
     }
     let registry_for_pages = a.registry.clone();
     if let Some(registry) = a.registry {

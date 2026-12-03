@@ -881,7 +881,7 @@ async fn screens_and_places_are_set_up_held_flashed_and_audited() {
         sqlx::raw_sql(sql).execute(s.auth.pool()).await.unwrap();
     }
     let acc = Arc::clone(&s.api.acc);
-    let show = relay_server::show::start(s.auth.pool().clone(), acc, &s.dir.join("config.json"), None, s.shutdown.clone()).await.expect("the tables are there");
+    let show = relay_server::show::start(s.auth.pool().clone(), acc, &s.dir.join("config.json"), s.shutdown.clone()).await.expect("the tables are there");
     let routes = relay_server::screens_routes::routes(Arc::clone(&s.api), Arc::clone(&show));
     let op = s.cookie("pat", "admin").await;
     let viewer = s.cookie("view1", "viewer").await;
@@ -1035,7 +1035,7 @@ async fn boards_are_built_shown_pressed_and_audited() {
         sqlx::raw_sql(sql).execute(s.auth.pool()).await.unwrap();
     }
     let acc = Arc::clone(&s.api.acc);
-    let show = relay_server::show::start(s.auth.pool().clone(), Arc::clone(&acc), &s.dir.join("config.json"), None, s.shutdown.clone()).await.expect("the tables are there");
+    let show = relay_server::show::start(s.auth.pool().clone(), Arc::clone(&acc), &s.dir.join("config.json"), s.shutdown.clone()).await.expect("the tables are there");
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
     let channels = relay_audio::Channels::new(s.auth.pool().clone());
     let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());

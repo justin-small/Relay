@@ -65,8 +65,8 @@ async fn site(tag: &str) -> Site {
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));
     let shutdown = relay_core::Shutdown::new();
-    let api = start(pool, acc.clone(), &dir.join("config.json"), None, shutdown.clone()).await.expect("the tables are there");
-    Site { dir, auth, router: routes(api), shutdown }
+    let api = start(pool, acc.clone(), &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
+    Site { dir, auth, router: routes(api.clone()).merge(relay_server::tally::routes(Default::default(), Some(api), None)), shutdown }
 }
 
 impl Site {
