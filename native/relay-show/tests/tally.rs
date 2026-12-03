@@ -74,3 +74,59 @@ quickcheck! {
             && out.iter().all(|c| { let l = c["name"].as_str().unwrap().chars().count(); (1..=NAME_MAX.max("Camera 999".len())).contains(&l) })
     }
 }
+
+#[test]
+fn a_linked_camera_shows_its_channels_name() {
+    let t = Tally::new();
+    let linked = |link: Value| json!({"n": 1, "name": "SDI 1", "program": false, "preview": false, "channel": link});
+    for bad in [json!("channel:relay:x"), json!("gear:relay:1"), json!(5), json!(null)] {
+        t.publish("atem", &[linked(bad.clone())]);
+        assert!(t.cameras()[0].get("channel").is_none() && !t.linked(), "{bad} is not a channel ref");
+    }
+    t.publish("atem", &[linked(json!("channel:relay:5"))]);
+    assert!(t.linked());
+    assert_eq!(shown(&t)[0].1, "SDI 1", "a channel nobody has named leaves the source's name");
+    let names = |name: &str| std::collections::HashMap::from([("channel:relay:5".to_owned(), name.to_owned())]);
+    let v = t.version();
+    t.set_names(names("Booth"));
+    assert!(t.version() > v, "a screen hears of a new name");
+    assert_eq!((shown(&t)[0].1.as_str(), t.payload(0.0)["cameras"][0]["channel"].clone()), ("Booth", json!("channel:relay:5")));
+    let v = t.version();
+    t.set_names(names("Booth"));
+    assert_eq!(t.version(), v, "the same names change nothing");
+    t.set_names(names(&"x".repeat(100)));
+    assert_eq!(shown(&t)[0].1.chars().count(), NAME_MAX);
+    t.set_names(names(""));
+    assert_eq!(shown(&t)[0].1, "SDI 1");
+    // The first source names the number; the link comes from whichever source has one.
+    t.set_names(names("Booth"));
+    t.publish("a_first", &[cam(1, "Plain", true, false)]);
+    assert_eq!(shown(&t), vec![(1, "Booth".into(), true, false)]);
+    t.publish("a_first", &[json!({"n": 1, "channel": "channel:relay:9"})]);
+    assert_eq!(t.cameras()[0]["channel"], json!("channel:relay:9"), "the first link wins");
+}
+
+quickcheck! {
+    /// A camera keeps a link exactly when it is a channel ref.
+    fn only_a_channel_ref_is_kept(link: String, id: u32) -> bool {
+        let good = format!("channel:relay:{id}");
+        [link, good].iter().all(|l| {
+            let kept = relay_show::tally::clean_camera(&json!({"n": 1, "channel": l})).and_then(|c| c.get("channel").cloned());
+            kept == relay_core::caps::channel_id(l).map(|_| json!(l))
+        })
+    }
+}
+
+#[test]
+fn every_change_moves_the_version_on() {
+    let t = Tally::new();
+    let mut last = t.version();
+    for step in 0..3 {
+        t.publish("atem", &[cam(step + 1, "A", false, false)]);
+        assert!(t.version() > last, "publish {step}");
+        last = t.version();
+        t.clear("atem");
+        assert!(t.version() > last, "clear {step}");
+        last = t.version();
+    }
+}

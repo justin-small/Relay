@@ -1,10 +1,11 @@
 //! The camera screens' feed is answered on the viewer port with no switch (#754): a server started with none of `--rust-audio`, `--rust-captions` and
-//! `--rust-show` provides `core.tally` and streams what a module publishes into it.
+//! `--rust-show` provides `core.tally` and streams what a module publishes into it. A camera linked to a core channel shows that channel's name (#753).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use relay_audio::channels::Channels;
 use relay_auth::{Auth, Cost, NewUser};
 use relay_core::caps::{TallyCap, TALLY};
 use relay_core::config::Config;
@@ -31,6 +32,15 @@ async fn next_frame(stream: &mut TcpStream, seen: &mut String) -> Value {
     }
 }
 
+/// Read frames until camera 3 is shown as `name`.
+async fn until_named(stream: &mut TcpStream, seen: &mut String, name: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while next_frame(stream, seen).await["cameras"][0]["name"] != json!(name) {}
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the camera was never shown as {name}"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_tally_feed_needs_no_switch() {
     let dir = std::env::temp_dir().join(format!("relay-tallyfeed-{}-{:x}", std::process::id(), rand::random::<u32>()));
@@ -44,6 +54,15 @@ async fn the_tally_feed_needs_no_switch() {
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
     let password = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
     auth.create_user(NewUser { username: "admin", name: "admin", role: "admin", password: &password, temporary: false }, None).await.unwrap();
+
+    // The app's tables a new database lacks, and two ends of one camera as modules would report them.
+    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.unwrap();
+    let channels = Channels::new(auth.pool().clone());
+    let end = |key: &str, name: &str| json!({"key": key, "kind": "video", "direction": "source", "gear_name": name});
+    let atem = channels.sync("blackmagic", &[end("a:in1", "BOOTH (Camera 2)")], None, "").await.unwrap()["a:in1"].clone();
+    let ndi = channels.sync("ndi", &[end("cam", "NDI cam")], None, "").await.unwrap()["cam"].clone();
 
     let shutdown = Shutdown::new();
     let host = Host::new(shutdown.clone());
@@ -73,6 +92,16 @@ async fn the_tally_feed_needs_no_switch() {
     tally.0.publish("switcher", vec![json!({"n": 3, "name": "Choir", "program": true, "preview": false})]);
     let shown = next_frame(&mut stream, &mut seen).await;
     assert_eq!((shown["live"].clone(), shown["cameras"][0]["name"].clone()), (json!([3]), json!("Choir")));
+
+    // A linked camera shows its channel's name, though the switcher calls it something else.
+    tally.0.publish("switcher", vec![json!({"n": 3, "name": "SDI 3", "program": true, "preview": false, "channel": ndi})]);
+    until_named(&mut stream, &mut seen, "NDI cam").await;
+    // Written by another copy of the registry, as the app behind the server writes it: a merge (the old ref still works), then a rename.
+    let id = |r: &str| relay_core::caps::channel_id(r).unwrap();
+    channels.merge(id(&atem), id(&ndi)).await.unwrap();
+    until_named(&mut stream, &mut seen, "BOOTH (Camera 2)").await;
+    channels.rename(id(&atem), "Wide").await.unwrap();
+    until_named(&mut stream, &mut seen, "Wide").await;
 
     drop(stream);
     shutdown.trigger();

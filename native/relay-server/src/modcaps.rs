@@ -1,11 +1,12 @@
 //! What the server offers modules by name besides the panels (#666): the directory of teams and positions (`app/directory.py`) and the
-//! audio channels (`app/channels.py`) as `relay_core::caps` shapes, so Planning Center's rundown can ask for them with no import.
+//! channels (`app/channels.py`) as `relay_core::caps` shapes, so a module can ask for them with no import.
 //!
 //! Both read a copy that [`Directory::refresh`] / [`ChannelList::refresh`] bring up to date, because the caps' methods are plain
 //! functions and the tables are read with `await`. A caller refreshes once, then reads.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use relay_audio::channels::Channels;
 use relay_core::caps::{DIRECTORY_CHANGED, PLAN_CHANGED, team_ref, position_ref, Channel, ChannelCatalog, Described, DirItem, Directory, PlanCap, PCO, PLAN};
@@ -211,9 +212,15 @@ struct Held {
     /// Every channel (one per merged group) with its kind.
     all: Vec<(String, Channel)>,
     merges: HashMap<i64, Option<i64>>,
+    /// Provider to `{key: channel ref}`.
+    refs: HashMap<String, HashMap<String, String>>,
+    read: Option<Instant>,
 }
 
-/// The audio channels core holds, read for a rundown. One listing is kept and read again when any channel has been written.
+/// How long a listing is trusted with nothing written here: the app behind the server writes the same tables.
+const CHANNELS_AGE: Duration = Duration::from_secs(1);
+
+/// The channels core holds. One listing is kept and read again when a channel has been written, or after [`CHANNELS_AGE`].
 pub struct ChannelList {
     channels: Arc<Channels>,
     held: Mutex<Held>,
@@ -222,6 +229,12 @@ pub struct ChannelList {
 impl ChannelList {
     pub fn new(channels: Arc<Channels>) -> Arc<Self> {
         Arc::new(Self { channels, held: Mutex::new(Held::default()) })
+    }
+
+    /// `{channel ref: name shown}` for every channel, a merged-away ref included.
+    pub fn names(&self) -> HashMap<String, String> {
+        let ids: Vec<i64> = self.held.lock().unwrap_or_else(PoisonError::into_inner).merges.keys().copied().collect();
+        ids.into_iter().map(relay_audio::channels::reference).filter_map(|r| self.by_ref(&r).map(|c| (r, c.shown))).collect()
     }
 }
 
@@ -249,17 +262,31 @@ impl ChannelCatalog for ChannelList {
         self.held.lock().unwrap_or_else(PoisonError::into_inner).all.iter().filter(|(kind, _)| kind == "audio").map(|(_, c)| c.clone()).collect()
     }
 
+    fn refs(&self, provider: &str) -> HashMap<String, String> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).refs.get(provider).cloned().unwrap_or_default()
+    }
+
     fn refresh(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let generation = self.channels.generation();
-            if self.held.lock().unwrap_or_else(PoisonError::into_inner).generation == Some(generation) {
-                return;
+            {
+                let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+                if held.generation == Some(generation) && held.read.is_some_and(|at| at.elapsed() < CHANNELS_AGE) {
+                    return;
+                }
             }
             match (self.channels.listing("").await, self.channels.merges().await) {
                 (Ok(all), Ok(merges)) => {
-                    *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Held { generation: Some(generation), all: all.iter().map(|c| (c.kind.clone(), shape(c))).collect(), merges };
+                    let mut refs: HashMap<String, HashMap<String, String>> = HashMap::new();
+                    for c in &all {
+                        for e in &c.ends {
+                            refs.entry(e.provider.clone()).or_default().insert(e.key.clone(), c.reference());
+                        }
+                    }
+                    let all = all.iter().map(|c| (c.kind.clone(), shape(c))).collect();
+                    *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Held { generation: Some(generation), all, merges, refs, read: Some(Instant::now()) };
                 }
-                (Err(e), _) | (_, Err(e)) => tracing::warn!("channels: could not list for the rundown: {e}"),
+                (Err(e), _) | (_, Err(e)) => tracing::warn!("channels: could not list them: {e}"),
             }
         })
     }

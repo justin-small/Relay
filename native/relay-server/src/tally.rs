@@ -9,11 +9,30 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
+use relay_core::caps::ChannelCatalog;
+use relay_core::Shutdown;
 use relay_show::tally::{Tally, STREAM, TICK_S};
 
 use crate::forward::Upstream;
+use crate::modcaps::ChannelList;
 use crate::show;
 use crate::streams::{event_stream, Query};
+
+/// Keep the tally's channel names current while any camera points at a channel.
+pub fn follow_names(tally: Arc<Tally>, channels: Arc<ChannelList>, shutdown: Shutdown) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = shutdown.wait() => break,
+                () = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+            if tally.linked() {
+                channels.refresh().await;
+                tally.set_names(channels.names());
+            }
+        }
+    });
+}
 
 /// The whole state now, again on each change, and again every few seconds so a screen's silence timer never fires.
 pub fn feed(tally: Arc<Tally>) -> Response {

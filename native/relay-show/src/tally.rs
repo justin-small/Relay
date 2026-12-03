@@ -5,12 +5,13 @@
 //! when any source says so, and the first source (by id) to name a number names it. The state goes to the viewer port with no login, so it carries camera
 //! names and on-air flags only.
 //!
-//! Not ported: a camera's `channel` link (the name taken from a core video channel), because Rust core holds no channels yet; a camera keeps the name its
-//! source gave it.
+//! A camera may carry `"channel"`, the ref of a core video channel; the name shown is then that channel's, so every page calls the camera the same thing.
+//! This crate holds no channels: the server reads their names and hands them over with [`Tally::set_names`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
+use relay_core::caps::channel_id;
 use serde_json::{json, Value};
 
 pub const STREAM: &str = "tally";
@@ -41,13 +42,19 @@ fn name(value: &Value, n: i64) -> String {
 /// One camera from a module, or `None` when it is not usable.
 pub fn clean_camera(raw: &Value) -> Option<Value> {
     let n = raw.get("n")?.as_i64().filter(|n| (1..=999).contains(n))?;
-    Some(json!({"n": n, "name": name(&raw["name"], n), "program": raw["program"] == json!(true), "preview": raw["preview"] == json!(true)}))
+    let mut cam = json!({"n": n, "name": name(&raw["name"], n), "program": raw["program"] == json!(true), "preview": raw["preview"] == json!(true)});
+    if let Some(link) = raw["channel"].as_str().filter(|l| channel_id(l).is_some()) {
+        cam["channel"] = json!(link);
+    }
+    Some(cam)
 }
 
 #[derive(Default)]
 struct Inner {
     sources: BTreeMap<String, Vec<Value>>,
     version: u64,
+    /// `{channel ref: name shown}`, as last handed over.
+    names: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -95,7 +102,22 @@ impl Tally {
         inner.version += 1;
     }
 
-    /// Every source's cameras together: `[{"n", "name", "program", "preview"}]`, by number, at most 64.
+    /// Whether any camera points at a channel, so the channel names are worth reading.
+    pub fn linked(&self) -> bool {
+        self.inner().sources.values().flatten().any(|c| c.get("channel").is_some())
+    }
+
+    /// The names of the channels cameras may point at: `{channel ref: name shown}`, a merged-away ref included.
+    pub fn set_names(&self, names: HashMap<String, String>) {
+        let mut inner = self.inner();
+        if inner.names != names {
+            inner.names = names;
+            inner.version += 1;
+        }
+    }
+
+    /// Every source's cameras together: `[{"n", "name", "program", "preview", "channel"?}]`, by number, at most 64. A camera whose channel is
+    /// known shows the channel's name.
     pub fn cameras(&self) -> Vec<Value> {
         let inner = self.inner();
         let mut merged: BTreeMap<i64, Value> = BTreeMap::new();
@@ -112,11 +134,23 @@ impl Tally {
                                 have[k] = json!(true);
                             }
                         }
+                        if have.get("channel").is_none() {
+                            if let Some(link) = cam.get("channel") {
+                                have["channel"] = link.clone();
+                            }
+                        }
                     }
                 }
             }
         }
-        merged.into_values().take(MAX_CAMERAS).collect()
+        let mut out: Vec<Value> = merged.into_values().take(MAX_CAMERAS).collect();
+        for cam in &mut out {
+            let shown = cam["channel"].as_str().and_then(|l| inner.names.get(l)).filter(|s| !s.is_empty());
+            if let Some(shown) = shown.map(|s| s.chars().take(NAME_MAX).collect::<String>()) {
+                cam["name"] = json!(shown);
+            }
+        }
+        out
     }
 
     /// The message the stream carries. `server_time` is epoch seconds.

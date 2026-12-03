@@ -19,6 +19,8 @@ pub struct Timing {
     pub backoff: [Duration; 5],
     /// The refind loop looks at the devices this often.
     pub refind_poll: Duration,
+    /// How often the switchers' video channel refs are read from core, for the tally.
+    pub channel_poll: Duration,
     /// Not connected this long: look for it by its unique id.
     pub refind_after: f64,
     /// And not more often than this per device.
@@ -37,6 +39,7 @@ impl Default for Timing {
             text_tick: Duration::from_secs(1),
             backoff: [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(15)],
             refind_poll: Duration::from_secs(5),
+            channel_poll: Duration::from_secs(2),
             refind_after: 20.0,
             refind_every: 60.0,
             scale: 1.0,

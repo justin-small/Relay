@@ -554,9 +554,9 @@ while it is on, and the module's `pc_text` source and plan capability only while
 **Not here yet, and why.**
 
 - **Directory and channels** are `relay-server/src/modcaps.rs`: `DirectoryStore` (`app/directory.py`'s teams and positions, kept in
-  `directory_items`, read again when `plan.changed` is announced) and `ChannelList` (the audio channels of `relay-audio`, read again when any
-  channel was written, a merged-away ref still working). The server provides them as `core.directory` always and `core.channels` while
-  `--rust-audio` runs. Their methods are plain functions over a copy that the caller brings up to date with `refresh().await` first. People
+  `directory_items`, read again when `plan.changed` is announced) and `ChannelList` (core's channels, `relay-audio`'s registry, read again when any
+  channel was written or after a second, since the app behind the server writes the same tables; a merged-away ref still working). The server provides them
+  as `core.directory` always and `core.channels` whenever `relay.db` has the channels tables, with or without `--rust-audio`. Their methods are plain functions over a copy that the caller brings up to date with `refresh().await` first. People
   links (`person_links`) are not ported: nothing in the module asks for them.
 - **Python consumers of `plan.*`** (ProPresenter's link and `drive`, crew, parent paging, YouTube, mixers) still reach the Python module's
   names; `PlanCap` is what Rust consumers will use, and `drive` and the Publishing and Check-Ins calls come with them.
@@ -1161,8 +1161,9 @@ What it needed from core, all new with this port:
 
 - **The tally** (`relay_show::tally::Tally`, `app/tally.py`): the shared state the switcher modules publish into and the camera screens read. The server provides it as `core.tally` and
   answers `/stream?stream=tally` (the whole state now, again on each change, and every five seconds) with no switch (#754; `relay-server/src/tally.rs`, or the caption engine's `/stream` when
-  it runs). The OBS and Blackmagic modules publish into it too. Behind the app, the app's own copies of these modules still run, but the camera screens read the server's tally, not theirs. Not
-  ported: a camera's `channel` link (Rust core holds no channels yet), so a camera keeps the name its source gave it (#753).
+  it runs). The OBS and Blackmagic modules publish into it too. Behind the app, the app's own copies of these modules still run, but the camera screens read the server's tally, not theirs. A
+  camera that carries a `channel` ref shows that channel's name (`tally::follow_names` hands the names over, #753); the Blackmagic module puts the ref on
+  each ATEM camera once the input's channel has been recorded.
 - **`Module::test`** (with `has_test`): the connection test. A module that has one gets `POST /api/admin/modules/<id>/test` from the registry (409 while it is off, behind `modules.manage`);
   one without it leaves the route to the app.
 - **`Module::network_changed`**: the server compares, at each look, where each running module's traffic class (named like the module) goes out by, and tells the module when that moves.

@@ -256,7 +256,6 @@ impl App {
                     };
                     if let Some(api) = crate::audio::start(auth_pool, Arc::clone(&accounts), &opts.config_path, app, shutdown.clone()).await {
                         host.provide("core", relay_core::lanes::LANES, Arc::new(relay_core::lanes::LanesCap(Arc::new(crate::lanescap::CoreLanes::new(Arc::clone(&api.bus))))));
-                        host.provide("core", relay_core::caps::CHANNELS, Arc::new(relay_core::caps::ChannelsCap(crate::modcaps::ChannelList::new(Arc::clone(&api.channels)))));
                         host.provide(
                             "core",
                             relay_core::routes::ROUTES,
@@ -303,7 +302,23 @@ impl App {
                         routes = routes.merge(crate::show::routes(api));
                     }
                 }
-                let audio_channels = audio_api.as_ref().map(|a| Arc::clone(&a.channels));
+                // Core's channels, whatever the server was started with: modules read them, and the camera screens show their names. The audio
+                // bus's own copy when it runs here, so a rename on the gear has one place to be set.
+                let channels = match &audio_api {
+                    Some(a) => Some(Arc::clone(&a.channels)),
+                    None => match relay_audio::check_tables(&core_pool).await {
+                        Ok(()) => Some(relay_audio::channels::Channels::new(core_pool.clone())),
+                        Err(why) => {
+                            tracing::info!("channels are not held here: {why}");
+                            None
+                        }
+                    },
+                };
+                if let Some(channels) = &channels {
+                    let list = crate::modcaps::ChannelList::new(Arc::clone(channels));
+                    host.provide("core", relay_core::caps::CHANNELS, Arc::new(relay_core::caps::ChannelsCap(list.clone())));
+                    crate::tally::follow_names(Arc::clone(&tally), list, shutdown.clone());
+                }
                 if opts.rust_captions {
                     match audio_api {
                         Some(audio) => {
@@ -383,7 +398,7 @@ impl App {
                                 gear: Arc::new(relay_show::gear::Registry::new(core_pool.clone())),
                                 places: relay_show::screens::Screens::new(core_pool),
                                 settings: Arc::new(relay_config::Settings::new(&opts.config_path)),
-                                channels: audio_channels,
+                                channels,
                                 discovery: true,
                                 serving: Arc::clone(&serving),
                             });

@@ -6,10 +6,10 @@
 //! (`atem_<id>`), so core merges them the same way it merges any two sources. A device found by discovery keeps its mDNS unique id: when it stops answering,
 //! Relay looks for that id on the LAN and follows it to its new address (a DHCP lease that changed).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
-use relay_core::caps::{InterfacesCap, TallyCap, INTERFACES, TALLY};
+use relay_core::caps::{ChannelsCap, InterfacesCap, TallyCap, CHANNELS, INTERFACES, TALLY};
 use relay_core::future::BoxFuture;
 use relay_core::Host;
 use serde_json::{json, Map, Value};
@@ -136,6 +136,9 @@ pub struct Service {
     timing: Timing,
     devices: RwLock<Vec<(String, Arc<Device>)>>,
     published: Mutex<BTreeSet<String>>,
+    /// `{channel key: core channel ref}` for this module's video channels.
+    channel_refs: Mutex<HashMap<String, String>>,
+    channel_watch: Mutex<Option<JoinHandle<()>>>,
     running: Mutex<bool>,
     watch: Mutex<Option<JoinHandle<()>>>,
     gate: tokio::sync::Mutex<()>,
@@ -150,6 +153,8 @@ impl Service {
             timing,
             devices: RwLock::new(Vec::new()),
             published: Mutex::new(BTreeSet::new()),
+            channel_refs: Mutex::default(),
+            channel_watch: Mutex::new(None),
             running: Mutex::new(false),
             watch: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
@@ -250,7 +255,13 @@ impl Service {
             }
             let Some(client) = dev.atem().filter(|_| cfg["tally"] == json!(true) && dev.connected()) else { continue };
             let offset = cfg["tally_offset"].as_i64().unwrap_or(0);
-            let cams: Vec<Value> = client.cameras().into_iter().filter(|c| i64::from(c.n) + offset <= 999).map(|c| json!({"n": i64::from(c.n) + offset, "name": c.name, "program": c.program, "preview": c.preview})).collect();
+            let cams: Vec<Value> = client.cameras().into_iter().filter(|c| i64::from(c.n) + offset <= 999).map(|c| {
+                let mut cam = json!({"n": i64::from(c.n) + offset, "name": c.name, "program": c.program, "preview": c.preview});
+                if let Some(link) = lock(&self.channel_refs).get(&format!("{}:in{}", dev.id(), c.n)) {
+                    cam["channel"] = json!(link);
+                }
+                cam
+            }).collect();
             if let Some(t) = &tally {
                 t.0.publish(&dev.source(), cams);
             }
@@ -263,6 +274,22 @@ impl Service {
             }
         }
         *lock(&self.published) = live;
+    }
+
+    /// Read which core channel each input is, and publish the tally again when that has changed.
+    async fn read_channel_refs(&self) {
+        let Some(channels) = self.host.using::<ChannelsCap>(CHANNELS) else { return };
+        channels.0.refresh().await;
+        let refs = channels.0.refs(KEY);
+        let changed = {
+            let mut held = lock(&self.channel_refs);
+            let changed = *held != refs;
+            *held = refs;
+            changed
+        };
+        if changed && *lock(&self.running) {
+            self.publish();
+        }
     }
 
     pub fn clear_tally(&self) {
@@ -278,6 +305,20 @@ impl Service {
     pub async fn start(&self) {
         *lock(&self.running) = true;
         self.open_all();
+        let mut channel_watch = lock(&self.channel_watch);
+        if channel_watch.is_none() {
+            let me = self.me.clone();
+            let poll = self.timing.channel_poll;
+            *channel_watch = Some(tokio::spawn(async move {
+                loop {
+                    let Some(s) = me.upgrade() else { break };
+                    s.read_channel_refs().await;
+                    drop(s);
+                    tokio::time::sleep(poll).await;
+                }
+            }));
+        }
+        drop(channel_watch);
         let mut watch = lock(&self.watch);
         if watch.is_none() {
             let me = self.me.clone();
@@ -296,6 +337,11 @@ impl Service {
         *lock(&self.running) = false;
         let watch = lock(&self.watch).take();
         if let Some(w) = watch {
+            w.abort();
+            let _ = w.await;
+        }
+        let channel_watch = lock(&self.channel_watch).take();
+        if let Some(w) = channel_watch {
             w.abort();
             let _ = w.await;
         }
