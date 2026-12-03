@@ -92,12 +92,17 @@ pub const DEVICE_PART_PREFIX: &str = "devices.part.";
 
 pub type DescribeFn = dyn Fn(i64) -> BoxFuture<'static, Vec<String>> + Send + Sync;
 
+pub type RevokeFn = dyn Fn(i64) -> BoxFuture<'static, ()> + Send + Sync;
+
 pub struct DevicePart {
     pub kind: String,
     pub label: String,
     /// The module's table whose `device_id` column names the part's device.
     pub table: String,
     pub describe: Box<DescribeFn>,
+    /// End what the module holds on that device (a signed-in socket, a subscription) before core deletes it; the part's rows go with the
+    /// device by their foreign key.
+    pub revoke: Box<RevokeFn>,
 }
 
 /// `Arc<SecretsCap>`: the machine's key for what a module keeps sealed in relay.db (`secretbox.seal` and `unseal`), bound to a purpose so a value cannot be
@@ -148,7 +153,8 @@ pub trait Presence: Send + Sync + 'static {
     fn by_ip(&self, ip: &str) -> Option<Value>;
 }
 
-/// `Arc<CaptureCap>`: whether the caption engine is capturing and the "No sound?" walk as it is now, while the engine is not in this program.
+/// `Arc<CaptureCap>`: whether the caption engine is capturing and the "No sound?" walk as it is now: the engine's when it is in this program,
+/// else asked of the app.
 pub const CAPTURE: &str = "core.capture";
 
 pub struct CaptureCap(pub Arc<dyn Capture>);

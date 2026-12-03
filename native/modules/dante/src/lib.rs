@@ -33,7 +33,7 @@ use axum::Router;
 use relay_core::caps::{DeviceList, GearFeed, InputLabels, NoSoundSteps, DANTE_ROUTING, GEAR_DANTE, INPUT_LABELS, NOSOUND_DANTE};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use crate::routes::Ctx;
@@ -194,23 +194,64 @@ impl Module for Dante {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            let s = c.service.snapshot();
+            let error = s["error"].as_str().unwrap_or("");
+            if !error.is_empty() {
+                return json!({"ok": false, "detail": error});
+            }
+            let devices = s["devices"].as_array().map_or(0, Vec::len);
+            if devices == 0 {
+                return json!({"ok": false, "detail": "No Dante devices found yet. Check the Dante network port and that mDNS reaches this computer."});
+            }
+            json!({"ok": s["unreachable"].as_u64().unwrap_or(0) == 0,
+                   "detail": format!("{devices} devices found, {} answered on their control port.", s["reachable"].as_u64().unwrap_or(0))})
+        })
+    }
+
+    fn network_changed(&self) {
+        // Its port went away, came back or was re-chosen: look again through where it goes now.
+        if let Some(c) = self.ctx.get() {
+            let service = Arc::clone(&c.service);
+            tokio::spawn(async move { service.restart().await });
+        }
+    }
+
+    fn status(&self) -> serde_json::Map<String, Value> {
+        let Some(c) = self.ctx.get() else { return serde_json::Map::new() };
+        let s = c.service.snapshot();
+        let count = |k: &str| s[k].as_array().map_or(0, Vec::len);
+        let summary = json!({"devices": count("devices"), "online": s["reachable"], "unreachable": s["unreachable"],
+                             "broken_subscriptions": count("problems"), "scanned": s["scanned"]});
+        [("dante".to_owned(), summary)].into_iter().collect()
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
         let s = c.service.snapshot();
         let n = |k: &str| s[k].as_u64().unwrap_or(0);
-        if !s["error"].as_str().unwrap_or("").is_empty() {
-            return Health::new(HealthState::Error, "The Dante network port is not available");
+        let error = s["error"].as_str().unwrap_or("");
+        if !error.is_empty() {
+            return Health::owned(HealthState::Error, error.to_owned());
         }
-        if s["devices"].as_array().is_none_or(Vec::is_empty) {
+        let devices = s["devices"].as_array().map_or(0, Vec::len);
+        if devices == 0 {
             return Health::new(HealthState::Warn, "Looking: no Dante devices found yet");
         }
-        if s["problems"].as_array().is_some_and(|p| !p.is_empty()) {
-            return Health::new(HealthState::Error, "A Dante subscription, clock or device has a problem");
+        if let Some(problems @ [first, ..]) = s["problems"].as_array().map(Vec::as_slice) {
+            let more = if problems.len() > 1 { format!(" (and {} more)", problems.len() - 1) } else { String::new() };
+            return Health::owned(HealthState::Error, format!("{}{more}", first["text"].as_str().unwrap_or("")));
         }
         if n("unreachable") > 0 {
-            return Health::new(HealthState::Warn, "Some devices did not answer on their control port");
+            return Health::owned(HealthState::Warn, format!("{} of {devices} devices did not answer on their control port", n("unreachable")));
         }
-        Health::new(HealthState::Ok, "Dante devices found")
+        Health::owned(HealthState::Ok, format!("{devices} Dante devices found"))
     }
 }
 

@@ -24,7 +24,7 @@ use std::time::Duration;
 use axum::Router;
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::checkins::Cache;
@@ -171,6 +171,25 @@ impl Module for ParentPaging {
                 c.pager.reset();
                 c.cache.clear();
             }
+        })
+    }
+
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            let Some(reads) = checkins::reads(&c.host) else { return json!({"ok": false, "detail": "Planning Center is not set up."}) };
+            let rooms = match checkins::locations(&*reads.0).await {
+                Ok(rooms) => rooms.len(),
+                Err(e) => return json!({"ok": false, "detail": e.0}),
+            };
+            if let Err(e) = c.pager.check_message(&c.pager.settings()).await {
+                return json!({"ok": false, "detail": e.sentence()});
+            }
+            json!({"ok": true, "detail": format!("Check-Ins has {rooms} room{}, and the ProPresenter message is ready.", if rooms == 1 { "" } else { "s" })})
         })
     }
 

@@ -117,7 +117,7 @@ async fn rig(config: Value) -> Rig {
         capture: Arc::new(Idle(Consumers::new())),
         chat: Arc::new(NoChat),
         connect: socket.clone(),
-        outside: relay_server::captions::AppOutside::new(None, None),
+        outside: relay_server::captions::AppOutside::new(None, None, None),
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });

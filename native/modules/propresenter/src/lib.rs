@@ -42,7 +42,7 @@ use axum::Router;
 use relay_core::caps::{BoardFollow, BOARD_FOLLOW, ProMessages, PRO_MESSAGES, FeedExtra, ProOffers, FEED_EXTRA, PLAN_CHANGED, SignageLayer, ALERT_STAGE, PANEL_TIMERS_CHANGED, PRO_OFFERS, SIGNAGE_LAYER};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::client::Client;
 use crate::control::Control;
@@ -196,6 +196,18 @@ fn offers(follower: &Arc<Follower>) -> ProOffers {
         }),
         timers: Box::new(move || b.configured()),
     }
+}
+
+/// "Connected", naming the leading computer when there are several, and the version it reports.
+fn connected_sentence(saved: &Value, version: &str) -> String {
+    let computers = saved["computers"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if computers.len() > 1 {
+        let lead = computers.iter().find(|c| c["id"] == saved["primary"]).and_then(|c| c["name"].as_str()).unwrap_or("");
+        let to = if lead.is_empty() { String::new() } else { format!(" to {lead}") };
+        let said = if version.is_empty() { String::new() } else { format!(" (ProPresenter {version})") };
+        return format!("Connected{to}{said}");
+    }
+    if version.is_empty() { "Connected".to_owned() } else { format!("Connected to ProPresenter {version}") }
 }
 
 impl Module for ProPresenter {
@@ -378,6 +390,42 @@ impl Module for ProPresenter {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(p) = self.parts.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            let saved = p.ctx.follower.settings();
+            let host = saved["host"].as_str().unwrap_or("");
+            let port = saved["port"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
+            if host.is_empty() || port == 0 {
+                return json!({"ok": false, "detail": "Enter the machine's address and ProPresenter's port first."});
+            }
+            let client = Client::new(p.ctx.host.net(), host, port, Arc::new(|| false));
+            match client.version().await {
+                Ok(info) => {
+                    let name = info["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" to {n}")).unwrap_or_default();
+                    json!({"ok": true, "detail": format!("Connected{name}.")})
+                }
+                Err(_) => {
+                    let problem = p.ctx.host.net().problem(MANIFEST.id);
+                    let detail = ["Could not reach ProPresenter at the saved address and port.", problem.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                    json!({"ok": false, "detail": detail})
+                }
+            }
+        })
+    }
+
+    fn network_changed(&self) {
+        // Its port went away, came back or was re-chosen: open the live connection again through where it goes now.
+        if let Some(p) = self.parts.get() {
+            let follower = Arc::clone(&p.ctx.follower);
+            tokio::spawn(async move { follower.reconnect().await });
+        }
+    }
+
     fn health(&self) -> Health {
         let Some(p) = self.parts.get() else { return Health::idle() };
         let f = &p.ctx.follower;
@@ -386,15 +434,15 @@ impl Module for ProPresenter {
             return Health::new(HealthState::Warn, "Not set up: enter the address and switch it on");
         }
         if st["connected"] == Value::Bool(true) {
-            return Health::new(HealthState::Ok, "Connected");
+            return Health::owned(HealthState::Ok, connected_sentence(&f.settings(), st["version"].as_str().unwrap_or("")));
         }
         if st["connecting"] == Value::Bool(true) {
             return Health::new(HealthState::Warn, "Connecting");
         }
-        if st["error"].as_str().is_some_and(|e| !e.is_empty()) {
-            return Health::new(HealthState::Error, "ProPresenter is not answering");
+        match st["error"].as_str().filter(|e| !e.is_empty()) {
+            Some(error) => Health::owned(HealthState::Error, error.to_owned()),
+            None => Health::new(HealthState::Error, "Not connected"),
         }
-        Health::new(HealthState::Error, "Not connected")
     }
 }
 

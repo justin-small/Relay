@@ -34,7 +34,7 @@ use axum::Router;
 use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::drivers::Tuning;
 use crate::routes::Ctx;
@@ -205,6 +205,26 @@ impl Module for AudioMixers {
 
     fn test(&self) -> BoxFuture<'_, Value> {
         Box::pin(async move { self.ctx.get().map_or_else(|| serde_json::json!({"ok": false, "detail": "Not running."}), |c| c.service.test()) })
+    }
+
+    fn status(&self) -> serde_json::Map<String, Value> {
+        let Some(c) = self.ctx.get() else { return serde_json::Map::new() };
+        let desks = c.service.desks();
+        if desks.is_empty() {
+            return serde_json::Map::new();
+        }
+        let shown: Vec<Value> = desks
+            .iter()
+            .map(|d| json!({"name": d.cfg.name, "connected": d.driver.connected(), "scene": d.mirror.read().scene, "scene_name": d.mirror.scene_name()}))
+            .collect();
+        let mics: Vec<String> = c.service.mic_lines().into_iter().take(24).collect();
+        [("audio_mixers".to_owned(), json!({"desks": shown, "mics": mics}))].into_iter().collect()
+    }
+
+    fn pills(&self) -> Vec<Value> {
+        let Some(c) = self.ctx.get() else { return Vec::new() };
+        let n: usize = c.service.desks().iter().map(|d| c.service.differences(d).len()).sum();
+        if n == 0 { Vec::new() } else { vec![json!({"id": "audio_mixers", "text": format!("Desk changed ({n})"), "href": "#audio_mixers"})] }
     }
 
     fn health(&self) -> Health {

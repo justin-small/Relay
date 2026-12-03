@@ -13,7 +13,7 @@ use axum::Router;
 
 use crate::config::Config;
 use crate::error::{AppError, ErrorCode};
-use crate::module::{Host, HealthState, Listener, Module, TAB_PAGES};
+use crate::module::{Health, Host, HealthState, Listener, Module, TAB_PAGES};
 use serde_json::{json, Value};
 
 /// A listener of a module that is on.
@@ -221,6 +221,42 @@ impl Registry {
         app
     }
 
+    /// A module's health as the operator sees it: its own, led by the sentence of a traffic class whose chosen network port cannot be used
+    /// (`ModuleRegistry.health`), so no module writes that sentence itself. "Off" while it is switched off.
+    fn health_of(&self, module: &Arc<dyn Module>) -> Health {
+        if !self.enabled(module.manifest().id) {
+            return Health::new(HealthState::Idle, "Off");
+        }
+        let health = module.health();
+        let problem = module.traffic().iter().map(|t| self.host.net().problem(t.id)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        if problem.is_empty() {
+            return health;
+        }
+        let state = if health.state == HealthState::Error { HealthState::Error } else { HealthState::Warn };
+        let detail = [problem.as_str(), health.detail.as_ref()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        Health::owned(state, detail)
+    }
+
+    fn live(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
+        self.active().filter(|m| self.running(m.manifest().id))
+    }
+
+    /// `{module id: health word}` for the modules that are running, for the sidebar's dots (`health_states`). The sentence stays out: the
+    /// status goes to every admin page.
+    pub fn health_states(&self) -> serde_json::Map<String, Value> {
+        self.live().map(|m| (m.manifest().id.to_owned(), json!(health_word(self.health_of(m).state)))).collect()
+    }
+
+    /// What the running modules add to the status (`ModuleRegistry.status`).
+    pub fn status(&self) -> serde_json::Map<String, Value> {
+        self.live().flat_map(|m| m.status()).collect()
+    }
+
+    /// The running modules' top-bar pills (`ModuleRegistry.pills`).
+    pub fn pills(&self) -> Vec<Value> {
+        self.live().flat_map(|m| m.pills()).collect()
+    }
+
     /// Tell a running module its network route changed (`Module.network_changed`). Nothing for one that is not running.
     pub fn network_changed(&self, id: &str) {
         if self.running(id) {
@@ -307,7 +343,7 @@ impl Registry {
                     "module_id": m.id, "version": m.version, "guide": m.guide}));
             }
             if !entries.is_empty() {
-                let health = module.health();
+                let health = self.health_of(module);
                 let section = if NAV_SECTIONS.contains(&m.section) { m.section } else { "Modules" };
                 view.nav.push(json!({"id": m.id, "name": m.name, "section": section, "icon": entries[0]["icon"],
                     "health": health_word(health.state), "detail": health.detail, "pages": entries, "tabbed": module.admin_tabbed()}));
@@ -327,7 +363,7 @@ impl Registry {
         let module = self.find(id)?;
         let m = module.manifest();
         let on = self.enabled(m.id);
-        let health = if on { module.health() } else { crate::module::Health::new(HealthState::Idle, "Off") };
+        let health = self.health_of(module);
         let uses: Vec<Value> = m.uses.iter().map(|u| json!({"id": u, "name": self.find(u).map_or(*u, |o| o.manifest().name), "enabled": self.enabled(u)})).collect();
         Some(json!({
             "id": m.id, "name": m.name, "version": m.version, "summary": m.summary, "guide": m.guide, "uses": uses, "enabled": on,

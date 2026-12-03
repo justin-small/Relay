@@ -128,6 +128,7 @@ impl Ctx {
         let network = self.network_cfg();
         let routed: Vec<String> = network["routes"].as_object().into_iter().flatten().filter_map(|(_, r)| netroute::route_key(r)).collect();
         let have = self.n.gear.ports_of(gid).await?;
+        netroute::remember_names(have.iter().map(|h| (h.key.clone(), if h.name.is_empty() { h.gear_name.clone() } else { h.name.clone() })));
         let show: Vec<gear::Reported> = ports
             .iter()
             .filter(|p| netroute::route_key(&json!(p.id)).is_some() && (!p.virtual_ || routed.contains(&p.id) || have.iter().any(|h| h.key == p.id)))

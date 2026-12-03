@@ -241,6 +241,31 @@ impl Module for RemoteAccess {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(service) = service_of(&self.service) else { return json!({"ok": false, "detail": "Not running."}) };
+            service.test().await
+        })
+    }
+
+    fn network_changed(&self) {
+        // Its port went away, came back or was re-chosen: cloudflared binds its address only when it starts.
+        if let Some(service) = service_of(&self.service) {
+            tokio::spawn(async move { service.restart_tunnel().await });
+        }
+    }
+
+    /// The public link, once the tunnel is up, for anything that lists the viewer links.
+    fn status(&self) -> Map<String, Value> {
+        let Some(service) = service_of(&self.service) else { return Map::new() };
+        let link = if service.tunnel_state() == TunnelState::Connected { url(&service.settings()) } else { String::new() };
+        [("remote_url".to_owned(), Value::String(link))].into_iter().collect()
+    }
+
     fn health(&self) -> Health {
         let Some(service) = service_of(&self.service) else { return Health::idle() };
         let settings = service.settings();
@@ -254,7 +279,7 @@ impl Module for RemoteAccess {
             return Health::new(HealthState::Error, "The address was released");
         }
         match service.tunnel_state() {
-            TunnelState::Connected => Health::new(HealthState::Ok, "Live: viewers can open the remote link"),
+            TunnelState::Connected => Health::owned(HealthState::Ok, format!("Live at {}", url(&settings))),
             TunnelState::Retrying => Health::new(HealthState::Error, "Can't reach Cloudflare"),
             _ => Health::new(HealthState::Warn, "Connecting"),
         }

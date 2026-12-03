@@ -491,6 +491,18 @@ pub trait Module: Send + Sync + 'static {
         Health::idle()
     }
 
+    /// Keys merged into the status the admin page and panels read (`Module.status`). Asked only while the module is running, every second or
+    /// so: read what is in memory.
+    fn status(&self) -> serde_json::Map<String, Value> {
+        serde_json::Map::new()
+    }
+
+    /// Pills for the admin top bar (`Module.pills`): `{"id", "text", "href"}`, with `"level": "error"` for one that reports a problem. Asked
+    /// as [`Module::status`] is.
+    fn pills(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// The kinds of traffic the module sends (`Manifest.traffic` in Python).
     fn traffic(&self) -> &'static [Traffic] {
         &[]

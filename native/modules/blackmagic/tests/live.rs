@@ -545,7 +545,7 @@ async fn health_counts_every_kind_and_the_gear_feed_follows_the_module() {
     let s = r.service();
     assert_eq!(r.module.health().state, HealthState::Warn, "connecting is a warning, not an error");
     assert!(until(5.0, || s.device_by_id("main").is_some_and(|d| d.connected()) && s.device_by_id("deck").is_some_and(|d| d.connected())).await);
-    assert_eq!((r.module.health().state, r.module.health().detail.as_ref()), (HealthState::Ok, "All devices connected"), "all up (a device that is switched off is not counted)");
+    assert_eq!((r.module.health().state, r.module.health().detail.as_ref()), (HealthState::Ok, "All 2 devices connected"), "all up (a device that is switched off is not counted)");
     sw.dump();
     assert!(until(5.0, || s.device_by_id("main").unwrap().atem().unwrap().state().ready).await);
     let feed = r.host.using::<GearFeed>(GEAR_BLACKMAGIC).expect("offered while on");

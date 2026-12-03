@@ -22,7 +22,7 @@ use std::time::Duration;
 use axum::Router;
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::routes::Ctx;
 use crate::service::Service;
@@ -141,6 +141,18 @@ impl Module for AlertEvents {
             if let Some(c) = self.ctx.get() {
                 c.service.stop().await;
             }
+        })
+    }
+
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            let errors = c.service.deliver(&c.service.settings(), &events::test_event()).await;
+            json!({"ok": errors.is_empty(), "detail": errors.first().copied().unwrap_or("A test event was sent.")})
         })
     }
 

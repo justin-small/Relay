@@ -134,8 +134,9 @@ impl Service {
 
     pub fn health(&self) -> relay_core::Health {
         use relay_core::{Health, HealthState};
-        if !self.last_error().is_empty() {
-            return Health::new(HealthState::Warn, "An event could not be sent");
+        let error = self.last_error();
+        if !error.is_empty() {
+            return Health::owned(HealthState::Warn, error.to_string());
         }
         let cfg = self.settings();
         match (cfg["webhook"]["enabled"] == Value::Bool(true), cfg["osc"]["enabled"] == Value::Bool(true)) {

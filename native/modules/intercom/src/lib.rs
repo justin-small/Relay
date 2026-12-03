@@ -204,6 +204,7 @@ impl Module for Intercom {
             host.provide(MANIFEST.id, "gear.intercom", Arc::new(relay_core::caps::GearFeed(Box::new(move || talk.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()))));
             // The phones list reads this module's part of a phone.
             let part_pool = (*pool).clone();
+            let (gone_pool, gone_ctx) = ((*pool).clone(), Arc::clone(&c.live));
             host.provide(
                 MANIFEST.id,
                 &format!("{}{}", relay_core::caps::DEVICE_PART_PREFIX, devices::PART),
@@ -211,6 +212,22 @@ impl Module for Intercom {
                     kind: devices::PART.to_owned(),
                     label: "Intercom".to_owned(),
                     table: "intercom_devices".to_owned(),
+                    // Sign the phone out and close its socket before core forgets the device.
+                    revoke: Box::new(move |id: i64| {
+                        let (pool, live) = (gone_pool.clone(), Arc::clone(&gone_ctx));
+                        Box::pin(async move {
+                            let Ok(rows) = devices::revoke_core(&pool, id).await else {
+                                tracing::warn!("intercom: a forgotten phone could not be signed out");
+                                return;
+                            };
+                            let live = live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                            if let Some(live) = live {
+                                for (device, user) in rows {
+                                    live.revoked(device, user).await;
+                                }
+                            }
+                        })
+                    }),
                     describe: Box::new(move |id: i64| {
                         let pool = part_pool.clone();
                         Box::pin(async move { devices::describe_core(&pool, id).await.unwrap_or_default() })

@@ -167,6 +167,12 @@ impl Router for RoutedNet {
         if r.routed() && !r.fallback && r.available { r.address.as_deref()?.parse().ok() } else { None }
     }
 
+    fn problem(&self, class: &str) -> String {
+        let (r, _) = self.resolve(class);
+        let wrong = r.routed() && ((r.policy == Policy::Strict && !r.available) || r.fallback);
+        if wrong { r.reason } else { String::new() }
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         class: &'a str,

@@ -118,6 +118,23 @@ pub async fn test_machine(host: &Host, cfg: &Value, password: &str) -> Value {
     }
 }
 
+/// Every saved computer tested at once, for the module's own connection test.
+pub async fn test_all(c: &Ctx) -> Value {
+    let settings = c.service.settings();
+    let saved = passwords(&settings["passwords"]);
+    let (mut ok, mut detail) = (true, Vec::new());
+    for cfg in settings["machines"].as_array().into_iter().flatten() {
+        let password = saved.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("");
+        let got = test_machine(&c.host, cfg, password).await;
+        ok &= got["ok"] == json!(true);
+        detail.push(got["detail"].as_str().unwrap_or("").to_owned());
+    }
+    if detail.is_empty() {
+        return json!({"ok": false, "detail": "Add an OBS computer first."});
+    }
+    json!({"ok": ok, "detail": detail.join(" ")})
+}
+
 async fn admin_state(State(c): State<Ctx>) -> Response {
     Json(c.service.snapshot()).into_response()
 }

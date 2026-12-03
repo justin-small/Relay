@@ -24,7 +24,7 @@ use axum::Router;
 use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, TagAction, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::machine::Timing;
 use crate::routes::{Ctx, Guard};
@@ -206,10 +206,21 @@ impl Module for Obs {
         })
     }
 
+    fn has_test(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
+            routes::test_all(c).await
+        })
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
         let (level, detail) = c.service.health();
-        Health::new(
+        Health::owned(
             match level {
                 "error" => HealthState::Error,
                 "warn" => HealthState::Warn,

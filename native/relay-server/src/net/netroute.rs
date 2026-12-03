@@ -92,10 +92,25 @@ fn default_route(class: &str, policy: Policy, ports: &[Port], reason: &str, fall
     }
 }
 
-/// What to call a port in a sentence: as the machine shows it, else as it was last seen (config `network.known_ports`).
+/// Adapter id -> the name its core port has in relay.db, kept in memory so a missing adapter is still named while the database is down
+/// (`netroute._names`).
+static NAMES: std::sync::RwLock<BTreeMap<String, String>> = std::sync::RwLock::new(BTreeMap::new());
+
+/// Keep the names of this computer's core ports, `(adapter id, name)`; an empty name is not kept.
+pub fn remember_names(names: impl IntoIterator<Item = (String, String)>) {
+    if let Ok(mut kept) = NAMES.write() {
+        kept.extend(names.into_iter().filter(|(_, name)| !name.is_empty()));
+    }
+}
+
+/// What to call a port in a sentence: as the machine shows it, else as its core port is named in relay.db, else as it was last seen
+/// (config `network.known_ports`).
 fn port_name(port: Option<&Port>, id: &str, network: &Value) -> String {
     if let Some(p) = port {
         return if p.friendly_name.is_empty() { p.name.clone() } else { p.friendly_name.clone() };
+    }
+    if let Some(name) = NAMES.read().ok().and_then(|n| n.get(id).cloned()) {
+        return name;
     }
     let info = network.get("known_ports").and_then(|k| k.get(id));
     let text = |key: &str| info.and_then(|i| i.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty());

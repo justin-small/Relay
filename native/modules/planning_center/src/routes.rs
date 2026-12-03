@@ -176,6 +176,21 @@ async fn test(State(c): State<Ctx>) -> Response {
     }
 }
 
+/// The module's own connection test, with the saved token.
+pub async fn connection_test(c: &Ctx) -> Value {
+    let Some(client) = (c.sync_client())(&c.follower.settings()) else { return json!({"ok": false, "detail": "Save an application ID and secret first."}) };
+    match client.call(crate::client::Op::ServiceTypes).await {
+        Ok(types) => {
+            let n = types.as_array().map_or(0, Vec::len);
+            json!({"ok": true, "detail": format!("Connected. The account has {n} service type{}.", if n == 1 { "" } else { "s" })})
+        }
+        Err(e) => {
+            tracing::warn!("Planning Center test: {}", e.detail());
+            json!({"ok": false, "detail": e.operator_message()})
+        }
+    }
+}
+
 async fn service_types(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let payload = match object(body).await {

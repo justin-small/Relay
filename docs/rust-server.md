@@ -64,7 +64,7 @@ The registry's life cycle is Python's: `attach` runs at startup for every module
 `set_enabled` starts or stops it now and saves `modules.<id>.enabled`, `stop_all` runs in reverse order. A module that
 fails to start is logged and left stopped; the others still start.
 
-Not in the trait yet, because they need what a later issue builds: `test` and `status`, `network_changed`. (Admin pages, permissions and traffic classes are in: #719, #655 and #653.) Each is added to the trait with the issue that needs it, with its Python meaning unchanged.
+`test`, `status`, `pills` and `network_changed` are in the trait too ([Parity after the ports](#parity-after-the-ports-764)), as are admin pages, permissions and traffic classes (#719, #655, #653).
 
 ### Crew tabs and user pages (#683)
 
@@ -97,7 +97,7 @@ What it needed from core, now there:
 | `core.secrets` (`SecretsCap`) | the notification key, sealed in relay.db for its purpose (`crew:vapid-key`) |
 | `users.signed_out` event | an open chat ends when its person signs out everywhere |
 | `plan.rundown_now` (`RundownNow`), `LinkTrack.team`, `times`, `zone` | the plan on the page, who serves today, when a call time is due |
-| `core.capture` (`CaptureCap`) | whether capture is running and the "No sound?" walk, asked of the app while the engine is still there (`GET /api/internal/front/capture`) |
+| `core.capture` (`CaptureCap`) | whether capture is running and the "No sound?" walk, from the Rust engine when it is in this server, else asked of the app (`GET /api/internal/front/capture`) |
 | `unifi.presence` (`PresenceCap`) | who is on the network, for Wi-Fi check-in; offered by a network-controller module once one is in Rust |
 | `devices.part.<kind>` (`DevicePart`) | a module's part of a phone, for core's phones list (Crew: Wi-Fi check-in, paging) |
 | `crew.notify` (`CrewNotify`) | another module notifies chosen accounts (the audio mixers' watchdog, #150) |
@@ -257,10 +257,10 @@ and neither is ever answered to a client.
 on the Network page moves a listener (old sockets close first, the port stays), a new LAN address re-mints the certificate if
 its names no longer fit, the announcement follows the "discovery" class's address.
 
-Left for later: outbound `netsock` (above); the module `Permissions-Policy` pages (microphone, geolocation) for routes the
+Left for later: the module `Permissions-Policy` pages (microphone, geolocation) for routes the
 server serves itself, which arrive with the modules that name them (the app still adds its own to what it serves); the
-database-backed port names `netroute` uses in sentences when a port is unplugged (Rust says what `known_ports` in config.json
-last saw); the desktop shell's `sidecar` messages (#664).
+desktop shell's `sidecar` messages (#664). Outbound `netsock` is `relay-server/src/net/netsock.rs`; an unplugged port is named
+as its core port is in relay.db (`netroute::remember_names`, filled by the Network page's gear sync).
 
 ## Questions for later issues
 
@@ -563,7 +563,6 @@ while it is on, and the module's `pc_text` source and plan capability only while
   (the directory reads the teams again) and `plan.offered_changed` (the server pushes the panels' status, whose `service` list now comes from the
   module's `PlanCap`); it hears `directory.changed` while on and rewrites the names saved in the rundown. Crew, the ProPresenter link and
   wireless mics listen the same way when they are ported.
-- **Health detail** is a fixed sentence, so "Following 2 service types" shows no number; an error shows one sentence, not Planning Center's reply.
 - **The admin page's "who pressed"** is "Admin page": the module is not told the signed-in user's name.
 - `/stream?stream=service` and `rundown` are served only where `/stream` is mounted (`--rust-captions`).
 - Run against a real Planning Center account, read-only (2026-11-28, `tests/live.rs`, `--ignored`, token in `PCO_APP_ID` / `PCO_SECRET`): service types, time zone, the token's person, plans, teams, items, team members, needed positions and plan files all answer. The LIVE presses (Next, Previous, Take control, Release) have not been tried: per the Nov 10 learning they go only on a throwaway plan.
@@ -605,10 +604,7 @@ reader panic is "could not be read". Reading runs off the request's thread.
 **Not here, and why.**
 
 - **The helper hub.** The module asks for `core.helpers`, which the server provides ([The helper hub](#the-helper-hub-762)).
-- `gear.propresenter` (the network map's list of the ProPresenter computers) and the `Module.network_changed` / `test` hooks: the Rust trait has no such
-  hooks yet. A changed network port is picked up on the next reconnect.
 - `capture-start` and `capture-stop` tell the scheduler (`manual_start`, `manual_stop`) as the Start and Stop buttons do (#723): a stop inside a scheduled window holds that window.
-- Health detail is a fixed sentence: "Connected" has no version or computer name; an error is "ProPresenter is not answering".
 - Not run against a real ProPresenter. The fake is a real HTTP server that models what the live-test notes record (chunked stream, missed pushes, heartbeats,
   one unknown stream path failing the whole request, playlists found by exact name), and the Python tests' scenarios are ported onto it.
 
@@ -636,11 +632,11 @@ puts each request's client address in `relay_core::access::Peer`, which the scen
 
 - **The scene screen is `/obs/screen?obs=<computer>&key=<key>`**, not `/screen?obs=...`: the server does not own `/screen`, which Python serves and which
   calls the Python module's hook. A tablet's old link keeps working only while the app's OBS module is on. The admin page gets the new link from its route.
-- "The stream stopped by itself" says how long ago, not the clock time: the module has no zone to format it in. Health detail is a fixed sentence.
+- "The stream stopped by itself" says how long ago, not the clock time: the module has no zone to format it in.
 - The scenes core lists are every computer's, from the last time it answered in this run; after a restart with a computer off, its scenes show as missing
   until it connects.
 
-**Not here.** `gear.obs` (the network map marking the computers as running OBS) and the module's `test` hook: the Rust trait has none yet. Tally and the
+**Not here.** `gear.obs` (the network map marking the computers as running OBS). Tally and the
 `/screen` hook, above. Not run against a real OBS from this Mac; the fake is a real WebSocket server that speaks the handshake, the requests and the events
 the Python tests' scenarios use, and those scenarios are ported onto it.
 
@@ -671,12 +667,8 @@ read by nobody until it does.
 
 **What changed and why.**
 
-- **Health detail is a fixed sentence** ("Dante devices found", "Some devices did not answer on their control port"), not the counts or the first problem's text, because
-  `Health::detail` is a `&'static str`. The page shows the counts and problems itself.
 - **The meter and heartbeat listeners are tasks**, not threads that a stop joins; stopping the module while Relay runs does not wait for a socket timeout.
 - **A gear group names no gear id** (`gear` is `null`): core's gear registry is Python's.
-- **Not in the trait yet:** `network_changed` (a changed network port is picked up by the next scan, up to 30 seconds later; the listeners keep their sockets until the
-  module is switched off and on), the module's `status` summary and its `test` hook.
 - **Meter requests name the address the meter socket is bound to**, as Python's do: with no Dante network port chosen that is 0.0.0.0, which a hardware box cannot push to.
   Choose the Dante port on the Network page for levels from stage boxes.
 
@@ -710,16 +702,13 @@ only while it is on, and listens for `presentation.up` and `alerts.message_sent`
 
 - Opening a computer's socket (which looks its name up) happens in the computer's own task, so the module is on at once; a taken listen port is tried again every
   5 s, as before. A name that cannot be found now says so ("Could not find studio.local.") where Python said the port was taken.
-- Health detail is a fixed sentence, so it says which kind of problem the worst computer has; the sentence with the track names is on the admin page, from the
-  snapshot, as before.
 - **The app's REAPER module and this one are both on until the Python one is removed**, as OBS's and Dante's are: a computer's listen port can be held by only
   one, so whichever starts first holds it and the other shows "UDP port N ... is already in use" and tries again. Switch the module off in the app's config (or
   stop the app) when the Rust server is to record.
 - A fresh tokio socket is not writable until the driver has seen it, so `open` waits for that once and sends are then `try_send_to`: sent once and never retried.
 
-**Not here.** The "REC" pill (the trait has no pills yet), board button presses (the Rust boards have no press hook: the widgets are offered and `Service::board_press`
-is written and tested, to be wired when they do), `Module.test` and `network_changed` (the trait has none yet: a changed network port is picked up when the module
-or a computer's settings are next restarted). Not run against a real REAPER from this Mac; the fake is a real UDP socket that answers as the stock pattern file
+**Not here.** Board button presses (the Rust boards have no press hook: the widgets are offered and `Service::board_press`
+is written and tested, to be wired when they do). Not run against a real REAPER from this Mac; the fake is a real UDP socket that answers as the stock pattern file
 does, and the Python tests' scenarios are ported onto it.
 
 ### Blackmagic (#670)
@@ -749,14 +738,10 @@ Rust server saved reads the same in both. A cable's id is a short string, not a 
 
 **What changed and why.**
 
-- **Health detail is a fixed sentence** ("All devices connected", "Some devices cannot be reached"), not the names and errors, because `Health::detail` is a `&'static str`.
-  The page shows each device's error itself.
 - **Gear ports and channels name no gear id** (`gear` is `null`): core's gear registry is Python's. The page's route editor (`relayUI.routeEditor`) reads core routes
   by gear id, so while the Rust server runs it shows nothing; the page's own routing table and the `videohub/route` route work as before.
 - **No core routes.** `routes.blackmagic` (a core route is applied to a Videohub output) and the rename flow's `gear.blackmagic` hooks are Python's; the Rust server has
   no routes or rename flow yet. A route from the page is sent straight to the router.
-- **Not in the trait yet:** `network_changed` (a changed network port is picked up by the next connection after a failure, or when a device is switched off and on),
-  the module's `status` summary and its `test` hook.
 - **The subnet probe** takes the /24 of each address; Python used the prefix length when it was longer (a /28 stayed a /28). `core.interfaces` carries no prefix length.
 - **The app's Blackmagic module and this one are both on until the Python one is removed**, as OBS's, Dante's and REAPER's are. A switcher takes several sessions, a
   Videohub several connections and a HyperDeck one controller at a time, so switch the module off in the app's config (or stop the app) when the Rust server is to drive
@@ -791,13 +776,11 @@ entry "from a ProPresenter slide tag") and `board.widgets.lighting` (the cue but
 - **The screen is at `/lighting/screen?lighting=<page>&key=<key>`**, not `/screen?lighting=`: the Rust server has no `/screen` hook (the Python app's `screen_pages.lighting`), so, like
   OBS's, the module serves its own page. The page is the Python template's HTML; the press and state routes (`/lighting/_/press/<page>`, `/lighting/_/state/<page>`) and the
   script are unchanged. The link the admin page shows is the new one.
-- **Health detail is a fixed sentence** ("Ready", "All programs ready", "A lighting program did not answer"), not the program's name or error, because `Health::detail` is a `&'static str`.
-  The page shows each program's error itself.
 - **A board's lit button reads what the program last said** (`Backend::cached_state`: QLC+ and the controller keep a held copy; the others report no state), because the board's data
   hook is not async. Python asked the program.
 - **A failed connection is one fixed sentence**, not the route's own words with the port it went out through (`netsock.failure`): `RouteError` carries a generic sentence for a refused
   connection. A UDP socket that cannot be made still says why.
-- **Not in the trait yet:** the module's `test` hook (the admin page's own test button works), `configured`, and board presses (the Rust boards have no press hook: `board_press` is
+- **Not here:** `configured` and board presses (the Rust boards have no press hook: `board_press` is
   written and tested, to be wired when they do).
 - **The app's lighting module and this one are both on until the Python one is removed**, as OBS's and REAPER's are. Two of them would send each press twice, so switch the module off
   in the app's config (or stop the app) when the Rust server is to drive the lights.
@@ -834,10 +817,6 @@ a single request is sent, so a different certificate is "changed since it was tr
 
 **What changed and why.**
 
-- **Health detail is a fixed sentence** ("Reading the UniFi network", "Relay could not read the controller"), not the controller's problem or the client count, because
-  `Health::detail` is a `&'static str`. The page shows the problem and the counts itself.
-- **Not in the trait yet:** the top-bar pill (`Service::pill` builds it, nothing shows it until the trait has `pills`), `network_changed` (a changed network port is picked up by the
-  next poll, up to `poll_s` seconds later), the module's `status` summary and its `test` hook.
 - **A refused connection says the same sentence for every cause** ("Relay could not reach the controller at <host>."): `RouteError` is generic, and Python's `netsock.failure` wording
   for a route that is down is not carried over.
 - **The public roots are `webpki-roots`**, not the computer's certificate store, as Planning Center's client does; a console with a certificate from a private authority is trusted by
@@ -875,15 +854,12 @@ YouTube checks).
 
 **What changed and why.**
 
-- **Health detail is a fixed sentence** ("Live on YouTube", "YouTube needs a look", "Connected; not live"), not the live title or the problem, because `Health::detail` is a
-  `&'static str`. The admin page shows the title and the problem itself.
 - **The audit entries of a sign-in carry no actor.** `Connected YouTube` and `YouTube stopped accepting Relay's sign-in` are written with `Host::record`, which takes no actor and no
   detail; the name of whoever pressed Connect is still kept in the account's `connected_by`. The routes' own entries (client, schedule, links, send, disconnect) are as Python's.
 - **OAuth lives in this crate.** Facebook (when it is ported) needs the same sign-in; move `account.rs` to core then, with its provider trait.
 - **A refused connection says the same sentence for every cause** ("Could not reach YouTube."): `RouteError` is generic, and Python's `netsock.failure` wording for a route that is down
   is not carried over.
 - **A time that does not exist** (a rule at 02:30 on the night the clocks go forward) is made at 03:00 the same day, where Python's `zoneinfo` made 03:30.
-- **Not in the trait yet:** the module's `test` hook (`Module.test`: "Not connected" or the checked health).
 - **The app's YouTube module and this one are both on until the Python one is removed.** Both check the channel (quota is shared, so each costs a unit per check) and both would create a
   broadcast for a service; the planner takes a broadcast already scheduled within 45 minutes of a service before it makes one, so a second Relay does not make a second.
 
@@ -994,7 +970,7 @@ which `tidy` (closing up spaces) does not do, in Python either.
 **Not here yet, and why.**
 
 - The Python modules that follow Start (OBS, REAPER, ProPresenter and the rest) are told `stream.started` and `stream.stopped` through
-  `/api/internal/stream/announce`, and what they add to the pages (pills, health) is read from `/api/internal/captions/outside`. They are ported by #661.
+  `/api/internal/stream/announce`, and what they add to the pages (pills, health) is read from `/api/internal/captions/outside`, with the Rust modules' own over it.
 - **The schedule that starts and stops the stream** is the server's (#723, below). Start the app with `RELAY_RUST_CAPTIONS=1` as well, so its own
   scheduler stands down; without it both open the audio.
 - The audio input is a bus lane, so a card that is not on the bus cannot be captioned here; Python's PortAudio source and the `lane` source
@@ -1161,7 +1137,7 @@ A failure crosses a capability as a short kind and status (`Failure`), and the m
 (Cloudflare's headers) and for a link an admin has replaced. Mounted always, like YouTube: both capabilities are asked at the moment of need, so with Planning Center or ProPresenter off nothing is
 paged and the module's health says which is off.
 
-Differences from Python: the health sentence for rooms and pages is made once per count; the audit entry for a page has no `detail` (`Host::record` takes none); the module `test` button is not in the trait yet.
+Differences from Python: the health sentence for rooms and pages is made once per count; the audit entry for a page has no `detail` (`Host::record` takes none).
 `tests/test_parent_paging_live.py` is the black-box half of `tests/test_parent_paging.py` against the Rust server (Planning Center and ProPresenter cannot be reached from a test, so the page reaching ProPresenter is
 covered by the crate's tests and `propresenter/tests/messages.rs`).
 
@@ -1318,3 +1294,17 @@ one held here. `ws::Sender` is the sending half of a socket, for the calls that 
 
 `tests/helperhub.rs` starts the server, pairs the real `relay-helper` with its HTTPS panel (pinned) and calls the operations the ProPresenter
 module asks for on a helper whose opener records the files. Not run against a real ProPresenter.
+
+## Parity after the ports (#764)
+
+- **Connection tests.** Every ported module that had a Python `test` has one (`Module::test` with `has_test`).
+- **Changed network ports.** Every module that reacted in Python reacts to `Module::network_changed`.
+- **Health.** The sentences carry the counts, names and first problem Python's did, and the registry leads them with the sentence of a
+  traffic class whose network port cannot be used (`Router::problem`).
+- **Status and pills.** `Module::status` and `Module::pills`, asked of running modules and laid over what the app reports (`AppOutside`).
+- **Forgetting a phone** calls each module's `DevicePart::revoke` before the device is deleted; the intercom signs the phone out and
+  closes its socket.
+- **Booth-off and "No sound?"** read the Rust caption engine whenever it is in this server.
+- **Still different:** the intercom's health, connection test, port-change restart and pills wait for its media server and live page
+  (#662); a refused TCP connection still has `RouteError`'s general sentence, not the port it went out through.
+

@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -246,11 +246,17 @@ pub struct AppOutside {
     scheduler: OnceLock<Arc<Scheduler>>,
     /// The Rust modules, which add their own part (the Planning Center service feeds) over the app's.
     host: Option<relay_core::Host>,
+    /// The modules in this server: their pills, health and status go over the app's.
+    registry: Option<Arc<relay_core::Registry>>,
+    /// Their health, kept for `HEALTH_FOR` because the status it rides on is built on every change.
+    health: Mutex<Option<(Instant, Map<String, Value>)>>,
 }
 
+const HEALTH_FOR: Duration = Duration::from_secs(5);
+
 impl AppOutside {
-    pub fn new(app: Option<Arc<PyApp>>, host: Option<relay_core::Host>) -> Arc<Self> {
-        Arc::new(Self { app, cache: RwLock::new(json!({})), scheduler: OnceLock::new(), host })
+    pub fn new(app: Option<Arc<PyApp>>, host: Option<relay_core::Host>, registry: Option<Arc<relay_core::Registry>>) -> Arc<Self> {
+        Arc::new(Self { app, cache: RwLock::new(json!({})), scheduler: OnceLock::new(), host, registry, health: Mutex::default() })
     }
 
     /// Show this scheduler's status as the schedule.
@@ -288,16 +294,37 @@ impl Outside for AppOutside {
         self.part("streams", json!([]))
     }
     fn pills(&self) -> Value {
-        self.part("pills", json!([]))
+        let mut out = match self.part("pills", json!([])) {
+            Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        let ours = self.registry.as_ref().map(|r| r.pills()).unwrap_or_default();
+        out.retain(|p| !ours.iter().any(|o| o["id"] == p["id"]));
+        out.extend(ours);
+        Value::Array(out)
     }
     fn module_health(&self) -> Value {
-        self.part("module_health", json!({}))
+        let mut out = match self.part("module_health", json!({})) {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        if let Some(registry) = &self.registry {
+            let mut kept = self.health.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.as_ref().is_none_or(|(at, _)| at.elapsed() >= HEALTH_FOR) {
+                *kept = Some((Instant::now(), registry.health_states()));
+            }
+            out.extend(kept.iter().flat_map(|(_, states)| states.clone()));
+        }
+        Value::Object(out)
     }
     fn module_status(&self) -> Map<String, Value> {
         let mut out = match self.part("module_status", json!({})) {
             Value::Object(m) => m,
             _ => Map::new(),
         };
+        if let Some(registry) = &self.registry {
+            out.extend(registry.status());
+        }
         // The service feeds a panel can pick, from the Rust Planning Center while it is on (`plan.feed.offered`).
         if let Some(plan) = self.host.as_ref().and_then(|h| h.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN)) {
             out.insert("service".to_owned(), Value::Array((plan.offered)()));
@@ -409,7 +436,7 @@ pub fn start(s: Start) -> Api {
     let settings = Arc::new(ConfigSettings::new(Arc::clone(&s.config), s.state_dir));
     let app = s.app.clone();
     let fetch: Arc<dyn Get> = Arc::new(Https::new(s.net.clone()));
-    let outside = AppOutside::new(s.app, s.host.clone());
+    let outside = AppOutside::new(s.app, s.host.clone(), s.registry.clone());
     outside.watch(s.shutdown.clone());
     let captions = Captions::new(Parts {
         hub: Arc::clone(&s.hub),
