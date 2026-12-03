@@ -104,5 +104,5 @@ Implement `Capability` (`id`, `version`, `ops`, `call`) in `native/relay-helper/
 
 ## Relay's side
 
-Not built yet: a core hub (`app/helperhub.py`) that makes pairing codes, accepts `/ws/helper`, and lets modules call a
-helper by capability. Modules never import the helper; they ask the hub.
+A core hub (`app/helperhub.py`; `native/relay-server/src/helperhub.rs` in the Rust server) makes pairing codes, accepts `/ws/helper`, and lets
+modules call a helper by capability. Modules never import the helper; they ask the hub.

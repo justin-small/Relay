@@ -47,6 +47,26 @@ enum Out {
     Close(u16, &'static str),
 }
 
+/// The sending half of a socket, for whoever writes to it from outside its handler.
+#[derive(Clone)]
+pub struct Sender(mpsc::Sender<Out>);
+
+impl Sender {
+    /// False when the socket has closed.
+    pub async fn send_text(&self, text: impl Into<String>) -> bool {
+        self.0.send(Out::Message(Message::Text(text.into().into()))).await.is_ok()
+    }
+
+    /// Queue without waiting; false when the queue is full or the socket has closed.
+    pub fn try_send_text(&self, text: impl Into<String>) -> bool {
+        self.0.try_send(Out::Message(Message::Text(text.into().into()))).is_ok()
+    }
+
+    pub async fn close(&self, code: u16, reason: &'static str) {
+        let _ = self.0.send(Out::Close(code, reason)).await;
+    }
+}
+
 /// The handler's end of a socket.
 pub struct Peer {
     rx: mpsc::Receiver<Inbound>,
@@ -54,6 +74,10 @@ pub struct Peer {
 }
 
 impl Peer {
+    pub fn sender(&self) -> Sender {
+        Sender(self.tx.clone())
+    }
+
     /// The next message from the client; `None` once the socket has closed.
     pub async fn recv(&mut self) -> Option<Inbound> {
         self.rx.recv().await
