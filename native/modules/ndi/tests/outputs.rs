@@ -235,3 +235,36 @@ async fn a_real_browser_page_reaches_the_sink_at_the_asked_size() {
     assert_eq!(state(&o, "screen:source"), "on");
     o.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_offered_late_is_noticed_and_a_failed_one_is_not_retried() {
+    let log = Arc::new(Log::default());
+    let offered: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let o = Outputs::new(Deps {
+        maker: Arc::new(FakeMaker(Arc::clone(&log))),
+        settings: Arc::new(|| json!({"out_on": ["signage:lobby"], "out_fps": 30})),
+        config: Arc::new(|_| None),
+        providers: Arc::new({
+            let offered = Arc::clone(&offered);
+            move || offered.lock().expect("lock").clone()
+        }),
+        base: Arc::new(|| "http://127.0.0.1:80".to_owned()),
+        notify: Arc::new(|| {}),
+    });
+    o.sync().await;
+    assert!(!o.stale(), "nothing offers it yet");
+    let page = |port: u16| vec![json!({"id": "signage:lobby", "name": "Signage (Lobby)", "url": format!("http://127.0.0.1:{port}/signage/lobby")})];
+    *offered.lock().expect("lock") = page(8090);
+    assert!(o.stale(), "the module that offers it started after the outputs did");
+    log.no_chrome.store(true, Ordering::SeqCst);
+    o.sync().await;
+    until("the error", || state(&o, "signage:lobby") == "error").await;
+    assert!(!o.stale(), "a failed output is left alone");
+    *offered.lock().expect("lock") = page(8091);
+    assert!(o.stale(), "the page moved");
+    offered.lock().expect("lock").clear();
+    assert!(o.stale(), "the page is no longer offered");
+    o.sync().await;
+    assert!(!o.stale());
+    o.close().await;
+}

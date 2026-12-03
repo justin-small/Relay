@@ -220,11 +220,13 @@ struct Run {
 pub struct Outputs {
     d: Arc<Deps>,
     runs: Mutex<HashMap<String, Arc<Run>>>,
+    /// One [`Outputs::sync`] at a time, so two never start the same output.
+    syncing: tokio::sync::Mutex<()>,
 }
 
 impl Outputs {
     pub fn new(d: Deps) -> Outputs {
-        Outputs { d: Arc::new(d), runs: Mutex::default() }
+        Outputs { d: Arc::new(d), runs: Mutex::default(), syncing: tokio::sync::Mutex::default() }
     }
 
     /// Every page that can be sent: the built-in ones, then what other modules offer (an id already taken is skipped).
@@ -269,8 +271,19 @@ impl Outputs {
         v
     }
 
+    /// What is sending no longer matches what is on and offered: a module started offering a page after NDI did (or stopped), or a
+    /// page moved. An output that failed is not stale, so this never retries one over and over.
+    pub fn stale(&self) -> bool {
+        let s = (self.d.settings)();
+        let on: Vec<&str> = s["out_on"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let want: Vec<Value> = self.defs().into_iter().filter(|d| on.contains(&d["id"].as_str().unwrap_or(""))).collect();
+        let Ok(runs) = self.runs.lock() else { return false };
+        want.len() != runs.len() || want.iter().any(|d| runs.get(d["id"].as_str().unwrap_or("")).is_none_or(|r| r.def["url"] != d["url"]))
+    }
+
     /// Start the outputs that are on and stop the rest.
     pub async fn sync(&self) {
+        let _one = self.syncing.lock().await;
         let s = (self.d.settings)();
         let on: Vec<&str> = s["out_on"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let want: Vec<Value> = self.defs().into_iter().filter(|d| on.contains(&d["id"].as_str().unwrap_or(""))).collect();

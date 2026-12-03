@@ -480,6 +480,14 @@ impl App {
             tracing::debug!(listener = %what, "module listener handled");
         }
 
+        // What a module may know about its own listener. Weak: the server's routes hold the host this closure is kept in.
+        let opened = Arc::downgrade(&server);
+        host.provide(
+            "core",
+            relay_core::screens::LISTENER_PORTS,
+            Arc::new(relay_core::screens::ListenerPorts(Box::new(move |key: &str| opened.upgrade()?.groups().into_iter().find(|g| g.spec.key == key).map(|g| g.port)))),
+        );
+
         let announcer = opts.announce.then(|| Announcer::new(&opts.install_name, &opts.version));
         let app = Arc::new(Self {
             server,

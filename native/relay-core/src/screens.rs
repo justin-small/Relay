@@ -46,6 +46,14 @@ pub const APP_DIR: &str = "core.app_dir";
 /// [`LinksCap`]: the addresses this machine is reached at.
 pub const LINKS: &str = "core.links";
 
+/// [`ListenerPorts`]: the ports modules' own listeners really opened (`serving.listener_bound`).
+pub const LISTENER_PORTS: &str = "core.listener_ports";
+
+/// Given `<module id>.<listener name>` (`signage.screens`), the port that listener is open on, or `None` when it is not open.
+pub struct ListenerPorts(pub Box<ListenerPortFn>);
+
+pub type ListenerPortFn = dyn Fn(&str) -> Option<u16> + Send + Sync;
+
 pub struct AppDir(pub std::path::PathBuf);
 
 /// The addresses a traffic class is reached at (`netroute.link_addresses`): given the class, the IPs a TV or phone should use.
