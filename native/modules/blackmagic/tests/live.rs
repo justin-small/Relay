@@ -105,6 +105,41 @@ async fn a_hello_that_nobody_answers_is_an_error_not_a_hang() {
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------- tally
+/// Core's channels as the module asks for them: only the refs.
+#[derive(Default)]
+struct Refs(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl relay_core::caps::ChannelCatalog for Refs {
+    fn by_ref(&self, _reference: &str) -> Option<relay_core::caps::Channel> {
+        None
+    }
+    fn audio(&self) -> Vec<relay_core::caps::Channel> {
+        Vec::new()
+    }
+    fn refs(&self, provider: &str) -> std::collections::HashMap<String, String> {
+        assert_eq!(provider, "blackmagic");
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_camera_points_at_its_inputs_channel_once_core_has_one() {
+    let a = Switcher::start().await;
+    let r = rig();
+    let refs = std::sync::Arc::new(Refs::default());
+    r.host.provide("core", relay_core::caps::CHANNELS, std::sync::Arc::new(relay_core::caps::ChannelsCap(refs.clone())));
+    r.configure(vec![dev("main", "atem", a.port, json!({"name": "Main", "tally_offset": 100}))]);
+    r.start().await;
+    assert!(until(4.0, || r.service().device_by_id("main").is_some_and(|d| d.connected())).await, "it connects");
+    a.dump();
+    assert!(until(4.0, || !r.tally().is_empty()).await, "cameras are published");
+    assert!(r.tally().iter().all(|c| c.get("channel").is_none()), "{:?}", r.tally());
+    // Core records the channels later; the tally is published again with the link, by the input's own number.
+    refs.0.lock().unwrap().insert("main:in1".into(), "channel:relay:7".into());
+    assert!(until(4.0, || r.tally().iter().any(|c| c["n"] == json!(101) && c["channel"] == json!("channel:relay:7"))).await, "{:?}", r.tally());
+    assert!(r.tally().iter().filter(|c| c.get("channel").is_some()).count() == 1);
+    r.stop().await;
+}
 #[tokio::test]
 async fn each_switcher_publishes_its_tally_on_its_own_numbers() {
     let (a, b) = (Switcher::start().await, Switcher::start().await);

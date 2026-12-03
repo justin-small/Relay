@@ -513,6 +513,7 @@ pub fn quick() -> Timing {
         text_tick: Duration::from_millis(20),
         backoff: [Duration::from_millis(30); 5],
         refind_poll: Duration::from_secs(3600),
+        channel_poll: Duration::from_millis(20),
         refind_after: 0.0,
         refind_every: 0.0,
         scale: 0.001,

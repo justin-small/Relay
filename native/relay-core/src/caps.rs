@@ -7,6 +7,7 @@
 //! * [`DIRECTORY`] ([`Directory`]) and [`CHANNELS`] ([`ChannelCatalog`]): teams, positions and audio channels by ref. Neither has a Rust
 //!   implementation yet, so a module that asks gets `None` and keeps what was typed, as Python does while the directory is empty.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -363,12 +364,12 @@ pub fn team_of(text: &str) -> Option<String> {
 }
 
 // -------------------------------------------------------------------------------------------------------------- channels
-/// `Arc<ChannelsCap>`: the audio channels core holds (`app/channels.py`).
+/// `Arc<ChannelsCap>`: the channels core holds (`app/channels.py`): audio, video and talk.
 pub const CHANNELS: &str = "core.channels";
 
 pub struct ChannelsCap(pub Arc<dyn ChannelCatalog>);
 
-/// One channel as the rundown reads it.
+/// One channel as a module reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     pub reference: String,
@@ -385,6 +386,11 @@ pub trait ChannelCatalog: Send + Sync + 'static {
     fn by_ref(&self, reference: &str) -> Option<Channel>;
     /// Every audio channel core holds.
     fn audio(&self) -> Vec<Channel>;
+    /// `{key: channel ref}` for the ends `provider` has reported, a merged one pointing at the channel that holds it now: what a module
+    /// puts on a camera it publishes into the tally.
+    fn refs(&self, _provider: &str) -> HashMap<String, String> {
+        HashMap::new()
+    }
     /// Bring what the methods above read up to date; awaited once before a caller reads.
     fn refresh(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
