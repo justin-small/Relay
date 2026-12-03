@@ -350,3 +350,23 @@ async fn a_user_sees_only_the_crew_tabs_and_links_their_permissions_allow_while_
     assert!(registry.crew_nav(&member).is_empty() && registry.panel_prefixes().is_empty(), "off again: gone");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_module_that_says_nothing_adds_no_status_or_pills_and_an_unrouted_class_has_no_problem() {
+    struct Quiet;
+    static QUIET: relay_core::Manifest = relay_core::Manifest { id: "quiet", name: "Quiet", version: "1.0.0", summary: "", settings_key: "quiet", guide: "", uses: &[], route_prefixes: &[], renamed_from: "", section: "" };
+    impl relay_core::Module for Quiet {
+        fn manifest(&self) -> &relay_core::Manifest {
+            &QUIET
+        }
+        fn start(&self, _host: relay_core::Host, _settings: serde_json::Value) -> relay_core::future::BoxFuture<'_, Result<(), relay_core::AppError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop(&self) -> relay_core::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+    assert!(relay_core::Module::status(&Quiet).is_empty());
+    assert!(relay_core::Module::pills(&Quiet).is_empty());
+    assert_eq!(relay_core::Net::unrouted().problem("quiet"), "");
+}

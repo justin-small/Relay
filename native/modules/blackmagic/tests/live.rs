@@ -577,3 +577,29 @@ async fn nothing_is_opened_for_a_device_that_is_off_or_has_no_address() {
     assert_eq!(r.module.health().detail, "Not set up: add a device");
     r.stop().await;
 }
+
+#[tokio::test]
+async fn the_health_and_the_connection_test_name_each_device_and_a_new_port_reconnects_them() {
+    let sw = Switcher::start().await;
+    let r = rig();
+    r.configure(vec![dev("main", "atem", sw.port, json!({"name": "Main"}))]);
+    r.start().await;
+    assert_eq!(Module::health(&*r.module).detail, "Main: connecting");
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Main: not connected yet."}));
+    let s = r.service();
+    assert!(until(4.0, || s.device_by_id("main").is_some_and(|d| d.connected())).await);
+    sw.dump();
+    assert!(until(4.0, || s.live()[0]["product"] == json!("ATEM Mini Pro")).await);
+    assert_eq!((Module::health(&*r.module).state, Module::health(&*r.module).detail.as_ref()), (HealthState::Ok, "Connected to ATEM Mini Pro"));
+    assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Main: connected to ATEM Mini Pro."}));
+    let hellos = sw.state().hellos;
+    r.module.network_changed();
+    assert!(until(4.0, || sw.state().hellos > hellos).await, "it says hello again");
+    sw.state().deaf = true;
+    assert!(until(8.0, || s.live()[0]["error"].as_str().is_some_and(|e| !e.is_empty())).await);
+    let error = s.live()[0]["error"].as_str().unwrap().to_owned();
+    let detail = Module::health(&*r.module).detail.into_owned();
+    assert!(detail.starts_with("Main: ") && detail.len() > 6, "{detail}");
+    assert!(error.len() > 1);
+    r.module.stop().await;
+}

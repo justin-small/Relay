@@ -644,5 +644,6 @@ async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be
     assert_eq!(*revoked.lock().unwrap(), vec![a], "each module's part was ended first");
     assert!(s.auth.list_devices().await.unwrap().is_empty(), "its sign-in trust went with it");
     let log = s.auth.search_audit(relay_auth::Search { kind: Some("phone"), ..Default::default() }).await.unwrap();
-    assert!(log.entries.iter().any(|e| e.action == "phone.revoke" && e.target == "Main booth"), "forgetting is in the audit log");
+    let entry = log.entries.iter().find(|e| e.action == "phone.revoke" && e.target == "Main booth").expect("forgetting is in the audit log");
+    assert!(entry.detail.to_string().contains("crew_checkin"), "and says which parts went: {}", entry.detail);
 }

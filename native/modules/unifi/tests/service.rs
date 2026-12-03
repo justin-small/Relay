@@ -47,6 +47,8 @@ async fn saving_shows_the_certificate_to_trust_and_trusting_it_starts_the_readin
 
     let pills = r.service().pill();
     assert!(pills.iter().any(|p| p["id"] == json!("unifi-internet") && p["href"] == json!("#network/unifi")), "the internet pill is on the top bar: {pills:?}");
+    assert!(relay_core::Module::has_test(&*r.module));
+    assert_eq!(relay_core::Module::pills(&*r.module), r.service().pill());
     let h = r.get("/api/admin/unifi/history?hours=24").await.1;
     assert!(h["rows"].is_array() && h["peaks"].is_object() && h["hours"] == json!(24.0), "history answers: {h}");
     assert_eq!(r.get("/api/admin/unifi/history?hours=9999").await.1["hours"], json!(720.0), "up to 30 days");
@@ -169,5 +171,19 @@ async fn health_says_what_is_wrong_in_a_sentence() {
     assert_eq!(r.service().health().0, "ok");
     assert_eq!(r.service().health().1, "Reading Default: 3 clients online");
     assert_eq!(r.health().state, HealthState::Ok);
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_network_port_reads_the_console_again_at_once() {
+    let (r, c) = set_up().await;
+    r.save(json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "fingerprint": c.fp, "probe_target": "127.0.0.1", "poll_s": 300}));
+    relay_core::Module::network_changed(&*r.module);
+    assert!(until(8.0, || !c.seen().is_empty()).await);
+    assert!(until(8.0, || r.service().health().0 != "idle").await);
+    let mut seen = 0;
+    assert!(until(8.0, || { let now = c.seen().len(); let settled = now == seen; seen = now; settled }).await);
+    relay_core::Module::network_changed(&*r.module);
+    assert!(until(8.0, || c.seen().len() > seen).await, "read again without waiting for the next poll");
     r.stop().await;
 }

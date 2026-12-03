@@ -195,3 +195,22 @@ async fn an_old_config_still_loads() {
     assert_eq!(s["patches"], json!({}));
     assert_eq!(s["desks"][0]["port"], json!(10023));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_lists_the_desks_and_a_desk_that_left_its_baseline_gets_a_pill() {
+    use relay_core::Module;
+    let fx = Osc::start(false).await;
+    fx.set("/ch/01/config/name", Arg::from("Lead"));
+    let r = rig(json!({"desks": [desk("x", "FOH", "x32", fx.port)], "watchdog": {"names": true}}));
+    assert!(r.module.status().is_empty() && r.module.pills().is_empty(), "nothing before it starts");
+    r.start().await;
+    held(&r, &["audio_mixers.view", "audio_mixers.manage"]);
+    let x = r.service().desk("x").unwrap();
+    wait_for("the channel's name", || x.mirror.strip("in1").and_then(|s| s.name).as_deref() == Some("Lead")).await;
+    assert_eq!(r.module.status()["audio_mixers"]["desks"][0]["name"], json!("FOH"));
+    assert_eq!(r.send(Method::POST, &format!("{A}/x/baseline"), None).await.0, StatusCode::OK);
+    assert!(r.module.pills().is_empty(), "as saved: no pill");
+    fx.say("/ch/01/config/name", &[Arg::from("Vox")]).await; // changed at the desk
+    wait_for("the new name", || x.mirror.strip("in1").and_then(|s| s.name).as_deref() == Some("Vox")).await;
+    assert_eq!(r.module.pills(), vec![json!({"id": "audio_mixers", "text": "Desk changed (1)", "href": "#audio_mixers"})]);
+}

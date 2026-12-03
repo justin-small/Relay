@@ -340,3 +340,25 @@ async fn the_scene_screen_needs_its_key_and_only_switches_scenes() {
     let _ = Arc::strong_count(g);
     r.stop().await;
 }
+
+#[tokio::test]
+async fn the_connection_test_and_health_cover_every_computer() {
+    use relay_core::{Module, SettingsStore};
+    let r = rig("").await;
+    assert_eq!(r.module.ctx().unwrap().service.health(), ("warn", "Not set up: add an OBS computer".to_owned()));
+    r.configure(json!({}), "");
+    r.start().await;
+    assert!(until(6.0, || r.machine().is_connected()).await);
+    assert_eq!(r.module.test().await["ok"], json!(true), "the one computer answers");
+    r.stop().await;
+    r.store.replace("obs", &json!({"machines": [
+        {"id": "m1", "name": "Stream PC", "host": "127.0.0.1", "port": r.fake.port},
+        {"id": "m2", "name": "Gone", "host": "127.0.0.1", "port": 1}], "passwords": ""})).unwrap();
+    r.start().await;
+    let service = std::sync::Arc::clone(&r.module.ctx().unwrap().service);
+    let gone = service.machine("m2").unwrap();
+    assert!(until(6.0, || r.machine().is_connected() && gone.health().0 != "idle").await, "{:?}", gone.health());
+    assert!(until(6.0, || service.health() == gone.health()).await, "the worst computer speaks: {:?}", service.health());
+    assert_eq!(r.module.test().await["ok"], json!(false), "one failure fails the test");
+    r.stop().await;
+}

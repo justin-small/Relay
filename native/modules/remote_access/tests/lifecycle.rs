@@ -219,6 +219,15 @@ async fn enroll_check_in_run_the_tunnel_and_release() {
     assert!(ran["argv"].as_str().unwrap().ends_with(" run"), "{ran}");
     assert_eq!(module.health().state, relay_core::HealthState::Ok);
 
+    // The connection test, the public link in the status, and a changed network port.
+    assert!(module.has_test());
+    assert_eq!(module.test().await, json!({"ok": true, "detail": "Relay's cloud answered, and cloudflared is in place."}));
+    assert_eq!(module.status()["remote_url"], json!("https://k7m2p9qa.cloud.relaysystems.dev"));
+    std::fs::remove_file(&log).unwrap();
+    module.network_changed();
+    until("cloudflared to start again", || log.exists()).await;
+    until("the tunnel after the restart", || tunnel.state() == State::Connected).await;
+
     // The heartbeat checks in again by itself.
     let before = cloud_state.lock().unwrap().check_ins;
     until("the heartbeat", || cloud_state.lock().unwrap().check_ins > before).await;
@@ -226,6 +235,7 @@ async fn enroll_check_in_run_the_tunnel_and_release() {
     // Switching off stops cloudflared and keeps the address.
     module.stop().await;
     assert_eq!(tunnel.state(), State::Off);
+    assert_eq!(module.status()["remote_url"], json!(""), "no link while the tunnel is down");
     assert!(host.settings("remote_access").unwrap()["hostname"].as_str().unwrap().ends_with("cloud.relaysystems.dev"));
 
     // Releasing gives it up for good: the cloud deletes it and the settings are cleared.

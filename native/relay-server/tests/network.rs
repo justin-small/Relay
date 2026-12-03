@@ -426,3 +426,17 @@ fn a_route_says_changed_until_the_listener_and_the_module_have_moved() {
     serving.write().unwrap().told.insert("fakegear".into(), Some("10.0.0.2".into()));
     assert_eq!(changed("fakegear", Some("fakegear")), None);
 }
+
+#[tokio::test]
+async fn a_sync_records_this_computers_hardware_ports() {
+    let s = site("own-ports").await;
+    s.sync.sync_gear().await;
+    let hardware: Vec<String> = relay_server::netinfo::interfaces().into_iter().filter(|p| !p.virtual_ && p.id.starts_with("mac:")).map(|p| p.id).collect();
+    let pool = s.auth.pool().clone();
+    let registry = relay_show::gear::Registry::new(pool);
+    let relay = registry.by_key("relay:this").await.unwrap().expect("this computer is recorded");
+    let have: Vec<String> = registry.ports_of(relay.id).await.unwrap().into_iter().map(|p| p.key).collect();
+    for key in hardware {
+        assert!(have.contains(&key), "{key} in {have:?}");
+    }
+}

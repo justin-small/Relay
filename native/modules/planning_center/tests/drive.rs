@@ -212,3 +212,20 @@ async fn an_unknown_current_item_and_planning_center_failing_say_a_fixed_code() 
     assert_eq!(drive(&m, &order, &["3"], false).await.result, "refused", "a refusal is a fixed code");
     assert!(!format!("{:?}", m.ctx().unwrap().control.recent()).contains("S3cr3t"), "no secret in the actions list");
 }
+
+#[tokio::test]
+async fn a_changed_network_port_asks_for_the_plan_again_at_once() {
+    let (m, _w, _order) = rig(1).await;
+    let follower = Arc::clone(&m.ctx().unwrap().follower);
+    let mut track = follower.track("7").unwrap();
+    track.plan_due = f64::MAX;
+    follower.put_track(track);
+    m.network_changed();
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while follower.track("7").is_some_and(|t| t.plan_due == f64::MAX) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the plan is due again without waiting for it");
+}
