@@ -116,6 +116,10 @@ impl Module for YouTube {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "youtube", label: "YouTube (Google sign-in, live status and scheduling)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::defaults()
     }

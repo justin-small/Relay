@@ -79,6 +79,18 @@ pub struct Ctx {
     pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
     /// The live side (phones connected, talk leases, LiveKit rooms), while the module is on.
     pub live: Arc<std::sync::Mutex<Option<Arc<presence::Presence>>>>,
+    /// The talk channels as `gear.intercom` offers them, read again after each change to a channel.
+    pub gear: Arc<std::sync::Mutex<Option<Value>>>,
+}
+
+impl Ctx {
+    /// Read the talk channels again for `gear.intercom`.
+    pub(crate) async fn gear_changed(&self, pool: &SqlitePool) {
+        match store::gear_list(pool).await {
+            Ok(list) => *self.gear.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(list),
+            Err(_) => tracing::warn!("intercom: the talk channels could not be read"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -112,6 +124,10 @@ impl Intercom {
 impl Module for Intercom {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
+    }
+
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "intercom", label: "Intercom audio (LiveKit media)", media: true, exclusive: false }]
     }
 
     fn defaults(&self) -> Value {
@@ -163,7 +179,7 @@ impl Module for Intercom {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default(), gear: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
@@ -182,6 +198,10 @@ impl Module for Intercom {
                 return Ok(());
             }
             *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            // The core channel list (#538): one talk channel per intercom channel.
+            c.gear_changed(&pool).await;
+            let talk = Arc::clone(&c.gear);
+            host.provide(MANIFEST.id, "gear.intercom", Arc::new(relay_core::caps::GearFeed(Box::new(move || talk.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()))));
             // The phones list reads this module's part of a phone.
             let part_pool = (*pool).clone();
             host.provide(

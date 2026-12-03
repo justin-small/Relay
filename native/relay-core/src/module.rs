@@ -49,6 +49,18 @@ pub struct Manifest {
     pub section: &'static str,
 }
 
+/// A kind of traffic the module sends that can be routed to its own network port (`netroute.Traffic`). The id is the module's id, or
+/// starts with `<id>.`.
+#[derive(Clone, Copy, Debug)]
+pub struct Traffic {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Audio or video: with its port missing it is not run, so it never ends up on another network unasked.
+    pub media: bool,
+    /// Needs a port no other exclusive class is routed to.
+    pub exclusive: bool,
+}
+
 /// A page the module adds to the admin panel, shown only while the module is on (Python's `AdminPage`, #719).
 #[derive(Clone, Copy, Debug)]
 pub struct AdminPage {
@@ -477,6 +489,16 @@ pub trait Module: Send + Sync + 'static {
 
     fn health(&self) -> Health {
         Health::idle()
+    }
+
+    /// The kinds of traffic the module sends (`Manifest.traffic` in Python).
+    fn traffic(&self) -> &'static [Traffic] {
+        &[]
+    }
+
+    /// One sentence for the network map's Sources card when the module adds devices to it, else empty.
+    fn network_map_adds(&self) -> &'static str {
+        ""
     }
 
     /// True when the module has a connection test (`Module.test`): the server then answers `POST /api/admin/modules/<id>/test` for it. A module

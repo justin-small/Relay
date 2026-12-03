@@ -25,6 +25,27 @@ pub struct Port {
 }
 
 impl Port {
+    /// What sort of port it is, from what the OS calls it (`netinfo.KINDS`).
+    pub fn kind(&self) -> &'static str {
+        let name = self.name.to_ascii_lowercase();
+        let friendly = self.friendly_name.to_ascii_lowercase();
+        if self.loopback {
+            "loopback"
+        } else if self.vpn {
+            "vpn"
+        } else if name.starts_with("bridge") || name.starts_with("br-") {
+            "bridge"
+        } else if self.virtual_ {
+            "virtual"
+        } else if name.starts_with("wl") || friendly.contains("wi-fi") || friendly.contains("wireless") || friendly.contains("wlan") {
+            "wifi"
+        } else if name.starts_with("en") || name.starts_with("eth") || friendly.contains("ethernet") || friendly.contains("lan") {
+            "ethernet"
+        } else {
+            "other"
+        }
+    }
+
     pub fn addresses(&self) -> Vec<String> {
         self.ipv4.iter().map(|a| a.split('/').next().unwrap_or(a).to_owned()).collect()
     }
@@ -173,4 +194,62 @@ pub fn extra_ips() -> Vec<String> {
         }
     }
     out
+}
+
+/// Link speed in Mbit/s by interface name, for the ports whose speed the OS tells. Asked only by the Network page: macOS answers
+/// through `ifconfig`, which is kept for a while.
+#[cfg(target_os = "macos")]
+pub fn speeds() -> std::collections::HashMap<String, u64> {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+    type Kept = Option<(Instant, std::collections::HashMap<String, u64>)>;
+    static KEPT: Mutex<Kept> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, speeds)) = kept.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(30)) {
+        return speeds.clone();
+    }
+    let said = std::process::Command::new("/sbin/ifconfig").args(["-a", "-v"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let speeds = ifconfig_speeds(&said);
+    *kept = Some((Instant::now(), speeds.clone()));
+    speeds
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn speeds() -> std::collections::HashMap<String, u64> {
+    netdev::get_interfaces().into_iter().filter_map(|i| Some((i.name, mbps(i.transmit_speed?)?))).collect()
+}
+
+/// Mbit/s from bits per second; `None` for the values an OS gives when it does not know.
+pub fn mbps(bits: u64) -> Option<u64> {
+    (bits < 1 << 63).then_some(bits / 1_000_000).filter(|m| *m > 0)
+}
+
+/// Each interface's speed in `ifconfig -a -v` output, from its media line (`_speed_from_media`).
+pub fn ifconfig_speeds(text: &str) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    let mut current = "";
+    for line in text.lines() {
+        if let Some((name, _)) = line.split_once(": flags=").filter(|_| !line.starts_with(char::is_whitespace)) {
+            current = name;
+        } else if let Some(media) = line.trim_start().strip_prefix("media:") {
+            if let Some(speed) = media_speed(media) {
+                out.entry(current.to_owned()).or_insert(speed);
+            }
+        }
+    }
+    out
+}
+
+/// "autoselect (1000baseT <full-duplex>)" is 1000, "10Gbase-T" is 10000.
+fn media_speed(media: &str) -> Option<u64> {
+    let lower = media.to_ascii_lowercase();
+    lower.match_indices("base").find_map(|(at, _)| {
+        let head = lower[..at].trim_end();
+        let (head, scale) = match head.strip_suffix('g') {
+            Some(h) => (h, 1000.0),
+            None => (head, 1.0),
+        };
+        let digits = &head[head.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').len()..];
+        digits.parse::<f64>().ok().map(|n| (n * scale) as u64)
+    })
 }

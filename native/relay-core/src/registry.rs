@@ -95,6 +95,16 @@ impl Registry {
         &self.modules
     }
 
+    pub fn config(&self) -> &Arc<Config> {
+        &self.config
+    }
+
+    /// A running module's own connection test, `None` for one that is off or has none.
+    pub async fn test_of(&self, id: &str) -> Option<serde_json::Value> {
+        let module = self.find(id).filter(|m| m.has_test() && self.enabled(id))?;
+        Some(module.test().await)
+    }
+
     pub fn ids(&self) -> Vec<&'static str> {
         self.modules.iter().map(|m| m.manifest().id).collect()
     }

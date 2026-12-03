@@ -87,6 +87,10 @@ impl Module for AlertEvents {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "alert_events", label: "Alert webhooks and OSC messages", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         events::defaults()
     }

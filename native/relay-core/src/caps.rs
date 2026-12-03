@@ -526,6 +526,32 @@ pub struct BoardWidgets {
     pub data: Box<WidgetData>,
 }
 
+/// `Arc<BoardFetch>` provided as `board.fetch.<module id>`: [`BoardWidgets::data`] for a module that has to wait for what it shows
+/// (a database). Asked as well as `data`; what it answers for an item wins.
+pub const BOARD_FETCH: &str = "board.fetch.";
+
+pub type WidgetFetch = dyn Fn(Vec<Value>) -> BoxFuture<'static, Value> + Send + Sync;
+
+pub struct BoardFetch(pub Box<WidgetFetch>);
+
+/// One press of a module's button, or move of its fader, on a board. Core has checked the widget's press permission.
+pub struct Pressing {
+    /// The board's item: `{"id", "type", "props"}`.
+    pub item: Value,
+    /// The JSON the screen sent, `null` when none (a fader's `{"strip", "pos"}`).
+    pub body: Value,
+    /// The press as a request, so the module's audit entry names who pressed (`Host::note`).
+    pub parts: axum::http::request::Parts,
+}
+
+/// `Arc<BoardPress>` provided as `board.press.<module id>` while the module is on (`Module.board_press`): answers `{"ok": true}` or
+/// `{"ok": false, "error": "<a fixed sentence>"}`. The module writes its own audit entry for what it did.
+pub const BOARD_PRESS: &str = "board.press.";
+
+pub type PressHook = dyn Fn(Pressing) -> BoxFuture<'static, Value> + Send + Sync;
+
+pub struct BoardPress(pub Box<PressHook>);
+
 /// `Arc<TallyCap>`: the shared tally (`app/tally.py`): which cameras are on program and preview. Provided by the server while it runs the show
 /// (`--rust-show`), which also answers `/stream?stream=tally`; without it a module that asks gets `None` and publishes nothing, as the app's own
 /// tally keeps the screens.
@@ -663,6 +689,21 @@ pub const GEAR_UNIFI: &str = "gear.unifi";
 /// `Arc<GearFeed>` provided as `gear.blackmagic` while the Blackmagic module is on: its devices for the network map (`{"devices": [...]}`), and the connectors
 /// and video channels of each device that is connected (`"ports"` and `"channels"`; core's gear registry is the Python app's, so none names a gear id).
 pub const GEAR_BLACKMAGIC: &str = "gear.blackmagic";
+
+/// `Arc<GearFeed>` provided as `gear.obs` and `gear.propresenter` while those modules are on: the computers they control, for the network map
+/// (`{"devices": [...]}`).
+pub const GEAR_OBS: &str = "gear.obs";
+pub const GEAR_PROPRESENTER: &str = "gear.propresenter";
+
+/// A configured address as the network map's `ip` (when it is one) or `host` (a name); empty text gives neither.
+pub fn map_address(host: &str) -> serde_json::Value {
+    let h = host.trim();
+    match h.parse::<std::net::IpAddr>() {
+        Ok(ip) => serde_json::json!({"ip": ip.to_string()}),
+        Err(_) if !h.is_empty() => serde_json::json!({"host": h}),
+        Err(_) => serde_json::json!({}),
+    }
+}
 
 /// `Arc<RecordingCap>` provided as `reaper.recording` while the REAPER module is on: what core's `control_recording` asks for. It takes the command
 /// (`record`, `stop`, `marker`, `action`), its value (a marker's name, an action's number) and where it came from, and answers the names of the

@@ -101,6 +101,10 @@ impl Module for Ndi {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "ndi", label: "NDI discovery (multicast DNS) and video", media: false, exclusive: false }]
+    }
+
     fn permissions(&self) -> &'static [Permission] {
         PERMISSIONS
     }

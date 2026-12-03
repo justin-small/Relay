@@ -71,6 +71,10 @@ impl Module for WirelessMics {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "wireless_mics", label: "Wireless mic receivers (TCP)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::defaults()
     }

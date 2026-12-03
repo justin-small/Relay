@@ -452,15 +452,15 @@ async fn board_widgets_show_and_press() {
     assert_eq!(d["c"]["lines"][0], json!("Pastor         ▮▮▮▮▮▯▯▯▯▯"), "half a meter, in 14 columns");
     assert!(!d.to_string().contains("127.0.0.1"), "no address on a board");
 
-    assert!(s.board_press("reaper.marker", &json!({"name": "Offering"})).await.is_ok(), "a board marker");
+    assert!(s.board_press("reaper.marker", &json!({"name": "Offering"}), None).await.is_ok(), "a board marker");
     assert!(until(4.0, || r.fake.last_marker().as_deref() == Some("Offering")).await);
-    assert!(s.board_press("reaper.action", &json!({})).await.is_err(), "an action button with no number");
-    assert!(s.board_press("reaper.nothing", &json!({})).await.is_err());
-    assert!(s.board_press("reaper.record", &json!({})).await.is_ok(), "a board record");
+    assert!(s.board_press("reaper.action", &json!({}), None).await.is_err(), "an action button with no number");
+    assert!(s.board_press("reaper.nothing", &json!({}), None).await.is_err());
+    assert!(s.board_press("reaper.record", &json!({}), None).await.is_ok(), "a board record");
     assert!(until(4.0, || m.link.state().recording).await);
     assert_eq!((widgets.data)(&items[..1])["a"], json!({"lit": true}), "lit while recording");
     assert!(until(4.0, || (widgets.data)(&items[1..2])["b"]["lines"][0].as_str().is_some_and(|l| l.starts_with("● REC 0:0"))).await, "{}", (widgets.data)(&items[1..2]));
-    assert!(s.board_press("reaper.stop", &json!({})).await.is_ok());
+    assert!(s.board_press("reaper.stop", &json!({}), None).await.is_ok());
     assert!(until(4.0, || !m.link.state().recording).await);
     assert!(r.audit_actions().contains(&"reaper.marker".to_owned()) && r.audit_actions().contains(&"reaper.stop".to_owned()));
     r.stop().await;

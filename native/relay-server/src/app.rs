@@ -219,6 +219,7 @@ impl App {
                 let signed_out = host.clone();
                 auth.on_signed_out(move |id| signed_out.announce(relay_core::caps::USER_SIGNED_OUT, &id.to_string()));
                 let auth_pool_show = auth.pool().clone();
+                let core_pool = auth.pool().clone();
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
                 accounts.set_rejections(Arc::clone(&hard.rejections));
                 accounts.set_host(host.clone());
@@ -295,6 +296,7 @@ impl App {
                         routes = routes.merge(crate::show::routes_with(api, !opts.rust_captions));
                     }
                 }
+                let audio_channels = audio_api.as_ref().map(|a| Arc::clone(&a.channels));
                 if opts.rust_captions {
                     match audio_api {
                         Some(audio) => {
@@ -342,6 +344,10 @@ impl App {
                             if let Some(show) = &show_api {
                                 routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
                             }
+                            // A module not in Rust offers its widgets in the app only, so boards move once nothing is behind the server.
+                            if let (Some(show), None) = (&show_api, &opts.upstream) {
+                                routes = routes.merge(crate::boards_routes::routes(crate::boards_routes::Boards { api: Arc::clone(&api), show: Arc::clone(show), audio: Arc::clone(&audio), host: host.clone() }));
+                            }
                             routes = routes.merge(crate::captions::routes(api));
                         }
                         None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),
@@ -350,6 +356,36 @@ impl App {
                 // With no app behind it, this server holds every module there is.
                 if opts.upstream.is_none() {
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
+                    match crate::connections_routes::check_tables(&core_pool).await {
+                        Ok(()) => routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::new(relay_config::Settings::new(&opts.config_path)) })),
+                        Err(e) => tracing::error!("connections cannot be set up: {e}"),
+                    }
+                    match relay_show::gear::check_tables(&core_pool).await {
+                        Ok(()) => {
+                            let (network, sync) = crate::network_routes::routes(crate::network_routes::Network {
+                                acc: Arc::clone(&accounts),
+                                host: host.clone(),
+                                modules: Arc::clone(&registry),
+                                gear: Arc::new(relay_show::gear::Registry::new(core_pool.clone())),
+                                places: relay_show::screens::Screens::new(core_pool),
+                                settings: Arc::new(relay_config::Settings::new(&opts.config_path)),
+                                channels: audio_channels,
+                                discovery: true,
+                                serving: Arc::clone(&serving),
+                            });
+                            routes = routes.merge(network);
+                            let stop = shutdown.clone();
+                            tokio::spawn(async move {
+                                loop {
+                                    tokio::select! {
+                                        () = stop.wait() => break,
+                                        () = tokio::time::sleep(crate::network_routes::SYNC_EVERY) => sync.sync_gear().await,
+                                    }
+                                }
+                            });
+                        }
+                        Err(e) => tracing::error!("the Network page cannot be served: {e}"),
+                    }
                 }
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone() });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
@@ -533,7 +569,9 @@ impl App {
         }
         let panel_urls: Vec<String> = hosts.iter().map(|h| crate::listen::link("https", h, admin_port, "/admin")).collect();
         let certificate = self.panel.lock().ok().map(|p| p.report());
+        let bound = self.server.groups().into_iter().filter_map(|g| Some((g.spec.traffic.clone()?, g.hosts.clone()))).collect();
         if let Ok(mut s) = self.serving.write() {
+            s.bound = bound;
             s.urls = urls;
             s.serving = json!({"viewer_port": viewer_port, "admin_port": admin_port, "notices": self.notices(), "panel_urls": panel_urls, "certificate": certificate});
         }
@@ -625,6 +663,7 @@ impl App {
         let network = cfg.get("network").unwrap_or(Value::Null);
         let ports = netinfo::interfaces();
         let mut told = Vec::new();
+        let mut addresses = std::collections::BTreeMap::new();
         {
             let Ok(mut seen) = self.routes_seen.lock() else { return };
             let running: Vec<&'static str> = self.registry.ids().into_iter().filter(|id| self.registry.running(id)).collect();
@@ -632,6 +671,7 @@ impl App {
             for id in running {
                 let r = netroute::resolve(id, id, Policy::Fallback, &network, &ports);
                 let key = format!("{:?}|{:?}|{}|{}", r.port_id, r.address, r.available, r.fallback);
+                addresses.insert(id.to_owned(), r.address.clone());
                 if let Some(before) = seen.insert(id.to_owned(), key.clone()) {
                     if before != key {
                         told.push(id);
@@ -641,6 +681,9 @@ impl App {
         }
         for id in told {
             self.registry.network_changed(id);
+        }
+        if let Ok(mut s) = self.serving.write() {
+            s.told = addresses;
         }
     }
 

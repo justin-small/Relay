@@ -109,6 +109,14 @@ impl Module for Blackmagic {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "blackmagic", label: "Blackmagic device control (ATEM over UDP, HyperDeck and Videohub over TCP)", media: false, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Names each Blackmagic device it is connected to."
+    }
+
     fn defaults(&self) -> Value {
         settings::default_settings()
     }

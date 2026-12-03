@@ -90,6 +90,10 @@ impl Module for TallyArbiter {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "tally_arbiter", label: "Tally Arbiter (WebSocket)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::defaults()
     }

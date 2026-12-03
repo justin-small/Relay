@@ -307,6 +307,22 @@ async fn boards_show_the_desk() {
     assert_eq!(defs.len(), 6);
     assert_eq!(defs[0]["fields"][0]["options"][0], json!(["av", "FOH"]), "the desk choice lists the desks");
     assert_eq!(s.wall_lines("x", &["main"])[0], "? Main              ?");
+
+    // presses
+    let press = |t: &str, props: Value, body: Value| board::press(&s, &json!({"id": "p", "type": t, "props": props}), &body);
+    let (action, said) = press("audio_mixers.mute", json!({"desk": "x", "strip": "in2"}), Value::Null).unwrap();
+    assert!(action == "audio_mixers.mute" && said.ends_with("(from a board)") && said.contains("unmuted"), "{said}");
+    wait_for("the unmute", || x.mirror.strip("in2").unwrap().muted == Some(false)).await;
+    assert_eq!(press("audio_mixers.scene", json!({"desk": "x", "scene": "4"}), Value::Null).unwrap().0, "audio_mixers.scene");
+    wait_for("the recall", || x.mirror.scene() == Some(4)).await;
+    let bank = json!({"desk": "x", "strips": "in1-2"});
+    assert!(press("audio_mixers.faders", bank.clone(), json!({"strip": "in2", "mute": true})).is_ok());
+    assert!(press("audio_mixers.faders", bank.clone(), json!({"strip": "in1", "pos": 0.0})).unwrap().1.contains("set "));
+    assert_eq!(press("audio_mixers.faders", bank.clone(), json!({"strip": "in9", "pos": 0.5})), Err("That fader is not on this bank.".to_owned()));
+    assert_eq!(press("audio_mixers.faders", bank, json!({"strip": "in1"})), Err("Move the fader or press its mute.".to_owned()));
+    assert_eq!(press("audio_mixers.mute", json!({"desk": "x", "strip": "zz"}), Value::Null), Err("Set which channel this button mutes.".to_owned()));
+    assert_eq!(press("audio_mixers.scene", json!({"desk": "x", "scene": "one"}), Value::Null), Err("Set the scene number for this button.".to_owned()));
+    assert_eq!(press("audio_mixers.wall", json!({"desk": "x"}), Value::Null), Err("That button does nothing.".to_owned()));
     let _ = (&f.fah, &f.fya, &f.fsq);
 }
 

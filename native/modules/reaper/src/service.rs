@@ -355,8 +355,8 @@ impl Service {
         Value::Object(out)
     }
 
-    /// A board button's press: the names of the computers that did it, or a sentence.
-    pub async fn board_press(&self, kind: &str, props: &Value) -> Result<Vec<String>, String> {
+    /// A board button's press: the names of the computers that did it, or a sentence. With `request`, the audit entry names who pressed.
+    pub async fn board_press(&self, kind: &str, props: &Value, request: Option<&axum::http::request::Parts>) -> Result<Vec<String>, String> {
         let (done, what) = match kind {
             "reaper.record" => (self.record(""), "started recording".to_owned()),
             "reaper.stop" => (self.stop_recording(""), "stopped recording".to_owned()),
@@ -374,7 +374,11 @@ impl Service {
             return Err("No REAPER computer answered.".to_owned());
         }
         let verb = kind.split_once('.').map_or(kind, |p| p.1);
-        self.host.record(&format!("reaper.{verb}"), &format!("REAPER ({}): {what} (from a board)", done.join(", ")), "").await;
+        let (action, said) = (format!("reaper.{verb}"), format!("REAPER ({}): {what} (from a board)", done.join(", ")));
+        match request {
+            Some(parts) => self.host.note(parts, &action, &said, "", None).await,
+            None => self.host.record(&action, &said, "").await,
+        }
         Ok(done)
     }
 }

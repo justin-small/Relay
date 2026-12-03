@@ -79,6 +79,7 @@ const ADMIN: &str = "intercom.view,intercom.manage,intercom.use,intercom.live";
 const MEMBER: &str = "intercom.use";
 
 struct Rig {
+    host: Host,
     module: Arc<Intercom>,
     pool: SqlitePool,
     store: Arc<Store>,
@@ -103,7 +104,7 @@ async fn rig() -> Rig {
     let module = Arc::new(Intercom::new());
     module.attach(&host);
     module.start(host.clone(), json!({})).await.expect("start");
-    Rig { module, pool, store }
+    Rig { host, module, pool, store }
 }
 
 impl Rig {
@@ -412,4 +413,24 @@ async fn a_module_that_is_off_has_no_database_and_says_so() {
     let req = Request::builder().uri("/api/admin/intercom/channels").header("x-user", "1").header("x-perms", ADMIN).body(Body::empty()).unwrap();
     let res = module.routes().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn core_is_offered_one_talk_channel_per_channel_as_they_change() {
+    let r = rig().await;
+    let offered = |r: &Rig| {
+        let feed = r.host.using::<relay_core::caps::GearFeed>("gear.intercom").expect("offered while on");
+        let got = (feed.0)().expect("read at start");
+        got["channels"][0]["items"].as_array().unwrap().iter().map(|c| c["gear_name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert!(offered(&r).is_empty());
+    let (_, made) = r.admin(Method::POST, "/api/admin/intercom/channels", Some(json!({"name": "Stage"}))).await;
+    r.admin(Method::POST, "/api/admin/intercom/channels", Some(json!({"name": "Booth"}))).await;
+    assert_eq!(offered(&r), ["Stage", "Booth"]);
+    let id = made["channel"]["id"].as_i64().unwrap();
+    let save = json!({"version": 1, "name": "Main stage", "colour": "", "mode": "party", "max_talkers": 8, "latch_seconds": 60, "members": []});
+    assert_eq!(r.admin(Method::PUT, &format!("/api/admin/intercom/channels/{id}"), Some(save)).await.0, StatusCode::OK);
+    assert_eq!(offered(&r), ["Main stage", "Booth"]);
+    r.admin(Method::DELETE, &format!("/api/admin/intercom/channels/{id}"), None).await;
+    assert_eq!(offered(&r), ["Booth"]);
 }

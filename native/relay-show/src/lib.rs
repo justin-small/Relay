@@ -13,6 +13,8 @@
 pub mod alerts;
 pub mod boards;
 pub mod firmware;
+pub mod gear;
+pub mod netmap;
 pub mod layout;
 pub mod overlays;
 pub mod panels;

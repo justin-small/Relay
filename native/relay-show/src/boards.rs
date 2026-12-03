@@ -42,6 +42,8 @@ pub const KEEP: &str = "keep";
 pub const DAYS: [(&str, &str); 10] = [("all", "Every day"), ("weekdays", "Weekdays"), ("weekends", "Weekends"), ("mon", "Monday"), ("tue", "Tuesday"),
     ("wed", "Wednesday"), ("thu", "Thursday"), ("fri", "Friday"), ("sat", "Saturday"), ("sun", "Sunday")];
 pub const MATCHES: [(&str, &str); 3] = [("presentation", "Presentation"), ("group", "Slide group"), ("label", "Slide label")];
+/// The background colours a widget's settings card offers.
+pub const SWATCHES: [&str; 6] = ["#18181b", "#1e3a8a", "#14532d", "#7f1d1d", "#713f12", "#3f3f46"];
 pub const UPDATABLE: [&str; 8] = ["name", "place", "public", "ratio", "cols", "rows", "pages", "rotation"];
 
 /// A refusal; the text is a fixed sentence fit for the page.

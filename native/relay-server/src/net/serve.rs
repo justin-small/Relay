@@ -275,6 +275,10 @@ impl Server {
     }
 }
 
+/// The address of this computer a connection came in on: which of its networks the browser is using.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalIp(pub std::net::IpAddr);
+
 async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAcceptor>, local_port: u16, hard: Arc<Hardening>) {
     loop {
         let (sock, peer) = match listener.accept().await {
@@ -298,6 +302,10 @@ async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAccep
         tokio::spawn(async move {
             let _permit = permit;
             let conn = Conn { peer, local_port, secure: tls.is_some() };
+            let router = match sock.local_addr() {
+                Ok(here) => router.layer(axum::Extension(LocalIp(here.ip()))),
+                Err(_) => router,
+            };
             let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counted = Arc::clone(&served);
             let svc = service_fn(move |req: hyper::Request<Incoming>| {

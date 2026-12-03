@@ -335,6 +335,7 @@ async fn channel_new(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Respon
     let d = object(body, 65536).await;
     match store::new_channel(&pool, &d, actor(&ctx, &parts).await).await {
         Ok(row) => {
+            ctx.gear_changed(&pool).await;
             told(&ctx, Some(&[]));
             Json(json!({"channel": row})).into_response()
         }
@@ -350,6 +351,7 @@ async fn channels_reorder(State(ctx): State<Ctx>, parts: Parts, body: Body) -> R
     let d = object(body, 65536).await;
     match store::reorder_channels(&pool, d.get("ids").unwrap_or(&Value::Null), actor(&ctx, &parts).await).await {
         Ok(()) => {
+            ctx.gear_changed(&pool).await;
             told(&ctx, None);
             Json(json!({"ok": true})).into_response()
         }
@@ -384,6 +386,7 @@ async fn channel_save(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts,
             for user in &saved.touched {
                 rights_changed(&ctx, Some(*user), id);
             }
+            ctx.gear_changed(&pool).await;
             told(&ctx, Some(&who));
             Json(json!({"channel": saved.channel})).into_response()
         }
@@ -399,6 +402,7 @@ async fn channel_delete(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Part
     match store::remove_channel(&pool, id, actor(&ctx, &parts).await).await {
         Ok(Some(users)) => {
             rights_changed(&ctx, None, id);
+            ctx.gear_changed(&pool).await;
             told(&ctx, Some(&users));
             Json(json!({"ok": true})).into_response()
         }

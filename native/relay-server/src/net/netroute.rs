@@ -169,3 +169,102 @@ pub fn core_classes() -> BTreeMap<&'static str, (&'static str, Policy)> {
         ("connections", ("Serial, Modbus and MQTT connections", Policy::Fallback)),
     ])
 }
+
+/// A kind of traffic that can be routed, with the module that declares it (`None` for core's own).
+#[derive(Clone, Debug)]
+pub struct Class {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub owner: Option<&'static str>,
+    pub owner_name: &'static str,
+    pub media: bool,
+    pub exclusive: bool,
+}
+
+impl Class {
+    pub fn default_policy(&self) -> Policy {
+        if self.media {
+            Policy::Strict
+        } else {
+            Policy::Fallback
+        }
+    }
+}
+
+/// Every traffic class: core's, then each module's (on or off).
+pub fn classes(registry: &relay_core::Registry) -> Vec<Class> {
+    let core = ["viewers", "crew", "discovery", "translation", "connections"];
+    let known = core_classes();
+    let mut out: Vec<Class> = core
+        .iter()
+        .map(|id| Class { id, label: known.get(id).map_or(*id, |c| c.0), owner: None, owner_name: "Relay", media: false, exclusive: false })
+        .collect();
+    for module in registry.modules() {
+        let manifest = module.manifest();
+        for t in module.traffic() {
+            if !out.iter().any(|c| c.id == t.id) {
+                out.push(Class { id: t.id, label: t.label, owner: Some(manifest.id), owner_name: manifest.name, media: t.media, exclusive: t.exclusive });
+            }
+        }
+    }
+    out
+}
+
+/// The modules' classes as the router reads them.
+pub fn module_classes(registry: &relay_core::Registry) -> BTreeMap<String, (String, Policy)> {
+    classes(registry).into_iter().filter(|c| c.owner.is_some()).map(|c| (c.id.to_owned(), (c.label.to_owned(), c.default_policy()))).collect()
+}
+
+/// Why each of these routes cannot be kept, by class id (`route_problems`): `routes` is the `"routes"` object of config.
+pub fn route_problems(routes: &serde_json::Map<String, Value>, classes: &[Class]) -> BTreeMap<String, String> {
+    let label = |id: &str| classes.iter().find(|c| c.id == id).map_or(id.to_owned(), |c| c.label.to_owned());
+    let mut out = BTreeMap::new();
+    let mut taken: BTreeMap<String, String> = BTreeMap::new();
+    for (id, route) in routes {
+        let Some(class) = classes.iter().find(|c| c.id == id) else {
+            out.insert(id.clone(), format!("There is no traffic called '{id}', so its network port setting was removed."));
+            continue;
+        };
+        match route_key(route) {
+            None => {
+                out.insert(id.clone(), format!("{} was set to a network port Relay cannot use, so it now uses the system's default network.", class.label));
+            }
+            Some(port) if class.exclusive => match taken.get(&port) {
+                Some(other) => {
+                    out.insert(id.clone(), format!("{} needs a network port of its own, and {} is already on that port, so it now uses the system's default network.", class.label, label(other)));
+                }
+                None => {
+                    taken.insert(port, id.clone());
+                }
+            },
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// Pairs of ports with addresses on the same IPv4 network, which no option can steer between: `(a, b, network)`.
+pub fn overlapping(ports: &[Port]) -> Vec<(usize, usize, String)> {
+    let mut nets = Vec::new();
+    for (i, p) in ports.iter().enumerate() {
+        for cidr in &p.ipv4 {
+            let Some((addr, bits)) = cidr.split_once('/') else { continue };
+            let (Ok(addr), Ok(bits)) = (addr.parse::<std::net::Ipv4Addr>(), bits.parse::<u32>()) else { continue };
+            if !addr.is_loopback() && bits < 32 {
+                let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                nets.push((i, u32::from(addr) & mask, bits));
+            }
+        }
+    }
+    let mut out: Vec<(usize, usize, String)> = Vec::new();
+    for (n, &(a, na, abits)) in nets.iter().enumerate() {
+        for &(b, nb, bbits) in &nets[n + 1..] {
+            let bits = abits.min(bbits);
+            let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+            if ports[a].id != ports[b].id && na & mask == nb & mask && !out.iter().any(|(x, y, _)| (*x, *y) == (a, b)) {
+                out.push((a, b, format!("{}/{bits}", std::net::Ipv4Addr::from(na & mask))));
+            }
+        }
+    }
+    out
+}

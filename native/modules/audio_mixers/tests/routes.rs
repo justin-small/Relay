@@ -100,6 +100,7 @@ async fn a_connected_desk_through_the_routes() {
     held(&r, &["audio_mixers.view", "audio_mixers.control", "audio_mixers.manage"]);
     let x = r.service().desk("x").unwrap();
     wait_for("it connects", || x.driver.connected()).await;
+    wait_for("the channel's name", || x.mirror.strip("in1").unwrap().name.as_deref() == Some("Lead")).await;
     let url = format!("{A}/x/control");
     assert_eq!(r.send(Method::POST, &url, Some(json!({"action": "mute", "strip": "in1", "value": true}))).await, (StatusCode::OK, json!({"ok": true})), "muted");
     wait_for("sent", || fx.heard("/ch/01/mix/on", &[Arg::Int(0)])).await;

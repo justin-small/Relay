@@ -165,6 +165,10 @@ impl Module for RemoteAccess {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "remote_access", label: "Remote access (Relay's cloud and the tunnel, over the internet)", media: false, exclusive: false }]
+    }
+
     fn permissions(&self) -> &'static [Permission] {
         PERMISSIONS
     }

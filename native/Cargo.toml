@@ -20,6 +20,7 @@ members = [
   "relay-audio",
   "relay-show",
   "relay-captions",
+  "relay-links",
   "relay-server",
   "modules/*",
 ]
@@ -36,6 +37,7 @@ default-members = [
   "relay-audio",
   "relay-show",
   "relay-captions",
+  "relay-links",
   "relay-server",
   "modules/*",
 ]

@@ -124,6 +124,14 @@ impl Module for Dante {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "dante", label: "Dante discovery (multicast DNS), the control-port check (UDP) and the devices' heartbeat (multicast 224.0.0.233, port 8708) and the meter requests to a device's port 8800 (the device then pushes to our UDP port 8751)", media: true, exclusive: false }]
+    }
+
+    fn network_map_adds(&self) -> &'static str {
+        "Names each Dante device it finds and the transmit channels it announces."
+    }
+
     fn permissions(&self) -> &'static [Permission] {
         PERMISSIONS
     }

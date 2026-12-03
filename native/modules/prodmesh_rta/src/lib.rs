@@ -89,6 +89,10 @@ impl Module for ProdMeshRta {
         &MANIFEST
     }
 
+    fn traffic(&self) -> &'static [relay_core::Traffic] {
+        &[relay_core::Traffic { id: "prodmesh_rta", label: "ProdMesh RTA (WebSocket)", media: false, exclusive: false }]
+    }
+
     fn defaults(&self) -> Value {
         settings::defaults()
     }
