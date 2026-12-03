@@ -12,7 +12,8 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::future::BoxFuture;
-use relay_core::screens::{AlertsCap, ScreenDirectory, ScreenResult, ALERTS};
+use relay_core::caps::{BoardWidgets, ScheduleUsers, BOARD_WIDGETS, SCHEDULE_USERS_PREFIX};
+use relay_core::screens::{AlertsCap, LinksCap, ListenerPorts, PageOutputs, ScreenDirectory, ScreenResult, ScreensCap, ALERTS, DB, LINKS, LISTENER_PORTS, NDI_OUTPUTS, SCREENS};
 use relay_core::timewin::Date;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_signage::live::Live;
@@ -442,7 +443,8 @@ async fn takeovers_banner_and_the_player_routes() {
     let shown = relay_module_signage::board::data(Arc::clone(&r.store), items).await;
     assert_eq!((shown["t"]["rows"][0]["text"].clone(), shown["r"]["lit"].clone()), (json!("Every screen is playing its playlist"), json!(false)));
     s.live_view_set("all", 0, "captions").await.unwrap();
-    s.push_set("screen", lone["id"].as_i64().unwrap(), mid, "once", 0).await.unwrap();
+    let again = s.push_set("screen", lone["id"].as_i64().unwrap(), mid, "once", 0).await.unwrap();
+    s.finish_playing("alone", again["id"].as_i64().unwrap());
 
     // alerts show as a banner on the chosen screens
     r.host.provide("test", ALERTS, Arc::new(AlertsCap(Box::new(|| vec![json!({"id": "a1", "to": "FOH booth", "from": "Drums"}), json!({"id": "a2", "to": "Stage", "from": ""})]))));
@@ -546,4 +548,61 @@ async fn admin_routes_are_audited_and_settings_are_checked() {
         assert!(seen.contains(&a.to_owned()), "{a} in {seen:?}");
     }
     assert!(st(&r).live_version() > 0, "every change bumps the version the players watch");
+}
+
+/// What the server hands the module about its own listener.
+fn listener_at(host: &Host, port: Arc<Mutex<Option<u16>>>) {
+    host.provide("core", LISTENER_PORTS, Arc::new(ListenerPorts(Box::new(move |key: &str| if key == "signage.screens" { *port.lock().unwrap() } else { None }))));
+}
+
+#[tokio::test]
+async fn a_screens_address_shows_the_port_that_was_opened() {
+    let r = rig().await;
+    assert_eq!(send(&r, Method::POST, "/api/admin/signage/screens", Some(json!({"name": "Lobby", "slug": "lobby"}))).await.0, StatusCode::OK);
+    r.host.provide("core", LINKS, Arc::new(LinksCap(Box::new(|_: &str| vec!["10.0.0.5".to_owned()]))));
+    let read = || async {
+        let b = send(&r, Method::GET, "/api/admin/signage", None).await.1;
+        (b["port"].clone(), b["screens"][0]["urls"][0].clone())
+    };
+    assert_eq!(read().await, (json!({"configured": 8090, "bound": null, "restart": false}), json!("http://10.0.0.5:8090/signage/lobby")), "nothing says which ports are open");
+    let port = Arc::new(Mutex::new(Some(8095)));
+    listener_at(&r.host, Arc::clone(&port));
+    assert_eq!(read().await, (json!({"configured": 8090, "bound": 8095, "restart": true}), json!("http://10.0.0.5:8095/signage/lobby")));
+    *port.lock().unwrap() = Some(8090);
+    assert_eq!(read().await.0, json!({"configured": 8090, "bound": 8090, "restart": false}));
+    *port.lock().unwrap() = None;
+    assert_eq!(read().await.0, json!({"configured": 8090, "bound": null, "restart": true}), "the port could not be opened");
+}
+
+#[tokio::test]
+async fn while_signage_is_on_each_screen_is_offered_as_a_page_and_its_schedules_and_widgets_are() {
+    let r = rig().await;
+    let host = Host::new(Shutdown::new()).with_store(r.settings.clone());
+    let pool = SqlitePoolOptions::new().connect_with(SqliteConnectOptions::new().filename(r.dir.join("on.db")).create_if_missing(true)).await.unwrap();
+    host.provide("core", DB, Arc::new(pool));
+    host.provide("core", SCREENS, Arc::new(ScreensCap(Arc::new(Directory::default()))));
+    listener_at(&host, Arc::new(Mutex::new(Some(8095))));
+    std::env::set_var("RELAY_HOME", &r.dir);
+    let module = Signage::new();
+    module.attach(&host);
+    module.start(host.clone(), json!({})).await.unwrap();
+    let pages = || host.using_all::<PageOutputs>(NDI_OUTPUTS).into_iter().flat_map(|(_, p)| (p.0)()).collect::<Vec<_>>();
+    assert!(pages().is_empty());
+    let r2 = module.routes();
+    let mut req = Request::builder().method(Method::POST).uri("/api/admin/signage/screens").header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({"name": "Lobby", "slug": "lobby"}).to_string())).unwrap();
+    req.extensions_mut().insert("127.0.0.1:1".parse::<SocketAddr>().unwrap());
+    host.set_authorizer(r.audit.clone());
+    assert_eq!(r2.oneshot(req).await.unwrap().status(), StatusCode::OK);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while pages().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // allow-sleep: polls the list the module's task fills
+        }
+    })
+    .await
+    .expect("the new screen is offered");
+    assert_eq!(pages(), vec![json!({"id": "signage:lobby", "name": "Signage (Lobby)", "group": "Signage", "url": "http://127.0.0.1:8095/signage/lobby", "alpha": false})]);
+    assert!(host.using::<ScheduleUsers>(&format!("{SCHEDULE_USERS_PREFIX}signage")).is_some());
+    assert!(host.using::<BoardWidgets>(&format!("{BOARD_WIDGETS}signage")).is_some());
+    module.stop().await;
+    assert!(pages().is_empty() && host.using::<ScheduleUsers>(&format!("{SCHEDULE_USERS_PREFIX}signage")).is_none(), "a module that is off offers nothing");
 }

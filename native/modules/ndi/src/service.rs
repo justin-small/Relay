@@ -268,6 +268,9 @@ impl Service {
                     () = shutdown.wait() => break,
                     () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
                 }
+                if me.pages.stale() {
+                    me.pages.sync().await;
+                }
                 let me2 = std::sync::Arc::clone(&me);
                 let _ = tokio::task::spawn_blocking(move || me2.health_tick()).await;
             }

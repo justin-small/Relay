@@ -30,12 +30,12 @@ use futures_core::Stream;
 use http_body_util::BodyExt;
 use relay_core::gate::gate;
 use relay_core::schedules;
-use relay_core::screens::{showing, LinksCap, LINKS};
+use relay_core::screens::{showing, LinksCap, ListenerPorts, LINKS, LISTENER_PORTS};
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::store::{epoch_secs, Error, Store};
+use crate::store::{epoch_secs, Error};
 use crate::takeover::ALERT_MODES;
 use crate::{media, Service, Slot};
 
@@ -360,9 +360,25 @@ async fn screen_urls(c: &Ctx, slug: &str, port: i64) -> Vec<String> {
     ips.iter().map(|ip| format!("http://{}:{port}/signage/{slug}", if ip.contains(':') && !ip.starts_with('[') { format!("[{ip}]") } else { ip.clone() })).collect()
 }
 
-fn port_info(st: &Store) -> Value {
-    let configured = st.settings()["port"].as_i64().unwrap_or(8090);
-    json!({"configured": configured, "bound": configured, "restart": false})
+fn configured_port(host: &Host) -> i64 {
+    host.settings("signage").and_then(|s| s["port"].as_i64()).unwrap_or_else(|| i64::from(crate::DEFAULT_PORT))
+}
+
+/// The port the screens' listener really opened: `None` when it is not open, or when nothing says which listeners there are.
+pub(crate) fn bound_port(host: &Host) -> Option<i64> {
+    host.using::<ListenerPorts>(LISTENER_PORTS).and_then(|p| (p.0)("signage.screens")).map(i64::from)
+}
+
+/// Where the screens answer now: the opened port, else the configured one.
+pub(crate) fn served_port(host: &Host) -> i64 {
+    bound_port(host).unwrap_or_else(|| configured_port(host))
+}
+
+/// The screens' port as the admin page shows it, and its health line (`_port_info` and `health` in Python).
+pub(crate) fn port_info(host: &Host) -> Value {
+    let (configured, bound) = (configured_port(host), bound_port(host));
+    let published = host.using::<ListenerPorts>(LISTENER_PORTS).is_some();
+    json!({"configured": configured, "bound": bound, "restart": published && bound != Some(configured)})
 }
 
 async fn admin_state(State(c): State<Ctx>) -> Response {
@@ -378,7 +394,8 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
         let group_names: std::collections::HashMap<i64, String> = groups.iter().map(|g| (g["id"].as_i64().unwrap_or(0), g["name"].as_str().unwrap_or("").to_owned())).collect();
         let items: std::collections::HashMap<i64, &Value> = lists.iter().flat_map(|p| p["items"].as_array().into_iter().flatten()).map(|i| (i["id"].as_i64().unwrap_or(0), i)).collect();
         let now = epoch_secs();
-        let info = port_info(st);
+        let info = port_info(&c.host);
+        let port = served_port(&c.host);
         for sc in &mut screens {
             let plan = st.resolve(sc, now, Some(&slot_rows), Some(&over)).await?;
             let tk = st.takeover_pick(sc, &taken);
@@ -393,7 +410,7 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
                 sc["why"] = plan["why"].clone();
             }
             let slug = sc["slug"].as_str().unwrap_or("").to_owned();
-            sc["urls"] = json!(screen_urls(&c, &slug, info["configured"].as_i64().unwrap_or(8090)).await);
+            sc["urls"] = json!(screen_urls(&c, &slug, port).await);
             sc["now"] = match st.now_playing(&slug) {
                 Some(rep) => {
                     let it = rep.item_id.and_then(|i| items.get(&i).copied());
@@ -540,7 +557,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     }
     st.bump_live();
     note(&c, &parts, "signage.settings", "Changed the signage settings", "", Some(change)).await;
-    Json(json!({"settings": st.settings(), "port": port_info(st)})).into_response()
+    Json(json!({"settings": st.settings(), "port": port_info(&c.host)})).into_response()
 }
 
 async fn slot_write(c: Ctx, id: Option<String>, req: Request) -> Response {

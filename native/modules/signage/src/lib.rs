@@ -5,8 +5,7 @@
 //! players pick up every change live (a server-sent event stream) and keep playing what they have when Relay restarts.
 //!
 //! The admin page and its scripts are declared here (`PAGES`, #719) and drawn by the server. What stays in the app until the modules around
-//! it are ported (#661): items from other modules' sources (ProPresenter slides, Planning Center media, YouTube: they are skipped), the takeover and
-//! tag layers other modules provide, and offering each screen to the NDI module as an output.
+//! Other modules reach it by name only (`relay_core::caps` and `relay_core::screens`): their sources and layers, and what it offers them.
 
 // axum's `Response` is the error half of every route helper (the answer to send instead), and the store functions take the columns of one
 // row: both are the shape of the Python they port, so the size and argument-count lints are not applied here.
@@ -15,6 +14,7 @@
 pub mod content;
 pub mod live;
 pub mod media;
+mod outputs;
 pub mod schedule;
 pub mod store;
 pub mod board;
@@ -77,7 +77,7 @@ pub type Slot = Arc<Mutex<Option<Arc<Service>>>>;
 pub struct Signage {
     host: OnceLock<Host>,
     slot: Slot,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Default for Signage {
@@ -88,7 +88,7 @@ impl Default for Signage {
 
 impl Signage {
     pub fn new() -> Self {
-        Self { host: OnceLock::new(), slot: Slot::default(), task: Mutex::new(None) }
+        Self { host: OnceLock::new(), slot: Slot::default(), tasks: Mutex::new(Vec::new()) }
     }
 
     /// The slot the routes read the service from (a test reads what `with_service` put there).
@@ -202,6 +202,7 @@ impl Module for Signage {
             host.provide(id, &format!("{}{id}", relay_core::caps::BOARD_FETCH), Arc::new(relay_core::caps::BoardFetch(Box::new(move |items: Vec<Value>| Box::pin(board::data(Arc::clone(&fetch), items))))));
             let (press, h) = (Arc::clone(&service), host.clone());
             host.provide(id, &format!("{}{id}", relay_core::caps::BOARD_PRESS), Arc::new(relay_core::caps::BoardPress(Box::new(move |p| Box::pin(board::press(Arc::clone(&press), h.clone(), p))))));
+            let offering = outputs::offer(&host, Arc::clone(&service)).await;
             let shutdown = host.shutdown.clone();
             let handle = tokio::spawn(async move {
                 loop {
@@ -212,8 +213,8 @@ impl Module for Signage {
                     }
                 }
             });
-            if let Ok(mut t) = self.task.lock() {
-                *t = Some(handle);
+            if let Ok(mut t) = self.tasks.lock() {
+                t.extend([offering, handle]);
             }
             Ok(())
         })
@@ -224,8 +225,8 @@ impl Module for Signage {
             if let Some(host) = self.host.get() {
                 host.withdraw_all(MANIFEST.id);
             }
-            let task = self.task.lock().ok().and_then(|mut t| t.take());
-            if let Some(t) = task {
+            let tasks = self.tasks.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
+            for t in tasks {
                 t.abort();
                 let _ = t.await;
             }
@@ -234,9 +235,13 @@ impl Module for Signage {
 
     fn health(&self) -> Health {
         let Some(host) = self.host.get() else { return Health::idle() };
-        let port = host.settings("signage").and_then(|s| s["port"].as_i64()).unwrap_or(i64::from(DEFAULT_PORT));
-        let _ = port;
-        Health::new(HealthState::Ok, "Screens are served on the signage port")
+        let info = routes::port_info(host);
+        let (configured, bound) = (&info["configured"], info["bound"].as_i64());
+        match (info["restart"] == true, bound) {
+            (false, _) => Health::owned(HealthState::Ok, format!("Screens on port {}", bound.map_or_else(|| configured.to_string(), |b| b.to_string()))),
+            (true, None) => Health::owned(HealthState::Warn, format!("Restart Relay to open port {configured} for the screens")),
+            (true, Some(b)) => Health::owned(HealthState::Warn, format!("Screens are on port {b}; restart Relay to move them to {configured}")),
+        }
     }
 }
 

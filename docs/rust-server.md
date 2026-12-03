@@ -493,12 +493,19 @@ The module applies the Python migrations 0001 to 0004 itself the first time it s
 records them), so either server reads what the other wrote. Uploads are named by their sha-256 and typed from their first bytes; a thumbnail is
 made by the browser and only stored. `Host::note` writes the audit entry Python's `audit.note` wrote.
 
-**Not in the module yet**, because it needs another module or the admin shell:
+**What it offers while it is on, and what it is told (#763).**
 
-- items from other modules' sources (ProPresenter announcement slides, Planning Center media, web pages and YouTube) are skipped until those
-  modules are ported (#661), and so are the `signage.layer.takeover` and `signage.layer.tag` layers other modules provide;
-- offering each screen to the NDI module as an output, the Schedules page's "used by" list, and the Boards widgets (`signage.takeovers`);
-- the "bound port" a screen's address shows is the configured one, because the module cannot ask which port the listener really opened;
+- Each screen as an NDI page output (`ndi.outputs.signage`): `http://127.0.0.1:<port>/signage/<slug>`. NDI asks without waiting, so
+  signage keeps the list and reads it again after a change (and every 5 seconds, for a screen renamed on the Screens page). NDI looks
+  every 2 seconds for an output that is on but only now offered, or gone, so a module that starts after it is still sent.
+- Where it picks named schedules (`schedules.used.signage`) and its Boards widgets (`signage.takeovers`, `signage.return`).
+- The server tells it which port its listener opened (`core.listener_ports`, `serving.listener_bound`): a screen's address, the
+  "restart Relay" notice and the health line use that port.
+- There is no slide source to port: `signage.source.propresenter_slide` is only the example in `sources.py`. ProPresenter's announcement
+  slides reach signage as media and a playlist ([ProPresenter](#propresenter-667)).
+
+**Not in the module yet:**
+
 - `prune_mirror` keeps every backup copy while any `relay-*.db` snapshot exists, where Python reads each snapshot to see what it names.
 
 ### Signage: web pages and YouTube (#660)
