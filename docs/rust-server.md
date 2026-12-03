@@ -447,7 +447,8 @@ move a clock instead of sleeping.
 **What a stalled reader costs.** A sender, panel or screen stream is a bounded queue of 16 frames. A reader that stops reading is dropped
 and its stream ends, so the browser or panel reconnects and is told the state (Python closed it the same way).
 
-**`/stream`.** Only `stream=alert` is answered here; every other feed is forwarded to the app, which still publishes the captions.
+**`/stream`.** Without the caption engine, only `stream=alert` and `stream=tally` are answered here (`relay-server/src/tally.rs`); every other feed is forwarded to the app, which still
+publishes the captions.
 
 **Not here yet, and why.**
 
@@ -624,7 +625,7 @@ cleaned as Python does (`machines`, and `passwords` as one sealed JSON string), 
 
 **What core now offers modules** (all by name, `relay_core::caps`): `core.streams` (the stream status, provided while captions run here, `--rust-captions`),
 `core.alert_buttons` (the operator's alert buttons, while alerts run here), `core.hub` (the caption hub, whose line sink sends captions), `core.tally`
-(a shape only: no Rust server holds the tally yet, so OBS publishes none), and `Host::record`, an audit entry with nobody signed in behind it. The listener
+(the server's shared tally, #754), and `Host::record`, an audit entry with nobody signed in behind it. The listener
 puts each request's client address in `relay_core::access::Peer`, which the scene screen limits by. The captions engine now announces `stream.started` and
 `stream.stopped` to the Rust modules as well as to the app, and OBS provides `tag.action.obs` and `core.routes` channels (each scene is a video source).
 
@@ -1159,9 +1160,9 @@ unchanged, and so are the routes' answers (a refusal is `{"error": ...}`, not `{
 What it needed from core, all new with this port:
 
 - **The tally** (`relay_show::tally::Tally`, `app/tally.py`): the shared state the switcher modules publish into and the camera screens read. The server provides it as `core.tally` and
-  answers `/stream?stream=tally` (the whole state now, again on each change, and every five seconds) while it runs the show (`--rust-show`, `RELAY_RUST_SHOW`), which is also the only time
-  this module is mounted: otherwise the app's own tally keeps the screens and the app's module keeps the job. The OBS and Blackmagic modules publish into it too. Not ported: a camera's `channel`
-  link (Rust core holds no channels yet), so a camera keeps the name its source gave it (#753). The flag gate goes when the tally is served without it (#754).
+  answers `/stream?stream=tally` (the whole state now, again on each change, and every five seconds) with no switch (#754; `relay-server/src/tally.rs`, or the caption engine's `/stream` when
+  it runs). The OBS and Blackmagic modules publish into it too. Behind the app, the app's own copies of these modules still run, but the camera screens read the server's tally, not theirs. Not
+  ported: a camera's `channel` link (Rust core holds no channels yet), so a camera keeps the name its source gave it (#753).
 - **`Module::test`** (with `has_test`): the connection test. A module that has one gets `POST /api/admin/modules/<id>/test` from the registry (409 while it is off, behind `modules.manage`);
   one without it leaves the route to the app.
 - **`Module::network_changed`**: the server compares, at each look, where each running module's traffic class (named like the module) goes out by, and tells the module when that moves.

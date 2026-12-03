@@ -213,6 +213,11 @@ impl App {
         let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
         hard.hosts.set(allowed_hosts(&settings, &net, &opts.install_name, &registry));
         let mut routes = registry.routes().merge(crate::statics::routes(&opts.app_dir));
+        // Which cameras are on program and preview: the switcher modules publish into it, `/stream?stream=tally` reads it.
+        let tally = Arc::new(relay_show::tally::Tally::new());
+        host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(crate::modcaps::TallyForModules(Arc::clone(&tally))))));
+        // `/stream` is the caption engine's when it starts here, and `tally.rs`'s otherwise.
+        let (mut captions_stream, mut feed_alerts) = (false, None);
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
         // (an older file than this server reads, a disk problem) the server says why and forwards them to the app instead.
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
@@ -267,7 +272,7 @@ impl App {
                 }
                 let mut show_api = None;
                 if opts.rust_show {
-                    if let Some(api) = crate::show::start(auth_pool_show, Arc::clone(&accounts), &opts.config_path, upstream_for_show.clone(), shutdown.clone()).await {
+                    if let Some(api) = crate::show::start(auth_pool_show, Arc::clone(&accounts), &opts.config_path, shutdown.clone()).await {
                         let alerts = Arc::clone(&api.alerts);
                         host.provide(
                             "core",
@@ -278,7 +283,6 @@ impl App {
                         );
                         host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(crate::modcaps::AlertButtonsForModules(Arc::clone(&api.alerts))))));
                         host.provide("core", relay_core::caps::ALERT_EVENTS, Arc::new(relay_core::caps::AlertEventsCap(Arc::new(crate::modcaps::AlertEventsForModules(Arc::clone(&api.alerts))))));
-                        host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(crate::modcaps::TallyForModules(Arc::clone(&api.tally))))));
                         host.provide("core", relay_core::caps::PANELS, Arc::new(relay_core::caps::PanelsCap(Arc::new(crate::show::PanelsForModules(Arc::clone(&api.panels))))));
                         // ProPresenter, while it is on: the lyrics a panel may pick, a panel's own timer thresholds, an alert on the stage display.
                         let offers = host.clone();
@@ -296,8 +300,7 @@ impl App {
                         }));
                         crate::tagacts::provide_show(&host, &api);
                         show_api = Some(Arc::clone(&api));
-                        // With captions here too, `/stream` is the captions' (it hands the alert feed on).
-                        routes = routes.merge(crate::show::routes_with(api, !opts.rust_captions));
+                        routes = routes.merge(crate::show::routes(api));
                     }
                 }
                 let audio_channels = audio_api.as_ref().map(|a| Arc::clone(&a.channels));
@@ -324,6 +327,9 @@ impl App {
                                 host: Some(host.clone()),
                             });
                             crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                            let feed = Arc::clone(&tally);
+                            api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
+                            captions_stream = true;
                             // The engine here is the one capturing, so booth-off and "No sound?" read it even while the app is behind.
                             {
                                 let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
@@ -395,6 +401,7 @@ impl App {
                         Err(e) => tracing::error!("the Network page cannot be served: {e}"),
                     }
                 }
+                feed_alerts = show_api;
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone() });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
@@ -404,6 +411,9 @@ impl App {
                 }
             }
             Err(e) => tracing::error!("accounts are served by the app behind this server, not by it: {e}"),
+        }
+        if !captions_stream {
+            routes = routes.merge(crate::tally::routes(tally, feed_alerts, upstream.clone()));
         }
         let mut listener_prefixes = plan.listener_prefixes.clone();
         listener_prefixes.extend(registry.listener_prefixes());

@@ -558,9 +558,8 @@ pub type PressHook = dyn Fn(Pressing) -> BoxFuture<'static, Value> + Send + Sync
 
 pub struct BoardPress(pub Box<PressHook>);
 
-/// `Arc<TallyCap>`: the shared tally (`app/tally.py`): which cameras are on program and preview. Provided by the server while it runs the show
-/// (`--rust-show`), which also answers `/stream?stream=tally`; without it a module that asks gets `None` and publishes nothing, as the app's own
-/// tally keeps the screens.
+/// `Arc<TallyCap>`: the shared tally (`app/tally.py`): which cameras are on program and preview. Provided by the server, which also answers
+/// `/stream?stream=tally`.
 pub const TALLY: &str = "core.tally";
 
 pub struct TallyCap(pub Arc<dyn TallyBoard>);
