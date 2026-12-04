@@ -66,7 +66,8 @@ Running only the tests for your area is not enough. Before each push:
 .venv/bin/python tests/run_all.py
 ```
 
-It runs the files several at a time and ends with a line per failing file; exit 0 means it is safe to push.
+It runs the files several at a time and ends with a line per failing file; exit 0 means those files and clippy passed.
+It does not run `cargo test`, so for a change under `native/` also run the tests in "Rust tests".
 It also runs `cargo clippy --locked --all-targets --workspace -- -D warnings` in `native/` (one Cargo workspace for all the Rust,
 `docs/rust-server.md`), because CI fails on any warning and the Rust tests alone do not lint; run the same command while you work on a crate.
 It first builds the Rust audio bus core (`tools/build_bus_wheel.py --if-stale`, the `relay_bus` wheel the app imports),
@@ -124,6 +125,7 @@ Every change under `native/` keeps its tests current and uses the Rust tools, no
   (where the time goes), `cargo hack check --each-feature` (once a crate has feature flags).
 - **Clippy.** `cargo clippy --locked --all-targets --workspace -- -D warnings`, as in "Run the whole suite".
 
-`tests/run_all.py` and CI run `cargo test`, clippy, cargo-audit and cargo-deny; everything else here is local only and run by
+CI runs `cargo test`, clippy, cargo-audit and cargo-deny. Locally, `tests/run_all.py` runs clippy and `tests/run_security.py`
+runs cargo-deny; everything else here is run by
 hand, so say in the pull request which you ran. Install the tools with `cargo install --locked <name>` (`flamegraph` for
 cargo-flamegraph; `rustup toolchain install nightly` and `rustup +nightly component add miri rust-src` for fuzz and Miri). This Mac's cargo mirror does not resolve: use a temporary `native/.cargo/config.toml` and never commit it.
