@@ -10,7 +10,7 @@ Run these and make them pass **before** declaring a task done — do not reason
 about correctness, check it.
 
 ```bash
-make verify        # SwiftFormat --lint + SwiftLint --strict (read-only gate; what CI runs)
+make verify        # SwiftFormat --lint + SwiftLint --strict (read-only gate; no CI runs it, so run it yourself)
 make fix           # auto-format + auto-fix lint — run this before committing
 ```
 
@@ -23,7 +23,8 @@ xcodebuild test  -scheme RelayCrew-Dev \
   -destination 'platform=iOS Simulator,name=iPhone 16' | xcbeautify
 ```
 
-- Tests use **Swift Testing** (`import Testing`, `@Test`, `#expect`) — not XCTest.
+- Unit tests use **Swift Testing** (`import Testing`, `@Test`, `#expect`); UI tests in
+  `RelayCrewUITests/` use XCTest.
 - For **UI/SwiftUI** work, a green build + a run on the simulator is the
   verification, not a unit test. If you have XcodeBuildMCP available, prefer it
   for build/test/run-sim and **screenshots** to confirm the UI visually.
@@ -54,7 +55,7 @@ setup, and non-Claude tools can simply ignore it.
 
 ## Schemes & configuration
 
-Three schemes, each driven by its own `.xcconfig` in `Config/<Env>/` (bundle id,
+Three schemes, each driven by its own `.xcconfig` in `RelayCrew/Config/<Env>/` (bundle id,
 app name, env values change automatically — never hardcode them):
 
 | Scheme | Configuration |
@@ -62,9 +63,6 @@ app name, env values change automatically — never hardcode them):
 | `RelayCrew-Dev` | `Debug-Dev` |
 | `RelayCrew-Staging` | `Debug-Staging` |
 | `RelayCrew-Prod` | `Release-Prod` |
-
-After `make new-app`, the scheme prefix follows the new app name (`MyApp-Dev`, …);
-substitute it in the commands above.
 
 ## Conventions & guardrails (the important ones inline)
 
@@ -97,7 +95,7 @@ worked example of a full feature: [`docs/SAMPLE_FEATURE.md`](docs/SAMPLE_FEATURE
 ## Do not
 
 - **Do not add a Swift Package / third-party dependency without asking.** This
-  template prefers first-party Apple frameworks (URLSession over Alamofire,
+  project prefers first-party Apple frameworks (URLSession over Alamofire,
   AsyncImage over Kingfisher, …).
 - **Do not trust training memory for Apple APIs.** Verify signatures and
   availability against current docs (the project targets the latest SDK); if you
