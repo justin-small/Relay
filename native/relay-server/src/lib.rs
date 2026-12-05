@@ -22,6 +22,7 @@ pub mod connections_routes;
 pub mod network_routes;
 pub mod captions;
 pub mod gate;
+pub mod gearcap;
 pub mod harden;
 pub mod helperhub;
 pub mod modcaps;

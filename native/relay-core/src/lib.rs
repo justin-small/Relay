@@ -7,6 +7,7 @@
 pub mod access;
 pub mod caps;
 pub mod gate;
+pub mod gear;
 pub mod schedules;
 pub mod timewin;
 pub mod lanes;

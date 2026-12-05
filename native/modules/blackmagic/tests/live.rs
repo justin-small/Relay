@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use fake::*;
-use relay_core::caps::{GearFeed, GEAR_BLACKMAGIC};
+use relay_core::caps::{GearFeed, GearRename, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX};
 use relay_core::net::Net;
 use relay_core::{HealthState, Module};
 use relay_module_blackmagic::atem::{self as p, AtemClient};
@@ -244,7 +244,19 @@ async fn a_videohub_routes_labels_and_locks() {
     assert!(until(4.0, || c.read(|w| w.state.notice == relay_module_blackmagic::videohub::REFUSED)).await, "a refusal is a sentence, not the router's words");
     assert!(c.send_text(&relay_module_blackmagic::videohub::lock_text(0, true)));
     assert!(until(4.0, || c.read(|w| w.state.locks.get(&0).is_some_and(|l| l == "O"))).await, "a lock Relay takes");
+    // A rename on the Network page reaches the router's own label.
+    hub.state().nak = false;
+    let rename = r.host.using::<GearRename>(&format!("{GEAR_RENAME_PREFIX}blackmagic")).expect("offered while on");
+    assert!((rename.can)("hub:vin2") && (rename.can)("hub:vout0"));
+    assert!(!(rename.can)("hub:in1") && !(rename.can)("other:vin0"), "only a Videohub's own ports");
+    (rename.rename)("hub:vin2", "  Slides   PC ").unwrap();
+    assert!(until(4.0, || c.read(|w| w.state.input_labels[&2] == "Slides PC")).await, "the input was renamed");
+    (rename.rename)("hub:vout0", "Lobby").unwrap();
+    assert!(until(4.0, || c.read(|w| w.state.output_labels[&0] == "Lobby")).await, "the output was renamed");
+    assert!((rename.rename)("hub:vin9", "x").is_err(), "a port that does not exist");
+    assert!((rename.rename)("hub:vin0", "  ").is_err(), "an empty name");
     r.stop().await;
+    assert!(r.host.using::<GearRename>(&format!("{GEAR_RENAME_PREFIX}blackmagic")).is_none(), "taken back with the module");
 }
 
 // ----------------------------------------------------------------------------------------------------------------------- a device that moved

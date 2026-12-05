@@ -149,7 +149,9 @@ async fn five() -> Five {
         wait_for("every desk connects", || d.driver.connected()).await;
     }
     wait_for("names read", || s.desk("x").unwrap().mirror.strip("in1").is_some_and(|i| i.name.as_deref() == Some("Lead")) && s.desk("av").unwrap().mirror.strip("in1").is_some_and(|i| i.name.is_some())).await;
-    s.report().await;
+    // What core would record from the feed.
+    let channels: Vec<Value> = s.gear_list()["channels"].as_array().unwrap().iter().flat_map(|g| g["items"].as_array().cloned().unwrap_or_default()).collect();
+    *lock(&r.routes.reported) = channels;
     Five { fah, fya, fsq, fx, r }
 }
 
@@ -170,6 +172,9 @@ async fn desks_are_gear_and_channels() {
     assert_eq!(got["devices"][3], json!({"ip": "127.0.0.1", "name": "Chapel", "kind": "mixer", "model": "Behringer X32", "tags": ["Audio mixer"]}));
     let x = got["channels"].as_array().unwrap().iter().find(|c| c["within"] == json!("x:")).expect("the X32's channels");
     assert!(x["items"].as_array().unwrap().iter().any(|i| i["key"] == json!("x:in1") && i["direction"] == json!("source") && i["number"] == json!(1) && i["gear_name"] == json!("Lead")));
+    // The group names the desk's own gear; four desks at one address are not one box, so none claims the address.
+    assert_eq!((&x["key"], &x["name"], &x["kind"], &x["model"]), (&json!("mixer:x"), &json!("Chapel"), &json!("mixer"), &json!("Behringer X32")));
+    assert!(x.get("device").is_none());
     f.fah.close();
     f.fya.wire.close();
     f.fsq.wire.close();

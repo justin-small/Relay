@@ -176,7 +176,24 @@ impl Ctx {
         let Some(channels) = &self.n.channels else { return Ok(()) };
         for group in got["channels"].as_array().into_iter().flatten() {
             let Some(items) = group["items"].as_array() else { continue };
-            let gid = group["key"].as_str().and_then(|k| known.get(k).copied());
+            // A group naming gear that no ports group did (a sound desk) makes that gear, joined to the box at its `device` address. A name that
+            // cannot be gear leaves the group unrecorded, so what its channels already point at is kept.
+            let gid = match group["key"].as_str() {
+                None => None,
+                Some(key) => match known.get(key) {
+                    Some(id) => Some(*id),
+                    None => {
+                        let mut keys = vec![key.to_owned()];
+                        keys.extend(netmap::clean_device(&group["device"]).iter().flat_map(netmap::device_keys));
+                        let text = |k: &str| group[k].as_str().unwrap_or("");
+                        match self.n.gear.adopt(&keys, text("name"), text("kind"), text("model"), true).await {
+                            Ok(g) => Some(g.id),
+                            Err(Error::Refused(_)) => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                },
+            };
             let within = group["within"].as_str().or(group["key"].as_str().map(|_| "")).unwrap_or("");
             // A group with its gear's key and no prefix holds that device's channels, whose keys start with its id.
             let within = match (within, group["key"].as_str().and_then(|k| k.split_once(':'))) {

@@ -704,7 +704,7 @@ pub const GEAR_UNIFI: &str = "gear.unifi";
 pub const GEAR_BLACKMAGIC: &str = "gear.blackmagic";
 
 /// `Arc<GearFeed>` provided as `gear.obs` and `gear.propresenter` while those modules are on: the computers they control, for the network map
-/// (`{"devices": [...]}`).
+/// (`{"devices": [...]}`). OBS adds the scenes of each connected computer as channels (`"channels": [{"within": "<id>:", "items": [...]}]`).
 pub const GEAR_OBS: &str = "gear.obs";
 pub const GEAR_PROPRESENTER: &str = "gear.propresenter";
 
@@ -880,7 +880,8 @@ pub struct TalkbackLines {
 
 // ------------------------------------------------------------------------------------------------------------ Audio Mixers (#676)
 /// `Arc<GearFeed>` provided as `gear.audio_mixers` while the Audio Mixers module is on: its desks for the network map and each connected desk's inputs
-/// (audio sources) and mixes (audio destinations) as core channels (`{"devices": [...], "channels": [{"within": "<desk id>:", "items": [...]}]}`).
+/// (audio sources) and mixes (audio destinations) as core channels on the desk's own gear (`{"devices": [...], "channels": [{"key": "mixer:<desk id>",
+/// "name", "kind", "model", "device"?, "within": "<desk id>:", "items": [...]}]}`).
 pub const GEAR_AUDIO_MIXERS: &str = "gear.audio_mixers";
 
 /// `Arc<NoSoundSteps>` provided as `nosound.audio_mixers`: the sound desk step of the "No sound?" walk (is the desk channel that feeds Relay muted).

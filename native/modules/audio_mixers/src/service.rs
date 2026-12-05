@@ -1,7 +1,7 @@
 //! The Audio Mixers service (`service.py`): every desk the operator set up, its mirror and driver, and what the rest of Relay asks of them.
 //!
 //! * **Gear, channels and names.** Each desk's inputs are audio source channels and its mixes audio destination channels, offered through `gear.audio_mixers`
-//!   and reported to core's routes, so the Planning Center board and the Network page see them. A rename on the Network page goes to the desk
+//!   and recorded by core on the desk's own gear, so the Planning Center board and the Network page see them. A rename on the Network page goes to the desk
 //!   (`gear.rename.audio_mixers`) when its protocol takes names.
 //! * **Routes.** A mix is a destination that mixes several inputs, each at its own send level (`core.routes`, [`RouteProvider`]).
 //! * **Watchdog.** The operator saves a baseline (names, the mutes they tick, the scene). When the desk drifts from it without Relay doing it, one chosen person
@@ -63,7 +63,6 @@ pub struct Service {
     desks: Mutex<Vec<Arc<Desk>>>,
     version: watch::Sender<u64>,
     running: AtomicBool,
-    gear: Mutex<Option<JoinHandle<()>>>,
     watcher: Mutex<Option<JoinHandle<()>>>,
     reloading: tokio::sync::Mutex<()>,
     me: Weak<Service>,
@@ -80,7 +79,6 @@ impl Service {
             desks: Mutex::new(Vec::new()),
             version: watch::channel(0).0,
             running: AtomicBool::new(false),
-            gear: Mutex::new(None),
             watcher: Mutex::new(None),
             reloading: tokio::sync::Mutex::new(()),
             me: me.clone(),
@@ -116,10 +114,8 @@ impl Service {
         for d in &desks {
             d.driver.stop().await;
         }
-        for t in [&self.gear, &self.watcher] {
-            if let Some(t) = lock(t).take() {
-                t.abort();
-            }
+        if let Some(t) = lock(&self.watcher).take() {
+            t.abort();
         }
         self.bump();
     }
@@ -165,14 +161,10 @@ impl Service {
         }
         *lock(&self.desks) = out;
         self.bump();
-        self.gear_soon();
     }
 
     fn changed(self: &Arc<Self>, what: &str) {
         self.bump();
-        if matches!(what, "name" | "link") {
-            self.gear_soon();
-        }
         if matches!(what, "name" | "mute" | "scene" | "link") {
             self.watch_soon();
         }
@@ -233,46 +225,12 @@ impl Service {
     }
 
     // -- gear, channels and names ---------------------------------------------------------------------------------------
-    fn gear_soon(self: &Arc<Self>) {
-        let mut task = lock(&self.gear);
-        if task.as_ref().is_some_and(|t| !t.is_finished()) || tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        let me = Arc::clone(self);
-        let wait = self.tuning.gear_delay;
-        *task = Some(tokio::spawn(async move {
-            tokio::time::sleep(wait).await; // names arrive in a burst on connect: report once
-            me.report().await;
-        }));
-    }
-
-    /// Tell core what channels the desks have now: `{key, kind, direction, gear_name}`, none for a desk Relay cannot hear (what it has does not turn missing).
-    pub async fn report(&self) {
-        let Some(routes) = self.host.using::<RoutesCap>(ROUTES) else { return };
-        routes.0.report(KEY, self.channels()).await;
-    }
-
-    fn channels(&self) -> Vec<Value> {
-        let mut out = Vec::new();
-        for d in self.desks() {
-            if d.cfg.host.is_empty() || !d.driver.connected() {
-                continue;
-            }
-            for s in &d.mirror.read().strips {
-                let Some((kind, _)) = parse_strip(&s.key) else { continue };
-                if matches!(kind, "in" | "mix") {
-                    let direction = if kind == "in" { "source" } else { "destination" };
-                    out.push(json!({"key": format!("{}:{}", d.id(), s.key), "kind": "audio", "direction": direction, "gear_name": s.name.clone().unwrap_or_else(|| default_name(&s.key))}));
-                }
-            }
-        }
-        out
-    }
-
-    /// The `gear.audio_mixers` feed: the desks as boxes for the network map and each connected desk's channels.
+    /// The `gear.audio_mixers` feed: the desks as boxes for the network map and each connected desk's channels, on the desk's own gear (`mixer:<id>`).
+    /// A desk Relay cannot hear says nothing about its channels, so they do not turn missing.
     pub fn gear_list(&self) -> Value {
         let (mut devices, mut chans) = (Vec::new(), Vec::new());
-        for d in self.desks() {
+        let desks = self.desks();
+        for d in &desks {
             if d.cfg.host.is_empty() {
                 continue;
             }
@@ -285,7 +243,7 @@ impl Service {
             dev.insert("kind".into(), json!("mixer"));
             dev.insert("model".into(), json!(d.mirror.model.label));
             dev.insert("tags".into(), json!(["Audio mixer"]));
-            devices.push(Value::Object(dev));
+            devices.push(Value::Object(dev.clone()));
             if !d.driver.connected() {
                 continue;
             }
@@ -302,7 +260,13 @@ impl Service {
                     })
                 })
                 .collect();
-            chans.push(json!({"within": format!("{}:", d.id()), "items": items}));
+            let mut group = json!({"key": format!("mixer:{}", d.id()), "name": d.cfg.name, "kind": "mixer", "model": d.mirror.model.label,
+                                   "within": format!("{}:", d.id()), "items": items});
+            // Two desks at one address are two boxes, not one: only a desk alone at its address is the box there.
+            if desks.iter().filter(|o| o.cfg.host == d.cfg.host).count() == 1 {
+                group["device"] = Value::Object(dev);
+            }
+            chans.push(group);
         }
         json!({"devices": devices, "channels": chans})
     }

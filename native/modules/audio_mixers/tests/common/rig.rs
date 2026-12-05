@@ -163,7 +163,6 @@ pub fn tuning() -> Tuning {
         pace: Duration::from_millis(1),
         watch_settle: Duration::from_millis(50),
         relay_grace: Duration::from_millis(100),
-        gear_delay: Duration::from_millis(20),
         ahnet_renew: Duration::from_secs(5),
         ahnet_retry: Duration::from_millis(100),
     }

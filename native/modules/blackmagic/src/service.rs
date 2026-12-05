@@ -11,14 +11,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
 use relay_core::caps::{ChannelsCap, InterfacesCap, TallyCap, CHANNELS, INTERFACES, TALLY};
 use relay_core::future::BoxFuture;
+use relay_core::gear::{Gear, GearCap, GearResult, GEAR};
+use relay_core::routes::{ReadSource, RouteProvider, Routes, RoutesCap, WantedSource, ROUTES};
 use relay_core::Host;
 use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::atem::{self, AtemClient, OnChange};
+use crate::book::{self, Book};
 use crate::drawings;
 use crate::hyperdeck::{self, DeckWire};
-use crate::settings::{self, clean_config, clean_settings, kind_tag, version_text, DRAWINGS};
+use crate::settings::{self, clean_config, clean_label, clean_settings,kind_tag, version_text, DRAWINGS};
 use crate::textlink::TextLink;
 use crate::timing::{mono, Timing};
 use crate::videohub::{self, HubWire};
@@ -143,6 +146,10 @@ pub struct Service {
     watch: Mutex<Option<JoinHandle<()>>>,
     gate: tokio::sync::Mutex<()>,
     finder: Mutex<Option<Finder>>,
+    /// What core holds about the devices; `None` until core has answered, and always without the gear capability.
+    book: Mutex<Option<Arc<Book>>>,
+    /// One read or change of core's records (and of the settings they move out of) at a time.
+    book_gate: tokio::sync::Mutex<()>,
     me: Weak<Service>,
 }
 
@@ -159,6 +166,8 @@ impl Service {
             watch: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             finder: Mutex::new(None),
+            book: Mutex::default(),
+            book_gate: tokio::sync::Mutex::new(()),
             me: me.clone(),
         })
     }
@@ -205,18 +214,128 @@ impl Service {
         clean_settings(&self.host.settings(KEY).unwrap_or(Value::Null))
     }
 
-    /// The devices in rack order, each with its place in the list.
+    // -- what core holds ------------------------------------------------------------------------------------------------------------
+    /// Core's gear, when the server offers it.
+    pub fn gear(&self) -> Option<Arc<dyn Gear>> {
+        self.host.using::<GearCap>(GEAR).map(|c| Arc::clone(&c.0))
+    }
+
+    fn routes_cap(&self) -> Option<Arc<dyn Routes>> {
+        self.host.using::<RoutesCap>(ROUTES).map(|c| Arc::clone(&c.0))
+    }
+
+    fn book(&self) -> Option<Arc<Book>> {
+        lock(&self.book).clone()
+    }
+
+    /// Core's routes, when the presets and routes of a Videohub are kept there.
+    pub fn core_routes(&self) -> Option<Arc<dyn Routes>> {
+        self.routes_cap().filter(|_| self.book().is_some_and(|b| b.presets_here))
+    }
+
+    /// Ask core again what it holds, moving anything still in `config.json` there first. The last answer stays while core cannot.
+    pub async fn reload(&self) {
+        let Some(gear) = self.gear() else { return };
+        let _one = self.book_gate.lock().await;
+        if let Err(e) = self.read_core(&gear).await {
+            tracing::debug!("Blackmagic: core's records were not read: {e:?}");
+        }
+    }
+
+    /// With `book_gate` held.
+    async fn read_core(&self, gear: &Arc<dyn Gear>) -> GearResult<()> {
+        let routes = self.routes_cap();
+        let raw = self.host.settings(KEY).unwrap_or(Value::Null);
+        if let Some(block) = book::migrate(gear.as_ref(), routes.as_ref(), &raw, &clean_settings(&raw)).await? {
+            if self.host.replace_settings(KEY, &clean_config(&block)).is_err() {
+                tracing::warn!("Blackmagic: what moved to core could not be cleared from the settings");
+            }
+        }
+        let held = book::read(gear.as_ref(), routes.as_ref(), &self.saved()).await?;
+        *lock(&self.book) = Some(Arc::new(held));
+        Ok(())
+    }
+
+    /// Save the devices. A device's name, model, drawing and place go to its gear, and with `reorder` so does its place in the list. `false` when the
+    /// settings could not be written.
+    pub async fn store(&self, items: &[Value], reorder: bool) -> bool {
+        let Some(gear) = self.gear() else { return self.save(items) };
+        let _one = self.book_gate.lock().await;
+        let id = |d: &Value| d["id"].as_str().unwrap_or("").to_owned();
+        let kept: BTreeSet<String> = items.iter().map(id).collect();
+        let gone: Vec<String> = self.saved()["devices"].as_array().into_iter().flatten().map(id).filter(|d| !kept.contains(d)).collect();
+        let written: GearResult<()> = async {
+            for (i, dev) in items.iter().enumerate() {
+                book::write(gear.as_ref(), dev, reorder.then_some(i as i64)).await?;
+            }
+            for device in &gone {
+                gear.forget_key(&book::gear_key(device)).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if written.is_err() {
+            return self.save(items); // without the database the identity stays in config
+        }
+        let routes_here = self.routes_cap().is_some();
+        let stored: Vec<Value> = items
+            .iter()
+            .map(|d| {
+                let mut d = d.clone();
+                if let Some(o) = d.as_object_mut() {
+                    for k in settings::IDENTITY {
+                        o.remove(k);
+                    }
+                    o.remove("notes");
+                    if routes_here {
+                        o.remove("presets");
+                    }
+                }
+                d
+            })
+            .collect();
+        if !self.save(&stored) {
+            return false;
+        }
+        if let Err(e) = self.read_core(&gear).await {
+            tracing::debug!("Blackmagic: core's records were not read: {e:?}");
+        }
+        true
+    }
+
+    /// The devices in rack order, each with its place in the list and, once core has answered, what core holds for it.
     pub fn devices_cfg(&self) -> Vec<Value> {
+        let book = self.book();
         let mut out = self.saved()["devices"].as_array().cloned().unwrap_or_default();
         for (i, d) in out.iter_mut().enumerate() {
             d["position"] = json!(i);
             d["gear_id"] = Value::Null;
+            let Some(held) = book.as_ref().and_then(|b| b.devices.get(d["id"].as_str().unwrap_or(""))) else { continue };
+            d["name"] = json!(held.item.name);
+            d["model"] = json!(held.item.model);
+            d["drawing"] = json!(held.item.drawing);
+            d["place"] = json!(held.item.place);
+            d["position"] = json!(held.item.position);
+            d["gear_id"] = json!(held.item.id);
+            d["notes"] = json!(held.notes);
         }
+        out.sort_by_key(|d| d["position"].as_i64()); // stable: the settings' order where core's is the same
         out
     }
 
     pub fn cables(&self) -> Vec<Value> {
+        if let Some(book) = self.book() {
+            return book.cables.clone();
+        }
         self.saved()["cables"].as_array().cloned().unwrap_or_default().into_iter().map(|c| json!({"id": c["id"], "ref": "", "a": c["a"], "b": c["b"], "by": "operator", "reported": false, "note": ""})).collect()
+    }
+
+    /// A Videohub's presets as the page lists them.
+    fn presets(&self, cfg: &Value) -> Vec<Value> {
+        if let Some(book) = self.book().filter(|b| b.presets_here) {
+            return book.devices.get(cfg["id"].as_str().unwrap_or("")).map(|h| h.presets.clone()).unwrap_or_default();
+        }
+        cfg["presets"].as_array().into_iter().flatten().map(|p| json!({"id": p["id"], "name": p["name"]})).collect()
     }
 
     /// Save the devices (and the cables that still join two of them). `false` when the settings could not be written.
@@ -304,6 +423,10 @@ impl Service {
     // -- life -----------------------------------------------------------------------------------------------------------------------
     pub async fn start(&self) {
         *lock(&self.running) = true;
+        self.reload().await;
+        if let Some(routes) = self.routes_cap() {
+            routes.register(KEY, Arc::new(HubRoutes(self.me.clone())));
+        }
         self.open_all();
         let mut channel_watch = lock(&self.channel_watch);
         if channel_watch.is_none() {
@@ -313,6 +436,7 @@ impl Service {
                 loop {
                     let Some(s) = me.upgrade() else { break };
                     s.read_channel_refs().await;
+                    s.reload().await; // a name or note changed on the Network page
                     drop(s);
                     tokio::time::sleep(poll).await;
                 }
@@ -335,6 +459,9 @@ impl Service {
 
     pub async fn stop(&self) {
         *lock(&self.running) = false;
+        if let Some(routes) = self.routes_cap() {
+            routes.withdraw(KEY);
+        }
         let watch = lock(&self.watch).take();
         if let Some(w) = watch {
             w.abort();
@@ -513,7 +640,7 @@ impl Service {
             }
         }
         if changed {
-            self.save(&items);
+            self.store(&items, false).await;
             self.sync().await;
             for (id, text) in moved {
                 if let Some(d) = self.device_by_id(&id) {
@@ -558,7 +685,7 @@ impl Service {
             "hyperdeck" => out["hyperdeck"] = json!({}),
             _ => {
                 out["videohub"] = json!({});
-                out["presets"] = json!(cfg["presets"].as_array().into_iter().flatten().map(|p| json!({"id": p["id"], "name": p["name"]})).collect::<Vec<_>>());
+                out["presets"] = json!(self.presets(cfg));
             }
         }
         let Some(dev) = dev.filter(|d| d.connected()) else { return faced(out) };
@@ -587,8 +714,8 @@ impl Service {
         faced(out)
     }
 
-    /// What a gear feed carries: the devices for the network map, and the connectors and video channels of each connected one. This module does not use
-    /// core's gear registry, so none of it names a gear id.
+    /// What a gear feed carries: the devices for the network map, and the connectors and video channels of each connected one. Core finds each one's gear
+    /// by its key, so none of it names a gear id.
     pub fn gear_list(&self) -> Value {
         let mut devices = Vec::new();
         let (mut ports, mut channels) = (Vec::new(), Vec::new());
@@ -669,6 +796,35 @@ impl Service {
         dev.hub().filter(|c| c.connected()).cloned()
     }
 
+    /// The connected Videohub and port a channel end `<device id>:vin<n>` or `:vout<n>` names.
+    fn labelled(&self, key: &str) -> Option<(Arc<Hub>, &'static str, i64)> {
+        let (id, tail) = key.rsplit_once(':')?;
+        let (kind, n) = match tail.strip_prefix("vin") {
+            Some(n) => ("input", n),
+            None => ("output", tail.strip_prefix("vout")?),
+        };
+        let device = self.device_by_id(id)?;
+        Some((self.hub(&device)?, kind, n.parse().ok()?))
+    }
+
+    /// Whether a rename of this channel on the Network page can be sent to its device.
+    pub fn can_rename(&self, key: &str) -> bool {
+        self.labelled(key).is_some()
+    }
+
+    /// Give a Videohub port its new label (a rename on the Network page).
+    pub fn rename(&self, key: &str, name: &str) -> Result<(), String> {
+        const GONE: &str = "The Videohub is not connected, so its label was not changed.";
+        let Some((hub, kind, n)) = self.labelled(key) else { return Err(GONE.to_owned()) };
+        let label = clean_label(&json!(name));
+        let ports = hub.read(|w| if kind == "input" { w.state.inputs } else { w.state.outputs });
+        if label.is_empty() || !(0..ports).contains(&n) {
+            return Err("The Videohub has no such port, or the name is empty.".to_owned());
+        }
+        let sent = videohub::labels_text(kind, &std::collections::BTreeMap::from([(n, label)])).is_some_and(|t| hub.send_text(&t));
+        if sent { Ok(()) } else { Err(GONE.to_owned()) }
+    }
+
     /// Send routes the router would take; leave out any output another control surface holds. `(sent, left out)`
     pub fn route(&self, dev: &Device, pairs: &std::collections::BTreeMap<i64, i64>) -> (usize, usize) {
         let Some(c) = self.hub(dev) else { return (0, pairs.len()) };
@@ -690,6 +846,68 @@ impl Service {
             }
             None => (0, 0),
         }
+    }
+}
+
+/// What core's routes ask of this module (#544): a Videohub output takes one input.
+struct HubRoutes(Weak<Service>);
+
+struct Output {
+    service: Arc<Service>,
+    device: Arc<Device>,
+    hub: Arc<Hub>,
+    number: i64,
+}
+
+impl HubRoutes {
+    /// The connected hub of a channel end `<device id>:vout<n>`.
+    fn output(&self, end: &Value) -> Option<Output> {
+        let service = self.0.upgrade()?;
+        let (id, tail) = end["key"].as_str()?.rsplit_once(':')?;
+        let number = tail.strip_prefix("vout")?.parse().ok()?;
+        let device = service.device_by_id(id)?;
+        let hub = service.hub(&device)?;
+        Some(Output { service, device, hub, number })
+    }
+}
+
+impl RouteProvider for HubRoutes {
+    fn exclusive(&self) -> bool {
+        true
+    }
+
+    fn gain(&self) -> bool {
+        false
+    }
+
+    fn permission(&self) -> Option<String> {
+        Some("blackmagic.control".to_owned())
+    }
+
+    fn apply<'a>(&'a self, end: &'a Value, wanted: &'a [WantedSource]) -> BoxFuture<'a, String> {
+        Box::pin(async move {
+            let Some(Output { service, device, hub, number: n }) = self.output(end) else { return "The Videohub is not connected.".to_owned() };
+            if wanted.is_empty() {
+                return "A Videohub always shows an input, so it is left as it is.".to_owned();
+            }
+            let prefix = format!("{}:vin", device.id());
+            let input = wanted.iter().flat_map(|w| &w.ends).filter(|e| e["provider"] == json!(KEY)).find_map(|e| e["key"].as_str()?.strip_prefix(&prefix)?.parse::<i64>().ok());
+            let Some(input) = input else { return "That source is not an input of this Videohub.".to_owned() };
+            if !hub.read(|w| w.can_route(n)) {
+                return "Another control surface has locked that output.".to_owned();
+            }
+            let (sent, _) = service.route(&device,&std::collections::BTreeMap::from([(n, input)]));
+            if sent == 0 { "The Videohub did not take that route.".to_owned() } else { String::new() }
+        })
+    }
+
+    fn read<'a>(&'a self, end: &'a Value) -> BoxFuture<'a, Option<Vec<ReadSource>>> {
+        Box::pin(async move {
+            let Output { device, hub, number: n, .. } = self.output(end)?;
+            let id = device.id();
+            let (ready, input) = hub.read(|w| (!w.state.routing.is_empty(), w.state.routing.get(&n).copied()));
+            ready.then(|| input.map(|i| ReadSource { provider: None, key: book::input_key(&id, i), gain_db: None }).into_iter().collect())
+        })
     }
 }
 

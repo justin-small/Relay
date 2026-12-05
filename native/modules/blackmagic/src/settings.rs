@@ -2,8 +2,8 @@
 //! switch, and the cables between connectors Relay cannot see. Nothing is secret. An existing `config.json` loads unchanged: a setting from before #386
 //! (`{"host", "port"}`) is the first switcher, and a device saved before #432 has no kind and is a switcher.
 //!
-//! This module keeps a device's name, model, drawing, place, connector notes, cables and Videohub presets in `config.json`. The Python app moved them to
-//! core's gear, ports, cables and routes tables; this module does not read them back from there.
+//! A device's name, model, drawing, place, connector notes, cables and Videohub presets are core's gear, ports, cables and routes, as in Python
+//! (`book.rs`). `config.json` holds them only without core (no database), until they move.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -36,7 +36,7 @@ pub const DRAWINGS: [(&str, &str); 6] = [
     ("hyperdeck-studio", "HyperDeck Studio"),
     ("videohub", "Videohub"),
 ];
-/// What identifies a device to the people looking at it; core's gear holds these in Python, `config.json` here.
+/// What identifies a device to the people looking at it; core's gear holds these.
 pub const IDENTITY: [&str; 4] = ["name", "model", "drawing", "place"];
 
 pub fn kind_name(kind: &str) -> &'static str {

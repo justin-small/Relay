@@ -327,11 +327,10 @@ positions: [...]}`), and the rundown turns it into the older position-to-mics sh
 
 ## Lighting cues from another module
 
-A module that wants to fire a lighting cue (a ProPresenter slide tag, a schedule) never imports `lighting`. It calls
-core's `app.modules.fire_cue(cue_id, request=None, *, by_name=False, source="")`, which asks for the capability `lighting.cues` that the lighting module
-provides in `attach()` (see [Reaching another module](#reaching-another-module)). The answer is `{"ok": True}` or `{"ok": False, "error": "..."}` (lighting off, the cue is not
-on a cue page, or the program did not answer). With no `request`, a `source` ("a ProPresenter slide tag") is recorded as a system audit entry saying where the press came
-from, and `by_name=True` takes the cue's name on its page. Only a cue the operator put on a page can be fired this way, never the
+A module that wants to fire a lighting cue (a ProPresenter slide tag, a schedule) never depends on `lighting`. The
+lighting module provides a `TagAction` as `tag.action.<tag>` while it is on (`relay_core::caps::TAG_ACTION`, see
+[Reaching another module](#reaching-another-module)); the answer is a sentence, `Ok` or `Err` (lighting off, the cue is not
+on a cue page, or the program did not answer). Only a cue the operator put on a page can be fired this way, never the
 controller's whole list, and a press is sent once: a dropped connection is reported, never retried, because the cue
 may already have happened. A new lighting program is a `Backend` (`app/modules/lighting/backend.py`) registered in
 `BACKENDS`; it gets cue pages, permissions and the audit trail from the module.
@@ -464,9 +463,10 @@ an address key on two devices of your own that are not one box. Refs are `gear:r
 
 **Names.** The gear's name is what Relay shows. It follows what the source reports until an operator names it
 (`gear.rename`); after that it stays, and nothing is sent to the device. Show the core name, never a copy of your own.
-Blackmagic keeps a device's connection settings (address, port, kind, tally, presets, cables) in its own config and its name,
+Blackmagic keeps a device's connection settings (address, port, kind, tally) in its own config and its name,
 model, drawing and place on gear (`blackmagic:<id>`); the rack-or-shelf place is "in a rack" or "in a room outside any rack",
-and the list order is the gear's `position`.
+and the list order is the gear's `position`. A module reaches gear, port notes and cables through the `core.gear` capability
+(`relay_core::gear::GearCap`, provided by `relay-server`).
 
 **The network map.** It stores what it merges as gear on every fresh read (Dante boxes from mDNS discovery are gear of kind
 `dante`, keyed `dante:<host name>` too). A closet on the Network page is a rack inside a core place of the same name. Names, notes
@@ -972,10 +972,9 @@ Publishing episode's times through the Planning Center client (`channels`, `epis
 needs a scope that can write: `youtube.force-ssl` through relay-cloud, `youtube` with a church's own device-flow app.
 Refusals are looked up in `schedule.WORDS`, never an exception's text.
 
-**Scenes from another module.** A module that wants to switch a video scene (a ProPresenter slide tag) never imports
-`obs`: it calls core's `app.modules.switch_scene(name, source="...")`, which asks for `obs.scenes`, provided by the OBS
-module while it is on. Every connected OBS computer that has a scene of that name (any case)
-switches; the answer is `{"ok": True}` or `{"ok": False, "error": "..."}`. When an operator maps scenes to camera
+**Scenes from another module.** A module that wants to switch a video scene (a ProPresenter slide tag) never depends on
+`obs`: the OBS module provides a `TagAction` as `tag.action.obs` while it is on. Every connected OBS computer that has a
+scene of that name (any case) switches; the answer is a sentence, `Ok` or `Err`. When an operator maps scenes to camera
 numbers, the OBS module also publishes into core's tally (`app/tally.py`) as `obs_<computer id>`.
 
 ## Signing in to another service
@@ -1263,12 +1262,12 @@ One pattern for a module to give core or another module something, and for them 
 shared-concepts epic #521). Nothing imports a module: not core, and not another module.
 
 ```rust
-// In the module that has the thing, in attach(); the registry takes it back when the module is switched off:
-host.provide("mixer", "lighting.cues", cues);
+// In the module that has the thing, in start(); stop() takes it back with host.withdraw_all(id):
+host.provide("obs", "tag.action.obs", Arc::new(TagAction(switch)));
 
-// Anywhere that wants it, at the moment it needs it (not in attach(), so it does not matter which module came on
+// Anywhere that wants it, at the moment it needs it (not when starting, so it does not matter which module came on
 // first). None while the provider is off:
-let Some(cues) = host.using::<LightingCues>("lighting.cues") else { return off() };
+let Some(action) = host.using::<TagAction>("tag.action.obs") else { return off() };
 ```
 
 A capability is an `Arc<T>` whose type lives in `relay-core` (`caps.rs`), so neither side names the other. A name is
@@ -1279,33 +1278,21 @@ Other names offered today include `crew.notify` (crew: `(message, user ids)` sen
 read; the audio mixers' watchdog uses it), `plan.rundown_now` (Planning Center: the rundown with each mic's channel and
 person) and `gear.<id>` / `routes.<id>` (below).
 
-To hear about something instead of asking for it, `host.listen(owner, topic, fn)` in `attach()`; the provider calls
+To hear about something instead of asking for it, `host.listen(owner, topic, fn)`; the provider calls
 `host.announce(topic, arg)`. Planning Center announces `plan.changed` when the
-followed plans change (the crew's people matching and the ProPresenter link listen); neither imports it.
+followed plans change (the crew's people matching and the ProPresenter link listen); neither depends on it.
 
-A provider offers a function (`lighting.cues`), a small object (`ndi` is a dict of functions) or a namespace
-(`signage.content`). It never has to offer a whole package: offer what an asker needs. The names Relay's own modules
-provide:
+A provider offers only what an asker needs. Each name, who provides it and its type are documented on the name's
+constant in `relay-core` (most in `caps.rs`; also `gear.rs`, `routes.rs`, `remote.rs`, `screens.rs`, `lanes.rs`,
+`ndi.rs`), which is the list to read. For gear: `gear.<module id>` is the module's feed (`GearFeed`) and
+`gear.rename.<module id>` (`GearRename`) sends a Network page rename to the gear itself (Audio Mixers desks and
+Videohub labels); a module without it is "Rename in Relay only".
 
-| Name | Provided by | What it is |
-| --- | --- | --- |
-| `lighting.cues` | lighting | `async (cue, request, *, by_name, source) -> {"ok", "error"}`; core's `fire_cue` calls it |
-| `obs.scenes` | obs | `async (name, *, source) -> {"ok", "error"}`; core's `switch_scene` calls it |
-| `reaper.recording` | reaper | `async (command, value, *, source) -> {"ok", "error"}`; core's `control_recording` calls it |
-| `gear.<module id>` | blackmagic | `{"can_rename": fn(key) -> bool, "rename": fn(key, name)}` for the channel ends a module can rename on its gear (core's rename flow, #543: a Videohub label goes to the router; a module without it is "Rename in Relay only"); `rename` raises ValueError when the gear refuses |
-| `ndi` | ndi | `{"sources", "subscribe", "register_output"}`; core's `ndi_sources`, `ndi_subscribe`, `ndi_register_output` call them |
-| `screen_pages.<query>` | lighting, obs | `async (request) -> response or None`; `/screen` asks each |
-| `plan.label`, `plan.starts_at` | planning_center | today's plan title; when the next service starts (core's `plan_label()` and `service_starts_at()`) |
-| `plan.service_types` | planning_center | the service types a panel may show or control |
-| `plan.api` | planning_center | the client code (`client_from`, `connected`, `PlanningCenterError`, `operator_message`) |
-| `plan.follower`, `plan.feed`, `plan.control`, `plan.rundown_now` | planning_center | the followed plans, the Service feed, LIVE control and today's rundown |
-| `propresenter.follower`, `propresenter.api` | propresenter | the connection and its helpers (`configured`) |
-| `propresenter.feed_extra` | propresenter | adds the plan item ProPresenter has up to the Service feed |
-| `signage.content` | signage | a namespace: `store`, `media`, `live`, `takeover`, `schedule`, `sources` |
-| `signage.source.<kind>` | planning_center, signage_web | a kind of playlist item: a dict of `label`, `resolve`, `describe`, `choices` (signage's `sources.py`) |
-| `signage.layer.tag` | propresenter | the schedule's "tag" layer: `(screen, now) -> {"playlist_id", "why"} or None` |
-| `dante.routing` | dante | `() -> [device, ...]`: each Dante device as last scanned (`name`, `ips`, `reachable`, `transmit`, `subscriptions`); read-only, the signal map joins a patch list to it |
-| `unifi.service` | unifi | who is on the network (the crew's Wi-Fi check-in) |
+**The gear feed.** A `GearFeed` answers `{"devices", "ports", "channels"}`, read every few seconds. A `channels` group
+holds one device's channels: `within` is the prefix of their keys, so channels of that prefix it no longer lists are
+marked missing and no other device's are touched. A device that is not answering sends no group. A group's `key` is the
+gear the channels are on; core makes that gear if no `ports` group did, from the group's `name`, `kind`, `model` and
+`device` (the network address, only when the address is that one box's).
 
 **Copes with it being off.** `using()` is None while a module is off, and a module that works with another (it names it
 in `uses`) says what it does then: shows nothing, refuses with a sentence, or waits. Do not keep what `using()` returned

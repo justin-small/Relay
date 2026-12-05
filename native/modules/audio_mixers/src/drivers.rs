@@ -53,8 +53,6 @@ pub struct Tuning {
     pub watch_settle: Duration,
     /// After Relay recalls a scene, its changes are expected for this long.
     pub relay_grace: Duration,
-    /// Names arrive in a burst on connect: tell core once.
-    pub gear_delay: Duration,
     /// The AH-Net session is renewed this often, and a lost one tried again after `ahnet_retry`.
     pub ahnet_renew: Duration,
     pub ahnet_retry: Duration,
@@ -71,7 +69,6 @@ impl Default for Tuning {
             pace: Duration::from_millis(20),
             watch_settle: Duration::from_secs(8),
             relay_grace: Duration::from_secs(15),
-            gear_delay: Duration::from_secs(1),
             ahnet_renew: Duration::from_secs_f64(ah::AHNET_RENEW_S),
             ahnet_retry: Duration::from_secs(10),
         }

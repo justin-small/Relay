@@ -32,9 +32,6 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use crate::proto::{Connection, ObsError, OnEvent, EVENTS, METERS};
 use crate::settings::{caption_lines, text, CAPTION_LINE, SOURCE_LANGUAGE};
 
-/// Called when this computer's scenes may have changed: the service tells core the channels again.
-pub type Reporter = Arc<dyn Fn() + Send + Sync>;
-
 pub const MAX_INPUTS: usize = 64;
 pub const CAPTION_QUEUE: usize = 20;
 pub const PREVIEW_WIDTH: u32 = 480;
@@ -257,7 +254,6 @@ pub struct Machine {
     /// The scene screen: whether it is on, and its key.
     screen: Mutex<(bool, String)>,
     host: Host,
-    report: Reporter,
     timing: Timing,
     me: Weak<Machine>,
     base: Instant,
@@ -270,14 +266,13 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn new(host: Host, cfg: &Value, password: String, timing: Timing, report: Reporter) -> Arc<Self> {
+    pub fn new(host: Host, cfg: &Value, password: String, timing: Timing) -> Arc<Self> {
         let screen = (cfg["screen_on"] == Value::Bool(true), cfg["key"].as_str().unwrap_or("").to_owned());
         Arc::new_cyclic(|me| Self {
             cfg: Cfg::from(cfg),
             password,
             screen: Mutex::new(screen),
             host,
-            report,
             timing,
             me: me.clone(),
             base: Instant::now(),
@@ -467,7 +462,6 @@ impl Machine {
             st.program = d["currentProgramSceneName"].as_str().unwrap_or("").to_owned();
             st.preview_scene = d["currentPreviewSceneName"].as_str().unwrap_or("").to_owned();
         }
-        (self.report)();
         Ok(())
     }
 

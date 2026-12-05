@@ -87,6 +87,11 @@ struct Site {
 }
 
 async fn site(tag: &str) -> Site {
+    site_with(tag, Arc::new(Mutex::new(devices())), false).await
+}
+
+/// A site whose module reports whatever `feed` holds, with core's channels when `channels` is set.
+async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
     let dir = std::env::temp_dir().join(format!("relay-network-{tag}-{}-{:x}", std::process::id(), rand::random::<u32>()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.json");
@@ -98,7 +103,7 @@ async fn site(tag: &str) -> Site {
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), config.clone());
     let host = Host::new(relay_core::Shutdown::new());
-    host.provide("fakegear", "gear.fakegear", Arc::new(GearFeed(Box::new(|| Some(devices())))));
+    host.provide("fakegear", "gear.fakegear", Arc::new(GearFeed(Box::new(move || Some(feed.lock().unwrap().clone())))));
     let renamed: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let heard = Arc::clone(&renamed);
     host.provide("fakegear", "gear.rename.fakegear", Arc::new(GearRename {
@@ -119,7 +124,7 @@ async fn site(tag: &str) -> Site {
         gear: Arc::new(relay_show::gear::Registry::new(pool.clone())),
         places: relay_show::screens::Screens::new(pool.clone()),
         settings: Arc::clone(&settings),
-        channels: None,
+        channels: channels.then(|| relay_audio::Channels::new(pool.clone())),
         discovery: false,
         serving: Arc::default(),
     });
@@ -429,4 +434,30 @@ async fn a_sync_records_this_computers_hardware_ports() {
     for key in hardware {
         assert!(have.contains(&key), "{key} in {have:?}");
     }
+}
+
+/// Two sound desks as a module reports them: each channel group names its own gear and limits itself to its own keys.
+#[tokio::test]
+async fn a_channel_group_makes_its_gear_and_one_silent_device_leaves_the_others_alone() {
+    let desk = |id: &str, ip: &str| {
+        json!({"key": format!("mixer:{id}"), "name": format!("Desk {id}"), "kind": "mixer", "model": "X32", "within": format!("{id}:"), "device": {"ip": ip},
+               "items": [{"key": format!("{id}:in1"), "kind": "audio", "direction": "source", "number": 1, "gear_name": format!("{id} lead")}]})
+    };
+    let feed = Arc::new(Mutex::new(json!({"channels": [desk("a", "10.9.0.20"), desk("b", "10.9.0.21")]})));
+    let s = site_with("desks", Arc::clone(&feed), true).await;
+    let pool = s.auth.pool().clone();
+    let (gear, channels) = (relay_show::gear::Registry::new(pool.clone()), relay_audio::Channels::new(pool));
+    s.sync.sync_gear().await;
+    let a = gear.by_key("mixer:a").await.unwrap().expect("desk a is gear");
+    assert_eq!(gear.by_key("ip:10.9.0.20").await.unwrap().map(|g| g.id), Some(a.id), "joined to the box at its address");
+    let b = gear.by_key("mixer:b").await.unwrap().expect("desk b is gear");
+    assert_ne!(a.id, b.id);
+
+    // Desk b stops answering: it says nothing, and desk a's report leaves b's channels as they were.
+    *feed.lock().unwrap() = json!({"channels": [desk("a", "10.9.0.20")]});
+    s.sync.sync_gear().await;
+    let list = channels.listing("audio").await.unwrap();
+    let ends: Vec<_> = list.iter().flat_map(|c| &c.ends).map(|e| (e.key.clone(), e.gear, e.missing)).collect();
+    assert!(ends.contains(&("a:in1".to_owned(), Some(a.id), false)), "{ends:?}");
+    assert!(ends.contains(&("b:in1".to_owned(), Some(b.id), false)), "{ends:?}");
 }

@@ -102,8 +102,10 @@ pub(crate) fn database_path() -> PathBuf {
 }
 
 /// What modules are handed through `Host` (#660): the database, the screens, the app folder and the addresses this machine is reached at.
-fn provide_core(host: &relay_core::Host, pool: &sqlx::SqlitePool, opts: &Options) {
+fn provide_core(host: &relay_core::Host, pool: &sqlx::SqlitePool, gear: &Arc<relay_show::gear::Registry>, opts: &Options) {
     use relay_core::screens::{AppDir, LinksCap, ScreensCap, APP_DIR, DB, LINKS, SCREENS};
+    let cap = crate::gearcap::CoreGear { gear: Arc::clone(gear), places: relay_show::screens::Screens::new(pool.clone()) };
+    host.provide("core", relay_core::gear::GEAR, Arc::new(relay_core::gear::GearCap(Arc::new(cap))));
     host.provide("core", DB, Arc::new(pool.clone()));
     host.provide("core", relay_core::caps::INTERFACES, Arc::new(crate::modcaps::interfaces_for_modules()));
     // Teams and positions Planning Center lists, kept in `directory_items` (#525); it reads them again when the followed plans change.
@@ -215,7 +217,9 @@ impl App {
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
-                provide_core(&host, &auth_pool, &opts);
+                // One registry for the Network page and the modules, so "one change to gear at a time" holds across both.
+                let gear_registry = Arc::new(relay_show::gear::Registry::new(auth_pool.clone()));
+                provide_core(&host, &auth_pool, &gear_registry, &opts);
                 host.provide("core", crate::settings_routes::MODULE_VIEWS, Arc::new(crate::settings_routes::ModuleViews(Arc::clone(&registry))));
                 host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
                 let mut audio_api = None;
@@ -352,7 +356,7 @@ impl App {
                                 acc: Arc::clone(&accounts),
                                 host: host.clone(),
                                 modules: Arc::clone(&registry),
-                                gear: Arc::new(relay_show::gear::Registry::new(core_pool.clone())),
+                                gear: Arc::clone(&gear_registry),
                                 places: relay_show::screens::Screens::new(core_pool),
                                 settings: Arc::new(relay_config::Settings::new(&opts.config_path)),
                                 channels,

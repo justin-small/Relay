@@ -99,7 +99,9 @@ pub struct Gear {
     pub named: bool,
     pub kind: String,
     pub model: String,
+    pub drawing: String,
     pub notes: String,
+    pub place_id: Option<i64>,
     pub rack_id: Option<i64>,
     pub position: i64,
 }
@@ -112,7 +114,9 @@ impl Gear {
             named: r.get::<i64, _>("named") != 0,
             kind: r.get("kind"),
             model: r.get("model"),
+            drawing: r.get("drawing"),
             notes: r.get("notes"),
+            place_id: r.get("place_id"),
             rack_id: r.get("rack_id"),
             position: r.get("position"),
         }
@@ -391,6 +395,56 @@ impl Registry {
 
     pub async fn by_key(&self, key: &str) -> Result<Option<Gear>> {
         Ok(sqlx::query("select g.* from gear g join gear_keys k on k.gear_id = g.id where k.key = ?").bind(key).fetch_optional(&self.pool).await?.as_ref().map(Gear::read))
+    }
+
+    pub async fn by_id(&self, gid: i64) -> Result<Option<Gear>> {
+        let mut conn = self.pool.acquire().await?;
+        gear_by_id(&mut conn, gid).await
+    }
+
+    pub async fn keys_of(&self, gid: i64) -> Result<Vec<String>> {
+        let rows = sqlx::query("select key from gear_keys where gear_id = ? order by key").bind(gid).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(|r| r.get("key")).collect())
+    }
+
+    /// An older feature dropped this id (a device was deleted); the gear stays.
+    pub async fn forget_key(&self, key: &str) -> Result<()> {
+        sqlx::query("delete from gear_keys where key = ?").bind(key).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// What a module knows about its own box. An empty `model` keeps the one held; `drawing` is always written.
+    pub async fn set_details(&self, gid: i64, kind: &str, model: &str, drawing: &str) -> Result<()> {
+        let done = sqlx::query("update gear set kind = ?1, model = case when ?2 = '' then model else ?2 end, drawing = ?3 where id = ?4")
+            .bind(kind.chars().take(20).collect::<String>())
+            .bind(model.chars().take(NAME_MAX).collect::<String>())
+            .bind(drawing.chars().take(40).collect::<String>())
+            .bind(gid)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(Error::Refused("no_gear"));
+        }
+        Ok(())
+    }
+
+    /// Out of any rack, and straight in `place` (or in none).
+    pub async fn set_place(&self, gid: i64, place: Option<i64>) -> Result<()> {
+        let done = sqlx::query("update gear set place_id = ?, rack_id = null where id = ?").bind(place).bind(gid).execute(&self.pool).await?;
+        if done.rows_affected() == 0 {
+            return Err(Error::Refused("no_gear"));
+        }
+        Ok(())
+    }
+
+    /// The position after the last gear in this rack, or outside any rack with `None`.
+    pub async fn next_position(&self, rack: Option<i64>) -> Result<i64> {
+        Ok(sqlx::query("select coalesce(max(position), -1) + 1 n from gear where rack_id is ?").bind(rack).fetch_one(&self.pool).await?.get("n"))
+    }
+
+    pub async fn set_position(&self, gid: i64, position: i64) -> Result<()> {
+        sqlx::query("update gear set position = ? where id = ?").bind(position.max(0)).bind(gid).execute(&self.pool).await?;
+        Ok(())
     }
 
     /// Every gear record by every key it has.

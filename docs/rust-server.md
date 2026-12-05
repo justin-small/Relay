@@ -649,18 +649,17 @@ cleaned as Python does (`machines`, and `passwords` as one sealed JSON string), 
 `core.alert_buttons` (the operator's alert buttons, while alerts run here), `core.hub` (the caption hub, whose line sink sends captions), `core.tally`
 (the server's shared tally, #754), and `Host::record`, an audit entry with nobody signed in behind it. The listener
 puts each request's client address in `relay_core::access::Peer`, which the scene screen limits by. The captions engine now announces `stream.started` and
-`stream.stopped` to the Rust modules as well as to the app, and OBS provides `tag.action.obs` and `core.routes` channels (each scene is a video source).
+`stream.stopped` to the Rust modules as well as to the app, and OBS provides `tag.action.obs` and `gear.obs`, whose channels are each connected computer's
+scenes (video sources).
 
 **What changed and why.**
 
 - **The scene screen is `/obs/screen?obs=<computer>&key=<key>`**, not `/screen?obs=...`: the server does not own `/screen`, which Python serves and which
   calls the Python module's hook. A tablet's old link keeps working only while the app's OBS module is on. The admin page gets the new link from its route.
 - "The stream stopped by itself" says how long ago, not the clock time: the module has no zone to format it in.
-- The scenes core lists are every computer's, from the last time it answered in this run; after a restart with a computer off, its scenes show as missing
-  until it connects.
+- Core records the scenes of the computers that answer; one that is off keeps the scenes core already has, not marked missing.
 
-**Not here.** `gear.obs` (the network map marking the computers as running OBS). Tally and the
-`/screen` hook, above. Not run against a real OBS from this Mac; the fake is a real WebSocket server that speaks the handshake, the requests and the events
+**Not here.** Tally and the `/screen` hook, above. Not run against a real OBS from this Mac; the fake is a real WebSocket server that speaks the handshake, the requests and the events
 the Python tests' scenarios use, and those scenarios are ported onto it.
 
 ### Dante (#674)
@@ -751,17 +750,16 @@ and its permissions are Python's, unchanged.
 **What core now offers modules**: the name `gear.blackmagic` (`relay_core::caps::GEAR_BLACKMAGIC`), a `GearFeed` provided while the module is on: its devices for the network
 map, and the connectors and video channels of each connected one. A switcher's tally goes to `core.tally` when a server holds it.
 
-**Settings kept where Python moves them from.** Python keeps a device's name, model, drawing and place on core's gear, its connector notes on ports, its cables as core
-cables and a Videohub's presets as core routes. The Rust server has none of those registries, so it keeps all of them in `config.json` in the form Python reads
-before it moves them (the same one Python reads when its database is down): a Python app started on the same folder moves them over by itself, and a device the
-Rust server saved reads the same in both. A cable's id is a short string, not a number.
+**What core keeps (#665).** As in Python, a device's name, model, drawing, place and order are core gear (`blackmagic:<id>`), a connector note is that gear's port
+note, a cable is a core cable and a Videohub's presets are core salvos scoped `blackmagic:<id>`; `config.json` keeps what is needed to reach a device. The module
+reaches them through `core.gear` (`relay_core::gear`) and `core.routes`, and registers its Videohub outputs as route destinations (`book.rs`, `service.rs`). Without
+those capabilities, or while the database is down, everything stays in `config.json` and moves to core the next time core answers. What a Rust release from before
+this saved in `config.json` moves the same way: a typed name replaces the gear's, a default name ("Switcher 2") does not, and a note is kept only where the
+connector has none. The order set on the page in such a release is not kept; the gear's order wins.
 
 **What changed and why.**
 
-- **Gear ports and channels name no gear id** (`gear` is `null`): core's gear registry is Python's. The page's route editor (`relayUI.routeEditor`) reads core routes
-  by gear id, so while the Rust server runs it shows nothing; the page's own routing table and the `videohub/route` route work as before.
-- **No core routes.** `routes.blackmagic` (a core route is applied to a Videohub output) and the rename flow's `gear.blackmagic` hooks are Python's; the Rust server has
-  no routes or rename flow yet. A route from the page is sent straight to the router.
+- **A rename on the Network page** of a Videohub channel goes to the router's own label (`gear.rename.blackmagic`).
 - **The subnet probe** takes the /24 of each address; Python used the prefix length when it was longer (a /28 stayed a /28). `core.interfaces` carries no prefix length.
 
 **Not run against real gear from this Mac.** The fakes are real sockets on loopback: an ATEM that answers the hello, dumps its state with the second packet first,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use fake::{rig, until, JPEG};
-use relay_core::caps::{STREAM_STARTED, STREAM_STOPPED, TAG_ACTION, TagAction};
+use relay_core::caps::{GearFeed, GEAR_OBS, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION, TagAction};
 use relay_core::HealthState;
 use relay_module_obs::proto::METERS;
 use relay_module_obs::routes::test_machine;
@@ -65,6 +65,10 @@ async fn follows_obs_switches_scenes_and_judges_health() {
     let m = r.machine();
     assert!(until(6.0, || m.is_connected()).await);
     assert_eq!(m.scenes(), ["Walk-in", "Worship", "Message"], "OBS's own order");
+    // The scenes go on the gear feed, limited to this computer's own keys.
+    let feed = r.host.using::<GearFeed>(GEAR_OBS).expect("offered while on");
+    let group = (feed.0)().expect("a feed")["channels"][0].clone();
+    assert_eq!((group["within"].clone(), group["items"].as_array().map(Vec::len)), (json!("m1:"), Some(3)), "{group}");
     assert_eq!(m.health().0, "idle");
     let e = r.board.streams.lock().unwrap().get("obs_m1").cloned().expect("published");
     assert_eq!((e.label.as_str(), e.on_air, e.health.as_str()), ("Stream PC", Some(false), "idle"));
