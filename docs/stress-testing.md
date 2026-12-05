@@ -43,6 +43,12 @@ path printed.
 - Threads or open files that rise on every module cycle are listeners that do not close.
 - The load generator shares the machine with the server, so absolute requests per second are a floor, not a limit. Compare
   runs on the same machine before and after a change.
+- On macOS, `sse` can report dropped viewers that are `ECONNRESET` while connecting. The system keeps at most
+  `kern.ipc.somaxconn` (128) connections waiting to be accepted, whatever the server asks for, and resets the rest; the
+  500 viewers all connect within a few hundredths of a second. The server accepts on a thread of its own, which halves
+  the losses but cannot rule them out (500 viewers, 20 runs on one Mac: median 38 lost, against 160 before). The count
+  varies widely from run to run, so compare many runs, alternating the builds. Connects spread 0.5 ms apart all succeed,
+  and real viewers retry.
 
 ## Not covered
 

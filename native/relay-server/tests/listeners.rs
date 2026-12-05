@@ -525,6 +525,24 @@ async fn a_path_nothing_serves_is_a_404() {
     r.server.close();
 }
 
+// ------------------------------------------------------------------------------------------------ a burst of connections
+
+/// The test's runtime has one thread, and the connects below hold it: only an accept loop on its own thread can take them.
+/// There are more than macOS keeps waiting (`kern.ipc.somaxconn`, 128), which it resets past that.
+#[tokio::test]
+async fn connections_are_accepted_while_the_serving_runtime_is_busy() {
+    let r = start().await;
+    let held: Vec<_> = (0..300)
+        .map(|i| {
+            std::net::TcpStream::connect_timeout(&r.viewer, std::time::Duration::from_secs(2))
+                .unwrap_or_else(|e| panic!("connection {i} was not accepted: {e}"))
+        })
+        .collect();
+    assert_eq!(get(r.viewer, false, "/hello", &[]).await.status, 200);
+    drop(held);
+    r.server.close();
+}
+
 // ------------------------------------------------------------------------------------------------ moving a listener
 
 #[tokio::test]
