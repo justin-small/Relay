@@ -19,12 +19,13 @@ use std::time::{Duration, Instant};
 
 use relay_bus::fake::{signal, DeviceSpec, FakeBackend};
 use relay_bus::{Backend, Engine, ProbeHub, StreamState, TapOptions};
-use relay_bus_cpal::{list_devices as cpal_devices, ChangeSignal, CpalBackend, DeviceWatcher};
+use relay_bus_cpal::{list_devices as cpal_devices, ChangeSignal, CpalBackend, DeviceInfo, DeviceWatcher};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::channels::{Channels, Fut};
 use crate::error::Result;
+use crate::fresh::Fresh;
 use crate::normalize::{engine_config, first_setup, needs_setup, normalize, Pick, DEFAULT_LATENCY_MS, LANES};
 use crate::routing::{Provider, ReadItem, Routing, Wanted};
 
@@ -107,6 +108,8 @@ pub struct AudioBus {
     pub routing: Arc<Routing>,
     state: Mutex<State>,
     cache: Mutex<Cache>,
+    /// The system's sound cards, listed at most once in [`MAX_AGE`].
+    cards: Fresh<Vec<DeviceInfo>>,
     routes_gen: AtomicU64,
     changed: watch::Sender<u64>,
     stop: Arc<AtomicBool>,
@@ -209,6 +212,7 @@ impl AudioBus {
             routing: routing.clone(),
             state: Mutex::new(State { config: json!({"lanes": [], "outputs": [], "matrix": []}), running: false, patches: HashMap::new(), modules: BTreeMap::new(), external: json!({})}),
             cache: Mutex::new(Cache { key: u64::MAX, at: None, routes: Vec::new() }),
+            cards: Fresh::default(),
             routes_gen: AtomicU64::new(0),
             changed,
             stop,
@@ -557,13 +561,15 @@ impl AudioBus {
 
     // -- the sound cards ------------------------------------------------------------------------------------------
     /// The sound cards that take input (`inputs: true`) or give output, as the Audio bus page lists them.
-    pub fn devices(&self, inputs: bool) -> Vec<Value> {
+    pub async fn devices(&self, inputs: bool) -> Vec<Value> {
         if let Some(f) = &self.fake {
             let _ = f;
             let names = if inputs { ["default", "Fake Mic"] } else { ["default", "Fake Speaker"] };
             return names.iter().enumerate().map(|(i, n)| json!({"index": i, "name": n, "label": n, "channels": 2, "default": i == 0})).collect();
         }
-        cpal_devices()
+        self.cards
+            .get(MAX_AGE, cpal_devices)
+            .await
             .into_iter()
             .filter(|d| if inputs { d.inputs > 0 } else { d.outputs > 0 })
             .enumerate()
@@ -579,6 +585,7 @@ impl AudioBus {
     pub async fn report_input_channels(&self) {
         let found: Vec<Value> = self
             .devices(true)
+            .await
             .iter()
             .flat_map(|d| {
                 let label = d["label"].as_str().unwrap_or("").to_owned();

@@ -111,8 +111,7 @@ fn labelled(ctx: &Ctx, devices: Vec<Value>) -> Vec<Value> {
 async fn devices(State(ctx): St, conn: Ext, headers: HeaderMap) -> Response {
     may!(ctx, conn, headers, "session.view");
     let live = ctx.api.captions.running();
-    let bus = Arc::clone(&ctx.bus);
-    let found = tokio::task::spawn_blocking(move || bus.devices(true)).await.unwrap_or_default();
+    let found = ctx.bus.devices(true).await;
     Json(json!({"devices": labelled(&ctx, found), "full_rescan": !live, "note": live.then_some(RESCAN_LIVE_NOTE)})).into_response()
 }
 

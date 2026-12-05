@@ -12,6 +12,7 @@
 pub mod bus;
 pub mod channels;
 pub mod error;
+pub mod fresh;
 pub mod metering;
 pub mod mixreport;
 pub mod normalize;

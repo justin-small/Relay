@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import multiprocessing
 import os
 import random
 import re
@@ -37,6 +38,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -447,39 +449,67 @@ ADMIN_ROUTES = ["/api/admin/state", "/api/admin/status", "/api/admin/audiobus", 
                 "/api/admin/modules", "/api/admin/devices", "/api/admin/urls"]
 
 
+async def _http_workers(cookies: dict, workers: int, stop: float) -> tuple[dict, dict]:
+    """One load process's share of the workers. Each worker has its own clients: one shared pool costs more the more
+    requests wait on it, which is the load generator slowing down, not Relay (#784)."""
+    lat: dict[str, list[float]] = {}
+    errs: dict[str, int] = {}
+    tls = httpx.create_ssl_context(verify=False)  # nosec B501 - local Relay, self-signed certificate; made once, not per client
+
+    async def worker() -> None:
+        async with httpx.AsyncClient(base_url=VIEWER, timeout=30) as viewer, \
+                httpx.AsyncClient(base_url=ADMIN, verify=tls, cookies=cookies, timeout=30) as admin:
+            while time.time() < stop:
+                on_admin = random.random() < 0.4
+                path = random.choice(ADMIN_ROUTES if on_admin else VIEWER_ROUTES)
+                t = time.perf_counter()
+                try:
+                    r = await (admin if on_admin else viewer).get(path)
+                    ok = r.status_code < 400
+                except httpx.HTTPError:
+                    ok = False
+                lat.setdefault(path, []).append((time.perf_counter() - t) * 1000)
+                if not ok:
+                    errs[path] = errs.get(path, 0) + 1
+
+    await asyncio.gather(*(worker() for _ in range(workers)))
+    return lat, errs
+
+
+def _http_process(cookies: dict, workers: int, stop: float) -> tuple[dict, dict]:
+    return asyncio.run(_http_workers(cookies, workers, stop))
+
+
 async def scenario_http(server: Server, seconds: float, steps: list[int]) -> dict:
     out: dict = {"steps": []}
-    async with Canary(server) as canary, server.viewer() as viewer, server.admin() as admin:
-        for workers in steps:
-            lat: dict[str, list[float]] = {}
-            errs: dict[str, int] = {}
-            stop = time.time() + seconds
-            mark = canary.mark()
-
-            async def worker() -> None:
-                while time.time() < stop:
-                    on_admin = random.random() < 0.4
-                    path = random.choice(ADMIN_ROUTES if on_admin else VIEWER_ROUTES)
-                    t = time.perf_counter()
-                    try:
-                        r = await (admin if on_admin else viewer).get(path)
-                        ok = r.status_code < 400
-                    except httpx.HTTPError:
-                        ok = False
-                    lat.setdefault(path, []).append((time.perf_counter() - t) * 1000)
-                    if not ok:
-                        errs[path] = errs.get(path, 0) + 1
-
-            await asyncio.gather(*(worker() for _ in range(workers)))
-            total = sum(len(v) for v in lat.values())
-            step = {"workers": workers, "rps": round(total / seconds), "errors": sum(errs.values()),
-                    "canary": canary.since(mark), "routes": {p: summarize(v) | {"errors": errs.get(p, 0)} for p, v in lat.items()}}
-            out["steps"].append(step)
-            table(f"http, {workers} workers: {step['rps']} requests/s, {step['errors']} errors, canary p99 {step['canary']['p99']} ms",
-                  ["route", "n", "p50", "p95", "p99", "max", "errors"],
-                  sorted(([p, s["n"], s["p50"], s["p95"], s["p99"], s["max"], s["errors"]] for p, s in step["routes"].items()),
-                         key=lambda r: -r[4])[:8])
-        out["canary"] = canary.result()
+    # One Python process tops out near a thousand requests a second, far below the server, so the workers are spread over
+    # several. "spawn", because this process has threads.
+    procs = max(1, (os.cpu_count() or 2) // 2)
+    loop = asyncio.get_running_loop()
+    with ProcessPoolExecutor(procs, mp_context=multiprocessing.get_context("spawn")) as pool:
+        await asyncio.gather(*(loop.run_in_executor(pool, time.sleep, 0.2) for _ in range(procs)))   # start every process before timing
+        async with Canary(server) as canary:
+            for workers in steps:
+                lat: dict[str, list[float]] = {}
+                errs: dict[str, int] = {}
+                stop = time.time() + seconds
+                mark = canary.mark()
+                shares = [workers // procs + (i < workers % procs) for i in range(procs)]
+                for got, bad in await asyncio.gather(*(loop.run_in_executor(pool, _http_process, server.cookies, n, stop)
+                                                       for n in shares if n)):
+                    for path, ms in got.items():
+                        lat.setdefault(path, []).extend(ms)
+                    for path, n in bad.items():
+                        errs[path] = errs.get(path, 0) + n
+                total = sum(len(v) for v in lat.values())
+                step = {"workers": workers, "rps": round(total / seconds), "errors": sum(errs.values()),
+                        "canary": canary.since(mark), "routes": {p: summarize(v) | {"errors": errs.get(p, 0)} for p, v in lat.items()}}
+                out["steps"].append(step)
+                table(f"http, {workers} workers: {step['rps']} requests/s, {step['errors']} errors, canary p99 {step['canary']['p99']} ms",
+                      ["route", "n", "p50", "p95", "p99", "max", "errors"],
+                      sorted(([p, s["n"], s["p50"], s["p95"], s["p99"], s["max"], s["errors"]] for p, s in step["routes"].items()),
+                             key=lambda r: -r[4])[:8])
+            out["canary"] = canary.result()
     return out
 
 
