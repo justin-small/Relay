@@ -42,7 +42,8 @@ quickcheck! {
     /// A child's name is never longer than a first name and an initial, and never the last name in full.
     fn a_name_is_first_name_and_initial(first: String, last: String) -> bool {
         let n = short_name(&first, &last);
-        n.chars().count() <= 40 + 3 && n.matches(' ').count() <= first.split_whitespace().count().max(1) + 1
+        // A space, a dot, and an initial that is up to three characters in upper case ("ŉ" is "ʼN").
+        n.chars().count() <= 40 + 5 &&n.matches(' ').count() <= first.split_whitespace().count().max(1) + 1
     }
 
     /// An encoded message name is only what a path allows, so it cannot change the address.
