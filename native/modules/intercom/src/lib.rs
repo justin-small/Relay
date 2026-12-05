@@ -1,20 +1,27 @@
 //! Intercom (#237, ported from `app/modules/intercom` in #662): phone intercom for the crew, over a media server Relay runs on this computer.
 //!
 //! This slice is the module's data and its admin routes: channels and members, each person's choices, the production label, the connection log,
-//! signed-in phones with their credentials (a part of a core device), and the module's settings. The phone's socket and presence, the talk leases,
-//! the supervised livekit-server with its signalling proxy and webhook, the watchdog and the live page follow in later slices, and until they do
-//! the Rust server mounts the module only with `RELAY_RUST_INTERCOM` set, so an install that has run Python keeps the whole module in the app.
+//! signed-in phones with their credentials (a part of a core device), the settings, the phone's socket and talk leases, and the media server's
+//! signalling proxy and webhook, the supervised livekit-server, the watchdog and the live page. The Rust server mounts the module only with
+//! `RELAY_RUST_INTERCOM` set, so an install that has run Python keeps the whole module in the app.
 
 #![allow(clippy::result_large_err)]
 
 pub mod arbiter;
 pub mod devices;
+pub mod download;
+pub mod jwt;
+pub mod live;
 pub mod livekit;
 pub mod presence;
 pub mod rooms;
 pub mod routes;
+pub mod rtcproxy;
 pub mod settings;
 pub mod store;
+pub mod supervisor;
+pub mod watchdog;
+pub mod webhook;
 
 use std::sync::{Arc, OnceLock};
 
@@ -81,9 +88,43 @@ pub struct Ctx {
     pub live: Arc<std::sync::Mutex<Option<Arc<presence::Presence>>>>,
     /// The talk channels as `gear.intercom` offers them, read again after each change to a channel.
     pub gear: Arc<std::sync::Mutex<Option<Value>>>,
+    /// The media server's keeper, while the module is on.
+    pub server: Arc<std::sync::Mutex<Option<Arc<supervisor::Supervisor>>>>,
+    /// The watchdog, while the module is on.
+    pub watchdog: Arc<std::sync::Mutex<Option<Arc<watchdog::Watchdog>>>>,
+    /// Counts up when something the live page shows changed, which wakes every open stream.
+    pub changed: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The production label, kept for the top bar's pill.
+    pub label: Arc<std::sync::Mutex<String>>,
 }
 
 impl Ctx {
+    pub(crate) fn watchdog(&self) -> Option<Arc<watchdog::Watchdog>> {
+        self.watchdog.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn live(&self) -> Option<Arc<presence::Presence>> {
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Something the live page shows changed: wake the open streams and read the label again.
+    pub(crate) fn bump(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        let pool = self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let (Some(pool), Ok(handle)) = (pool, tokio::runtime::Handle::try_current()) {
+            let kept = Arc::clone(&self.label);
+            handle.spawn(async move {
+                if let Ok(label) = store::production(&pool).await {
+                    *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = label;
+                }
+            });
+        }
+    }
+
+    pub(crate) fn server(&self) -> Option<Arc<supervisor::Supervisor>> {
+        self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
     /// Read the talk channels again for `gear.intercom`.
     pub(crate) async fn gear_changed(&self, pool: &SqlitePool) {
         match store::gear_list(pool).await {
@@ -179,7 +220,7 @@ impl Module for Intercom {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default(), gear: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default(), gear: Arc::default(), server: Arc::default(), watchdog: Arc::default(), changed: Arc::default(), label: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
@@ -235,10 +276,38 @@ impl Module for Intercom {
                 }),
             );
             // The live side: the talk leases, LiveKit's rooms and the phones' sockets.
-            let rooms = rooms::Rooms::build(&host, (*pool).clone(), self.signal_port.get().copied().unwrap_or(livekit::SIGNAL_PORT), self.key_folder.get().cloned().unwrap_or_else(livekit::state_folder));
+            let (port, folder) = (self.signal_port.get().copied().unwrap_or(livekit::SIGNAL_PORT), self.key_folder.get().cloned().unwrap_or_else(livekit::state_folder));
+            let server = supervisor::Supervisor::new(host.clone(), folder.clone(), port, supervisor::Timing::default());
+            // A test keeps its keys in a folder of its own, and must never fetch anything.
+            if self.key_folder.get().is_none() && std::env::var_os("RELAY_LIVEKIT_NO_DOWNLOAD").is_none() {
+                server.fetch_from(download::asset());
+            }
+            let (restart_pool, restart_ctx) = ((*pool).clone(), c.clone());
+            server.on_restart(Arc::new(move || {
+                let (pool, ctx) = (restart_pool.clone(), restart_ctx.clone());
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        if store::note(&pool, "livekit_restarted", None, None, None, &serde_json::json!({})).await.is_err() {
+                            tracing::warn!("intercom: could not log livekit_restarted");
+                        }
+                        ctx.bump();
+                    });
+                }
+            }));
+            server.begin();
+            *c.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&server));
+            let rooms = rooms::Rooms::build(&host, (*pool).clone(), port, folder);
             let arbiter = Arc::new(arbiter::Arbiter::default());
             let live = presence::Presence::new((*pool).clone(), Arc::clone(&rooms), Arc::clone(&arbiter));
             *c.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&live));
+            let heard = c.clone();
+            live.on_change(Arc::new(move || heard.bump()));
+            c.bump(); // the label, for the pill
+            let watchdog = watchdog::Watchdog::new(host.clone(), (*pool).clone());
+            *c.watchdog.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&watchdog));
+            if store::note(&pool, "server_restart", None, None, None, &serde_json::json!({})).await.is_err() {
+                tracing::warn!("intercom: could not log server_restart");
+            }
             // Someone signed out everywhere or was turned off: their phones are signed out of the intercom too.
             let me = Arc::clone(&live);
             host.listen(MANIFEST.id, relay_core::caps::USER_SIGNED_OUT, Arc::new(move |id: &str| {
@@ -265,6 +334,17 @@ impl Module for Intercom {
                 }
             }));
             let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            tasks.push(tokio::spawn(Arc::clone(&watchdog).measure_lag()));
+            let (checked, phones, leases, told) = (Arc::clone(&server), Arc::clone(&live), Arc::clone(&arbiter), c.clone());
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    // No bridge card: the remote intercom, which would offer one, is not on this server yet.
+                    if watchdog.tick(&checked, &phones, &leases, None).await {
+                        told.bump();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs_f64(watchdog::EVERY_S)).await;
+                }
+            }));
             // Talk leases are swept twice a second; armed rooms are watched every 0.3 s and reconciled every 10 s.
             let sweeper = Arc::clone(&arbiter);
             tasks.push(tokio::spawn(async move {
@@ -312,13 +392,58 @@ impl Module for Intercom {
                         live.drop_device(conn.device_id, 1001, "server_stopping");
                     }
                 }
+                let server = c.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                if let Some(server) = server {
+                    server.end().await;
+                }
+                *c.watchdog.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                c.changed.send_modify(|n| *n = n.wrapping_add(1)); // open streams see there is nothing left and end
                 c.host.withdraw_all(MANIFEST.id);
             }
         })
     }
 
+    fn pills(&self) -> Vec<Value> {
+        let Some(c) = self.ctx.get() else { return Vec::new() };
+        let Some(live) = c.live() else { return Vec::new() };
+        let label = c.label.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let text = if label.is_empty() { "INTERCOM LIVE".to_owned() } else { format!("INTERCOM LIVE · {label}") };
+        let mut out = vec![serde_json::json!({"id": "intercom", "text": text, "count": live.count(), "href": "#intercom"})];
+        let cards = c.watchdog().map(|w| w.cards()).unwrap_or_default();
+        let bad: Vec<_> = cards.iter().filter(|card| card.state >= watchdog::Level::Warn).collect();
+        if let Some(first) = bad.first() {
+            let what = if bad.len() == 1 { first.title.to_uppercase() } else { format!("{} PROBLEMS", bad.len()) };
+            out.push(serde_json::json!({"id": "intercom-health", "level": "error", "href": "#intercom", "text": format!("INTERCOM {what}")}));
+        }
+        out
+    }
+
     fn health(&self) -> Health {
-        Health::new(HealthState::Idle, "The intercom's media server is not in the Rust server yet")
+        use supervisor::State;
+        // A watchdog card at warn or error (#276) wins; otherwise LiveKit's own state.
+        if let Some(w) = self.ctx.get().and_then(Ctx::watchdog) {
+            let worst = w.state();
+            if worst >= watchdog::Level::Warn {
+                let said: Vec<String> = w.cards().iter().filter(|c| c.state == worst).map(|c| format!("{}: {}", c.title, c.detail)).collect();
+                let state = if worst == watchdog::Level::Error { HealthState::Error } else { HealthState::Warn };
+                return Health::owned(state, said.join("; "));
+            }
+        }
+        match self.ctx.get().and_then(Ctx::server).map_or(State::Off, |s| s.state()) {
+            State::Running => Health::new(HealthState::Ok, "LiveKit is running"),
+            State::Downloading | State::Starting | State::Restarting => Health::new(HealthState::Warn, "LiveKit is starting"),
+            State::Missing => Health::new(HealthState::Error, "livekit-server is not installed"),
+            State::Error => Health::new(HealthState::Error, "LiveKit could not be started"),
+            State::Off => Health::new(HealthState::Idle, "LiveKit is not running"),
+        }
+    }
+
+    fn network_changed(&self) {
+        // LiveKit reads its address only when it starts: start it again on the port it goes to now.
+        let Some(server) = self.ctx.get().and_then(Ctx::server) else { return };
+        if server.state() != supervisor::State::Off && tokio::runtime::Handle::try_current().is_ok() {
+            tokio::spawn(async move { server.restart().await });
+        }
     }
 }

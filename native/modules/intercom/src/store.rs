@@ -9,7 +9,7 @@ pub const MODES: [&str; 3] = ["preempt", "party", "queue"];
 pub const NAME_MAX: usize = 60;
 pub const EVENTS_KEEP_DAYS: i64 = 30;
 
-const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
+pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
 /// Why a call did not give what the page asked for: a fixed sentence for the page, with its status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,6 +378,14 @@ pub async fn remove_channel(pool: &SqlitePool, id: i64, actor: Option<i64>) -> R
     log_event(&mut tx, "channel_deleted", None, None, None, actor, &json!({"name": name})).await?;
     tx.commit().await?;
     Ok(Some(users))
+}
+
+/// A line in the log that is nobody's: the server starting, LiveKit restarted, an operator's override.
+pub async fn note(pool: &SqlitePool, kind: &str, user_id: Option<i64>, channel_id: Option<i64>, actor_id: Option<i64>, detail: &Value) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    log_event(&mut tx, kind, user_id, None, channel_id, actor_id, detail).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------- the label

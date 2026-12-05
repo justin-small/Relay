@@ -118,9 +118,9 @@ fn seal(secret: &str, secrets: Option<&dyn Secrets>) -> String {
 }
 
 /// Write `file` owner-only, replacing it whole.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = file.with_extension("json.tmp");
+    let tmp = file.with_extension("tmp");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

@@ -15,6 +15,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
+use tokio::sync::broadcast;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::arbiter::{Arbiter, Effects};
@@ -59,6 +60,11 @@ impl Conn {
     pub fn stats(&self) -> Value {
         self.stats.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
+
+    /// Whether the phone came in from away (the remote intercom). Every phone this server serves today is on the local network.
+    pub fn remote(&self) -> bool {
+        false
+    }
 }
 
 /// A phone's receive statistics: numbers in range, else null.
@@ -80,6 +86,8 @@ pub struct Presence {
     token_times: Mutex<HashMap<i64, VecDeque<f64>>>,
     token_logged: Mutex<HashMap<i64, f64>>,
     next: AtomicU64,
+    /// Told when a phone's signalling proxies are to be cut, by device id.
+    cuts: Mutex<HashMap<i64, broadcast::Sender<()>>>,
     start: std::time::Instant,
     /// Told whenever who is connected changes (the live page, the top bar's pill).
     changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -100,6 +108,7 @@ impl Presence {
             token_times: Mutex::default(),
             token_logged: Mutex::default(),
             next: AtomicU64::new(1),
+            cuts: Mutex::default(),
             start: std::time::Instant::now(),
             changed: Mutex::default(),
         });
@@ -137,15 +146,43 @@ impl Presence {
         }
     }
 
+    pub(crate) fn arbiter(&self) -> &Arbiter {
+        &self.arbiter
+    }
+
+    pub(crate) fn rooms(&self) -> &Arc<Rooms> {
+        &self.rooms
+    }
+
+    /// The user a connected phone belongs to.
+    pub fn user_of(&self, device_id: i64) -> Option<i64> {
+        lock(&self.conns).get(&device_id).map(|c| c.user_id)
+    }
+
+    /// Hears when this phone's signalling proxies are to be cut.
+    pub(crate) fn cut_signal(&self, device_id: i64) -> broadcast::Receiver<()> {
+        let mut all = lock(&self.cuts);
+        all.retain(|_, tx| tx.receiver_count() > 0);
+        all.entry(device_id).or_insert_with(|| broadcast::channel(1).0).subscribe()
+    }
+
+    fn cut(&self, device_id: i64) {
+        if let Some(tx) = lock(&self.cuts).remove(&device_id) {
+            tx.send(()).ok();
+        }
+    }
+
     /// Hang up on a phone.
     pub fn drop_device(&self, device_id: i64, code: u16, reason: &'static str) {
+        self.cut(device_id);
         if let Some(conn) = lock(&self.conns).get(&device_id) {
             conn.tx.send(Out::Close(code, reason)).ok();
         }
     }
 
     pub fn drop_user(&self, user_id: i64) {
-        for conn in lock(&self.conns).values().filter(|c| c.user_id == user_id) {
+        for conn in self.connected().iter().filter(|c| c.user_id == user_id) {
+            self.cut(conn.device_id);
             conn.tx.send(Out::Close(CODE_SIGNED_OUT, "signed_out")).ok();
         }
     }
@@ -214,7 +251,7 @@ impl Presence {
     }
 
     // ---------------------------------------------------------------- the socket
-    fn too_many_bad(&self, ip: &str, add: bool) -> bool {
+    pub(crate) fn too_many_bad(&self, ip: &str, add: bool) -> bool {
         let now = self.now();
         let mut all = lock(&self.bad);
         let q = all.entry(ip.to_owned()).or_default();
