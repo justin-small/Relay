@@ -84,8 +84,8 @@ on the schedule (VAPID and aes128gcm on `ring`, byte for byte what Python sent),
 trail, the plan, booth-off and "No sound?", the manifest, service worker, offline page, crew page, join page and a notification's own page. Its tables are
 Python's migrations, applied under the namespace `crew`.
 
-The server mounts it only with `RELAY_RUST_CREW` set. The Python app's own crew module then leaves its pager off (`rust_owns_crew`), so a call time or a
-push is never sent twice. Drop the gate (one line in `relay-server/src/modules.rs`) once the Rust server is the only program.
+The server always serves it. The app behind the server starts none of its modules ([Switches](#packaging-what-a-release-runs-664)), so a call time or a push
+is never sent twice.
 
 What it needed from core, now there:
 
@@ -146,7 +146,7 @@ capabilities (`relay_core::remote`): the intercom offers `intercom.seam` (`seam.
 arbiter with that module's `PhoneHooks`; a remote phone is never given a LiveKit token), Remote access offers `remote_access.cloud` (calls to Relay's
 cloud proved with the install's secret), and the remote module offers `intercom.bridge` to the watchdog. Both sides of the audio use the `livekit` crate's
 one `libwebrtc`: hidden participants in the rooms, and two connections to Cloudflare Realtime (mixes out, microphones in), TURN relay-only whenever TURN
-is offered. Mixes are made by a `relay-bus` engine of their own (`mixbus.rs`); main-bus feeds need `--rust-audio` (`LaneBus::engine`). The pages it
+is offered. Mixes are made by a `relay-bus` engine of their own (`mixbus.rs`); main-bus feeds come from the server's own bus (`LaneBus::engine`). The pages it
 serves may use the microphone (`Module::microphone_pages`, which the intercom's `/crew` also needs).
 
 **Building.** `libwebrtc` is prebuilt and downloaded by the `webrtc-sys` build script (about 265 MB on macOS, 110 MB on Windows, 150 MB on Linux);
@@ -155,7 +155,7 @@ links every module, every build of the server now needs it. Linux also needs cla
 headers (`tools/ci_webrtc_linux.sh` does both on a CI runner). Windows needs the static C runtime, set with the other linker
 flags in `native/.cargo/config.toml`.
 
-The server mounts both only with `RELAY_RUST_INTERCOM` set. `remote_access` landed in #704.
+`remote_access` landed in #704.
 
 **The phones' own pages are checked by hand.** The tests are `tests/arbiter.rs` (the real arbiter, a clock the test moves), `tests/rooms.rs` (the real `Rooms`
 against a stand-in room service that checks each call's signed token and keeps rooms, phones and tracks), `tests/live.rs` (a websocket client over
@@ -189,8 +189,8 @@ user runs, the app (`run.py --upstream-port`) and `relay-server`, on free ports 
 clients through the real sockets and TLS (`owner()`, `user("operator")`, `viewer()`, `anonymous()`, `client(module_url("crew"))`;
 `restart_server()` restarts only the Rust side). `tests/test_live_server.py` is the model; `test_audit_live.py`, `test_auth_live.py`, `test_users_live.py` and `test_credentials_live.py`
 are the audit log, sign-in, accounts, devices and tokens of `test_audit.py` and `test_auth.py` moved over, and `test_crew_live.py`,
-`test_crew_chat_live.py` and `test_crew_checklists_live.py` are the Crew page, chat and checklists (the Rust Crew module, `RELAY_RUST_CREW`),
-`test_alerts_live.py` is the alerts and panels routes (`RELAY_RUST_SHOW`), and `test_signage_live.py` is signage's id, player and stream edges.
+`test_crew_chat_live.py` and `test_crew_checklists_live.py` are the Crew page, chat and checklists (the Rust Crew module),
+`test_alerts_live.py` is the alerts and panels routes, and `test_signage_live.py` is signage's id, player and stream edges.
 The module switch route is still the app's, so a test that switches a module on restarts the Rust server (`restart_server()`).
 
 A test written against `Live` is a black-box HTTP test: the same assertions check a route before and after it is ported, and it
@@ -372,7 +372,7 @@ this machine) and seals the OpenAI key, and `POST /admin/import` brings in a Doc
 Before serving, `main.rs` makes config.json from `config.example.json` and seeds blocklist.txt, as `run.py` does.
 
 **Not here.** The pages (`/admin`, `/home`, the sign-in form) arrive with the settings and modules they list. Preferences are read (for `/me`)
-but written by Python. Phones (`/api/admin/phones*`, `/api/admin/me/phones*`) are built (`accounts/phones.rs`, `relay-auth` `Phone`) and read each module's `devices.part.<kind>`, but are served only with `RELAY_RUST_PHONES` set: a part held by a Python module (the intercom) cannot be described from here yet.
+but written by Python. Phones (`/api/admin/phones*`, `/api/admin/me/phones*`) are built (`accounts/phones.rs`, `relay-auth` `Phone`) and read each module's `devices.part.<kind>`, and are served by the server.
 
 **The check.** `native/relay-auth/tests/auth.rs` (the rules of `test_users.py` and `test_audit.py`, a database the Python server made in
 `tests/fixtures/python-made.db`, scrypt and argon2id) and `native/relay-server/tests/accounts.rs` (the routes of `test_auth.py`). The
@@ -419,8 +419,7 @@ all with a 15 second heartbeat and `X-Accel-Buffering: no`, each a task that end
 (1008), limits message size, closes with 1001 on shutdown and finishes a close as a handshake. The helper, intercom and remote intercom
 routes (#497's hub, #662) are handlers on it.
 
-**Mounted by `--rust-captions`** (#659, "Live captions" below). Without it the caption engine still publishes into the Python hub, so the
-front door keeps forwarding `/stream` and the status stream to Python. The tests drive the
+**Mounted with the captions** (#659, "Live captions" below), which publish into this hub. The tests drive the
 router on real sockets, including 500 held-open viewers (`five_hundred_held_open_viewers_all_keep_up`), the in-Rust counterpart of
 `tools/stress.py sse`, which starts the Python app and so could not be pointed at these routes yet.
 
@@ -429,9 +428,8 @@ router on real sockets, including 500 held-open viewers (`five_hundred_held_open
 
 `native/relay-audio` is `app/audiobus.py`, `app/routing.py`, `app/channels.py` and `app/metering.py` on `relay-bus` directly, with no
 PyO3 between the routes and the engine. `relay-server` mounts the routes (`audio.rs`) and a loopback door for the Python app
-(`internal.rs`, `pyapp.rs`). Start it with `relay-server --rust-audio` (or `RELAY_RUST_AUDIO=1`) **and** the app with
-`RELAY_RUST_AUDIO=1`: two programs cannot both open the sound cards, so the server owns the engine and the app follows it. Without the
-switch nothing changes.
+(`internal.rs`, `pyapp.rs`). Two programs cannot both open the sound cards, so the server owns the engine and an app behind it
+follows it.
 
 | Python | Rust |
 |---|---|
@@ -459,10 +457,8 @@ and the state of both is POSTed back so the Audio bus page shows it. The door an
 
 - The remote intercom (`app/modules/intercom_remote`) links its mixer to `audiobus.bus.engine`, a `relay_bus.Bus` in the same process.
   With the server owning the engine it has no such object; that follows when the intercom moves (#662).
-- The status feed (`status.rs`) is mounted with `--rust-captions` (#659); its `sound=1` meters (`Show::sound`) are the bus's
-  `Metering::public`, which needs `--rust-audio`.
-- A new database made by the Rust server has no channels or routes tables (they are the Python migrations 0014 and 0015), so with
-  `--rust-audio` the server says so and leaves the routes to the app, as it does for accounts (#655).
+- The status feed (`status.rs`) is mounted with the captions (#659); its `sound=1` meters (`Show::sound`) are the bus's
+  `Metering::public`.
 - PortAudio device labels ("Core Audio: Name") are mapped to cpal names by the part after the first `: ` and otherwise passed through;
   a device the engine cannot name is reported missing, as an unplugged one is. Not run on a real interface here (only the engine's fake
   sound card, and no sound card on the machine this was built on).
@@ -470,8 +466,7 @@ and the state of both is POSTed back so the Audio bus page shows it. The door an
 ## Alerts, stage messages, panels and screens (#660)
 
 `native/relay-show` is `app/alerts.py`, `app/panels.py`, `app/panelfw.py` and `app/screens.py` with no HTTP in the crate, and
-`relay-server/src/show.rs` mounts the routes. Start it with `relay-server --rust-show` (or `RELAY_RUST_SHOW=1`); without the switch
-nothing changes. The signage modules (`signage`, `signage_web`) are the rest of #660; they are below.
+`relay-server/src/show.rs` mounts the routes. The signage modules (`signage`, `signage_web`) are the rest of #660; they are below.
 
 | Python | Rust |
 |---|---|
@@ -493,8 +488,7 @@ publishes the captions.
 
 **Not here yet, and why.**
 
-- The Python modules that call alerts and panels (OBS, REAPER, Dante, NDI, ProPresenter, Planning Center, tones, alert events) keep their
-  own in-memory copy of both. Run them against `--rust-show` only once #661 has ported them; until then the switch is for testing.
+- The Python modules that call alerts and panels do not start behind the server; the Rust modules do that work.
 - The admin page's live updates for alerts and panels ride the admin status stream, which the caption engine still feeds in Python
   (#659). `GET /api/admin/alerts` and `/api/admin/panels` answer from Rust; the page sees changes when it asks.
 - The Screens and Places admin routes, `/screen` and the board routes move with boards and signage.
@@ -527,7 +521,7 @@ for the day those routes move.
 `native/modules/signage` (`relay-module-signage`) is `app/modules/signage`: media, playlists, groups, screens, schedule slots, overrides,
 takeovers, the alert banner, the player page and its event stream. It depends on `relay-core` only. What the server hands it through `Host`
 (`provide_core` in `app.rs`): the database (`core.db`), the screens (`core.screens`, `relay_core::screens::ScreenDirectory`, implemented by
-`relay_show::Screens`), the app folder (the player script), the addresses the machine is reached at, and, while `--rust-show` runs, the alerts
+`relay_show::Screens`), the app folder (the player script), the addresses the machine is reached at, and, with the server's alerts, the alerts
 flashing now. `relay_core::timewin` and `relay_core::schedules` (moved out of `relay-show`, which re-exports them) read days from Sunday = 0,
 daily windows and whether a named schedule is open, with the US daylight-saving rule.
 
@@ -589,7 +583,7 @@ unchanged; the secret is sealed by the server's store. (The issue says OAuth; th
 
 What core gained: `relay_core::caps` (the plan, the panels, signage content, the directory, the channels, feed extras), `relay_core::text`,
 `SettingsStore::replace` (a save only merges, so a key could not be removed), and `Module::streams` / `Module::stream`, which the server hands to
-`/stream` while a module is on. The server provides the panels capability while `--rust-show` runs; signage provides its content capability
+`/stream` while a module is on. The server provides the panels capability with its alerts; signage provides its content capability
 while it is on, and the module's `pc_text` source and plan capability only while Planning Center is on.
 
 **Not here yet, and why.**
@@ -597,7 +591,7 @@ while it is on, and the module's `pc_text` source and plan capability only while
 - **Directory and channels** are `relay-server/src/modcaps.rs`: `DirectoryStore` (`app/directory.py`'s teams and positions, kept in
   `directory_items`, read again when `plan.changed` is announced) and `ChannelList` (core's channels, `relay-audio`'s registry, read again when any
   channel was written or after a second, since the app behind the server writes the same tables; a merged-away ref still working). The server provides them
-  as `core.directory` always and `core.channels` whenever `relay.db` has the channels tables, with or without `--rust-audio`. Their methods are plain functions over a copy that the caller brings up to date with `refresh().await` first. People
+  as `core.directory` always and `core.channels` whenever `relay.db` has the channels tables. Their methods are plain functions over a copy that the caller brings up to date with `refresh().await` first. People
   links (`person_links`) are not ported: nothing in the module asks for them.
 - **Python consumers of `plan.*`** (ProPresenter's link and `drive`, crew, parent paging, YouTube, mixers) still reach the Python module's
   names; `PlanCap` is what Rust consumers will use, and `drive` and the Publishing and Check-Ins calls come with them.
@@ -606,7 +600,7 @@ while it is on, and the module's `pc_text` source and plan capability only while
   module's `PlanCap`); it hears `directory.changed` while on and rewrites the names saved in the rundown. Crew, the ProPresenter link and
   wireless mics listen the same way when they are ported.
 - **The admin page's "who pressed"** is "Admin page": the module is not told the signed-in user's name.
-- `/stream?stream=service` and `rundown` are served only where `/stream` is mounted (`--rust-captions`).
+- `/stream?stream=service` and `rundown` are served only where `/stream` is mounted (with the captions).
 - Run against a real Planning Center account, read-only (2026-11-28, `tests/live.rs`, `--ignored`, token in `PCO_APP_ID` / `PCO_SECRET`): service types, time zone, the token's person, plans, teams, items, team members, needed positions and plan files all answer. The LIVE presses (Next, Previous, Take control, Release) have not been tried: per the Nov 10 learning they go only on a throwaway plan.
 
 ### ProPresenter (#667)
@@ -664,7 +658,7 @@ cleaned as Python does (`machines`, and `passwords` as one sealed JSON string), 
 | `service.py` `Service`, `clean_*` | `service.rs` and `settings.rs` |
 | `routes.py` | `routes.rs`: the admin routes and the scene screen, each behind the permission Python asked and writing the audit entry Python wrote |
 
-**What core now offers modules** (all by name, `relay_core::caps`): `core.streams` (the stream status, provided while captions run here, `--rust-captions`),
+**What core now offers modules** (all by name, `relay_core::caps`): `core.streams` (the stream status, provided with the captions),
 `core.alert_buttons` (the operator's alert buttons, while alerts run here), `core.hub` (the caption hub, whose line sink sends captions), `core.tally`
 (the server's shared tally, #754), and `Host::record`, an audit entry with nobody signed in behind it. The listener
 puts each request's client address in `relay_core::access::Peer`, which the scene screen limits by. The captions engine now announces `stream.started` and
@@ -735,7 +729,7 @@ secret), so an existing `config.json` loads unchanged, and the admin page, its s
 
 **What core now offers modules** (by name, `relay_core::caps`): `StreamBoard::on_air` (any source on the stream status says on air), `core.schedule_open` (a window of the
 schedules picked for the engine is open now) and `core.stream_running` (Start is pressed), both provided while the captions engine and its scheduler run here
-(`--rust-captions`); the event `alerts.message_sent` (a stage message was sent, while alerts run here, `--rust-show`); `UdpOptions::recv_buffer`, because a refresh
+(with the captions); the event `alerts.message_sent` (a stage message was sent); `UdpOptions::recv_buffer`, because a refresh
 is a burst of about 3,000 messages and Python asked for 4 MB. REAPER offers `tag.action.reaper` (a slide tag's `reaper=`), `reaper.recording` (what core's
 `control_recording` asks for: `record`, `stop`, `marker`, `action`, with where it came from, written to the audit log), `gear.reaper` and `board.widgets.reaper`, all
 only while it is on, and listens for `presentation.up` and `alerts.message_sent`.
@@ -744,9 +738,6 @@ only while it is on, and listens for `presentation.up` and `alerts.message_sent`
 
 - Opening a computer's socket (which looks its name up) happens in the computer's own task, so the module is on at once; a taken listen port is tried again every
   5 s, as before. A name that cannot be found now says so ("Could not find studio.local.") where Python said the port was taken.
-- **The app's REAPER module and this one are both on until the Python one is removed**, as OBS's and Dante's are: a computer's listen port can be held by only
-  one, so whichever starts first holds it and the other shows "UDP port N ... is already in use" and tries again. Switch the module off in the app's config (or
-  stop the app) when the Rust server is to record.
 - A fresh tokio socket is not writable until the driver has seen it, so `open` waits for that once and sends are then `try_send_to`: sent once and never retried.
 
 **Not here.** Board button presses (the Rust boards have no press hook: the widgets are offered and `Service::board_press`
@@ -785,9 +776,6 @@ Rust server saved reads the same in both. A cable's id is a short string, not a 
 - **No core routes.** `routes.blackmagic` (a core route is applied to a Videohub output) and the rename flow's `gear.blackmagic` hooks are Python's; the Rust server has
   no routes or rename flow yet. A route from the page is sent straight to the router.
 - **The subnet probe** takes the /24 of each address; Python used the prefix length when it was longer (a /28 stayed a /28). `core.interfaces` carries no prefix length.
-- **The app's Blackmagic module and this one are both on until the Python one is removed**, as OBS's, Dante's and REAPER's are. A switcher takes several sessions, a
-  Videohub several connections and a HyperDeck one controller at a time, so switch the module off in the app's config (or stop the app) when the Rust server is to drive
-  the gear.
 
 **Not run against real gear from this Mac.** The fakes are real sockets on loopback: an ATEM that answers the hello, dumps its state with the second packet first,
 acknowledges commands and goes deaf on request; a HyperDeck that greets, answers each command and refuses one on request; a Videohub that sends its prelude, takes
@@ -824,8 +812,6 @@ entry "from a ProPresenter slide tag") and `board.widgets.lighting` (the cue but
   connection. A UDP socket that cannot be made still says why.
 - **Not here:** `configured` and board presses (the Rust boards have no press hook: `board_press` is
   written and tested, to be wired when they do).
-- **The app's lighting module and this one are both on until the Python one is removed**, as OBS's and REAPER's are. Two of them would send each press twice, so switch the module off
-  in the app's config (or stop the app) when the Rust server is to drive the lights.
 
 **Not run against real programs from this Mac.** The fakes are real sockets on loopback: a UDP receiver that decodes the OSC, a WebSocket server that answers QLC+'s commands and pushes
 function changes, and a TCP server that speaks the Live API (login, list, presses, faders, pushes). The Python tests' scenarios are ported onto them, and the held connections are
@@ -864,7 +850,6 @@ a single request is sent, so a different certificate is "changed since it was tr
 - **The public roots are `webpki-roots`**, not the computer's certificate store, as Planning Center's client does; a console with a certificate from a private authority is trusted by
   its fingerprint.
 - **The event stream stops with the module**: a stop aborts its tasks and then signs the local user out once, so it does not wait on a socket.
-- **The app's UniFi module and this one are both on until the Python one is removed.** Both read the console (read-only), and both sign in as the local user if one is saved.
 
 **Not run against a real console from this Mac.** The fake is a real TLS server on loopback with a fresh self-signed certificate, answering the paths a UCG Max on Network
 10.6.109 answered (values made up), and an event stream that takes the sign-in cookie and sends the frames a test pushes. `test_unifi.py`'s scenarios are ported onto it: cleaning
@@ -902,8 +887,7 @@ YouTube checks).
 - **A refused connection says the same sentence for every cause** ("Could not reach YouTube."): `RouteError` is generic, and Python's `netsock.failure` wording for a route that is down
   is not carried over.
 - **A time that does not exist** (a rule at 02:30 on the night the clocks go forward) is made at 03:00 the same day, where Python's `zoneinfo` made 03:30.
-- **The app's YouTube module and this one are both on until the Python one is removed.** Both check the channel (quota is shared, so each costs a unit per check) and both would create a
-  broadcast for a service; the planner takes a broadcast already scheduled within 45 minutes of a service before it makes one, so a second Relay does not make a second.
+- **A second Relay makes no second broadcast.** The planner takes a broadcast already scheduled within 45 minutes of a service before it makes one.
 
 **Not run against real Google from this Mac.** The fake is a real HTTP server on loopback (the module is told to talk plain HTTP to it in tests only) answering the paths the Python
 module's `FakeGoogle` and `FakeYouTube` stood in for. `test_youtube.py`'s and `test_youtube_schedule.py`'s scenarios are ported onto it: cleaning what is saved, connecting through relay-cloud
@@ -970,9 +954,7 @@ unchanged.
 
 `native/relay-captions` is `app/redact.py`, `app/realtime.py`, `app/transcribe.py`, `app/texttranslate.py`, `app/recorder.py`,
 `app/exporting.py`, `app/demo.py`, the part of `app/audio.py` after the source, and what `app/engine.py`, `app/stream.py` and
-`app/modules/captions` do with them. `relay-server/src/captions.rs` mounts the routes. Start it with `relay-server --rust-audio --rust-captions`
-(or `RELAY_RUST_AUDIO=1 RELAY_RUST_CAPTIONS=1`): the room's audio is a lane of the Rust bus, so captions need `--rust-audio`, and without it the
-switch says so and the app keeps captions. Without the switch nothing changes.
+`app/modules/captions` do with them. `relay-server/src/captions.rs` mounts the routes. The room's audio is a lane of the Rust bus.
 
 | Python | Rust |
 |---|---|
@@ -1011,10 +993,9 @@ which `tidy` (closing up spaces) does not do, in Python either.
 
 **Not here yet, and why.**
 
-- The Python modules that follow Start (OBS, REAPER, ProPresenter and the rest) are told `stream.started` and `stream.stopped` through
-  `/api/internal/stream/announce`, and what they add to the pages (pills, health) is read from `/api/internal/captions/outside`, with the Rust modules' own over it.
-- **The schedule that starts and stops the stream** is the server's (#723, below). Start the app with `RELAY_RUST_CAPTIONS=1` as well, so its own
-  scheduler stands down; without it both open the audio.
+- The server still tells an app behind it `stream.started` and `stream.stopped` (`/api/internal/stream/announce`) and reads its pills and health
+  (`/api/internal/captions/outside`), though the app's modules do not start there; both go with the app (#665).
+- **The schedule that starts and stops the stream** is the server's (#723, below), and the app's own scheduler stands down behind it.
 - Python's `portaudio` and `lane` capture sources are dropped, not missing (#778). The app's own captions read only a bus lane (#599): its `lane`
   source is what the Rust tap does, and its `portaudio` source opens nothing and only names a sound device for the pickers. A card is captioned by
   patching it to a lane. The app turns an older config's `audio_source`, `audio_device` and `input_channel` into that lane when it loads it;
@@ -1037,7 +1018,7 @@ in rehearsal mode (`RELAY_DEMO=1`) a scheduled start is skipped. The hold is in 
   next start and stop).
 - **Planning Center service times** a schedule adds (`plan_times`) come from the module's `plan` capability while it is on (`PlanCap::times`). With
   the Planning Center module still in Python, a schedule has only its own windows here.
-- **The app's scheduler stands down** with `RELAY_RUST_CAPTIONS=1` in the app's environment (its tick returns at once), and
+- **The app's scheduler stands down** behind the server (its tick returns at once), and
   `/api/internal/scheduler/poke` is gone: a saved time zone calls the server's own scheduler.
 - **The Schedules page's routes are the server's too** (`schedules_routes.rs`): `GET`, `POST`, `PUT` and `DELETE /api/admin/schedules*` behind
   `schedules.view` and `schedules.manage`, with `app/schedules.py`'s checks and sentences (`relay_core::schedules::validate`) and the audit entries
@@ -1050,8 +1031,8 @@ in rehearsal mode (`RELAY_DEMO=1`) a scheduled start is skipped. The hold is in 
 The first slice of the remaining core routes.
 
 - `viewer.rs`: `/`, `/transcription`, `/translation`, `/both`, `/present`, `/screen`, `/status`, `/tally`, `/overlay`, `/overlay/{oid}`,
-  `/healthz` and `/api/admin/overlays*` (rules in `relay-show/src/overlays.rs`). Mounted with `--rust-captions`, which says what is live and
-  owns config.json's writes; `/alert` only with `--rust-show` too, since its sign-in rule is the alerts'.
+  `/healthz` and `/api/admin/overlays*` (rules in `relay-show/src/overlays.rs`). Mounted with the captions, which say what is live and
+  own config.json's writes; `/alert` needs the alerts too, since its sign-in rule is theirs.
 - `/screen?<param>=...` that a module serves (`obs`, `lighting`) is sent on (307) to the module's own screen page, offered as
   `screen_pages.<param>`.
 - `GET`, `PUT` and `DELETE /api/admin/me/prefs*` are always served (`accounts/page.rs`, `relay-auth/src/prefs.rs`), and not audited.
@@ -1059,15 +1040,15 @@ The first slice of the remaining core routes.
 
 - `modules_routes.rs`: `GET /api/admin/modules` and `POST /api/admin/modules/{mid}`, only with no app behind the server (`--upstream`
   unset), because the app holds the modules that are not in Rust. The captions are not in that list: they are not a module here.
-- `screens_routes.rs`: `/api/admin/screens*` and `/api/admin/places*`, with `--rust-captions` and `--rust-show`. Signage's players are
+- `screens_routes.rs`: `/api/admin/screens*` and `/api/admin/places*`. Signage's players are
   linked and made through `SignageContent::screen_path` and `ensure_screen`.
 
 - `system_routes.rs`: `/api/admin/state`, `/api/admin/urls`, `/api/admin/devices`, `/api/admin/nosound` (the walk is in
-  `nosound.rs`) and `/api/admin/mixreport*`, with `--rust-captions`. The report's rules, files and recorder are in
+  `nosound.rs`) and `/api/admin/mixreport*`. The report's rules, files and recorder are in
   `relay-audio/src/mixreport.rs`; its sessions are named in the Relay time zone, as the captions' runs are, not the machine's.
 
-- `boards_routes.rs`: `/board/{bid}`, its `_/data` and `_/press/{item_id}`, and `/api/admin/boards*`, with `--rust-captions`,
-  `--rust-show` and no app behind the server, because the app holds the widgets of modules that are not in Rust. A module offers its
+- `boards_routes.rs`: `/board/{bid}`, its `_/data` and `_/press/{item_id}`, and `/api/admin/boards*`, with no app behind
+  the server, because the app holds the widgets of modules that are not in Rust. A module offers its
   widgets as `board.widgets.<id>` (`board.fetch.<id>` too when its data has to wait), its presses as `board.press.<id>` and what a
   board can follow as `board.follow.<source>`. A press writes the module's own audit entry.
 
@@ -1148,9 +1129,8 @@ stage message is sent or an alert is acknowledged, and the alert state Bitfocus 
 | `AlertEvents` (listener, queue of 64, worker) | `service.rs`: the listener only queues; one worker sends in order; a full queue drops the event and says so |
 | `routes.py` | `routes.rs`: `/api/admin/alert-events`, `/test`, `/state` |
 
-What it needed from core: `core.alert_events` (`AlertEventsCap`: `listen(name, f)`, `unlisten(name)`, `buttons()`), provided by the server while it runs the alerts (`--rust-show`,
-`RELAY_RUST_SHOW`). The module is mounted only then (`relay-server/src/modules.rs`), as Crew is with `RELAY_RUST_CREW`: with the app's alerts it would have nothing to listen to, and the
-app's own module keeps the job. It listens while it is on and stops listening when it is switched off.
+What it needed from core: `core.alert_events` (`AlertEventsCap`: `listen(name, f)`, `unlisten(name)`, `buttons()`), provided by the server with its alerts. It listens while it is on and stops
+listening when it is switched off.
 
 Two small differences from Python: the webhook body is compact JSON (no space after `:` and `,`), and a redirect from the webhook is not followed. `tests/test_alert_events_live.py`
 is the black-box half of `tests/test_alert_events.py` against the Rust server; the rest of that script (the listener on the app's own `Alerts`) stays until the app is removed (#665).
@@ -1204,7 +1184,7 @@ What it needed from core, all new with this port:
 
 - **The tally** (`relay_show::tally::Tally`, `app/tally.py`): the shared state the switcher modules publish into and the camera screens read. The server provides it as `core.tally` and
   answers `/stream?stream=tally` (the whole state now, again on each change, and every five seconds) with no switch (#754; `relay-server/src/tally.rs`, or the caption engine's `/stream` when
-  it runs). The OBS and Blackmagic modules publish into it too. Behind the app, the app's own copies of these modules still run, but the camera screens read the server's tally, not theirs. A
+  it runs). The OBS and Blackmagic modules publish into it too. A
   camera that carries a `channel` ref shows that channel's name (`tally::follow_names` hands the names over, #753); the Blackmagic module puts the ref on
   each ATEM camera once the input's channel has been recorded.
 - **`Module::test`** (with `has_test`): the connection test. A module that has one gets `POST /api/admin/modules/<id>/test` from the registry (409 while it is off, behind `modules.manage`);
@@ -1233,7 +1213,7 @@ are Python's, so an existing `config.json` loads unchanged; the admin pages, the
 
 What they needed from core, all new with this port:
 
-- **`core.metering`** (`MeteringCap`: `register`, `unregister`, `publish`): provided by the server while it runs the audio bus (`--rust-audio`), from `relay_audio::metering::Metering`, which already held the sources, the
+- **`core.metering`** (`MeteringCap`: `register`, `unregister`, `publish`): provided by the server with its audio bus, from `relay_audio::metering::Metering`, which already held the sources, the
   staleness rule and the clamping. The two modules are mounted only then; without it the app's own meters keep the boards and the app's modules keep the job. A module registers its source when it is switched on and
   withdraws it when it is switched off.
 - **`UdpOptions::group`**: a socket that receives a multicast group (`netsock.multicast_socket`). It is bound by the group's address (a socket bound to the port's unicast address never hears a group on Linux or macOS; Windows
@@ -1259,8 +1239,7 @@ refusal is `{"error": ..., "key": ...}` with a 409).
 
 What it needed from core, all new with this port:
 
-- **`core.transcription`** (`TranscriptionCap`: `demo`, `environment`, `main_billed`, `plan`, `open`, and a `Session` with `health`, `state`, `audio`, `backend`, `language`, `stop`): provided by the server while it runs the Rust captions
-  (`--rust-captions`, which need `--rust-audio`), from `modcaps::TranscriptionForModules`. A session opens a tap of its own on the lane (`TapCapture`), resolves the backend from the captions' registry (`Backends::resolve`, so a
+- **`core.transcription`** (`TranscriptionCap`: `demo`, `environment`, `main_billed`, `plan`, `open`, and a `Session` with `health`, `state`, `audio`, `backend`, `language`, `stop`): provided by the server with its captions, from `modcaps::TranscriptionForModules`. A session opens a tap of its own on the lane (`TapCapture`), resolves the backend from the captions' registry (`Backends::resolve`, so a
   module's own backend works too, and a missing key or an unknown backend is the captions' own sentence), and connects the same `Session` the captions use. Its text goes to the callbacks only: it never reaches the hub, so it
   cannot reach the caption feeds, a recording or an export. The module is mounted only then; without it the app's own module keeps the job.
 
@@ -1357,8 +1336,10 @@ module asks for on a helper whose opener records the files. Not run against a re
 
 No release needs Python. `launch.rs` is the whole start and stop; `relay-server` and the desktop app both call it.
 
-- **Switches.** On its own (no `--upstream`) the server serves everything: audio, captions, alerts and panels, Crew, the
-  intercom and phones. The `--rust-*` and `RELAY_RUST_*` switches matter only behind the Python app.
+- **Switches.** There are none: with or without `--upstream` the server serves audio, captions, alerts and panels, every
+  module and phones (#665). A Python app behind it (it knows by `RELAY_FRONT_TOKEN`) follows the server's audio bus and starts
+  no module, no stream schedule and no mix report of its own. The module list, Connections, the Network page, boards and the
+  helper hub are still the app's while one is behind the server.
 - **What Python did at start-up** and the server now does: the core migrations (`relay-auth`), the daily encrypted backup and
   audit-log pruning (`dbbackup.rs`, the same file format, so either server restores the other's backups), an older config's
   audio input and blocklist (`upgrade.rs`), and `--reset-owner`, `--restore-backup`, `--fingerprint` (`cli.rs`).

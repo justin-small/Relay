@@ -2,8 +2,7 @@
 //!
 //! This slice is the module's data and its admin routes: channels and members, each person's choices, the production label, the connection log,
 //! signed-in phones with their credentials (a part of a core device), the settings, the phone's socket and talk leases, and the media server's
-//! signalling proxy and webhook, the supervised livekit-server, the watchdog and the live page. The Rust server mounts the module only with
-//! `RELAY_RUST_INTERCOM` set, so an install that has run Python keeps the whole module in the app.
+//! signalling proxy and webhook, the supervised livekit-server, the watchdog and the live page.
 
 #![allow(clippy::result_large_err)]
 

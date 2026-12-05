@@ -185,5 +185,17 @@ with section("the server asks which modules apply routes and rename gear (found 
     renamed = client.post("/api/internal/gear/rename", headers=HEAD, json={"provider": "nothing", "key": "k", "name": "n"})
     eq("a rename for a provider that is not there is declined, not a server error", (renamed.status_code, renamed.json()), (200, {"ok": False}))
 
+with section("behind the server no module starts here, so no cue or push is sent twice (#665)"):
+    import asyncio
+
+    from app.modules import modules
+
+    asyncio.run(modules.set_enabled("lighting", True))
+    eq("the switch is saved for the server to read", modules.enabled("lighting"), True)
+    eq("but the app's own copy is not running", modules.running("lighting"), False)
+    asyncio.run(modules.start_enabled())
+    eq("nor does a start-up start any", [m.manifest.id for m in modules.all() if modules.running(m.manifest.id)], [])
+    asyncio.run(modules.set_enabled("lighting", False))
+
 serving.reset()
 done()

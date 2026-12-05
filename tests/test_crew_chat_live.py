@@ -1,7 +1,7 @@
 """Crew team chat (#230) over HTTP against the running servers (#663): a team channel and a channel per crew role, who may
 post and read where, deleting, the rate limit and quiet notifications that are off until chosen.
 
-The black-box half of tests/test_crew_chat.py, against the Rust Crew module (`RELAY_RUST_CREW`, #683). What needs the app's
+The black-box half of tests/test_crew_chat.py, against the Rust Crew module (#683). What needs the app's
 own state (messages dated in the past, the in-process hub, a faked push) stays there until the app is removed (#665); the
 Rust side has those in native/modules/crew/tests.
 
@@ -18,7 +18,7 @@ from _live import Live, skip_without_server  # noqa: E402
 
 skip_without_server()
 
-with Live(config={"modules": {"crew": {"enabled": True}}}, env={"RELAY_RUST_CREW": "1"}) as relay:
+with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
     admin = relay.owner()
     booth = relay.user("operator", "booth")
     cam1, cam2, aud = relay.user("member", "cam1"), relay.user("member", "cam2"), relay.user("member", "audio")

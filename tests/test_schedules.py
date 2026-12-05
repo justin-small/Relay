@@ -260,12 +260,12 @@ check("stops at 7 PM", fake.running, False)
 
 print("\nthe Rust server's schedule (#723)")
 fake.running, fake.starts = False, 0
-os.environ["RELAY_RUST_CAPTIONS"] = "1"
+os.environ["RELAY_FRONT_TOKEN"] = "behind-the-server"
 try:
     tick(local(2026, 9, 27, 10, 30))
-    check("with the Rust server running the stream, this process starts nothing in an open window", (fake.running, fake.starts), (False, 0))
+    check("behind the Rust server, which runs the stream, this process starts nothing in an open window", (fake.running, fake.starts), (False, 0))
 finally:
-    os.environ.pop("RELAY_RUST_CAPTIONS", None)
+    os.environ.pop("RELAY_FRONT_TOKEN", None)
 tick(local(2026, 9, 27, 10, 30))
 check("and on its own it still does", (fake.running, fake.starts), (True, 1))
 fake.running = False

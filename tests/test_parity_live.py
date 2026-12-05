@@ -50,8 +50,6 @@ print(json.dumps({"modules": [m.manifest.id for m in modules.all()], "routes": s
 
 # Answers that never end (event streams, sound and pictures) have no body to compare.
 ENDLESS = re.compile(r"stream|/events|/pull|/listen|/level|/live$")
-# The gates the Rust server puts behind a flag until the whole of that part is ported.
-FLAGS = {f"RELAY_RUST_{x}": "1" for x in ("SHOW", "CREW", "INTERCOM", "AUDIO", "CAPTIONS", "PHONES")}
 # What only a running listener knows: the Python app alone opens none.
 RUNTIME = {".port.bound"}
 
@@ -120,7 +118,7 @@ CONFIG = {"modules": {i: {"enabled": True} for i in modules},
           "security": {"rate": {"default": [100000, 60], "login": [1000, 60]}}}
 found: dict[str, str] = {}      # "WHO path" or "METHOD path" -> what differed
 
-with Live(config=CONFIG, env=FLAGS, app=False) as rust, PythonOnly(config=CONFIG) as python:
+with Live(config=CONFIG, app=False) as rust, PythonOnly(config=CONFIG) as python:
     # The accounts first: the signed-out walk below posts to the sign-in forms, which counts as failed sign-ins.
     viewer_r, viewer_p = rust.user("viewer"), python.user("viewer")
     owner_r, owner_p = rust.owner(), python.owner()

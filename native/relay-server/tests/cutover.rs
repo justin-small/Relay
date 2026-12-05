@@ -1,5 +1,5 @@
 //! What the server took over from the Python app's start-up and tools (#664): the daily database backup and its restore,
-//! the rewrite of an older config.json, `--reset-owner`, and which parts a server serves.
+//! the rewrite of an older config.json and `--reset-owner`.
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,6 @@ use relay_auth::{Auth, Cost};
 use relay_config::{backup, SecretBox, Settings, Store};
 use relay_server::cli::make_owner;
 use relay_server::dbbackup::{due, list, restore, take, KEEP};
-use relay_server::launch::Features;
 use relay_server::upgrade;
 use serde_json::{json, Value};
 
@@ -176,17 +175,4 @@ fn an_upgrade_leaves_what_it_does_not_own() {
     upgrade::config(&config).unwrap();
     assert_eq!(std::fs::read_to_string(dir.at("words.txt")).unwrap(), "kept\n");
     assert!(!std::fs::read_to_string(&config).unwrap().contains("old"));
-}
-
-#[test]
-fn a_server_behind_the_app_serves_only_what_it_is_asked_for() {
-    assert_eq!(Features::behind_app(&[], |_| None), Features::default());
-    let flags = ["--rust-audio".to_owned(), "--rust-show".to_owned()];
-    assert_eq!(Features::behind_app(&flags, |_| None), Features { audio: true, show: true, ..Features::default() });
-    let env = |set: &'static str| move |k: &str| (k.starts_with("RELAY_RUST_")).then(|| set.to_owned());
-    assert_eq!(Features::behind_app(&[], env("1")), Features::ALL);
-    // The first three read "0" and "false" as off; the others are on when set at all.
-    for off in ["0", "False", ""] {
-        assert_eq!(Features::behind_app(&[], env(off)), Features { crew: true, intercom: true, phones: true, ..Features::default() });
-    }
 }

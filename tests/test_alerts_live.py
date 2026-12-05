@@ -1,7 +1,7 @@
 """Alerts (#121) over HTTP against the running servers (#663): buttons and their validation, sending and acknowledging,
 a panel that sends, sign-in required (#175), stage messages (#214), levels (#215), replies (#216) and the history (#217).
 
-The black-box half of tests/test_alerts.py, against the Rust alerts and panels (`RELAY_RUST_SHOW`, #660). The checks that
+The black-box half of tests/test_alerts.py, against the Rust alerts and panels (#660). The checks that
 need a clock the test moves (auto-stop, the double tap), the open panel and screen streams and the app's in-process
 listeners stay there, and in native/relay-show's own tests, until the app is removed (#665).
 
@@ -28,7 +28,7 @@ def row(state: dict, name: str) -> dict:
     return next(b for b in state["buttons"] if b["name"] == name)
 
 
-with Live(env={"RELAY_RUST_SHOW": "1"}) as relay:
+with Live() as relay:
     admin = relay.owner()
     viewer = relay.viewer()
 

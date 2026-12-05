@@ -1,7 +1,7 @@
 """Alert events out (#219) over HTTP against the running servers (#663, #682): the OSC packet and the webhook body that really leave, the settings and
 their refusals, the Companion state read, and the module switched on and off.
 
-The black-box half of tests/test_alert_events.py, against the Rust module (`RELAY_RUST_SHOW`, the module is served with the Rust alerts). Nothing is
+The black-box half of tests/test_alert_events.py, against the Rust module. Nothing is
 replaced: the webhook goes to a real HTTP server of this test's and the OSC message to a real UDP socket.
 
 Run: .venv/bin/python tests/test_alert_events_live.py
@@ -55,7 +55,7 @@ udp.bind(("127.0.0.1", 0))
 udp.settimeout(5)   # allow-timeout: the harness's own wait for a packet that must arrive, not a sleep
 
 try:
-    with Live(config={"modules": {"alert_events": {"enabled": True}}}, env={"RELAY_RUST_SHOW": "1"}) as relay:
+    with Live(config={"modules": {"alert_events": {"enabled": True}}}) as relay:
         admin = relay.owner()
         viewer = relay.viewer()
 

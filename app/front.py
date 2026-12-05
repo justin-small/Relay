@@ -39,6 +39,13 @@ def enabled() -> bool:
     return bool(token())
 
 
+def server_runs() -> bool:
+    """True when the Rust server is doing the work, so the app stands down: no module, audio engine, stream schedule or mix report
+    of its own. `RELAY_FRONT_ALONE=1` is for the comparison of the two (tests/_live.py `PythonOnly`), which asks the app as the
+    server does with no server there."""
+    return enabled() and os.environ.get("RELAY_FRONT_ALONE") != "1"
+
+
 def adopt_port(scope) -> None:
     """Put the port the client really reached back in the request's scope (only from a loopback peer, like X-Forwarded-For)."""
     if not enabled() or scope.get("type") not in ("http", "websocket"):

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use relay_core::paths;
-use relay_server::launch::{self, Features, Launch};
+use relay_server::launch::{self, Launch};
 use tracing_subscriber::EnvFilter;
 
 fn arg(name: &str, env: &str) -> Option<String> {
@@ -49,7 +49,7 @@ async fn main() -> ExitCode {
     if let Some(code) = relay_server::cli::run(&args).await {
         return ExitCode::from(code);
     }
-    match run(&args).await {
+    match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("Relay could not start: {e}");
@@ -58,20 +58,14 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: &[String]) -> Result<(), String> {
-    let upstream = arg("--upstream", "RELAY_UPSTREAM");
-    let features = match upstream {
-        Some(_) => Features::behind_app(args, |key| std::env::var(key).ok()),
-        None => Features::ALL,
-    };
+async fn run() -> Result<(), String> {
     let running = launch::start(Launch {
         config_path: paths::config_path(),
         app_dir: arg("--app-dir", "RELAY_APP_DIR").map(Into::into).unwrap_or_else(default_app_dir),
-        upstream,
+        upstream: arg("--upstream", "RELAY_UPSTREAM"),
         token: arg("--front-token", "RELAY_FRONT_TOKEN"),
         // The release build sets RELAY_VERSION while compiling; a checkout says "dev".
         version: std::env::var("RELAY_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| option_env!("RELAY_VERSION").unwrap_or("dev").to_owned()),
-        features,
     })
     .await?;
     for line in running.app.banner() {

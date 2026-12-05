@@ -299,6 +299,7 @@ class PythonOnly(Live):
 
     def start(self) -> None:
         self.config_path.write_text(json.dumps(self.config), encoding="utf-8")
+        self.env["RELAY_FRONT_ALONE"] = "1"      # there is no server to stand down for: its modules and sound run here
         self.start_app()
 
     def client(self, url: str | None = None, **kwargs):

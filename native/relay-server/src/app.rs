@@ -39,13 +39,14 @@ pub struct Options {
     pub install_name: String,
     pub announce: bool,
     pub tick: Duration,
-    /// Run the audio bus, routes and meters here (#657) instead of in the app behind the server.
+    /// [`crate::launch`] turns the next four on; they are off only for a test that must not open that part.
+    /// Run the audio bus, routes and meters (#657).
     pub rust_audio: bool,
-    /// Run alerts, stage messages and panels here (#660) instead of in the app behind the server.
+    /// Run alerts, stage messages and panels (#660).
     pub rust_show: bool,
-    /// Run live captions here (#659) instead of in the app behind the server. Needs `rust_audio`: the room's audio is a lane of the bus.
+    /// Run live captions (#659). Needs `rust_audio`: the room's audio is a lane of the bus.
     pub rust_captions: bool,
-    /// Serve the phones list here (#664); behind the app only when asked.
+    /// Serve the phones list (#664).
     pub rust_phones: bool,
 }
 
@@ -384,7 +385,7 @@ impl App {
                             }
                             routes = routes.merge(crate::captions::routes(api));
                         }
-                        None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which needs --rust-audio"),
+                        None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which this server is not running"),
                     }
                 }
                 // With no app behind it, this server holds every module there is, and the helpers' sockets.

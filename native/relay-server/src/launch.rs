@@ -12,35 +12,6 @@ use crate::{announce, modules};
 /// How long the modules get to stop before the caller goes on anyway.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
-/// Which parts this server serves itself. On its own it serves every one; behind the Python app each is asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Features {
-    pub audio: bool,
-    pub captions: bool,
-    pub show: bool,
-    pub crew: bool,
-    pub intercom: bool,
-    pub phones: bool,
-}
-
-impl Features {
-    pub const ALL: Self = Self { audio: true, captions: true, show: true, crew: true, intercom: true, phones: true };
-
-    /// The switches given to a server that has the app behind it: `--rust-audio`, `--rust-captions`, `--rust-show` (or their
-    /// variables), and `RELAY_RUST_CREW`, `RELAY_RUST_INTERCOM`, `RELAY_RUST_PHONES`.
-    pub fn behind_app(args: &[String], env: impl Fn(&str) -> Option<String>) -> Self {
-        let asked = |flag: &str, key: &str| args.iter().any(|a| a == flag) || env(key).is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
-        Self {
-            audio: asked("--rust-audio", "RELAY_RUST_AUDIO"),
-            captions: asked("--rust-captions", "RELAY_RUST_CAPTIONS"),
-            show: asked("--rust-show", "RELAY_RUST_SHOW"),
-            crew: env("RELAY_RUST_CREW").is_some(),
-            intercom: env("RELAY_RUST_INTERCOM").is_some(),
-            phones: env("RELAY_RUST_PHONES").is_some(),
-        }
-    }
-}
-
 pub struct Launch {
     pub config_path: PathBuf,
     /// The folder holding `static/`, `templates/` and `modules/`; `config.example.json` and `blocklist.txt` are beside it.
@@ -48,13 +19,12 @@ pub struct Launch {
     pub upstream: Option<String>,
     pub token: Option<String>,
     pub version: String,
-    pub features: Features,
 }
 
 impl Launch {
     /// A server on its own, with this machine's config.
     pub fn standalone(app_dir: PathBuf, version: String) -> Self {
-        Self { config_path: paths::config_path(), app_dir, upstream: None, token: None, version, features: Features::ALL }
+        Self { config_path: paths::config_path(), app_dir, upstream: None, token: None, version }
     }
 }
 
@@ -120,7 +90,7 @@ pub async fn start(launch: Launch) -> Result<Running, String> {
         .with_net(relay_core::Net::new(router.clone()));
     host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(crate::modulehost::SealedSecrets(sealed)))));
     let mut registry = Registry::new(Arc::clone(&config), host.clone());
-    modules::register_all(&mut registry, launch.features).map_err(|e| e.to_string())?;
+    modules::register_all(&mut registry).map_err(|e| e.to_string())?;
     registry.write_missing_switches().map_err(|e| e.to_string())?;
     let registry = Arc::new(registry);
     router.set_classes(crate::netroute::module_classes(&registry));
@@ -134,10 +104,10 @@ pub async fn start(launch: Launch) -> Result<Running, String> {
         install_name: announce::install_name(),
         announce: announce::enabled(),
         tick: TICK,
-        rust_audio: launch.features.audio,
-        rust_captions: launch.features.captions,
-        rust_show: launch.features.show,
-        rust_phones: launch.features.phones,
+        rust_audio: true,
+        rust_captions: true,
+        rust_show: true,
+        rust_phones: true,
     };
     let app = App::start(options, Arc::clone(&registry), host, shutdown.clone()).await?;
     viewer_port.set(app.viewer_port());

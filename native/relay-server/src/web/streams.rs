@@ -9,9 +9,8 @@
 //! stream a module owns (alerts, tally, lyrics, the rundown) is registered with [`Streams::provide`] by that module when it is
 //! ported (#660, #661), and answered before the caption feeds as Python's `module_registry.stream` is.
 //!
-//! These routes are mounted by `relay-server --rust-captions` (#659), which publishes into this hub; without the switch the caption
-//! engine is the app's and the front door keeps forwarding `/stream` to it. A stream nobody here owns goes to the app
-//! ([`Streams::with_upstream`]), so a module that is still Python's keeps its feed.
+//! These routes are mounted with the captions (#659), which publish into this hub. A stream nobody here owns goes to the app
+//! behind the server ([`Streams::with_upstream`]).
 
 use std::collections::HashMap;
 use std::future::Future;

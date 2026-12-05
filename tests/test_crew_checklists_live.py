@@ -1,7 +1,7 @@
 """Crew checklists (#232) over HTTP against the running servers (#663): who may write a list, team leads, what a person sees
 and ticking, with no Planning Center plan behind it.
 
-The black-box half of tests/test_crew_checklists.py (the Rust Crew module, `RELAY_RUST_CREW`, #683). The parts that need a
+The black-box half of tests/test_crew_checklists.py (the Rust Crew module, #683). The parts that need a
 followed plan (the positions a person fills, a new plan starting fresh, the board's progress per plan) feed fake plan data
 into the app's process, so they stay there, and in native/modules/crew/tests, until the app is removed (#665).
 
@@ -18,7 +18,7 @@ from _live import Live, skip_without_server  # noqa: E402
 
 skip_without_server()
 
-with Live(config={"modules": {"crew": {"enabled": True}}}, env={"RELAY_RUST_CREW": "1"}) as relay:
+with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
     owner = relay.owner()
     booth = relay.user("operator", "booth")
     mike_c, lead_c = relay.user("member", "mike"), relay.user("member", "lena")

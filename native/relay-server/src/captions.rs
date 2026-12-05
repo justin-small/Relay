@@ -2,8 +2,7 @@
 //! `/api/admin/target/{t}`, `/api/targets`, `/api/admin/recordings*`, the caption feeds `/stream` and the admin status stream, on
 //! `relay-captions`. The rules and the fixed sentences are the Python routes' own.
 //!
-//! The room's audio comes from a lane of the Rust audio bus (a tap read at 24 kHz), so captions in Rust need `--rust-audio`. Switch
-//! them on with `relay-server --rust-captions` (or `RELAY_RUST_CAPTIONS=1`). What the Python modules add to the pages (the top-bar
+//! The room's audio comes from a lane of the Rust audio bus (a tap read at 24 kHz). What an app behind the server adds to the pages (the top-bar
 //! pills, each module's health, the stream-watching modules) is asked of the app once a second; `stream.started` and `stream.stopped` are
 //! told to it. The schedule that starts and stops the stream is this server's own (`scheduler.rs`, #723), and the app's stands down.
 

@@ -1,8 +1,5 @@
 //! Phones (`/api/admin/phones*`, `/api/admin/me/phones*`, app/devices.py, #528): every core device with its owner and the parts it holds. A module's part
 //! comes from the `devices.part.<kind>` it provides while it is on; sign-in trust and a password session are core's own.
-//!
-//! Not mounted by default: a part held by a module that still runs in Python (the intercom) cannot be described from here, so `routes` is merged only
-//! when `RELAY_RUST_PHONES` is set, and the app keeps serving the list until then.
 
 use relay_auth::{Phone, PhoneRefusal};
 use relay_core::caps::{DevicePart, DEVICE_PART_PREFIX};
