@@ -138,7 +138,7 @@ async fn a_picture_nobody_is_waiting_for_is_not_encoded() {
     let (v, _) = viewers(4);
     let feed = v.open("A").expect("feed");
     let limits = Limits::from_settings(&serde_json::json!({"view_fps": 60}));
-    let frame = relay_ndi::recv::Video { width: 8, height: 4, fps: 30.0, fourcc: "BGRA", data: vec![90; 128], timecode: 0, timestamp: 0, metadata: String::new() };
+    let frame = relay_ndi::recv::Video { width: 8, height: 4, fps: 30.0, fourcc: "BGRA", data: vec![90; 128].into(), timecode: 0, timestamp: 0, metadata: String::new() };
     feed.on_frame(&frame, limits);
     assert!(feed.next(0, Duration::from_millis(50)).await.is_none(), "the viewer was not reading, so the frame was not kept");
     let waiting = { let f = Arc::clone(&feed); tokio::spawn(async move { f.next(0, Duration::from_secs(5)).await }) };

@@ -5,7 +5,7 @@ use relay_ndi::recv::{Audio, Video};
 use serde_json::{json, Value};
 
 fn video(w: u32, h: u32, fps: f64) -> Video {
-    Video { width: w, height: h, fps, fourcc: "BGRA", data: vec![128; (w * h * 4) as usize], timecode: i64::MAX, timestamp: 0, metadata: String::new() }
+    Video { width: w, height: h, fps, fourcc: "BGRA", data: vec![128; (w * h * 4) as usize].into(), timecode: i64::MAX, timestamp: 0, metadata: String::new() }
 }
 
 fn audio(channels: usize, samples: usize, level: f32) -> Audio {

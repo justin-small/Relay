@@ -377,7 +377,7 @@ impl Analyzer {
         if t.watch.load(Ordering::Relaxed) {
             if let Ok(mut l) = t.latest.lock() {
                 if l.as_ref().is_none_or(|(_, when)| at - when >= SCOPE_COPY_EVERY_S) {
-                    *l = Some((Latest { data: v.data.clone(), width: v.width as usize, height: v.height as usize, fourcc: v.fourcc }, at));
+                    *l = Some((Latest { data: v.data.to_vec(), width: v.width as usize, height: v.height as usize, fourcc: v.fourcc }, at));
                 }
             }
         }

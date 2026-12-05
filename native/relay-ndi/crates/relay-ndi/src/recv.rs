@@ -5,8 +5,9 @@
 use crate::ffi::{self, Api, AudioFrame, Handle, MetadataFrame, Performance, RecvCreate, VideoFrame};
 use crate::find::{cstr, Finder};
 use std::collections::VecDeque;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,59 @@ const VIDEO_QUEUE: usize = 8;
 /// Audio chunks waiting (about 20 ms to 100 ms each): a couple of seconds.
 const AUDIO_QUEUE: usize = 64;
 const CAPTURE_MS: u32 = 100;
+/// Picture buffers a receiver keeps for its next frames: one being filled, one being read and a short backlog. A longer
+/// backlog allocates, and what is over this is freed when it comes back.
+const SPARE_BUFFERS: usize = 4;
 pub const LEVEL_FLOOR: f64 = -120.0;
+
+/// A receiver's spare picture buffers. A 1080p picture is about 4 MB, so allocating one per frame was about 1 GB/s with
+/// six cameras (issue 783).
+#[derive(Default)]
+struct Buffers(Mutex<Vec<Vec<u8>>>);
+
+impl Buffers {
+    /// An empty buffer, with a spare's room when there is one.
+    fn take(&self) -> Vec<u8> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).pop().unwrap_or_default()
+    }
+
+    fn put(&self, mut buf: Vec<u8>) {
+        let mut spare = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if spare.len() < SPARE_BUFFERS {
+            buf.clear();
+            spare.push(buf);
+        }
+    }
+}
+
+/// A picture's bytes. Dropping them gives the buffer back to the receiver that filled it, if it is still open.
+#[derive(Default)]
+pub struct Pixels {
+    buf: Vec<u8>,
+    home: Weak<Buffers>,
+}
+
+impl From<Vec<u8>> for Pixels {
+    /// Bytes no receiver owns.
+    fn from(buf: Vec<u8>) -> Pixels {
+        Pixels { buf, home: Weak::new() }
+    }
+}
+
+impl Deref for Pixels {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        if let Some(home) = self.home.upgrade() {
+            home.put(std::mem::take(&mut self.buf));
+        }
+    }
+}
 
 pub struct Video {
     pub width: u32,
@@ -24,7 +77,7 @@ pub struct Video {
     /// "UYVY", "BGRA", "BGRX", "RGBA", "RGBX": the pixel format of `data`.
     pub fourcc: &'static str,
     /// Tightly packed rows, no stride padding.
-    pub data: Vec<u8>,
+    pub data: Pixels,
     /// What the sender labelled the frame with, and when its SDK took it, in 100 ns units (issue 561).
     pub timecode: i64,
     pub timestamp: i64,
@@ -207,6 +260,7 @@ fn push(shared: &Shared, ev: Event) {
 }
 
 fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
+    let buffers = Arc::new(Buffers::default());
     while !shared.stop.load(Relaxed) {
         // SAFETY: all-zero is a valid empty frame for these plain C structs.
         let mut v: VideoFrame = unsafe { std::mem::zeroed() };
@@ -216,7 +270,7 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
         let t = unsafe { (api.recv_capture)(h, &mut v, &mut a, &mut m, CAPTURE_MS) };
         match t {
             ffi::FRAME_VIDEO => {
-                if let Some(video) = copy_video(&v) {
+                if let Some(video) = copy_video(&v, &buffers) {
                     shared.video_seen.fetch_add(1, Relaxed);
                     push(&shared, Event::Video(video, Instant::now()));
                 }
@@ -243,7 +297,7 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
     }
 }
 
-fn copy_video(v: &VideoFrame) -> Option<Video> {
+fn copy_video(v: &VideoFrame, buffers: &Arc<Buffers>) -> Option<Video> {
     let name = fourcc_name(v.fourcc)?;
     let (w, h) = (v.xres.max(0) as usize, v.yres.max(0) as usize);
     let bpp = if name == "UYVY" { 2 } else { 4 };
@@ -254,15 +308,16 @@ fn copy_video(v: &VideoFrame) -> Option<Video> {
     let stride = v.stride as usize;
     // SAFETY: NDI guarantees `stride * yres` readable bytes at `data` until the frame is freed.
     let src = unsafe { std::slice::from_raw_parts(v.data, stride * h) };
-    let data = if stride == row {
-        src.to_vec()
+    let mut data = buffers.take();
+    data.reserve_exact(row * h);
+    if stride == row {
+        data.extend_from_slice(src);
     } else {
-        let mut d = Vec::with_capacity(row * h);
         for y in 0..h {
-            d.extend_from_slice(&src[y * stride..y * stride + row]);
+            data.extend_from_slice(&src[y * stride..y * stride + row]);
         }
-        d
-    };
+    }
+    let data = Pixels { buf: data, home: Arc::downgrade(buffers) };
     let fps = if v.frame_rate_d > 0 { v.frame_rate_n as f64 / v.frame_rate_d as f64 } else { 0.0 };
     // SAFETY: the library gave a NUL-terminated string, or null, valid until the frame is freed.
     let metadata = unsafe { ffi::text(v.metadata) };
@@ -326,6 +381,73 @@ mod tests {
         assert_eq!(db(0.5), -6.0);
     }
 
+    /// A 2x2 UYVY frame whose rows are `stride` bytes apart in `bytes`.
+    fn frame(bytes: &mut [u8], stride: i32) -> VideoFrame {
+        // SAFETY: all-zero is a valid empty frame for this plain C struct.
+        let mut v: VideoFrame = unsafe { std::mem::zeroed() };
+        (v.xres, v.yres, v.fourcc, v.stride, v.data) = (2, 2, ffi::FOURCC_UYVY, stride, bytes.as_mut_ptr());
+        v
+    }
+
+    #[test]
+    fn a_dropped_picture_s_buffer_holds_the_next_one() {
+        let buffers = Arc::new(Buffers::default());
+        let mut padded = [1u8, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0];
+        let first = copy_video(&frame(&mut padded, 6), &buffers).unwrap();
+        assert_eq!(&first.data[..], [1, 2, 3, 4, 5, 6, 7, 8], "the padding is left out");
+        let at = first.data.as_ptr();
+        let held = copy_video(&frame(&mut padded, 6), &buffers).unwrap();
+        assert_ne!(held.data.as_ptr(), at, "a picture still held keeps its buffer");
+        drop(first);
+        let mut tight = [9u8; 8];
+        let next = copy_video(&frame(&mut tight, 4), &buffers).unwrap();
+        assert_eq!(next.data.as_ptr(), at);
+        assert_eq!(&next.data[..], [9; 8], "nothing of the old picture is left");
+        assert_eq!(&held.data[..], [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn only_a_few_buffers_are_kept_and_a_picture_may_outlive_its_receiver() {
+        let buffers = Arc::new(Buffers::default());
+        let mut bytes = [7u8; 8];
+        let mut held: Vec<Video> = (0..SPARE_BUFFERS + 3).map(|_| copy_video(&frame(&mut bytes, 4), &buffers).unwrap()).collect();
+        let last = held.pop().unwrap();
+        drop(held);
+        assert_eq!(buffers.0.lock().unwrap().len(), SPARE_BUFFERS);
+        drop(buffers);
+        assert_eq!(&last.data[..], [7; 8]);
+    }
+
+    #[test]
+    fn a_picture_has_four_bytes_a_pixel_unless_it_is_uyvy_and_its_rate_is_a_fraction() {
+        let buffers = Arc::new(Buffers::default());
+        let mut bytes = [3u8; 24];
+        let mut v = frame(&mut bytes, 12);
+        (v.xres, v.fourcc, v.frame_rate_n, v.frame_rate_d) = (3, ffi::FOURCC_BGRA, 30000, 1001);
+        let got = copy_video(&v, &buffers).unwrap();
+        assert_eq!((got.width, got.height, got.data.len()), (3, 2, 24));
+        assert_eq!(got.fps, 30000.0 / 1001.0);
+        v.frame_rate_d = 0;
+        assert_eq!(copy_video(&v, &buffers).unwrap().fps, 0.0);
+        assert_eq!(&Pixels::from(vec![1, 2])[..], [1, 2]);
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_a_whole_picture_is_refused() {
+        let buffers = Arc::new(Buffers::default());
+        let mut bytes = [0u8; 8];
+        let good = frame(&mut bytes, 4);
+        let spoiled: [fn(&mut VideoFrame); 5] =
+            [|v| v.xres = 0, |v| v.yres = 0, |v| v.data = std::ptr::null_mut(), |v| v.stride = 3, |v| v.fourcc = 0];
+        for spoil in spoiled {
+            // SAFETY: a plain C struct, copied bit for bit.
+            let mut v: VideoFrame = unsafe { std::ptr::read(&good) };
+            spoil(&mut v);
+            assert!(copy_video(&v, &buffers).is_none());
+        }
+        assert!(copy_video(&good, &buffers).is_some());
+    }
+
     #[test]
     fn full_queue_drops_the_oldest_picture() {
         let shared = Shared {
@@ -336,7 +458,7 @@ mod tests {
             video_seen: AtomicU64::new(0),
         };
         for i in 0..VIDEO_QUEUE + 3 {
-            let v = Video { width: i as u32, height: 1, fps: 30.0, fourcc: "UYVY", data: vec![], timecode: 0, timestamp: 0, metadata: String::new() };
+            let v = Video { width: i as u32, height: 1, fps: 30.0, fourcc: "UYVY", data: Pixels::default(), timecode: 0, timestamp: 0, metadata: String::new() };
             push(&shared, Event::Video(v, Instant::now()));
         }
         assert_eq!(shared.overflow.load(Relaxed), 3);
