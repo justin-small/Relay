@@ -310,6 +310,8 @@ pub async fn install(app: &AppHandle) {
     // Its files are about to be replaced: stop it gracefully first, and keep the quit handlers from
     // treating the exit the installer causes as anything but expected.
     sh.quitting.store(true, Ordering::SeqCst);
+    // The Windows installer ends this process itself, so the exit that would save the window never comes.
+    let _ = tauri_plugin_window_state::AppHandleExt::save_window_state(app, crate::geometry::FLAGS);
     sh.backend.quit().await;
     // Copy the app and the settings aside so a version that will not start can be undone (rollback.rs). If
     // that cannot be done, nothing is installed.

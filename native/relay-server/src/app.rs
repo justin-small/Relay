@@ -106,6 +106,8 @@ pub struct App {
     routes_seen: Mutex<std::collections::BTreeMap<String, String>>,
     tick: Duration,
     shutdown: Shutdown,
+    /// The captions engine, when it runs in this server.
+    captions: Option<Arc<relay_captions::engine::Captions>>,
 }
 
 /// `relay.db`: `RELAY_DATABASE` when set, else beside config.json (`app/db.py` `path`).
@@ -221,6 +223,7 @@ impl App {
         host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(crate::modcaps::TallyForModules(Arc::clone(&tally))))));
         // `/stream` is the caption engine's when it starts here, and `tally.rs`'s otherwise.
         let (mut captions_stream, mut feed_alerts) = (false, None);
+        let mut engine_here = None;
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
         // (an older file than this server reads, a disk problem) the server says why and forwards them to the app instead.
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
@@ -354,6 +357,7 @@ impl App {
                             let feed = Arc::clone(&tally);
                             api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
                             captions_stream = true;
+                            engine_here = Some(Arc::clone(&api.captions));
                             // The engine here is the one capturing, so booth-off and "No sound?" read it even while the app is behind.
                             {
                                 let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
@@ -542,11 +546,17 @@ impl App {
             serving,
             tick: opts.tick,
             shutdown,
+            captions: engine_here,
         });
         app.announce(&net);
         app.publish(&net);
         app.report().await;
         Ok(app)
+    }
+
+    /// Captions stopped without anyone asking (`Captions::dropped`); the desktop app tells the operator.
+    pub fn captions_dropped(&self) -> bool {
+        self.captions.as_ref().is_some_and(|c| c.dropped())
     }
 
     pub fn viewer_port(&self) -> u16 {

@@ -252,6 +252,14 @@ impl Captions {
         v.attached && v.running
     }
 
+    /// Captions are down although the show is running and wants them, so nobody asked for them to stop: a restart or a
+    /// switch-on that was refused.
+    pub fn dropped(&self) -> bool {
+        let wanted = self.captions_wanted();
+        let v = lock(&self.view);
+        wanted && v.attached && v.stream_running && !v.running
+    }
+
     pub fn started_at(&self) -> Option<f64> {
         lock(&self.view).started_at
     }

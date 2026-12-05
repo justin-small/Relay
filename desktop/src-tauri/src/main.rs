@@ -13,6 +13,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod geometry;
+mod notify;
 mod paths;
 mod proxy;
 mod rollback;
@@ -29,6 +31,8 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Webvie
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_window_state::AppHandleExt as _;
 
 struct Shell {
     backend: Backend,
@@ -131,6 +135,16 @@ fn on_backend_change(app: &AppHandle, snap: backend::Snapshot) {
                 }
             }
             push_splash(app, &snap);
+        }
+    }
+}
+
+/// Tell the operator, who cannot see the window, that something stopped (notify.rs decides when).
+fn tell(app: &AppHandle, watcher: &mut notify::Watcher, snap: &backend::Snapshot) {
+    let hidden = window(app).is_some_and(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false));
+    if let Some(note) = watcher.see(snap, hidden, std::time::Instant::now()) {
+        if let Err(e) = app.notification().builder().title(note.title).body(note.body).show() {
+            eprintln!("could not show a notification: {e}");
         }
     }
 }
@@ -297,6 +311,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(geometry::plugin())
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 let app = webview.app_handle();
@@ -323,7 +339,8 @@ fn main() {
             app.manage(tray::build(&handle, autostart_on)?);
             // The main window is built here, not from the config alone, so it can answer links that open a window.
             let main = app.config().app.windows.iter().find(|w| w.label == "main").cloned().expect("main window config");
-            WebviewWindowBuilder::from_config(&handle, &main)?.on_new_window(on_new_window(handle.clone(), proxy_port)).build()?;
+            let built = WebviewWindowBuilder::from_config(&handle, &main)?.on_new_window(on_new_window(handle.clone(), proxy_port)).build()?;
+            geometry::fit(&built);
             let splash = window(&handle).and_then(|w| w.url().ok());
             app.manage(Shell {
                 backend: backend.clone(),
@@ -345,8 +362,10 @@ fn main() {
             });
             let mut rx = backend.state.clone();
             tauri::async_runtime::spawn(async move {
+                let mut watcher = notify::Watcher::default();
                 loop {
                     let snap = rx.borrow_and_update().clone();
+                    tell(&handle, &mut watcher, &snap);
                     on_backend_change(&handle, snap);
                     if rx.changed().await.is_err() {
                         break;
@@ -359,6 +378,8 @@ fn main() {
             // Only the main window hides on close (Relay keeps running); a board or other panel window just closes.
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (event, w.label()) {
                 api.prevent_close();
+                // Saved here too, not only on exit, so a machine that loses power keeps it.
+                let _ = w.app_handle().save_window_state(geometry::FLAGS);
                 let _ = w.hide();
                 explain_tray_once(w.app_handle());
             }

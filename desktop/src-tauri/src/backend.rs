@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub message: String,
     /// The last log lines, shown with an error.
     pub log_tail: String,
+    /// Captions stopped without anyone asking, while the server runs on.
+    pub dropped: bool,
 }
 
 /// What the proxy (proxy.rs) needs to reach the panel, kept current by the supervisor.
@@ -159,7 +161,7 @@ pub fn init_logging() {
 /// Start the server `launch` describes, and keep it running.
 pub fn spawn(launch: impl Fn() -> Launch + Send + 'static) -> Backend {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), log_tail: String::new() });
+    let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), log_tail: String::new(), dropped: false });
     let pins = Arc::new(Pins::default());
     let shared = pins.clone();
     std::thread::Builder::new()
@@ -179,7 +181,7 @@ enum Outcome {
 
 fn set(state: &watch::Sender<Snapshot>, status: Status, info: Option<Info>, message: String) {
     let log_tail = if status == Status::Error { logs().tail() } else { String::new() };
-    state.send_replace(Snapshot { status, info, message, log_tail });
+    state.send_replace(Snapshot { status, info, message, log_tail, dropped: false });
 }
 
 fn supervise(launch: impl Fn() -> Launch, mut cmds: mpsc::UnboundedReceiver<Cmd>, state: watch::Sender<Snapshot>, pins: Arc<Pins>) {
@@ -282,6 +284,8 @@ async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state
     let http = reqwest::Client::builder().timeout(Duration::from_secs(3)).no_proxy().build().unwrap_or_default();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // A restart of the captions is briefly down on purpose, so a drop counts once two looks in a row see it.
+    let mut was_down = false;
     let ended = loop {
         tokio::select! {
             _ = poll.tick() => {
@@ -295,9 +299,12 @@ async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state
                     Some(false) => Status::Running,
                     None => state.borrow().status,
                 };
-                let changed = { let now = state.borrow(); now.status != status || now.info.as_ref() != Some(&info) };
+                let down = running.app.captions_dropped();
+                let dropped = down && was_down;
+                was_down = down;
+                let changed = { let now = state.borrow(); now.status != status || now.info.as_ref() != Some(&info) || now.dropped != dropped };
                 if changed {
-                    set(state, status, Some(info), String::new());
+                    state.send_replace(Snapshot { status, info: Some(info), message: String::new(), log_tail: String::new(), dropped });
                 }
             }
             Some(cmd) = cmds.recv() => break match cmd {
