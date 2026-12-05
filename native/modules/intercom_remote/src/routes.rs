@@ -158,15 +158,12 @@ async fn socket(State(c): State<Ctx>, parts: Parts, ws: WebSocketUpgrade) -> Res
 
 /// The main bus's lanes, by number and name.
 fn main_lanes(host: &Host) -> Vec<Value> {
-    // Every lane can be fed, named or not: the bus's config lists only the ones set up so far.
     let config = host.using::<LanesCap>(LANES_CAP).map(|l| l.0.config());
-    let named = config.as_ref().and_then(|c| c["lanes"].as_array());
-    (1..=LANES)
-        .map(|n| {
-            let name = named.and_then(|lanes| lanes.iter().find(|l| l["lane"] == json!(n))).and_then(|l| l["name"].as_str());
-            json!({"lane": n, "name": name.unwrap_or("")})
-        })
-        .collect()
+    // The lanes set up on the bus; a bus with none set up yet offers them all, or no feed could be added.
+    match config.as_ref().and_then(|c| c["lanes"].as_array()).filter(|lanes| !lanes.is_empty()) {
+        Some(lanes) => lanes.iter().map(|l| json!({"lane": l["lane"], "name": l["name"].as_str().unwrap_or("")})).collect(),
+        None => (1..=LANES).map(|n| json!({"lane": n, "name": ""})).collect(),
+    }
 }
 
 /// The mixer's health and each saved feed's counters.
