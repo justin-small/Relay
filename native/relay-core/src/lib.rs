@@ -22,6 +22,7 @@ pub mod module;
 pub mod net;
 pub mod paths;
 pub mod registry;
+pub mod remote;
 pub mod shutdown;
 pub mod store;
 pub mod text;

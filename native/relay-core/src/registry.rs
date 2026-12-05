@@ -211,7 +211,10 @@ impl Registry {
         let mut app = Router::new();
         for module in &self.modules {
             let id = module.manifest().id;
-            let gated = module.routes().layer(middleware::from_fn_with_state((Arc::clone(self), id), require_enabled));
+            let gated = module
+                .routes()
+                .layer(middleware::from_fn_with_state(Arc::clone(self), allow_microphone))
+                .layer(middleware::from_fn_with_state((Arc::clone(self), id), require_enabled));
             app = app.merge(gated);
             if module.has_test() {
                 let route = axum::routing::post(module_test).with_state((Arc::clone(self), id));
@@ -424,6 +427,11 @@ impl Registry {
         self.active().flat_map(|m| m.geolocation_pages().iter().copied()).collect()
     }
 
+    /// The page paths of the modules that are on that may use the microphone (`microphone_pages`).
+    pub fn microphone_pages(&self) -> Vec<&'static str> {
+        self.active().flat_map(|m| m.microphone_pages().iter().copied()).collect()
+    }
+
     fn active(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
         self.modules.iter().filter(|m| self.enabled(m.manifest().id))
     }
@@ -442,6 +450,19 @@ async fn module_test(State((registry, id)): State<(Arc<Registry>, &'static str)>
     let Some(module) = registry.find(id) else { return AppError::new(ErrorCode::NotFound).into_response() };
     let got = module.test().await;
     axum::Json(json!({"ok": got["ok"] == json!(true), "detail": got["detail"].as_str().unwrap_or("")})).into_response()
+}
+
+/// What a page that may talk is allowed. Every other page keeps the server's policy, which refuses the microphone: the gate leaves a header that is
+/// already there.
+pub const MICROPHONE_POLICY: &str = "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), serial=()";
+
+async fn allow_microphone(State(registry): State<Arc<Registry>>, request: Request, next: Next) -> Response {
+    let talks = registry.microphone_pages().contains(&request.uri().path());
+    let mut response = next.run(request).await;
+    if talks {
+        response.headers_mut().insert("permissions-policy", axum::http::HeaderValue::from_static(MICROPHONE_POLICY));
+    }
+    response
 }
 
 async fn require_enabled(State((registry, id)): State<(Arc<Registry>, &'static str)>, request: Request, next: Next) -> Response {

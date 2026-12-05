@@ -73,6 +73,12 @@ pub trait Authorizer: Send + Sync + 'static {
         Box::pin(async { false })
     }
 
+    /// Check a username and password for a module that signs people in on its own page (the remote intercom's phones): the account's id and name.
+    /// `None` for a wrong name or password and for an account that is off, so the module cannot tell them apart.
+    fn password<'a>(&'a self, _username: &'a str, _password: &'a str) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async { None })
+    }
+
     /// The accounts that are turned on, `[{"id", "name"}]` (name, else username, else `#id`), for a module's page that picks a person (the audio desks'
     /// watchdog). `None` when the server cannot list them.
     fn people(&self) -> BoxFuture<'_, Option<Vec<serde_json::Value>>> {

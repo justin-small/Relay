@@ -128,4 +128,4 @@ Every change under `native/` keeps its tests current and uses the Rust tools, no
 CI runs `cargo test`, clippy, cargo-audit and cargo-deny. Locally, `tests/run_all.py` runs clippy and `tests/run_security.py`
 runs cargo-deny; everything else here is run by
 hand, so say in the pull request which you ran. Install the tools with `cargo install --locked <name>` (`flamegraph` for
-cargo-flamegraph; `rustup toolchain install nightly` and `rustup +nightly component add miri rust-src` for fuzz and Miri). This Mac's cargo mirror does not resolve: use a temporary `native/.cargo/config.toml` and never commit it.
+cargo-flamegraph; `rustup toolchain install nightly` and `rustup +nightly component add miri rust-src` for fuzz and Miri). This Mac's cargo mirror may not resolve: add the replacement to `native/.cargo/config.toml` for the run (the committed file holds only linker flags) and never commit that part.

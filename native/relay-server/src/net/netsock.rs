@@ -167,6 +167,10 @@ impl Router for RoutedNet {
         if r.routed() && !r.fallback && r.available { r.address.as_deref()?.parse().ok() } else { None }
     }
 
+    fn lan_address(&self) -> Option<IpAddr> {
+        netinfo::lan_ips(&netinfo::interfaces()).first()?.parse().ok()
+    }
+
     fn problem(&self, class: &str) -> String {
         let (r, _) = self.resolve(class);
         let wrong = r.routed() && ((r.policy == Policy::Strict && !r.available) || r.fallback);

@@ -27,9 +27,10 @@ router = APIRouter()
 
 REMOTE_ROUTES = (("GET", "/intercom/remote/"), ("GET", "/intercom/remote/phone.js"),
                  ("POST", "/intercom/remote/api/sign-in"), ("WEBSOCKET", "/intercom/remote/ws"))
-# Sign-ins over the tunnel (#278): 5 tries per address in 10 minutes, right or wrong, then refused until the oldest
-# try is 10 minutes old. Kept in memory. A refused address is logged once per window, not per try.
-SIGN_INS_PER_WINDOW = 5
+# Sign-ins over the tunnel (#278): 30 tries per address in 10 minutes, right or wrong, then refused until the oldest
+# try is 10 minutes old. A whole team on one network signs in from one address, so the limit has room for them. Kept
+# in memory. A refused address is logged once per window, not per try.
+SIGN_INS_PER_WINDOW = 30
 SIGN_IN_WINDOW_S = 600.0
 MAX_BODY = 2048
 

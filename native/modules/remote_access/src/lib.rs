@@ -228,6 +228,8 @@ impl Module for RemoteAccess {
                 let mut slot = self.service.lock().map_err(|_| AppError::new(relay_core::ErrorCode::Internal))?;
                 slot.get_or_insert_with(|| Service::new(host.clone(), tunnel::Tunnel::new(host.net().clone()))).clone()
             };
+            // For a module that makes its own calls to Relay's cloud (the remote intercom).
+            host.provide(MANIFEST.id, relay_core::remote::CLOUD, Arc::new(relay_core::remote::CloudCap(Arc::new(service.clone()))));
             service.begin().await;
             Ok(())
         })
@@ -236,6 +238,7 @@ impl Module for RemoteAccess {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             if let Some(service) = service_of(&self.service) {
+                service.host.withdraw_all(MANIFEST.id);
                 service.end().await;
             }
         })

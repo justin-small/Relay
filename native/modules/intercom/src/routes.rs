@@ -1,7 +1,6 @@
 //! Intercom's admin and phone routes (`routes.py`): channels and members, the production label, the connection log, signed-in phones, and a phone
-//! signing itself in. Mounted by the registry, so every one answers 404 while the module is off. A route gated with [`gate`] answers 401 or 403 first.
-//!
-//! Not here yet: the live page, the phone's socket, the media server and its webhook (the next slices of #662).
+//! signing itself in, the live page and the watchdog's cards. Mounted by the registry, so every one answers 404 while the module is off. A route gated
+//! with [`gate`] answers 401 or 403 first.
 
 use axum::body::Body;
 use axum::extract::ws::WebSocketUpgrade;
@@ -19,10 +18,11 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::presence::Presence;
 use crate::store::{self, Invalid};
-use crate::{devices, settings, Ctx};
+use crate::{devices, live, livekit, rtcproxy, settings, webhook, Ctx};
 
 const LOG_HOURS: [i64; 4] = [1, 24, 168, 720];
 
@@ -64,7 +64,19 @@ async fn actor(ctx: &Ctx, parts: &Parts) -> Option<i64> {
 pub fn router(ctx: Ctx) -> Router {
     let h = ctx.host.clone();
     let (view, manage, member) = (|r| gate(&h, "intercom.view", r), |r| gate(&h, "intercom.manage", r), |r| gate(&h, "intercom.use", r));
+    let run = |r| gate(&h, "intercom.live", r);
     Router::new()
+        .route("/api/admin/intercom/health", view(get(health_view)))
+        .route("/api/admin/intercom/live", view(get(live_view)))
+        .route("/api/admin/intercom/live/stream", view(get(live_stream)))
+        .route("/api/admin/intercom/live/mute-all", run(post(mute_all)))
+        .route("/api/admin/intercom/live/release-all", run(post(release_all)))
+        .route("/api/admin/intercom/live/channels/{id}/mute", run(post(mute_channel)))
+        .route("/api/admin/intercom/live/users/{id}/mute", run(post(mute_user)))
+        .route("/api/admin/intercom/live/production", run(put(live_production)))
+        .route("/api/admin/intercom/production/plan", manage(get(production_plan)))
+        .route("/api/admin/intercom", view(get(server_view)))
+        .route("/api/admin/intercom/restart", manage(post(server_restart)))
         .route("/api/admin/intercom/events", view(get(events_list)))
         .route("/api/admin/intercom/events.csv", view(get(events_csv)))
         .route("/api/admin/intercom/production", view(get(production_get)).merge(manage(put(production_set))))
@@ -78,11 +90,31 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/api/admin/intercom/channels/{id}", manage(get(channel_get)).merge(manage(put(channel_save))).merge(manage(delete(channel_delete))))
         .route("/api/admin/intercom/people", manage(get(people)))
         .route("/intercom/ws", get(socket))
+        .route(rtcproxy::PATH, get(signal))
+        // Public on purpose: the signature in Authorization is the credential.
+        .route(webhook::PATH, post(livekit_webhook))
         .route("/intercom/api/phones", member(post(phone_sign_in)))
         .route("/intercom/api/my-phones", member(get(my_phones)))
         .route("/intercom/api/my-phones/{id}/rename", member(post(my_phone_rename)))
         .route("/intercom/api/my-phones/{id}", member(delete(my_phone_sign_out)))
         .with_state(ctx)
+}
+
+// ---------------------------------------------------------------------------------------------------------- the media server
+
+/// LiveKit's state and log tail. No key, secret or config text: they never leave the server.
+async fn server_view(State(ctx): State<Ctx>) -> Response {
+    match ctx.server() {
+        Some(server) => Json(server.view()).into_response(),
+        None => error(503, "The intercom is starting."),
+    }
+}
+
+async fn server_restart(State(ctx): State<Ctx>) -> Response {
+    if let Some(server) = ctx.server() {
+        server.restart().await;
+    }
+    server_view(State(ctx)).await
 }
 
 // ---------------------------------------------------------------------------------------------------------- the log
@@ -327,6 +359,52 @@ async fn socket(State(ctx): State<Ctx>, parts: Parts, upgrade: WebSocketUpgrade)
     upgrade.max_message_size(16 * 1024).on_upgrade(move |ws| async move { live.serve(ws, &ip).await }).into_response()
 }
 
+/// The proxy to LiveKit's signalling, for a phone that is signed in right now. Refused before the upgrade.
+async fn signal(State(ctx): State<Ctx>, parts: Parts, RawQuery(q): RawQuery, upgrade: WebSocketUpgrade) -> Response {
+    let refuse = || error(403, "Sign in to the intercom first.");
+    let Some(live) = presence(&ctx) else { return refuse() };
+    let ip = parts.extensions.get::<Peer>().map(|p| p.0.to_string()).unwrap_or_default();
+    if live.too_many_bad(&ip, false) {
+        return refuse();
+    }
+    let query: String = q.unwrap_or_default().chars().take(rtcproxy::MAX_QUERY).collect();
+    let authorization = parts.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let token = rtcproxy::token_from(&query, authorization);
+    let Ok((key, secret)) = live.rooms().keys() else { return refuse() };
+    let who = rtcproxy::check_token(&token, &key, &secret, livekit::unix_now()).filter(|(user, device)| live.user_of(*device) == Some(*user));
+    let Some((user, device)) = who else {
+        live.too_many_bad(&ip, true);
+        return refuse();
+    };
+    let net = ctx.host.net().clone();
+    let port = live.rooms().port();
+    upgrade
+        .max_message_size(rtcproxy::MAX_FRAME)
+        .on_upgrade(move |ws| async move {
+            let upstream = rtcproxy::connect(&net, port, &query).await;
+            rtcproxy::pump(live, device, user, ws, upstream).await;
+        })
+        .into_response()
+}
+
+/// An event from livekit-server: logged, and the live rooms brought into line.
+async fn livekit_webhook(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let (Ok(pool), Some(live)) = (pool(&ctx), presence(&ctx)) else { return error(503, "The intercom is starting.") };
+    let Ok(body) = axum::body::to_bytes(body, webhook::MAX_BODY).await else { return error(413, "Too large.") };
+    let authorization = parts.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let signed = live.rooms().keys().is_ok_and(|(key, secret)| webhook::verify(authorization, &body, &key, &secret, livekit::unix_now()));
+    if !signed {
+        return error(401, "Not signed.");
+    }
+    if let Some(event) = webhook::parse(&body) {
+        if webhook::record(&pool, &event).await.is_err() {
+            tracing::warn!("intercom: a LiveKit event could not be logged");
+        }
+        live.rooms().event(event.kind, event.channel, event.user, event.device).await;
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
 async fn channel_new(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
     let pool = match pool(&ctx) {
         Ok(p) => p,
@@ -433,7 +511,147 @@ async fn production_get(State(ctx): State<Ctx>) -> Response {
         Err(r) => return r,
     };
     match store::production(&pool).await {
-        Ok(label) => Json(json!({"label": label, "plan_available": false})).into_response(),
+        Ok(label) => Json(json!({"label": label, "plan_available": plan_label(&ctx).is_some()})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// Today's plan name from whichever module follows plans; `None` when none is switched on.
+fn plan_label(ctx: &Ctx) -> Option<String> {
+    ctx.host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map(|p| (p.label)())
+}
+
+async fn production_plan(State(ctx): State<Ctx>) -> Response {
+    match plan_label(&ctx) {
+        Some(label) => Json(json!({"label": label})).into_response(),
+        None => error(404, "No plan source is switched on."),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------- the watchdog and the live page
+
+async fn health_view(State(ctx): State<Ctx>) -> Response {
+    match ctx.watchdog() {
+        Some(w) => Json(w.view()).into_response(),
+        None => error(503, "The intercom is starting."),
+    }
+}
+
+/// What the live page needs: the database, the phones, the arbiter and the watchdog.
+async fn snapshot(ctx: &Ctx) -> Result<Value, Response> {
+    let pool = pool(ctx)?;
+    let (Some(phones), Some(watchdog)) = (ctx.live(), ctx.watchdog()) else { return Err(error(503, "The intercom is starting.")) };
+    live::snapshot(&pool, &phones, phones.arbiter(), &watchdog).await.map_err(fail)
+}
+
+async fn live_view(State(ctx): State<Ctx>) -> Response {
+    match snapshot(&ctx).await {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// The page's open stream: the whole state at once, after every change, and every couple of seconds. It ends with the module or the server.
+async fn live_stream(State(ctx): State<Ctx>) -> Response {
+    let changes = ctx.changed.subscribe();
+    let events = futures_util::stream::unfold((ctx, changes, true), |(ctx, mut changes, first)| async move {
+        if !first {
+            tokio::select! {
+                got = changes.changed() => {
+                    got.ok()?;
+                    tokio::time::sleep(Duration::from_secs_f64(live::COALESCE_S)).await;
+                }
+                () = tokio::time::sleep(Duration::from_secs_f64(live::REFRESH_S)) => {}
+                () = ctx.host.shutdown.wait() => return None,
+            }
+        }
+        changes.borrow_and_update();
+        let state = snapshot(&ctx).await.ok()?;
+        Some((Ok::<_, std::convert::Infallible>(bytes::Bytes::from(format!("data: {state}\n\n"))), (ctx, changes, false)))
+    });
+    Response::builder()
+        .header(CONTENT_TYPE, "text/event-stream")
+        .header(CACHE_CONTROL, "no-store")
+        .header("X-Accel-Buffering", "no")
+        .body(Body::from_stream(events))
+        .unwrap_or_else(|_| error(500, "Internal error"))
+}
+
+/// An operator's override: done in the arbiter, logged with who did it, shown at once.
+async fn done(ctx: &Ctx, parts: &Parts, kind: &str, user: Option<i64>, channel: Option<i64>) -> Response {
+    let by = actor(ctx, parts).await;
+    let logged = match pool(ctx) {
+        Ok(pool) => store::note(&pool, kind, user, channel, by, &json!({})).await,
+        Err(r) => return r,
+    };
+    ctx.bump();
+    match logged {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// `on` is true unless the page says false.
+async fn wants_on(body: Body) -> bool {
+    object(body, 1024).await.get("on") != Some(&Value::Bool(false))
+}
+
+async fn mute_all(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let Some(phones) = ctx.live() else { return error(503, "The intercom is starting.") };
+    let on = wants_on(body).await;
+    phones.arbiter().mute_all(on).await;
+    done(&ctx, &parts, if on { "mute_all" } else { "unmute_all" }, None, None).await
+}
+
+async fn release_all(State(ctx): State<Ctx>, parts: Parts) -> Response {
+    let Some(phones) = ctx.live() else { return error(503, "The intercom is starting.") };
+    phones.arbiter().release_all().await;
+    done(&ctx, &parts, "release_all", None, None).await
+}
+
+async fn mute_channel(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts, body: Body) -> Response {
+    let (pool, Some(phones)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.live()) else { return error(503, "The intercom is starting.") };
+    match store::channel_exists(&pool, id).await {
+        Ok(true) => {}
+        Ok(false) => return error(404, "That channel does not exist."),
+        Err(e) => return fail(e),
+    }
+    let on = wants_on(body).await;
+    phones.arbiter().mute_channel(id, on).await;
+    done(&ctx, &parts, if on { "mute_channel" } else { "unmute_channel" }, None, Some(id)).await
+}
+
+async fn mute_user(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts, body: Body) -> Response {
+    let (pool, Some(phones)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.live()) else { return error(503, "The intercom is starting.") };
+    match sqlx::query_scalar::<_, i64>("select count(*) from users where id = ?").bind(id).fetch_one(&pool).await {
+        Ok(0) => return error(404, "That user does not exist."),
+        Ok(_) => {}
+        Err(e) => return fail(e.into()),
+    }
+    let on = wants_on(body).await;
+    phones.arbiter().mute_user(id, on).await;
+    done(&ctx, &parts, if on { "mute_user" } else { "unmute_user" }, Some(id), None).await
+}
+
+/// Set the label, or with `{"use_plan": true}` take today's plan name.
+async fn live_production(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
+    let pool = match pool(&ctx) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let d = object(body, 1024).await;
+    let text = if d["use_plan"] == json!(true) {
+        let Some(label) = plan_label(&ctx) else { return error(404, "No plan is available to use.") };
+        json!(label)
+    } else {
+        d["label"].clone()
+    };
+    match store::set_production(&pool, &text, actor(&ctx, &parts).await).await {
+        Ok(label) => {
+            told(&ctx, None);
+            ctx.bump();
+            Json(json!({"label": label})).into_response()
+        }
         Err(e) => fail(e),
     }
 }

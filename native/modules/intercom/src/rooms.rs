@@ -75,6 +75,11 @@ impl Rooms {
         Arc::new(Self { net: host.net().clone(), pool, secrets, port, folder, armed: Mutex::default(), talking: Mutex::default() })
     }
 
+    /// The media server's signalling port on this computer.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The API key pair (made on first use).
     pub fn keys(&self) -> Result<(String, String), RoomError> {
         livekit::keys_in(&self.folder, self.secrets.as_deref()).ok_or(RoomError("LiveKit did not answer."))

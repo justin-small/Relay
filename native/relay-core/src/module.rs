@@ -467,6 +467,11 @@ pub trait Module: Send + Sync + 'static {
         &[]
     }
 
+    /// Page paths that may use the microphone (`Module.microphone_pages`): the browser refuses it on every other page.
+    fn microphone_pages(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The names of the event feeds the module owns, answered on the viewer port's `/stream?stream=<name>` (Python's `Module.streams`).
     fn streams(&self) -> &'static [&'static str] {
         &[]

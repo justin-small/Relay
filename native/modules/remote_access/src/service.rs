@@ -10,6 +10,8 @@ use std::time::Duration;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
+use relay_core::future::BoxFuture;
+use relay_core::remote::{CloudFailure, RelayCloud};
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -42,6 +44,29 @@ fn new_secret() -> String {
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Relay's cloud for another module (`relay_core::remote::RelayCloud`, the remote intercom's Realtime calls), proved with this install's secret.
+impl RelayCloud for Service {
+    fn enrolled(&self) -> bool {
+        enrolled(&self.settings())
+    }
+
+    fn call(&self, method: &'static str, path: String, body: Option<Value>) -> BoxFuture<'static, Result<Value, CloudFailure>> {
+        let (cloud, s) = (self.cloud.clone(), self.settings());
+        Box::pin(async move {
+            let failed = |e: CloudError| CloudFailure { kind: e.kind.to_owned(), status: e.status, text: e.message() };
+            if !enrolled(&s) {
+                return Err(failed(CloudError::new("unauthorised", 0)));
+            }
+            cloud.call(&text(&s, "cloud_url"), method, &path, body.as_ref(), &text(&s, "secret")).await.map_err(failed)
+        })
+    }
+
+    fn reachable(&self) -> BoxFuture<'static, bool> {
+        let (cloud, s) = (self.cloud.clone(), self.settings());
+        Box::pin(async move { enrolled(&s) && cloud.health(&text(&s, "cloud_url")).await.unwrap_or(false) })
+    }
 }
 
 #[derive(Clone)]

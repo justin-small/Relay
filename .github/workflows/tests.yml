@@ -41,6 +41,10 @@ jobs:
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+      # libwebrtc (the remote intercom) needs clang 21 and the GLib headers to build.
+      - name: libwebrtc build tools
+        run: bash tools/ci_webrtc_linux.sh
+        timeout-minutes: 5
       # The audio bus core (#601) and the NDI engine (#606) are Rust extensions the app imports; build and install them.
       - name: Build the Rust extensions
         run: python tools/build_bus_wheel.py
@@ -195,6 +199,11 @@ jobs:
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+      # libwebrtc (the remote intercom) needs clang 21 and the GLib headers to build.
+      - name: libwebrtc build tools
+        if: runner.os == 'Linux'
+        run: bash tools/ci_webrtc_linux.sh
+        timeout-minutes: 5
       - name: cargo clippy
         working-directory: native
         run: cargo clippy --locked --all-targets --workspace -- -D warnings

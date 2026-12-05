@@ -1,0 +1,31 @@
+[package]
+name = "relay-module-intercom_remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Intercom remote (#277, ported in #662): crew talk from outside the building, bridged between the local LiveKit rooms and Cloudflare Realtime."
+
+[lib]
+name = "relay_module_intercom_remote"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+# The remote crew's mixes are made by an engine of their own, with no sound device (#605).
+relay-bus = { path = "../../relay-bus/crates/relay-bus" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query", "ws"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tracing = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# One library for both sides: the rooms on the local media server, and the connection to Cloudflare (prebuilt libwebrtc, downloaded at build).
+livekit = { version = "0.12", default-features = false, features = ["native"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query", "ws", "http1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "test-util"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+quickcheck = "1"

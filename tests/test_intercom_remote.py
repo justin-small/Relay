@@ -326,8 +326,8 @@ with TestClient(app, base_url=viewer) as client:
         r = client.post("/intercom/remote/api/sign-in", json={"username": "alice", "password": "nope"})
         eq("a wrong password is refused the same way", r.status_code, 403)
         routes._tries.clear(), routes._logged.clear()
-        eq("five tries per address in ten minutes (#278)", (routes.SIGN_INS_PER_WINDOW, routes.SIGN_IN_WINDOW_S),
-           (5, 600.0))
+        eq("thirty tries per address in ten minutes (#278), room for a whole team on one network",
+           (routes.SIGN_INS_PER_WINDOW, routes.SIGN_IN_WINDOW_S), (30, 600.0))
         for _ in range(routes.SIGN_INS_PER_WINDOW):
             client.post("/intercom/remote/api/sign-in", json={"username": "x", "password": "y"})
         with capture_log("relay.intercom_remote") as logged:

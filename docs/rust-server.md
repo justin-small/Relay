@@ -125,13 +125,42 @@ that is open without a lease. The API key pair is `state_dir/livekit/keys.json`,
 reached through `Host::net()` on 127.0.0.1:7880 under the traffic class `intercom`; **traffic to loopback is never held to a missing network port or
 pinned to one** (`relay-server/src/net/netsock.rs`), because no port carries it.
 
-The server mounts it only with `RELAY_RUST_INTERCOM` set. Still in the app, and so not yet reachable through the Rust routes: the `/intercom/rtc`
-signalling proxy and the LiveKit webhook (`Rooms::event` is ready for it), the supervised livekit-server, the watchdog's cards, the live page, and the
-plan label on the production page. `intercom_remote` (the LiveKit bridge and TURN relay-only rule) is not started. `remote_access` landed in #704.
+The third slice adds what stands between phones and the media server. `GET /intercom/rtc` (`rtcproxy.rs`) relays a phone's LiveKit signalling to
+127.0.0.1 once its join token verifies and that phone is connected on `/intercom/ws`; signing it out cuts the socket (4403).
+`POST /intercom/livekit-webhook` (`webhook.rs`) believes an event only with LiveKit's signature over that body, logs ids and hands it to
+`Rooms::event`. `supervisor.rs` runs livekit-server (`GET /api/admin/intercom`, `POST /api/admin/intercom/restart`): the config holds no secret,
+signalling is bound to loopback, a server that stops answering is restarted and given up on after five restarts in ten minutes. It advertises the
+typed `node_ip`, else the intercom class's network port, else `Net::lan_address()`.
 
-**Not run against real phones or a real LiveKit from this Mac.** The tests are `tests/arbiter.rs` (the real arbiter, a clock the test moves),
-`tests/rooms.rs` (the real `Rooms` against a stand-in room service that checks each call's signed token and keeps rooms, phones and tracks) and
-`tests/live.rs` (a websocket client over TCP to the module's router, with the stand-in behind it).
+Where there is no binary and LiveKit publishes one (Linux, Windows), `download.rs` fetches the pinned release once, checks its SHA-256 and writes only
+`livekit-server`, under the traffic class `intercom.download`; `RELAY_LIVEKIT_NO_DOWNLOAD` stops it. On Windows the process is tied to a
+kill-on-close job object, so a hard crash of Relay does not leave it holding the ports (type-checked for Windows, not run there).
+
+The fourth slice is the watchdog (`watchdog.rs`: the app's cards and thresholds, every 5 s, `GET /api/admin/intercom/health`, the health line, the
+top bar pills), the live page (`live.rs`: the snapshot, its event stream and the operator's mutes, `/api/admin/intercom/live*`) and the plan label,
+from the `plan` capability. The bridge card shows only while a module offers `intercom.bridge`.
+
+The fifth slice is the remote intercom, its own crate `modules/intercom_remote`. Modules do not depend on each other, so it works through core
+capabilities (`relay_core::remote`): the intercom offers `intercom.seam` (`seam.rs`: a remote phone's socket is the intercom's own socket, presence and
+arbiter with that module's `PhoneHooks`; a remote phone is never given a LiveKit token), Remote access offers `remote_access.cloud` (calls to Relay's
+cloud proved with the install's secret), and the remote module offers `intercom.bridge` to the watchdog. Both sides of the audio use the `livekit` crate's
+one `libwebrtc`: hidden participants in the rooms, and two connections to Cloudflare Realtime (mixes out, microphones in), TURN relay-only whenever TURN
+is offered. Mixes are made by a `relay-bus` engine of their own (`mixbus.rs`); main-bus feeds need `--rust-audio` (`LaneBus::engine`). The pages it
+serves may use the microphone (`Module::microphone_pages`, which the intercom's `/crew` also needs).
+
+**Building.** `libwebrtc` is prebuilt and downloaded by the `webrtc-sys` build script (about 265 MB on macOS, 110 MB on Windows, 150 MB on Linux);
+`LK_CUSTOM_WEBRTC=<folder>` uses a copy already on disk. On macOS the program is linked with `-ObjC` (`relay-server/build.rs`). Because `relay-server`
+links every module, every build of the server now needs it. Linux also needs clang 21 or newer (set `CXX`) and the GLib
+headers (`tools/ci_webrtc_linux.sh` does both on a CI runner). Windows needs the static C runtime, set with the other linker
+flags in `native/.cargo/config.toml`.
+
+The server mounts both only with `RELAY_RUST_INTERCOM` set. `remote_access` landed in #704.
+
+**The phones' own pages are checked by hand.** The tests are `tests/arbiter.rs` (the real arbiter, a clock the test moves), `tests/rooms.rs` (the real `Rooms`
+against a stand-in room service that checks each call's signed token and keeps rooms, phones and tracks), `tests/live.rs` (a websocket client over
+TCP to the module's router), `tests/signal.rs` (the webhook's signature, and the proxy to a stand-in signalling socket), `tests/download.rs`,
+`tests/watchdog.rs` (each card's warn and error states, the live routes and stream) and `tests/supervisor.rs` (the config, and a shell script
+standing in for the server; one test, run by hand with `RELAY_LIVEKIT`, drives a real livekit-server).
 
 ### Admin pages (#719)
 

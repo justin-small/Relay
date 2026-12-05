@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use relay_core::future::BoxFuture;
+use relay_core::remote::{Phone, PhoneHooks};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
+use tokio::sync::broadcast;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::arbiter::{Arbiter, Effects};
@@ -52,12 +54,23 @@ pub struct Conn {
     id: u64,
     tx: UnboundedSender<Out>,
     stats: Mutex<Value>,
+    /// What serves this phone when it came in from outside.
+    hooks: Option<Arc<dyn PhoneHooks>>,
 }
 
 impl Conn {
     /// The phone's last receive statistics (packets lost, jitter, round trip), for the watchdog: numbers only.
     pub fn stats(&self) -> Value {
         self.stats.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether the phone came in from away (the remote intercom).
+    pub fn remote(&self) -> bool {
+        self.hooks.is_some()
+    }
+
+    fn phone(&self) -> Phone {
+        Phone { device: self.device_id, user: self.user_id, conn: self.id }
     }
 }
 
@@ -80,6 +93,8 @@ pub struct Presence {
     token_times: Mutex<HashMap<i64, VecDeque<f64>>>,
     token_logged: Mutex<HashMap<i64, f64>>,
     next: AtomicU64,
+    /// Told when a phone's signalling proxies are to be cut, by device id.
+    cuts: Mutex<HashMap<i64, broadcast::Sender<()>>>,
     start: std::time::Instant,
     /// Told whenever who is connected changes (the live page, the top bar's pill).
     changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -100,6 +115,7 @@ impl Presence {
             token_times: Mutex::default(),
             token_logged: Mutex::default(),
             next: AtomicU64::new(1),
+            cuts: Mutex::default(),
             start: std::time::Instant::now(),
             changed: Mutex::default(),
         });
@@ -137,15 +153,43 @@ impl Presence {
         }
     }
 
+    pub(crate) fn arbiter(&self) -> &Arbiter {
+        &self.arbiter
+    }
+
+    pub(crate) fn rooms(&self) -> &Arc<Rooms> {
+        &self.rooms
+    }
+
+    /// The user a connected phone belongs to.
+    pub fn user_of(&self, device_id: i64) -> Option<i64> {
+        lock(&self.conns).get(&device_id).map(|c| c.user_id)
+    }
+
+    /// Hears when this phone's signalling proxies are to be cut.
+    pub(crate) fn cut_signal(&self, device_id: i64) -> broadcast::Receiver<()> {
+        let mut all = lock(&self.cuts);
+        all.retain(|_, tx| tx.receiver_count() > 0);
+        all.entry(device_id).or_insert_with(|| broadcast::channel(1).0).subscribe()
+    }
+
+    fn cut(&self, device_id: i64) {
+        if let Some(tx) = lock(&self.cuts).remove(&device_id) {
+            tx.send(()).ok();
+        }
+    }
+
     /// Hang up on a phone.
     pub fn drop_device(&self, device_id: i64, code: u16, reason: &'static str) {
+        self.cut(device_id);
         if let Some(conn) = lock(&self.conns).get(&device_id) {
             conn.tx.send(Out::Close(code, reason)).ok();
         }
     }
 
     pub fn drop_user(&self, user_id: i64) {
-        for conn in lock(&self.conns).values().filter(|c| c.user_id == user_id) {
+        for conn in self.connected().iter().filter(|c| c.user_id == user_id) {
+            self.cut(conn.device_id);
             conn.tx.send(Out::Close(CODE_SIGNED_OUT, "signed_out")).ok();
         }
     }
@@ -187,7 +231,7 @@ impl Presence {
     }
 
     // ---------------------------------------------------------------- talk leases
-    fn send_to(&self, device_id: i64, msg: &Value) {
+    pub(crate) fn send_to(&self, device_id: i64, msg: &Value) {
         if let Some(conn) = lock(&self.conns).get(&device_id) {
             // the phone is going away; its disconnect releases what it held
             conn.tx.send(Out::Text(msg.to_string())).ok();
@@ -214,7 +258,7 @@ impl Presence {
     }
 
     // ---------------------------------------------------------------- the socket
-    fn too_many_bad(&self, ip: &str, add: bool) -> bool {
+    pub(crate) fn too_many_bad(&self, ip: &str, add: bool) -> bool {
         let now = self.now();
         let mut all = lock(&self.bad);
         let q = all.entry(ip.to_owned()).or_default();
@@ -265,16 +309,26 @@ impl Presence {
     }
 
     /// Serve one phone's socket until it ends. `ip` is the address it came from, for the bad-sign-in limit.
-    pub async fn serve(self: &Arc<Self>, mut ws: WebSocket, ip: &str) {
+    pub async fn serve(self: &Arc<Self>, ws: WebSocket, ip: &str) {
+        self.serve_with(ws, ip, None).await;
+    }
+
+    /// The same socket for a phone that came in from outside: `hooks` say who may, and answer what only such a phone sends.
+    pub async fn serve_remote(self: &Arc<Self>, ws: WebSocket, ip: &str, hooks: Arc<dyn PhoneHooks>) {
+        self.serve_with(ws, ip, Some(hooks)).await;
+    }
+
+    async fn serve_with(self: &Arc<Self>, mut ws: WebSocket, ip: &str, hooks: Option<Arc<dyn PhoneHooks>>) {
         if self.too_many_bad(ip, false) {
             Self::close(&mut ws, CODE_RATE, "slow_down").await;
             return;
         }
-        let Some(auth) = self.hello(&mut ws, ip).await else { return };
+        let Some(auth) = self.hello(&mut ws, ip, hooks.as_deref()).await else { return };
         if let Some(old) = lock(&self.conns).get(&auth.device_id) {
             old.tx.send(Out::Close(CODE_REPLACED, "replaced")).ok();
         }
-        let Ok(session_id) = store::open_session(&self.pool, auth.device_id, auth.user_id, "local").await else {
+        let via = if hooks.is_some() { "remote" } else { "local" };
+        let Ok(session_id) = store::open_session(&self.pool, auth.device_id, auth.user_id, via).await else {
             Self::close(&mut ws, CODE_TRY_AGAIN, "try_again").await;
             return;
         };
@@ -287,9 +341,13 @@ impl Presence {
             id: self.next.fetch_add(1, Ordering::SeqCst),
             tx,
             stats: Mutex::new(json!({})),
+            hooks,
         });
         lock(&self.conns).insert(conn.device_id, Arc::clone(&conn));
         self.notify();
+        if let Some(hooks) = &conn.hooks {
+            hooks.opened(conn.phone()).await;
+        }
         let mut reason = "closed";
         let welcome = self.welcome(&auth).await;
         if ws.send(Message::Text(welcome.to_string().into())).await.is_ok() {
@@ -304,6 +362,10 @@ impl Presence {
                 false
             }
         };
+        // First: the arbiter may wait on LiveKit, and what the phone held outside must not wait for that.
+        if let Some(hooks) = &conn.hooks {
+            hooks.closed(conn.phone(), reason);
+        }
         if current {
             self.notify();
             self.arbiter.disconnected(conn.device_id).await;
@@ -311,7 +373,7 @@ impl Presence {
         store::close_session(&self.pool, session_id, conn.device_id, conn.user_id, reason).await.ok();
     }
 
-    async fn hello(&self, ws: &mut WebSocket, ip: &str) -> Option<devices::Authenticated> {
+    async fn hello(&self, ws: &mut WebSocket, ip: &str, hooks: Option<&dyn PhoneHooks>) -> Option<devices::Authenticated> {
         let first = match tokio::time::timeout(HELLO_WAIT, ws.recv()).await {
             Err(_) => {
                 Self::close(ws, CODE_TIMEOUT, "timeout").await;
@@ -333,6 +395,15 @@ impl Presence {
                     Self::close(ws, CODE_TRY_AGAIN, "try_again").await;
                     return None;
                 }
+            }
+        }
+        if let (Some(hooks), Some(auth)) = (hooks, &got) {
+            if let Some(code) = hooks.unavailable() {
+                Self::close(ws, code, "link_lost").await; // the phone retries, and keeps its sign-in
+                return None;
+            }
+            if !hooks.allow(Phone { device: auth.device_id, user: auth.user_id, conn: 0 }).await {
+                got = None;
             }
         }
         if got.is_none() {
@@ -368,7 +439,8 @@ impl Presence {
                         Ok(Some(Ok(Message::Text(t)))) => t,
                         Ok(Some(Ok(_))) => continue, // ping, pong and binary frames are not messages
                     };
-                    if text.chars().count() > MAX_MESSAGE {
+                    let longest = conn.hooks.as_ref().map_or(MAX_MESSAGE, |h| h.max_message().max(MAX_MESSAGE));
+                    if text.chars().count() > longest {
                         if ws.send(Message::Text(json!({"type": "error", "text": "Message too large."}).to_string().into())).await.is_err() {
                             return "closed";
                         }
@@ -392,7 +464,8 @@ impl Presence {
                     }
                     Some(Out::Close(code, reason)) => {
                         Self::close(ws, code, reason).await;
-                        return "closed";
+                        // A remote phone's record says why it was hung up on (the link went, the module was switched off).
+                        return if conn.hooks.is_some() { reason } else { "closed" };
                     }
                     None => return "closed",
                 },
@@ -403,6 +476,17 @@ impl Presence {
     /// Answer one message. `true` when the socket is to be closed because of it.
     async fn handle(&self, conn: &Arc<Conn>, data: &Value) -> bool {
         let reply = |msg: Value| self.send_to(conn.device_id, &msg);
+        if let Some(hooks) = &conn.hooks {
+            // A remote phone reaches LiveKit only through the bridge.
+            if data["type"] == "token" {
+                reply(json!({"type": "error", "for": "token", "text": "Not available remotely."}));
+                return false;
+            }
+            if let Some(answer) = hooks.handle(conn.phone(), data).await {
+                reply(answer);
+                return false;
+            }
+        }
         match data["type"].as_str().unwrap_or("") {
             "ping" => reply(json!({"type": "pong"})),
             "token" => {

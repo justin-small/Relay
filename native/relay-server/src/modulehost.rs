@@ -81,6 +81,10 @@ impl Authorizer for AccountsAuthorizer {
         Box::pin(async move { self.0.people().await })
     }
 
+    fn password<'a>(&'a self, username: &'a str, password: &'a str) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async move { self.0.password(username, password).await })
+    }
+
     fn record<'a>(&'a self, action: &'a str, summary: &'a str, target: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.0.record_system(action, summary, target).await })
     }

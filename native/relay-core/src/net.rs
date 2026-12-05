@@ -78,6 +78,11 @@ pub trait Router: Send + Sync + 'static {
         None
     }
 
+    /// This computer's first LAN address, for a program that must advertise one to phones (LiveKit's `node_ip`).
+    fn lan_address(&self) -> Option<IpAddr> {
+        None
+    }
+
     /// A sentence while the class is routed to a network port it cannot use (strict and missing, or fallen back to the default network),
     /// else empty (`netroute.health_problem`).
     fn problem(&self, _class: &str) -> String {
@@ -110,6 +115,11 @@ impl Net {
     /// See [`Router::routed_address`].
     pub fn routed_address(&self, class: &str) -> Option<IpAddr> {
         self.0.routed_address(class)
+    }
+
+    /// See [`Router::lan_address`].
+    pub fn lan_address(&self) -> Option<IpAddr> {
+        self.0.lan_address()
     }
 
     /// See [`Router::problem`].

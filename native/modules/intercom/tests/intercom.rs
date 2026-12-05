@@ -214,7 +214,7 @@ async fn the_log_records_changes_and_exports_safely() {
     let (_, log) = r.admin(Method::GET, "/api/admin/intercom/events?hours=24", None).await;
     assert_eq!(log["hours"], 24);
     let kinds: Vec<&str> = log["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["production_label", "channel_created"], "newest first");
+    assert_eq!(kinds, ["production_label", "channel_created", "server_restart"], "newest first, after the start");
     assert_eq!(log["events"][0]["actor"], "Ada Admin");
     let (_, only) = r.admin(Method::GET, "/api/admin/intercom/events?kind=channel", None).await;
     assert_eq!(only["events"].as_array().unwrap().len(), 1);
@@ -286,7 +286,7 @@ async fn a_phone_signs_in_rotates_and_is_signed_out() {
     sqlx::query("update intercom_devices set last_seen_at = '2000-01-01T00:00:00Z'").execute(&r.pool).await.unwrap();
     assert!(devices::authenticate(&r.pool, &json!(live)).await.unwrap().is_none());
     let kinds: Vec<String> = sqlx::query_scalar("select kind from intercom_events order by id").fetch_all(&r.pool).await.unwrap();
-    assert_eq!(kinds, ["device_signed_in", "device_rotated", "device_rotated", "device_expired"]);
+    assert_eq!(kinds, ["server_restart", "device_signed_in", "device_rotated", "device_rotated", "device_expired"]);
 }
 
 #[tokio::test]
@@ -375,7 +375,7 @@ async fn thresholds_save_and_bad_values_go_back_to_their_defaults() {
     assert_eq!((t["lag_warn_ms"].clone(), t["loss_warn_pct"].clone(), t["jitter_warn_ms"].clone(), t["rss_warn_mb"].clone(), t["lag_error_s"].clone()), (json!(80), json!(0.5), json!(30), json!(1024), json!(15)));
     assert_eq!(r.store.read("intercom").unwrap()["thresholds"]["lag_warn_ms"], 80, "saved in config.json");
     let kinds: Vec<String> = sqlx::query_scalar("select kind from intercom_events").fetch_all(&r.pool).await.unwrap();
-    assert_eq!(kinds, ["thresholds_changed"]);
+    assert_eq!(kinds, ["server_restart", "thresholds_changed"]);
 }
 
 #[test]
