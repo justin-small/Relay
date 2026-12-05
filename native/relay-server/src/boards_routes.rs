@@ -1,7 +1,6 @@
 //! Boards (#767): `app/main.py`'s `/board/{bid}`, `/board/{bid}/_/data`, `/board/{bid}/_/press/{item_id}` and `/api/admin/boards*`, on
 //! the rules of `relay_show::boards`. A module's widgets, follow source and presses are asked for by name (`board.widgets.<id>`,
-//! `board.fetch.<id>`, `board.press.<id>`, `board.follow.<source>`), so they are mounted only with no app behind the server, which would
-//! hold the modules that are not in Rust.
+//! `board.fetch.<id>`, `board.press.<id>`, `board.follow.<source>`).
 
 #![allow(clippy::result_large_err)]
 

@@ -3,9 +3,8 @@
 //! `require(...)` and the route functions of Python do: find who is asking, check the permission, answer with the fixed
 //! sentence of the refusal, and write the audit entry once the change succeeded.
 //!
-//! The session cookie and the API token are the same ones the Python app reads (`relay_admin`, sha256 in `sessions`), so a
-//! route still forwarded to Python sees the user this server signed in. Python keeps writing the audit entry for the routes it
-//! still serves; this file writes it for these. First-run setup (`/admin/setup`, `/admin/import`) is in `setup.rs`.
+//! The session cookie is `relay_admin`, kept as its sha256 in `sessions`. First-run setup (`/admin/setup`, `/admin/import`) is
+//! in `setup.rs`.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]
@@ -24,8 +23,8 @@ use relay_auth::{Actor, Auth, Error, NewUser, Record, Refusal, Search, User, Use
 use serde_json::{json, Map, Value};
 use subtle::ConstantTimeEq;
 
-use crate::forward::Conn;
 use crate::pages::Pages;
+use crate::serve::Conn;
 
 macro_rules! need {
     ($acc:expr, $who:expr, $need:expr) => {
@@ -48,7 +47,7 @@ mod signin;
 
 pub use phones::routes as phone_routes;
 pub use setup::{routes as first_run_routes, FirstRun};
-pub use page::{home_tools, merge as merge_admin, route as admin_route, shell_view, Shell};
+pub use page::{home_tools, route as admin_route, shell_view, Shell};
 pub(crate) use request::detail;
 use request::{failure, Need, Who};
 
@@ -252,7 +251,7 @@ impl Accounts {
 
 // ---------------------------------------------------------------- the routes
 
-/// Every route this file answers. Anything else on /admin or /api/admin is forwarded to the Python app.
+/// Every route this file answers.
 pub fn routes(acc: Shared) -> Router {
     Router::new()
         .route("/admin/login", post(Accounts::admin_login))

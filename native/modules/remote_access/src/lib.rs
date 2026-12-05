@@ -6,8 +6,7 @@
 //! from this machine to Cloudflare: no port forwarding, no router changes. The tunnel reaches the viewer port only; the operator
 //! panel is never on it. Switched off, cloudflared stops and the address is kept for next time.
 //!
-//! The admin page and its script are declared here (`PAGES`, #719) and drawn by the server. Not in the Rust module trait yet, so
-//! still served by the Python app while both run: the `test` button, the status line that lists the viewer links, and the restart when the routed network port changes.
+//! The admin page and its script are declared here (`PAGES`, #719) and drawn by the server.
 
 pub mod cloud;
 pub mod service;

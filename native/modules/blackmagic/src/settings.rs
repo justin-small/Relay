@@ -2,9 +2,8 @@
 //! switch, and the cables between connectors Relay cannot see. Nothing is secret. An existing `config.json` loads unchanged: a setting from before #386
 //! (`{"host", "port"}`) is the first switcher, and a device saved before #432 has no kind and is a switcher.
 //!
-//! The Python app keeps a device's name, model, drawing and place on core's gear, its connector notes on ports, its cables as core cables and a Videohub's
-//! presets as core routes. The Rust server has none of those registries, so it keeps all of them in `config.json`, in the form Python reads before it moves
-//! them (`legacy` in `devices()`): a Python app started on the same folder moves them over by itself.
+//! This module keeps a device's name, model, drawing, place, connector notes, cables and Videohub presets in `config.json`. The Python app moved them to
+//! core's gear, ports, cables and routes tables; this module does not read them back from there.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;

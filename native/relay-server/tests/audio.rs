@@ -15,15 +15,12 @@ use relay_audio::{AudioBus, Backing, Channels, Metering, Routing};
 use relay_auth::{Auth, Cost, NewUser};
 use relay_server::accounts::Accounts;
 use relay_server::audio::{routes, AudioApi, ConfigStore};
-use relay_server::internal;
-use relay_server::forward::Conn;
 use relay_server::pages::Pages;
+use relay_server::serve::Conn;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const LAN: &str = "192.168.1.50:5000";
-const LOOPBACK: &str = "127.0.0.1:40000";
-const TOKEN: &str = "front-secret";
 
 fn password() -> &'static str {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -68,8 +65,8 @@ async fn site(tag: &str) -> Site {
     let routing = Routing::new(channels.clone(), pool);
     let bus = AudioBus::new(Backing::fake(), store.clone(), channels.clone(), routing.clone());
     let metering = Metering::new(bus.clone(), store);
-    let api = Arc::new(AudioApi { acc: acc.clone(), bus, routing, channels, metering, app: None });
-    let router = routes(api.clone()).merge(internal::routes(api.clone(), TOKEN));
+    let api = Arc::new(AudioApi { acc: acc.clone(), bus, routing, channels, metering });
+    let router = routes(api.clone());
     Site { dir, auth, api, router }
 }
 
@@ -172,7 +169,7 @@ async fn first_setup_saves_the_setting_patches_the_tones_and_is_audited() {
     assert_eq!(page["setup"], json!({"input": true, "output": true}));
     assert_eq!(page["lanes"], 32);
     assert!(page["input_devices"].as_array().unwrap().iter().any(|d| d["label"] == "Fake Mic"));
-    assert_eq!(page["sources"][0]["id"], "portaudio", "with no app behind the server the sound card is the one source");
+    assert_eq!(page["sources"][0]["id"], "portaudio", "the sound card is the one source");
 
     let r = s.post("/api/admin/audiobus/setup", &owner, json!({"input": "Fake Mic", "output": "Fake Speaker"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -337,156 +334,4 @@ async fn meters_are_saved_cleaned_calibrated_and_audited() {
     assert_eq!(r.json()["config"]["meters"][0]["calibrated"], true);
     assert_eq!(s.config()["metering"]["meters"][0]["calibrated"], true, "the calibration is saved");
     assert_eq!(s.audited("audio.metering").await.len(), 2);
-}
-
-// ------------------------------------------------------------------------------------------- the door for the Python app
-impl Site {
-    /// A request as the app behind the server makes it: from `peer`, with the front token if `token`.
-    async fn app(&self, method: Method, uri: &str, peer: &str, token: bool, body: Vec<u8>) -> axum::response::Response {
-        let mut req = Request::builder().method(method).uri(uri);
-        if token {
-            req = req.header("x-relay-front", TOKEN);
-        }
-        let mut req = req.header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
-        req.extensions_mut().insert(Conn { peer: peer.parse::<SocketAddr>().unwrap(), local_port: 8080, secure: false });
-        self.router.clone().oneshot(req).await.unwrap()
-    }
-
-    async fn app_json(&self, method: Method, uri: &str, body: Value) -> Value {
-        let resp = self.app(method, uri, LOOPBACK, true, body.to_string().into_bytes()).await;
-        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
-    }
-}
-
-fn pcm(samples: &[f32]) -> Vec<u8> {
-    samples.iter().flat_map(|s| s.to_le_bytes()).collect()
-}
-
-fn samples(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
-}
-
-#[tokio::test]
-async fn the_internal_door_opens_only_to_the_app_with_its_token() {
-    let s = site("door").await;
-    for (peer, token) in [(LAN, true), (LOOPBACK, false), (LAN, false)] {
-        let r = s.app(Method::GET, "/internal/audio/status", peer, token, Vec::new()).await;
-        assert_eq!(r.status(), StatusCode::NOT_FOUND, "from {peer} with token {token}: there is no such route");
-    }
-    assert_eq!(s.app_json(Method::GET, "/internal/audio/status", Value::Null).await["running"], false);
-    // a signed-in browser is not the app either
-    let owner = s.cookie("boss", "owner").await;
-    assert_eq!(s.get("/internal/audio/status", &owner).await.status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn a_lane_tap_streams_the_lane_to_the_app() {
-    let s = site("tap").await;
-    let owner = s.cookie("boss", "owner").await;
-    s.post("/api/admin/audiobus", &owner, fake_setup()).await;
-    let resp = s.app(Method::GET, "/internal/audio/tap/1", LOOPBACK, true, Vec::new()).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let mut body = resp.into_body();
-    let mut loud = 0.0f32;
-    let end = Instant::now() + Duration::from_secs(5);
-    while loud < 0.05 && Instant::now() < end {
-        let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(1), body.frame()).await else { continue };
-        let Ok(data) = frame.into_data() else { continue };
-        assert!(data.len() > 4, "a block is a length and its samples");
-        let n = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-        assert_eq!(n, data.len() - 4, "the length says how many bytes follow");
-        loud = samples(&data[4..]).iter().fold(0.0, |m, x| m.max(x.abs()));
-    }
-    assert!(loud >= 0.05, "the fake microphone's tone reached the tap, loudest {loud}");
-    drop(body);
-    let bad = s.app(Method::GET, "/internal/audio/tap/33", LOOPBACK, true, Vec::new()).await;
-    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn the_app_feeds_a_network_source_and_drains_a_network_sender() {
-    let s = site("network").await;
-    let owner = s.cookie("boss", "owner").await;
-    // an NDI source on lane 1 feeds a network output: Python opens the source and the sender, the engine mixes between them
-    let setup = json!({"lanes": [{"lane": 1, "name": "NDI", "source": "ndi", "device": "Cam", "channel": 0}],
-                       "outputs": [{"id": "aes", "output": "aes67", "device": null, "channels": 2}],
-                       "matrix": [{"in": 1, "out": "aes", "ch": 1}, {"in": 1, "out": "aes", "ch": 2}]});
-    assert_eq!(s.post("/api/admin/audiobus", &owner, setup).await.status, StatusCode::OK);
-    let cfg = s.app_json(Method::GET, "/internal/audio/config", Value::Null).await;
-    assert_eq!(cfg["running"], true);
-    assert_eq!(cfg["config"]["lanes"][0]["source"], "ndi", "the app learns which network sources and senders to drive");
-    let tone: Vec<f32> = (0..9600).map(|i| 0.5 * (i as f32 * 0.1).sin()).collect();
-    let end = Instant::now() + Duration::from_secs(5);
-    let mut heard = 0.0f32;
-    while heard < 0.1 && Instant::now() < end {
-        let ok = s.app_json(Method::POST, "/internal/audio/push?input=ndi:cam&channels=1&rate=48000", Value::Null).await;
-        let _ = ok; // an empty block is refused quietly
-        let resp = s.app(Method::POST, "/internal/audio/push?input=ndi:cam&channels=1&rate=48000", LOOPBACK, true, pcm(&tone)).await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        let pulled = s.app(Method::GET, "/internal/audio/pull?output=aes&frames=960", LOOPBACK, true, Vec::new()).await;
-        assert_eq!(pulled.status(), StatusCode::OK);
-        let bytes = pulled.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(bytes.len(), 960 * 2 * 4, "960 frames of two channels, as little-endian floats");
-        heard = samples(&bytes).iter().fold(0.0, |m, x| m.max(x.abs()));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(heard >= 0.1, "what the app pushed came out of the output it pulled, loudest {heard}");
-    let gone = s.app(Method::GET, "/internal/audio/pull?output=nope&frames=10", LOOPBACK, true, Vec::new()).await;
-    assert_eq!(gone.status(), StatusCode::GONE, "an output that is not on the bus");
-    // the app reports how its sources and senders are doing, and the status shows it beside the engine's own
-    s.app_json(Method::POST, "/internal/audio/external", json!({"inputs": {"ndi:cam": {"state": "waiting", "error": "The audio input stopped.", "label": "Cam"}}})).await;
-    let st = s.app_json(Method::GET, "/internal/audio/status", Value::Null).await;
-    assert_eq!(st["lanes"][0]["state"], "waiting");
-    assert_eq!(st["lanes"][0]["error"], "The audio input stopped.");
-}
-
-#[tokio::test]
-async fn the_app_plays_alert_tones_and_registers_a_destination() {
-    let s = site("play").await;
-    let owner = s.cookie("boss", "owner").await;
-    s.post("/api/admin/audiobus/setup", &owner, json!({"input": "Fake Mic", "output": "Fake Speaker"})).await;
-    let r = s.app(Method::POST, "/internal/audio/play?key=alerts&rate=48000", LOOPBACK, true, pcm(&[0.4; 960])).await;
-    assert_eq!(serde_json::from_slice::<Value>(&r.into_body().collect().await.unwrap().to_bytes()).unwrap()["reached"], 2);
-    let r = s.app(Method::POST, "/internal/audio/play?key=talkback&rate=48000", LOOPBACK, true, pcm(&[0.4; 960])).await;
-    assert_eq!(serde_json::from_slice::<Value>(&r.into_body().collect().await.unwrap().to_bytes()).unwrap()["reached"], 0, "not patched yet");
-    s.app_json(Method::POST, "/internal/audio/destinations", json!({"register": {"key": "talkback", "label": "Talkback"}})).await;
-    let chans = s.get("/api/admin/network/channels", &owner).await.json();
-    assert!(chans["channels"].as_array().unwrap().iter().any(|c| c["shown"] == "Talkback"), "a module's destination is a source channel you can route");
-    let inj = s.app(Method::POST, "/internal/audio/inject?output=main&channels=0&rate=48000", LOOPBACK, true, pcm(&[0.2; 480])).await;
-    assert_eq!(serde_json::from_slice::<Value>(&inj.into_body().collect().await.unwrap().to_bytes()).unwrap()["ok"], true);
-    assert_eq!(s.app_json(Method::POST, "/internal/audio/stop_injects?output=main", Value::Null).await["ok"], true);
-}
-
-#[tokio::test]
-async fn the_config_wait_returns_when_the_bus_changes() {
-    let s = site("wait").await;
-    let owner = s.cookie("boss", "owner").await;
-    let first = s.app_json(Method::GET, "/internal/audio/config", Value::Null).await;
-    let gen = first["gen"].as_u64().unwrap();
-    let waiting = {
-        let router = s.router.clone();
-        tokio::spawn(async move {
-            let mut req = Request::builder().method(Method::GET).uri(format!("/internal/audio/config?since={gen}")).header("x-relay-front", TOKEN).body(Body::empty()).unwrap();
-            req.extensions_mut().insert(Conn { peer: LOOPBACK.parse::<SocketAddr>().unwrap(), local_port: 8080, secure: false });
-            let resp = router.oneshot(req).await.unwrap();
-            serde_json::from_slice::<Value>(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(100)).await; // allow-sleep: shows the call is still waiting while nothing changed
-    assert!(!waiting.is_finished(), "nothing changed, so the call waits");
-    s.post("/api/admin/audiobus", &owner, fake_setup()).await;
-    let got = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("the wait ended when the bus changed").unwrap();
-    assert!(got["gen"].as_u64().unwrap() > gen);
-    assert_eq!(got["config"]["lanes"][0]["name"], "Mic");
-}
-
-#[tokio::test]
-async fn the_app_registers_a_sound_source_and_publishes_readings() {
-    let s = site("sources").await;
-    s.app_json(Method::POST, "/internal/metering", json!({"register": {"id": "osm", "label": "Open Sound Meter"}})).await;
-    s.app_json(Method::POST, "/internal/metering", json!({"publish": {"id": "osm", "reading": {"a_fast": 70.5, "leq_a": 68}}})).await;
-    let got = s.app_json(Method::GET, "/internal/metering", Value::Null).await;
-    assert_eq!(got["public"]["sources"]["osm"]["a_fast"], 70.5);
-    assert_eq!(got["choices"][0], json!(["osm", "Open Sound Meter"]));
 }

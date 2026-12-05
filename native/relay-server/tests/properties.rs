@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use quickcheck::quickcheck;
 use relay_server::announce::{clean_label, host_label};
-use relay_server::gate::{decoded_path, is_admin_path, refuses, under, Kind, Prefixes, ADMIN_PREFIXES, INTERNAL_PREFIX};
+use relay_server::gate::{decoded_path, is_admin_path, refuses, under, Kind, Prefixes, ADMIN_PREFIXES};
 use relay_server::listen::link;
 use relay_server::netroute::route_key;
 use serde_json::json;
@@ -37,12 +37,6 @@ quickcheck! {
         under(&format!("/{name}"), &p) && under(&format!("/{name}/x"), &p) && !under(&format!("/{name}x"), &p)
     }
 
-    fn the_apps_own_calls_are_refused_on_every_kind_of_socket(suffix: String) -> bool {
-        let path = format!("{INTERNAL_PREFIX}/{suffix}");
-        let module = Kind::Module(Arc::new(vec![INTERNAL_PREFIX.to_owned()]));
-        [Kind::Viewer, Kind::Panel, module].iter().all(|k| refuses(k, &prefixes(), &path))
-    }
-
     fn an_admin_path_never_answers_on_the_viewer_port(which: u8, suffix: String) -> bool {
         let base = ADMIN_PREFIXES[usize::from(which) % ADMIN_PREFIXES.len()];
         let path = format!("{base}/{suffix}");
@@ -52,8 +46,7 @@ quickcheck! {
     fn a_module_port_answers_exactly_its_own_prefix(path: String) -> bool {
         let own = vec!["/signage".to_owned()];
         let kind = Kind::Module(Arc::new(own.clone()));
-        let answers = under(&path, &own) && !under(&path, &[INTERNAL_PREFIX.to_owned()]);
-        refuses(&kind, &prefixes(), &path) == !answers
+        refuses(&kind, &prefixes(), &path) == !under(&path, &own)
     }
 
     fn the_panel_never_serves_what_belongs_to_a_module_port(suffix: String) -> bool {

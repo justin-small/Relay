@@ -150,7 +150,7 @@ pub async fn check_tables(pool: &SqlitePool) -> Result<(), String> {
         .fetch_optional(pool)
         .await
         .map(|_| ())
-        .map_err(|e| format!("relay.db has no connections table yet ({e}); start the Python Relay once to update it"))
+        .map_err(|e| format!("relay.db has no connections table yet ({e})"))
 }
 
 pub struct Connections {

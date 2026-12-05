@@ -2,15 +2,10 @@
 //! `/api/admin/routes*` and `/api/admin/network/channels*`, on `relay-audio`. The rules and the fixed sentences are the Python
 //! routes' own; each handler writes its audit entry once the change succeeded, as the Python route does.
 //!
-//! What only a Python module knows (the audio sources and outputs modules registered, how a module applies a route to its gear)
-//! comes from the app behind the server through `pyapp.rs`, until each of those modules is ported.
-//!
-//! The server owns the engine, and an app behind it follows it: two programs cannot both open the sound cards.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]
 
-pub mod internal;
 pub mod lanescap;
 pub mod routescap;
 
@@ -28,8 +23,7 @@ use relay_audio::{AudioBus, Channels, Error, MeterStore, Metering, Routing, Stor
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Caller, Shared};
-use crate::forward::Conn;
-use crate::pyapp::PyApp;
+use crate::serve::Conn;
 
 const BAD_REQUEST: &str = "That request is not valid.";
 const NOT_ALLOWED: &str = "Not allowed";
@@ -81,7 +75,6 @@ pub struct AudioApi {
     pub routing: Arc<Routing>,
     pub channels: Arc<Channels>,
     pub metering: Arc<Metering>,
-    pub app: Option<Arc<PyApp>>,
 }
 
 pub type Api = Arc<AudioApi>;
@@ -394,13 +387,9 @@ async fn audiobus_get(State(api): State<Api>, conn: Option<axum::Extension<Conn>
     if let Err(r) = guard(&api, conn, req.headers(), Some("session.view")).await {
         return r;
     }
-    let registry = match &api.app {
-        Some(app) => app.audio_registry().await,
-        None => json!({"sources": [{"id": "portaudio", "label": "Sound card"}], "outputs": [{"id": "portaudio", "label": "Sound card"}]}),
-    };
     let mut page = api.bus.page().await;
-    page["sources"] = registry["sources"].clone();
-    page["outputs"] = registry["outputs"].clone();
+    page["sources"] = json!([{"id": "portaudio", "label": "Sound card"}]);
+    page["outputs"] = json!([{"id": "portaudio", "label": "Sound card"}]);
     page["input_devices"] = json!(api.bus.devices(true).await);
     page["output_devices"] = json!(api.bus.devices(false).await);
     Json(page).into_response()
@@ -473,7 +462,7 @@ async fn metering_calibrate(State(api): State<Api>, Path(mid): Path<String>, con
     }
 }
 
-/// Every route this file answers. Anything else on /api/admin is forwarded to the Python app.
+/// Every route this file answers.
 pub fn routes(api: Api) -> Router {
     Router::new()
         .route("/api/admin/network/channels", get(channels_get))
@@ -497,16 +486,15 @@ pub fn routes(api: Api) -> Router {
 }
 
 /// Start the audio bus and meters on `relay.db` and `config.json`, and return what the routes share. `None` (and the reason in the log)
-/// when the database does not have the channels and routes tables yet: the app behind the server serves them instead.
+/// when the database does not have the channels and routes tables.
 pub async fn start(
     pool: relay_audio::Pool,
     acc: Shared,
     config_path: &std::path::Path,
-    app: Option<Arc<PyApp>>,
     shutdown: relay_core::Shutdown,
 ) -> Option<Api> {
     if let Err(why) = relay_audio::check_tables(&pool).await {
-        tracing::error!("the audio bus is served by the app behind this server, not by it: {why}");
+        tracing::error!("the audio bus cannot be served: {why}");
         return None;
     }
     let store = Arc::new(ConfigStore(Arc::new(relay_config::Settings::new(config_path))));
@@ -514,25 +502,9 @@ pub async fn start(
     let routing = Routing::new(channels.clone(), pool);
     let bus = AudioBus::new(relay_audio::Backing::Cpal, store.clone(), channels.clone(), routing.clone());
     let metering = Metering::new(bus.clone(), store);
-    let gear = app.as_ref().map(crate::pyapp::gear);
-    if let (Some(app), Some(gear)) = (&app, &gear) {
-        channels.set_gear(Some(gear.clone()));
-        crate::pyapp::refresh(app, &routing, gear).await;
-    }
     bus.start().await;
     metering.start().await;
     bus.report_input_channels().await;
-    if let (Some(app), Some(gear)) = (app.clone(), gear) {
-        let (routing, shutdown) = (routing.clone(), shutdown.clone());
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = shutdown.wait() => break,
-                    () = tokio::time::sleep(std::time::Duration::from_secs(5)) => crate::pyapp::refresh(&app, &routing, &gear).await,
-                }
-            }
-        });
-    }
     {
         let bus = bus.clone();
         tokio::spawn(async move {
@@ -540,7 +512,7 @@ pub async fn start(
             metering_stop(&bus);
         });
     }
-    Some(Arc::new(AudioApi { acc, bus, routing, channels, metering, app }))
+    Some(Arc::new(AudioApi { acc, bus, routing, channels, metering }))
 }
 
 fn metering_stop(bus: &Arc<AudioBus>) {

@@ -3,8 +3,8 @@
 //!
 //! **Wanted and actual.** A route here is what was asked for. The module that owns the destination applies it and reports what the
 //! gear really does, through a [`Provider`]. The gear is the truth: a view shows what it reports and flags a difference from what
-//! was asked, and Relay never quietly overwrites the gear. The audio bus is a provider of its own ([`crate::bus`]); a module that is
-//! still Python is reached through the provider the server builds from the app's answer.
+//! was asked, and Relay never quietly overwrites the gear. The audio bus is a provider of its own ([`crate::bus`]); the server sets the
+//! providers of the modules that are on.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,7 +121,7 @@ impl Routing {
         self.core.write().unwrap_or_else(|e| e.into_inner()).insert(provider.to_owned(), api);
     }
 
-    /// The modules that are on and can apply routes (the Python app's answer, until each is ported); replaces the last set.
+    /// The modules that are on and can apply routes; replaces the last set.
     pub fn set_external(&self, providers: HashMap<String, Arc<dyn Provider>>) {
         *self.external.write().unwrap_or_else(|e| e.into_inner()) = providers;
     }

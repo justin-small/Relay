@@ -90,7 +90,7 @@ fn limits() -> Limits {
 async fn start_with(limits: Limits, kind: Kind) -> Running {
     let hard = Hardening::new(limits);
     let release = Arc::new(Notify::new());
-    let server = Server::new(routes(Arc::clone(&release)), None).with_hardening(Arc::clone(&hard));
+    let server = Server::new(routes(Arc::clone(&release))).with_hardening(Arc::clone(&hard));
     let net = Net { network: json!({}), ports: Vec::new() };
     server.open(spec(kind), &net).expect("opens");
     let port = server.groups()[0].port;

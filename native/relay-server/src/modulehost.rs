@@ -10,7 +10,7 @@ use relay_core::{AppError, Authorizer, SettingsStore};
 use serde_json::{json, Value};
 
 use crate::accounts::Shared;
-use crate::forward::Conn;
+use crate::serve::Conn;
 
 /// Settings read and saved through `relay_config::Settings`, which opens a secret on the way in and seals it on the way out.
 pub struct SealedStore(pub Arc<relay_config::Settings>);
@@ -174,16 +174,7 @@ impl relay_core::caps::Secrets for SealedSecrets {
     }
 }
 
-/// The caption engine's state, asked of the app while the engine is still there.
-pub struct AppCapture(pub crate::front::Front);
-
-impl relay_core::caps::Capture for AppCapture {
-    fn state(&self) -> BoxFuture<'_, Option<Value>> {
-        Box::pin(async move { self.0.capture().await.ok() })
-    }
-}
-
-/// The same, from the engine in this program (no app behind it).
+/// Whether the caption engine is capturing, and the "No sound?" walk as it stands.
 pub struct EngineCapture {
     pub captions: Arc<relay_captions::engine::Captions>,
     pub host: relay_core::Host,

@@ -94,11 +94,11 @@ fn screen_row(r: &SqliteRow) -> Value {
         "ref": screen_ref(r.get::<i64, _>("id")), "place_ref": place.map(place_ref).unwrap_or_default()})
 }
 
-/// Whether `relay.db` has the screens tables (migration 0008). A file the Rust server made itself does not; Python brings it up to date.
+/// Whether `relay.db` has the screens tables (migration 0008). Opening relay.db applies them.
 pub async fn check_tables(pool: &SqlitePool) -> std::result::Result<(), String> {
     for (table, probe) in [("places", "select 1 from places limit 1"), ("screens", "select 1 from screens limit 1"), ("screen_keys", "select 1 from screen_keys limit 1"), ("alert_history", "select 1 from alert_history limit 1")] {
         if let Err(e) = sqlx::query(probe).fetch_optional(pool).await {
-            return Err(format!("relay.db has no {table} table yet ({e}); start the Python Relay once to update it"));
+            return Err(format!("relay.db has no {table} table yet ({e})"));
         }
     }
     Ok(())

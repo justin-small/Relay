@@ -8,13 +8,16 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
-use axum::Router;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde_json::json;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -24,7 +27,6 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
-use crate::forward::{self, Conn, Upstream};
 use crate::gate::{gate, GateState, Kind, Prefixes};
 use crate::harden::layer::{guard, GuardState};
 use crate::harden::{Hardening, Limits, Why};
@@ -34,6 +36,19 @@ use crate::netroute::{self, Policy, Resolved};
 
 /// How long a client may take to finish the TLS handshake.
 const HANDSHAKE: Duration = Duration::from_secs(10);
+
+/// Set on every request by the listener: who connected, to which port, and whether over TLS.
+#[derive(Clone, Copy, Debug)]
+pub struct Conn {
+    pub peer: SocketAddr,
+    pub local_port: u16,
+    pub secure: bool,
+}
+
+/// What answers a path nothing serves.
+pub fn nothing_here() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"detail": "Not found"}))).into_response()
+}
 
 /// What the machine's network looks like right now: the saved routes and the ports.
 #[derive(Clone, Debug)]
@@ -93,7 +108,6 @@ struct Group {
 
 pub struct Server {
     routes: Router,
-    upstream: Option<Arc<Upstream>>,
     prefixes: Arc<RwLock<Prefixes>>,
     tls: Mutex<Option<Arc<rustls::ServerConfig>>>,
     groups: Mutex<Vec<Group>>,
@@ -101,11 +115,10 @@ pub struct Server {
 }
 
 impl Server {
-    /// `routes` are the routes the server serves itself; what they do not answer goes to `upstream`, or is a 404 without one.
-    pub fn new(routes: Router, upstream: Option<Arc<Upstream>>) -> Self {
+    /// `routes` are the routes served; anything else is a 404.
+    pub fn new(routes: Router) -> Self {
         Self {
             routes,
-            upstream,
             prefixes: Arc::new(RwLock::new(Prefixes::default())),
             tls: Mutex::new(None),
             groups: Mutex::new(Vec::new()),
@@ -140,17 +153,7 @@ impl Server {
     }
 
     fn router(&self, kind: &Kind) -> Router {
-        let routes = self.routes.clone();
-        let routes = match &self.upstream {
-            Some(up) => {
-                let up = Arc::clone(up);
-                routes.fallback(move |req: Request| {
-                    let up = Arc::clone(&up);
-                    async move { up.forward(req).await }
-                })
-            }
-            None => routes.fallback(|| async { forward::nothing_here() }),
-        };
+        let routes = self.routes.clone().fallback(|| async { nothing_here() });
         // The gate is inside, so the request layer sees every request first and puts its headers on the gate's 404 too.
         routes
             .layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate))

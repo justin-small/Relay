@@ -1,27 +1,19 @@
 //! The operator panel's page (`GET /admin`, #719): the sign-in, password and first-run gates of `_page_gate`, then `admin.html`
-//! with the sidebar, tabs, scripts and styles of the modules that are on. The modules the Rust server has come from its registry;
-//! the ones only the Python app has (until they are ported) come from the app's `/api/internal/front/admin`, so the panel lists
-//! both and the Python app is not what draws it.
+//! with the sidebar, tabs, scripts and styles of the modules that are on, from the registry.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::response::Response;
-use relay_core::registry::{AdminView, NAV_SECTIONS};
-use relay_core::module::TAB_PAGES;
 use relay_core::Registry;
 use serde_json::{json, Map, Value};
 
 use super::request::*;
 use super::*;
-use crate::front::Front;
 
-/// What the page asks of the rest of the server: the modules it has, and the app that has the others.
+/// What the page asks of the rest of the server.
 pub struct Shell {
     pub registry: Arc<Registry>,
-    /// Asked for the pages of the modules only the app has. `None` when no app runs behind this server.
-    pub front: Option<Front>,
 }
 
 const SHELL_CHOICES: [(&str, &[&str]); 7] = [
@@ -45,54 +37,6 @@ pub fn shell_view(stored: &Value) -> Value {
     }
     out.insert("ui_collapsed".into(), json!(stored.get("ui_collapsed") == Some(&Value::Bool(true))));
     Value::Object(out)
-}
-
-/// The admin page's module context for a user: the registry's own modules, then the app's that the registry does not have.
-/// `app` is the app's listing (`ModuleRegistry.admin_listing`); `can` is the user's permissions.
-pub fn merge(mut view: AdminView, app: &[Value], own: &BTreeSet<&str>, can: &dyn Fn(&str) -> bool) -> AdminView {
-    let mut scripts: Vec<(String, String)> = Vec::new();
-    let mut styles: Vec<(String, String)> = Vec::new();
-    for m in app {
-        let Some(id) = m["id"].as_str().filter(|id| !own.contains(id)) else { continue };
-        let pages: Vec<&Value> = m["pages"].as_array().into_iter().flatten().collect();
-        let allowed: Vec<&Value> = pages.iter().copied().filter(|p| p["permission"].as_str().is_some_and(can)).collect();
-        let full = |p: &Value| format!("{id}/{}", p["template"].as_str().unwrap_or(""));
-        let entries: Vec<Value> = allowed
-            .iter()
-            .filter(|p| p["tab_of"].as_str().unwrap_or("").is_empty())
-            .map(|p| json!({"id": p["id"], "title": p["title"], "icon": p["icon"], "template": full(p), "module": m["name"], "version": m["version"], "guide": m["guide"]}))
-            .collect();
-        for p in allowed.iter().filter(|p| p["tab_of"].as_str().is_some_and(|t| TAB_PAGES.contains(&t))) {
-            let tab = p["tab_of"].as_str().unwrap_or("").to_owned();
-            view.tabs.entry(tab).or_default().push(json!({"id": p["id"], "title": p["title"], "template": full(p), "module": m["name"], "module_id": id, "version": m["version"], "guide": m["guide"]}));
-        }
-        if !entries.is_empty() {
-            let section = m["section"].as_str().filter(|s| NAV_SECTIONS.contains(s)).unwrap_or("Modules");
-            view.nav.push(json!({"id": id, "name": m["name"], "section": section, "icon": entries[0]["icon"], "health": m["health"], "detail": m["detail"], "pages": entries, "tabbed": m["tabbed"]}));
-        }
-        let sees = if pages.is_empty() { can(&format!("{id}.view")) } else { !allowed.is_empty() };
-        if sees {
-            let files = |key: &str| -> Vec<String> { m[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(|f| format!("{id}/{f}")).collect() };
-            scripts.extend(files("scripts").into_iter().map(|f| (id.to_owned(), f)));
-            styles.extend(files("styles").into_iter().map(|f| (id.to_owned(), f)));
-        }
-    }
-    // One order for both sources: the sidebar by heading then module id (the app lists modules by folder name), files by module.
-    let rank = |e: &Value| (NAV_SECTIONS.iter().position(|s| Some(*s) == e["section"].as_str()), e["id"].as_str().unwrap_or("").to_owned());
-    view.nav.sort_by_key(rank);
-    let own_files = |v: Vec<String>| v.into_iter().map(|f| (f.split('/').next().unwrap_or("").to_owned(), f));
-    let mut all_scripts: Vec<(String, String)> = own_files(std::mem::take(&mut view.scripts)).collect();
-    all_scripts.extend(scripts);
-    all_scripts.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut all_styles: Vec<(String, String)> = own_files(std::mem::take(&mut view.styles)).collect();
-    all_styles.extend(styles);
-    all_styles.sort_by(|a, b| a.0.cmp(&b.0));
-    view.scripts = all_scripts.into_iter().map(|(_, f)| f).collect();
-    view.styles = all_styles.into_iter().map(|(_, f)| f).collect();
-    for tabs in view.tabs.values_mut() {
-        tabs.sort_by(|a, b| a["module_id"].as_str().cmp(&b["module_id"].as_str()));
-    }
-    view
 }
 
 impl Accounts {
@@ -120,15 +64,7 @@ impl Accounts {
             Err(r) => return r,
         };
         let can = |p: &str| user.can(p);
-        let own: BTreeSet<&str> = shell.registry.ids().into_iter().collect();
-        let app = match &shell.front {
-            Some(front) => front.admin().await.unwrap_or_else(|why| {
-                tracing::warn!("the app's module pages are not listed: {why}");
-                Vec::new()
-            }),
-            None => Vec::new(),
-        };
-        let view = merge(shell.registry.admin_view(&can), &app, &own, &can);
+        let view = shell.registry.admin_view(&can);
         let tabs: Map<String, Value> = view.tabs.into_iter().map(|(k, v)| (k, Value::Array(v))).collect();
         let look = shell_view(&me["prefs"]["core"]);
         Accounts::render(
@@ -143,18 +79,10 @@ impl Accounts {
 /// What core itself offers on a home page (`CORE_HOME_TOOLS`): title, what it is for, path, permission.
 const CORE_HOME_TOOLS: [(&str, &str, &str, &str); 1] = [("Alerts", "Flash a screen to get someone's attention", "/alert", "alerts.send")];
 
-/// The features a user can open outside the operator panel: core's, then those of the modules that are on. `app` is the app's
-/// listing, for the modules only it has.
-pub fn home_tools(registry: &Registry, app: &[Value], can: &dyn Fn(&str) -> bool) -> Vec<Value> {
-    let own: BTreeSet<&str> = registry.ids().into_iter().collect();
+/// The features a user can open outside the operator panel: core's, then those of the modules that are on.
+pub fn home_tools(registry: &Registry, can: &dyn Fn(&str) -> bool) -> Vec<Value> {
     let core = CORE_HOME_TOOLS.iter().filter(|t| can(t.3)).map(|t| json!({"title": t.0, "note": t.1, "path": t.2}));
-    let theirs = app
-        .iter()
-        .filter(|m| m["id"].as_str().is_some_and(|id| !own.contains(id)))
-        .flat_map(|m| m["user_pages"].as_array().into_iter().flatten())
-        .filter(|p| p["permission"].as_str().is_some_and(can))
-        .map(|p| json!({"title": p["title"], "note": p["note"], "path": p["path"]}));
-    core.chain(registry.user_nav(can)).chain(theirs).collect()
+    core.chain(registry.user_nav(can)).collect()
 }
 
 impl Accounts {
@@ -169,14 +97,7 @@ impl Accounts {
             return Accounts::password_page(&acc, "", 200, true);
         }
         let can = |p: &str| user.permissions.iter().any(|held| held.as_str() == p);
-        let app = match &shell.front {
-            Some(front) => front.admin().await.unwrap_or_else(|why| {
-                tracing::warn!("the app's module pages are not listed: {why}");
-                Vec::new()
-            }),
-            None => Vec::new(),
-        };
-        let tools = home_tools(&shell.registry, &app, &can);
+        let tools = home_tools(&shell.registry, &can);
         Accounts::render(&acc, "home.html", json!({"user": {"name": user.name}, "tools": tools, "admin": can("admin.open")}), 200)
     }
 }
@@ -204,8 +125,8 @@ mod prefs {
 
     use super::Shell;
     use crate::accounts::{detail, Shared};
-    use crate::forward::Conn;
     use crate::schedules_routes::body_of;
+    use crate::serve::Conn;
 
     type Ctx = State<(Shared, Arc<Shell>)>;
     type Peer = Option<axum::Extension<Conn>>;

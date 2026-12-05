@@ -27,7 +27,7 @@ use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
 use crate::accounts::{detail, Shared};
-use crate::forward::Conn;
+use crate::serve::Conn;
 use crate::streams::{event_stream, Query};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -127,6 +127,16 @@ pub struct ShowApi {
     fw: Arc<firmware::Store>,
     pool: SqlitePool,
     clock: Arc<dyn relay_show::Clock>,
+    followed: std::sync::OnceLock<Followed>,
+}
+
+type Followed = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+
+impl ShowApi {
+    /// Where the Planning Center service types Relay follows are read: a panel may be set to those only.
+    pub fn set_followed_service_types(&self, followed: Followed) {
+        let _ = self.followed.set(followed);
+    }
 }
 
 pub type Api = Arc<ShowApi>;
@@ -136,10 +146,10 @@ fn lock<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 }
 
 /// Start alerts and panels on `relay.db` and `config.json`. `None` (and the reason in the log) when the database does not have the
-/// screens and history tables yet: the app behind the server serves them instead.
+/// screens and history tables.
 pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path, shutdown: relay_core::Shutdown) -> Option<Api> {
     if let Err(why) = screens::check_tables(&pool).await {
-        tracing::error!("alerts and panels are served by the app behind this server, not by it: {why}");
+        tracing::error!("alerts and panels cannot be served: {why}");
         return None;
     }
     let settings = Arc::new(relay_config::Settings::new(config_path));
@@ -180,7 +190,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path,
         });
     }
     prune(&pool).await;
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock }))
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock, followed: Default::default() }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
@@ -823,7 +833,7 @@ async fn admin_panel_update(State(api): State<Api>, Path(pid): Path<String>, con
     }
     if payload.get("service_type").is_some() || payload.get("feeds").is_some_and(Value::is_array) {
         // Empty while the Planning Center module is off: no panel can be set to a service then.
-        let followed = followed_service_types(&api).await;
+        let followed = api.followed.get().map_or_else(Vec::new, |f| f());
         if let Some(st) = payload.get("service_type") {
             let text = if st.is_string() { st.as_str().unwrap_or("").to_owned() } else { st.to_string() };
             if !(st.is_null() || text.is_empty()) && !followed.contains(&text) {
@@ -863,11 +873,6 @@ async fn admin_panel_update(State(api): State<Api>, Path(pid): Path<String>, con
         }
         Err(e) => panel_error(e),
     }
-}
-
-/// The Planning Center service types Relay follows: asked of the app behind the server until that module is ported (#661).
-async fn followed_service_types(_api: &Api) -> Vec<String> {
-    Vec::new()
 }
 
 async fn admin_panel_reboot(State(api): State<Api>, Path(pid): Path<String>, conn: Ext, req: Request) -> Response {

@@ -366,7 +366,7 @@ mod tests {
 
         let app = app_dir(None);
         let path = config.clone();
-        let backend = spawn(move || Launch { config_path: path.clone(), app_dir: app.clone(), upstream: None, token: None, version: "test".into() });
+        let backend = spawn(move || Launch { config_path: path.clone(), app_dir: app.clone(), version: "test".into() });
         let up = until(&backend, "running", |s| s.status == Status::Running);
         let info = up.info.unwrap();
         assert_eq!((info.viewer_port, info.admin_port), (viewer, admin));

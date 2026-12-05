@@ -1,6 +1,6 @@
 //! The Network page (#767): `app/main.py`'s `/api/admin/network`, `map*`, `cables*`, `classes*` and `ports*` (`channels*` is in
 //! `audio`), on `relay_show::gear` and `relay_show::netmap`. A module's devices, connectors and channels are asked for by name
-//! (`gear.<id>`), so these are mounted only with no app behind the server, which would hold the modules that are not in Rust.
+//! (`gear.<id>`).
 
 #![allow(clippy::result_large_err)]
 
@@ -23,11 +23,10 @@ use relay_show::screens::{Error, Screens};
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Accounts, Caller};
-use crate::forward::Conn;
 use crate::netinfo::{self, Port};
 use crate::netroute::{self, Class, Policy};
 use crate::schedules_routes::body_of;
-use crate::serve::LocalIp;
+use crate::serve::{Conn, LocalIp};
 use crate::system_routes::SharedServing;
 
 /// A map read this young is served again.

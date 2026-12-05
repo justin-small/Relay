@@ -587,8 +587,8 @@ impl Service {
         faced(out)
     }
 
-    /// What a gear feed carries: the devices for the network map, and the connectors and video channels of each connected one. Core's gear registry is the
-    /// Python app's, so none of it names a gear id.
+    /// What a gear feed carries: the devices for the network map, and the connectors and video channels of each connected one. This module does not use
+    /// core's gear registry, so none of it names a gear id.
     pub fn gear_list(&self) -> Value {
         let mut devices = Vec::new();
         let (mut ports, mut channels) = (Vec::new(), Vec::new());

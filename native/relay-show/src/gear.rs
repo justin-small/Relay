@@ -246,7 +246,7 @@ pub struct Registry {
 pub async fn check_tables(pool: &SqlitePool) -> std::result::Result<(), String> {
     for (table, probe) in [("racks", "select 1 from racks limit 1"), ("gear", "select 1 from gear limit 1"), ("gear_keys", "select 1 from gear_keys limit 1"), ("ports", "select 1 from ports limit 1"), ("cables", "select 1 from cables limit 1")] {
         if let Err(e) = sqlx::query(probe).fetch_optional(pool).await {
-            return Err(format!("relay.db has no {table} table yet ({e}); start the Python Relay once to update it"));
+            return Err(format!("relay.db has no {table} table yet ({e})"));
         }
     }
     Ok(())

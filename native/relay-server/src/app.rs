@@ -1,5 +1,5 @@
-//! Start-up and the watch over the network (`run.py`, `app/main.py`'s `_on_lan_change`): open the listeners, mint or reuse the
-//! panel certificate, announce on the LAN, and tell the app behind the server what is really bound. Then, every few seconds, look
+//! Start-up and the watch over the network: open the listeners, mint or reuse the panel certificate, announce on the LAN, and
+//! write down what is really bound for the admin page. Then, every few seconds, look
 //! again: a route changed on the Network page, a port whose address moved, a laptop on a new Wi-Fi network. Each moves a
 //! listener, re-mints the certificate if its names no longer fit, or re-announces.
 
@@ -12,8 +12,6 @@ use relay_core::{Config, Host, Registry, Shutdown};
 use serde_json::{json, Value};
 
 use crate::announce::{self, Announcer};
-use crate::forward::Upstream;
-use crate::front::{AppPlan, Front, GroupReport, Report};
 use crate::gate::{Kind, Prefixes};
 use crate::harden::{Hardening, Limits};
 use crate::listen::{DEFAULT_ADMIN_PORT, DEFAULT_VIEWER_PORT};
@@ -24,30 +22,18 @@ use crate::tls::{self, Names, Panel};
 
 /// How often the machine's network is read again (Python's `netinfo.POLL_SECONDS`).
 pub const TICK: Duration = Duration::from_secs(5);
-/// How long start-up waits for the app behind the server to answer before serving without its listeners.
-const APP_WAIT: Duration = Duration::from_secs(60);
 
 pub struct Options {
     pub config_path: PathBuf,
-    /// The folder holding `static/`, `templates/` and `modules/<id>/{static,templates}/` (the Python app's `app/`), #654.
+    /// The folder holding `static/`, `templates/` and `modules/<id>/{static,templates}/` (`app/`), #654.
     pub app_dir: PathBuf,
-    /// `http://127.0.0.1:18080`: the running FastAPI app. `None` serves only the routes the server has.
-    pub upstream: Option<String>,
-    /// `RELAY_FRONT_TOKEN`: lets the two programs ask each other for the listeners and the bound ports.
-    pub token: Option<String>,
     pub version: String,
     pub install_name: String,
     pub announce: bool,
     pub tick: Duration,
-    /// [`crate::launch`] turns the next four on; they are off only for a test that must not open that part.
-    /// Run the audio bus, routes and meters (#657).
-    pub rust_audio: bool,
-    /// Run alerts, stage messages and panels (#660).
-    pub rust_show: bool,
-    /// Run live captions (#659). Needs `rust_audio`: the room's audio is a lane of the bus.
-    pub rust_captions: bool,
-    /// Serve the phones list (#664).
-    pub rust_phones: bool,
+    /// [`crate::launch`] turns this on; it is off only for a test that must not open the sound cards. Runs the audio bus,
+    /// routes and meters (#657), and with them live captions (#659): the room's audio is a lane of the bus.
+    pub audio: bool,
 }
 
 /// config.json's keys for the sockets.
@@ -94,14 +80,11 @@ pub struct App {
     registry: Arc<Registry>,
     config_path: PathBuf,
     settings: Settings,
-    front: Option<Front>,
     panel: Mutex<Panel>,
     /// The certificate's fingerprint as the Helpers page gets it.
     shown_fingerprint: crate::helperhub::Fingerprint,
     announcer: Mutex<Option<Announcer>>,
     notices: Vec<String>,
-    last_report: Mutex<Option<Report>>,
-    reported: Mutex<bool>,
     /// Where each running module's traffic class went out by at the last look, to tell a module when that moves.
     routes_seen: Mutex<std::collections::BTreeMap<String, String>>,
     tick: Duration,
@@ -193,26 +176,6 @@ impl App {
         let panel_port = Arc::new(std::sync::atomic::AtomicU16::new(settings.admin_port));
         let net = Net::read(&cfg);
 
-        let upstream = opts.upstream.as_deref().map(Upstream::new);
-        let upstream_for_show = upstream.clone();
-        let front = match (&opts.upstream, &opts.token) {
-            (Some(base), Some(token)) if !token.is_empty() => Some(Front::new(base, token)),
-            _ => None,
-        };
-        let plan = match &front {
-            Some(f) => wait_for_plan(f, &shutdown).await,
-            None => AppPlan::default(),
-        };
-
-        // The app's modules add permissions this server has no module for yet; the role table must know them (`can`, `/api/admin/me`).
-        // One at a time: a permission a module here already registered, or one that is not valid, is skipped without losing the rest.
-        for p in &plan.permissions {
-            let perm = relay_auth::perms::Permission { id: p.id.clone(), label: p.label.clone(), group: p.group.clone(), min_role: p.min_role.clone() };
-            if let Err(why) = relay_auth::perms::register(&[perm]) {
-                tracing::debug!("the app's permission {} is not added here: {why}", p.id);
-            }
-        }
-
         let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names_for(&settings, &net))?;
         let fingerprint: crate::helperhub::Fingerprint = Arc::new(std::sync::RwLock::new(panel.fingerprint().to_owned()));
         let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
@@ -225,7 +188,7 @@ impl App {
         let (mut captions_stream, mut feed_alerts) = (false, None);
         let mut engine_here = None;
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
-        // (an older file than this server reads, a disk problem) the server says why and forwards them to the app instead.
+        // (an older file than this server reads, a disk problem) the server says why and serves without them.
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
             Ok(auth) => {
                 let auth_pool = auth.pool().clone();
@@ -245,45 +208,32 @@ impl App {
                 }
                 let settings_store = Arc::new(settings_store);
                 accounts.set_settings(Arc::clone(&settings_store));
-                // On its own this server keeps the database: the audit log pruned and a backup each day (#664).
-                if opts.upstream.is_none() {
-                    let state_dir = opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-                    tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), crate::dbbackup::backups_dir(&state_dir), shutdown.clone()));
-                }
+                // The database is kept: the audit log pruned and a backup each day (#664).
+                let state_dir = opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), crate::dbbackup::backups_dir(&state_dir), shutdown.clone()));
                 accounts.announce_first_run().await;
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 provide_core(&host, &auth_pool, &opts);
                 host.provide("core", crate::settings_routes::MODULE_VIEWS, Arc::new(crate::settings_routes::ModuleViews(Arc::clone(&registry))));
-                if let Some(front) = &front {
-                    host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(crate::modulehost::AppCapture(front.clone())))));
-                }
                 host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
                 let mut audio_api = None;
-                if opts.rust_audio {
-                    let app = match (&opts.upstream, &opts.token) {
-                        (Some(base), Some(token)) if !token.is_empty() => Some(crate::pyapp::PyApp::new(base, token)),
-                        _ => None,
-                    };
-                    if let Some(api) = crate::audio::start(auth_pool, Arc::clone(&accounts), &opts.config_path, app, shutdown.clone()).await {
+                if opts.audio {
+                    if let Some(api) = crate::audio::start(auth_pool, Arc::clone(&accounts), &opts.config_path, shutdown.clone()).await {
                         host.provide("core", relay_core::lanes::LANES, Arc::new(relay_core::lanes::LanesCap(Arc::new(crate::lanescap::CoreLanes::new(Arc::clone(&api.bus))))));
                         host.provide(
                             "core",
                             relay_core::routes::ROUTES,
                             Arc::new(relay_core::routes::RoutesCap(Arc::new(crate::routescap::CoreRoutes { routing: Arc::clone(&api.routing), channels: Arc::clone(&api.channels) }))),
                         );
-                        if let Some(token) = opts.token.as_deref().filter(|t| !t.is_empty()) {
-                            routes = routes.merge(crate::internal::routes(api.clone(), token));
-                        }
                         host.provide("core", relay_core::caps::METERING, Arc::new(relay_core::caps::MeteringCap(Arc::new(crate::modcaps::MeteringForModules(Arc::clone(&api.metering))))));
                         audio_api = Some(Arc::clone(&api));
                         routes = routes.merge(crate::audio::routes(api));
                     }
                 }
                 let mut show_api = None;
-                if opts.rust_show {
-                    if let Some(api) = crate::show::start(auth_pool_show, Arc::clone(&accounts), &opts.config_path, shutdown.clone()).await {
+                if let Some(api) = crate::show::start(auth_pool_show, Arc::clone(&accounts), &opts.config_path, shutdown.clone()).await {
                         let alerts = Arc::clone(&api.alerts);
                         host.provide(
                             "core",
@@ -310,9 +260,10 @@ impl App {
                             }
                         }));
                         crate::tagacts::provide_show(&host, &api);
+                        let planned = host.clone();
+                        api.set_followed_service_types(Box::new(move || planned.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map_or_else(Vec::new, |p| (p.service_types)())));
                         show_api = Some(Arc::clone(&api));
                         routes = routes.merge(crate::show::routes(api));
-                    }
                 }
                 // Core's channels, whatever the server was started with: modules read them, and the camera screens show their names. The audio
                 // bus's own copy when it runs here, so a rename on the gear has one place to be set.
@@ -331,20 +282,14 @@ impl App {
                     host.provide("core", relay_core::caps::CHANNELS, Arc::new(relay_core::caps::ChannelsCap(list.clone())));
                     crate::tally::follow_names(Arc::clone(&tally), list, shutdown.clone());
                 }
-                if opts.rust_captions {
+                if opts.audio {
                     match audio_api {
                         Some(audio) => {
-                            let app = match (&opts.upstream, &opts.token) {
-                                (Some(base), Some(token)) if !token.is_empty() => Some(crate::pyapp::PyApp::new(base, token)),
-                                _ => None,
-                            };
                             let api = crate::captions::start(crate::captions::Start {
                                 acc: Arc::clone(&accounts),
                                 bus: Arc::clone(&audio.bus),
                                 config: Arc::new(relay_config::Settings::new(&opts.config_path)),
                                 state_dir: opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default(),
-                                app,
-                                upstream: upstream_for_show.clone(),
                                 show: show_api.clone(),
                                 sound: Some(Arc::clone(&audio.metering)),
                                 net: host.net().clone(),
@@ -358,7 +303,7 @@ impl App {
                             api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
                             captions_stream = true;
                             engine_here = Some(Arc::clone(&api.captions));
-                            // The engine here is the one capturing, so booth-off and "No sound?" read it even while the app is behind.
+                            // Booth-off and "No sound?" read the engine.
                             {
                                 let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
                                 host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(capture))));
@@ -383,17 +328,16 @@ impl App {
                             if let Some(show) = &show_api {
                                 routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
                             }
-                            // A module not in Rust offers its widgets in the app only, so boards move once nothing is behind the server.
-                            if let (Some(show), None) = (&show_api, &opts.upstream) {
+                            if let Some(show) = &show_api {
                                 routes = routes.merge(crate::boards_routes::routes(crate::boards_routes::Boards { api: Arc::clone(&api), show: Arc::clone(show), audio: Arc::clone(&audio), host: host.clone() }));
                             }
                             routes = routes.merge(crate::captions::routes(api));
                         }
-                        None => tracing::error!("captions are served by the app behind this server, not by it: they read the room's audio from the audio bus, which this server is not running"),
+                        None => tracing::error!("captions cannot be served: they read the room's audio from the audio bus, which is not running"),
                     }
                 }
-                // With no app behind it, this server holds every module there is, and the helpers' sockets.
-                if opts.upstream.is_none() {
+                // The helpers' sockets, the Modules, Connections and Network pages.
+                {
                     let hub = Arc::new(crate::helperhub::Hub::new(settings_store, opts.version.clone()));
                     host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(hub.clone())));
                     routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), shutdown: shutdown.clone() }));
@@ -430,32 +374,27 @@ impl App {
                     }
                 }
                 feed_alerts = show_api;
-                let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone() });
+                let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry) });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
-                // Phones: behind the app only when asked, so the app keeps describing the intercom's part of each.
-                if opts.rust_phones {
-                    routes = routes.merge(crate::accounts::phone_routes(accounts));
-                }
+                routes = routes.merge(crate::accounts::phone_routes(accounts));
             }
-            Err(e) => tracing::error!("accounts are served by the app behind this server, not by it: {e}"),
+            Err(e) => tracing::error!("accounts cannot be served: {e}"),
         }
         if !captions_stream {
-            routes = routes.merge(crate::tally::routes(tally, feed_alerts, upstream.clone()));
+            routes = routes.merge(crate::tally::routes(tally, feed_alerts));
         }
-        let mut listener_prefixes = plan.listener_prefixes.clone();
-        listener_prefixes.extend(registry.listener_prefixes());
-        // The Rust modules' own panel-only prefixes join the app's (`/paging`: a room page lists children's names).
-        let mut panel_prefixes = plan.panel_prefixes.clone();
-        for p in registry.all_panel_prefixes() {
-            if !panel_prefixes.contains(&p) {
-                panel_prefixes.push(p);
+        // The modules' own panel-only prefixes (`/paging`: a room page lists children's names).
+        let panel_prefixes = registry.all_panel_prefixes().into_iter().fold(Vec::new(), |mut all, p| {
+            if !all.contains(&p) {
+                all.push(p);
             }
-        }
+            all
+        });
         let server = Arc::new(
-            Server::new(routes, upstream)
+            Server::new(routes)
                 .with_hardening(Arc::clone(&hard))
-                .with_prefixes(Prefixes { listener: listener_prefixes, panel: panel_prefixes })
+                .with_prefixes(Prefixes { listener: registry.listener_prefixes(), panel: panel_prefixes })
                 .with_tls(panel.server_config()),
         );
 
@@ -484,19 +423,6 @@ impl App {
                 port: l.port,
                 secure: false,
                 kind: Kind::Module(Arc::new(l.listener.prefixes.iter().map(|p| (*p).to_owned()).collect())),
-            });
-        }
-        for l in &plan.listeners {
-            wanted.push(Spec {
-                key: l.key.clone(),
-                what: l.what.clone(),
-                traffic: Some(l.traffic.clone()),
-                traffic_label: l.traffic_label.clone(),
-                policy: Policy::parse(&l.policy).unwrap_or(Policy::Fallback),
-                configured: settings.host.clone(),
-                port: l.port,
-                secure: false,
-                kind: Kind::Module(Arc::new(l.prefixes.clone())),
             });
         }
         for spec in wanted {
@@ -535,13 +461,10 @@ impl App {
             registry: Arc::clone(&registry),
             config_path: opts.config_path,
             settings,
-            front,
             panel: Mutex::new(panel),
             shown_fingerprint: fingerprint,
             announcer: Mutex::new(announcer),
             notices,
-            last_report: Mutex::new(None),
-            reported: Mutex::new(false),
             routes_seen: Mutex::default(),
             serving,
             tick: opts.tick,
@@ -550,7 +473,6 @@ impl App {
         });
         app.announce(&net);
         app.publish(&net);
-        app.report().await;
         Ok(app)
     }
 
@@ -645,58 +567,7 @@ impl App {
         }
     }
 
-    fn build_report(&self) -> Option<Report> {
-        let panel = self.panel.lock().ok()?;
-        let groups = self
-            .server
-            .groups()
-            .into_iter()
-            .map(|g| GroupReport {
-                key: g.spec.key.clone(),
-                label: g.spec.what.clone(),
-                traffic: g.spec.traffic.clone(),
-                configured: g.spec.configured.clone(),
-                port: g.port,
-                secure: g.spec.secure,
-                hosts: g.hosts.clone(),
-                notes: g.notes.clone(),
-                prefixes: match &g.spec.kind {
-                    Kind::Module(p) => p.to_vec(),
-                    _ => Vec::new(),
-                },
-            })
-            .collect();
-        Some(Report {
-            viewer_port: self.viewer_port(),
-            admin_port: self.admin_port(),
-            notices: self.notices.clone(),
-            groups,
-            certificate: panel.report(),
-        })
-    }
-
-    /// Tell the app what is bound, when it has changed or the last try failed.
-    async fn report(&self) {
-        let Some(front) = &self.front else { return };
-        let Some(report) = self.build_report() else { return };
-        let unchanged = self.last_report.lock().map(|l| l.as_ref() == Some(&report)).unwrap_or(false);
-        let delivered = self.reported.lock().map(|r| *r).unwrap_or(false);
-        if unchanged && delivered {
-            return;
-        }
-        let ok = front.report(&report).await.is_ok();
-        if !ok {
-            tracing::debug!("the app did not take the report; trying again at the next look");
-        }
-        if let Ok(mut r) = self.reported.lock() {
-            *r = ok;
-        }
-        if let Ok(mut l) = self.last_report.lock() {
-            *l = Some(report);
-        }
-    }
-
-    /// One look at the network: move listeners, renew the certificate, re-announce, report.
+    /// One look at the network: move listeners, renew the certificate, re-announce, publish.
     pub async fn look(&self) {
         let Ok(cfg) = Config::load(&self.config_path) else { return };
         let net = Net::read(&cfg);
@@ -724,7 +595,6 @@ impl App {
         self.announce(&net);
         self.publish(&net);
         self.tell_modules(&cfg);
-        self.report().await;
     }
 
     /// Tell each running module whose traffic class (named like the module) now resolves differently (`Module.network_changed`). A module that has just
@@ -769,23 +639,6 @@ impl App {
         if let Ok(mut slot) = self.announcer.lock() {
             if let Some(a) = slot.as_mut() {
                 a.stop();
-            }
-        }
-    }
-}
-
-/// Ask the app for its listeners until it answers (it starts at the same time) or the wait is over.
-async fn wait_for_plan(front: &Front, shutdown: &Shutdown) -> AppPlan {
-    let deadline = tokio::time::Instant::now() + APP_WAIT;
-    loop {
-        match front.plan().await {
-            Ok(plan) => return plan,
-            Err(why) => {
-                if tokio::time::Instant::now() >= deadline || shutdown.is_triggered() {
-                    tracing::warn!("{why}; serving without the app's module listeners");
-                    return AppPlan::default();
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
     }

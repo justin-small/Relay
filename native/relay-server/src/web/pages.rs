@@ -24,7 +24,7 @@ pub struct Pages {
 }
 
 impl Pages {
-    /// `app_dir` is the folder holding `templates/`, `static/` and `modules/` (the Python app's `app/`).
+    /// `app_dir` is the folder holding `templates/`, `static/` and `modules/` (the repository's `app/`).
     pub fn new(app_dir: &Path) -> Self {
         let mut env = Environment::new();
         let root = app_dir.to_path_buf();
