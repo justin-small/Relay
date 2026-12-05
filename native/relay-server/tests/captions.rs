@@ -196,11 +196,18 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
         let channels = relay_audio::Channels::new(auth.pool().clone());
         let routing = relay_audio::Routing::new(channels.clone(), auth.pool().clone());
         let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store.clone(), channels, routing);
+        bus.save(&json!({"lanes": [{"lane": 1, "name": "Mic", "source": "portaudio", "device": "Fake Mic", "channel": "mix"}], "outputs": []})).await.unwrap();
         Some(relay_audio::Metering::new(bus, store))
     } else {
         None
     };
     if let Some(m) = &sound {
+        m.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}, {"id": "m2", "name": "Spare", "lane": 1, "enabled": false}]})).await;
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !m.snapshot("m1").is_some_and(|s| s["state"] == "ok") {
+            assert!(std::time::Instant::now() < end, "the meter hears its lane");
+            tokio::time::sleep(Duration::from_millis(10)).await; // allow-sleep: polls until the meter hears the fake mic
+        }
         m.register_source("osm", "Open Sound Meter").await;
         m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
     }
@@ -440,7 +447,20 @@ async fn the_status_feed_carries_the_rooms_meters_only_when_asked() {
     assert_eq!(with.status(), StatusCode::OK);
     let got = read_frames(with, |f| !f.is_empty()).await;
     assert_eq!(got[0]["type"], "status");
-    assert_eq!(got[0]["sound"]["sources"]["osm"]["a_fast"], 70.5, "the reading a tool published is in the sound block");
+    // The block `Metering.public` in `app/metering.py` sends: the first meter's levels at the top, then every meter that is on and
+    // every tool's source under `sources`. A meter that is off is left out, and nothing about lanes or devices is sent.
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    let levels = |extra: &str| {
+        ["state", "kind", "calibrated", "warn_db", "limit_db", "a_fast", "a_slow", "c_fast", "c_slow", "leq_a", "bands", extra].map(str::to_owned).into_iter().collect::<std::collections::BTreeSet<_>>()
+    };
+    let sound = &got[0]["sound"];
+    assert_eq!(keys(sound), levels("sources"));
+    assert_eq!((sound["state"].clone(), sound["kind"].clone(), sound["calibrated"].clone()), (json!("ok"), json!("room"), json!(false)));
+    assert_eq!(sound["bands"].as_array().unwrap().len(), 31);
+    assert_eq!(keys(&sound["sources"]), ["m1", "osm"].map(str::to_owned).into_iter().collect());
+    assert_eq!(keys(&sound["sources"]["m1"]), levels("label"));
+    assert_eq!(sound["sources"]["m1"]["label"], "Room");
+    assert_eq!(sound["sources"]["osm"], json!({"label": "Open Sound Meter", "state": "ok", "calibrated": true, "kind": "room", "a_fast": 70.5, "leq_a": 68.0}));
     let without = s.raw(Method::GET, "/stream?stream=status", "", false, None).await;
     let got = read_frames(without, |f| !f.is_empty()).await;
     assert!(got[0].get("sound").is_none(), "a panel that did not ask gets no sound block");
