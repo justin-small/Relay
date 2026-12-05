@@ -134,7 +134,8 @@ typed `node_ip`, else the intercom class's network port, else `Net::lan_address(
 
 Where there is no binary and LiveKit publishes one (Linux, Windows), `download.rs` fetches the pinned release once, checks its SHA-256 and writes only
 `livekit-server`, under the traffic class `intercom.download`; `RELAY_LIVEKIT_NO_DOWNLOAD` stops it. On Windows the process is tied to a
-kill-on-close job object, so a hard crash of Relay does not leave it holding the ports (type-checked for Windows, not run there).
+kill-on-close job object, so a hard crash of Relay does not leave it holding the ports (`tests/supervisor.rs` checks on Windows that closing the job
+ends the process).
 
 The fourth slice is the watchdog (`watchdog.rs`: the app's cards and thresholds, every 5 s, `GET /api/admin/intercom/health`, the health line, the
 top bar pills), the live page (`live.rs`: the snapshot, its event stream and the operator's mutes, `/api/admin/intercom/live*`) and the plan label,
@@ -1012,8 +1013,11 @@ which `tidy` (closing up spaces) does not do, in Python either.
   `/api/internal/stream/announce`, and what they add to the pages (pills, health) is read from `/api/internal/captions/outside`, with the Rust modules' own over it.
 - **The schedule that starts and stops the stream** is the server's (#723, below). Start the app with `RELAY_RUST_CAPTIONS=1` as well, so its own
   scheduler stands down; without it both open the audio.
-- The audio input is a bus lane, so a card that is not on the bus cannot be captioned here; Python's PortAudio source and the `lane` source
-  are not ported.
+- Python's `portaudio` and `lane` capture sources are dropped, not missing (#778). The app's own captions read only a bus lane (#599): its `lane`
+  source is what the Rust tap does, and its `portaudio` source opens nothing and only names a sound device for the pickers. A card is captioned by
+  patching it to a lane. The app turns an older config's `audio_source`, `audio_device` and `input_channel` into that lane when it loads it.
+  `relay_audio::normalize::migrate_legacy_input` is the same rule, but the server does not call it yet: the cutover (#665) must, before the app's
+  config loading goes.
 - Not run against the live Vercel gateway or OpenAI from this Mac, as Python's Scribe session was not either (its wire format is the
   `@ai-sdk/gateway`'s); the tests run the real clients against local HTTP and WebSocket servers, and the session loop against a scripted one.
 
