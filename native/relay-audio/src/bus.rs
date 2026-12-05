@@ -602,6 +602,11 @@ impl AudioBus {
         self.state().external.clone()
     }
 
+    /// The engine, for what carries a lane into another engine (`relay_bus::Link`).
+    pub fn engine(&self) -> Arc<Engine> {
+        Arc::clone(&self.engine)
+    }
+
     /// Hand a block of a network source to the engine (`channels` interleaved).
     pub fn push(&self, input_id: &str, data: &[f32], channels: usize, rate: u32) -> bool {
         self.engine.push(input_id, data, channels, rate).is_ok()

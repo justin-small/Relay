@@ -18,6 +18,8 @@ pub fn all() -> Vec<Arc<dyn Module>> {
     // and log only when asked to, so an install that has run Python keeps the whole module in the app.
     if std::env::var_os("RELAY_RUST_INTERCOM").is_some() {
         modules.push(Arc::new(relay_module_intercom::Intercom::new()));
+        // Crew outside the building (#277): it uses the intercom and Remote access.
+        modules.push(Arc::new(relay_module_intercom_remote::IntercomRemote::new()));
     }
     // Alert events out hears the alerts through what the Rust alerts offer (#682), so it is served here only when they are: otherwise the app's own
     // alerts and its module keep that.

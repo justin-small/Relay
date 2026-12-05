@@ -682,7 +682,11 @@ impl App {
         let Ok(cfg) = Config::load(&self.config_path) else { return };
         let net = Net::read(&cfg);
         self.server.rebind(&net).await;
-        // The Host list follows the network, and limits the operator changed in config.json apply without a restart.
+        // The Host list follows the network, and limits the operator changed in config.json apply without a restart. A module's own name for this install
+        // (the tunnel's, after enrolling) is saved through the settings store, so the registry's copy is read again first.
+        if let Err(e) = self.registry.config().reload() {
+            tracing::debug!("config.json could not be read again: {e}");
+        }
         self.hard.hosts.set(allowed_hosts(&self.settings, &net, &self.install_name, &self.registry));
         self.hard.set_limits(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
         let names = names_for(&self.settings, &net);

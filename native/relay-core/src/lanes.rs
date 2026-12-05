@@ -21,6 +21,11 @@ pub trait LaneBus: Send + Sync + 'static {
     fn pull(&self, output_id: &str, frames: usize) -> Option<Vec<f32>>;
     /// How `driver`'s inputs and outputs are doing: `{id: {state, error, rate, channels, lanes, dropped}}` and `{id: {state, error, underruns}}`.
     fn set_status(&self, driver: &str, inputs: Value, outputs: Value);
+    /// The engine itself, for a module that links a lane into an engine of its own (`relay_bus::Link`). The type is the engine crate's, which core
+    /// does not name: the module downcasts it. `None` where there is no engine behind the trait.
+    fn engine(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
 }
 
 /// What the server provides under [`LANES`], boxed so a module can name the type.

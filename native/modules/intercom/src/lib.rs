@@ -16,6 +16,7 @@ pub mod livekit;
 pub mod presence;
 pub mod rooms;
 pub mod routes;
+pub mod seam;
 pub mod rtcproxy;
 pub mod settings;
 pub mod store;
@@ -208,6 +209,10 @@ impl Module for Intercom {
     }
 
     /// Never on the plain-HTTP viewer port, so a remote access tunnel carries none of the local intercom.
+    fn microphone_pages(&self) -> &'static [&'static str] {
+        &["/crew"] // push to talk on the crew page; Chrome refuses the microphone without this
+    }
+
     fn panel_prefixes(&self) -> &'static [&'static str] {
         &["/intercom/api", "/intercom/ws", "/intercom/rtc"]
     }
@@ -303,6 +308,9 @@ impl Module for Intercom {
             let heard = c.clone();
             live.on_change(Arc::new(move || heard.bump()));
             c.bump(); // the label, for the pill
+            // For a module that brings phones in from outside (#277).
+            let seam = seam::Seam { pool: (*pool).clone(), live: Arc::clone(&live) };
+            host.provide(MANIFEST.id, relay_core::remote::INTERCOM, Arc::new(relay_core::remote::IntercomCap(Arc::new(seam))));
             let watchdog = watchdog::Watchdog::new(host.clone(), (*pool).clone());
             *c.watchdog.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&watchdog));
             if store::note(&pool, "server_restart", None, None, None, &serde_json::json!({})).await.is_err() {
@@ -336,10 +344,12 @@ impl Module for Intercom {
             let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             tasks.push(tokio::spawn(Arc::clone(&watchdog).measure_lag()));
             let (checked, phones, leases, told) = (Arc::clone(&server), Arc::clone(&live), Arc::clone(&arbiter), c.clone());
+            let bridged = host.clone();
             tasks.push(tokio::spawn(async move {
                 loop {
-                    // No bridge card: the remote intercom, which would offer one, is not on this server yet.
-                    if watchdog.tick(&checked, &phones, &leases, None).await {
+                    // The bridge card shows only while a module bridges the intercom to the outside.
+                    let bridge = bridged.using::<relay_core::remote::BridgeCap>(relay_core::remote::BRIDGE).and_then(|b| (b.0)());
+                    if watchdog.tick(&checked, &phones, &leases, bridge.as_ref()).await {
                         told.bump();
                     }
                     tokio::time::sleep(std::time::Duration::from_secs_f64(watchdog::EVERY_S)).await;

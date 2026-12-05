@@ -36,6 +36,10 @@ impl LaneBus for CoreLanes {
         self.bus.pull(output_id, frames)
     }
 
+    fn engine(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(self.bus.engine())
+    }
+
     fn set_status(&self, driver: &str, inputs: Value, outputs: Value) {
         let Ok(mut all) = self.status.lock() else { return };
         all.insert(driver.to_owned(), (inputs, outputs));

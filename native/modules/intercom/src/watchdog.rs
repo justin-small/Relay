@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use relay_core::remote::BridgeState;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
@@ -346,9 +347,6 @@ pub fn backup_time(name: &str) -> Option<String> {
 }
 
 // ------------------------------------------------------------------------------------------------------------------ the watchdog
-/// What the bridge says of itself, while the remote intercom offers it.
-pub type Bridge = Arc<dyn Fn() -> Option<(String, String, f64, Option<bool>)> + Send + Sync>;
-
 #[derive(Default)]
 struct Inner {
     cards: Vec<Card>,
@@ -396,7 +394,7 @@ impl Watchdog {
     }
 
     /// One pass over every check. Returns whether any card changed state.
-    pub async fn tick(&self, server: &Supervisor, presence: &Presence, arbiter: &Arbiter, bridge: Option<&Bridge>) -> bool {
+    pub async fn tick(&self, server: &Supervisor, presence: &Presence, arbiter: &Arbiter, bridge: Option<&BridgeState>) -> bool {
         let t = self.thresholds();
         let counts = if server.state() == State::Running { room_counts(self.host.net(), presence).await } else { None };
         let (write, wal, backup) = probe_db(&self.pool).await;
@@ -410,8 +408,8 @@ impl Watchdog {
                 eval_app(&t, i.lag.lag_ms(now), i.lag.over_error_s(now), rss_mb(), open_files()),
                 eval_db(&t, write, wal, backup),
             ];
-            if let Some((state, detail, down_s, reachable)) = bridge.and_then(|b| b()) {
-                cards.push(eval_bridge(&t, &state, &detail, down_s, reachable));
+            if let Some(b) = bridge {
+                cards.push(eval_bridge(&t, &b.state, &b.detail, b.down_s, b.reachable));
             }
             i.loss.forget(&conns.iter().map(|c| c.device_id).collect::<Vec<_>>());
             i.phones.clear();

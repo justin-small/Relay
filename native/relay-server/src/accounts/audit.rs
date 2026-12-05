@@ -31,6 +31,13 @@ impl Accounts {
         Some(rows.into_iter().filter(|u| !u.disabled).map(|u| serde_json::json!({"id": u.id, "name": if !u.name.is_empty() { u.name.clone() } else if !u.username.is_empty() { u.username.clone() } else { format!("#{}", u.id) }})).collect())
     }
 
+    /// Whose username and password these are, for a module's own sign-in page.
+    pub async fn password(&self, username: &str, password: &str) -> Option<(i64, String)> {
+        let user = self.auth.authenticate(username, password).await.ok()?;
+        let name = if user.name.is_empty() { user.username.clone() } else { user.name.clone() };
+        Some((user.id, name))
+    }
+
     /// Whether the account holds `permission` and is not turned off.
     pub async fn user_can(&self, user_id: i64, permission: &str) -> bool {
         matches!(self.auth.get_user(user_id).await, Ok(Some(u)) if !u.disabled && u.can(permission))
