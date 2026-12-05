@@ -7,12 +7,13 @@ The question this spike answers is whether a Rust core can keep the same semanti
 on the realtime path, and be small enough to live with. It does not decide that. Phase 1 is the engine and its tests;
 the decision comes after phase 2 puts real devices and Python in front of it.
 
-Nothing in `app/` or `tests/` uses this yet. It builds on its own:
+The decision was yes: this engine is the audio bus the Rust server runs (`native/relay-audio`). The rest of this file is
+the record of the spike; the Python engine, the PyO3 module and the benchmark it describes have been removed.
 
 ```bash
 cd native    # one Cargo workspace for everything Rust (docs/rust-server.md)
 cargo test -p relay-bus -p relay-bus-cpal
-cargo clippy --all-targets -p relay-bus -p relay-bus-cpal -p relay-bus-py -- -D warnings
+cargo clippy --all-targets -p relay-bus -p relay-bus-cpal -- -D warnings
 ```
 
 `native/target/` is ignored by git.
