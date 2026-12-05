@@ -1,8 +1,15 @@
-//! Pages and static files (#654): minijinja must produce what Jinja2 produced.
+//! Pages and static files (#654): every template renders as recorded.
 //!
-//! `tests/pages/*.json` are renders the Python server made (`tools/capture_pages.py` records them while the Python tests run):
-//! the template's name, the context it got and the HTML that came out. Each is rendered again here from the same context and
-//! must match byte for byte, except where `tests/pages_allowed.txt` lists the file, with the reason, as a reviewed difference.
+//! `tests/pages/*.json` hold a template's name, a context and the HTML that comes out (first recorded from the Python
+//! server). Each is rendered again here from the same context and must match byte for byte, except where
+//! `tests/pages_allowed.txt` lists the file, with the reason, as a reviewed difference.
+//!
+//! After changing a template on purpose, record the new HTML and read the diff before committing it:
+//!
+//!     RELAY_RECORD_PAGES=1 cargo nextest run -p relay-server --test pages
+//!
+//! A new template needs a new file here: its name, a context and an empty `html`, with its name (and those it includes)
+//! in `uses`; the same command fills the HTML in.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,16 +56,24 @@ fn first_difference(a: &str, b: &str) -> String {
     let to = |s: &str| (at + 60).min(s.len());
     let to_a = (0..=to(a)).rev().find(|i| a.is_char_boundary(*i)).unwrap_or(0);
     let to_b = (0..=to(b)).rev().find(|i| b.is_char_boundary(*i)).unwrap_or(0);
-    format!("python: {:?}\nrust:   {:?}", &a[from..to_a], &b[from..to_b])
+    format!("recorded: {:?}\nrendered: {:?}", &a[from..to_a], &b[from..to_b])
+}
+
+/// Write what the template renders now into a recorded page, leaving its context alone.
+fn record(file: &str, mut page: Value, html: String) {
+    page["html"] = Value::String(html);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages").join(file);
+    fs::write(path, serde_json::to_string(&page).unwrap()).unwrap();
 }
 
 #[test]
-fn every_captured_page_renders_as_jinja_did() {
+fn every_captured_page_renders_as_recorded() {
+    let recording = std::env::var_os("RELAY_RECORD_PAGES").is_some();
     let pages = Pages::new(&app_dir());
     let allowed = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages_allowed.txt")).unwrap_or_default();
     let allowed: Vec<&str> = allowed.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).collect();
     let all = captured();
-    assert!(!all.is_empty(), "no captured pages: run tools/capture_pages.py");
+    assert!(!all.is_empty(), "no recorded pages in tests/pages");
     let mut failures = Vec::new();
     for (file, page) in &all {
         let (name, context, want) = (page["template"].as_str().unwrap(), &page["context"], page["html"].as_str().unwrap());
@@ -67,6 +82,7 @@ fn every_captured_page_renders_as_jinja_did() {
         }
         match pages.render(name, context) {
             Ok(got) if without_versions(&got) == without_versions(want) => {}
+            Ok(got) if recording => record(file, page.clone(), got),
             Ok(got) => failures.push(format!("{file}\n{}", first_difference(&without_versions(want), &without_versions(&got)))),
             Err(e) => failures.push(format!("{file}\n  {e:#}")),
         }
