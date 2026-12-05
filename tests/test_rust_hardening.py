@@ -1,7 +1,6 @@
-"""The Rust server's hardening (#691), with this app running behind it, the way the two run together.
+"""The server's hardening (#691).
 
-Starts `python run.py --upstream-port N` (the app on loopback) and `relay-server` (the sockets) with low limits in
-config.json's `security`, then does to the running server what a hostile client would and checks it is refused:
+Starts `relay-server` with low limits in config.json's `security`, then does to the running server what a hostile client would and checks it is refused:
 
 * an oversize body, by `Content-Length` and chunked (no length to check);
 * a slow header (a socket that never finishes its request line), which the server drops;
@@ -37,7 +36,6 @@ from _harness import check, done, eq, section, skip, tmpdir, wait_for  # noqa: E
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "native"
-TOKEN = "front-token-for-tests"
 
 if shutil.which("cargo") is None:
     skip("cargo is not installed")
@@ -57,18 +55,19 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-VIEWER, ADMIN, SIGNAGE, UPSTREAM = free_port(), free_port(), free_port(), free_port()
+VIEWER, ADMIN, SIGNAGE, JOIN = free_port(), free_port(), free_port(), free_port()
 HOME = tmpdir("relay-rust-hardening-")
 CONFIG = Path(HOME, "config.json")
 BODY_CAP = 64 * 1024
 CONFIG.write_text(json.dumps({
     "host": "127.0.0.1", "admin_host": "127.0.0.1", "port": VIEWER, "admin_port": ADMIN,
-    "modules": {"signage": {"enabled": True}, "crew": {"enabled": True}}, "signage": {"port": SIGNAGE},
+    "modules": {"signage": {"enabled": True}, "crew": {"enabled": True}}, "signage": {"port": SIGNAGE}, "crew": {"join_port": JOIN},
     "security": {"body_bytes": BODY_CAP, "header_timeout_s": 2, "body_timeout_s": 2,
-                 "rate": {"login": [6, 60]}},
+                 # First-run setup and the chunked password change count here too: two more than the burst's six sign-ins.
+                 "rate": {"login": [8, 60]}},
 }), encoding="utf-8")
-ENV = {**os.environ, "RELAY_HOME": HOME, "RELAY_CONFIG": str(CONFIG), "RELAY_FRONT_TOKEN": TOKEN,
-       "RELAY_ANNOUNCE": "0", "RELAY_KEY_STORE": "file", "PYTHONUNBUFFERED": "1"}
+ENV = {**os.environ, "RELAY_HOME": HOME, "RELAY_CONFIG": str(CONFIG),
+       "RELAY_ANNOUNCE": "0", "RELAY_KEY_STORE": "file"}
 ENV.pop("RELAY_DB_BACKUPS", None)
 PASSWORD = "correct horse battery"
 
@@ -111,14 +110,17 @@ def count(cookie: str, kind: str) -> int:
     return next((c["count"] for c in data.get("rejections", {}).get("counts", []) if c["kind"] == kind), 0)
 
 
-app = subprocess.Popen([sys.executable, "run.py", "--upstream-port", str(UPSTREAM)], cwd=ROOT, env=ENV,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 server = None
 
 
 def start_server():
-    return subprocess.Popen([str(BINARY)], cwd=ROOT, env={**ENV, "RELAY_UPSTREAM": f"http://127.0.0.1:{UPSTREAM}"},
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # To a file, not a pipe: nothing reads it, and a full pipe would stop the server.
+    with Path(HOME, "server.log").open("ab") as out:
+        return subprocess.Popen([str(BINARY)], cwd=ROOT, env=ENV, stdout=out, stderr=subprocess.STDOUT)
+
+
+def up():
+    return Path(HOME, "certs", "admin.crt").exists() and ask(VIEWER, "/healthz")
 
 
 def stop(proc) -> None:
@@ -133,20 +135,18 @@ def stop(proc) -> None:
 
 try:
     cookie = ""
-    with section("the app and the server start together, with an Owner to ask the Security page"):
-        up = wait_for(lambda: ask(UPSTREAM, "/healthz"), timeout=60)  # allow-timeout: the app builds its database on first start
-        check("the app answers on its loopback port", bool(up) and up[0] == 200)
-        # First run, from this machine, straight to the app: it makes the Owner and signs them in.
+    with section("the server starts, with an Owner to ask the Security page"):
+        server = start_server()
+        ready = wait_for(up, timeout=60)  # allow-timeout: it builds the database and mints the certificate
+        check("the viewer port answers", bool(ready) and ready[0] == 200)
+        # First run, from this machine: it makes the Owner and signs them in.
         form = urllib.parse.urlencode({"username": "boss", "name": "Boss", "password": PASSWORD, "confirm": PASSWORD})
-        made = ask(UPSTREAM, "/admin/setup", method="POST", body=form,
+        made = ask(ADMIN, "/admin/setup", secure=True, method="POST", body=form,
                    headers={"Content-Type": "application/x-www-form-urlencoded"})
         check("the Owner is made", status(made) in (200, 303), made)
         cookie = ((made or (0, {}))[1].get("set-cookie") or "").split("relay_admin=")[-1].split(";")[0]
         check("and signed in", bool(cookie))
-        server = start_server()
-        ready = wait_for(lambda: ask(VIEWER, "/healthz"), timeout=60)  # allow-timeout: it waits for the app's plan, then mints the certificate
-        check("the viewer port answers through the server", bool(ready) and ready[0] == 200)
-        data = wait_for(lambda: security(cookie), timeout=30)  # allow-timeout: the panel opens after the plan
+        data = security(cookie)
         check("the Security page's data is served to the Owner", bool(data))
         names = [p["id"] for p in (data or {}).get("protections", []) if p["on"]]
         eq("every protection is on", sorted(names), sorted(p["id"] for p in (data or {}).get("protections", [])))
@@ -192,11 +192,7 @@ try:
                     eq("the panel loads", visit(f"{admin}/admin", tuple(PANEL_PAGES)), 200)
                     eq("/crew loads", visit(admin + "/crew"), 200)
                     # The join page is on the crew module's own port, where phones are sent.
-                    plan = json.loads((ask(UPSTREAM, "/api/internal/front", headers={"X-Relay-Front": TOKEN}) or (0, {}, "{}"))[2])
-                    join = next((x["port"] for x in plan.get("listeners", []) if x["key"].startswith("crew")), None)
-                    check("the crew module has its own port", join is not None, plan)
-                    if join:
-                        eq("/crew-join loads", visit(f"http://127.0.0.1:{join}/crew-join"), 200)
+                    eq("/crew-join loads", visit(f"http://127.0.0.1:{JOIN}/crew-join"), 200)
                     for path in ("/", "/transcription", "/translation", "/both", "/present", "/status", "/tally", "/overlay"):
                         eq(f"{path} loads", visit(viewer + path), 200)
                     eq("no page broke its Content-Security-Policy", problems, [])
@@ -224,7 +220,9 @@ try:
         eq("by Content-Length", status(ask(VIEWER, "/api/alerts", method="POST", body=big)), 413)
         # No Content-Length: the chunks are counted as they arrive.
         chunks = (b"y" * 16384 for _ in range(8))
-        reply = ask(VIEWER, "/api/alerts", method="POST", body=chunks, chunked=True)
+        # To a route that reads its body: one that is refused unread is never counted.
+        reply = ask(ADMIN, "/api/admin/me/password", secure=True, method="POST", body=chunks, chunked=True,
+                    headers={"Content-Type": "application/json", "Cookie": f"relay_admin={cookie}"})
         # The server closes while the client is still sending; Windows then resets the connection and the answer is lost with it.
         check("chunked: the body is cut as it arrives", status(reply) == 413 or (os.name == "nt" and status(reply) == 0), status(reply))
         wait_for(lambda: count(cookie, "too_large") >= 2, timeout=10)  # allow-timeout: the count follows the refusal
@@ -274,7 +272,6 @@ try:
         check("with a wait to try again after", bool(limited) and int(limited[1].get("retry-after", "0")) >= 1, limited and limited[1])
         check("and the rate limit is logged", count(cookie, "rate_limited") >= 1, count(cookie, "rate_limited"))
         check("so is the lock-out", count(cookie, "lockout") >= 1, count(cookie, "lockout"))
-
     with section("the same headers on every port"):
         for label, port, secure, path in (("viewer", VIEWER, False, "/healthz"), ("panel", ADMIN, True, "/healthz"),
                                           ("signage", SIGNAGE, False, "/signage/nothing"), ("a refusal", VIEWER, False, "/admin")):
@@ -293,8 +290,8 @@ try:
         check("the lock-outs are on disk", Path(HOME, "lockouts.json").exists())
         stop(server)
         server = start_server()
-        wait_for(lambda: ask(VIEWER, "/healthz"), timeout=60)  # allow-timeout: it waits for the app's plan
-        wait_for(lambda: security(cookie), timeout=30)  # allow-timeout: the panel opens after the plan
+        wait_for(up, timeout=60)  # allow-timeout: a start reads the database again
+        wait_for(lambda: security(cookie), timeout=30)  # allow-timeout: the panel opens after the viewer port
         again = sign_in(PASSWORD)
         eq("even the right password is refused after the restart", status(again), 429)
         check("with the lock-out's own sentence", "Too many attempts" in (again or (0, {}, ""))[2], again and again[2][:200])
@@ -302,6 +299,5 @@ try:
         check("and the Security page lists it", bool(locked), locked)
 finally:
     stop(server)
-    stop(app)
 
 done()

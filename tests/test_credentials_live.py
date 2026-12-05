@@ -1,10 +1,8 @@
 """Trusted devices, PIN sign-in, API tokens and the viewer port's blindness, over HTTP against the running servers (#663).
 
-The black-box half of the matching sections of tests/test_auth.py. What reads the database or the app's own route table
-(a token stored only as a hash, an expiry moved in the past, the set of routes that refuse tokens) stays there until the
-app is removed (#665).
+What reads the database (a token stored only as a hash, an expiry moved in the past) is in native/relay-auth/tests.
 
-Run: .venv/bin/python tests/test_credentials_live.py
+Run:.venv/bin/python tests/test_credentials_live.py
 """
 from __future__ import annotations
 
@@ -18,10 +16,17 @@ from _harness import check, done, eq, section  # noqa: E402
 from _live import PASSWORD, Live, skip_without_server  # noqa: E402
 
 skip_without_server()
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import users as app_users  # noqa: E402  (the sentences and the token cap only; no state is touched)
 
-MSG = app_users.MESSAGES
+# The sentences of native/relay-auth/src/error.rs, and its TOKENS_PER_USER.
+TOKENS_PER_USER = 25
+MSG = {
+    "bad_device_name": "A device name is 1 to 80 characters.",
+    "no_device": "This browser is not a trusted device.",
+    "wrong_pin": "That PIN is not right.",
+    "bad_token_name": "A token name is 1 to 80 characters.",
+    "bad_expiry": "A token expires after 30, 90 or 365 days, or never.",
+    "too_many_tokens": "You have the most tokens allowed. Revoke one you no longer use first.",
+}
 
 
 def detail(r):
@@ -206,7 +211,7 @@ with Live() as relay:
         owner.put(f"/api/admin/users/{uid_admin}", json={"role": "admin"})
         admin = relay.anonymous()
         login(admin, "admin")
-        for i in range(app_users.TOKENS_PER_USER):
+        for i in range(TOKENS_PER_USER):
             admin.post("/api/admin/me/tokens", json={"name": f"n{i}"})
         r = admin.post("/api/admin/me/tokens", json={"name": "one too many"})
         eq("a user's tokens are capped", (r.status_code, detail(r)), (400, MSG["too_many_tokens"]))

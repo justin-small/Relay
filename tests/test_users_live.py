@@ -1,9 +1,9 @@
 """The users API over HTTP against the running servers (#663): the list's shape, creating accounts, the forced password
 change, the rank rules, the last Owner, sign-out, reset, turning off, deleting, and a person's own PIN and password.
 
-The black-box half of the users section of tests/test_auth.py; the sentences are the ones in app/users.py (MESSAGES).
+The sentences are the ones in native/relay-auth/src/error.rs.
 
-Run: .venv/bin/python tests/test_users_live.py
+Run:.venv/bin/python tests/test_users_live.py
 """
 from __future__ import annotations
 
@@ -15,10 +15,19 @@ from _harness import check, done, eq, section  # noqa: E402
 from _live import PASSWORD, Live, skip_without_server  # noqa: E402
 
 skip_without_server()
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import users as app_users  # noqa: E402  (the sentences only; no state is touched)
-
-MSG = app_users.MESSAGES
+MSG = {
+    "role_too_high": "You cannot give a role higher than your own.",
+    "username_taken": "That username is already taken.",
+    "bad_username": "A username is 3 to 32 characters: letters, digits, dot, dash or underscore.",
+    "bad_role": "That is not a role.",
+    "bad_password": "A password is 8 to 200 characters.",
+    "wrong_password": "The password is wrong.",
+    "same_password": "Choose a different password from the current one.",
+    "account_above_you": "You cannot change an account with a higher role than yours.",
+    "self_action": "You cannot turn off or delete your own account.",
+    "last_owner": "There must always be one active owner.",
+    "bad_pin": "A PIN is 4 to 8 digits.",
+}
 LEAK = ("password_hash", "pin_hash", "token_hash", "scrypt$")
 
 
