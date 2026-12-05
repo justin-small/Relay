@@ -33,7 +33,8 @@ fn one_receiver_however_many_listeners() {
     wait_for("the receiver to be tried once", || opened.load(Ordering::SeqCst) == 1);
     assert_eq!(opened.load(Ordering::SeqCst), 1, "a second listener shares the receiver");
     assert!(changes.version() > before, "acquiring is a change the page hears");
-    assert_eq!(pool.error("CAM (1)"), "Could not receive that source.");
+    // The refusal is written down after the opener returns, on its thread.
+    wait_for("the refusal", || pool.error("CAM (1)") == "Could not receive that source.");
     a.release();
     a.release();
     assert_eq!(pool.counts().get("CAM (1)"), Some(&1), "releasing twice lets go once");

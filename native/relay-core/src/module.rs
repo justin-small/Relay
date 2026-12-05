@@ -395,6 +395,12 @@ pub trait Module: Send + Sync + 'static {
         raw.clone()
     }
 
+    /// The cleaned settings as an admin browser may see them (`Module.public`): nothing secret. The server also drops every
+    /// `secret_settings` field from what this returns.
+    fn public(&self, settings: &Value) -> Value {
+        settings.clone()
+    }
+
     /// Whether the operator had set this integration up (its cleaned settings). It decides the switch of an install that has
     /// none saved for this module (`Module.configured`).
     fn configured(&self, _settings: &Value) -> bool {

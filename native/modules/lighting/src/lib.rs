@@ -146,6 +146,10 @@ impl Module for Lighting {
         settings::default_settings()
     }
 
+    fn public(&self, s: &Value) -> Value {
+        settings::public(s)
+    }
+
     /// Python lists `programs` here, a list config cannot seal; the sealed `passwords` string is stored as it is, as Python stores it.
     fn secret_settings(&self) -> &'static [&'static str] {
         &["programs"]

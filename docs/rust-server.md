@@ -193,8 +193,18 @@ are the audit log, sign-in, accounts, devices and tokens of `test_audit.py` and 
 The module switch route is still the app's, so a test that switches a module on restarts the Rust server (`restart_server()`).
 
 A test written against `Live` is a black-box HTTP test: the same assertions check a route before and after it is ported, and it
-still passes when #665 removes the app (then `Live` stops starting it). Move a `TestClient` test over when its routes move; the
-rest keep running in process until then. CI builds `relay-server` first and runs both kinds in `tests/run_all.py`.
+still passes when #665 removes the app. `Live(app=False)` runs the Rust server alone (the app is started once to lay down the
+database and config, then stopped), so only what is ported answers; `PythonOnly` runs the app alone. CI builds `relay-server`
+first and runs both kinds in `tests/run_all.py`.
+
+`tests/test_parity_live.py` starts one of each and calls every route they both serve, signed out, as a Viewer and as the
+Owner: statuses, refusals and the shape of each GET's JSON must match. A new or newly ported route is covered with no line added.
+A difference that is meant goes in `KNOWN` there with its reason, and one that no longer differs must come out.
+
+The `TestClient` tests left are held by a baseline that may only shrink (`tests/test_honest_tests.py`, rule `testclient`):
+write new tests against `Live`, and move an old one over when its routes move. The same file holds Rust tests to "no
+unexplained `sleep(`" (rule `rustsleep`). Module boundaries are `tests/test_rust_modules.py` (below); the UI and style contracts
+(`tests/test_ui_contract.py`, `tests/test_style_contract.py`) read the templates, scripts and styles, which both servers serve.
 
 ### How "integrations are modules" is enforced
 
@@ -208,11 +218,9 @@ crate can only use what its `Cargo.toml` lists. `tests/test_rust_modules.py` rea
   in, or one that is listed and does not exist);
 - the sources of `relay-core`, or of `relay-server` outside `modules.rs`, name a module crate.
 
-The rule "core never opens a network connection of its own" (`CORE_NETWORK`, `MODULE_SOCKETS`) has no Rust form yet: it needs
-the Rust `netsock` that routes each kind of traffic to its port. #653 ported only the half the listeners need (which address a
-listener binds, `relay-server/src/netroute.rs`); the outbound half (connect, UDP, multicast) arrives with the first Rust module
-that opens a connection (#661). When it does, the same test checks that no module source uses `std::net` or `tokio::net`
-directly, with a reasoned exception list like today's.
+A module opens connections through `Host::net()`, which routes each kind of traffic to its chosen network port, so the same test
+also fails when a module's source uses `tokio::net`, `std::net`'s TCP or UDP types or `socket2` itself. A line that is right (an
+address type is not a socket) says so with `// allow-socket: <reason>`.
 Adding a module is: `cargo new native/modules/<id>` as `relay-module-<id>`, one dependency line and one `Arc::new(...)` in
 `relay-server`, and `tests/test_rust_modules.py` passes or says what is wrong.
 

@@ -84,7 +84,7 @@ async fn state(State(ctx): St, conn: Ext, headers: HeaderMap) -> Response {
     may!(ctx, conn, headers, "settings.view");
     let (urls, serving) = reached(&ctx);
     Json(json!({
-        "config": ctx.api.settings.redacted(),
+        "config": crate::settings_routes::redacted(&ctx.api).await,
         "status": ctx.api.captions.status(),
         "lanes": ctx.bus.patched_lanes(),
         "urls": urls,

@@ -197,6 +197,7 @@ async fn the_live_page_and_its_overrides() {
         "plans",
         relay_core::caps::PLAN,
         Arc::new(PlanCap {
+            zone: Box::new(String::new),
             service_types: Box::new(Vec::new),
             offered: Box::new(Vec::new),
             label: Box::new(|| "Sunday Morning 9:00 AM".to_owned()),

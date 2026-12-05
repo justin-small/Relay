@@ -55,6 +55,8 @@ pub struct PlanCap {
     pub people: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
     /// The teams of the followed service types, `[{"id", "name", "positions": [{"id", "name"}]}]` (`directory.pco.teams`).
     pub teams: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
+    /// The time zone plan days are read in, as an IANA name: Planning Center's, else Relay's, plan or no plan (`plan.follower`.zone).
+    pub zone: Box<dyn Fn() -> String + Send + Sync>,
 }
 
 // ------------------------------------------------------------------------------------------------------- Planning Center, for other modules
@@ -840,6 +842,8 @@ pub trait Transcription: Send + Sync + 'static {
     fn environment(&self) -> Value;
     /// What the caption feed's own sessions have streamed: `{"running", "audio_s", "cost_usd"}`.
     fn main_billed(&self) -> Value;
+    /// What a lane tap reports before one is opened: the keys of `Session::audio`, all at rest.
+    fn idle_audio(&self) -> Value;
     /// What a session would run on, `{"label", "warning"}` (`warning` is `null` when it is the backend that was chosen), or why it could not: no key saved.
     fn plan(&self, backend: &str, language: &str) -> Result<Value, SessionRefused>;
     /// Open the lane, connect a session and start it, or say why not. A session opens its own tap on the lane, so the captions' capture is untouched.

@@ -68,9 +68,9 @@ async fn a_serial_link_asks_reads_and_comes_back_after_the_server_goes() {
 
 #[tokio::test]
 async fn a_link_with_nothing_there_says_so_in_a_fixed_sentence() {
-    let (l, port) = listener().await;
-    drop(l);
-    let link = serial::Link::with_backoff(tcp(port), Net::unrouted(), "connections", QUICK);
+    // Port 1 has nothing listening, and no test beside this one can be given it (a port taken and let go again can be, which a
+    // Windows runner did).
+    let link = serial::Link::with_backoff(tcp(1), Net::unrouted(), "connections", QUICK);
     link.start().await;
     assert!(!link.settle(SOON).await);
     let error = link.state().last_error;

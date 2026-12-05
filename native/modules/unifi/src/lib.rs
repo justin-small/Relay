@@ -118,6 +118,10 @@ impl Module for UniFi {
         json!({"host": "", "port": 443, "site": "default", "api_key": "", "fingerprint": "", "username": "", "password": "", "probe_target": "1.1.1.1", "poll_s": 30, "away_s": 300})
     }
 
+    fn public(&self, s: &Value) -> Value {
+        settings::public(s)
+    }
+
     fn secret_settings(&self) -> &'static [&'static str] {
         &["api_key", "password"]
     }

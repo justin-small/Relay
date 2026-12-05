@@ -157,6 +157,9 @@ impl Transcription for Service {
     fn main_billed(&self) -> Value {
         self.main.lock().unwrap().clone()
     }
+    fn idle_audio(&self) -> Value {
+        json!({"running": false})
+    }
     fn plan(&self, backend: &str, _language: &str) -> Result<Value, SessionRefused> {
         match *self.missing_key.lock().unwrap() {
             Some(key) => Err(SessionRefused { key, message: start_message(key).unwrap().to_owned() }),
@@ -352,7 +355,7 @@ async fn a_session_without_a_price_has_no_cost() {
     let r = rig();
     r.start_module().await;
     assert_eq!(r.engine().status()["billed"], json!({"audio_s": 0.0, "cost_usd": null}), "nothing streamed, no cost");
-    assert_eq!(r.engine().status()["audio"], json!({}));
+    assert_eq!(r.engine().status()["audio"], json!({"running": false}), "the tap at rest, not nothing");
 }
 
 #[tokio::test(flavor = "multi_thread")]

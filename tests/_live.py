@@ -73,11 +73,18 @@ def free_port() -> int:
 class Live:
     """The app and the Rust server on free ports, with a config of the test's own; `with` starts and stops them."""
 
-    def __init__(self, config: dict | None = None, env: dict | None = None):
+    def __init__(self, config: dict | None = None, env: dict | None = None, app: bool = True):
+        """`app=False` runs the Rust server alone, as it will run once the Python server is gone (#665): what it has not
+        ported answers 404. The app is started once first, only to lay down the database and config."""
         self.home = tmpdir("relay-live-")
+        self.alone = not app
         self.viewer_port, self.admin_port, self.upstream_port = free_port(), free_port(), free_port()
         self.config = {"host": "127.0.0.1", "admin_host": "127.0.0.1", "port": self.viewer_port,
                        "admin_port": self.admin_port, **(config or {})}
+        # Every module's own port is a free one too, so two harnesses (or a running Relay) never want the same.
+        for key, value in list(self.config.items()):
+            if isinstance(value, dict) and value.get("port") == 0:
+                self.config[key] = {**value, "port": free_port()}
         # A test signs in many times from one address; the sign-in rate limit (#691) is for a hostile client, not for it.
         self.config.setdefault("security", {}).setdefault("rate", {}).setdefault("login", [1000, 60])
         self.config_path = Path(self.home, "config.json")
@@ -102,14 +109,32 @@ class Live:
     def start(self) -> None:
         binary = build_server()
         self.config_path.write_text(json.dumps(self.config), encoding="utf-8")
+        self.start_app()
+        if self.alone:
+            self._end(self.app)
+            self.app = None
+        self._run_server(binary, "start")
+
+    def start_app(self) -> None:
         self.app = subprocess.Popen([sys.executable, "run.py", "--upstream-port", str(self.upstream_port)], cwd=ROOT,
                                     env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if not wait_for(lambda: self._upstream("/healthz")[0] == 200, timeout=60):  # allow-timeout: the app builds its database on first start
             raise RuntimeError("the app did not start:\n" + self.output(self.app))
-        self.server = subprocess.Popen([str(binary)], cwd=ROOT, env={**self.env, "RELAY_UPSTREAM": f"http://127.0.0.1:{self.upstream_port}"},
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def _run_server(self, binary: Path, did: str) -> None:
+        env = dict(self.env)
+        if self.alone:
+            env.pop("RELAY_FRONT_TOKEN")
+            env.pop("RELAY_UPSTREAM", None)
+        else:
+            env["RELAY_UPSTREAM"] = f"http://127.0.0.1:{self.upstream_port}"
+        # To a file, not a pipe: a test of many requests would fill a pipe nobody reads, and the server would stop writing.
+        self.log = Path(self.home, "server.log")
+        with self.log.open("ab") as out:
+            self.server = subprocess.Popen([str(binary)], cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT)
         if not wait_for(lambda: self._viewer_up(), timeout=60):  # allow-timeout: it waits for the app's plan, then mints the certificate
-            raise RuntimeError("relay-server did not start:\n" + self.output(self.server))
+            self._end(self.server)
+            raise RuntimeError(f"relay-server did not {did}:\n" + self.log.read_text(encoding="utf-8", errors="replace")[-4000:])
 
     def stop(self) -> None:
         for c in self._clients:
@@ -119,15 +144,19 @@ class Live:
                 pass
         self._clients.clear()
         for proc in (self.server, self.app):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-        for proc in (self.server, self.app):
-            if proc is not None:
-                try:
-                    proc.wait(timeout=15)  # allow-timeout: a graceful stop flushes the database
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+            self._end(proc)
         self.server = self.app = None
+
+    @staticmethod
+    def _end(proc: subprocess.Popen | None) -> None:
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=15)  # allow-timeout: a graceful stop flushes the database
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
     @staticmethod
     def output(proc: subprocess.Popen | None) -> str:
@@ -142,16 +171,8 @@ class Live:
 
     def restart_server(self) -> None:
         """Stop and start only the Rust server (the app keeps running): what a restart does to a lock-out or a session."""
-        if self.server is not None and self.server.poll() is None:
-            self.server.terminate()
-            try:
-                self.server.wait(timeout=15)  # allow-timeout: a graceful stop flushes the database
-            except subprocess.TimeoutExpired:
-                self.server.kill()
-        self.server = subprocess.Popen([str(BINARY)], cwd=ROOT, env={**self.env, "RELAY_UPSTREAM": f"http://127.0.0.1:{self.upstream_port}"},
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if not wait_for(lambda: self._viewer_up(), timeout=60):  # allow-timeout: as in start
-            raise RuntimeError("relay-server did not restart:\n" + self.output(self.server))
+        self._end(self.server)
+        self._run_server(BINARY, "restart")
 
     # -- addresses --------------------------------------------------------------------------------------------------
     @property
@@ -214,8 +235,12 @@ class Live:
         username = username or role
         if not self._owner_made():
             form = urllib.parse.urlencode({"username": "owner", "name": "Owner", "password": PASSWORD, "confirm": PASSWORD})
-            made = self._upstream("/admin/setup", method="POST", body=form,
-                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
+            urlencoded = {"Content-Type": "application/x-www-form-urlencoded"}
+            if self.alone:      # no app behind the server: its own first-run form, on the panel
+                reply = self.client(self.admin_url).post("/admin/setup", content=form, headers=urlencoded)
+                made = (reply.status_code,)
+            else:
+                made = self._upstream("/admin/setup", method="POST", body=form, headers=urlencoded)
             if made[0] not in (200, 303):
                 raise RuntimeError(f"the Owner could not be made: {made[0]}")
             self._owner_ready = True
@@ -266,3 +291,36 @@ class Live:
             return ok and Path(self.home, "certs", "admin.crt").exists()
         except (OSError, http.client.HTTPException):
             return False
+
+
+class PythonOnly(Live):
+    """The Python app by itself, asked on its loopback port as the Rust server asks it: what a ported route is compared
+    with (tests/test_parity_live.py). The same clients and accounts as `Live`. It goes with the app (#665)."""
+
+    def start(self) -> None:
+        self.config_path.write_text(json.dumps(self.config), encoding="utf-8")
+        self.start_app()
+
+    def client(self, url: str | None = None, **kwargs):
+        import httpx2 as httpx
+        panel = url is None or url == self.admin_url
+        headers = {"X-Relay-Front": FRONT_TOKEN, "X-Relay-Port": str(self.admin_port if panel else self.viewer_port),
+                   "X-Forwarded-Proto": "https" if panel else "http", "X-Forwarded-For": "127.0.0.1",
+                   **kwargs.pop("headers", {})}
+        kwargs.setdefault("follow_redirects", False)
+        kwargs.setdefault("timeout", 10)
+        c = httpx.Client(base_url=f"http://127.0.0.1:{self.upstream_port}", headers=headers, **kwargs)
+        self._clients.append(c)
+        return c
+
+    def _sign_in(self, username: str, password: str = PASSWORD, **kwargs):
+        c = self.client(**kwargs)
+        reply = c.post("/admin/login", data={"username": username, "password": password})
+        if reply.status_code != 303:
+            raise RuntimeError(f"sign-in as {username} failed: {reply.status_code} {reply.text[:200]}")
+        # The session cookie is Secure and this leg is plain http, so it is sent by hand.
+        c.headers["Cookie"] = "; ".join(h.split(";", 1)[0] for h in reply.headers.get_list("set-cookie"))
+        return c
+
+    def restart_server(self) -> None:
+        raise RuntimeError("there is no Rust server here")

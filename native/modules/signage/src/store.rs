@@ -256,7 +256,8 @@ impl Store {
 
     // ------------------------------------------------------------------ settings and time
     pub fn settings(&self) -> Value {
-        self.host.settings("signage").unwrap_or_else(|| json!({}))
+        // Cleaned, so a signage that has never been saved answers with its defaults, as Python's did.
+        crate::clean_settings(&self.host.settings("signage").unwrap_or_else(|| json!({})))
     }
 
     pub fn tz_name(&self) -> String {

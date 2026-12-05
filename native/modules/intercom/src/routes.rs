@@ -394,7 +394,7 @@ async fn livekit_webhook(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Re
     let authorization = parts.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
     let signed = live.rooms().keys().is_ok_and(|(key, secret)| webhook::verify(authorization, &body, &key, &secret, livekit::unix_now()));
     if !signed {
-        return error(401, "Not signed.");
+        return error(401, "Unauthorized");
     }
     if let Some(event) = webhook::parse(&body) {
         if webhook::record(&pool, &event).await.is_err() {

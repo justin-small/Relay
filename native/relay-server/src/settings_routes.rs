@@ -73,14 +73,96 @@ fn blocklist_parts(v: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// The config an admin browser may see: the app's (with each module's own view of its settings) when it answers, else this server's.
-async fn redacted(api: &Api) -> Value {
+/// The modules, provided to the settings reads under this name, so each shows its settings its own way.
+pub const MODULE_VIEWS: &str = "settings.module_views";
+
+pub struct ModuleViews(pub Arc<relay_core::Registry>);
+
+/// Anything still sealed is a secret nobody opened: it never leaves.
+fn unsealed(v: &mut Value) {
+    match v {
+        Value::String(s) if relay_config::secretbox::is_sealed(s) => s.clear(),
+        Value::Array(a) => a.iter_mut().for_each(unsealed),
+        Value::Object(o) => o.values_mut().for_each(unsealed),
+        _ => {}
+    }
+}
+
+impl ModuleViews {
+    /// Python's `clean_config` and `redact_config` over `cfg`: every module's settings, saved or not, as the module lets an admin
+    /// browser see them, and every module's switch.
+    pub fn apply(&self, cfg: &mut Map<String, Value>, secrets: &relay_config::SecretBox) {
+        let mut switches = cfg.get("modules").and_then(Value::as_object).cloned().unwrap_or_default();
+        for module in self.0.modules() {
+            let m = module.manifest();
+            let mut s = module.defaults();
+            match (s.as_object_mut(), cfg.get(m.settings_key).and_then(Value::as_object)) {
+                (Some(base), Some(saved)) => base.extend(saved.clone()),
+                (None, Some(saved)) => s = Value::Object(saved.clone()),
+                _ => {}
+            }
+            // Opened only so the module can say whether each is set.
+            for field in module.secret_settings() {
+                if let Some(sealed) = s[*field].as_str().filter(|v| relay_config::secretbox::is_sealed(v)) {
+                    s[*field] = json!(secrets.unseal(sealed, &format!("config:{}.{field}", m.settings_key)).unwrap_or_default());
+                }
+            }
+            let mut view = module.public(&module.clean(&s));
+            if let Some(o) = view.as_object_mut() {
+                for field in module.secret_settings() {
+                    if o.get(*field).is_some_and(Value::is_string) {
+                        o.remove(*field);
+                    }
+                }
+            }
+            unsealed(&mut view);
+            cfg.insert(m.settings_key.to_owned(), view);
+            switches.entry(m.id.to_owned()).or_insert_with(|| json!({"enabled": self.0.enabled(m.id)}));
+        }
+        cfg.insert("modules".into(), Value::Object(switches));
+    }
+}
+
+/// What `config.py` `_normalise` adds that the settings file may not hold yet.
+fn core_blocks(c: &mut Map<String, Value>) {
+    let alerts = relay_show::alerts::clean_stored(c.get("alerts").unwrap_or(&Value::Null));
+    c.insert("alerts".into(), alerts);
+    // A config from before #526 names no schedules for the engine: then every one drives it.
+    let schedules = c.get("schedules").cloned().unwrap_or_else(|| json!([]));
+    let picked: Vec<Value> = match c.get("engine_schedules").and_then(Value::as_array) {
+        Some(refs) => refs.iter().filter(|r| r.as_str().is_some_and(|r| relay_core::schedules::find(&schedules, r).is_some())).cloned().collect(),
+        None => schedules
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["id"].as_str())
+            .map(|id| json!(format!("{}{id}", relay_core::schedules::REF_PREFIX)))
+            .collect(),
+    };
+    c.insert("engine_schedules".into(), Value::Array(picked));
+    // Captions are the app's module; it saves nothing of its own.
+    c.entry("captions").or_insert_with(|| json!({}));
+}
+
+/// The config an admin browser may see: the app's when it answers (it knows the modules only it has), else this server's.
+pub(crate) async fn redacted(api: &Api) -> Value {
     if let Some(app) = &api.app {
         if let Ok(v @ Value::Object(_)) = app.get("/api/internal/config/redacted").await {
             return v;
         }
     }
-    api.settings.redacted()
+    let mut cfg = api.settings.redacted();
+    if let Some(c) = cfg.as_object_mut() {
+        let legacy = c.get("realtime").and_then(|r| r["text_model"].as_str()).unwrap_or("").to_owned();
+        let ai = relay_captions::aimodels::normalize(c.get("ai"), &legacy);
+        c.insert("ai".into(), ai);
+        core_blocks(c);
+        if let Some(views) = api.host.as_ref().and_then(|h| h.using::<ModuleViews>(MODULE_VIEWS)) {
+            views.apply(c, api.settings.secretbox());
+        }
+        unsealed(&mut cfg);
+    }
+    cfg
 }
 
 pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Response {

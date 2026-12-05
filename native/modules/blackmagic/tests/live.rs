@@ -328,6 +328,7 @@ async fn the_state_and_the_switcher_controls() {
     assert_eq!(r.send(Method::POST, &format!("{A}/cut"), Some(json!({"me": 0}))).await.0, StatusCode::FORBIDDEN, "a viewer cannot cut");
     assert_eq!(r.send(Method::POST, &format!("{A}/devices"), Some(json!({"host": "10.0.0.9"}))).await.0, StatusCode::FORBIDDEN, "an operator cannot add a switcher");
     assert_eq!(r.send(Method::POST, &format!("{A}/scan"), Some(json!({}))).await.0, StatusCode::FORBIDDEN, "an operator cannot scan");
+    assert_eq!(r.send(Method::DELETE, &format!("{A}/devices/main"), None).await.0, StatusCode::FORBIDDEN, "an operator cannot remove a switcher");
     r.board.refuse.lock().unwrap().clear();
 
     let post = |path: &str, body: Value| {

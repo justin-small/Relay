@@ -541,6 +541,29 @@ fn service_at(start: f64) -> LinkTrack {
 }
 
 #[tokio::test]
+async fn the_arrival_board_lists_todays_plan_and_can_be_cleared() {
+    let r = rig().await;
+    plan_on(&r);
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    assert_eq!(r.as_user(Method::GET, "/api/admin/crew/arrivals", "2", MEMBER, None).await.0, StatusCode::FORBIDDEN, "it takes crew.page");
+    assert_eq!(r.as_user(Method::DELETE, "/api/admin/crew/arrivals", "2", MEMBER, None).await.0, StatusCode::FORBIDDEN, "and so does clearing it");
+
+    let (code, board) = r.as_user(Method::GET, "/api/admin/crew/arrivals", "1", "crew.page", None).await;
+    assert_eq!((code, board["plan"].clone(), board["arrived"].clone(), board["total"].clone()), (StatusCode::OK, json!("700"), json!(0), json!(1)), "{board}");
+    let ben = &board["people"][0];
+    assert_eq!((ben["user_id"].clone(), ben["teams"].clone(), ben["state"].clone()), (json!(2), json!(["Band"]), json!("waiting")), "{board}");
+    assert_eq!(board["people"].as_array().unwrap().len(), 1, "someone who declined is not on the board");
+
+    sqlx::query("insert into crew_arrivals (plan_id, user_id, arrived_at, method) values ('700', 2, '2026-11-29T14:00:00Z', 'wifi')").execute(&r.pool).await.unwrap();
+    let board = r.as_user(Method::GET, "/api/admin/crew/arrivals", "1", "crew.page", None).await.1;
+    assert_eq!((board["arrived"].clone(), board["people"][0]["state"].clone(), board["people"][0]["method"].clone()), (json!(1), json!("arrived"), json!("wifi")), "{board}");
+
+    let (code, board) = r.as_user(Method::DELETE, "/api/admin/crew/arrivals", "1", "crew.page", None).await;
+    assert_eq!((code, board["arrived"].clone()), (StatusCode::OK, json!(0)), "{board}");
+    assert!(r.accounts.notes.lock().unwrap().iter().any(|n| format!("{n:?}").contains("crew.arrivals_clear")), "clearing is in the audit log");
+}
+
+#[tokio::test]
 async fn a_call_time_notifies_the_team_once_a_minute_before_never_late() {
     let r = rig().await;
     let start = 1_795_964_400.0; // 10:00 on Sunday 2026-11-29 in New York
@@ -1060,6 +1083,7 @@ async fn the_crew_page_the_join_page_and_a_notifications_own_link() {
 
 fn plan_cap(people: Vec<Value>) -> Arc<relay_core::caps::PlanCap> {
     Arc::new(relay_core::caps::PlanCap {
+        zone: Box::new(|| "Pacific/Auckland".to_owned()),
         service_types: Box::new(Vec::new),
         offered: Box::new(Vec::new),
         label: Box::new(String::new),
@@ -1264,13 +1288,14 @@ async fn the_booth_off_screen_and_the_no_sound_walk() {
     let start = 1_795_964_400.0;
     r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(move || vec![service_at(start)]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
     r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    r.host.provide("planning_center", relay_core::caps::PLAN, plan_cap(Vec::new()));
     sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
     sqlx::query("insert into crew_calltimes (team, team_ref, kind, minutes, message, enabled, created_at) values ('Band', 'team:pco:12', 'before', 30, 'Go', 1, '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
 
     // Nothing asking the engine: capture is not running, the person's own teams and role are still shown.
     let (code, body) = r.as_user(Method::GET, "/crew/api/today", "2", MEMBER, None).await;
     assert_eq!(code, StatusCode::OK);
-    assert_eq!((body["running"].clone(), body["teams"].clone(), body["zone"].clone()), (json!(false), json!(["Band"]), json!("America/New_York")));
+    assert_eq!((body["running"].clone(), body["teams"].clone(), body["zone"].clone()), (json!(false), json!(["Band"]), json!("Pacific/Auckland")), "the zone Planning Center gives, plan or no plan");
     assert!(body["call"].is_object() || body["call"].is_null(), "the next call time, if one is still to come");
     assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", "crew.nosound", None).await.1["detail"], "The sound check is not available right now.");
 

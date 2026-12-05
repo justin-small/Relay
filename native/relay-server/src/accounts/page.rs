@@ -140,10 +140,52 @@ impl Accounts {
     }
 }
 
-/// `GET /admin`.
+/// What core itself offers on a home page (`CORE_HOME_TOOLS`): title, what it is for, path, permission.
+const CORE_HOME_TOOLS: [(&str, &str, &str, &str); 1] = [("Alerts", "Flash a screen to get someone's attention", "/alert", "alerts.send")];
+
+/// The features a user can open outside the operator panel: core's, then those of the modules that are on. `app` is the app's
+/// listing, for the modules only it has.
+pub fn home_tools(registry: &Registry, app: &[Value], can: &dyn Fn(&str) -> bool) -> Vec<Value> {
+    let own: BTreeSet<&str> = registry.ids().into_iter().collect();
+    let core = CORE_HOME_TOOLS.iter().filter(|t| can(t.3)).map(|t| json!({"title": t.0, "note": t.1, "path": t.2}));
+    let theirs = app
+        .iter()
+        .filter(|m| m["id"].as_str().is_some_and(|id| !own.contains(id)))
+        .flat_map(|m| m["user_pages"].as_array().into_iter().flatten())
+        .filter(|p| p["permission"].as_str().is_some_and(can))
+        .map(|p| json!({"title": p["title"], "note": p["note"], "path": p["path"]}));
+    core.chain(registry.user_nav(can)).chain(theirs).collect()
+}
+
+impl Accounts {
+    /// `GET /home`: where an account that never opens the operator panel lands (#175). `?password=1` is the password form.
+    async fn home_page(State((acc, shell)): State<(Arc<Accounts>, Arc<Shell>)>, req: Request) -> Response {
+        let (parts, _) = req.into_parts();
+        let user = match Accounts::module_gate(&acc, &parts, None).await {
+            Ok(u) => u,
+            Err(r) => return r,
+        };
+        if parts.uri.query().is_some_and(|q| q.split('&').any(|p| p == "password=1")) {
+            return Accounts::password_page(&acc, "", 200, true);
+        }
+        let can = |p: &str| user.permissions.iter().any(|held| held.as_str() == p);
+        let app = match &shell.front {
+            Some(front) => front.admin().await.unwrap_or_else(|why| {
+                tracing::warn!("the app's module pages are not listed: {why}");
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+        let tools = home_tools(&shell.registry, &app, &can);
+        Accounts::render(&acc, "home.html", json!({"user": {"name": user.name}, "tools": tools, "admin": can("admin.open")}), 200)
+    }
+}
+
+/// `GET /admin` and `GET /home`.
 pub fn route(acc: Shared, shell: Arc<Shell>) -> axum::Router {
     axum::Router::new()
         .route("/admin", axum::routing::get(Accounts::admin_page))
+        .route("/home", axum::routing::get(Accounts::home_page))
         .route("/api/admin/me/prefs", axum::routing::get(prefs::list))
         .route("/api/admin/me/prefs/{scope}/{name}", axum::routing::put(prefs::set).delete(prefs::delete))
         .with_state((acc, shell))

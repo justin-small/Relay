@@ -124,6 +124,10 @@ impl Module for PlanningCenter {
         settings::clean_stored(&json!({}))
     }
 
+    fn public(&self, s: &Value) -> Value {
+        routes::public(s)
+    }
+
     fn secret_settings(&self) -> &'static [&'static str] {
         &["secret"]
     }
@@ -185,7 +189,9 @@ impl Module for PlanningCenter {
         let ctx = Ctx { host: host.clone(), follower, feed, control, sync, make_client: maker };
         let (f1, f2, f3, f4, f5, f6) = (ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone());
         let feed = Arc::clone(&ctx.feed);
+        let zoned = ctx.follower.clone();
         let plan = Arc::new(PlanCap {
+            zone: Box::new(move || zoned.zone().name.to_string()),
             service_types: Box::new(move || f1.settings()["service_types"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
             offered: Box::new(move || feed.offered()),
             label: Box::new(move || plan_label(&f2)),

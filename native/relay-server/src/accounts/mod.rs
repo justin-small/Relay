@@ -48,7 +48,7 @@ mod signin;
 
 pub use phones::routes as phone_routes;
 pub use setup::{routes as first_run_routes, FirstRun};
-pub use page::{merge as merge_admin, route as admin_route, shell_view, Shell};
+pub use page::{home_tools, merge as merge_admin, route as admin_route, shell_view, Shell};
 pub(crate) use request::detail;
 use request::{failure, Need, Who};
 

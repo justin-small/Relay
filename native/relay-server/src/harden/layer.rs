@@ -29,6 +29,10 @@ use crate::gate::{decoded_path, under};
 /// A page bigger than this is not held in memory to be hashed; it goes out without a policy.
 const PAGE_MAX: usize = 16 << 20;
 
+/// A declared body no bigger than this is taken off the connection before anything answers. A route (or a refusal) that answers on
+/// the head alone leaves the body unread, and hyper then closes a kept-alive connection under a client about to use it again.
+const HELD_MAX: u64 = 64 << 10;
+
 const LOGIN: [&str; 4] = ["/admin/login", "/admin/password", "/admin/setup", "/api/admin/me/password"];
 const PAIRING: [&str; 5] = ["/crew/api/devices", "/crew-join", "/api/admin/trusted-devices", "/api/admin/remote-access/enroll", "/api/admin/crew/join"];
 
@@ -144,9 +148,9 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
 
     let mut req = req;
     let cut = Arc::new(AtomicU8::new(NOT_CUT));
+    let declared = req.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     if refused.is_none() {
         let cap = limits.body_cap(&path);
-        let declared = req.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
         if declared.is_some_and(|n| n > cap) {
             hard.rejections.record(Why::TooLarge, &peer, &path);
             refused = Some(refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."));
@@ -155,6 +159,25 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
             let (parts, body) = req.into_parts();
             req = Request::from_parts(parts, Body::new(Guarded::new(body, cap, limits.body_timeout, mark)));
         }
+    }
+
+    if declared.is_some_and(|n| n > 0 && n <= HELD_MAX) && !is_upgrade(&req) {
+        let (parts, body) = req.into_parts();
+        // A body the guard wraps has its own silence limit; one of a request already refused is given the same.
+        let held = match tokio::time::timeout(limits.body_timeout, to_bytes(body, HELD_MAX as usize)).await {
+            Ok(Ok(bytes)) => Body::from(bytes),
+            _ => {
+                if refused.is_none() {
+                    refused = Some(match cut.load(Ordering::Relaxed) {
+                        CUT_LARGE => refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."),
+                        CUT_STALLED => refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long to arrive."),
+                        _ => refuse(StatusCode::BAD_REQUEST, "The request did not arrive whole."),
+                    });
+                }
+                Body::empty()
+            }
+        };
+        req = Request::from_parts(parts, held);
     }
 
     let is_read = req.method() == Method::GET || req.method() == Method::HEAD;

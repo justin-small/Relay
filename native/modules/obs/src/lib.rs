@@ -104,6 +104,10 @@ impl Module for Obs {
         settings::default_settings()
     }
 
+    fn public(&self, s: &Value) -> Value {
+        settings::public(s)
+    }
+
     fn secret_settings(&self) -> &'static [&'static str] {
         &["passwords"]
     }

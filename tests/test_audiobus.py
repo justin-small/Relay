@@ -433,7 +433,8 @@ def settled(run, ok, tries=3):
 
 
 with section("the crosspoint matrix sums lanes with gains"):
-    sink = settled(run_matrix, lambda k: k.underruns - k.warm_underruns <= 2)
+    # A stalled feeder also shows as a sum a little over 0.8 (0.819 on a macOS runner), so that run is not settled either.
+    sink = settled(run_matrix, lambda k: k.underruns - k.warm_underruns <= 2 and peak(k.audio()[RATE // 2:, 1]) <= 0.8 * 1.01)
     a = sink.audio()
     tail = a[RATE // 2:]
     check("audio reached the output", len(a) > (RATE if REALTIME else RATE // 4), str(len(a)))

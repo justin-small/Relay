@@ -50,6 +50,11 @@ swaps of a module's functions (`routes.fetch = fake`), timeouts above the harnes
 `# allow-sleep: shows no second push arrives` (a sleep only shows that something does *not* happen; a mock or
 patch only stands in for a seam a test cannot reach, such as the OS network stack).
 
+The same test holds two more counts to a baseline: no new FastAPI `TestClient` (it calls the app in process, so write
+the test against `tests/_live.py`, which drives the running Rust server), and no `sleep(` in `native/**/tests` without
+`// allow-sleep: <reason>` on its line. `tests/test_parity_live.py` calls every route both servers serve and fails when
+their answers differ; see "Tests drive the running server" in `docs/rust-server.md`.
+
 ## Python version
 
 CI and the release build run Python 3.15, and `requirements.txt` needs 3.11 or newer (Pillow 13). The `.venv` that

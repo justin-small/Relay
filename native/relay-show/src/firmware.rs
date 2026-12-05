@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 /// An application slot in `partitions.csv`.
 pub const SLOT_BYTES: usize = 0x1E0000;
 pub const PROJECT_NAME: &str = "relay-display-app";
+/// The flash each board has, in MB; both boards have 16.
+pub const FLASH_MB: u32 = 16;
 const CHIP_ESP32_S3: u16 = 0x0009;
 const CHIP_ESP32_P4: u16 = 0x0012;
 
@@ -234,7 +236,7 @@ impl Info {
     pub fn manifest(&self) -> Value {
         let b = board(&self.board);
         json!({"version": self.version, "board": self.board, "project": PROJECT_NAME, "chip": b.map_or("", |b| b.chip_name),
-            "flash_mb": 16, "sha256": self.sha256, "size": self.size, "url": flash_url(&self.board)})
+            "flash_mb": FLASH_MB,"sha256": self.sha256, "size": self.size, "url": flash_url(&self.board)})
     }
     /// The offer's path on the viewer port.
     pub fn image_url(&self) -> String {

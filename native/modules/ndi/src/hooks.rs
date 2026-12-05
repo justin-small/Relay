@@ -46,9 +46,10 @@ impl NdiOutput for Output {
             return;
         }
         self.sink.close();
-        if let (Some(s), Ok(rt)) = (self.service.upgrade(), tokio::runtime::Handle::try_current()) {
-            let name = self.name.clone();
-            rt.spawn(async move { s.output_closed(&name).await });
+        let Some(s) = self.service.upgrade() else { return };
+        // The name is freed here, not in the task: the caller may register it again at once.
+        if let (true, Ok(rt)) = (s.output_closed(&self.name), tokio::runtime::Handle::try_current()) {
+            rt.spawn(async move { s.report_channels().await });
         }
     }
 }

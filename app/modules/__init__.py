@@ -890,6 +890,8 @@ class Registry:
                 "id": m.id, "name": m.name, "version": m.version, "guide": m.guide, "section": m.section,
                 "health": health.state, "detail": health.detail, "tabbed": mod.admin_tabbed,
                 "scripts": list(mod.admin_scripts), "styles": list(mod.admin_styles),
+                "user_pages": [{"title": p.title, "note": p.note, "path": p.path, "permission": p.permission}
+                               for p in mod.user_pages],      # the Rust server's /home
                 "pages": [{"id": p.id, "title": p.title, "icon": p.icon, "template": p.template,
                            "permission": self._page_permission(mod, p), "tab_of": p.tab_of} for p in mod.admin_pages],
             })

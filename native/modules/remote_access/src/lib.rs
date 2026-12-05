@@ -173,6 +173,11 @@ impl Module for RemoteAccess {
         PERMISSIONS
     }
 
+    /// Whether this install is enrolled and its address; the secrets and the tunnel token stay in config.json.
+    fn public(&self, s: &Value) -> Value {
+        serde_json::json!({"enrolled": service::enrolled(s), "url": service::url(s)})
+    }
+
     fn secret_settings(&self) -> &'static [&'static str] {
         &["secret", "tunnel_token", "pending_secret"]
     }

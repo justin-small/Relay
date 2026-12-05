@@ -29,6 +29,7 @@ async fn database() -> (Auth, PathBuf) {
 /// A Planning Center that lists whatever teams it is told to.
 fn plan_with(teams: Arc<Mutex<Vec<Value>>>) -> Arc<PlanCap> {
     Arc::new(PlanCap {
+        zone: Box::new(String::new),
         service_types: Box::new(Vec::new),
         offered: Box::new(Vec::new),
         label: Box::new(String::new),

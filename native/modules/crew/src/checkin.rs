@@ -1,9 +1,15 @@
 //! Crew check-in (`checkin.py`, #231): who is on the church network, and whether a position is inside the geofence. The position is only compared
 //! with the church's and then dropped.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use serde_json::Value;
+use relay_core::caps::LinkTrack;
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+
+use crate::calltimes::{occasions_on, PlanTimes};
+use crate::plan::{active_members, holds};
 
 /// A phone that cannot place itself this closely does not count.
 pub const MAX_ACCURACY_M: f64 = 150.0;
@@ -71,4 +77,74 @@ pub fn plan_key(tracks: &[relay_core::caps::LinkTrack], now: f64) -> String {
     }
     ids.sort();
     ids.join("|")
+}
+
+/// The earliest call time today across the rules for this person's teams; `None` when no rule applies.
+fn call_time(held: &[&Value], rules: &[Value], plan: &Plan<'_>, now: f64, zone: &str) -> Option<f64> {
+    rules
+        .iter()
+        .filter(|r| r["enabled"] == true)
+        .filter(|r| held.iter().any(|m| holds(m, r["team_ref"].as_str().unwrap_or(""), r["team"].as_str().unwrap_or(""))))
+        .flat_map(|r| occasions_on(r, plan.tracks, now, zone, plan.schedules, plan.relay_zone, plan.times))
+        .map(|o| o.at)
+        .reduce(f64::min)
+}
+
+/// What the board is worked out against: today's followed plans, and the named schedules a call time may be aimed at.
+pub struct Plan<'a> {
+    pub tracks: &'a [LinkTrack],
+    pub schedules: &'a Value,
+    pub relay_zone: &'a str,
+    pub times: PlanTimes<'a>,
+}
+
+/// Everyone on today's plan against their call time (`checkin.board`): arrived, arrived late, overdue or waiting. Arrivals of an
+/// earlier plan are forgotten.
+pub async fn board(pool: &SqlitePool, rules: &[Value], plan: &Plan<'_>, now: f64) -> crate::store::Result<Value> {
+    let key = plan_key(plan.tracks, now);
+    sqlx::query("delete from crew_arrivals where plan_id != ?").bind(&key).execute(pool).await?;
+    let arrivals: BTreeMap<i64, (i64, String)> = sqlx::query("select user_id, cast(strftime('%s', arrived_at) as integer) as ts, method from crew_arrivals where plan_id = ?")
+        .bind(&key)
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| (r.get("user_id"), (r.get("ts"), r.get("method"))))
+        .collect();
+    let links: BTreeMap<String, i64> = sqlx::query("select external_id, user_id from person_links where provider = 'pco'").fetch_all(pool).await?.iter().map(|r| (r.get("external_id"), r.get("user_id"))).collect();
+    let names: BTreeMap<i64, String> = sqlx::query("select id, name from users").fetch_all(pool).await?.iter().map(|r| (r.get("id"), r.get("name"))).collect();
+    // Each person once, in the order the plan first names them.
+    let mut people: Vec<(&str, Vec<&Value>)> = Vec::new();
+    for member in active_members(plan.tracks, None) {
+        let id = member["person"].as_str().unwrap_or("");
+        match people.iter_mut().find(|(p, _)| *p == id) {
+            Some((_, held)) => held.push(member),
+            None => people.push((id, vec![member])),
+        }
+    }
+    let zone = plan.tracks.first().map(|t| t.zone.as_str()).unwrap_or("");
+    let mut rows: Vec<(Option<f64>, String, Value)> = Vec::new();
+    for (person, held) in people {
+        let user = links.get(person).copied();
+        let call = if zone.is_empty() { None } else { call_time(&held, rules, plan, now, zone) };
+        let arrived = user.and_then(|u| arrivals.get(&u));
+        let state = match (user, arrived) {
+            (None, _) => "no_account",
+            (Some(_), Some((ts, _))) if call.is_some_and(|c| *ts as f64 > c) => "late_arrival",
+            (Some(_), Some(_)) => "arrived",
+            (Some(_), None) if call.is_some_and(|c| now > c) => "overdue",
+            (Some(_), None) => "waiting",
+        };
+        let name = user.and_then(|u| names.get(&u)).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| held[0]["name"].as_str().unwrap_or("").to_owned());
+        let mut teams: Vec<&str> = held.iter().filter_map(|m| m["team"].as_str()).collect();
+        teams.sort_unstable();
+        teams.dedup();
+        let row = json!({"user_id": user, "name": name, "teams": teams, "call_ts": call, "arrived_ts": arrived.map(|a| a.0), "method": arrived.map_or("", |a| a.1.as_str()), "state": state});
+        rows.push((call, name.to_lowercase(), row));
+    }
+    // Those with a call time first, soonest first, then by name.
+    rows.sort_by(|a, b| a.0.is_none().cmp(&b.0.is_none()).then(a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0))).then_with(|| a.1.cmp(&b.1)));
+    let people: Vec<Value> = rows.into_iter().map(|r| r.2).collect();
+    let arrived = people.iter().filter(|p| !p["arrived_ts"].is_null()).count();
+    let total = people.iter().filter(|p| p["state"] != "no_account").count();
+    Ok(json!({"plan": key, "people": people, "arrived": arrived, "total": total}))
 }
