@@ -110,6 +110,10 @@ impl Module for ParentPaging {
         settings::clean_stored(raw)
     }
 
+    fn public(&self, s: &Value) -> Value {
+        settings::public(s)
+    }
+
     fn admin_pages(&self) -> &'static [AdminPage] {
         PAGES
     }

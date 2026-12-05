@@ -228,16 +228,26 @@ async fn the_watchdog_notifies_once_per_difference() {
     let b = s.save_baseline("x").expect("a baseline");
     assert_eq!(b["scene"], json!(5), "baseline saved");
     assert!(s.differences(&x).is_empty(), "nothing differs");
-    f.fx.say("/ch/05/config/name", &[Arg::from("Changed")]).await;
-    f.fx.say("/main/st/mix/on", &[Arg::Int(0)]).await;
-    wait_for("both changes", || x.mirror.strip("main1").unwrap().muted == Some(true) && x.mirror.strip("in5").unwrap().name.as_deref() == Some("Changed")).await;
+    // A desk pushes over UDP, where a datagram may be lost (a loaded Windows runner drops them): it says it again until heard.
+    let heard = || x.mirror.strip("main1").unwrap().muted == Some(true) && x.mirror.strip("in5").unwrap().name.as_deref() == Some("Changed");
+    for _ in 0..25 {
+        f.fx.say("/ch/05/config/name", &[Arg::from("Changed")]).await;
+        f.fx.say("/main/st/mix/on", &[Arg::Int(0)]).await;
+        if tokio::time::timeout(std::time::Duration::from_millis(200),wait_for("a first hearing", heard)).await.is_ok() {
+            break;
+        }
+    }
+    wait_for("both changes", heard).await;
     assert_eq!(s.differences(&x).len(), 2, "two differences");
     s.watch().await;
     let sent = lock(&f.r.notified).clone();
-    assert!(sent.len() == 1 && sent[0].1 == [7], "one notification to the chosen person: {sent:?}");
-    assert!(sent[0].0.contains("Changed") && sent[0].0.contains("muted"), "names what changed: {sent:?}");
+    // One message, or two when the module's own pass came between the two pushes: either way each difference is told once.
+    assert!(sent.iter().all(|n| n.1 == [7]), "to the chosen person: {sent:?}");
+    for what in ["named “Changed”", "Main is muted"] {
+        assert_eq!(sent.iter().map(|n| n.0.matches(what).count()).sum::<usize>(), 1, "names what changed, once: {sent:?}");
+    }
     s.watch().await;
-    assert_eq!(lock(&f.r.notified).len(), 1, "not sent twice");
+    assert_eq!(lock(&f.r.notified).len(), sent.len(), "not sent twice");
     assert_eq!(s.control("x", "mute", Some("main1"), &json!(false)), "");
     wait_for("main is unmuted again", || x.mirror.strip("main1").unwrap().muted == Some(false)).await;
     let ids: Vec<Value> = s.differences(&x).iter().map(|d| d["id"].clone()).collect();

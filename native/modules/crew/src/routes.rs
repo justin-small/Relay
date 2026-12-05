@@ -94,6 +94,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/api/admin/crew/people/{user_id}/name", manage(post(people_name)))
         .route("/api/admin/crew/people/{user_id}/match", manage(delete(people_unlink)))
         .route("/crew/api/checkin", checkin_gate(get(checkin_state)).merge(checkin_gate(post(checkin_now))))
+        .route("/api/admin/crew/arrivals", gate(&h, "crew.page", get(arrivals_get)).merge(gate(&h, "crew.page", delete(arrivals_clear))))
         .route("/crew/api/devices", checkin_gate(get(devices_get)).merge(checkin_gate(post(devices_add))))
         .route("/crew/api/devices/this", checkin_gate(post(devices_this)))
         .route("/crew/api/devices/{device_id}", checkin_gate(delete(devices_remove)))
@@ -326,6 +327,37 @@ async fn checklists_board(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req
         Ok(v) => Json(v).into_response(),
         Err(e) => fail(e),
     }
+}
+
+async fn arrivals_board(ctx: &Ctx, c: &Call) -> Response {
+    let schedules = schedules_of(ctx);
+    let rules = match calltimes::list_rules(&c.pool, dir_of(&c.dir), &schedules).await {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let tracks = tracks(ctx);
+    let relay_zone = ctx.host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).unwrap_or_default();
+    let times = ctx.host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN);
+    let plan = checkin::Plan { tracks: &tracks, schedules: &schedules, relay_zone: &relay_zone, times: times.as_ref().map(|p| &*p.times) };
+    match checkin::board(&c.pool, &rules, &plan, now()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+async fn arrivals_get(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    arrivals_board(&ctx, &c).await
+}
+
+async fn arrivals_clear(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let n = match store::clear_arrivals(&c.pool, &plan_key(&ctx)).await {
+        Ok(n) => n,
+        Err(e) => return fail(e),
+    };
+    ctx.host.note(&c.parts, "crew.arrivals_clear", "Cleared the arrival board", "", Some(json!({"people": n}))).await;
+    arrivals_board(&ctx, &c).await
 }
 
 /// A query value, percent-decoded (`+` is a space).
@@ -1333,7 +1365,7 @@ async fn crew_today(State(ctx): State<Ctx>, req: Request) -> Response {
         Some(cap) => cap.0.state().await.is_some_and(|s| s["running"] == true),
         None => false,
     };
-    let zone = tracks.first().map(|t| t.zone.clone()).filter(|z| !z.is_empty());
+    let zone = ctx.host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map(|p| (p.zone)()).filter(|z| !z.is_empty());
     Json(json!({"running": running, "teams": teams, "role": role, "zone": zone, "call": call})).into_response()
 }
 

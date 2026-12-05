@@ -195,7 +195,12 @@ impl Maker for ChromeMaker {
         Box::pin(async move {
             let html = "<html><body style='margin:0;background:rgb(10,20,200)'></body></html>";
             let enc: String = html.bytes().map(|b| format!("%{b:02X}")).collect();
-            let r = relay_module_ndi::render::Renderer::open(&format!("data:text/html,{enc}"), w, h, alpha).await?;
+            let url = format!("data:text/html,{enc}");
+            // A loaded CI runner now and then fails to start Chromium once; an output does not retry, so the test's maker does.
+            let r = match relay_module_ndi::render::Renderer::open(&url, w, h, alpha).await {
+                Ok(r) => r,
+                Err(_) => relay_module_ndi::render::Renderer::open(&url, w, h, alpha).await?,
+            };
             Ok(Box::new(r) as Box<dyn Frames>)
         })
     }

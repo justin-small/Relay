@@ -56,7 +56,13 @@ impl ConfigSettings {
         Self { config, state_dir }
     }
 
-    /// The settings as an admin browser may see them: no key, no token (`config.redacted()` without the modules' own views).
+    /// What opens a module's sealed secret, to say whether one is saved.
+    pub fn secretbox(&self) -> &relay_config::SecretBox {
+        self.config.secretbox()
+    }
+
+    /// The settings as an admin browser may see them: no key, no token (`config.redacted()` without the modules' own views,
+    /// which `settings_routes::redacted` adds).
     pub fn redacted(&self) -> Value {
         self.config.redacted().unwrap_or(Value::Null)
     }

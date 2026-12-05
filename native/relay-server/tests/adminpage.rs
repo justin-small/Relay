@@ -159,6 +159,28 @@ async fn the_gates_answer_as_the_apps_page_gate_does() {
 }
 
 #[tokio::test]
+async fn the_home_page_offers_what_the_user_may_use_and_their_password() {
+    let s = site("home", &[]).await;
+    s.sign_in_as("boss", "owner").await;
+    let r = s.get("/home", "").await;
+    assert!(r.status == StatusCode::OK && r.body.contains("action=\"/admin/login\""), "signed out: the sign-in form, {} {}", r.status, r.body);
+    let member = s.sign_in_as("mem", "member").await;
+    let r = s.get("/home", &member).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("mem") && r.body.contains("href=\"/alert\""), "{}", r.body);
+    assert!(!r.body.contains("href=\"/admin\""), "a member is offered no panel");
+    let viewer = s.sign_in_as("view", "viewer").await;
+    assert!(s.get("/home", &viewer).await.body.contains("href=\"/admin\""));
+    let none = relay_server::accounts::home_tools(&s.registry, &[], &|_| false);
+    assert!(none.is_empty(), "no tool without its permission: {none:?}");
+    let app = [json!({"id": "reaper", "user_pages": [{"title": "Record", "note": "n", "path": "/record", "permission": "reaper.record"}]})];
+    let offered: Vec<Value> = relay_server::accounts::home_tools(&s.registry, &app, &|p| p == "reaper.record").iter().map(|t| t["path"].clone()).collect();
+    assert_eq!(offered, vec![json!("/record")], "a module only the app has offers its pages too");
+    let r = s.get("/home?password=1", &member).await;
+    assert!(r.status == StatusCode::OK && r.body.contains("type=\"password\""), "{} {}", r.status, r.body);
+}
+
+#[tokio::test]
 async fn the_sidebar_lists_only_modules_that_are_on_to_a_user_who_may_see_them() {
     let s = site("nav", &["signage", "signage_web", "remote_access"]).await;
     let owner = s.sign_in_as("boss", "owner").await;

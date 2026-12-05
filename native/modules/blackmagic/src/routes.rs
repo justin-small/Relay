@@ -693,7 +693,7 @@ pub fn router(c: Ctx) -> Router {
     Router::new()
         .route(b, view(get(admin_state)))
         .route(&format!("{b}/devices"), manage(post(admin_add)))
-        .route(&format!("{b}/devices/{{device_id}}"), manage(put(admin_edit)).delete(admin_remove))
+        .route(&format!("{b}/devices/{{device_id}}"), manage(put(admin_edit)).merge(manage(delete(admin_remove))))
         .route(&format!("{b}/order"), manage(post(admin_order)))
         .route(&format!("{b}/notes"), manage(post(admin_note)))
         .route(&format!("{b}/cables"), manage(post(admin_cable_add)))

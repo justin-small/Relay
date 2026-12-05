@@ -947,6 +947,10 @@ async fn the_shell_reads_state_urls_devices_and_the_no_sound_walk() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!((state["urls"][0].clone(), state["serving"]["viewer_port"].clone(), state["status"]["running"].clone()), (json!("http://10.0.0.5"), json!(80), json!(false)));
     assert!(!state["config"].to_string().contains("\"vk\""), "the key is never sent: {}", state["config"]);
+    // What `config.py` fills in that the file does not hold.
+    let config = &state["config"];
+    assert!(config["ai"]["tasks"].is_object(), "{}", config["ai"]);
+    assert_eq!((&config["alerts"]["require_signin"], &config["engine_schedules"], &config["captions"]), (&json!(false), &json!([]), &json!({})));
     assert_eq!(get("/api/admin/urls", viewer.clone()).await.1, json!({"urls": ["http://10.0.0.5"], "serving": {"viewer_port": 80}}));
     let devices = get("/api/admin/devices", viewer.clone()).await.1;
     assert_eq!((devices["devices"][1]["name"].clone(), devices["devices"][1]["kind"].clone(), devices["full_rescan"].clone(), devices["note"].clone()), (json!("Fake Mic"), json!(""), json!(true), Value::Null));

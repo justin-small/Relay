@@ -225,7 +225,8 @@ try:
         # No Content-Length: the chunks are counted as they arrive.
         chunks = (b"y" * 16384 for _ in range(8))
         reply = ask(VIEWER, "/api/alerts", method="POST", body=chunks, chunked=True)
-        eq("chunked: the body is cut as it arrives", status(reply), 413)
+        # The server closes while the client is still sending; Windows then resets the connection and the answer is lost with it.
+        check("chunked: the body is cut as it arrives", status(reply) == 413 or (os.name == "nt" and status(reply) == 0), status(reply))
         wait_for(lambda: count(cookie, "too_large") >= 2, timeout=10)  # allow-timeout: the count follows the refusal
         check("both are in the refused-request log", count(cookie, "too_large") >= 2, count(cookie, "too_large"))
 

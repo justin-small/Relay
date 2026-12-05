@@ -67,7 +67,8 @@ def run(path: Path, coverage: bool, timeout: float) -> dict:
 
 # Files that pace a fake device in real time (a 5 ms tick, a 10 ms feed). Run beside seven other test processes on a CI
 # runner they are starved by the scheduler and fail for it, not for a fault, so they run alone, after the rest.
-ALONE = {"test_audiobus.py"}
+# test_rust_audio.py times a page (#648); test_parity_live.py switches every module on, each at its own default port.
+ALONE = {"test_audiobus.py", "test_rust_audio.py", "test_parity_live.py"}
 
 
 def junit(results: list[dict], dest: str) -> None:

@@ -521,6 +521,7 @@ async fn admin_routes_are_audited_and_settings_are_checked() {
     assert_eq!((state["timezone"].clone(), state["named_schedules"][0]["summary"].clone(), state["sources"][0]["kind"].clone(), state["views"].as_array().unwrap().len()),
         (json!("America/New_York"), json!("Every Sun · 10:00 AM – 12:00 PM"), json!("media"), 3));
     assert_eq!(state["timezones"].as_array().unwrap().len(), 7);
+    assert!(state["settings"]["port"].is_number(), "never saved, the page still gets every setting: {state}");
     for (body, why) in [
         (json!({"port": 80}), "The port is a number from 1024 to 65535."),
         (json!({"port": "x"}), "The port is a number from 1024 to 65535."),

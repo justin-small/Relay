@@ -1,4 +1,4 @@
-"""Tests that cannot lie: no guessed waits, no swapped-out behaviour, no masked flakes, in the Python tests.
+"""Tests that cannot lie: no guessed waits, no swapped-out behaviour, no masked flakes, in the Python and Rust tests.
 
 This file is the rule's enforcement, run in CI on every pull request. It reads every tests/*.py (but
 tests/_harness.py, whose wait_for is the one sanctioned poll) and counts, per file:
@@ -14,7 +14,13 @@ tests/_harness.py, whose wait_for is the one sanctioned poll) and counts, per fi
            and putting the original back (routes.fetch = _real_fetch);
 * timeout  wait_for / await_for given a timeout above the harness default of 5 seconds. A test that needs
            longer is waiting on the wrong thing;
-* retry    a loop that catches AssertionError and goes round again. A test that passes on a rerun is a flake.
+* retry    a loop that catches AssertionError and goes round again. A test that passes on a rerun is a flake;
+* testclient   FastAPI's TestClient. It calls the Python app in process, so it cannot test the Rust server and goes
+           with the app (#663, #665). Write the test against tests/_live.py.
+
+In the Rust tests (native/**/tests/*.rs):
+
+* rustsleep    a `sleep(` on a line with no `// allow-sleep: <why>`. Wait on the thing itself.
 
 Each count is checked against tests/honest_tests_baseline.txt, which holds what existed when this test came in
 and may only shrink: a file over its count fails, and a file under its count fails until the line is lowered
@@ -39,7 +45,9 @@ ROOT = HERE.parent
 BASELINE = HERE / "honest_tests_baseline.txt"
 SKIP = {"_harness.py"}
 DEFAULT_TIMEOUT = 5.0
-RULES = ("sleep", "mock", "patch", "timeout", "retry")
+RULES = ("sleep", "mock", "patch", "timeout", "retry", "testclient")
+RUST_SLEEP = re.compile(r"\bsleep(_until)?\s*\(")
+RUST_ALLOW = re.compile(r"//\s*allow-sleep:\s*\S")
 ALLOW = re.compile(r"#\s*allow-(" + "|".join(RULES) + r"):\s*\S")
 MOCK_CALLS = {"patch", "Mock", "MagicMock", "AsyncMock", "NonCallableMock", "create_autospec", "PropertyMock"}
 MOCK_PATCH_ATTRS = {"object", "multiple", "dict"}
@@ -50,6 +58,8 @@ ADVICE = {
     "patch": "pass the dependency in, or mark '# allow-patch: <the seam>'",
     "timeout": "wait on the right thing within the default 5 s, or mark '# allow-timeout: <why>'",
     "retry": "fix the flake instead of going round again",
+    "testclient": "drive the running server with tests/_live.py",
+    "rustsleep": "wait on the event, or mark '// allow-sleep: <why nothing should happen>'",
 }
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -143,6 +153,8 @@ class Scanner(ast.NodeVisitor):
             arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg in ("secs", "delay")), None)
             if not (isinstance(arg, ast.Constant) and arg.value == 0):
                 self.hit("sleep", node)
+        if dotted(node.func).split(".")[-1] == "TestClient":
+            self.hit("testclient", node)
         kind = self.mock_kind(node.func)
         if kind and not (kind == "patch.dict" and node.args and dotted(node.args[0]) == "os.environ"):
             self.hit("mock", node)
@@ -209,6 +221,17 @@ def scan(path: Path) -> list[tuple[str, int]]:
     return sorted(s.hits, key=lambda h: (h[1], h[0]))
 
 
+def rust_files() -> list[Path]:
+    return sorted(p for p in (ROOT / "native").rglob("*.rs")
+                  if "tests" in p.relative_to(ROOT).parts and "target" not in p.relative_to(ROOT).parts)
+
+
+def rust_sleeps(src: str) -> list[int]:
+    """The lines that sleep with no reason given. A `//` line is prose, not a sleep."""
+    return [n for n, line in enumerate(src.splitlines(), 1)
+            if not line.lstrip().startswith("//") and RUST_SLEEP.search(line) and not RUST_ALLOW.search(line)]
+
+
 def counts() -> dict[tuple[str, str], list[int]]:
     """(rule, file) -> the lines it is used on."""
     out: dict[tuple[str, str], list[int]] = {}
@@ -216,6 +239,10 @@ def counts() -> dict[tuple[str, str], list[int]]:
         rel = p.relative_to(ROOT).as_posix()
         for rule, line in scan(p):
             out.setdefault((rule, rel), []).append(line)
+    for p in rust_files():
+        lines = rust_sleeps(p.read_text(encoding="utf-8"))
+        if lines:
+            out[("rustsleep", p.relative_to(ROOT).as_posix())] = lines
     return out
 
 
@@ -230,8 +257,8 @@ def read_baseline() -> dict[tuple[str, str], int]:
 
 
 def write_baseline(rows: dict[tuple[str, str], int]) -> None:
-    head = ("# Fixed sleeps, mocks, hand-written patches, raised timeouts and retries in the Python tests when\n"
-            "# tests/test_honest_tests.py came in. This list may only shrink: fix one, lower its count here\n"
+    head = ("# Fixed sleeps, mocks, hand-written patches, raised timeouts, retries and TestClients in the tests when\n"
+            "# tests/test_honest_tests.py came to count them. This list may only shrink: fix one, lower its count here\n"
             "# (or run the test with --rebaseline).\n"
             "# rule  count  file\n")
     body = "".join(f"{rule} {n} {rel}\n" for (rule, rel), n in sorted(rows.items(), key=lambda r: (r[0][1], r[0][0])))
@@ -265,6 +292,7 @@ for _ in range(3):
         run()
     except AssertionError:
         continue
+TestClient(app)
 '''
     s = Scanner(sample)
     tree = ast.parse(sample)
@@ -276,7 +304,10 @@ for _ in range(3):
     s.visit(tree)
     got = sorted(s.hits, key=lambda h: (h[1], h[0]))
     eq("the scanner finds exactly the planted cases", got,
-       [("sleep", 7), ("mock", 12), ("mock", 16), ("patch", 17), ("timeout", 20), ("retry", 25)])
+       [("sleep", 7), ("mock", 12), ("mock", 16), ("patch", 17), ("timeout", 20), ("retry", 25), ("testclient", 27)])
+    eq("the Rust scanner finds exactly the unmarked sleeps", rust_sleeps(
+        "thread::sleep(d);\n// sleep(d) in prose\nsleep(d).await; // allow-sleep: shows nothing\n"
+        "sleep_until(at).await;\nlet asleep = is_asleep();\nsleep(d); // allow-sleep:\n"), [1, 4, 6])
 
 
 def main() -> None:
@@ -296,7 +327,7 @@ def main() -> None:
     with section("the scanner"):
         selftest()
 
-    with section("no new sleeps, mocks, patches, raised timeouts or retries"):
+    with section("no new sleeps, mocks, patches, raised timeouts, retries or TestClients"):
         now, base = counts(), read_baseline()
         over, under = [], []
         for key in sorted(set(now) | set(base)):

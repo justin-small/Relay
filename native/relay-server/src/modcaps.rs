@@ -501,6 +501,11 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
         Ok(serde_json::json!({"label": b.label, "warning": warning}))
     }
 
+    fn idle_audio(&self) -> Value {
+        use relay_captions::engine::Capture;
+        crate::captions::TapCapture::new(Arc::clone(&self.bus)).status()
+    }
+
     fn open(&self, request: relay_core::caps::SessionRequest) -> BoxFuture<'_, Result<Arc<dyn relay_core::caps::Session>, relay_core::caps::SessionRefused>> {
         Box::pin(async move {
             use relay_captions::engine::Capture;

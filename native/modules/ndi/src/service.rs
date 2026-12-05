@@ -633,13 +633,13 @@ impl Service {
         Some(Arc::new(crate::hooks::Output { service: Arc::downgrade(&me), name, sink, closed: std::sync::atomic::AtomicBool::new(false) }))
     }
 
-    /// A registered output was closed.
-    pub(crate) async fn output_closed(&self, name: &str) {
+    /// A registered output was closed: its name is free when this returns. True when there is a change to report.
+    pub(crate) fn output_closed(&self, name: &str) -> bool {
         let had = self.foreign.lock().ok().and_then(|mut f| f.remove(name)).is_some();
         if had {
             self.bump();
-            self.report_channels().await;
         }
+        had
     }
 
     /// What the board widgets of NDI show now.

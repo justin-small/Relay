@@ -341,7 +341,7 @@ impl Service {
             "language": language,
             "backend": if running && !backend.is_null() { backend } else { Value::Null },
             "session": session.as_ref().map_or(Value::Null, |s| s.health()),
-            "audio": session.as_ref().map_or_else(|| json!({}), |s| s.audio()),
+            "audio": session.as_ref().map_or_else(|| self.cap().map_or_else(|| json!({}), |c| c.0.idle_audio()), |s| s.audio()),
             "billed": self.billed(),
             "main_billed": self.main_billed(),
             "partial": partial,

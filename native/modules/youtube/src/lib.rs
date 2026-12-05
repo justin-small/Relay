@@ -124,6 +124,10 @@ impl Module for YouTube {
         settings::defaults()
     }
 
+    fn public(&self, s: &Value) -> Value {
+        settings::public(s)
+    }
+
     fn secret_settings(&self) -> &'static [&'static str] {
         &["account", "client_secret"]
     }

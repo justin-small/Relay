@@ -620,6 +620,26 @@ fn board_arg(board: &str) -> Result<&'static str, Response> {
     }
 }
 
+/// `GET /admin/flash`: write a panel's whole firmware over USB from the browser. The page holds every sentence it can show;
+/// `flasher.js` picks which is visible.
+async fn admin_flash_page(State(api): State<Api>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    if let Err(r) = crate::accounts::Accounts::module_gate(&api.acc, &parts, Some("panels.manage")).await {
+        return r;
+    }
+    let q = Query::parse(parts.uri.query());
+    let now = api.clock.epoch();
+    let flash = |id: &str| api.fw.current(id, Kind::Flash).map_or(Value::Null, |i| i.public(now));
+    let asked = q.get("board").unwrap_or("");
+    let Some(chosen) = firmware::active_boards().find(|b| b.id == asked).or_else(|| firmware::active_boards().next()) else {
+        return detail(404, "Relay keeps no firmware for any panel.");
+    };
+    let boards: Vec<Value> = firmware::active_boards().map(|b| json!({"id": b.id, "label": b.label, "flash": flash(b.id)})).collect();
+    let context = json!({"boards": boards, "board": {"id": chosen.id, "label": chosen.label, "chip_name": chosen.chip_name},
+        "flash_mb": firmware::FLASH_MB, "project": firmware::PROJECT_NAME, "flash": flash(chosen.id)});
+    crate::accounts::Accounts::render_page(&api.acc, "flash.html", context, 200)
+}
+
 async fn admin_panels_get(State(api): State<Api>, conn: Ext, req: Request) -> Response {
     if let Err(r) = guard(&api, conn, req.headers(), "panels.view").await {
         return r;
@@ -901,6 +921,7 @@ pub fn routes(api: Api) -> Router {
         .route("/api/admin/alerts", get(admin_alerts_get).post(admin_alerts_save))
         .route("/api/admin/alerts/test", post(admin_alerts_test))
         .route("/api/admin/alerts/history", get(admin_alerts_history))
+        .route(crate::gate::FLASH_PATH, get(admin_flash_page))
         .route("/api/admin/panels", get(admin_panels_get))
         .route("/api/admin/panels/firmware", get(admin_firmware_get).post(admin_firmware_upload).delete(admin_firmware_delete))
         .route("/api/admin/panels/firmware/update", post(admin_firmware_update))

@@ -3,6 +3,7 @@
 use crate::ffi::{self, Api, AudioFrame, Handle, SendCreate, VideoFrame};
 use crate::find::cstr;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// A frame rate as NDI wants it, a fraction: the broadcast rates keep their 1001 denominator.
@@ -20,6 +21,9 @@ pub struct Sender {
     api: Arc<Api>,
     /// Held for reading across every send and for writing to close, so the SDK never destroys the sender under a call that is using it.
     h: RwLock<Option<usize>>,
+    /// Set before `close` asks for the lock, so no further send takes it: a thread that sends without a pause holds it almost
+    /// all the time and takes it again at once, which can keep a writer waiting for ever.
+    closing: AtomicBool,
     width: i32,
     height: i32,
     rate: (i32, i32),
@@ -52,7 +56,7 @@ impl Sender {
         if h.is_null() {
             return Err("NDI would not create the output.".into());
         }
-        Ok(Sender { api, h: RwLock::new(Some(h as usize)), width: width as i32, height: height as i32, rate: frame_rate(fps), fourcc, bytes_per_pixel, audio_offset_ms, sent: Mutex::new((0, 0)) })
+        Ok(Sender { api, h: RwLock::new(Some(h as usize)), closing: AtomicBool::new(false), width: width as i32, height: height as i32, rate: frame_rate(fps), fourcc, bytes_per_pixel, audio_offset_ms, sent: Mutex::new((0, 0)) })
     }
 
     /// Send one picture of `width * height * bytes_per_pixel` bytes and, if given, planar float audio (`channels` rows of
@@ -67,6 +71,9 @@ impl Sender {
         let need = self.width as usize * self.height as usize * self.bytes_per_pixel;
         if bgra.len() < need {
             return Err(format!("a {}x{} picture is {need} bytes; got {}", self.width, self.height, bgra.len()));
+        }
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("closed".into());
         }
         let open = self.h.read().unwrap_or_else(|p| p.into_inner());
         let Some(h) = *open else { return Err("closed".into()) };
@@ -120,6 +127,7 @@ impl Sender {
     }
 
     pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
         if let Some(h) = self.h.write().unwrap_or_else(|p| p.into_inner()).take() {
             // SAFETY: taken out of `h`, so destroyed once.
             unsafe { (self.api.send_destroy)(h as Handle) }

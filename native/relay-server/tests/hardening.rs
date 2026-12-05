@@ -482,3 +482,40 @@ async fn a_body_is_still_streamed_whole_to_a_route_under_the_cap() {
     let _ = Body::empty();
     assert_eq!(Class::ALL.len(), 4);
 }
+
+/// Read one response (head and `Content-Length` bytes) from a connection that stays open.
+async fn one_reply(sock: &mut TcpStream) -> Reply {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let reply = parse(&out);
+        let length = reply.header("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        if out.windows(4).any(|w| w == b"\r\n\r\n") && reply.body.len() >= length {
+            return reply;
+        }
+        let n = tokio::time::timeout(PATIENCE, sock.read(&mut buf)).await.expect("the server answers").expect("reads");
+        assert!(n > 0, "the server closed a connection it should keep: {}", reply.head);
+        out.extend_from_slice(&buf[..n]);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_given_before_the_body_arrived_does_not_cost_the_connection() {
+    // A client may send the head and the body in separate writes (httpx does). A 404, or a refusal, that answered on the head alone
+    // left the body unread, and hyper closed the connection under a client about to use it again.
+    let r = start(limits()).await;
+    for (path, headers) in [("/nowhere", ""), ("/echo", "Origin: https://elsewhere.example\r\n"), ("/hello", "")] {
+        let mut sock = TcpStream::connect(r.addr).await.expect("connects");
+        let head = format!("POST {path} HTTP/1.1\r\nHost: {}\r\n{headers}Content-Length: 2\r\n\r\n", r.addr);
+        sock.write_all(head.as_bytes()).await.expect("writes the head");
+        let mut early = [0u8; 1];
+        // allow-sleep: shows the server does not answer before the body is there
+        let answered = tokio::time::timeout(Duration::from_millis(200), sock.peek(&mut early)).await;
+        assert!(answered.is_err(), "{path}: answered before the body arrived");
+        sock.write_all(b"{}").await.expect("writes the body");
+        one_reply(&mut sock).await;
+        sock.write_all(format!("GET /hello HTTP/1.1\r\nHost: {}\r\n\r\n", r.addr).as_bytes()).await.expect("the connection is still open");
+        let again = one_reply(&mut sock).await;
+        assert_eq!((again.status, again.body.as_str()), (200, "hello"), "{path}");
+    }
+}

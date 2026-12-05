@@ -310,6 +310,19 @@ async fn stage_messages_and_signed_in_sending() {
 }
 
 #[tokio::test]
+async fn the_flash_page_is_for_those_who_manage_panels() {
+    let s = site("flashpage").await;
+    let owner = s.cookie("boss", "owner").await;
+    let r = s.admin(Method::GET, "/admin/flash", &owner, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("<html"), "{}", r.body);
+    let signed_out = s.admin(Method::GET, "/admin/flash", "", None).await;
+    assert!(signed_out.body.contains("action=\"/admin/login\""), "{} {}", signed_out.status, signed_out.body);
+    let viewer = s.cookie("view1", "viewer").await;
+    assert_eq!(s.admin(Method::GET, "/admin/flash", &viewer, None).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn firmware_routes_refuse_what_is_not_an_image() {
     let s = site("firmware").await;
     let op = s.cookie("pat", "admin").await;

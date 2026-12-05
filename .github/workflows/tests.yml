@@ -83,7 +83,8 @@ jobs:
   desktop:
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # A cold macOS runner takes about 8 minutes to build the server and more than 12 for the suite (it was cancelled at 20).
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -209,7 +210,8 @@ jobs:
         run: cargo clippy --locked --all-targets --workspace -- -D warnings
       - name: cargo test
         working-directory: native
-        run: cargo test --locked --workspace --exclude relay-bus-py --exclude relay-ndi-py
+        # --no-fail-fast: one failing crate must not hide the failures of those after it.
+        run: cargo test --locked --no-fail-fast --workspace --exclude relay-bus-py --exclude relay-ndi-py
 
   # Known vulnerabilities in what Relay ships: the Python backend (requirements.txt and the hash-pinned
   # release set) and the desktop shell's Rust crates and npm packages. Runs on every pull request, so a new

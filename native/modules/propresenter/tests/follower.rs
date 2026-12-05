@@ -152,8 +152,11 @@ async fn it_follows_the_slide_the_lyrics_and_the_stage_message() {
     assert_eq!(keys, ["enabled", "index", "live", "next", "part", "rev", "server_time", "song", "text", "title", "type"], "the feed's message shape");
     assert_eq!((first["type"].clone(), first["enabled"].clone(), first["live"].clone(), first["text"].clone()), (json!("lyrics"), json!(true), json!(true), json!("chorus a")));
 
-    // the same text pushed twice does nothing
-    let rev = f.rev();
+    // the same text pushed twice does nothing. First let the re-read after the change above finish telling its parts.
+    let mut rev = f.rev();
+    while until(0.7, || f.rev() != rev).await { // allow-sleep: waits for the revision to stop moving
+        rev = f.rev();
+    }
     r.fake.push(&["status/slide", "status/slide", "presentation/slide_index"]);
     assert!(!until(0.7, || f.rev() != rev).await, "the same text again changes nothing (no new revision)"); // allow-sleep: shows no second push arrives
 
