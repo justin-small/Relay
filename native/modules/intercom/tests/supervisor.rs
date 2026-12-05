@@ -73,6 +73,20 @@ async fn a_real_livekit_comes_up_and_takes_a_room_call() {
     server.end().await;
 }
 
+/// Windows closes a dead process's handles, so dropping the job is what a hard crash of Relay does to LiveKit. `ping` stands in for it.
+#[cfg(windows)]
+#[tokio::test]
+async fn closing_the_job_ends_the_process_tied_to_it() {
+    use relay_module_intercom::supervisor::tie_to_this_process;
+    use std::process::Stdio;
+
+    let mut child = tokio::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+    let job = tie_to_this_process(&child).expect("tied to a job");
+    assert!(child.try_wait().unwrap().is_none(), "it runs while the job is open");
+    drop(job);
+    tokio::time::timeout(std::time::Duration::from_secs(4), child.wait()).await.expect("ended with the job").unwrap();
+}
+
 /// A shell script stands in for LiveKit, so this is for Unix only.
 #[cfg(unix)]
 #[tokio::test]

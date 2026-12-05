@@ -99,7 +99,7 @@ pub struct Supervisor {
 
 /// A job that kills what is in it when its last handle closes, which Windows does when Relay's process goes for any reason.
 #[cfg(windows)]
-fn tie_to_this_process(child: &Child) -> Option<win32job::Job> {
+pub fn tie_to_this_process(child: &Child) -> Option<win32job::Job> {
     let mut limits = win32job::ExtendedLimitInfo::new();
     limits.limit_kill_on_job_close();
     let job = win32job::Job::create_with_limit_info(&limits).ok()?;
