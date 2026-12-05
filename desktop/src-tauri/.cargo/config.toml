@@ -1,0 +1,12 @@
+# The linker flags native/.cargo/config.toml sets for the server, which this app now links (#664). Cargo reads this file
+# by the folder it runs in, so they are repeated here. macOS's `-ObjC` is in build.rs.
+
+# The prebuilt webrtc.lib uses the static C runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

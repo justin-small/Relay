@@ -13,18 +13,17 @@ Group=relay
 # The sound card (ALSA): /dev/snd is group audio.
 SupplementaryGroups=audio
 WorkingDirectory=/opt/relay
-ExecStart=/opt/relay/venv/bin/python /opt/relay/run.py
+# The server reads its pages from app/ beside it.
+ExecStart=/opt/relay/relay-server
 
 # Everything Relay writes lives in the state folder.
 Environment=RELAY_HOME=/var/lib/relay
 Environment=HOME=/var/lib/relay
-# No browser on this machine: the first Owner is made from another device with a one-time setup code
-# (app/setupcode.py), printed in the journal and by the installer.
+# No browser on this machine: the first Owner is made from another device with a one-time setup code,
+# printed in the journal and by the installer.
 Environment=RELAY_SETUP_CODE=1
-# Remote access (#50) runs the cloudflared the installer put here (tools/fetch_cloudflared.py).
+# Remote access (#50) runs the cloudflared the installer put here; Relay downloads nothing while it runs.
 Environment=RELAY_CLOUDFLARED=/opt/relay/bin/cloudflared
-Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONDONTWRITEBYTECODE=1
 
 Restart=on-failure
 RestartSec=3
@@ -48,7 +47,8 @@ RestrictRealtime=true
 RestrictSUIDSGID=true
 LockPersonality=true
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK: how the machine's network cards and addresses are listed.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 UMask=0077
 
 # Ports 80 and 443 without root.

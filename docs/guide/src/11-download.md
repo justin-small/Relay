@@ -20,7 +20,7 @@ version of Relay is called a **release**.
    | Mac with an Intel processor | `Relay_3.0.0_x64.dmg` |
    | Linux desktop (Ubuntu, Debian, Fedora and others) | `Relay_3.0.0_amd64.AppImage` |
    | Ubuntu or Debian desktop, as a package | `Relay_3.0.0_amd64.deb` |
-   | Linux with no screen (a server, a Raspberry Pi) | `Relay-v3.0.0.zip` |
+   | Linux with no screen (a server, a Raspberry Pi) | `Relay-server-v3.0.0-linux-x64.tar.gz`, or `-arm64` for a Raspberry Pi |
 
    Your browser saves the file in your Downloads folder.
 

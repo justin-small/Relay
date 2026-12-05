@@ -1,6 +1,8 @@
 node_modules/
 src-tauri/target/
 src-tauri/gen/
-# The frozen backend is copied here for bundling; only the placeholder is committed.
-src-tauri/relay-backend/*
-!src-tauri/relay-backend/.gitkeep
+# What the app ships beside itself (tools/stage_files.py, tools/fetch_cloudflared.py); only the placeholder is committed.
+src-tauri/relay-files/*
+!src-tauri/relay-files/.gitkeep
+# Left by builds from before the server ran inside the app (#664).
+src-tauri/relay-backend/

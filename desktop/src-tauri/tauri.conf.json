@@ -43,7 +43,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": { "relay-backend/": "relay-backend/" },
+    "resources": { "relay-files/": "relay-files/" },
     "macOS": {
       "minimumSystemVersion": "11.0",
       "entitlements": "Entitlements.plist",
@@ -54,7 +54,7 @@
       "nsis": { "installMode": "currentUser" }
     },
     "linux": {
-      "deb": { "depends": ["libportaudio2"] },
+      "deb": { "depends": ["libasound2t64 | libasound2"] },
       "appimage": { "bundleMediaFramework": false }
     }
   }

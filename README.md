@@ -60,8 +60,11 @@ The browser warns once. Check the SHA-256 fingerprint it shows against the one R
 start-up, shows on the *Viewer links* page, or prints on demand:
 
 ```bash
-python run.py --fingerprint
+relay-server --fingerprint
 ```
+
+(An installed desktop app takes the same option, see [If nobody can sign in](#if-nobody-can-sign-in) for where its
+program is; its tray menu also shows the fingerprint. From a source checkout: `python run.py --fingerprint`.)
 
 Per-OS notes for ports 80 and 443:
 
@@ -94,7 +97,7 @@ Download the installer for your computer from the
 | Mac with Apple silicon (M1 or later) | `Relay_<version>_aarch64.dmg` |
 | Mac with an Intel processor | `Relay_<version>_x64.dmg` |
 | Linux desktop (x64) | `Relay_<version>_amd64.AppImage`, or the `.deb` |
-| Linux with no screen (a server, a Raspberry Pi) | the source zip; see [Headless Linux](#headless-linux-relay-as-a-system-service) |
+| Linux with no screen (a server, a Raspberry Pi) | `Relay-server-<tag>-linux-x64.tar.gz` or `-arm64.tar.gz`; see [Headless Linux](#headless-linux-relay-as-a-system-service) |
 
 Open Relay like any other app. It sits in the tray (Windows, Linux) or the menu bar (macOS), opens the
 operator panel in its own window, can start at login (tray menu), and tells you when an update is out.
@@ -114,7 +117,15 @@ settings are backed up, and a version that fails to start is rolled back by itse
 
 ## Run it from source
 
-Relay also runs straight from a checkout, on Windows, macOS and Linux, with Python 3.13 or newer:
+The releases run Relay's Rust server (`native/relay-server`), which a checkout runs with Rust installed:
+
+```bash
+cd native
+cargo run -p relay-server -- --app-dir ../app
+```
+
+The Python app it replaces is still in the checkout until it is removed
+([#665](https://github.com/justin-small/Relay/issues/665)) and runs with Python 3.13 or newer:
 
 ```bash
 pip install -r requirements.txt
@@ -156,17 +167,21 @@ the old folder and Docker Desktop can be removed.
 
 For a machine with no screen and no desktop session (a small server, a Raspberry Pi in a rack) run
 Relay as a systemd service. Supported: Debian 12 or 13, Ubuntu 24.04 or newer, Raspberry Pi OS
-(arm64). It needs Python 3.13 or newer; Debian 13 and Ubuntu 24.04 ship one, Debian 12 does not (install a
-3.13 yourself, for example with `uv python install 3.13`, and pass it with `--python`).
+(arm64). Nothing needs Python. Download the server archive for the machine from the
+[latest release](https://github.com/justin-small/Relay/releases/latest) (`x64` for a PC, `arm64` for a Raspberry
+Pi), then:
 
 ```bash
-git clone https://github.com/justin-small/Relay && cd Relay
-sudo tools/install-service.sh
+tar -xzf Relay-server-*.tar.gz
 ```
 
-That one command creates an unprivileged `relay` user (in the `audio` group), a virtualenv in `/opt/relay`
-with the pinned requirements, and `/etc/systemd/system/relay.service`, then starts it and enables it at
-boot. Everything Relay writes is in `/var/lib/relay` (`RELAY_HOME`). The unit (`tools/relay.service`) is
+```bash
+sudo Relay-server/tools/install-service.sh
+```
+
+That creates an unprivileged `relay` user (in the `audio` group), puts the program in `/opt/relay`, writes
+`/etc/systemd/system/relay.service`, then starts it and enables it at boot. From a checkout, build first
+(`cargo build --release -p relay-server` in `native/`) and run `sudo tools/install-service.sh`. Everything Relay writes is in `/var/lib/relay` (`RELAY_HOME`). The unit (`tools/relay.service`) is
 sandboxed: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, and `ReadWritePaths=` the
 state folder only, so the service cannot write anywhere else; it holds only `CAP_NET_BIND_SERVICE`, for
 ports 80 and 443. Run `systemd-analyze security relay` to see its exposure score.
@@ -180,10 +195,10 @@ Owner is created. Caption panels find the service over mDNS like any other insta
 
 | Command | What it does |
 |---|---|
-| `sudo tools/install-service.sh update` | Re-copies this checkout, refreshes the packages and restarts. `git pull` first. |
+| `sudo tools/install-service.sh update` | Run from a newer unpacked archive: copies it over the installed one and restarts. It also moves a Python install of an earlier version over; the state folder is kept. |
 | `sudo tools/install-service.sh uninstall` | Removes the service and `/opt/relay`; **keeps** `/var/lib/relay` (settings, accounts). |
 | `sudo tools/install-service.sh uninstall --purge` | Also deletes `/var/lib/relay` and the `relay` user. |
-| `sudo tools/install-service.sh reset-owner <username>` | Lockout recovery: stops the service, runs `tools/reset_owner.py` as `relay`, restarts it. |
+| `sudo tools/install-service.sh reset-owner <username>` | Lockout recovery: stops the service, runs `relay-server --reset-owner` as `relay`, restarts it. |
 | `journalctl -u relay -f` | The log. |
 
 ## First run
@@ -282,9 +297,9 @@ Relay computer:
 
 | Install | Command |
 |---|---|
-| macOS app | `/Applications/Relay.app/Contents/Resources/relay-backend/relay --reset-owner <username>` |
-| Windows app | `"%LOCALAPPDATA%\Relay\relay-backend\relay.exe" --reset-owner <username>` |
-| Linux AppImage / `.deb` | the bundled `relay-backend/relay --reset-owner <username>` (the `.deb` puts it under `/usr/lib/Relay/`) |
+| macOS app | `/Applications/Relay.app/Contents/MacOS/relay-desktop --reset-owner <username>` |
+| Windows app | `"%LOCALAPPDATA%\Relay\relay-desktop.exe" --reset-owner <username>` |
+| Linux AppImage / `.deb` | `./Relay_<version>_amd64.AppImage --reset-owner <username>`, or `relay-desktop --reset-owner <username>` |
 | Headless service | `sudo tools/install-service.sh reset-owner <username>` |
 | Source checkout | `python tools/reset_owner.py <username>` |
 
@@ -522,8 +537,8 @@ a key derived from it, never the passphrase, so write it down.
 **Backing up.** Copy the state folder. On Linux that is complete, key included.
 On macOS and Windows the key stays in the Keychain or Credential Manager, so a copy
 moved to another computer needs the backup passphrase to restore its backups,
-and its secrets are entered again. To take a backup on demand, for example before
-an upgrade:
+and its secrets are entered again. Relay takes a backup each day by itself. From a
+source checkout of the Python app, one can be taken on demand:
 
 ```bash
 python -c "from app import db, config; print(db.backup(passphrase_key=config.get()['backup_key']))"
@@ -534,13 +549,13 @@ the daily cleanup.
 
 **Restoring a backup.** This replaces the accounts with what the backup held, so
 everyone's accounts and sessions go back to that moment. Stop Relay, then run
-(the installed app):
+(the installed app's program, as under [If nobody can sign in](#if-nobody-can-sign-in), or `relay-server`):
 
 ```bash
-relay --restore-backup <the state folder>/backups/relay-20261112-030000.db.enc
+relay-desktop --restore-backup <the state folder>/backups/relay-20261112-030000.db.enc
 ```
 
-or, from a source checkout, `python tools/restore_backup.py <file>`. Add
+or, from a source checkout of the Python app, `python tools/restore_backup.py <file>`. Add
 `--passphrase` on another computer; it asks for the backup passphrase. The
 database it replaces is kept as `relay.db.before-restore`. Then start Relay again.
 
@@ -899,8 +914,8 @@ Two switchers can feed the screens at once: a camera is live when either says so
 ```
 run.py                       entry point; binds both sockets
 requirements.txt             pinned dependencies
-requirements-release.*       the same, plus PyInstaller, hash-pinned for every platform (release build)
-desktop/                     the Tauri shell: tray, window, updates (desktop/README.md)
+desktop/                     the Tauri app, which runs the Rust server: tray, window, updates (desktop/README.md)
+native/                      the Rust server and its modules (docs/rust-server.md)
 config.example.json          template, used when tests run from a checkout
 blocklist.txt                default blocked words, copied to the state folder on first start
 
@@ -957,7 +972,8 @@ tools/
   import_docker.py           copy a v2.0 install's settings into the state folder (the first-run page does the same)
   install-service.sh         headless Linux: install, update, uninstall Relay as a systemd service
   relay.service              the systemd unit it installs (sandboxed, state folder only)
-  reset_owner.py             lockout recovery: make someone an Owner with a new password
+  reset_owner.py             lockout recovery for the Python app (the server: relay-server --reset-owner)
+  stage_files.py             copy the pages and files the server reads into a release package
 ```
 
 ## Tests
@@ -1008,11 +1024,9 @@ runs it, and every other suite, on each pull request.
 `httpx2` is test-only: starlette's `TestClient` needs it, the app does not, so
 it stays out of `requirements.txt` and the release build.
 
-**Dependency audit.** The *Dependency audit* job in the Tests workflow runs `pip-audit` on `requirements.txt`
-and on `requirements-release.txt`, `npm audit` on `desktop/`, and `cargo audit` on `desktop/src-tauri/`, on
-every pull request. The release build installs `requirements-release.txt` with `--require-hashes`, so a
-package that changed on PyPI after it was pinned is refused. After changing `requirements.txt`, regenerate it
-with the command at the top of `requirements-release.in`; `tests/test_release_lock.py` fails until you do.
+**Dependency audit.** The *Dependency audit* job in the Tests workflow runs `pip-audit` on `requirements.txt`,
+`npm audit` on `desktop/`, and `cargo audit` on `desktop/src-tauri/`, on every pull request. Releases ship no
+Python.
 
 ## Releasing
 
@@ -1024,8 +1038,8 @@ git tag v1.2.0 && git push origin v1.2.0
 ```
 
 It runs the three suites, builds the user guide with `GUIDE_VERSION` taken
-from the tag, and publishes a GitHub release with `Relay-v1.2.0.zip` (a
-`git archive` of the tag, so nothing gitignored ships),
+from the tag, builds the desktop installers and the Linux server archives
+(`Relay-server-v1.2.0-linux-x64.tar.gz` and `-arm64`), and publishes a GitHub release with them,
 `Relay-User-Guide.pdf` and `Relay-User-Guide.docx`. A tag with a hyphen
 (`v1.2.0-rc.1`) becomes a pre-release, which `releases/latest` skips. Pull
 requests that touch the workflow or `desktop/` run everything but the

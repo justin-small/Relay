@@ -8,7 +8,7 @@ the running FastAPI, route by route. Everything below is for the Rust side of th
 
 | Topic | Decision |
 |---|---|
-| Workspace | One Cargo workspace for everything Rust under `native/`: `native/Cargo.toml`, one `Cargo.lock`, one `target/`, one `deny.toml`. `desktop/src-tauri` stays its own until #664 |
+| Workspace | One Cargo workspace for everything Rust under `native/`: `native/Cargo.toml`, one `Cargo.lock`, one `target/`, one `deny.toml`. `desktop/src-tauri` is its own, and depends on `relay-server` by path (#664) |
 | Crates | `relay-core` (library, knows no integration), `relay-server` (the program), `modules/<id>` (one crate per integration, `relay-module-<id>`), beside the existing `relay-bus`, `relay-ndi`, `relay-rf`, `relay-helper`, `relay-front` |
 | Modules | One crate each, all compiled into the server, switched on and off at run time like today. Not feature flags and not plugins loaded at run time |
 | The rule | Only `relay-server` depends on a module crate, and no module depends on another. `tests/test_rust_modules.py` enforces it in CI |
@@ -238,11 +238,13 @@ Adding a module is: `cargo new native/modules/<id>` as `relay-module-<id>`, one 
   already set up (`Module::configured`, `Registry::write_missing_switches`, #768), so a new install starts with every module
   off and an upgraded or imported one keeps what it used. A renamed module keeps the switch saved under its old id.
 - **The database** is SQLite in WAL mode, `relay.db` beside config.json, with the `schema_migrations(namespace, version)` table
-  recording which numbered `.sql` files of the core and of each module have run. `relay-auth` (#655) does **not** replay the
-  migrations: a new file gets `native/relay-auth/schema.sql` (the auth tables as they are after migrations 0001 to 0004, 0009 and 0010)
-  and those six versions are recorded, and an existing file must already hold them or is refused with the version it lacks. The
-  Python migrations stay in the repository for the Python server, and a migration is never edited after it ships. While both
-  servers can open one database, a schema change to an auth table must work for both, and `schema.sql` changes with it.
+  recording which numbered `.sql` files of the core and of each module have run. For a new file `relay-auth` (#655) does not
+  replay the auth migrations: it gets `native/relay-auth/schema.sql` (those tables as they are after migrations 0001 to 0004,
+  0009 and 0010) and those six versions are recorded. Then every file, new or old, gets each core migration in
+  `app/migrations` it has not recorded (#664, `relay-auth` `MIGRATIONS`), in one transaction. A file with tables and no
+  `schema_migrations` is not Relay's and is refused. The migrations stay in the repository for both servers, and one is never
+  edited after it ships. While both servers can open one database, a schema change to an auth table must work for both, and
+  `schema.sql` changes with it.
 
 ## Errors, logging and shutdown
 
@@ -346,7 +348,7 @@ Not in this issue: routes that render a page. The page handlers (their contexts 
 
 | Python | Rust |
 |---|---|
-| `db.py` open, pragmas, migrations | `Auth::open`: a new file gets `schema.sql`; an existing one must hold `AUTH_VERSIONS` (see above) |
+| `db.py` open, pragmas, migrations | `Auth::open`: `schema.sql` for a new file, then the core migrations it has not had (see above) |
 | `users.py` accounts, rank rule, last owner | `accounts.rs`: the same rules and the same fixed sentences (`Refusal`) |
 | roles, `can`, `TOKEN_BARRED` | `perms.rs`: five roles, the catalogue, `register` for a module's permissions |
 | sessions, trusted devices, API tokens | `sessions.rs`, `devices.rs`, `tokens.rs`: only the sha256 is stored, so a session or token made by either server works on the other |
@@ -1015,9 +1017,8 @@ which `tidy` (closing up spaces) does not do, in Python either.
   scheduler stands down; without it both open the audio.
 - Python's `portaudio` and `lane` capture sources are dropped, not missing (#778). The app's own captions read only a bus lane (#599): its `lane`
   source is what the Rust tap does, and its `portaudio` source opens nothing and only names a sound device for the pickers. A card is captioned by
-  patching it to a lane. The app turns an older config's `audio_source`, `audio_device` and `input_channel` into that lane when it loads it.
-  `relay_audio::normalize::migrate_legacy_input` is the same rule, but the server does not call it yet: the cutover (#665) must, before the app's
-  config loading goes.
+  patching it to a lane. The app turns an older config's `audio_source`, `audio_device` and `input_channel` into that lane when it loads it;
+  the server does the same once, to the file, at start-up and after an import (`upgrade.rs`, #664).
 - Not run against the live Vercel gateway or OpenAI from this Mac, as Python's Scribe session was not either (its wire format is the
   `@ai-sdk/gateway`'s); the tests run the real clients against local HTTP and WebSocket servers, and the session loop against a scripted one.
 
@@ -1351,4 +1352,23 @@ module asks for on a helper whose opener records the files. Not run against a re
 - **Booth-off and "No sound?"** read the Rust caption engine whenever it is in this server.
 - **Still different:** the intercom's health, connection test, port-change restart and pills wait for its media server and live page
   (#662); a refused TCP connection still has `RouteError`'s general sentence, not the port it went out through.
+
+## Packaging: what a release runs (#664)
+
+No release needs Python. `launch.rs` is the whole start and stop; `relay-server` and the desktop app both call it.
+
+- **Switches.** On its own (no `--upstream`) the server serves everything: audio, captions, alerts and panels, Crew, the
+  intercom and phones. The `--rust-*` and `RELAY_RUST_*` switches matter only behind the Python app.
+- **What Python did at start-up** and the server now does: the core migrations (`relay-auth`), the daily encrypted backup and
+  audit-log pruning (`dbbackup.rs`, the same file format, so either server restores the other's backups), an older config's
+  audio input and blocklist (`upgrade.rs`), and `--reset-owner`, `--restore-backup`, `--fingerprint` (`cli.rs`).
+- **Desktop.** `desktop/src-tauri` runs the server on a thread and Tokio runtime of its own; restart drops the runtime. A
+  panic in a server task is logged and does not end the app, so its release profile does not use `panic = "abort"`. Its
+  `.cargo/config.toml` and `build.rs` repeat the linker flags libwebrtc needs.
+- **Linux service.** The release publishes `Relay-server-<tag>-linux-{x64,arm64}.tar.gz`, built in a Debian 12 container.
+  `tools/install-service.sh` installs the binary from it.
+- **Files beside the program.** `app/{templates,static}` and `app/modules/*/{templates,static}`, `config.example.json` and
+  `blocklist.txt` (`tools/stage_files.py`).
+- **Not ported:** the network-settings move of #540 (it was never in a release), and Python's remaking of a deleted
+  blocklist file at each start (the server makes it for a new install).
 

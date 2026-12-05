@@ -196,7 +196,10 @@ impl Accounts {
                 return refused(UNREADABLE, 400);
             }
         };
-        // Seal what the old file kept in plain text, then switch on what it had set up.
+        // Bring an old file's audio input and blocklist forward, seal what it kept in plain text, then switch on what it had set up.
+        if let Err(e) = crate::upgrade::config(&acc.config_path) {
+            tracing::error!("the imported settings could not be brought up to date: {e}");
+        }
         if let Err(e) = acc.settings().load() {
             tracing::error!("the imported settings could not be read: {}", e.cause().unwrap_or(""));
         }

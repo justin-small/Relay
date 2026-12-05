@@ -1,7 +1,11 @@
-//! Where the shell keeps its files. The state folder matches `default_home()` in app/paths.py, so the
-//! backend and the shell agree even though the shell sets RELAY_HOME explicitly.
+//! Where the shell keeps its files. The state folder matches `default_home()` in app/paths.py, which earlier
+//! versions used; the shell sets RELAY_HOME to it so the server keeps the same one.
 
 use std::path::PathBuf;
+
+/// Held by a test that sets RELAY_HOME, which is process-wide.
+#[cfg(test)]
+pub static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn state_dir() -> PathBuf {
     if let Ok(v) = std::env::var("RELAY_HOME") {

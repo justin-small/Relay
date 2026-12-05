@@ -24,7 +24,7 @@ mod tokens;
 
 pub use accounts::{NewUser, UserChanges, UserRow};
 pub use audit::{Actor, Entry, Record, Search, SearchResult, ACTION_KEEP_DAYS, KEEP_DAYS, MAX_ROWS};
-pub use db::{later, now, Auth, AUTH_VERSIONS};
+pub use db::{later, now, Auth, AUTH_VERSIONS, MIGRATIONS};
 pub use devices::{Device, Phone, PhoneRefusal, Phoned, TrustedDevice};
 pub use error::{Error, Refusal, Result};
 pub use hash::Cost;

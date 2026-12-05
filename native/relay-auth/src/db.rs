@@ -1,7 +1,7 @@
-//! Opening relay.db. The file is SQLite in WAL mode, owner-only, shared with the Python server. A new file gets
-//! `schema.sql` in one transaction and the auth versions recorded in `schema_migrations`; Python then adds the rest of its
-//! tables when it starts, and skips these. An existing file is never altered: it must already hold every version in
-//! [`AUTH_VERSIONS`], or [`Auth::open`] says which one is missing (run the Python build of Relay once to bring it up to date).
+//! Opening relay.db. The file is SQLite in WAL mode, owner-only, in the layout the Python server used. A new file gets
+//! `schema.sql` (the auth tables) and the auth versions recorded in `schema_migrations`; then every core migration the file
+//! has not recorded ([`MIGRATIONS`], the files of `app/migrations`) is applied, in order and in the same transaction, as
+//! Python's `db.init` did (#664). A failing file rolls the whole run back.
 
 use std::path::Path;
 use std::str::FromStr;
@@ -22,6 +22,31 @@ pub const AUTH_VERSIONS: [&str; 6] =
     ["0001_users", "0002_api_tokens", "0003_audit_log", "0004_user_prefs", "0009_devices", "0010_session_agent"];
 
 const SCHEMA: &str = include_str!("../schema.sql");
+
+/// Every core migration, in the order they run. A new file in `app/migrations` is added here (`tests/auth.rs` checks).
+pub const MIGRATIONS: [(&str, &str); 16] = [
+    ("0001_users", include_str!("../../../app/migrations/0001_users.sql")),
+    ("0002_api_tokens", include_str!("../../../app/migrations/0002_api_tokens.sql")),
+    ("0003_audit_log", include_str!("../../../app/migrations/0003_audit_log.sql")),
+    ("0004_user_prefs", include_str!("../../../app/migrations/0004_user_prefs.sql")),
+    ("0005_alert_history", include_str!("../../../app/migrations/0005_alert_history.sql")),
+    ("0006_person_links", include_str!("../../../app/migrations/0006_person_links.sql")),
+    ("0007_directory_items", include_str!("../../../app/migrations/0007_directory_items.sql")),
+    ("0008_screens_places", include_str!("../../../app/migrations/0008_screens_places.sql")),
+    ("0009_devices", include_str!("../../../app/migrations/0009_devices.sql")),
+    ("0010_session_agent", include_str!("../../../app/migrations/0010_session_agent.sql")),
+    ("0011_gear_racks", include_str!("../../../app/migrations/0011_gear_racks.sql")),
+    ("0012_ports", include_str!("../../../app/migrations/0012_ports.sql")),
+    ("0013_cables", include_str!("../../../app/migrations/0013_cables.sql")),
+    ("0014_channels", include_str!("../../../app/migrations/0014_channels.sql")),
+    ("0015_routes", include_str!("../../../app/migrations/0015_routes.sql")),
+    ("0016_connections", include_str!("../../../app/migrations/0016_connections.sql")),
+];
+
+async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, version: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("insert into schema_migrations (namespace, version) values ('core', ?)").bind(version).execute(&mut **tx).await?;
+    Ok(())
+}
 const STAMP: &[FormatItem<'static>] = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
 
 /// The timestamp text every time column holds (`db.now()` in Python): UTC ISO, which sorts correctly.
@@ -71,42 +96,37 @@ impl Auth {
     }
 
     async fn prepare(&self) -> Result<(), String> {
-        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
-        let tables: Vec<String> = sqlx::query_scalar("select name from sqlite_master where type = 'table'")
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
+        let text = |e: sqlx::Error| e.to_string();
+        // The write lock from the start: two programs opening one file do not both apply a migration.
+        let mut tx = self.pool.begin_with("begin immediate").await.map_err(text)?;
+        let tables: Vec<String> =
+            sqlx::query_scalar("select name from sqlite_master where type = 'table'").fetch_all(&mut *tx).await.map_err(text)?;
         if tables.is_empty() {
-            sqlx::raw_sql(SCHEMA).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            sqlx::raw_sql(SCHEMA).execute(&mut *tx).await.map_err(text)?;
             sqlx::raw_sql(
                 "create table schema_migrations (namespace text not null, version text not null,\
                  applied_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), primary key (namespace, version))",
             )
             .execute(&mut *tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(text)?;
             for v in AUTH_VERSIONS {
-                sqlx::query("insert into schema_migrations (namespace, version) values ('core', ?)")
-                    .bind(v)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                record(&mut tx, v).await.map_err(text)?;
             }
-        } else {
-            if !tables.iter().any(|t| t == "schema_migrations") {
-                return Err("relay.db has tables but no schema_migrations: it is not a Relay database".into());
-            }
-            let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'core'")
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Some(missing) = AUTH_VERSIONS.iter().find(|v| !done.iter().any(|d| d == *v)) {
-                return Err(format!(
-                    "relay.db is older than this server can use (core migration {missing} has not run): start the Python Relay once to update it"
-                ));
-            }
+        } else if !tables.iter().any(|t| t == "schema_migrations") {
+            return Err("relay.db has tables but no schema_migrations: it is not a Relay database".into());
         }
-        tx.commit().await.map_err(|e| e.to_string())
+        let done: Vec<String> =
+            sqlx::query_scalar("select version from schema_migrations where namespace = 'core'").fetch_all(&mut *tx).await.map_err(text)?;
+        for (version, sql) in MIGRATIONS {
+            if done.iter().any(|d| d == version) {
+                continue;
+            }
+            sqlx::raw_sql(sql).execute(&mut *tx).await.map_err(|e| format!("core migration {version} failed: {e}"))?;
+            record(&mut tx, version).await.map_err(text)?;
+            tracing::info!("applied migration core/{version}");
+        }
+        tx.commit().await.map_err(text)
     }
 
     /// Call `hook(user_id)` whenever every sign-in of a user has ended (password changed or reset, account turned off or

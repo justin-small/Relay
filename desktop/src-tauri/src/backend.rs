@@ -1,36 +1,33 @@
-//! The backend supervisor: starts the frozen Relay, follows its events, restarts it when it dies.
+//! The server, run inside this process (#664): started on a thread and a Tokio runtime of its own, followed for the
+//! tray, restarted when it fails.
 //!
-//! The channel is the child's stdin/stdout (app/sidecar.py): `RELAY-EVENT {...}` lines out, `quit` in.
-//! Closing the pipe (even if this process is killed) makes the backend exit, so none is orphaned.
-//! Captions matter more than a clean state, so an unexpected exit is restarted with backoff, and says so.
+//! Each run gets a fresh runtime, so stopping it also ends anything a part of the server left running.
+//! Captions matter more than a clean state, so a failed start is retried with backoff, and says so.
 
 use std::{
     collections::VecDeque,
     io::Write,
-    process::Stdio,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU16, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use relay_server::launch::{self, Launch, Running};
 use serde::Deserialize;
-use tauri::{AppHandle, Manager};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, Command},
-    sync::{mpsc, oneshot, watch},
-};
+use tokio::sync::{mpsc, oneshot, watch};
+use tracing_subscriber::EnvFilter;
 
 use crate::paths;
 
-const EVENT_PREFIX: &str = "RELAY-EVENT ";
-/// How long the backend gets to say it is ready before it is declared failed.
+/// How long the server gets to start before it is declared failed.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a graceful stop gets (SQLite checkpoint, mDNS goodbye) before the process is killed.
+/// How long a graceful stop gets (SQLite checkpoint, mDNS goodbye) before the shell goes on without it.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BACKOFF_S: u64 = 30;
+const POLL: Duration = Duration::from_secs(3);
 const LOG_TAIL_LINES: usize = 20;
 const LOG_KEEP_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -43,7 +40,7 @@ pub enum Status {
     Error,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Info {
     pub viewer_port: u16,
     pub admin_port: u16,
@@ -89,7 +86,7 @@ impl Backend {
         let _ = self.cmd.send(Cmd::Restart);
     }
 
-    /// Stop the backend gracefully and wait until it is gone (or killed after the timeout).
+    /// Stop the server gracefully and wait until it has stopped (or the timeout passes).
     pub async fn quit(&self) {
         let (ack, done) = oneshot::channel();
         if self.cmd.send(Cmd::Quit(ack)).is_ok() {
@@ -98,133 +95,144 @@ impl Backend {
     }
 }
 
-#[derive(Deserialize)]
-struct Event {
-    event: String,
-    #[serde(default)]
-    viewer_port: u16,
-    #[serde(default)]
-    admin_port: u16,
-    #[serde(default)]
-    fingerprint: String,
-    #[serde(default)]
-    ips: Vec<String>,
-}
-
-enum Line {
-    Event(Event),
-    Log(String),
-}
-
+/// `logs/relay.log`, and its last lines for the start-up page.
+#[derive(Default)]
 struct Logs {
     ring: Mutex<VecDeque<String>>,
     file: Mutex<Option<std::fs::File>>,
 }
 
 impl Logs {
-    fn open() -> Logs {
-        let dir = paths::logs_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("relay.log");
-        if std::fs::metadata(&path).map(|m| m.len() > LOG_KEEP_BYTES).unwrap_or(false) {
-            let _ = std::fs::rename(&path, dir.join("relay.log.1"));
-        }
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
-        Logs { ring: Mutex::new(VecDeque::new()), file: Mutex::new(file) }
-    }
-
     fn push(&self, line: &str) {
-        if let Ok(mut f) = self.file.lock() {
-            if let Some(f) = f.as_mut() {
-                let _ = writeln!(f, "{line}");
-            }
+        if let Some(f) = self.file.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let _ = writeln!(f, "{line}");
         }
-        if let Ok(mut r) = self.ring.lock() {
-            if r.len() >= LOG_TAIL_LINES {
-                r.pop_front();
-            }
-            r.push_back(line.to_string());
+        let mut ring = self.ring.lock().unwrap_or_else(PoisonError::into_inner);
+        if ring.len() >= LOG_TAIL_LINES {
+            ring.pop_front();
         }
+        ring.push_back(line.to_string());
     }
 
     fn tail(&self) -> String {
-        self.ring.lock().map(|r| r.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()
+        self.ring.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect::<Vec<_>>().join("\n")
     }
 }
 
-pub fn spawn(app: AppHandle) -> Backend {
+fn logs() -> &'static Logs {
+    static LOGS: OnceLock<Logs> = OnceLock::new();
+    LOGS.get_or_init(Logs::default)
+}
+
+/// One formatted log event on its way into [`Logs`].
+struct LogLine;
+
+impl Write for LogLine {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        logs().push(String::from_utf8_lossy(buf).trim_end());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Send the server's log, and any panic, to `logs/relay.log`. `RELAY_LOG` takes tracing's filter syntax.
+pub fn init_logging() {
+    let dir = paths::logs_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("relay.log");
+    if std::fs::metadata(&path).map(|m| m.len() > LOG_KEEP_BYTES).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("relay.log.1"));
+    }
+    *logs().file.lock().unwrap_or_else(PoisonError::into_inner) = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
+    let filter = EnvFilter::try_from_env("RELAY_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(|| LogLine).try_init();
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        logs().push(&format!("[shell] {info}"));
+        default(info);
+    }));
+}
+
+/// Start the server `launch` describes, and keep it running.
+pub fn spawn(launch: impl Fn() -> Launch + Send + 'static) -> Backend {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (state_tx, state_rx) = watch::channel(Snapshot {
-        status: Status::Starting,
-        info: None,
-        message: String::new(),
-        log_tail: String::new(),
-    });
+    let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), log_tail: String::new() });
     let pins = Arc::new(Pins::default());
-    tauri::async_runtime::spawn(supervise(app, cmd_rx, state_tx, pins.clone()));
+    let shared = pins.clone();
+    std::thread::Builder::new()
+        .name("relay-supervisor".into())
+        .spawn(move || supervise(launch, cmd_rx, state_tx, shared))
+        .expect("the supervisor thread");
     Backend { cmd: cmd_tx, state: state_rx, pins }
 }
 
-fn backend_command(app: &AppHandle) -> Result<Command, String> {
-    let exe = if cfg!(windows) { "relay.exe" } else { "relay" };
-    let mut cmd = None;
-    if let Ok(res) = app.path().resource_dir() {
-        let path = res.join("relay-backend").join(exe);
-        if path.exists() {
-            let mut c = Command::new(&path);
-            if let Some(dir) = path.parent() {
-                c.current_dir(dir);
-            }
-            cmd = Some(c);
-        }
-    }
-    #[cfg(debug_assertions)]
-    if cmd.is_none() {
-        // Development: run the checkout's run.py when no frozen backend has been bundled.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let venv = if cfg!(windows) { root.join(".venv/Scripts/python.exe") } else { root.join(".venv/bin/python") };
-        let python = std::env::var("RELAY_DEV_PYTHON")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| if venv.exists() { venv } else { "python3".into() });
-        let mut c = Command::new(python);
-        c.arg("run.py").current_dir(root);
-        cmd = Some(c);
-    }
-    let mut cmd = cmd.ok_or_else(|| "The Relay backend is missing from this install. Reinstall Relay.".to_string())?;
-    cmd.env("RELAY_HOME", paths::state_dir())
-        .env("RELAY_SIDECAR", "1")
-        .env("RELAY_VERSION", app.package_info().version.to_string())
-        .env("PYTHONUNBUFFERED", "1")
-        .env("PYTHONUTF8", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up beside the app
-    Ok(cmd)
-}
-
 enum Outcome {
-    /// The process ended without being asked to.
-    Exited(String),
-    /// It never reported ready.
-    NeverReady,
+    /// It could not start, or it ended without being asked to.
+    Failed { why: String, was_running: bool },
     /// Asked to restart; start again straight away.
     Restart,
     Quit(oneshot::Sender<()>),
 }
 
-/// `stdin` is the pipe's write end, held by the caller for the whole run: tokio's `Child::wait` closes the
-/// child's own stdin, which the backend reads as "the shell is gone" and would stop it at once.
-async fn stop_gracefully(child: &mut Child, stdin: Option<ChildStdin>) {
-    if let Some(mut stdin) = stdin {
-        let _ = stdin.write_all(b"quit\n").await;
-        let _ = stdin.shutdown().await;
+fn set(state: &watch::Sender<Snapshot>, status: Status, info: Option<Info>, message: String) {
+    let log_tail = if status == Status::Error { logs().tail() } else { String::new() };
+    state.send_replace(Snapshot { status, info, message, log_tail });
+}
+
+fn supervise(launch: impl Fn() -> Launch, mut cmds: mpsc::UnboundedReceiver<Cmd>, state: watch::Sender<Snapshot>, pins: Arc<Pins>) {
+    let mut backoff = 1u64;
+    let mut restarts = 0u32;
+    loop {
+        set(&state, Status::Starting, None, if restarts == 0 { String::new() } else { "Restarting Relay.".into() });
+        let outcome = match tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("relay-server").build() {
+            Ok(runtime) => {
+                let outcome = runtime.block_on(run_once(launch(), &mut cmds, &state, &pins));
+                runtime.shutdown_timeout(Duration::from_secs(5));
+                outcome
+            }
+            Err(e) => Outcome::Failed { why: e.to_string(), was_running: false },
+        };
+        restarts += 1;
+        match outcome {
+            Outcome::Quit(ack) => {
+                set(&state, Status::Stopped, None, String::new());
+                let _ = ack.send(());
+                return;
+            }
+            Outcome::Restart => backoff = 1,
+            Outcome::Failed { why, was_running } => {
+                if was_running {
+                    backoff = 1;
+                }
+                logs().push(&format!("[shell] {why}; restarting in {backoff}s"));
+                let plural = if backoff == 1 { "" } else { "s" };
+                set(&state, Status::Error, None, format!("{why} Restarting in {backoff} second{plural}."));
+                if let Some(ack) = wait_backoff(&mut cmds, backoff) {
+                    set(&state, Status::Stopped, None, String::new());
+                    let _ = ack.send(());
+                    return;
+                }
+                backoff = (backoff * 2).min(MAX_BACKOFF_S);
+            }
+        }
     }
-    if tokio::time::timeout(STOP_TIMEOUT, child.wait()).await.is_err() {
-        let _ = child.kill().await;
-    }
+}
+
+/// Wait out the backoff; a restart request cuts it short (None), a quit request is returned.
+fn wait_backoff(cmds: &mut mpsc::UnboundedReceiver<Cmd>, secs: u64) -> Option<oneshot::Sender<()>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().ok()?;
+    runtime.block_on(async {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(secs)) => None,
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Quit(ack)) => Some(ack),
+                _ => None,
+            },
+        }
+    })
 }
 
 async fn health(client: &reqwest::Client, port: u16) -> Option<bool> {
@@ -240,197 +248,134 @@ async fn health(client: &reqwest::Client, port: u16) -> Option<bool> {
     r.json::<H>().await.ok().map(|h| h.running)
 }
 
-async fn supervise(
-    app: AppHandle,
-    mut cmds: mpsc::UnboundedReceiver<Cmd>,
-    state: watch::Sender<Snapshot>,
-    pins: Arc<Pins>,
-) {
-    let logs = Arc::new(Logs::open());
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(3)).no_proxy().build().expect("http client");
-    let mut backoff = 1u64;
-    let mut restarts = 0u32;
-
-    let set = |status: Status, info: Option<Info>, message: String| {
-        let tail = if status == Status::Error { logs.tail() } else { String::new() };
-        let _ = state.send(Snapshot { status, info, message, log_tail: tail });
+fn look(running: &Running, pins: &Pins) -> Info {
+    let info = Info {
+        viewer_port: running.app.viewer_port(),
+        admin_port: running.app.admin_port(),
+        fingerprint: running.app.fingerprint(),
+        ips: relay_server::netinfo::lan_ips(&relay_server::netinfo::interfaces()),
     };
-
-    loop {
-        set(
-            Status::Starting,
-            None,
-            if restarts == 0 { String::new() } else { "Restarting Relay.".into() },
-        );
-        let started = Instant::now();
-        let mut child = match backend_command(&app).and_then(|mut c| c.spawn().map_err(|e| format!("Relay could not be started: {e}"))) {
-            Ok(c) => c,
-            Err(msg) => {
-                logs.push(&msg);
-                set(Status::Error, None, msg);
-                match wait_backoff(&mut cmds, backoff).await {
-                    Some(Cmd::Quit(ack)) => {
-                        set(Status::Stopped, None, String::new());
-                        let _ = ack.send(());
-                        return;
-                    }
-                    _ => {
-                        backoff = (backoff * 2).min(MAX_BACKOFF_S);
-                        restarts += 1;
-                        continue;
-                    }
-                }
-            }
-        };
-
-        let stdin = child.stdin.take();
-        let (line_tx, mut lines) = mpsc::unbounded_channel::<Line>();
-        for stream in [
-            child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let tx = line_tx.clone();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stream).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let item = match line.strip_prefix(EVENT_PREFIX).and_then(|j| serde_json::from_str::<Event>(j).ok()) {
-                        Some(ev) => Line::Event(ev),
-                        None => Line::Log(line),
-                    };
-                    if tx.send(item).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(line_tx);
-
-        let mut info: Option<Info> = None;
-        let mut poll = tokio::time::interval(Duration::from_secs(3));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let ready_deadline = tokio::time::sleep(READY_TIMEOUT);
-        tokio::pin!(ready_deadline);
-
-        let outcome = loop {
-            tokio::select! {
-                Some(line) = lines.recv() => match line {
-                    Line::Log(l) => logs.push(&l),
-                    Line::Event(ev) => match ev.event.as_str() {
-                        "ready" => {
-                            let i = Info { viewer_port: ev.viewer_port, admin_port: ev.admin_port,
-                                           fingerprint: ev.fingerprint, ips: ev.ips };
-                            *pins.fingerprint.write().unwrap() = i.fingerprint.clone();
-                            pins.admin_port.store(i.admin_port, Ordering::SeqCst);
-                            // Ready means listening; the health endpoint confirms the app answers.
-                            let running = health(&http, i.viewer_port).await;
-                            info = Some(i.clone());
-                            match running {
-                                Some(c) => set(if c { Status::Capturing } else { Status::Running }, Some(i), String::new()),
-                                None => set(Status::Starting, Some(i), String::new()),
-                            }
-                        }
-                        "fingerprint" => if let Some(i) = info.as_mut() {
-                            i.fingerprint = ev.fingerprint.clone();
-                            *pins.fingerprint.write().unwrap() = ev.fingerprint;
-                            let cur = state.borrow().clone();
-                            let _ = state.send(Snapshot { info: Some(i.clone()), ..cur });
-                        },
-                        "network" => if let Some(i) = info.as_mut() {
-                            i.ips = ev.ips;
-                            let cur = state.borrow().clone();
-                            let _ = state.send(Snapshot { info: Some(i.clone()), ..cur });
-                        },
-                        _ => {}
-                    },
-                },
-                _ = poll.tick(), if info.is_some() => {
-                    let i = info.clone().unwrap();
-                    if let Some(c) = health(&http, i.viewer_port).await {
-                        let status = if c { Status::Capturing } else { Status::Running };
-                        if state.borrow().status != status {
-                            set(status, Some(i), String::new());
-                        }
-                    }
-                }
-                _ = &mut ready_deadline, if info.is_none() => break Outcome::NeverReady,
-                status = child.wait() => {
-                    let code = status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
-                    break Outcome::Exited(code);
-                }
-                Some(cmd) = cmds.recv() => match cmd {
-                    Cmd::Restart => break Outcome::Restart,
-                    Cmd::Quit(ack) => break Outcome::Quit(ack),
-                },
-            }
-        };
-
-        let was_stable = info.is_some() && started.elapsed() > Duration::from_secs(60);
-        match outcome {
-            Outcome::Quit(ack) => {
-                stop_gracefully(&mut child, stdin).await;
-                set(Status::Stopped, None, String::new());
-                let _ = ack.send(());
-                return;
-            }
-            Outcome::Restart => {
-                stop_gracefully(&mut child, stdin).await;
-                backoff = 1;
-                restarts += 1;
-            }
-            Outcome::NeverReady => {
-                let _ = child.kill().await;
-                drain(&mut lines, &logs);
-                set(Status::Error, None, "Relay did not finish starting within a minute.".into());
-                if let Some(Cmd::Quit(ack)) = wait_backoff(&mut cmds, backoff).await {
-                    set(Status::Stopped, None, String::new());
-                    let _ = ack.send(());
-                    return;
-                }
-                backoff = (backoff * 2).min(MAX_BACKOFF_S);
-                restarts += 1;
-            }
-            Outcome::Exited(code) => {
-                drain(&mut lines, &logs);
-                if was_stable {
-                    backoff = 1;
-                }
-                logs.push(&format!("[shell] backend exited unexpectedly ({code}); restarting in {backoff}s"));
-                set(
-                    Status::Error,
-                    None,
-                    format!("Relay stopped unexpectedly ({code}). Restarting in {backoff} second{}.", if backoff == 1 { "" } else { "s" }),
-                );
-                if let Some(Cmd::Quit(ack)) = wait_backoff(&mut cmds, backoff).await {
-                    set(Status::Stopped, None, String::new());
-                    let _ = ack.send(());
-                    return;
-                }
-                backoff = (backoff * 2).min(MAX_BACKOFF_S);
-                restarts += 1;
-            }
-        }
-    }
+    *pins.fingerprint.write().unwrap_or_else(PoisonError::into_inner) = info.fingerprint.clone();
+    pins.admin_port.store(info.admin_port, Ordering::SeqCst);
+    info
 }
 
-/// Lines the process wrote just before it ended.
-fn drain(lines: &mut mpsc::UnboundedReceiver<Line>, logs: &Logs) {
-    while let Ok(l) = lines.try_recv() {
-        if let Line::Log(l) = l {
-            logs.push(&l);
-        }
-    }
-}
-
-/// Wait out the backoff; a restart request cuts it short (None), a quit request is returned.
-async fn wait_backoff(cmds: &mut mpsc::UnboundedReceiver<Cmd>, secs: u64) -> Option<Cmd> {
-    tokio::select! {
-        _ = tokio::time::sleep(Duration::from_secs(secs)) => None,
-        cmd = cmds.recv() => match cmd {
-            Some(Cmd::Quit(ack)) => Some(Cmd::Quit(ack)),
-            _ => None,
+/// One run of the server, from start to the end of it.
+async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state: &watch::Sender<Snapshot>, pins: &Pins) -> Outcome {
+    let failed = |why: String| Outcome::Failed { why, was_running: false };
+    let mut starting = tokio::spawn(launch::start(launch));
+    let running = tokio::select! {
+        done = &mut starting => match done {
+            Ok(Ok(running)) => running,
+            Ok(Err(e)) => return failed(format!("Relay could not start: {e}")),
+            Err(e) => return failed(format!("Relay could not start: {e}.")),
         },
+        _ = tokio::time::sleep(READY_TIMEOUT) => return failed("Relay did not finish starting within a minute.".into()),
+        Some(cmd) = cmds.recv() => return match cmd {
+            Cmd::Restart => Outcome::Restart,
+            Cmd::Quit(ack) => Outcome::Quit(ack),
+        },
+    };
+    for line in running.app.banner() {
+        logs().push(&line);
+    }
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(3)).no_proxy().build().unwrap_or_default();
+    let mut poll = tokio::time::interval(POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let ended = loop {
+        tokio::select! {
+            _ = poll.tick() => {
+                if !running.is_alive() {
+                    break Outcome::Failed { why: "Relay stopped unexpectedly.".into(), was_running: true };
+                }
+                let info = look(&running, pins);
+                // Listening is not enough: the health endpoint confirms the server answers.
+                let status = match health(&http, info.viewer_port).await {
+                    Some(true) => Status::Capturing,
+                    Some(false) => Status::Running,
+                    None => state.borrow().status,
+                };
+                let changed = { let now = state.borrow(); now.status != status || now.info.as_ref() != Some(&info) };
+                if changed {
+                    set(state, status, Some(info), String::new());
+                }
+            }
+            Some(cmd) = cmds.recv() => break match cmd {
+                Cmd::Restart => Outcome::Restart,
+                Cmd::Quit(ack) => Outcome::Quit(ack),
+            },
+        }
+    };
+    let _ = tokio::time::timeout(STOP_TIMEOUT, running.stop()).await;
+    ended
+}
+
+/// The installed files the server needs (`app/` with `config.example.json` and `blocklist.txt` beside it), under the
+/// app's resource folder. A development build with none bundled uses the checkout's.
+pub fn app_dir(resources: Option<PathBuf>) -> PathBuf {
+    let bundled = resources.map(|r| r.join("relay-files").join("app"));
+    #[cfg(debug_assertions)]
+    if !bundled.as_ref().is_some_and(|d| d.is_dir()) {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("app");
+    }
+    bundled.unwrap_or_else(|| "app".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use relay_server::launch::Features;
+    use std::time::Instant;
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    fn until(backend: &Backend, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let snap = backend.snapshot();
+            if want(&snap) {
+                return snap;
+            }
+            assert!(Instant::now() < end, "never {what}: {:?} {}\n{}", snap.status, snap.message, logs().tail());
+            std::thread::sleep(Duration::from_millis(50)); // allow-sleep: polling the supervisor's state
+        }
+    }
+
+    /// The whole server starts in this process, serves, restarts and stops, freeing its ports.
+    #[test]
+    fn the_server_runs_inside_the_app_restarts_and_stops() {
+        let _env = paths::TEST_ENV.lock().unwrap_or_else(PoisonError::into_inner);
+        let home = std::env::temp_dir().join(format!("relay-desktop-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let (viewer, admin) = (free_port(), free_port());
+        let config = home.join("config.json");
+        std::fs::write(&config, format!(r#"{{"host":"127.0.0.1","admin_host":"127.0.0.1","port":{viewer},"admin_port":{admin}}}"#)).unwrap();
+        std::env::set_var("RELAY_HOME", &home);
+        std::env::set_var("RELAY_ANNOUNCE", "0");
+        std::env::set_var("RELAY_KEY_STORE", "file");
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let app = app_dir(None);
+        let path = config.clone();
+        let backend = spawn(move || Launch { config_path: path.clone(), app_dir: app.clone(), upstream: None, token: None, version: "test".into(), features: Features::ALL });
+        let up = until(&backend, "running", |s| s.status == Status::Running);
+        let info = up.info.unwrap();
+        assert_eq!((info.viewer_port, info.admin_port), (viewer, admin));
+        assert_eq!(info.fingerprint, *backend.pins.fingerprint.read().unwrap());
+        assert!(!info.fingerprint.is_empty());
+
+        backend.restart();
+        until(&backend, "restarting", |s| s.status == Status::Starting);
+        until(&backend, "running again", |s| s.status == Status::Running);
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(backend.quit());
+        assert_eq!(backend.snapshot().status, Status::Stopped);
+        std::net::TcpListener::bind(("127.0.0.1", viewer)).expect("the viewer port is free again");
+        std::net::TcpListener::bind(("127.0.0.1", admin)).expect("the panel port is free again");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
