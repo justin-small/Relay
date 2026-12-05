@@ -64,6 +64,8 @@ pub(crate) enum InCmd {
 pub struct InputShared {
     pub frames_in: AtomicU64,
     pub dropped: Arc<AtomicU64>,
+    /// The largest block this input has delivered, in 48 kHz frames: what its lanes must be able to ride out.
+    pub block: Arc<AtomicU64>,
 }
 
 pub(crate) struct InputCore {
@@ -114,7 +116,10 @@ impl InputCore {
         self.drain();
         let ch = self.channels;
         let data = &data[..data.len() - data.len() % ch];
-        self.shared.frames_in.fetch_add((data.len() / ch) as u64, Relaxed);
+        let frames = (data.len() / ch) as u64;
+        self.shared.frames_in.fetch_add(frames, Relaxed);
+        // Before the audio goes out, so a consumer never sees the block without knowing its size.
+        self.shared.block.fetch_max(frames * u64::from(LANE_RATE) / u64::from(self.rate.max(1)), Relaxed);
         let Self { rs, taps, mono, .. } = self;
         match rs {
             None => distribute(taps, mono, ch, data),

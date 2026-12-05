@@ -251,6 +251,38 @@ fn a_missing_device_waits_and_is_found_later() {
 }
 
 // -- external inputs and pull outputs -------------------------------------------------------------------------
+/// A 30 fps camera sends its sound 1600 frames (33 ms) at a time, more than the 30 ms a 60 ms output holds, and the
+/// chunks arrive up to 10 ms late under load (issue 780). The lane has to hold a chunk and a half instead.
+#[test]
+fn an_input_with_big_late_blocks_does_not_starve_its_lanes() {
+    let r = rig();
+    let lane = lane(1, "ndi", "cam", ChannelSel::Index(0));
+    let id = input_id("ndi", &lane.device);
+    let out = OutputSpec { id: "send".into(), name: "".into(), output: "net".into(), device: None, channels: 1, latency_ms: 60 };
+    r.eng
+        .apply(&Config { enabled: true, lanes: vec![lane], outputs: vec![out], matrix: vec![cell(1, "send", 1, 0.0)] })
+        .unwrap();
+    let block = vec![0.4f32; 1600];
+    let late = [0, 9, 2, 10, 0, 7, 1, 10, 3, 0]; // milliseconds
+    let (mut sent, mut last) = (0usize, Vec::new());
+    for ms in 0..30_000usize {
+        if ms >= sent * 100 / 3 + late[sent % late.len()] {
+            r.eng.push(&id, &block, 1, 48_000).unwrap();
+            sent += 1;
+        }
+        if ms % 5 == 4 {
+            last = r.eng.pull("send", 240).unwrap();
+        }
+        if ms % 1000 == 999 {
+            r.eng.supervise();
+        }
+    }
+    let o = &r.eng.status().outputs[0];
+    assert_eq!((o.underruns, o.resyncs), (0, 0), "fill {} ms", o.queued_ms);
+    assert!(near(last[100], 0.4, 1e-3));
+    assert!(o.queued_ms > 40.0 && o.queued_ms < 70.0, "a chunk and a half, no more: {} ms", o.queued_ms);
+}
+
 #[test]
 fn pushed_audio_reaches_a_device_output_through_a_lane() {
     let r = rig();

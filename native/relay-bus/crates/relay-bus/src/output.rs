@@ -50,6 +50,17 @@ pub(crate) fn target_frames(latency_ms: u32) -> usize {
     (latency_ms as usize * LANE_RATE as usize / 1000 / 2).max(3 * CHUNK)
 }
 
+/// An input's large blocks raise a lane's target to a block and a half, up to this (100 ms). A network source
+/// sends a video frame's worth of sound at once (33 ms at 30 fps), and late: less than that starves the lane.
+const BLOCK_TARGET_MAX: usize = LANE_RATE as usize / 10;
+
+/// Where a lane is held and the fill past which it skips ahead, for an input that delivers `block` frames at once.
+fn lane_levels(base: usize, block: usize) -> (usize, usize) {
+    let target = base.max((block.saturating_add(block / 2)).min(BLOCK_TARGET_MAX));
+    // Past `high` the reader must have stalled; skip ahead rather than play old audio late.
+    (target, target + (2 * target).max(LANE_RATE as usize / 10))
+}
+
 /// Shared with the engine so `status()` can read what the realtime side measured, and so the numbers survive an
 /// output being re-opened.
 #[derive(Debug)]
@@ -104,6 +115,9 @@ pub(crate) struct LaneRx {
     /// Read position in `inbuf`, in [1, 2) between blocks.
     pos: f64,
     phase: Phase,
+    /// What the output's latency asks for; `target` is higher when the input's blocks need it.
+    base: usize,
+    block: Arc<AtomicU64>,
     target: usize,
     high: usize,
     ema: f32,
@@ -125,7 +139,8 @@ pub(crate) enum Pulled {
 impl LaneRx {
     /// `seed_drift` is the output's learned drift so far (see `OutputShared::drift`): a lane added to a running
     /// output starts near where the others settled instead of at 1.0.
-    pub fn new(rx: Consumer<f32>, target: usize, seed_drift: f32) -> Self {
+    pub fn new(rx: Consumer<f32>, base: usize, seed_drift: f32, block: Arc<AtomicU64>) -> Self {
+        let (target, high) = lane_levels(base, block.load(Relaxed) as usize);
         let inbuf = vec![0.0; 4 + CHUNK + CHUNK / 32 + 8];
         let dt = CHUNK as f32 / LANE_RATE as f32;
         let integral = (1.0 - seed_drift).clamp(-MAX_TRIM, MAX_TRIM);
@@ -134,9 +149,10 @@ impl LaneRx {
             inbuf,
             pos: 1.0,
             phase: Phase::Priming,
+            base,
+            block,
             target,
-            // Past this the reader must have stalled; skip ahead rather than play old audio late.
-            high: target + (2 * target).max(LANE_RATE as usize / 10),
+            high,
             ema: target as f32,
             alpha: 1.0 - (-dt / FILL_TAU_S).exp(),
             integral,
@@ -173,6 +189,7 @@ impl LaneRx {
     /// Produce CHUNK frames of this lane into `out` (48 kHz, paced by the caller's clock).
     pub fn pull(&mut self, out: &mut [f32], g: &Glitches, sh: &OutputShared) -> Pulled {
         let mut slots = self.rx.slots();
+        (self.target, self.high) = lane_levels(self.base, self.block.load(Relaxed) as usize);
         if self.phase == Phase::Priming {
             if slots < self.target {
                 return Pulled::Silent;

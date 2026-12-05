@@ -813,14 +813,15 @@ impl Inner {
     /// Build a ring for one consumer, put its producer end in the input's tap and its consumer end where it reads.
     fn make_wire(&mut self, n: usize, key: &str, gen: u64, who: Who, who_gen: u64) -> Option<Wire> {
         let id = self.take_id();
-        let input_dropped = self.inputs.get(key)?.shared.dropped.clone();
+        let shared = &self.inputs.get(key)?.shared;
+        let (input_dropped, block) = (shared.dropped.clone(), shared.block.clone());
         match &who {
             Who::Output(oid) => {
                 let o = self.outputs.get(oid)?;
                 let cmd = o.cmd.as_ref()?;
                 let (tx, rx) = new_ring(RING_FRAMES);
                 let sink = Sink { id, tx, input_dropped, own_dropped: o.shared.dropped.clone(), glitches: self.glitches.clone() };
-                let lane_rx = LaneRx::new(rx, target_frames(o.spec.latency_ms), o.shared.drift.get());
+                let lane_rx = LaneRx::new(rx, target_frames(o.spec.latency_ms), o.shared.drift.get(), block);
                 // Consumer end first, so the ring is never fed with nobody to read it.
                 cmd.send(OutCmd::SetLane(n, Some(Box::new(lane_rx))), &self.glitches).ok()?;
                 if !self.send_in(key, gen, InCmd::AddSink(n, Box::new(sink))) {

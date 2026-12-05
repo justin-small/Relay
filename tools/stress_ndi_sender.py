@@ -33,9 +33,10 @@ def main() -> int:
     w, h = (int(x) for x in args.size.lower().split("x"))
 
     import relay_ndi
-    from app.modules.ndi import runtime
-    if runtime.load() is None:        # finds and loads the NDI runtime the way Relay does
-        print("no NDI runtime: " + runtime.reason(), file=sys.stderr)
+    try:
+        relay_ndi.library()           # finds the NDI runtime the way Relay does (NDI_RUNTIME_DIR_V6 first)
+    except OSError as e:
+        print(f"no NDI runtime: {e}", file=sys.stderr)
         return 2
     sender = relay_ndi.Sender(args.name, w, h, args.fps, "BGRA")
 

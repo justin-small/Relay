@@ -38,6 +38,19 @@
     return el('div', '', UI.pill(st[1], st[0]), s && s.error ? el('div', 'note err', s.error) : null);
   }
 
+  // An output that keeps running while its underrun count climbs is dropping sound, which its state does not say (#780).
+  const dropping = {};   // output id -> when its count last rose
+  function noteUnderruns(was, now) {
+    const before = {}; ((was && was.outputs) || []).forEach(function (o) { before[o.id] = o.underruns; });
+    ((now && now.outputs) || []).forEach(function (o) { if (o.underruns > before[o.id]) dropping[o.id] = Date.now(); });
+  }
+  function outState(s) {
+    if (s && s.state === 'open' && Date.now() - dropping[s.id] < 10000) {
+      return el('div', '', UI.pill('Dropping out', 'warn'), el('div', 'note', s.underruns + ' underruns so far. A higher latency may help.'));
+    }
+    return state(s);
+  }
+
   // ---- lanes
   function inputDevices(source) {
     return source === 'portaudio' ? (info.input_devices || []).map(function (d) { return [d.label, d.label]; }) : null;
@@ -92,7 +105,7 @@
           : text('Device for ' + who, o.device, 200, function (v) { o.device = v || null; })],
         ['Channels', number('Channels of ' + who, o.channels, 1, MAX_LANES, function (v) { o.channels = v; })],
         ['Latency (ms)', number('Latency in ms of ' + who, o.latency_ms, 20, 500, function (v) { o.latency_ms = v; })],
-        ['State', state(live[o.id])],
+        ['State', outState(live[o.id])],
         [null, UI.button('Remove', function () { draft.outputs.splice(k, 1); drawOuts(); }, 'sm quiet')]]));
     });
   }
@@ -137,6 +150,7 @@
     if (page.hidden || document.hidden || !info) return;
     try {
       const next = await request('GET', '/api/admin/audiobus');
+      noteUnderruns(info.status, next.status);
       info.status = next.status; info.setup = next.setup; drawState();
       const a = document.activeElement;
       if (!(a && page.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT'))) { drawLanes(); drawOuts(); }
