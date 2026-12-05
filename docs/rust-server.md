@@ -456,7 +456,8 @@ and the state of both is POSTed back so the Audio bus page shows it. The door an
 
 - The remote intercom (`app/modules/intercom_remote`) links its mixer to `audiobus.bus.engine`, a `relay_bus.Bus` in the same process.
   With the server owning the engine it has no such object; that follows when the intercom moves (#662).
-- The status feed (`status.rs`) is mounted with `--rust-captions` (#659); its `sound=1` meters (`Show::sound`) are not implemented here yet.
+- The status feed (`status.rs`) is mounted with `--rust-captions` (#659); its `sound=1` meters (`Show::sound`) are the bus's
+  `Metering::public`, which needs `--rust-audio`.
 - A new database made by the Rust server has no channels or routes tables (they are the Python migrations 0014 and 0015), so with
   `--rust-audio` the server says so and leaves the routes to the app, as it does for accounts (#655).
 - PortAudio device labels ("Core Audio: Name") are mapped to cpal names by the part after the first `: ` and otherwise passed through;
