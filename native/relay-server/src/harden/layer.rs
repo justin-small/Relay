@@ -185,7 +185,7 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
         Some(r) => r,
         None => {
             let resp = next.run(req).await;
-            // A body cut off mid-stream leaves the route with an error of its own (a 400, or a 502 from the app behind). The
+            // A body cut off mid-stream leaves the route with an error of its own (a 400). The
             // client is told what really happened.
             let resp = match cut.load(Ordering::Relaxed) {
                 CUT_LARGE => refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."),
@@ -200,7 +200,8 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
     };
 
     set_if_absent(&mut resp, "x-content-type-options", "nosniff");
-    set_if_absent(&mut resp, "referrer-policy", "no-referrer");
+    // Not "no-referrer": with it a browser sends `Origin: null` on a form post, and the Origin check refuses the sign-in forms.
+    set_if_absent(&mut resp, "referrer-policy", "same-origin");
     set_if_absent(&mut resp, "x-frame-options", "SAMEORIGIN");
     set_if_absent(&mut resp, "permissions-policy", crate::gate::permissions_policy_for(&path));
     if limits.csp && is_read && !resp.headers().contains_key("content-security-policy") {

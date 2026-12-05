@@ -1,8 +1,8 @@
 //! The Schedules page's routes (#723): `app/main.py`'s `/api/admin/schedules` (list, create, change, delete), with the checks of
 //! `relay_core::schedules` and the sentences of `app/schedules.py`. A change is saved to config.json and the scheduler looks again at once.
 //!
-//! "Used by" is asked of everything that can pick a schedule: the engine and the boards (read here from the settings), each Rust module
-//! that offers `schedules.used.<module>`, and the app, for the modules that are still its own (`/api/internal/schedules/used`).
+//! "Used by" is asked of everything that can pick a schedule: the engine and the boards (read here from the settings), and each module
+//! that offers `schedules.used.<module>`.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead), as in captions.rs.
 #![allow(clippy::result_large_err)]
@@ -44,11 +44,6 @@ pub async fn used_by(api: &Api, cfg: &Value, sid: &str) -> Vec<Value> {
         offers.sort_by(|a, b| a.0.cmp(&b.0));
         for (_, offer) in offers {
             out.extend((offer.0)(want.clone()).await);
-        }
-    }
-    if let Some(app) = &api.app {
-        if let Ok(Value::Array(theirs)) = app.post("/api/internal/schedules/used", &json!({"ref": want})).await {
-            out.extend(theirs);
         }
     }
     let mut seen = Vec::new();

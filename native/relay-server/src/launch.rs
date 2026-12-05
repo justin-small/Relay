@@ -16,15 +16,13 @@ pub struct Launch {
     pub config_path: PathBuf,
     /// The folder holding `static/`, `templates/` and `modules/`; `config.example.json` and `blocklist.txt` are beside it.
     pub app_dir: PathBuf,
-    pub upstream: Option<String>,
-    pub token: Option<String>,
     pub version: String,
 }
 
 impl Launch {
     /// A server on its own, with this machine's config.
     pub fn standalone(app_dir: PathBuf, version: String) -> Self {
-        Self { config_path: paths::config_path(), app_dir, upstream: None, token: None, version }
+        Self { config_path: paths::config_path(), app_dir, version }
     }
 }
 
@@ -98,16 +96,11 @@ pub async fn start(launch: Launch) -> Result<Running, String> {
     let options = Options {
         config_path: path,
         app_dir: launch.app_dir,
-        upstream: launch.upstream,
-        token: launch.token,
         version: launch.version,
         install_name: announce::install_name(),
         announce: announce::enabled(),
         tick: TICK,
-        rust_audio: true,
-        rust_captions: true,
-        rust_show: true,
-        rust_phones: true,
+        audio: true,
     };
     let app = App::start(options, Arc::clone(&registry), host, shutdown.clone()).await?;
     viewer_port.set(app.viewer_port());

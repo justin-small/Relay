@@ -327,7 +327,10 @@ impl Registry {
     /// A module with no page the user may see adds nothing, so a sidebar entry exists only for someone who may open it.
     pub fn admin_view(&self, can: &dyn Fn(&str) -> bool) -> AdminView {
         let mut view = AdminView::default();
-        for module in &self.modules {
+        // By module id, whatever order they were registered in: the sidebar within a heading, the tabs, the scripts and the styles.
+        let mut modules: Vec<_> = self.modules.iter().collect();
+        modules.sort_by_key(|module| module.manifest().id);
+        for module in modules {
             let m = module.manifest();
             if !self.enabled(m.id) {
                 continue;

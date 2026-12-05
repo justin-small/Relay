@@ -53,7 +53,7 @@ fn registry(name: &str, config: &Value) -> (Arc<Registry>, std::path::PathBuf) {
 #[tokio::test]
 async fn a_running_modules_status_pills_and_health_reach_the_status_and_nothing_does_before_or_after() {
     let (registry, dir) = registry("status", &json!({}));
-    let outside = relay_server::captions::AppOutside::new(None, None, Some(Arc::clone(&registry)));
+    let outside = relay_server::captions::ServerOutside::new(None, Some(Arc::clone(&registry)));
     assert_eq!((outside.pills(), outside.module_status().len()), (json!([]), 0), "not running yet");
     registry.set_enabled("fake", true).await.unwrap();
     assert_eq!(outside.pills(), json!([{"id": "fake", "text": "REC", "href": "#fake"}]));
@@ -77,26 +77,11 @@ async fn an_unplugged_port_leads_the_health_sentence_by_the_name_relay_db_has_fo
 }
 
 #[tokio::test]
-async fn the_rust_modules_pills_and_health_replace_the_apps_own() {
-    let app = axum::Router::new().route("/api/internal/captions/outside", axum::routing::get(|| async {
-        axum::Json(json!({"pills": [{"id": "fake", "text": "from the app"}, {"id": "other", "text": "kept"}], "module_health": {"other": "warn"}}))
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let (registry, dir) = registry("overlay", &json!({}));
+async fn module_health_reaches_the_status_and_is_kept_for_a_few_seconds() {
+    let (registry, dir) = registry("health", &json!({}));
     registry.set_enabled("fake", true).await.unwrap();
-    let outside = relay_server::captions::AppOutside::new(Some(relay_server::pyapp::PyApp::new(&base, "t")), None, Some(Arc::clone(&registry)));
-    outside.watch(Shutdown::new());
-    tokio::time::timeout(std::time::Duration::from_secs(4), async {
-        while outside.pills().as_array().map_or(0, Vec::len) < 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the app answers");
-    assert_eq!(outside.pills(), json!([{"id": "other", "text": "kept"}, {"id": "fake", "text": "REC", "href": "#fake"}]));
-    assert_eq!(outside.module_health(), json!({"other": "warn", "fake": "ok"}));
+    let outside = relay_server::captions::ServerOutside::new(None, Some(Arc::clone(&registry)));
+    assert_eq!(outside.module_health(), json!({"fake": "ok"}));
     registry.set_enabled("fake", false).await.unwrap();
     assert_eq!(outside.module_health()["fake"], "ok", "health is kept for a few seconds");
     let _ = std::fs::remove_dir_all(dir);

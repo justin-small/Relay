@@ -2,16 +2,15 @@
 //! `/api/admin/target/{t}`, `/api/targets`, `/api/admin/recordings*`, the caption feeds `/stream` and the admin status stream, on
 //! `relay-captions`. The rules and the fixed sentences are the Python routes' own.
 //!
-//! The room's audio comes from a lane of the Rust audio bus (a tap read at 24 kHz). What an app behind the server adds to the pages (the top-bar
-//! pills, each module's health, the stream-watching modules) is asked of the app once a second; `stream.started` and `stream.stopped` are
-//! told to it. The schedule that starts and stops the stream is this server's own (`scheduler.rs`, #723), and the app's stands down.
+//! The room's audio comes from a lane of the audio bus (a tap read at 24 kHz). The modules add their top-bar pills, health and
+//! status to the pages and hear `stream.started` and `stream.stopped`. `scheduler.rs` (#723) starts and stops the stream on time.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -35,9 +34,8 @@ use relay_core::Net;
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Shared};
-use crate::forward::{Conn, Upstream};
-use crate::pyapp::PyApp;
 use crate::scheduler::Scheduler;
+use crate::serve::Conn;
 use crate::show;
 use crate::status::Show;
 use crate::streams::Streams;
@@ -242,16 +240,13 @@ impl Capture for TapCapture {
     }
 }
 
-/// What the Python app's modules add to the pages (the top-bar pills, each module's health, the stream-watching modules), asked of the
-/// app now and then and kept, so a status never waits on it; the schedule, which is this server's; and `stream.started` told to the app.
-pub struct AppOutside {
-    app: Option<Arc<PyApp>>,
-    cache: RwLock<Value>,
+/// What the rest of the server adds to the captions' status: the modules' top-bar pills, health and status, and the schedule.
+pub struct ServerOutside {
     /// The scheduler that starts and stops the stream, once it is made (it needs the engine this is a part of).
     scheduler: OnceLock<Arc<Scheduler>>,
-    /// The Rust modules, which add their own part (the Planning Center service feeds) over the app's.
+    /// What modules offer one another (the Planning Center service feeds, the ProPresenter feeds).
     host: Option<relay_core::Host>,
-    /// The modules in this server: their pills, health and status go over the app's.
+    /// The modules: their pills, health and status.
     registry: Option<Arc<relay_core::Registry>>,
     /// Their health, kept for `HEALTH_FOR` because the status it rides on is built on every change.
     health: Mutex<Option<(Instant, Map<String, Value>)>>,
@@ -259,60 +254,29 @@ pub struct AppOutside {
 
 const HEALTH_FOR: Duration = Duration::from_secs(5);
 
-impl AppOutside {
-    pub fn new(app: Option<Arc<PyApp>>, host: Option<relay_core::Host>, registry: Option<Arc<relay_core::Registry>>) -> Arc<Self> {
-        Arc::new(Self { app, cache: RwLock::new(json!({})), scheduler: OnceLock::new(), host, registry, health: Mutex::default() })
+impl ServerOutside {
+    pub fn new(host: Option<relay_core::Host>, registry: Option<Arc<relay_core::Registry>>) -> Arc<Self> {
+        Arc::new(Self { scheduler: OnceLock::new(), host, registry, health: Mutex::default() })
     }
 
     /// Show this scheduler's status as the schedule.
     pub fn set_scheduler(&self, scheduler: Arc<Scheduler>) {
         let _ = self.scheduler.set(scheduler);
     }
-
-    /// Read the app's answer once a second, until `shutdown`.
-    pub fn watch(self: &Arc<Self>, shutdown: relay_core::Shutdown) {
-        let Some(app) = self.app.clone() else { return };
-        let me = Arc::clone(self);
-        tokio::spawn(async move {
-            loop {
-                if let Ok(v) = app.get("/api/internal/captions/outside").await {
-                    *me.cache.write().unwrap_or_else(|e| e.into_inner()) = v;
-                }
-                tokio::select! {
-                    () = shutdown.wait() => break,
-                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
-                }
-            }
-        });
-    }
-
-    fn part(&self, key: &str, empty: Value) -> Value {
-        self.cache.read().unwrap_or_else(|e| e.into_inner()).get(key).cloned().unwrap_or(empty)
-    }
 }
 
-impl Outside for AppOutside {
+impl Outside for ServerOutside {
     fn schedule_status(&self) -> Value {
         self.scheduler.get().map_or_else(|| json!({}), |s| s.status())
     }
     fn streams(&self) -> Value {
-        self.part("streams", json!([]))
+        json!([])
     }
     fn pills(&self) -> Value {
-        let mut out = match self.part("pills", json!([])) {
-            Value::Array(a) => a,
-            _ => Vec::new(),
-        };
-        let ours = self.registry.as_ref().map(|r| r.pills()).unwrap_or_default();
-        out.retain(|p| !ours.iter().any(|o| o["id"] == p["id"]));
-        out.extend(ours);
-        Value::Array(out)
+        Value::Array(self.registry.as_ref().map(|r| r.pills()).unwrap_or_default())
     }
     fn module_health(&self) -> Value {
-        let mut out = match self.part("module_health", json!({})) {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        };
+        let mut out = Map::new();
         if let Some(registry) = &self.registry {
             let mut kept = self.health.lock().unwrap_or_else(|e| e.into_inner());
             if kept.as_ref().is_none_or(|(at, _)| at.elapsed() >= HEALTH_FOR) {
@@ -323,14 +287,11 @@ impl Outside for AppOutside {
         Value::Object(out)
     }
     fn module_status(&self) -> Map<String, Value> {
-        let mut out = match self.part("module_status", json!({})) {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        };
+        let mut out = Map::new();
         if let Some(registry) = &self.registry {
             out.extend(registry.status());
         }
-        // The service feeds a panel can pick, from the Rust Planning Center while it is on (`plan.feed.offered`).
+        // The service feeds a panel can pick, from Planning Center while it is on (`plan.feed.offered`).
         if let Some(plan) = self.host.as_ref().and_then(|h| h.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN)) {
             out.insert("service".to_owned(), Value::Array((plan.offered)()));
         }
@@ -341,17 +302,10 @@ impl Outside for AppOutside {
         out
     }
     fn announce(&self, event: &str) {
-        // The Rust modules that follow Start and Stop hear it here; the app's are told below.
+        // The modules that follow Start and Stop.
         if let Some(host) = &self.host {
             host.announce(event, "");
         }
-        let (Some(app), Ok(handle)) = (self.app.clone(), tokio::runtime::Handle::try_current()) else { return };
-        let event = event.to_owned();
-        handle.spawn(async move {
-            if let Err(e) = app.post("/api/internal/stream/announce", &json!({"event": event})).await {
-                tracing::warn!("the app was not told {event}: {e}");
-            }
-        });
     }
 }
 
@@ -409,8 +363,6 @@ pub struct CaptionsApi {
     pub registry: Option<Arc<relay_core::Registry>>,
     pub streams: Arc<Streams>,
     pub settings: Arc<ConfigSettings>,
-    /// The app behind the server: woken when the time zone changes, and asked for the modules' own view of the settings.
-    pub app: Option<Arc<PyApp>>,
     /// Vercel's model list, for the AI models page.
     pub catalogue: Catalogue,
     pub fetch: Arc<dyn Get>,
@@ -418,14 +370,12 @@ pub struct CaptionsApi {
 
 pub type Api = Arc<CaptionsApi>;
 
-/// What it takes to start: the accounts, the bus, the config, the app behind the server and the (optional) alerts and panels.
+/// What it takes to start: the accounts, the bus, the config and the (optional) alerts and panels.
 pub struct Start {
     pub acc: Shared,
     pub bus: Arc<AudioBus>,
     pub config: Arc<relay_config::Settings>,
     pub state_dir: PathBuf,
-    pub app: Option<Arc<PyApp>>,
-    pub upstream: Option<Arc<Upstream>>,
     pub show: Option<show::Api>,
     pub sound: Option<Arc<relay_audio::metering::Metering>>,
     pub net: Net,
@@ -439,10 +389,8 @@ pub struct Start {
 
 pub fn start(s: Start) -> Api {
     let settings = Arc::new(ConfigSettings::new(Arc::clone(&s.config), s.state_dir));
-    let app = s.app.clone();
     let fetch: Arc<dyn Get> = Arc::new(Https::new(s.net.clone()));
-    let outside = AppOutside::new(s.app, s.host.clone(), s.registry.clone());
-    outside.watch(s.shutdown.clone());
+    let outside = ServerOutside::new(s.host.clone(), s.registry.clone());
     let captions = Captions::new(Parts {
         hub: Arc::clone(&s.hub),
         settings: settings.clone(),
@@ -464,7 +412,7 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, upstream: s.upstream, shutdown: s.shutdown, registry: s.registry, app, host: s.host.clone(), fetch });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host.clone(), fetch });
     outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
@@ -483,10 +431,8 @@ pub struct Assemble {
     pub settings: Arc<ConfigSettings>,
     pub show: Option<show::Api>,
     pub sound: Option<Arc<relay_audio::metering::Metering>>,
-    pub upstream: Option<Arc<Upstream>>,
     pub shutdown: relay_core::Shutdown,
     pub registry: Option<Arc<relay_core::Registry>>,
-    pub app: Option<Arc<PyApp>>,
     /// The modules' host: the Planning Center service times a schedule may add come from it.
     pub host: Option<relay_core::Host>,
     /// Where the model list is read from.
@@ -499,7 +445,7 @@ pub fn assemble(a: Assemble) -> Api {
     captions.attach();
     let view: Arc<dyn Show> = Arc::new(CaptionsShow { captions: Arc::clone(&captions), show: a.show.clone(), sound: a.sound.clone() });
     let acc = Arc::clone(&a.acc);
-    let streams = Streams::new(a.hub, view, a.config, a.shutdown.clone()).with_upstream(a.upstream).guarded(move |headers, conn| {
+    let streams = Streams::new(a.hub, view, a.config, a.shutdown.clone()).guarded(move |headers, conn| {
         let acc = Arc::clone(&acc);
         async move { acc.caller(&headers, conn, Some("session.view")).await.map(|_| ()) }
     });
@@ -522,7 +468,7 @@ pub fn assemble(a: Assemble) -> Api {
     scheduler.attach(&captions);
     scheduler.run(a.shutdown.clone());
     watch_blocklist(&captions, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, app: a.app, catalogue: Catalogue::default(), fetch: a.fetch })
+    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), fetch: a.fetch })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.

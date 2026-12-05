@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::Hardening;
 use crate::accounts::Shared;
-use crate::forward::Conn;
+use crate::serve::Conn;
 
 /// How many recent refusals the page lists.
 const RECENT: usize = 100;

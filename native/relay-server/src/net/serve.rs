@@ -8,23 +8,27 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, RwLock};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
-use axum::Router;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde_json::json;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
-use crate::forward::{self, Conn, Upstream};
 use crate::gate::{gate, GateState, Kind, Prefixes};
 use crate::harden::layer::{guard, GuardState};
 use crate::harden::{Hardening, Limits, Why};
@@ -34,6 +38,19 @@ use crate::netroute::{self, Policy, Resolved};
 
 /// How long a client may take to finish the TLS handshake.
 const HANDSHAKE: Duration = Duration::from_secs(10);
+
+/// Set on every request by the listener: who connected, to which port, and whether over TLS.
+#[derive(Clone, Copy, Debug)]
+pub struct Conn {
+    pub peer: SocketAddr,
+    pub local_port: u16,
+    pub secure: bool,
+}
+
+/// What answers a path nothing serves.
+pub fn nothing_here() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"detail": "Not found"}))).into_response()
+}
 
 /// What the machine's network looks like right now: the saved routes and the ports.
 #[derive(Clone, Debug)]
@@ -93,23 +110,49 @@ struct Group {
 
 pub struct Server {
     routes: Router,
-    upstream: Option<Arc<Upstream>>,
     prefixes: Arc<RwLock<Prefixes>>,
     tls: Mutex<Option<Arc<rustls::ServerConfig>>>,
     groups: Mutex<Vec<Group>>,
     hard: Arc<Hardening>,
+    accepting: OnceLock<Option<Acceptor>>,
+}
+
+/// A runtime on a thread of its own that only accepts. macOS holds at most 128 connections waiting to be accepted whatever
+/// `listen` asks for, and resets the rest; an accept loop that waits its turn among the connections' tasks falls behind.
+struct Acceptor {
+    handle: Handle,
+    /// Dropping it ends the thread, and with it the accept loops.
+    _stop: oneshot::Sender<()>,
+}
+
+impl Acceptor {
+    fn start() -> Option<Self> {
+        let (ready, started) = std::sync::mpsc::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        // Built on its own thread: a runtime may not be dropped inside another one, which a failure here would otherwise do.
+        std::thread::Builder::new()
+            .name("relay-accept".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build() else { return };
+                if ready.send(rt.handle().clone()).is_ok() {
+                    let _ = rt.block_on(stopped);
+                }
+            })
+            .ok()?;
+        Some(Self { handle: started.recv().ok()?, _stop: stop })
+    }
 }
 
 impl Server {
-    /// `routes` are the routes the server serves itself; what they do not answer goes to `upstream`, or is a 404 without one.
-    pub fn new(routes: Router, upstream: Option<Arc<Upstream>>) -> Self {
+    /// `routes` are the routes served; anything else is a 404.
+    pub fn new(routes: Router) -> Self {
         Self {
             routes,
-            upstream,
             prefixes: Arc::new(RwLock::new(Prefixes::default())),
             tls: Mutex::new(None),
             groups: Mutex::new(Vec::new()),
             hard: Hardening::new(Limits::default()),
+            accepting: OnceLock::new(),
         }
     }
 
@@ -140,17 +183,7 @@ impl Server {
     }
 
     fn router(&self, kind: &Kind) -> Router {
-        let routes = self.routes.clone();
-        let routes = match &self.upstream {
-            Some(up) => {
-                let up = Arc::clone(up);
-                routes.fallback(move |req: Request| {
-                    let up = Arc::clone(&up);
-                    async move { up.forward(req).await }
-                })
-            }
-            None => routes.fallback(|| async { forward::nothing_here() }),
-        };
+        let routes = self.routes.clone().fallback(|| async { nothing_here() });
         // The gate is inside, so the request layer sees every request first and puts its headers on the gate's 404 too.
         routes
             .layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate))
@@ -158,14 +191,20 @@ impl Server {
     }
 
     fn serve(&self, spec: &Spec, sock: std::net::TcpListener, port: u16) -> Result<JoinHandle<()>, String> {
-        let listener = TcpListener::from_std(sock).map_err(|_| "A listening socket could not be used.".to_owned())?;
+        // Connections are served on this runtime; the listener lives on the accepting one, or here if that could not start.
+        let serving = Handle::current();
+        let accepting = self.accepting.get_or_init(Acceptor::start).as_ref().map_or_else(|| serving.clone(), |a| a.handle.clone());
+        let listener = {
+            let _on = accepting.enter();
+            TcpListener::from_std(sock).map_err(|_| "A listening socket could not be used.".to_owned())?
+        };
         let acceptor = if spec.secure {
             let cfg = self.tls.lock().ok().and_then(|t| t.clone()).ok_or("The panel has no certificate yet.")?;
             Some(TlsAcceptor::from(cfg))
         } else {
             None
         };
-        Ok(tokio::spawn(accept_loop(listener, self.router(&spec.kind), acceptor, port, Arc::clone(&self.hard))))
+        Ok(accepting.spawn(accept_loop(listener, self.router(&spec.kind), acceptor, port, Arc::clone(&self.hard), serving)))
     }
 
     /// Open every socket of a listener. An error is a plain sentence; nothing is left open then.
@@ -279,7 +318,14 @@ impl Server {
 #[derive(Clone, Copy, Debug)]
 pub struct LocalIp(pub std::net::IpAddr);
 
-async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAcceptor>, local_port: u16, hard: Arc<Hardening>) {
+async fn accept_loop(
+    listener: TcpListener,
+    router: Router,
+    tls: Option<TlsAcceptor>,
+    local_port: u16,
+    hard: Arc<Hardening>,
+    serving: Handle,
+) {
     loop {
         let (sock, peer) = match listener.accept().await {
             Ok(pair) => pair,
@@ -298,9 +344,12 @@ async fn accept_loop(listener: TcpListener, router: Router, tls: Option<TlsAccep
             continue;
         };
         let _ = sock.set_nodelay(true);
+        // Taken off this runtime's poller, so that the serving one drives the connection.
+        let Ok(sock) = sock.into_std() else { continue };
         let (router, tls, hard) = (router.clone(), tls.clone(), Arc::clone(&hard));
-        tokio::spawn(async move {
+        serving.spawn(async move {
             let _permit = permit;
+            let Ok(sock) = TcpStream::from_std(sock) else { return };
             let conn = Conn { peer, local_port, secure: tls.is_some() };
             let router = match sock.local_addr() {
                 Ok(here) => router.layer(axum::Extension(LocalIp(here.ip()))),

@@ -13,8 +13,8 @@ use http_body_util::BodyExt;
 use relay_auth::{Auth, Cost, NewUser};
 use relay_config::{SecretBox, Settings, Store};
 use relay_server::accounts::{first_run_routes, routes, setupcode, Accounts, FirstRun, Shared};
-use relay_server::forward::Conn;
 use relay_server::pages::Pages;
+use relay_server::serve::Conn;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

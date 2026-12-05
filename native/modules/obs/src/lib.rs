@@ -170,7 +170,7 @@ impl Module for Obs {
                     })
                 }))),
             );
-            // The computers it controls, for the network map (`gear.obs`).
+            // The computers it controls, for the network map, and their scenes as video channels (`gear.obs`).
             let service = Arc::clone(&c.service);
             host.provide(
                 MANIFEST.id,
@@ -188,7 +188,7 @@ impl Module for Obs {
                             Some(d)
                         })
                         .collect();
-                    Some(serde_json::json!({ "devices": devices }))
+                    Some(serde_json::json!({ "devices": devices, "channels": service.channel_groups() }))
                 }))),
             );
             // Relay's Start and Stop: each computer begins, and later ends, what it is set to begin with them.

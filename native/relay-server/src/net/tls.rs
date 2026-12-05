@@ -41,6 +41,21 @@ pub fn cert_dir() -> PathBuf {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct CertReport {
+    pub fingerprint: String,
+    pub names: Vec<String>,
+    pub expires: String,
+    pub changed: Option<ChangedReport>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct ChangedReport {
+    pub from: String,
+    pub to: String,
+    pub at: String,
+}
+
 /// The names the certificate must carry: what an operator could type into a browser.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
@@ -314,13 +329,13 @@ impl Panel {
         &self.info.fingerprint
     }
 
-    /// What the app behind this server is told about the certificate.
-    pub fn report(&self) -> crate::front::CertReport {
-        crate::front::CertReport {
+    /// What the admin page shows about the certificate.
+    pub fn report(&self) -> CertReport {
+        CertReport {
             fingerprint: self.info.fingerprint.clone(),
             names: self.info.dns.iter().chain(self.info.ips.iter()).cloned().collect(),
             expires: self.info.not_after.clone(),
-            changed: self.changed.as_ref().map(|c| crate::front::ChangedReport { from: c.from.clone(), to: c.to.clone(), at: c.at.clone() }),
+            changed: self.changed.as_ref().map(|c| ChangedReport { from: c.from.clone(), to: c.to.clone(), at: c.at.clone() }),
         }
     }
 

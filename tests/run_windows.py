@@ -20,8 +20,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Test-only packages, as tests.yml installs them for the Windows job.
-TEST_PACKAGES = "httpx2==2.13.1"
+# Packages for the tests beyond requirements.txt.
+TEST_PACKAGES = ""
 
 REMOTE = r"""
 $ErrorActionPreference = 'Stop'

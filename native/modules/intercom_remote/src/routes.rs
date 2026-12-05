@@ -159,7 +159,8 @@ async fn socket(State(c): State<Ctx>, parts: Parts, ws: WebSocketUpgrade) -> Res
 /// The main bus's lanes, by number and name.
 fn main_lanes(host: &Host) -> Vec<Value> {
     let config = host.using::<LanesCap>(LANES_CAP).map(|l| l.0.config());
-    match config.as_ref().and_then(|c| c["lanes"].as_array()) {
+    // The lanes set up on the bus; a bus with none set up yet offers them all, or no feed could be added.
+    match config.as_ref().and_then(|c| c["lanes"].as_array()).filter(|lanes| !lanes.is_empty()) {
         Some(lanes) => lanes.iter().map(|l| json!({"lane": l["lane"], "name": l["name"].as_str().unwrap_or("")})).collect(),
         None => (1..=LANES).map(|n| json!({"lane": n, "name": ""})).collect(),
     }

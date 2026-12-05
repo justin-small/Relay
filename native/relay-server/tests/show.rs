@@ -11,8 +11,8 @@ use axum::Router;
 use http_body_util::BodyExt;
 use relay_auth::{Auth, Cost, NewUser};
 use relay_server::accounts::Accounts;
-use relay_server::forward::Conn;
 use relay_server::pages::Pages;
+use relay_server::serve::Conn;
 use relay_server::show::{routes, start};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -32,6 +32,7 @@ struct Site {
     dir: PathBuf,
     auth: Auth,
     router: Router,
+    api: relay_server::show::Api,
     shutdown: relay_core::Shutdown,
 }
 
@@ -63,7 +64,7 @@ async fn site(tag: &str) -> Site {
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));
     let shutdown = relay_core::Shutdown::new();
     let api = start(pool, acc.clone(), &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
-    Site { dir, auth, router: routes(api.clone()).merge(relay_server::tally::routes(Default::default(), Some(api), None)), shutdown }
+    Site { dir, auth, router: routes(api.clone()).merge(relay_server::tally::routes(Default::default(), Some(api.clone()))), api, shutdown }
 }
 
 impl Site {
@@ -136,6 +137,19 @@ async fn frames(resp: axum::http::Response<Body>, count: usize) -> Vec<Value> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn a_panel_may_be_set_only_to_a_service_type_relay_follows() {
+    let s = site("service-type").await;
+    s.checkin(1, "Hall 1").await;
+    let op = s.cookie("pat", "admin").await;
+    let at = format!("/api/admin/panels/{}", pid(1));
+    let refused = s.admin(Method::POST, &at, &op, Some(json!({"service_type": "12"}))).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "nothing is followed while Planning Center is off");
+    s.api.set_followed_service_types(Box::new(|| vec!["12".to_owned()]));
+    assert_eq!(s.admin(Method::POST, &at, &op, Some(json!({"service_type": "12"}))).await.status, StatusCode::OK);
+    assert_eq!(s.admin(Method::POST, &at, &op, Some(json!({"service_type": "13"}))).await.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

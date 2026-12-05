@@ -700,11 +700,11 @@ pub const GEAR_UNIFI: &str = "gear.unifi";
 
 // ---------------------------------------------------------------------------------------------------------------- Blackmagic (#670)
 /// `Arc<GearFeed>` provided as `gear.blackmagic` while the Blackmagic module is on: its devices for the network map (`{"devices": [...]}`), and the connectors
-/// and video channels of each device that is connected (`"ports"` and `"channels"`; core's gear registry is the Python app's, so none names a gear id).
+/// and video channels of each device that is connected (`"ports"` and `"channels"`; none names a gear id).
 pub const GEAR_BLACKMAGIC: &str = "gear.blackmagic";
 
 /// `Arc<GearFeed>` provided as `gear.obs` and `gear.propresenter` while those modules are on: the computers they control, for the network map
-/// (`{"devices": [...]}`).
+/// (`{"devices": [...]}`). OBS adds the scenes of each connected computer as channels (`"channels": [{"within": "<id>:", "items": [...]}]`).
 pub const GEAR_OBS: &str = "gear.obs";
 pub const GEAR_PROPRESENTER: &str = "gear.propresenter";
 
@@ -787,7 +787,7 @@ pub trait MessageCalls: Send + Sync + 'static {
 // ------------------------------------------------------------------------------------------------------------ Sound readings (#675, #684)
 /// `Arc<MeteringCap>`: core's metering seam (`app/metering.py`): a module that reads a measurement from another product registers a source, publishes
 /// readings as they arrive, and withdraws it when it is switched off. Boards and the status feed carry them next to Relay's own meters. Provided by the
-/// server while it runs the audio bus (`--rust-audio`), which holds the meters; without it a module that asks gets `None` and publishes nothing.
+/// server while it runs the audio bus, which holds the meters; without it a module that asks gets `None` and publishes nothing.
 pub const METERING: &str = "core.metering";
 
 pub struct MeteringCap(pub Arc<dyn MeterSources>);
@@ -803,7 +803,7 @@ pub trait MeterSources: Send + Sync + 'static {
 
 // ------------------------------------------------------------------------------------------------------------ Transcription (#680)
 /// `Arc<TranscriptionCap>`: core's transcription seam (`app/transcribe.py` and the audio bus), for a module that transcribes a bus lane on a session of its own
-/// (Talkback). The server provides it while it runs the captions (`--rust-captions`, which need `--rust-audio`); without it a module that asks gets `None`.
+/// (Talkback). The server provides it while it runs the captions (which need the audio bus); without it a module that asks gets `None`.
 /// What a session hears is told to the callbacks only: it never reaches the caption feeds.
 pub const TRANSCRIPTION: &str = "core.transcription";
 
@@ -880,7 +880,8 @@ pub struct TalkbackLines {
 
 // ------------------------------------------------------------------------------------------------------------ Audio Mixers (#676)
 /// `Arc<GearFeed>` provided as `gear.audio_mixers` while the Audio Mixers module is on: its desks for the network map and each connected desk's inputs
-/// (audio sources) and mixes (audio destinations) as core channels (`{"devices": [...], "channels": [{"within": "<desk id>:", "items": [...]}]}`).
+/// (audio sources) and mixes (audio destinations) as core channels on the desk's own gear (`{"devices": [...], "channels": [{"key": "mixer:<desk id>",
+/// "name", "kind", "model", "device"?, "within": "<desk id>:", "items": [...]}]}`).
 pub const GEAR_AUDIO_MIXERS: &str = "gear.audio_mixers";
 
 /// `Arc<NoSoundSteps>` provided as `nosound.audio_mixers`: the sound desk step of the "No sound?" walk (is the desk channel that feeds Relay muted).

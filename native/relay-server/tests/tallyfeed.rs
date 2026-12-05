@@ -1,5 +1,5 @@
-//! The camera screens' feed is answered on the viewer port with no switch (#754): a server started with none of `--rust-audio`, `--rust-captions` and
-//! `--rust-show` provides `core.tally` and streams what a module publishes into it. A camera linked to a core channel shows that channel's name (#753).
+//! The camera screens' feed is answered on the viewer port with no switch (#754): a server started without the audio bus or captions
+//! provides `core.tally` and streams what a module publishes into it. A camera linked to a core channel shows that channel's name (#753).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,16 +67,11 @@ async fn the_tally_feed_needs_no_switch() {
     let options = Options {
         config_path: config.clone(),
         app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app"),
-        upstream: None,
-        token: None,
         version: "9.9.9".into(),
         install_name: "Test".into(),
         announce: false,
         tick: Duration::from_secs(3600),
-        rust_audio: false,
-        rust_captions: false,
-        rust_show: false,
-        rust_phones: false,
+        audio: false,
     };
     let app = App::start(options, Arc::new(registry), host.clone(), shutdown.clone()).await.unwrap();
     let run = tokio::spawn(Arc::clone(&app).run());

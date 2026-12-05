@@ -6,10 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use axum::extract::Request;
-use axum::http::HeaderMap;
 use axum::Router;
-use relay_server::forward::Upstream;
 use relay_server::gate::{Kind, Prefixes};
 use relay_server::listen;
 use relay_server::netinfo::Port;
@@ -426,11 +423,11 @@ fn addr_of(server: &Server, key: &str) -> SocketAddr {
     SocketAddr::new("127.0.0.1".parse().expect("ip"), g.port)
 }
 
-async fn start(upstream: Option<Arc<Upstream>>) -> Running {
+async fn start() -> Running {
     install_provider();
     let dir = Scratch::new();
     let panel = Panel::start(&dir.0, "", &names(&["127.0.0.1"])).expect("certificate");
-    let server = Server::new(routes(), upstream).with_prefixes(prefixes()).with_tls(panel.server_config());
+    let server = Server::new(routes()).with_prefixes(prefixes()).with_tls(panel.server_config());
     server.open(spec("viewers", false, Kind::Viewer, None), &net()).expect("viewer port");
     server.open(spec("panel", true, Kind::Panel, None), &net()).expect("panel port");
     let own = Arc::new(vec!["/signage".to_owned()]);
@@ -447,7 +444,7 @@ async fn start(upstream: Option<Arc<Upstream>>) -> Running {
 
 #[tokio::test]
 async fn the_viewer_port_serves_viewer_pages_and_never_the_panel() {
-    let r = start(None).await;
+    let r = start().await;
     let ok = get(r.viewer, false, "/hello", &[]).await;
     assert_eq!((ok.status, ok.body.as_str()), (200, "hello"));
     assert_eq!(ok.header("permissions-policy"), Some("camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()"));
@@ -463,7 +460,7 @@ async fn the_viewer_port_serves_viewer_pages_and_never_the_panel() {
 
 #[tokio::test]
 async fn a_percent_encoded_path_is_read_the_way_the_app_reads_it() {
-    let r = start(None).await;
+    let r = start().await;
     for path in ["/%61dmin/page", "/api/%61dmin/users", "/%68ome", "/admin%2Fpage", "/%73ignage/screen"] {
         let refused = get(r.viewer, false, path, &[]).await;
         assert_eq!(refused.status, 404, "{path}");
@@ -473,13 +470,13 @@ async fn a_percent_encoded_path_is_read_the_way_the_app_reads_it() {
 
 #[tokio::test]
 async fn the_panel_is_https_with_its_security_headers_and_the_fingerprint_that_was_printed() {
-    let r = start(None).await;
+    let r = start().await;
     let ok = get(r.panel, true, "/admin/page", &[]).await;
     assert_eq!((ok.status, ok.body.as_str()), (200, "the panel"));
     assert_eq!(ok.seen_fingerprint.as_deref(), Some(r.fingerprint.as_str()), "the browser sees the fingerprint the operator was shown");
     assert_eq!(ok.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(ok.header("x-frame-options"), Some("SAMEORIGIN"));
-    assert_eq!(ok.header("referrer-policy"), Some("no-referrer"));
+    assert_eq!(ok.header("referrer-policy"), Some("same-origin"));
     assert_eq!(ok.header("strict-transport-security"), Some("max-age=34300800"));
     assert!(get(r.panel, true, "/crew", &[]).await.status == 200, "a panel prefix answers on the panel");
     assert_eq!(get(r.panel, true, "/hello", &[]).await.status, 200, "viewer pages answer there too");
@@ -489,7 +486,7 @@ async fn the_panel_is_https_with_its_security_headers_and_the_fingerprint_that_w
 
 #[tokio::test]
 async fn the_panel_port_does_not_speak_plain_http() {
-    let r = start(None).await;
+    let r = start().await;
     let tcp = TcpStream::connect(r.panel).await.expect("connect");
     let mut stream = tcp;
     stream.write_all(b"GET /admin/page HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await.expect("write");
@@ -501,7 +498,7 @@ async fn the_panel_port_does_not_speak_plain_http() {
 
 #[tokio::test]
 async fn the_flasher_page_alone_may_use_web_serial() {
-    let r = start(None).await;
+    let r = start().await;
     let flash = get(r.panel, true, "/admin/flash", &[]).await;
     assert!(flash.header("permissions-policy").is_some_and(|p| p.ends_with("serial=(self)")));
     let other = get(r.panel, true, "/admin/page", &[]).await;
@@ -511,7 +508,7 @@ async fn the_flasher_page_alone_may_use_web_serial() {
 
 #[tokio::test]
 async fn a_module_port_answers_only_that_modules_routes() {
-    let r = start(None).await;
+    let r = start().await;
     let ok = get(r.module, false, "/signage/screen", &[]).await;
     assert_eq!((ok.status, ok.body.as_str()), (200, "a screen"));
     for path in ["/hello", "/admin/page", "/", "/signageX/screen"] {
@@ -521,88 +518,28 @@ async fn a_module_port_answers_only_that_modules_routes() {
 }
 
 #[tokio::test]
-async fn relays_own_calls_to_its_app_are_never_answered_to_a_client() {
-    let r = start(None).await;
-    for addr in [r.viewer, r.module] {
-        assert_eq!(get(addr, false, "/api/internal/front", &[("X-Relay-Front", "guess")]).await.status, 404);
-    }
-    assert_eq!(get(r.panel, true, "/api/internal/front", &[]).await.status, 404);
-    r.server.close();
-}
-
-// ------------------------------------------------------------------------------------------------ forwarding
-
-/// A stand-in for the app: it says what it was told.
-async fn app_that_echoes() -> SocketAddr {
-    let router = Router::new()
-        .route(
-            "/who",
-            axum::routing::get(|headers: HeaderMap| async move {
-                let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("-").to_owned();
-                axum::Json(json!({
-                    "xff": h("x-forwarded-for"), "proto": h("x-forwarded-proto"), "port": h("x-relay-port"), "front": h("x-relay-front"),
-                }))
-            }),
-        )
-        .fallback(|req: Request| async move { format!("app:{}", req.uri().path()) });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("app port");
-    let addr = listener.local_addr().expect("address");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-    addr
-}
-
-#[tokio::test]
-async fn what_the_server_does_not_serve_goes_to_the_app_with_the_clients_real_details() {
-    let app = app_that_echoes().await;
-    let r = start(Some(Upstream::new(&format!("http://{app}")))).await;
-
-    let hello = get(r.viewer, false, "/hello", &[]).await;
-    assert_eq!(hello.body, "hello", "a route the server has is not forwarded");
-    let forwarded = get(r.viewer, false, "/some/page", &[]).await;
-    assert_eq!(forwarded.body, "app:/some/page");
-
-    let who = get(r.viewer, false, "/who", &[("X-Forwarded-For", "6.6.6.6"), ("X-Relay-Port", "443"), ("X-Relay-Front", "token")]).await.json();
-    assert_eq!(who["xff"], "127.0.0.1", "a forwarded address the client sent is replaced, never believed");
-    assert_eq!(who["proto"], "http");
-    assert_eq!(who["port"], r.viewer.port().to_string(), "the port the client really reached, not the one it claimed");
-    assert_eq!(who["front"], "-", "the client cannot send the app the front door's token");
-
-    let who = get(r.panel, true, "/who", &[]).await.json();
-    assert_eq!((who["proto"].as_str(), who["port"].as_str()), (Some("https"), Some(r.panel.port().to_string().as_str())));
-    r.server.close();
-}
-
-#[tokio::test]
-async fn the_port_rules_hold_for_what_is_forwarded_too() {
-    let app = app_that_echoes().await;
-    let r = start(Some(Upstream::new(&format!("http://{app}")))).await;
-    assert_eq!(get(r.viewer, false, "/admin/anything-else", &[]).await.status, 404, "the app never sees an admin path from a viewer");
-    assert_eq!(get(r.module, false, "/other", &[]).await.status, 404);
-    let ok = get(r.panel, true, "/admin/anything-else", &[]).await;
-    assert_eq!((ok.status, ok.body.as_str()), (200, "app:/admin/anything-else"));
-    assert_eq!(ok.header("strict-transport-security"), Some("max-age=34300800"), "the panel's headers are on forwarded answers too");
-    r.server.close();
-}
-
-#[tokio::test]
-async fn an_app_that_is_down_is_a_502_and_the_listener_keeps_serving() {
-    let (free, dead) = taken();
-    drop(free);
-    let r = start(Some(Upstream::new(&format!("http://127.0.0.1:{dead}")))).await;
-    let down = get(r.viewer, false, "/some/page", &[]).await;
-    assert_eq!(down.status, 502);
-    assert_eq!(down.json(), json!({"detail": "Relay's app did not answer"}), "a fixed sentence, never the transport's text");
-    assert_eq!(get(r.viewer, false, "/hello", &[]).await.status, 200);
-    r.server.close();
-}
-
-#[tokio::test]
-async fn without_an_app_a_path_nothing_serves_is_a_404() {
-    let r = start(None).await;
+async fn a_path_nothing_serves_is_a_404() {
+    let r = start().await;
     let nothing = get(r.viewer, false, "/some/page", &[]).await;
     assert_eq!((nothing.status, nothing.json()), (404, json!({"detail": "Not found"})));
+    r.server.close();
+}
+
+// ------------------------------------------------------------------------------------------------ a burst of connections
+
+/// The test's runtime has one thread, and the connects below hold it: only an accept loop on its own thread can take them.
+/// There are more than macOS keeps waiting (`kern.ipc.somaxconn`, 128), which it resets past that.
+#[tokio::test]
+async fn connections_are_accepted_while_the_serving_runtime_is_busy() {
+    let r = start().await;
+    let held: Vec<_> = (0..300)
+        .map(|i| {
+            std::net::TcpStream::connect_timeout(&r.viewer, std::time::Duration::from_secs(2))
+                .unwrap_or_else(|e| panic!("connection {i} was not accepted: {e}"))
+        })
+        .collect();
+    assert_eq!(get(r.viewer, false, "/hello", &[]).await.status, 200);
+    drop(held);
     r.server.close();
 }
 
@@ -613,7 +550,7 @@ async fn a_listener_moves_when_its_routes_address_changes_and_keeps_its_port() {
     install_provider();
     let dir = Scratch::new();
     let panel = Panel::start(&dir.0, "", &names(&["127.0.0.1"])).expect("certificate");
-    let server = Server::new(routes(), None).with_tls(panel.server_config());
+    let server = Server::new(routes()).with_tls(panel.server_config());
     let mut viewers = spec("viewers", false, Kind::Viewer, Some("viewers"));
     viewers.configured = "0.0.0.0".to_owned();
     server.open(viewers, &net()).expect("opens on every interface");
@@ -643,7 +580,7 @@ fn port_with(id: &str, ip: &str) -> Port {
 #[tokio::test]
 async fn a_routed_port_going_missing_keeps_this_computer_reaching_the_listener_and_says_why() {
     install_provider();
-    let server = Server::new(routes(), None);
+    let server = Server::new(routes());
     let mut dante = spec("dante.ctl", false, Kind::Viewer, Some("dante"));
     dante.policy = Policy::Strict;
     dante.traffic_label = "Dante audio".to_owned();

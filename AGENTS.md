@@ -3,21 +3,20 @@
 ## Integrations are modules (enforced)
 
 Every integration with another product (ProPresenter, Planning Center, consoles, mics, lighting, streams,
-anything that talks to something outside Relay) **must be a module** in `app/modules/<id>/` that the
-operator can switch on and off. Never add an integration to core (`app/*.py`, `app/templates/`,
-`app/static/`), and never import a module from core. Read `docs/modules.md` before starting one.
+anything that talks to something outside Relay) **must be a module** that the operator can switch on and off: a crate
+`native/modules/<id>` named `relay-module-<id>`, which only `relay-server` depends on, with its pages and scripts in
+`app/modules/<id>/`. Never add an integration to core (the other crates in `native/`, `app/templates/`, `app/static/`),
+and never name a module from core. Read `docs/modules.md` and `docs/rust-server.md` before starting one.
 
-`tests/test_modules.py` enforces this in CI on every pull request; run it before committing:
+`tests/test_rust_modules.py` enforces this in CI on every pull request; run it before committing:
 
 ```bash
-.venv/bin/python tests/test_modules.py
+.venv/bin/python tests/test_rust_modules.py
 ```
 
-If it fails, fix the design; do not add the new file to `CORE_FILES` or `CORE_NETWORK` to make it pass
-unless the file really is core, and say why in the pull request.
+If it fails, fix the design.
 
-In the Rust server (`native/`), an integration is a crate `native/modules/<id>` named `relay-module-<id>`, and only `relay-server`
-depends on it. Read `docs/rust-server.md`; `tests/test_rust_modules.py` enforces it the same way.
+The server is Rust only. There is no Python server code; Python is for the tests in `tests/` and a few tools.
 
 ## Shared UI helpers come from relay-ui.js (enforced)
 
@@ -34,12 +33,11 @@ in its `static/*.css`, listed in `admin_styles` or `crew_styles`. `tests/test_st
 baseline (`tests/style_contract_baseline.txt`) may only go down; `tests/test_browser.py` checks the drawn sizes. See
 "Shared styles for module pages" in `docs/modules.md` and the exceptions in `docs/ui-audit/standardization-spec.md`.
 
-## Names, slugs, days and clock times come from text.py and timewin.py (enforced)
+## Names, days and clock times come from relay-core
 
-Compare names with `app/text.py` (`same_name`, `fold`, `plain`) and make slugs with its `slug`; read days and clock
-times with `app/timewin.py`, where **days count from Sunday = 0** (`timewin.weekday(d)`, never `d.weekday()`).
-`tests/test_shared_concepts.py` enforces this, and its baseline (`tests/shared_concepts_baseline.txt`) may only
-shrink. See "Shared names, slugs, days and clock times" in `docs/modules.md`.
+Compare names with `relay_core::text` (`same_name`, `fold`, `plain`); read days and clock times with
+`relay_core::timewin`, where **days count from Sunday = 0**. See "Shared names, days and clock times" in
+`docs/modules.md`.
 
 ## Tests wait on events and run real code (enforced)
 
@@ -50,22 +48,19 @@ swaps of a module's functions (`routes.fetch = fake`), timeouts above the harnes
 `# allow-sleep: shows no second push arrives` (a sleep only shows that something does *not* happen; a mock or
 patch only stands in for a seam a test cannot reach, such as the OS network stack).
 
-The same test holds two more counts to a baseline: no new FastAPI `TestClient` (it calls the app in process, so write
-the test against `tests/_live.py`, which drives the running Rust server), and no `sleep(` in `native/**/tests` without
-`// allow-sleep: <reason>` on its line. `tests/test_parity_live.py` calls every route both servers serve and fails when
-their answers differ; see "Tests drive the running server" in `docs/rust-server.md`.
+The same test also holds `sleep(` in `native/**/tests` to a baseline: mark a right one with
+`// allow-sleep: <reason>` on its line. A test of the server over HTTP is written against `tests/_live.py`, which
+drives the running server; see "Tests drive the running server" in `docs/rust-server.md`.
 
 ## Python version
 
-CI and the release build run Python 3.15, and `requirements.txt` needs 3.11 or newer (Pillow 13). The `.venv` that
-`.venv/bin/python` points to must be built on one of those and match `requirements.txt`; rebuild it if
-`.venv/bin/python -V` says 3.10.
+CI runs the tests on Python 3.15. The `.venv` that `.venv/bin/python` points to must be 3.11 or newer and have
+`requirements.txt` installed; rebuild it if `.venv/bin/python -V` says 3.10.
 
 ## Run the whole suite before every push
 
-CI runs every `tests/test_*.py` plus `tests/smoke_test.py` on three platforms, and a new route, setting or module
-action often breaks a test you did not touch (a new `/api/admin` route must be listed in `tests/test_auth.py`).
-Running only the tests for your area is not enough. Before each push:
+CI runs every `tests/test_*.py` on three platforms, and a new route, setting or module action often breaks a test you
+did not touch. Running only the tests for your area is not enough. Before each push:
 
 ```bash
 .venv/bin/python tests/run_all.py
@@ -75,11 +70,12 @@ It runs the files several at a time and ends with a line per failing file; exit 
 It does not run `cargo test`, so for a change under `native/` also run the tests in "Rust tests".
 It also runs `cargo clippy --locked --all-targets --workspace -- -D warnings` in `native/` (one Cargo workspace for all the Rust,
 `docs/rust-server.md`), because CI fails on any warning and the Rust tests alone do not lint; run the same command while you work on a crate.
-It first builds the Rust audio bus core (`tools/build_bus_wheel.py --if-stale`, the `relay_bus` wheel the app imports),
-so Rust must be installed (rustup; on Linux also `libasound2-dev`).
+It builds `relay-server` first, so Rust must be installed (rustup; on Linux also `libasound2-dev`).
 `-k <part of a name>` narrows it while you work. CI also runs `node --test tests/js/*.test.mjs`, `cargo test` in
-`desktop/src-tauri`, the browser test (`tests/test_browser.py`, skipped locally without Playwright), and fails
-if coverage of `app/` drops below `fail_under` in `.coveragerc`.
+`native/` and in `desktop/src-tauri`, and the browser test (`tests/test_browser.py`, skipped locally without Playwright).
+
+After changing a template on purpose, re-record the page renders and read the diff:
+`RELAY_RECORD_PAGES=1 cargo nextest run -p relay-server --test pages` (from `native/`).
 
 ## Run the security scans before every push
 

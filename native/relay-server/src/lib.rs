@@ -1,15 +1,13 @@
 //! Relay's Rust server (#652, part of #650): the listeners, TLS and port rules of #653 on top of the skeleton.
 //!
-//! The server opens the plain-HTTP viewer port, the HTTPS panel port and each module's own port, serves the routes its modules
-//! have, and forwards the rest to a running FastAPI app when it is given one (the strangler, #651). The program is `main.rs`
-//! and the desktop app runs the same [`launch`] in its own process (#664); everything they do is here.
+//! The server opens the plain-HTTP viewer port, the HTTPS panel port and each module's own port, and serves core's routes
+//! and those of its modules. The program is `main.rs` and the desktop app runs the same [`launch`] in its own process
+//! (#664); everything they do is here.
 
 pub mod audio;
-pub use audio::{internal, lanescap, routescap};
+pub use audio::{lanescap, routescap};
 mod web;
 pub use web::{pages, statics, status, streams, ws};
-mod bridge;
-pub use bridge::{forward, front, pyapp};
 mod net;
 pub use net::{announce, listen, mdnsscan, netinfo, netroute, netsock, serve, tls};
 pub mod accounts;
@@ -24,6 +22,7 @@ pub mod connections_routes;
 pub mod network_routes;
 pub mod captions;
 pub mod gate;
+pub mod gearcap;
 pub mod harden;
 pub mod helperhub;
 pub mod modcaps;

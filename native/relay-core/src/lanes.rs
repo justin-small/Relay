@@ -3,7 +3,7 @@
 //! its own clock. The module also says how those streams are doing with [`LaneBus::set_status`], so the Audio bus page shows them next to the
 //! engine's own.
 //!
-//! The server provides this (`Host::provide`, `"core.lanes"`) when it runs the bus itself (`--rust-audio`).
+//! The server provides this (`Host::provide`, `"core.lanes"`) when it runs the audio bus.
 
 use std::sync::Arc;
 

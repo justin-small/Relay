@@ -64,7 +64,8 @@ relay-server --fingerprint
 ```
 
 (An installed desktop app takes the same option, see [If nobody can sign in](#if-nobody-can-sign-in) for where its
-program is; its tray menu also shows the fingerprint. From a source checkout: `python run.py --fingerprint`.)
+program is; its tray menu also shows the fingerprint. From a source checkout, in `native/`:
+`cargo run -p relay-server -- --fingerprint`.)
 
 Per-OS notes for ports 80 and 443:
 
@@ -76,7 +77,7 @@ Per-OS notes for ports 80 and 443:
   1024 need no privileges on macOS 10.14 and later.
 - **Linux.** An unprivileged account cannot open ports below 1024, so Relay falls back to
   8080 / 8443. To use 80 and 443, either run
-  `sudo setcap 'cap_net_bind_service=+ep' $(readlink -f $(which python3))`, lower
+  `sudo setcap 'cap_net_bind_service=+ep' <path to relay-server>`, lower
   `net.ipv4.ip_unprivileged_port_start` to 80, or run it from a systemd unit with
   `AmbientCapabilities=CAP_NET_BIND_SERVICE` (see [Headless Linux](#headless-linux-relay-as-a-system-service)). Do not run it as root. The firewall (`ufw`,
   `firewalld`) must allow the two ports.
@@ -117,19 +118,12 @@ settings are backed up, and a version that fails to start is rolled back by itse
 
 ## Run it from source
 
-The releases run Relay's Rust server (`native/relay-server`), which a checkout runs with Rust installed:
+Relay's server is `native/relay-server`, which a checkout runs with Rust installed (on Linux also
+`libasound2-dev`):
 
 ```bash
 cd native
 cargo run -p relay-server -- --app-dir ../app
-```
-
-The Python app it replaces is still in the checkout until it is removed
-([#665](https://github.com/justin-small/Relay/issues/665)) and runs with Python 3.13 or newer:
-
-```bash
-pip install -r requirements.txt
-python run.py
 ```
 
 Then open <https://127.0.0.1/admin> **on that computer** (<https://127.0.0.1:8443/admin> if Relay
@@ -140,10 +134,9 @@ first Owner account. Until that account exists the page answers only to the mach
 itself, so nobody else on the network can claim it. Viewer links are worked out from
 the machine's own network addresses and follow a change of network.
 
-Audio comes straight from the sound card through PortAudio (WASAPI, Core Audio,
-ALSA or PipeWire) under the names the OS gives the devices. On Linux install
-`libportaudio2` and run a sound server. If the OS has blocked microphone access, grant
-it to your terminal or Python in the system's privacy settings.
+Audio comes straight from the sound card (WASAPI, Core Audio or ALSA) under the names
+the OS gives the devices. On Linux run a sound server. If the OS has blocked
+microphone access, grant it to your terminal in the system's privacy settings.
 
 Everything Relay writes lives in one per-user folder, never in the install directory:
 `%APPDATA%\Relay` on Windows, `~/Library/Application Support/Relay` on macOS and
@@ -159,8 +152,7 @@ scripts. Stop the old Relay (and quit Docker Desktop, or it starts the old one a
 that first). On the new install's first-run page, choose **Import from a previous Relay** and type the path of
 the old `Relay` folder: your key, settings, blocked words, recordings and panel firmware are copied into the
 state folder, and the old folder is not changed. v2.0 had no accounts, only a shared admin token: the
-first-run page asks for that token once, then you create the Owner, and the token is retired. From a terminal the same import is
-`python tools/import_docker.py <old Relay folder> [--to <state folder>] [--force]`. Once captions work,
+first-run page asks for that token once, then you create the Owner, and the token is retired. Once captions work,
 the old folder and Docker Desktop can be removed.
 
 ## Headless Linux: Relay as a system service
@@ -203,7 +195,7 @@ Owner is created. Caption panels find the service over mDNS like any other insta
 
 ## First run
 
-1. `pip install -r requirements.txt && python run.py`.
+1. Start Relay: the installed app, or [from source](#run-it-from-source).
 2. Open <https://127.0.0.1/admin> on that computer. Enter your OpenAI API key
    (or add it later in Settings) and create the first account, the Owner. You are
    signed in when it is done.
@@ -301,7 +293,7 @@ Relay computer:
 | Windows app | `"%LOCALAPPDATA%\Relay\relay-desktop.exe" --reset-owner <username>` |
 | Linux AppImage / `.deb` | `./Relay_<version>_amd64.AppImage --reset-owner <username>`, or `relay-desktop --reset-owner <username>` |
 | Headless service | `sudo tools/install-service.sh reset-owner <username>` |
-| Source checkout | `python tools/reset_owner.py <username>` |
+| Source checkout | `cargo run -p relay-server -- --reset-owner <username>` in `native/` |
 
 It creates `<username>` as an Owner, or, if that account exists, turns it on and
 makes it an Owner. It asks for a new password twice, without showing it, then
@@ -312,9 +304,9 @@ the `relay.db` the app uses (beside `config.json` in the state folder, or the fi
 ## Target languages
 
 Relay transcribes the room once (Scribe v2 Realtime through the Vercel AI Gateway, or OpenAI's
-`gpt-live-transcribe` as the fallback; see app/transcribe.py) and a text model translates each finished line into
-every target that is on (app/texttranslate.py). Which provider and model each AI task uses is picked on **System >
-AI models** (app/aimodels.py): the one Vercel key by default, the OpenAI key per task as a fallback. The realtime
+`gpt-live-transcribe` as the fallback; see `native/relay-captions/src/transcribe.rs`) and a text model translates each finished line into
+every target that is on (`translate.rs`). Which provider and model each AI task uses is picked on **System >
+AI models** (`aimodels.rs`): the one Vercel key by default, the OpenAI key per task as a fallback. The realtime
 translation engine (one `gpt-realtime-translate` session per language) was removed in #496; a `config.json` that
 still names `translation_mode: "realtime"` loads and runs as text translation.
 
@@ -483,7 +475,7 @@ during a held window starts the session again.
 
 Schedules are stored in `config.json` under `schedules`, with ISO dates
 (`YYYY-MM-DD`), 24-hour times (`HH:MM`) and days counted from Sunday = 0. See
-`app/schedules.py` for the shape. An entry edited by hand that does not
+`native/relay-core/src/schedules.rs` for the shape. An entry edited by hand that does not
 validate is ignored rather than stopping the relay.
 
 ## Database and backups
@@ -537,12 +529,7 @@ a key derived from it, never the passphrase, so write it down.
 **Backing up.** Copy the state folder. On Linux that is complete, key included.
 On macOS and Windows the key stays in the Keychain or Credential Manager, so a copy
 moved to another computer needs the backup passphrase to restore its backups,
-and its secrets are entered again. Relay takes a backup each day by itself. From a
-source checkout of the Python app, one can be taken on demand:
-
-```bash
-python -c "from app import db, config; print(db.backup(passphrase_key=config.get()['backup_key']))"
-```
+and its secrets are entered again. Relay takes a backup each day by itself.
 
 A name that does not look like `relay-YYYYMMDD-HHMMSS.db.enc` is never deleted by
 the daily cleanup.
@@ -555,7 +542,7 @@ everyone's accounts and sessions go back to that moment. Stop Relay, then run
 relay-desktop --restore-backup <the state folder>/backups/relay-20261112-030000.db.enc
 ```
 
-or, from a source checkout of the Python app, `python tools/restore_backup.py <file>`. Add
+or, from a source checkout, `cargo run -p relay-server -- --restore-backup <file>` in `native/`. Add
 `--passphrase` on another computer; it asks for the backup passphrase. The
 database it replaces is kept as `relay.db.before-restore`. Then start Relay again.
 
@@ -580,7 +567,7 @@ Check fonts, projector legibility and the link on every phone in the room
 **without opening a billed session**:
 
 ```bash
-RELAY_DEMO=1 python run.py         # on Windows: set RELAY_DEMO=1 first
+RELAY_DEMO=1 cargo run -p relay-server -- --app-dir ../app    # in native/; on Windows: set RELAY_DEMO=1 first
 ```
 
 `RELAY_DEMO` is read from the environment.
@@ -705,7 +692,7 @@ playlist on screens through `schedule.register_layer` (see "Signage from ProPres
 - When several apply, a push beats a live view, a screen's own beats its group's beats all screens. The tab lists
   what is taken over and has one **Return all to playlist** button. Another module (ProPresenter slide-note tags)
   can switch screens with `takeover.live_view_set`, `takeover.push_set` and `takeover.clear` in
-  `app/modules/signage/takeover.py`, naming `signage` in its `uses`.
+  `native/modules/signage/src/takeover.rs`, naming `signage` in its `uses`.
 - On a **board** (Boards page), the **Signage takeovers** widget lists which screens or groups are taken over and by
   what, and **Return signage to playlist** (needs `signage.manage`, lit while anything is taken over) ends them all.
 
@@ -718,7 +705,7 @@ keeps looping what it has loaded if Relay restarts; it cannot load a page while 
 The Screens tab shows what each screen is playing now and when it was last heard from, with a preview. Files are
 kept in the state folder under `signage/` and copied once into `backups/signage-media/`; a copy is removed once
 neither the database nor any kept `relay-*.db` snapshot names it. Other modules can add kinds of playlist item
-(`app/modules/signage/sources.py`).
+(`native/modules/signage/src/content.rs`).
 
 ### Signage from Planning Center
 
@@ -906,16 +893,15 @@ Two switchers can feed the screens at once: a camera is live when either says so
 | Edited `blocklist.txt` but nothing changed | Give it about 2 s. Check the relay's console output for the line `Blocked words reloaded: N term(s)`, and that the file is the one named in the admin panel. |
 | A blocked word appears inside a longer word | By design: only whole words match. Add the longer word explicitly. |
 | The panel says "The user database is not available" | `relay.db` cannot be opened (a corrupt file, a full or read-only disk, or the wrong owner). Captions and viewer pages are not affected. The panel opens again by itself once the database is back; if it does not, read the log (tray menu → *Open logs folder*, `logs/relay.log` in the state folder; `journalctl -u relay` on a headless install) for lines starting `relay:`. See [Database and backups](#database-and-backups). |
-| Nobody can sign in, or the only Owner is locked out | [Recover with `tools/reset_owner.py`](#if-nobody-can-sign-in). |
+| Nobody can sign in, or the only Owner is locked out | [Recover with `--reset-owner`](#if-nobody-can-sign-in). |
 | Captions lag or arrive in long blocks | Phrase boundaries come from the model and are not tunable. Long *lines* are a line-break setting: lower *Caption line break after silence*. Real lag is upstream: check the host's bandwidth. |
 
 ## Layout
 
 ```
-run.py                       entry point; binds both sockets
-requirements.txt             pinned dependencies
-desktop/                     the Tauri app, which runs the Rust server: tray, window, updates (desktop/README.md)
-native/                      the Rust server and its modules (docs/rust-server.md)
+desktop/                     the Tauri app, which runs the server: tray, window, updates (desktop/README.md)
+native/                      the server and its modules (docs/rust-server.md)
+requirements.txt             what the Python tests need
 config.example.json          template, used when tests run from a checkout
 blocklist.txt                default blocked words, copied to the state folder on first start
 
@@ -929,104 +915,62 @@ blocklist.txt                default blocked words, copied to the state folder o
   backups/                   daily database copies, relay-YYYYMMDD-HHMMSS.db; pre-update backups
   logs/relay.log             the desktop app's log of the backend
 
-app/
-  main.py                    FastAPI routes, SSE, admin API
-  engine.py                  capture -> sessions -> hub wiring, target toggles
-  audio.py                   PortAudio capture, resample, fan-out
-  realtime.py                transcription sessions (OpenAI), reconnect, errors
-  transcribe.py              transcription backends (Scribe through Vercel, OpenAI), module-registered ones
-  texttranslate.py           each finished line -> a text model -> every target
-  aimodels.py                provider and model per AI task, Vercel's model list with prices
-  hub.py                     delta broadcast, sequencing, late-joiner history
-  recorder.py                per-run transcript on disk (opt-in), retention
-  exporting.py               transcripts, source<->translation pairing, zip
-  languages.py               source + target language table (label, ISO code)
-  redact.py                  blocklist filtering, incremental-safe
-  demo.py                    rehearsal mode
-  config.py                  load, validate, atomic save, hot-reload
-  announce.py                announces Relay to caption panels over mDNS, started on launch
-  netinfo.py                 this machine's LAN addresses, for viewer links
-  db.py                      SQLite file, migrations, daily backup
-  users.py                   accounts, roles, permissions, sessions, trusted devices
-  migrations/                core schema, NNNN_name.sql, applied once each
-  schedules.py               schedule validation, windows, DST, US formats
-  overlays.py                broadcast overlay options, presets, named overlays
-  scheduler.py               starts and stops capture on the schedules
+native/
+  relay-server/              the program: HTTPS panel and viewer sockets, routes, wiring
+  relay-core/                what modules build on: config, hub, languages, schedules, text, times
+  relay-auth/                accounts, roles, sessions, trusted devices, the database
+  relay-config/              config.json, secrets, backups
+  relay-captions/            capture, transcription, translation, blocklist, recording
+  relay-audio/, relay-bus/   the audio bus
+  relay-show/                panels, screens, overlays, alerts, gear
+  modules/<id>/              integrations, each switched on and off on its own (docs/modules.md)
+
+app/                         what the server reads at run time
   templates/                 chooser, viewer, admin panel, sign-in
   static/                    viewer + admin JS and CSS
-  modules/                   integrations, each switched on and off on its own
-                             (docs/modules.md); __init__.py is the registry
+  migrations/                core schema, NNNN_name.sql, applied once each
+  modules/<id>/              each module's pages, scripts and data
 
-tests/
-  smoke_test.py              offline checks, no API calls
-  test_redact.py             blocklist filtering, incl. split-delta cases
-  test_schedules.py          schedule windows, DST, override rules, admin API
-  test_overlays.py           overlay options, presets, named overlays, page
-  test_announce.py           mDNS records and answers of app/announce.py
-  test_serving.py            certificate minting and reuse, port fallback, a real HTTPS panel + HTTP viewer server
-  test_users.py              accounts, roles, sessions, devices, database, dumps
-  test_auth.py               first run, sign-in, PIN, every admin route per role
-  _db.py                     throwaway SQLite file the tests make for themselves
+tests/                       black-box tests that drive the built server, and repository rules
 
 tools/
-  import_docker.py           copy a v2.0 install's settings into the state folder (the first-run page does the same)
   install-service.sh         headless Linux: install, update, uninstall Relay as a systemd service
   relay.service              the systemd unit it installs (sandboxed, state folder only)
-  reset_owner.py             lockout recovery for the Python app (the server: relay-server --reset-owner)
   stage_files.py             copy the pages and files the server reads into a release package
+  stress.py                  load testing (docs/stress-testing.md)
 ```
 
 ## Tests
 
-The suites run against the source tree, so they need a local virtualenv:
+The server's own tests are Rust:
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt httpx2
-.venv/bin/python tests/run_all.py            # every test file, several at a time; lists every failure
+cd native && cargo test --workspace
+```
+
+The tests in `tests/` drive the built server from outside and check repository rules. They need a virtualenv:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python tests/run_all.py            # builds relay-server, runs every test file and clippy
 .venv/bin/python tests/run_all.py -k crew    # only files whose name contains "crew"
 ```
 
-`tests/run_all.py --coverage` also records coverage (`pip install coverage`, then
-`coverage combine && coverage report`; CI fails below the floor in `.coveragerc`).
-`python -m pytest tests` runs the same files through pytest, one item per file, and
-collects ordinary pytest tests (top-level `def test_`) written beside them. The
-shared checks (`eq`, `check`, `section`, `wait_for`, `tmpdir`) are in
-`tests/_harness.py`. `tests/test_browser.py` opens the pages in headless Chromium and
-is skipped unless Playwright is installed (`pip install playwright && python -m
+Each file also runs on its own. The shared checks (`eq`, `check`, `section`, `wait_for`, `tmpdir`) are in
+`tests/_harness.py`, and `tests/_live.py` starts the server. `tests/test_browser.py` opens the pages in headless
+Chromium and is skipped unless Playwright is installed (`pip install playwright && python -m
 playwright install chromium-headless-shell`). The browser scripts' tests run with
-`node --test tests/js/*.test.mjs`, and the desktop shell's with `cargo test` in
-`desktop/src-tauri`.
+`node --test tests/js/*.test.mjs`, and the desktop shell's with `cargo test` in `desktop/src-tauri`.
 
-Each file also runs on its own:
+None makes an API call. Each server a test starts has its own temporary state folder, deleted at exit.
 
-```bash
-.venv/bin/python tests/smoke_test.py   # config, hub, audio, routes, auth, blocklist, recording
-.venv/bin/python tests/test_redact.py  # blocklist filtering, incl. split-delta cases
-.venv/bin/python tests/test_schedules.py  # schedule windows, DST, override rules, admin API
-.venv/bin/python tests/test_users.py   # accounts, roles, sessions, database, backups
-.venv/bin/python tests/test_auth.py    # first run, sign-in, PIN, every admin route per role
-python3 tests/test_announce.py         # panel announcement records
-```
-
-Nothing needs installing for the suites: each test process makes its own
-throwaway SQLite file in a temp directory and deletes it at exit.
-
-The app opens `relay.db` beside `config.json`. Set `RELAY_DATABASE` to put the file elsewhere.
-
-None makes an API call. `tests/test_redact.py` includes a randomised check that
-300 different delta chunkings of the same sentence all produce the identical
-redacted result.
-
-`tests/test_modules.py` enforces that every integration is a module that can be
+`tests/test_rust_modules.py` enforces that every integration is a module that can be
 switched on and off (see [docs/modules.md](docs/modules.md)). The **Tests** workflow
 runs it, and every other suite, on each pull request.
 
-`httpx2` is test-only: starlette's `TestClient` needs it, the app does not, so
-it stays out of `requirements.txt` and the release build.
-
 **Dependency audit.** The *Dependency audit* job in the Tests workflow runs `pip-audit` on `requirements.txt`,
-`npm audit` on `desktop/`, and `cargo audit` on `desktop/src-tauri/`, on every pull request. Releases ship no
-Python.
+`npm audit` on `desktop/`, and `cargo audit` on `desktop/src-tauri/` and `native/`, on every pull request.
+Releases ship no Python.
 
 ## Releasing
 
@@ -1079,7 +1023,7 @@ into the setup page skips that and always wins.
 
 **Languages.** The caption font is Latin only, so a panel offers the
 transcription and the live translations whose `script` is `latin` in
-`app/languages.py` (English, Spanish, Portuguese, French, German, Italian,
+`native/relay-core/src/languages.rs` (English, Spanish, Portuguese, French, German, Italian,
 Indonesian, Vietnamese and the like). Russian, Chinese, Japanese, Korean,
 Hindi, Arabic and the other non-Latin languages are hidden from the panel's
 menu, and Relay refuses to set one on a panel from admin. A transcription
@@ -1109,7 +1053,7 @@ Nothing else is announced: no address of the operator panel, no key, no
 language list. A panel that finds the announcement then asks the viewer port
 for captions, as any phone would.
 
-Relay starts the announcement itself when it launches (`app/announce.py`, a background
+Relay starts the announcement itself when it launches (`native/relay-server/src/net/announce.rs`, a background
 thread), on the viewer port, and stops it when Relay exits. If the announcement cannot run
 (port 5353 taken, no network) Relay logs it and carries on.
 
@@ -1129,7 +1073,7 @@ Relay's address, or factory-reset it.
 ## Caption panels: the panel registry
 
 Relay lists the panels it can see and can tell each one what to show. The code
-is `app/panels.py`; the panel's side is `firmware/relay-display/main/panel_link.cpp`.
+is `native/relay-show/src/panels.rs`; the panel's side is `firmware/relay-display/main/panel_link.cpp`.
 
 **Panel to Relay**, on the viewer port, plain HTTP, no login (panels do not
 pair, by decision):
@@ -1217,7 +1161,7 @@ refused with 429 when there is none), a check-in body over 2 KB is refused
 with 413 before it is read whole, every field is length-limited, and at most
 two event streams are open per panel. It cannot control anything.
 
-Run the server's checks with `python tests/test_panels.py`.
+Run the server's checks with `cargo test -p relay-show` in `native/`.
 
 ## Planning Center Services LIVE
 
@@ -1242,7 +1186,7 @@ LIVE that person must be allowed to control it for the service type: if they can
 press Next in Services LIVE themselves, Relay can too. Without it a press reads
 "Planning Center said no" on the panel.
 
-**What Relay does** (`app/modules/planning_center/planningcenter.py`, `pclive.py`):
+**What Relay does** (`native/modules/planning_center/src/`: `client.rs`, `follower.rs`, `plan.rs`):
 
 - Finds **today's plan** for each followed service type, by the organisation's own
   time zone, every few minutes, and re-reads it every 30 s near a service (5 min
@@ -1256,7 +1200,7 @@ press Next in Services LIVE themselves, Relay can too. Without it a press reads
 - Works out the **timers** itself: item time left, and how far ahead or behind
   the service is.
 
-**What panels get** (`app/modules/planning_center/servicefeed.py`): `GET /stream?stream=service&type=<id>`
+**What panels get** (`feed.rs`): `GET /stream?stream=service&type=<id>`
 on the viewer port, the whole state per message, a new message only when
 something shown changes, and a tick every 15 s. Followed service types are listed
 under `service` in `/api/targets`.
@@ -1267,7 +1211,7 @@ control**, and which service type it follows. **Item notes** reach panels only
 while **Show item notes on panels** is on (off by default), because notes can
 hold names and pastoral details.
 
-**Panel control** (`app/modules/planning_center/pccontrol.py`): `POST /api/panels/<id>/service/<next|previous|take_control|release>`
+**Panel control** (`control.rs`): `POST /api/panels/<id>/service/<next|previous|take_control|release>`
 on the viewer port with the panel's key. Relay checks the panel's mode, its
 random 128-bit key (made when control is turned on, dropped when it is turned
 off), one press a second per panel, and a followed type with a plan today, then
@@ -1280,9 +1224,7 @@ the switch is on, the item notes. The control key travels over **plain HTTP**:
 it stops casual misuse, not someone who can read the network. Give control only
 to panels in places you trust, on a network you trust.
 
-`tools/check_planningcenter.py --live` checks a token against the real API,
-read-only, from a git-ignored `planningcenter-test.env`. For operators there is
-a chapter in the user guide (`docs/guide/src/52-planning-center.md`).
+For operators there is a chapter in the user guide (`docs/guide/src/52-planning-center.md`).
 
 ### The rundown on /screen
 
@@ -1321,27 +1263,27 @@ with no tap the alert ends after the auto-stop (30 s to 10 min, default 2 min)
 and the sender sees "Not seen". Buttons (up to 16, each with an icon, panels
 by id and screens by name) are set under **Alerts** in admin and kept in
 `config.json`. A browser screen flashes when opened as `/screen?alert=<name>`.
-Code: `app/alerts.py`, `app/static/alert*.js`, `tests/test_alerts.py`; panel
+Code: `native/relay-show/src/alerts/`, `app/static/alert*.js`, `tests/test_alerts_live.py`; panel
 side in `firmware/relay-display/main/alert_*`. For operators there is a chapter
 in the user guide (`docs/guide/src/53-alerts.md`).
 
 **Replies (#216)**: a short operator-set list (up to 6 of 24 characters) that a screen shows as buttons on a
 flashing alert; the chosen one is sent with `POST /api/alerts/ack` as `reply` and shown to the sender. **History
-(#217)**: `app/alerthistory.py` writes a row per ended alert and per stage message to the database (table
+(#217)**: `native/relay-server/src/show.rs` writes a row per ended alert and per stage message to the database (table
 `alert_history`), kept 30 days, read at `GET /api/admin/alerts/history` (`alerts.history`, Admins and Owners).
-**Events out (#219)**: core's `Alerts.listeners` hands each event (`alert.sent`, `alert.acknowledged`, `alert.ended`,
-`message.sent`) to the **Alert events** module (`app/modules/alert_events/`), which sends a webhook and OSC and serves
+**Events out (#219)**: core hands each event (`alert.sent`, `alert.acknowledged`, `alert.ended`,
+`message.sent`) to the **Alert events** module (`native/modules/alert_events/`), which sends a webhook and OSC and serves
 Companion's variables and feedbacks at `GET /api/admin/alert-events/state`. A sender PIN on `/alert` (#218) is not
 built; the user system (#175) is the route.
 
 ## ProPresenter
 
-Relay follows ProPresenter's current slide (`app/modules/propresenter/propresenter.py`; part of
+Relay follows ProPresenter's current slide (`native/modules/propresenter/src/`; part of
 issue 138). It is a module ([docs/modules.md](docs/modules.md)): switch it on under
 **Modules** in admin; while it is off Relay never contacts ProPresenter. Under **ProPresenter** in admin: the machine's address and the
 port set in ProPresenter's Network preferences (no default is assumed), a
 **Test connection** button (`GET /version`), mDNS discovery
-(`_proapiv1ws._tcp`, standard library only), a **view-only** switch, the lyrics feed switches and a stage message.
+(`_proapiv1ws._tcp`), a **view-only** switch, the lyrics feed switches and a stage message.
 
 - One `POST /v1/status/updates` connection with a fixed path list; messages
   are split on the blank line, not on HTTP chunks. Because a live
@@ -1353,7 +1295,7 @@ port set in ProPresenter's Network preferences (no default is assumed), a
   announced once, and recovery once. What a live install does is in
   `docs/reference/propresenter-live-test.md`.
 - **One client.** Every call to ProPresenter goes through
-  `propresenter.Client`, which refuses every write in view-only mode: `read()`
+  the `Client` in `client.rs`, which refuses every write in view-only mode: `read()`
   (GET, refused for a path that acts), `action()` (a GET that triggers or
   clears), `put()`, `post()`, `delete()`.
 - **Lyrics feed.** `GET /stream?stream=lyrics&for=viewer|screen|overlay|panel`
@@ -1371,12 +1313,12 @@ port set in ProPresenter's Network preferences (no default is assumed), a
   ends, unless something else has replaced the message since.
 - ProPresenter's API has no authentication: Relay only talks out to the
   address typed in admin. Allow the port in the ProPresenter machine's
-  firewall. Standard library only (`http.client`), like Planning Center.
+  firewall.
 
-- **Control (stage 2).** `app/modules/propresenter/ppcontrol.py` and `app/modules/propresenter/static/ppcontrol.js`
+- **Control (stage 2).** `control.rs` and `app/modules/propresenter/static/ppcontrol.js`
   (admin page *ProPresenter control*, plus a clear dock on every admin page):
   next/previous, the slide grid, clears, playlists, looks, macros, timers,
-  messages, media position. All writes go through `propresenter.Client`
+  messages, media position. All writes go through `Client`
   (view-only refuses them there, the routes answer 409); `Client.action`
   refuses the bulk `timers/start|stop|reset` and `capture/start` outright.
   Thumbnails are proxied behind the admin login and cached in memory by
@@ -1408,21 +1350,20 @@ port set in ProPresenter's Network preferences (no default is assumed), a
   request. The viewer port has no login, so the panel id picks settings and is
   not a credential.
 
-- **Slide-note tags (stage 5).** `app/modules/propresenter/slidetags.py`; settings `propresenter.tags`
+- **Slide-note tags (stage 5).** `slidetags.rs`, `tagactions.rs`; settings `propresenter.tags`
   (`enabled`, default **off**; `settle_s`, default 1.5, 0.2 to 30). A tag in a slide's notes,
   `[relay:action]` or `[relay:action=value]`, runs a Relay action once the slide has stayed live for
   `settle_s`; `[relay-deck:...]` in any slide's notes is the default for slides of that presentation that
   have no `[relay:...]` tag. Actions: `capture-start`, `capture-stop` (Relay's own captioning, through the
-  same `scheduler.manual_*` and `engine.start/stop` as the Start and Stop buttons; ProPresenter's
-  `capture/start` is never called), `lyrics` and `captions` (`panels.Registry.show_lyrics/show_captions`:
-  a `set_feed` that is not stored, so the operator's own choice stays), `lang=<code or name>`
-  (`show_language`, validated against `languages.py` and the enabled targets) and `alert=<button name>`
-  (`Alerts.raise_named`). The same resolved set does not run twice in a row. The follower hands `observe` the
+  same path as the Start and Stop buttons; ProPresenter's
+  `capture/start` is never called), `lyrics` and `captions` (a panel feed change
+  that is not stored, so the operator's own choice stays), `lang=<code or name>`
+  (validated against the language table and the enabled targets) and `alert=<button name>`. The same resolved set does not run twice in a row. The follower hands `observe` the
   live slide's notes (from `status/slide`) and the deck's tags, parsed from the one
   `presentation/{uuid}` read made when the presentation changes and cached by uuid and a hash of the notes.
   Nothing is written to ProPresenter, so view-only does not apply. `GET /api/admin/propresenter` carries
-  `tags`: `seen`, `fired` and `actions`. Tests: `tests/test_slidetags.py`, and the follower side in
-  `tests/test_propresenter.py`. Tag reference: the guide's ProPresenter chapter.
+  `tags`: `seen`, `fired` and `actions`. Tests: `tests/slidetags.rs` and `tests/follower.rs` in the module.
+  Tag reference: the guide's ProPresenter chapter.
 
 - **Live state and playlist details (stage 4).** The follower also follows
   `announcement/active` and `announcement/slide_index` (position read every
@@ -1440,31 +1381,30 @@ port set in ProPresenter's Network preferences (no default is assumed), a
   `GET .../playlists/{id}/thumbnail/{item}/{cue}?v=` (ProPresenter's
   `playlist/{id}/{item}/thumbnail/{cue}`, drawn for the item's arrangement),
   cached with the presentation thumbnails; `.../playlists/{id}/items/{item}/cues`
-  lists an item's cues in its arrangement (the same cue list as the slide grid,
-  `propresenter.cue_list`), and `.../playlists/{id}/diagnostics` counts the
+  lists an item's cues in its arrangement (the same cue list as the slide grid), and `.../playlists/{id}/diagnostics` counts the
   items and checks each presentation exists.
 
-- **The Planning Center link (stage 6).** `app/modules/propresenter/plmatch.py` (pure matching rules), `app/modules/propresenter/pclink.py`
+- **The Planning Center link (stage 6).** `plmatch.rs` (pure matching rules), `pclink.rs`
   (reads ProPresenter, caches, follows, drives), settings `propresenter.link` (`follow`, `drive`, both
   default **off**; `dwell_s` default 10, 1 to 300; `allow_back`; `service_type`; `threshold`; `mapping`;
   `owned`, set by Relay only). Matching order per plan item: the operator's pairing (`mapping`, kept by
   normalised title), ProPresenter's playlist synced from Planning Center (the `is_pco` playlist that fits
   the plan best, in its order; an unlinked entry is a `placeholder`, never guessed), the same title once
-  normalised (`plmatch.normalise`: case, accents, punctuation, "(Live)", key and arrangement suffixes),
+  normalised (case, accents, punctuation, "(Live)", key and arrangement suffixes),
   then the closest title at or above `threshold` and clearly ahead of the runner-up (a tie is `ambiguous`).
   `POST /api/admin/propresenter/link/playlist` (the operator's click) builds the one playlist Relay made,
   `Relay – <plan date>`: `POST /v1/playlists` once, then `PUT /v1/playlist/{uuid}` with the matched
   presentations in order, read back to verify. The UUID is kept in `link.owned`; a write checks it and the
   name prefix, and a same-named playlist Relay did not make is refused. Never any other playlist. View-only
-  answers 409 from `propresenter.Client`. `drive`: after a presentation has been the active one for
-  `dwell_s` seconds, `pccontrol.Control.drive` reads LIVE fresh, does nothing unless the token's own person
+  answers 409 from `Client`. `drive`: after a presentation has been the active one for
+  `dwell_s` seconds, Planning Center's control reads LIVE fresh, does nothing unless the token's own person
   is the controller, and presses Next (or Previous with `allow_back`) until LIVE is on the matched item,
   stopping on an overshoot or after 12 presses; one try per activation. It uses the panels' press path and
   lock, and each outcome is logged as a `ProPresenter` press. Routes under `/api/admin/propresenter/link`
   (state, presentations, refresh, mapping, playlist); the Service feed message gains `pp_item` and
-  `pp_agree` while `follow` or `drive` is on. Tests: `tests/test_pclink.py`.
+  `pp_agree` while `follow` or `drive` is on. Tests: `tests/link.rs` in the module.
 
-- **Lobby announcements and the slide view (stage 7).** `app/modules/propresenter/pplobby.py` (the rotation), `app/modules/propresenter/ppview.py` (the
+- **Lobby announcements and the slide view (stage 7).** `lobby.rs` (the rotation), `view.rs` (the
   slide view's data and images), `app/modules/propresenter/static/slideview.js` + `slideview.css` (the view, shared by the admin page
   *Slide view and lobby* and by `/stage`), `app/modules/propresenter/static/pplive.js` (the admin page's controls). Settings
   `propresenter.lobby` (`playlist`, `interval_s` default 8, 3 to 600, `loop` default on) and `propresenter.view`
@@ -1473,20 +1413,20 @@ port set in ProPresenter's Network preferences (no default is assumed), a
   not resume it); `.../lobby/stop` (`{"clear": true}` also clears the announcements layer), `.../lobby/resume`,
   `GET .../lobby`. ProPresenter does not say which playlists are announcement playlists, so the operator picks
   one. Each step is `GET /v1/announcement/active/{n}/trigger` (next cue) or `GET /v1/playlist/{id}/{index}/trigger`
-  (next item) through `propresenter.Client` (view-only answers 409). The tick compares the announcement the
+  (next item) through `Client` (view-only answers 409). The tick compares the announcement the
   follower reads (`status/layers.announcements`, `announcement/active`, `announcement/slide_index`) with what
   Relay put up: a slide of one of the playlist's own presentations the operator moved to is adopted; anything
   else pauses the rotation (no writes) until the layer has been empty 5 s; a cleared layer pauses until Resume.
   ProPresenter dropping off holds it (nothing written); on return an empty layer restarts the playlist.
-  Switching ProPresenter off, picking another playlist, view-only or `lobby.cancel()` at shutdown ends it.
+  Switching ProPresenter off, picking another playlist, view-only or shutdown ends it.
   The slide view: `GET /api/admin/propresenter/live` (slide, next, the chosen timer's value and the video's time
   and duration, as of the read) and `.../live/image/{current|next}?v=` (ProPresenter's thumbnail at 960 px, the
   same cache as the grid; only the slide that is up, a stale `v` is a 404). The follower now reads
   `transport/presentation/time` and `.../current` with the slide each second, only while the slide or media layer
   has content. The same view is open without the admin login at `/stage` (`/api/stage/live`) only when
-  `view.public` is on (default off, 404 otherwise). Tests: `tests/test_pclobby.py`.
+  `view.public` is on (default off, 404 otherwise). Tests: `tests/lobby.rs` in the module.
 
-Tests: `tests/test_propresenter.py` (a fake ProPresenter on localhost), and for
+Tests: `native/modules/propresenter/tests/` (a fake ProPresenter on localhost), and for
 the panel views `firmware/relay-display/tests/test_propresenter_view.py`. For
 operators there is a chapter in the user guide
 (`docs/guide/src/54-propresenter.md`).

@@ -1,14 +1,11 @@
-//! Relay's Rust server (#652, part of #650). It reads config.json in place, opens the viewer, panel and module ports with the
-//! port rules of the Python server (`run.py`, `app/serving.py`, `app/tls.py`), starts the modules that are on, and waits for
-//! Ctrl-C or SIGTERM.
+//! Relay's server (#652, part of #650). It reads config.json in place, opens the viewer, panel and module ports with their
+//! port rules, starts the modules that are on, and waits for Ctrl-C or SIGTERM.
 //!
-//!   relay-server [--app-dir DIR] [--upstream http://127.0.0.1:18080] [--front-token TOKEN]
+//!   relay-server [--app-dir DIR]
 //!   relay-server --reset-owner USERNAME | --restore-backup FILE [--passphrase] [--to DATABASE] | --fingerprint
 //!
 //! `--app-dir` (or `RELAY_APP_DIR`, default `app` beside the program or in the current folder) is the folder with `static/`,
-//! `templates/` and `modules/`. `--upstream` (or `RELAY_UPSTREAM`) is a running FastAPI app: what the server does not serve
-//! itself is forwarded to it, and with `--front-token` (or `RELAY_FRONT_TOKEN`, the same value the app is given) the two
-//! exchange the module listeners and the ports really bound. The second form runs one command and exits.
+//! `templates/` and `modules/`. The second form runs one command and exits.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -62,8 +59,6 @@ async fn run() -> Result<(), String> {
     let running = launch::start(Launch {
         config_path: paths::config_path(),
         app_dir: arg("--app-dir", "RELAY_APP_DIR").map(Into::into).unwrap_or_else(default_app_dir),
-        upstream: arg("--upstream", "RELAY_UPSTREAM"),
-        token: arg("--front-token", "RELAY_FRONT_TOKEN"),
         // The release build sets RELAY_VERSION while compiling; a checkout says "dev".
         version: std::env::var("RELAY_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| option_env!("RELAY_VERSION").unwrap_or("dev").to_owned()),
     })

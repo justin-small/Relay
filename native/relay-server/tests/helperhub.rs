@@ -103,16 +103,11 @@ async fn the_real_helper_pairs_with_the_server_and_opens_a_song() {
     let options = Options {
         config_path: config.clone(),
         app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app"),
-        upstream: None,
-        token: None,
         version: "9.9.9".into(),
         install_name: "Test".into(),
         announce: false,
         tick: Duration::from_secs(3600),
-        rust_audio: false,
-        rust_captions: false,
-        rust_show: false,
-        rust_phones: false,
+        audio: false,
     };
     let app = App::start(options, registry, host.clone(), shutdown.clone()).await.unwrap();
     let (port, pin) = (app.admin_port(), app.fingerprint());

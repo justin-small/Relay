@@ -40,8 +40,8 @@ pub fn matches(dir: &Path, supplied: &str) -> bool {
     !real.is_empty() && !given.is_empty() && bool::from(given.as_bytes().ct_eq(real.as_bytes()))
 }
 
-/// Keep the pending code, so the journal and the installer agree across restarts, or make one. The app behind the server may be
-/// doing the same: the file is only ever created, never overwritten, so both announce one code.
+/// Keep the pending code, so the journal and the installer agree across restarts, or make one. The file is only ever created,
+/// never overwritten, so two processes started on one folder announce one code.
 pub fn prepare(dir: &Path) -> std::io::Result<String> {
     let kept = active(dir);
     if !kept.is_empty() {

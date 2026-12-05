@@ -1,11 +1,11 @@
 """Run every test script at once and report every failure, not just the first.
 
     python tests/run_all.py                 # the whole suite, one process per file, several at a time
-    python tests/run_all.py -k crew pclink  # only files whose name contains one of these
-    python tests/run_all.py --coverage      # also record coverage (needs `pip install coverage`)
-
-It first builds the Rust extensions, the audio bus core and the NDI engine (tools/build_bus_wheel.py --if-stale), which needs Rust installed, then lints the native/ workspace with `cargo clippy -D warnings`, as CI does.
+    python tests/run_all.py -k crew prefs   # only files whose name contains one of these
     python tests/run_all.py --junit out.xml # a JUnit report, one test case per file
+
+It first lints the native/ workspace with `cargo clippy -D warnings`, as CI does (`--no-clippy` skips it where another
+job already lints), and builds `relay-server`, which the live tests drive. Both need Rust.
 
 Each file runs in its own process with its own temp folder (TMPDIR), removed afterwards, so nothing a test
 leaves behind piles up. A file passes when it exits 0; one that prints the _harness skip line is skipped.
@@ -30,29 +30,16 @@ SKIP_MARK = "SKIPPED:"
 
 
 def scripts() -> list[Path]:
-    return sorted(TESTS.glob("test_*.py")) + [TESTS / "smoke_test.py"]
+    return sorted(TESTS.glob("test_*.py"))
 
 
-def is_pytest_style(path: Path) -> bool:
-    """A file with top-level `def test_` functions is written for pytest, not run as a script."""
-    return any(line.startswith(("def test_", "async def test_")) for line in path.read_text().splitlines())
-
-
-def command(path: Path, coverage: bool) -> list[str]:
-    runner = [sys.executable, "-m", "coverage", "run", "-p", f"--rcfile={ROOT / '.coveragerc'}"] if coverage \
-        else [sys.executable]
-    if is_pytest_style(path):
-        return runner + ["-m", "pytest", "-q", "-p", "no:cacheprovider", str(path)]
-    return runner + [str(path)]
-
-
-def run(path: Path, coverage: bool, timeout: float) -> dict:
+def run(path: Path, timeout: float) -> dict:
     tmp = tempfile.mkdtemp(prefix=f"relay-{path.stem}-")
     env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp, PYTHONUNBUFFERED="1")
-    env.setdefault("RELAY_KEY_STORE", "file")      # never the developer's Keychain (app/secretbox.py)
+    env.setdefault("RELAY_KEY_STORE", "file")      # never the developer's Keychain
     start = time.monotonic()
     try:
-        proc = subprocess.run(command(path, coverage), cwd=ROOT, env=env, capture_output=True, text=True,
+        proc = subprocess.run([sys.executable, str(path)], cwd=ROOT, env=env, capture_output=True, text=True,
                               timeout=timeout, encoding="utf-8", errors="replace")
         code, out = proc.returncode, proc.stdout + proc.stderr
     except subprocess.TimeoutExpired as e:
@@ -63,12 +50,6 @@ def run(path: Path, coverage: bool, timeout: float) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
     skipped = code == 0 and any(line.startswith(SKIP_MARK) for line in out.splitlines())
     return {"path": path, "code": code, "out": out, "secs": time.monotonic() - start, "skipped": skipped}
-
-
-# Files that pace a fake device in real time (a 5 ms tick, a 10 ms feed). Run beside seven other test processes on a CI
-# runner they are starved by the scheduler and fail for it, not for a fault, so they run alone, after the rest.
-# test_rust_audio.py times a page (#648); test_parity_live.py switches every module on, each at its own default port.
-ALONE = {"test_audiobus.py", "test_rust_audio.py", "test_parity_live.py"}
 
 
 def junit(results: list[dict], dest: str) -> None:
@@ -83,11 +64,15 @@ def junit(results: list[dict], dest: str) -> None:
                           f'failures="{failed}">\n' + "\n".join(cases) + "\n</testsuite>\n", encoding="utf-8")
 
 
+def cargo(*args: str) -> bool:
+    return subprocess.run(["cargo", *args], cwd=ROOT / "native").returncode == 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", nargs="*", default=[], help="only files whose name contains one of these")
     ap.add_argument("-j", type=int, default=min(8, os.cpu_count() or 2), help="files at a time (default: up to 8)")
-    ap.add_argument("--coverage", action="store_true", help="record coverage into .coverage.* files")
+    ap.add_argument("--no-clippy", action="store_true", help="do not lint native/ first")
     ap.add_argument("--junit", metavar="FILE", help="write a JUnit XML report")
     ap.add_argument("--timeout", type=float, default=300, help="seconds per file (default 300)")
     ap.add_argument("-v", action="store_true", help="print every file's output, not only failures")
@@ -97,15 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     if not todo:
         print("no test files match")
         return 1
-    # The audio bus core and the NDI engine are Rust extensions every test process may import: build it first when the sources changed.
-    built = subprocess.run([sys.executable, str(ROOT / "tools" / "build_bus_wheel.py"), "--if-stale"])
-    if built.returncode:
-        print("The Rust extensions (relay_bus, relay_ndi) could not be built; see above.")
-        return 1
     # CI runs clippy on the Rust workspace under native/ (#652) with warnings as errors, and the tests alone do not: run it here so a push does not fail on it.
-    lint = subprocess.run(["cargo", "clippy", "--locked", "--all-targets", "--workspace", "--", "-D", "warnings"], cwd=ROOT / "native")
-    if lint.returncode:
+    if not args.no_clippy and not cargo("clippy", "--locked", "--all-targets", "--workspace", "--", "-D", "warnings"):
         print("cargo clippy found problems in native/; see above.")
+        return 1
+    # Built once here: a cold build inside a test file takes most of its time limit and starves the files beside it.
+    if shutil.which("cargo") and not cargo("build", "--locked", "-p", "relay-server"):
+        print("relay-server does not build; see above.")
         return 1
     results = []
 
@@ -116,14 +99,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.v or r["code"]:
             print("\n".join("    " + line for line in r["out"].rstrip().splitlines()), flush=True)
 
-    together = [p for p in todo if p.name not in ALONE]
     with cf.ThreadPoolExecutor(max_workers=max(1, args.j)) as pool:
-        futures = [pool.submit(run, p, args.coverage, args.timeout) for p in together]
-        for fut in cf.as_completed(futures):
+        for fut in cf.as_completed([pool.submit(run, p, args.timeout) for p in todo]):
             report(fut.result())
-    for p in todo:
-        if p.name in ALONE:
-            report(run(p, args.coverage, args.timeout))
 
     results.sort(key=lambda r: r["path"].name)
     if args.junit:

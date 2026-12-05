@@ -217,7 +217,7 @@ struct Held {
     read: Option<Instant>,
 }
 
-/// How long a listing is trusted with nothing written here: the app behind the server writes the same tables.
+/// How long a listing is trusted with nothing written through core's channels: other routes write the same tables.
 const CHANNELS_AGE: Duration = Duration::from_secs(1);
 
 /// The channels core holds. One listing is kept and read again when a channel has been written, or after [`CHANNELS_AGE`].

@@ -2,7 +2,7 @@
 //!
 //! Control routes take `"device": "<id>"` in the body to say which device; the ATEM routes without it act on the first switcher, so a page or tool written for
 //! one switcher keeps working. Every device has a `kind`: `atem`, `hyperdeck` or `videohub`, and a control route refuses a device of another kind.
-//! Notes, cables and a Videohub's presets are kept in `config.json` (see `settings.rs`).
+//! A note, a cable, a preset and a Videohub route are core's when it offers them (see `book.rs`), else kept in `config.json`.
 
 #![allow(clippy::result_large_err)]
 
@@ -14,10 +14,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::gate::gate;
+use relay_core::gear::{GearError, PortEnd};
+use relay_core::routes::{RouteError, Routes};
 use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
 
+use crate::book::{self, port_channel, preset_scope};
 use crate::service::{Device, Service};
 use crate::settings::{clean_device, clean_host, clean_label, clean_offset, default_name, default_port, is_port_key, kind_name, new_id, text, DRAWINGS, KINDS, MAX_CABLES, MAX_DEVICES, MAX_PORTS, MAX_PRESETS, NAME_MAX, NOTE_MAX, PLACES};
 use crate::videohub;
@@ -42,7 +45,23 @@ fn done(ok: bool, what: &str) -> Response {
 }
 
 async fn admin_state(State(c): State<Ctx>) -> Response {
+    c.service.reload().await;
     snapshot(&c)
+}
+
+fn route_failed(e: &RouteError) -> Response {
+    match e {
+        RouteError::Refused(sentence) => error(409, sentence),
+        RouteError::Unavailable => error(503, "The database is down, so that cannot be done right now."),
+    }
+}
+
+/// The device's gear id, made when core has not listed it yet.
+async fn gear_of(gear: &dyn relay_core::gear::Gear, dev: &Value) -> Result<i64, GearError> {
+    match dev["gear_id"].as_i64() {
+        Some(id) => Ok(id),
+        None => Ok(book::write(gear, dev, None).await?.id),
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------------------ the device list
@@ -126,6 +145,7 @@ async fn admin_add(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    c.service.reload().await;
     let items = c.service.devices_cfg();
     if items.len() >= MAX_DEVICES {
         return error(400, &format!("Relay follows at most {MAX_DEVICES} Blackmagic devices."));
@@ -157,7 +177,7 @@ async fn admin_add(State(c): State<Ctx>, req: Request) -> Response {
     let Some(item) = clean_device(&item, "") else { return error(400, "Enter the device's address.") };
     let mut all: Vec<Value> = items.into_iter().map(without_view).collect();
     all.push(item.clone());
-    if !c.service.save(&all) {
+    if !c.service.store(&all, false).await {
         return error(500, "The settings could not be saved.");
     }
     c.service.sync().await;
@@ -170,6 +190,7 @@ async fn admin_edit(State(c): State<Ctx>, Path(device_id): Path<String>, req: Re
         Ok(p) => p,
         Err(r) => return r,
     };
+    c.service.reload().await;
     let items = c.service.devices_cfg();
     let Some(at) = items.iter().position(|d| d["id"] == json!(device_id)) else { return error(404, "That device is not in the list.") };
     let mut item = items[at].clone();
@@ -181,7 +202,7 @@ async fn admin_edit(State(c): State<Ctx>, Path(device_id): Path<String>, req: Re
     }
     let mut all: Vec<Value> = items.into_iter().map(without_view).collect();
     all[at] = clean_device(&without_view(item.clone()), "").unwrap_or_else(|| all[at].clone());
-    if !c.service.save(&all) {
+    if !c.service.store(&all, false).await {
         return error(500, "The settings could not be saved.");
     }
     c.service.sync().await;
@@ -193,10 +214,11 @@ async fn admin_edit(State(c): State<Ctx>, Path(device_id): Path<String>, req: Re
 
 async fn admin_remove(State(c): State<Ctx>, Path(device_id): Path<String>, req: Request) -> Response {
     let parts = req.into_parts().0;
+    c.service.reload().await;
     let items = c.service.devices_cfg();
     let Some(item) = items.iter().find(|d| d["id"] == json!(device_id)).cloned() else { return error(404, "That device is not in the list.") };
     let rest: Vec<Value> = items.into_iter().filter(|d| d["id"] != json!(device_id)).map(without_view).collect();
-    if !c.service.save(&rest) {
+    if !c.service.store(&rest, false).await {
         return error(500, "The settings could not be saved.");
     }
     c.service.sync().await;
@@ -211,6 +233,7 @@ async fn admin_order(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    c.service.reload().await;
     let items = c.service.devices_cfg();
     let ids: Option<Vec<String>> = payload["ids"].as_array().map(|a| a.iter().map(|i| i.as_str().map_or_else(|| i.to_string(), str::to_owned)).collect());
     let mut have: Vec<String> = items.iter().map(|d| d["id"].as_str().unwrap_or("").to_owned()).collect();
@@ -223,7 +246,7 @@ async fn admin_order(State(c): State<Ctx>, req: Request) -> Response {
         return error(400, "List every device once, in the new order.");
     };
     let ordered: Vec<Value> = ids.iter().filter_map(|i| items.iter().find(|d| d["id"] == json!(i)).cloned()).map(without_view).collect();
-    if !c.service.save(&ordered) {
+    if !c.service.store(&ordered, true).await {
         return error(500, "The settings could not be saved.");
     }
     c.service.sync().await;
@@ -237,6 +260,7 @@ async fn admin_note(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    c.service.reload().await;
     let items = c.service.devices_cfg();
     let Some(at) = items.iter().position(|d| d["id"] == payload["device"]) else { return error(404, "That device is not in the list.") };
     let port = payload["port"].as_str().filter(|p| is_port_key(p));
@@ -244,6 +268,15 @@ async fn admin_note(State(c): State<Ctx>, req: Request) -> Response {
     let raw = payload.get("text").unwrap_or(&json!("")).clone();
     let Some(raw) = raw.as_str().filter(|t| t.chars().count() <= NOTE_MAX) else { return error(400, &format!("A note is up to {NOTE_MAX} characters.")) };
     let note = text(&json!(raw), NOTE_MAX);
+    if let Some(gear) = c.service.gear() {
+        let written = async { gear.set_note(&PortEnd { gear: gear_of(gear.as_ref(), &items[at]).await?, key: port.to_owned() }, &note).await }.await;
+        if written.is_err() {
+            return error(503, "The database is down, so notes cannot be saved right now.");
+        }
+        c.service.reload().await;
+        c.host.note(&parts, "blackmagic.note", "Changed a note on a Blackmagic connector", items[at]["name"].as_str().unwrap_or(""), Some(json!({"port": port}))).await;
+        return snapshot(&c);
+    }
     let mut all: Vec<Value> = items.into_iter().map(without_view).collect();
     let notes = all[at]["notes"].as_object().cloned().unwrap_or_default();
     let mut notes = notes;
@@ -266,6 +299,7 @@ async fn admin_cable_add(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    c.service.reload().await;
     let items = c.service.devices_cfg();
     let mut ends: Vec<(String, String)> = Vec::new();
     for key in ["a", "b"] {
@@ -276,6 +310,26 @@ async fn admin_cable_add(State(c): State<Ctx>, req: Request) -> Response {
     }
     if ends[0] == ends[1] {
         return error(400, "A cable joins two different ports.");
+    }
+    let audit = json!({"a": [ends[0].0, ends[0].1], "b": [ends[1].0, ends[1].1]});
+    if let Some(gear) = c.service.gear() {
+        let written: Result<(), GearError> = async {
+            let mut ports = Vec::new();
+            for (device, key) in &ends {
+                let dev = items.iter().find(|d| d["id"] == json!(device)).ok_or(GearError::Unavailable)?;
+                ports.push(PortEnd { gear: gear_of(gear.as_ref(), dev).await?, key: key.clone() });
+            }
+            gear.cable_add(&ports[0], &ports[1]).await
+        }
+        .await;
+        match written {
+            Ok(()) => {}
+            Err(GearError::Refused { key, sentence }) => return error(if key == "exists" { 409 } else { 400 }, sentence),
+            Err(GearError::Unavailable) => return error(503, "The database is down, so cables cannot be saved right now."),
+        }
+        c.service.reload().await;
+        c.host.note(&parts, "blackmagic.cable_add", "Added a cable between Blackmagic connectors", "", Some(audit)).await;
+        return snapshot(&c);
     }
     let mut cables = c.service.saved()["cables"].as_array().cloned().unwrap_or_default();
     let same = |cab: &Value| {
@@ -293,12 +347,23 @@ async fn admin_cable_add(State(c): State<Ctx>, req: Request) -> Response {
     if !c.service.save_with(&all, json!(cables)) {
         return error(500, "The settings could not be saved.");
     }
-    c.host.note(&parts, "blackmagic.cable_add", "Added a cable between Blackmagic connectors", "", Some(json!({"a": [ends[0].0, ends[0].1], "b": [ends[1].0, ends[1].1]}))).await;
+    c.host.note(&parts, "blackmagic.cable_add", "Added a cable between Blackmagic connectors", "", Some(audit)).await;
     snapshot(&c)
 }
 
 async fn admin_cable_remove(State(c): State<Ctx>, Path(cable_id): Path<String>, req: Request) -> Response {
     let parts = req.into_parts().0;
+    if let Some(gear) = c.service.gear() {
+        let Ok(id) = cable_id.parse::<i64>() else { return error(404, "That cable does not exist.") };
+        match gear.cable_remove(id).await {
+            Ok(()) => {}
+            Err(GearError::Refused { key, sentence }) => return error(if key == "no_cable" { 404 } else { 409 }, sentence),
+            Err(GearError::Unavailable) => return error(503, "The database is down, so cables cannot be removed right now."),
+        }
+        c.service.reload().await;
+        c.host.note(&parts, "blackmagic.cable_remove", "Removed a cable between Blackmagic connectors", "", None).await;
+        return snapshot(&c);
+    }
     let mut cables = c.service.saved()["cables"].as_array().cloned().unwrap_or_default();
     let before = cables.len();
     cables.retain(|cab| cab["id"] != json!(cable_id));
@@ -538,12 +603,59 @@ async fn admin_hub_route(State(c): State<Ctx>, req: Request) -> Response {
     if !hub.read(|w| w.can_route(out)) {
         return error(409, "Another control surface has locked that output.");
     }
-    let (sent, _) = c.service.route(&dev, &BTreeMap::from([(out, src)]));
-    if sent == 0 {
-        return error(409, "The Videohub is not connected.");
+    // A core route, so the same route is shown and can be changed from another page or a board; directly when core cannot.
+    let core = match c.service.core_routes() {
+        Some(routes) => set_core_route(routes.as_ref(), &dev.id(), out, src).await,
+        None => None,
+    };
+    match core {
+        Some(problems) => {
+            if let Some(problem) = problems.first() {
+                return error(409, problem);
+            }
+        }
+        None => {
+            if c.service.route(&dev, &BTreeMap::from([(out, src)])).0 == 0 {
+                return error(409, "The Videohub is not connected.");
+            }
+        }
     }
     c.host.note(&parts, "blackmagic.videohub_route", "Changed a Videohub route", &dev.name(), Some(json!({"output": out + 1, "input": src + 1}))).await;
     Json(json!({"ok": true})).into_response()
+}
+
+/// What would not apply, or `None` when core could not take the route.
+async fn set_core_route(routes: &dyn Routes, device: &str, output: i64, input: i64) -> Option<Vec<String>> {
+    let to = port_channel(routes, device, true, output).await.ok()??;
+    let from = port_channel(routes, device, false, input).await.ok()??;
+    routes.set(&to, &from).await.ok()
+}
+
+/// A preset of core's, saved from what the router routes now.
+async fn save_core_preset(routes: &dyn Routes, device: &str, name: &str, routing: &BTreeMap<i64, i64>) -> Result<(), Response> {
+    let mut outputs = Vec::new();
+    for (output, input) in routing {
+        let channel = port_channel(routes, device, true, *output).await.map_err(|e| route_failed(&e))?;
+        port_channel(routes, device, false, *input).await.map_err(|e| route_failed(&e))?;
+        outputs.extend(channel);
+    }
+    if outputs.is_empty() {
+        return Err(error(409, "Relay has not listed this Videohub's outputs yet."));
+    }
+    let scope = preset_scope(device);
+    let held = routes.salvos(&scope).await.map_err(|e| route_failed(&e))?;
+    let same = held.iter().find(|v| same_name(v["name"].as_str().unwrap_or(""), name)).and_then(|v| v["id"].as_i64());
+    if same.is_none() && held.len() >= MAX_PRESETS {
+        return Err(error(400, &format!("A Videohub keeps at most {MAX_PRESETS} presets.")));
+    }
+    routes.save_salvo(name, outputs, &scope, same).await.map_err(|e| route_failed(&e))?;
+    Ok(())
+}
+
+/// The device's core preset with that id.
+async fn core_preset(routes: &dyn Routes, device: &str, id: &str) -> Result<(i64, Value), Response> {
+    let held = routes.salvos(&preset_scope(device)).await.map_err(|e| route_failed(&e))?;
+    held.into_iter().find_map(|v| v["id"].as_i64().filter(|n| n.to_string() == id).map(|n| (n, v))).ok_or_else(|| error(404, "That preset is not saved."))
 }
 
 async fn admin_hub_labels(State(c): State<Ctx>, req: Request) -> Response {
@@ -613,6 +725,15 @@ async fn admin_hub_preset_save(State(c): State<Ctx>, req: Request) -> Response {
     if routing.is_empty() {
         return error(409, "The Videohub has not said what it routes yet.");
     }
+    let audit = json!({"device": dev.name(), "routes": routing.len()});
+    if let Some(routes) = c.service.core_routes() {
+        if let Err(r) = save_core_preset(routes.as_ref(), &dev.id(), &name, &routing).await {
+            return r;
+        }
+        c.service.reload().await;
+        c.host.note(&parts, "blackmagic.videohub_preset_save", "Saved a Videohub route preset", &name, Some(audit)).await;
+        return snapshot(&c);
+    }
     let mut items = c.service.devices_cfg();
     let Some(at) = items.iter().position(|d| d["id"] == json!(dev.id())) else { return error(404, "That device is not in the list.") };
     let mut presets = items[at]["presets"].as_array().cloned().unwrap_or_default();
@@ -633,12 +754,25 @@ async fn admin_hub_preset_save(State(c): State<Ctx>, req: Request) -> Response {
         return error(500, "The settings could not be saved.");
     }
     c.service.sync().await;
-    c.host.note(&parts, "blackmagic.videohub_preset_save", "Saved a Videohub route preset", &name, Some(json!({"device": dev.name(), "routes": routing.len()}))).await;
+    c.host.note(&parts, "blackmagic.videohub_preset_save", "Saved a Videohub route preset", &name, Some(audit)).await;
     snapshot(&c)
 }
 
 async fn admin_hub_preset_delete(State(c): State<Ctx>, Path((device_id, preset_id)): Path<(String, String)>, req: Request) -> Response {
     let parts = req.into_parts().0;
+    if let Some(routes) = c.service.core_routes() {
+        let Some(dev) = c.service.device_by_id(&device_id) else { return error(404, "That preset is not saved.") };
+        let (id, preset) = match core_preset(routes.as_ref(), &device_id, &preset_id).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        if let Err(e) = routes.delete_salvo(id).await {
+            return route_failed(&e);
+        }
+        c.service.reload().await;
+        c.host.note(&parts, "blackmagic.videohub_preset_delete", "Deleted a Videohub route preset", preset["name"].as_str().unwrap_or(""), Some(json!({"device": dev.name()}))).await;
+        return snapshot(&c);
+    }
     let mut items = c.service.devices_cfg();
     let at = items.iter().position(|d| d["id"] == json!(device_id) && d["kind"] == json!("videohub"));
     let Some(dev) = c.service.device_by_id(&device_id) else { return error(404, "That preset is not saved.") };
@@ -671,6 +805,22 @@ async fn admin_hub_preset_apply(State(c): State<Ctx>, req: Request) -> Response 
         Value::Null => "None".to_owned(),
         other => other.to_string(),
     };
+    if let Some(routes) = c.service.core_routes() {
+        let (id, preset) = match core_preset(routes.as_ref(), &dev.id(), &want).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        let left_out = match routes.take_salvo(id).await {
+            Ok(problems) => problems.len(),
+            Err(e) => return route_failed(&e),
+        };
+        let sent = preset["routes"].as_array().map_or(0, Vec::len).saturating_sub(left_out);
+        if sent == 0 {
+            return error(409, "Nothing in that preset could be sent: the outputs are locked or no longer exist.");
+        }
+        c.host.note(&parts, "blackmagic.videohub_preset", "Recalled a Videohub route preset", preset["name"].as_str().unwrap_or(""), Some(json!({"device": dev.name(), "sent": sent, "left_out": left_out}))).await;
+        return Json(json!({"ok": true, "sent": sent, "left_out": left_out})).into_response();
+    }
     let cfg = c.service.devices_cfg().into_iter().find(|d| d["id"] == json!(dev.id()));
     let preset = cfg.and_then(|d| d["presets"].as_array().cloned()).unwrap_or_default().into_iter().find(|p| p["id"].as_str() == Some(want.as_str()));
     let Some(preset) = preset else { return error(404, "That preset is not saved.") };

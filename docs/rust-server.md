@@ -1,8 +1,11 @@
 # The Rust server: design (#652, part of #650)
 
-This settles the shape before anything is ported, so each later issue (#653 to #665) fits it instead of inventing its own.
-The strangler approach from #650 stands: the axum front door (`native/relay-front`, #651) forwards what is not ported to
-the running FastAPI, route by route. Everything below is for the Rust side of that line.
+This settled the shape before anything was ported, so each later issue (#653 to #665) fit it instead of inventing its own.
+
+**The port is finished (#665): `relay-server` serves everything, and the Python app, the front door (`relay-front`), the
+forwarding to Python and the Python wheels are removed** (git tag `python-final` holds the last version with them). The
+sections below are the record of how it was ported. Where one compares with Python (`app/*.py`, `run.py`), names a
+removed tool or test, or says something is "still the app's", it describes that time, not the tree now.
 
 ## Decisions
 
@@ -24,16 +27,14 @@ native/
   Cargo.toml  Cargo.lock  deny.toml      one workspace, one lockfile, one policy
   relay-core/                            the module trait, registry, errors, config, paths, shutdown
   relay-server/                          main.rs, modules.rs (the only list of modules)
-  modules/<id>/                          relay-module-<id>; none yet, the first arrive with #661
-  relay-bus/crates/{relay-bus,relay-bus-cpal,relay-bus-py}
-  relay-ndi/crates/{relay-ndi,relay-ndi-py}
-  relay-rf  relay-helper  relay-front
+  relay-auth  relay-config  relay-captions  relay-audio  relay-show  relay-links
+  modules/<id>/                          relay-module-<id>
+  relay-bus/crates/{relay-bus,relay-bus-cpal}
+  relay-ndi/crates/relay-ndi
+  relay-rf  relay-helper
 ```
 
-The server links `relay-bus` and `relay-ndi` as ordinary path dependencies, with no PyO3 in between (#657, #658). The
-`-py` crates stay in the workspace, because maturin builds the wheels the Python server still imports, but they are not in
-`default-members`, so `cargo build` and `cargo test` skip them (linking a Python extension needs libpython). Build and
-test them explicitly: `cargo clippy -p relay-bus-py`.
+The server links `relay-bus` and `relay-ndi` as ordinary path dependencies (#657, #658).
 
 Profiles are per workspace, so the old per-crate settings moved to the root: the bus, NDI and RF crates and every
 dependency build optimised in dev and test (the tests run an hour of audio in seconds); the server's own crates do not.
@@ -43,8 +44,7 @@ The helper's size-optimised, abort-on-panic release is the `release-helper` prof
 cargo build --profile release-helper -p relay-helper --locked --target <triple>   # target/<triple>/release-helper/
 ```
 
-CI, the release build, `tests/run_all.py`, `tests/run_security.py` and `tools/build_bus_wheel.py` run from `native/` now.
-`relay-front` loses its own `release` profile (LTO, one codegen unit); it is a spike and does not ship.
+CI, the release build, `tests/run_all.py` and `tests/run_security.py` run from `native/`.
 
 ## Modules
 
@@ -184,40 +184,27 @@ server's own first-run form (#768, below). When #664 removes the app, the listin
 
 ### Tests drive the running server (#663)
 
-`TestClient(app)` calls the Python app in process, so it cannot test the Rust server. `tests/_live.py` (`Live`) starts what a
-user runs, the app (`run.py --upstream-port`) and `relay-server`, on free ports in a throwaway home, and gives a test `httpx`
-clients through the real sockets and TLS (`owner()`, `user("operator")`, `viewer()`, `anonymous()`, `client(module_url("crew"))`;
-`restart_server()` restarts only the Rust side). `tests/test_live_server.py` is the model; `test_audit_live.py`, `test_auth_live.py`, `test_users_live.py` and `test_credentials_live.py`
-are the audit log, sign-in, accounts, devices and tokens of `test_audit.py` and `test_auth.py` moved over, and `test_crew_live.py`,
-`test_crew_chat_live.py` and `test_crew_checklists_live.py` are the Crew page, chat and checklists (the Rust Crew module),
-`test_alerts_live.py` is the alerts and panels routes, and `test_signage_live.py` is signage's id, player and stream edges.
-The module switch route is still the app's, so a test that switches a module on restarts the Rust server (`restart_server()`).
+`tests/_live.py` (`Live`) starts what a user runs, `relay-server`, on free ports in a throwaway home, and gives a test `httpx`
+clients through the real sockets and TLS (`owner()`, `user("operator")`, `viewer()`, `anonymous()`; `restart_server()` restarts
+it). `tests/test_live_server.py` is the model, and the other `tests/test_*_live.py` files cover the areas their names say. A test
+written against `Live` is a black-box HTTP test. CI builds `relay-server` first and runs them in `tests/run_all.py`.
 
-A test written against `Live` is a black-box HTTP test: the same assertions check a route before and after it is ported, and it
-still passes when #665 removes the app. `Live(app=False)` runs the Rust server alone (the app is started once to lay down the
-database and config, then stopped), so only what is ported answers; `PythonOnly` runs the app alone. CI builds `relay-server`
-first and runs both kinds in `tests/run_all.py`.
-
-`tests/test_parity_live.py` starts one of each and calls every route they both serve, signed out, as a Viewer and as the
-Owner: statuses, refusals and the shape of each GET's JSON must match. A new or newly ported route is covered with no line added.
-A difference that is meant goes in `KNOWN` there with its reason, and one that no longer differs must come out.
-
-The `TestClient` tests left are held by a baseline that may only shrink (`tests/test_honest_tests.py`, rule `testclient`):
-write new tests against `Live`, and move an old one over when its routes move. The same file holds Rust tests to "no
-unexplained `sleep(`" (rule `rustsleep`). Module boundaries are `tests/test_rust_modules.py` (below); the UI and style contracts
-(`tests/test_ui_contract.py`, `tests/test_style_contract.py`) read the templates, scripts and styles, which both servers serve.
+`tests/test_honest_tests.py` holds Rust tests to "no unexplained `sleep(`" (rule `rustsleep`). Module boundaries are
+`tests/test_rust_modules.py` (below); the UI and style contracts (`tests/test_ui_contract.py`, `tests/test_style_contract.py`)
+read the templates, scripts and styles the server serves.
 
 ### How "integrations are modules" is enforced
 
-Python's `tests/test_modules.py` reads imports with `ast`. Rust has no imports to read, but it has something stricter: a
-crate can only use what its `Cargo.toml` lists. `tests/test_rust_modules.py` reads the Cargo files and the sources and fails when:
+A crate can only use what its `Cargo.toml` lists. `tests/test_rust_modules.py` reads the Cargo files, the sources and core's
+pages and fails when:
 
 - a crate in `native/modules/` is not `relay-module-<id>` in a folder `<id>`;
 - any crate except `relay-server` depends on a module crate (core cannot import a module, a module cannot import a module);
 - a module depends on anything in the workspace except `relay-core`, `relay-bus` and `relay-ndi`;
 - the server's dependencies on module crates and `relay-server/src/modules.rs` disagree (a module that is never compiled
   in, or one that is listed and does not exist);
-- the sources of `relay-core`, or of `relay-server` outside `modules.rs`, name a module crate.
+- the sources of `relay-core`, or of `relay-server` outside `modules.rs`, name a module crate;
+- a core template or script names a module's route.
 
 A module opens connections through `Host::net()`, which routes each kind of traffic to its chosen network port, so the same test
 also fails when a module's source uses `tokio::net`, `std::net`'s TCP or UDP types or `socket2` itself. A line that is right (an
@@ -662,18 +649,17 @@ cleaned as Python does (`machines`, and `passwords` as one sealed JSON string), 
 `core.alert_buttons` (the operator's alert buttons, while alerts run here), `core.hub` (the caption hub, whose line sink sends captions), `core.tally`
 (the server's shared tally, #754), and `Host::record`, an audit entry with nobody signed in behind it. The listener
 puts each request's client address in `relay_core::access::Peer`, which the scene screen limits by. The captions engine now announces `stream.started` and
-`stream.stopped` to the Rust modules as well as to the app, and OBS provides `tag.action.obs` and `core.routes` channels (each scene is a video source).
+`stream.stopped` to the Rust modules as well as to the app, and OBS provides `tag.action.obs` and `gear.obs`, whose channels are each connected computer's
+scenes (video sources).
 
 **What changed and why.**
 
 - **The scene screen is `/obs/screen?obs=<computer>&key=<key>`**, not `/screen?obs=...`: the server does not own `/screen`, which Python serves and which
   calls the Python module's hook. A tablet's old link keeps working only while the app's OBS module is on. The admin page gets the new link from its route.
 - "The stream stopped by itself" says how long ago, not the clock time: the module has no zone to format it in.
-- The scenes core lists are every computer's, from the last time it answered in this run; after a restart with a computer off, its scenes show as missing
-  until it connects.
+- Core records the scenes of the computers that answer; one that is off keeps the scenes core already has, not marked missing.
 
-**Not here.** `gear.obs` (the network map marking the computers as running OBS). Tally and the
-`/screen` hook, above. Not run against a real OBS from this Mac; the fake is a real WebSocket server that speaks the handshake, the requests and the events
+**Not here.** Tally and the `/screen` hook, above. Not run against a real OBS from this Mac; the fake is a real WebSocket server that speaks the handshake, the requests and the events
 the Python tests' scenarios use, and those scenarios are ported onto it.
 
 ### Dante (#674)
@@ -764,17 +750,16 @@ and its permissions are Python's, unchanged.
 **What core now offers modules**: the name `gear.blackmagic` (`relay_core::caps::GEAR_BLACKMAGIC`), a `GearFeed` provided while the module is on: its devices for the network
 map, and the connectors and video channels of each connected one. A switcher's tally goes to `core.tally` when a server holds it.
 
-**Settings kept where Python moves them from.** Python keeps a device's name, model, drawing and place on core's gear, its connector notes on ports, its cables as core
-cables and a Videohub's presets as core routes. The Rust server has none of those registries, so it keeps all of them in `config.json` in the form Python reads
-before it moves them (the same one Python reads when its database is down): a Python app started on the same folder moves them over by itself, and a device the
-Rust server saved reads the same in both. A cable's id is a short string, not a number.
+**What core keeps (#665).** As in Python, a device's name, model, drawing, place and order are core gear (`blackmagic:<id>`), a connector note is that gear's port
+note, a cable is a core cable and a Videohub's presets are core salvos scoped `blackmagic:<id>`; `config.json` keeps what is needed to reach a device. The module
+reaches them through `core.gear` (`relay_core::gear`) and `core.routes`, and registers its Videohub outputs as route destinations (`book.rs`, `service.rs`). Without
+those capabilities, or while the database is down, everything stays in `config.json` and moves to core the next time core answers. What a Rust release from before
+this saved in `config.json` moves the same way: a typed name replaces the gear's, a default name ("Switcher 2") does not, and a note is kept only where the
+connector has none. The order set on the page in such a release is not kept; the gear's order wins.
 
 **What changed and why.**
 
-- **Gear ports and channels name no gear id** (`gear` is `null`): core's gear registry is Python's. The page's route editor (`relayUI.routeEditor`) reads core routes
-  by gear id, so while the Rust server runs it shows nothing; the page's own routing table and the `videohub/route` route work as before.
-- **No core routes.** `routes.blackmagic` (a core route is applied to a Videohub output) and the rename flow's `gear.blackmagic` hooks are Python's; the Rust server has
-  no routes or rename flow yet. A route from the page is sent straight to the router.
+- **A rename on the Network page** of a Videohub channel goes to the router's own label (`gear.rename.blackmagic`).
 - **The subnet probe** takes the /24 of each address; Python used the prefix length when it was longer (a /28 stayed a /28). `core.interfaces` carries no prefix length.
 
 **Not run against real gear from this Mac.** The fakes are real sockets on loopback: an ATEM that answers the hello, dumps its state with the second packet first,
@@ -1083,7 +1068,7 @@ module: nothing in it talks to another product. The Python server keeps what it 
 | Origin | A write (anything but GET, HEAD, OPTIONS) and every websocket upgrade that carries an `Origin` must name the page's own authority, or one in `security.allowed_origins`; else 403. A client that sends no `Origin` is not a browser page and passes | `hosts.rs`, `layer.rs` |
 | Rate limits | One table for every listener, a sliding window per class and address: `login` (sign-in forms), `token` (only requests the server answered 401 with a bearer token count), `pairing`, and a `default` for every other route. 429 with `Retry-After` | `harden/rate.rs` |
 | Lock-outs | `relay-auth`'s `Lockout` is kept in `lockouts.json` beside config.json (owner-only), so a restart does not forgive a guesser, and counts per account (20 failures from any addresses) as well as per address (5) | `relay-auth/src/lockout.rs` |
-| Headers | `nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN` and the Permissions-Policy on every port, a refusal included (HSTS stays on the TLS panel) | `layer.rs` |
+| Headers | `nosniff`, `Referrer-Policy: same-origin` (`no-referrer` makes a browser post forms with `Origin: null`, which the Origin check refuses), `X-Frame-Options: SAMEORIGIN` and the Permissions-Policy on every port, a refusal included (HSTS stays on the TLS panel) | `layer.rs` |
 | CSP | On every HTML page: `default-src 'self'`, `object-src 'none'`, `frame-ancestors 'self'`, and `script-src 'self'` plus the SHA-256 of each inline `<script>` the page carries (JSON data blocks excluded). An injected script has no hash and does not run. Styles allow `'unsafe-inline'`, because the templates still use `style=` attributes | `harden/csp.rs` |
 | Log | Every refusal (kind, address, path without its query, time) is counted and kept (the last 500). `Accounts` writes its lock-out refusals to the same log | `harden/reject.rs` |
 | Security page | System > Security (`GET /api/admin/security`, `settings.view`, no new permission): which protections are on, the limits in force, who is locked out, the counts and the recent refusals. Read-only | `harden/routes.rs`, `app/static/security.js` |

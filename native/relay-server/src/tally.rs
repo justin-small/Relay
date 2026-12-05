@@ -13,7 +13,6 @@ use relay_core::caps::ChannelCatalog;
 use relay_core::Shutdown;
 use relay_show::tally::{Tally, STREAM, TICK_S};
 
-use crate::forward::Upstream;
 use crate::modcaps::ChannelList;
 use crate::show;
 use crate::streams::{event_stream, Query};
@@ -60,24 +59,18 @@ pub fn feed(tally: Arc<Tally>) -> Response {
 struct Feeds {
     tally: Arc<Tally>,
     alerts: Option<show::Api>,
-    upstream: Option<Arc<Upstream>>,
 }
 
-/// `/stream` without the caption engine: the tally feed, the alert feed when the alerts run here, every other feed to the app behind the server (the
-/// caption feeds are still published there).
-pub fn routes(tally: Arc<Tally>, alerts: Option<show::Api>, upstream: Option<Arc<Upstream>>) -> Router {
-    Router::new().route("/stream", get(stream)).with_state(Feeds { tally, alerts, upstream })
+/// `/stream` without the caption engine: the tally feed, and the alert feed when the alerts run.
+pub fn routes(tally: Arc<Tally>, alerts: Option<show::Api>) -> Router {
+    Router::new().route("/stream", get(stream)).with_state(Feeds { tally, alerts })
 }
 
 async fn stream(State(feeds): State<Feeds>, req: Request) -> Response {
     let q = Query::parse(req.uri().query());
     match (q.get("stream"), &feeds.alerts) {
-        (Some(STREAM), _) => return feed(Arc::clone(&feeds.tally)),
-        (Some("alert"), Some(api)) => return show::sender_stream(api),
-        _ => {}
-    }
-    match &feeds.upstream {
-        Some(up) => up.forward(req).await,
-        None => crate::forward::nothing_here(),
+        (Some(STREAM), _) => feed(Arc::clone(&feeds.tally)),
+        (Some("alert"), Some(api)) => show::sender_stream(api),
+        _ => crate::serve::nothing_here(),
     }
 }

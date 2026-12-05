@@ -1,5 +1,5 @@
-"""Rust modules (#652): "integrations are modules, never in core" in the Rust server. The Python rule is tests/test_modules.py;
-this is its Rust form, read from the Cargo.toml files and the sources, so it needs no Rust toolchain.
+"""Modules (#157, #652): "integrations are modules, never in core". Read from the Cargo.toml files, the sources and core's
+pages, so it needs no Rust toolchain.
 
 It fails when:
 
@@ -9,7 +9,8 @@ It fails when:
   relay-core and the engine crates relay-bus and relay-ndi);
 * relay-server's dependencies on module crates and the list in relay-server/src/modules.rs disagree;
 * core's sources (relay-core, relay-server except modules.rs) name a module crate;
-* a module's crate is missing from the workspace (`modules/*` in native/Cargo.toml).
+* a module's crate is missing from the workspace (`modules/*` in native/Cargo.toml);
+* a core page or script (app/templates/, app/static/) names a module's route (the way into a module is its own pages).
 
 Run: .venv/bin/python tests/test_rust_modules.py
 """
@@ -71,6 +72,19 @@ def socket_breaches(name: str, folder: Path) -> list[str]:
             for src in rust_files(folder / "src") if SOCKET_USE.search(src.read_text(encoding="utf-8"))]
 
 
+def route_prefixes(folder: Path) -> list[str]:
+    """The route prefixes a module's manifest declares."""
+    found: set[str] = set()
+    for src in rust_files(folder / "src"):
+        for listed in re.findall(r"route_prefixes:\s*&\[([^\]]*)\]", src.read_text(encoding="utf-8")):
+            found |= set(re.findall(r'"([^"]+)"', listed))
+    return sorted(found)
+
+
+def named_by_core(prefixes: list[str], core_web: str) -> list[str]:
+    return [p for p in prefixes if p in core_web]
+
+
 def audit(crates: dict, server_modules_rs: str) -> list[str]:
     """Every rule's breaches as sentences; empty when the layout is sound. The test runs it on the real tree and on broken ones."""
     problems = []
@@ -129,6 +143,15 @@ with section("the real tree obeys the rules"):
     eq("no breach", problems, [])
     core = dependencies(crates["relay-core"][1])
     check("relay-core depends on no other Relay crate", not {d for d in core if d.startswith("relay-")}, sorted(core))
+
+with section("core's pages and scripts name no module's route"):
+    app = NATIVE.parent / "app"
+    core_web = "".join(p.read_text(encoding="utf-8") for p in [*(app / "templates").glob("*.html"), *(app / "static").glob("*.js")])
+    check("core's pages were read", "page-modules" in core_web)
+    declared = {name: route_prefixes(folder) for name, (folder, _m) in module_crates(workspace_crates()).items()}
+    eq("every module declares its routes' prefixes", sorted(n for n, p in declared.items() if not p), [])
+    eq("none is named by core", {n: named_by_core(p, core_web) for n, p in declared.items() if named_by_core(p, core_web)}, {})
+    eq("a named route is caught", named_by_core(["/api/admin/demo"], 'api("/api/admin/demo/state")'), ["/api/admin/demo"])
 
 with section("the rules catch a breach"):
     tmp = Path(tmpdir("relay-rust-modules-"))

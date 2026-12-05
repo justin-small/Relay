@@ -26,7 +26,7 @@ impl Accounts {
     /// For a server-rendered page of a module (`_page_gate`): the signed-in account, or the response to send instead (the sign-in form, the forced password
     /// change, or "not allowed"). `permission` is checked when given.
     pub async fn module_gate(acc: &Accounts, parts: &axum::http::request::Parts, permission: Option<&str>) -> Result<relay_core::access::Caller, Response> {
-        let who = Who::of(&parts.headers, parts.extensions.get::<crate::forward::Conn>().cloned());
+        let who = Who::of(&parts.headers, parts.extensions.get::<crate::serve::Conn>().cloned());
         match acc.any_users().await {
             Ok(true) => {}
             Ok(false) => return Err(Accounts::login_page(acc, &who, "", 200, "", false, None).await),

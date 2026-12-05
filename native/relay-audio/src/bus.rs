@@ -5,11 +5,11 @@
 //!
 //! **The matrix cache** (#648). Reading the matrix the Python way meant a database query per channel on every page load. Here it is
 //! three queries, kept in memory until something that can change it happens: a write through this process (a route, a saved
-//! matrix, a channel report) invalidates it at once, and a write by the app still behind the server shows within [`MAX_AGE`].
+//! matrix, a channel report) invalidates it at once, and a write that does not go through the bus shows within [`MAX_AGE`].
 //!
-//! What stays outside: a module's network source or sender (NDI, Dante, AES67) is still driven by Python. It hands blocks to
+//! What stays outside: a module's network source or sender (NDI, Dante, AES67) is driven by the module. It hands blocks to
 //! [`AudioBus::push`], drains an output with [`AudioBus::pull`], and tells the bus how those streams are doing with
-//! [`AudioBus::set_external`]; the server's internal routes carry those calls.
+//! [`AudioBus::set_external`], all through the `core.lanes` capability.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,7 +35,7 @@ pub const DEST_PREFIX: &str = "dest:";
 pub const DEVICE_PROVIDER: &str = "portaudio";
 pub const LANE_RATE: u32 = 48_000;
 pub const DBFS_FLOOR: f64 = -120.0;
-/// A change made by the app still behind the server shows within this long, at the latest.
+/// A change that does not go through the bus shows within this long, at the latest.
 pub const MAX_AGE: Duration = Duration::from_secs(2);
 const SUPERVISE_EVERY: Duration = Duration::from_millis(500);
 const FAKE_TICK: Duration = Duration::from_millis(5);

@@ -1,5 +1,5 @@
 //! The Modules page's list and switch (#767): `GET /api/admin/modules` and `POST /api/admin/modules/{mid}`. The test route is the
-//! registry's own. Mounted only with no app behind this server: while one runs it holds the modules that are not in Rust.
+//! registry's own.
 
 #![allow(clippy::result_large_err)]
 
@@ -14,8 +14,8 @@ use relay_core::Registry;
 use serde_json::{json, Value};
 
 use crate::accounts::{detail, Shared};
-use crate::forward::Conn;
 use crate::schedules_routes::body_of;
+use crate::serve::Conn;
 
 type Ctx = State<(Shared, Arc<Registry>)>;
 type Peer = Option<axum::Extension<Conn>>;

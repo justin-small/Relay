@@ -99,7 +99,8 @@ async fn a_server_that_keeps_stopping_is_given_up_on_and_its_secret_never_reache
     std::fs::write(&exe, "#!/bin/sh\necho \"started with $LIVEKIT_KEYS\"\n").unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let ms = Duration::from_millis;
-    let timing = Timing { health_every: ms(10), startup_grace: ms(10), fails_to_restart: 2, backoff: vec![ms(5)], give_up_window: Duration::from_secs(60) };
+    // A long grace: the script stops by itself, and a short one kills it on a busy machine before it has printed.
+    let timing = Timing { health_every: ms(10), startup_grace: Duration::from_secs(30), fails_to_restart: 2, backoff: vec![ms(5)], give_up_window: Duration::from_secs(60) };
     // The signalling port is one nothing listens on; the media ports are LiveKit's own, so no LiveKit may be running here.
     let viewer = relay_core::ViewerPort::default();
     viewer.set(8000);

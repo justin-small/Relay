@@ -13,9 +13,9 @@ use http_body_util::BodyExt;
 use relay_auth::{Auth, Cost, NewUser};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Config, Host, Manifest, Module, Permission, Registry, Shutdown};
-use relay_server::accounts::{admin_route, merge_admin, shell_view, Accounts, Shell};
-use relay_server::forward::Conn;
+use relay_server::accounts::{admin_route, shell_view, Accounts, Shell};
 use relay_server::pages::Pages;
+use relay_server::serve::Conn;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -57,7 +57,7 @@ async fn site(tag: &str, on: &[&str]) -> Site {
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::with_fail_delay(auth.clone(), Pages::new(&app_dir), dir.join("config.json"), Duration::ZERO);
     let registry_for_routes = Arc::clone(&registry);
-    let shell = Arc::new(Shell { registry: Arc::clone(&registry), front: None });
+    let shell = Arc::new(Shell { registry: Arc::clone(&registry) });
     Site { dir, auth, registry, router: admin_route(Arc::clone(&acc), shell).merge(relay_server::modules_routes::routes(acc, registry_for_routes)) }
 }
 
@@ -171,11 +171,8 @@ async fn the_home_page_offers_what_the_user_may_use_and_their_password() {
     assert!(!r.body.contains("href=\"/admin\""), "a member is offered no panel");
     let viewer = s.sign_in_as("view", "viewer").await;
     assert!(s.get("/home", &viewer).await.body.contains("href=\"/admin\""));
-    let none = relay_server::accounts::home_tools(&s.registry, &[], &|_| false);
+    let none = relay_server::accounts::home_tools(&s.registry, &|_| false);
     assert!(none.is_empty(), "no tool without its permission: {none:?}");
-    let app = [json!({"id": "reaper", "user_pages": [{"title": "Record", "note": "n", "path": "/record", "permission": "reaper.record"}]})];
-    let offered: Vec<Value> = relay_server::accounts::home_tools(&s.registry, &app, &|p| p == "reaper.record").iter().map(|t| t["path"].clone()).collect();
-    assert_eq!(offered, vec![json!("/record")], "a module only the app has offers its pages too");
     let r = s.get("/home?password=1", &member).await;
     assert!(r.status == StatusCode::OK && r.body.contains("type=\"password\""), "{} {}", r.status, r.body);
 }
@@ -218,31 +215,6 @@ fn the_view_is_cut_down_to_the_permissions_of_the_user() {
     assert_eq!(view.styles, vec!["signage/signage.css"]);
     let none = |_: &str| false;
     assert_eq!(s.registry.admin_view(&none), Default::default(), "no page, no entry, no script");
-}
-
-#[test]
-fn modules_only_the_app_has_are_listed_beside_the_ones_the_server_has() {
-    let app = vec![
-        json!({"id": "reaper", "name": "REAPER", "version": "1.0.0", "guide": "g", "section": "Show", "health": "idle", "detail": "Add one.", "tabbed": false,
-               "scripts": ["reaper.js"], "styles": ["reaper.css"],
-               "pages": [{"id": "reaper", "title": "REAPER", "icon": "<i/>", "template": "reaper.html", "permission": "reaper.view", "tab_of": ""}]}),
-        // The server has signage itself: the app's copy is not listed twice.
-        json!({"id": "signage", "name": "Signage (the app's)", "version": "0", "guide": "", "section": "Screens", "health": "ok", "detail": "", "tabbed": false,
-               "scripts": ["old.js"], "styles": [], "pages": [{"id": "signage", "title": "Signage", "icon": "", "template": "admin.html", "permission": "signage.view", "tab_of": ""}]}),
-        json!({"id": "unifi", "name": "UniFi", "version": "1.0.0", "guide": "", "section": "", "health": "ok", "detail": "", "tabbed": false, "scripts": [], "styles": [],
-               "pages": [{"id": "unifi", "title": "Internet", "icon": "", "template": "unifi_internet.html", "permission": "unifi.view", "tab_of": "network"},
-                         {"id": "lost", "title": "Lost", "icon": "", "template": "x.html", "permission": "unifi.view", "tab_of": "nowhere"}]}),
-    ];
-    let own: std::collections::BTreeSet<&str> = ["signage"].into_iter().collect();
-    let view = merge_admin(Default::default(), &app, &own, &|_| true);
-    let nav: Vec<(&str, &str)> = view.nav.iter().map(|e| (e["id"].as_str().unwrap(), e["section"].as_str().unwrap())).collect();
-    assert_eq!(nav, vec![("reaper", "Show")], "the server's own id is skipped; a tab-only module has no sidebar entry");
-    assert_eq!(view.nav[0]["pages"][0]["template"], "reaper/reaper.html");
-    assert_eq!(view.tabs["network"][0]["template"], "unifi/unifi_internet.html");
-    assert_eq!(view.tabs.len(), 1, "a page that is a tab of nothing core has is dropped");
-    assert_eq!(view.scripts, vec!["reaper/reaper.js"]);
-    let view = merge_admin(Default::default(), &app, &own, &|p| p == "unifi.view");
-    assert!(view.nav.is_empty() && view.scripts.is_empty() && view.styles.is_empty(), "a user who may not see REAPER gets none of it");
 }
 
 #[test]

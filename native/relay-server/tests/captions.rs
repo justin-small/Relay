@@ -25,8 +25,8 @@ use relay_core::future::BoxFuture;
 use relay_core::hub::Hub;
 use relay_server::accounts::Accounts;
 use relay_server::captions::{assemble, routes, Assemble, ConfigSettings};
-use relay_server::forward::Conn as Peer;
 use relay_server::pages::Pages;
+use relay_server::serve::Conn as Peer;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
@@ -155,7 +155,7 @@ async fn site(tag: &str, config: Value, events: Vec<Vec<Value>>) -> Site {
     site_with(tag, config, events, false).await
 }
 
-/// `sound`: the room's meters are the audio bus's (on a fake sound card), as `--rust-audio` gives them.
+/// `sound`: the room's meters are the audio bus's (on a fake sound card), as a running server has them.
 async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: bool) -> Site {
     let dir = std::env::temp_dir().join(format!("relay-captions-routes-{tag}-{}-{}", std::process::id(), relay_auth::now().replace(':', "")));
     std::fs::create_dir_all(&dir).unwrap();
@@ -177,7 +177,7 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
             {"id": "x/image", "type": "image"},
         ]}))),
     });
-    let outside = relay_server::captions::AppOutside::new(None, None, None);
+    let outside = relay_server::captions::ServerOutside::new(None, None);
     let captions = Captions::new(Parts {
         hub: Arc::clone(&hub),
         settings: settings.clone(),
@@ -208,7 +208,7 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
         m.register_source("osm", "Open Sound Meter").await;
         m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
     }
-    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, upstream: None, shutdown: shutdown.clone(), registry: None, app: None, host: None, fetch: gateway.clone() });
+    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host: None, fetch: gateway.clone() });
     let scheduler = Arc::clone(&api.scheduler);
     outside.set_scheduler(Arc::clone(&scheduler));
     Site { api: Arc::clone(&api), dir, starts, lane, asked, gateway, auth, router: relay_server::viewer::routes(relay_server::viewer::Viewer { api: Arc::clone(&api), alerts: None, admin_port: Arc::new(std::sync::atomic::AtomicU16::new(8443)) }).merge(routes(api)), shutdown, captions, scheduler, settings }
@@ -1056,7 +1056,7 @@ async fn boards_are_built_shown_pressed_and_audited() {
     let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
     let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store.clone(), channels.clone(), routing.clone());
     let metering = relay_audio::Metering::new(bus.clone(), store);
-    let audio = Arc::new(relay_server::audio::AudioApi { acc, bus, routing, channels, metering, app: None });
+    let audio = Arc::new(relay_server::audio::AudioApi { acc, bus, routing, channels, metering });
 
     // A module's widgets, follow source and press, as a module that is on offers them.
     let host = relay_core::Host::new(s.shutdown.clone());

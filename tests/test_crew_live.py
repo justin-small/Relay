@@ -1,8 +1,7 @@
 """The crew web app (#226) over HTTP against the running servers (#663): the page is for a signed-in crew account and only
 on the HTTPS port, it installs (manifest and service worker), and its plan and settings follow permissions.
 
-The black-box half of tests/test_crew.py, with the Rust Crew module (#683). The checks that read the
-Python module registry (another module's tab, the validator) stay in tests/test_crew.py until the app is removed (#665).
+The Rust Crew module (#683).
 
 Run: .venv/bin/python tests/test_crew_live.py
 """
@@ -16,12 +15,11 @@ from _harness import check, done, eq, section  # noqa: E402
 from _live import Live, skip_without_server  # noqa: E402
 
 skip_without_server()
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app.modules.crew.resources import DEFAULT_EMBED_HOSTS as HOSTS  # noqa: E402
-
-DEFAULTS = {"name": "Relay crew", "show_plan": True, "geofence": None, "embed_hosts": HOSTS, "join_port": 8095}
+HOSTS = ["youtube-nocookie.com", "youtube.com", "docs.google.com", "drive.google.com", "player.vimeo.com"]
 
 with Live(config={"modules": {"crew": {"enabled": False}}}) as relay:
+    DEFAULTS = {"name": "Relay crew", "show_plan": True, "geofence": None, "embed_hosts": HOSTS,
+                "join_port": relay.listener_port("crew")}
     admin = relay.owner()
     member = relay.user("member", "crew1")
     anon = relay.anonymous()

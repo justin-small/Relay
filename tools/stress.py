@@ -5,16 +5,16 @@
     .venv/bin/python tools/stress.py sse      --viewers 50,200,500               # caption viewers held open (rehearsal captions)
     .venv/bin/python tools/stress.py alerts   --listeners 100 --rate 20          # stage messages out to many pages
     .venv/bin/python tools/stress.py modules  --cycles 15                        # switch modules on and off under load
-    .venv/bin/python tools/stress.py bus      --seconds 600 --scenarios BEG      # the audio bus soak (native/relay-bus/bench)
     .venv/bin/python tools/stress.py all      --quick                            # everything, short
 
-Each scenario but `bus` starts its own Relay (run.py) on ports 18080 / 18443 with a throwaway config and database, in
-rehearsal mode (RELAY_DEMO=1: canned captions, no OpenAI), so nothing real is touched. While it runs, a canary asks
-`/api/targets` ten times a second: if the canary's latency jumps, the event loop was blocked by whatever the load
-reached. The server's memory, CPU and thread count are sampled every two seconds, so a leak shows as a slope.
+Each scenario starts its own relay-server on ports 18080 / 18443 with a throwaway config and database, in rehearsal mode
+(RELAY_DEMO=1: canned captions, no OpenAI), so nothing real is touched. Build it first:
 
-`--rust` starts relay-server in front of the Python app instead (what #650 is moving to) and samples the server, so the same
-scenarios can be compared before and after the move. Compare runs on the same machine.
+    cargo build --release -p relay-server -p relay-ndi --example stress_camera --bin relay-server --manifest-path native/Cargo.toml
+
+While a scenario runs, a canary asks `/api/targets` ten times a second: if the canary's latency jumps, something the load
+reached held up the server. The server's memory, CPU and thread count are sampled every two seconds, so a leak shows as a
+slope. Compare runs on the same machine. It needs `pip install httpx2`.
 
 Results print as tables and are written as JSON to `--out` (default stress-results/). `--pyspy` records a flame graph
 of the server while the load runs, if py-spy is installed (`pip install py-spy`; macOS needs sudo for it).
@@ -41,7 +41,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 
 REPO = Path(__file__).resolve().parent.parent
 PORT, ADMIN_PORT = 18080, 18443
@@ -50,9 +50,10 @@ PORT, ADMIN_PORT = 18080, 18443
 VIEWER = os.environ.get("RELAY_STRESS_VIEWER", f"http://127.0.0.1:{PORT}")
 ADMIN = os.environ.get("RELAY_STRESS_ADMIN", f"https://127.0.0.1:{ADMIN_PORT}")
 PASSWORD = "stress-test-password-1"
-UPSTREAM_PORT = 18999
-PRE_ENABLED: list[str] = []   # modules switched on in the first config: the Rust server starts only the modules that are on when it starts
-RUST = False   # --rust: relay-server owns the ports and the Python app sits behind it (set by main)
+RELEASE = REPO / "native" / "target" / "release"
+SERVER = RELEASE / ("relay-server.exe" if os.name == "nt" else "relay-server")
+SENDER = RELEASE / "examples" / ("stress_camera.exe" if os.name == "nt" else "stress_camera")
+PRE_ENABLED: list[str] = []   # modules switched on in the first config: the server starts only the modules that are on when it starts
 
 
 # -- numbers ---------------------------------------------------------------------------------------------------
@@ -153,7 +154,6 @@ class Server:
         self.dir = Path(tempfile.mkdtemp(prefix="relay-stress-"))
         self.pyspy = pyspy
         self.proc: subprocess.Popen | None = None
-        self.py: subprocess.Popen | None = None   # --rust: the Python app behind the server (self.proc is the server)
         self.spy: subprocess.Popen | None = None
         self.sampler: Sampler | None = None
         self.cookies: dict[str, str] = {}
@@ -166,29 +166,19 @@ class Server:
             "alerts": {"messages": {"free": {"screens": ["stress"]}}},
             **({"modules": {m: {"enabled": True} for m in PRE_ENABLED}} if PRE_ENABLED else {}),
             # The load comes from one address, so the server's own per-address limits (#691) would refuse it: lift them for the test.
-            **({"security": {"rate": {k: [4_000_000, 60] for k in ("default", "login", "token", "pairing")},
-                             "conns_per_peer": 100_000, "conns_total": 100_000}} if RUST else {})}))
-        env = {**os.environ, "RELAY_CONFIG": str(self.dir / "config.json"), "RELAY_DATABASE": str(self.dir / "relay.db"),
-               "RELAY_CERT_DIR": str(self.dir / "certs"), "RELAY_KEY_STORE": "file", "RELAY_DEMO": "1",
-               "PYTHONUNBUFFERED": "1"}
+            "security": {"rate": {k: [4_000_000, 60] for k in ("default", "login", "token", "pairing")},
+                         "conns_per_peer": 100_000, "conns_total": 100_000}}))
+        env = {**os.environ, "RELAY_HOME": str(self.dir), "RELAY_CONFIG": str(self.dir / "config.json"),
+               "RELAY_DATABASE": str(self.dir / "relay.db"), "RELAY_CERT_DIR": str(self.dir / "certs"),
+               "RELAY_KEY_STORE": "file", "RELAY_DEMO": "1", "RELAY_APP_DIR": str(REPO / "app")}
         log = self.log.open("wb")
-        if RUST:
-            binary = REPO / "native" / "target" / "release" / "relay-server"
-            if not binary.exists():
-                raise SystemExit(f"{binary} is missing: cargo build --release -p relay-server --manifest-path native/Cargo.toml")
-            env.update(RELAY_FRONT_TOKEN="stress-front-token", RELAY_UPSTREAM=f"http://127.0.0.1:{UPSTREAM_PORT}",
-                       RELAY_APP_DIR=str(REPO / "app"))
-            self.proc = subprocess.Popen([str(binary)], cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                         start_new_session=True)
-            self.py = subprocess.Popen([sys.executable, str(REPO / "run.py"), "--upstream-port", str(UPSTREAM_PORT)], cwd=REPO,
-                                       env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        else:
-            self.proc = subprocess.Popen([sys.executable, str(REPO / "run.py")], cwd=REPO, env=env,
-                                         stdout=log, stderr=subprocess.STDOUT,
-                                         start_new_session=True)  # own process group, so __exit__ can stop children too
+        if not SERVER.exists():
+            raise SystemExit(f"{SERVER} is missing: build it first (see the top of this file)")
+        self.proc = subprocess.Popen([str(SERVER)], cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)  # own process group, so __exit__ can stop children too
         deadline = time.time() + 60
         while time.time() < deadline:
-            if self.proc.poll() is not None or (self.py and self.py.poll() is not None):
+            if self.proc.poll() is not None:
                 raise SystemExit(f"Relay exited at start (code {self.proc.returncode}); see {self.log}\n"
                                  + self.log.read_text()[-2000:])
             with contextlib.suppress(httpx.HTTPError):
@@ -227,14 +217,13 @@ class Server:
             self.spy.send_signal(2)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.spy.wait(timeout=30)
-        for proc in (self.py, self.proc):
-            if proc:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, 15)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=15)
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, 9)
+        if self.proc:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proc.pid, 15)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.proc.wait(timeout=15)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proc.pid, 9)
         if self.spy and (self.dir / "profile.svg").exists():
             keep = REPO / "stress-results" / "profile.svg"
             keep.parent.mkdir(exist_ok=True)
@@ -287,7 +276,6 @@ class Canary:
 
 
 # -- the loaded state: NDI cameras, a full audio bus and 32 meters ---------------------------------------------------
-SENDER = REPO / "tools" / "stress_ndi_sender.py"
 SIZES = {"1080": "1920x1080", "720": "1280x720", "480": "854x480"}
 LANE_CHANNELS = 6                   # tones each synthetic camera carries; 6 cameras x 6 = 36, the bus takes 32
 OUTPUTS, OUT_CHANNELS = 3, 8        # the full matrix feeds three 8-channel NDI sound outputs
@@ -296,7 +284,7 @@ OUTPUTS, OUT_CHANNELS = 3, 8        # the full matrix feeds three 8-channel NDI 
 class Load:
     """Put Relay into the state of a busy show before a scenario runs on top of it, and say what it did to it.
 
-    * NDI cameras, each its own process (tools/stress_ndi_sender.py): 4 x 1080p and 2 x 720p by default (`--ndi`), 30 fps,
+    * NDI cameras, each its own process (the relay-ndi example `stress_camera`): 4 x 1080p and 2 x 720p by default (`--ndi`), 30 fps,
       six channels of tone each. Relay receives all of them: a viewer stream and a level poll on each, and picture
       analysis on two.
     * The audio bus full: all 32 lanes patched from the cameras' sound, three 8-channel NDI outputs, every lane routed to
@@ -313,10 +301,12 @@ class Load:
         self.before: dict = {}
 
     async def start(self) -> None:
+        if not SENDER.exists():
+            raise SystemExit(f"{SENDER} is missing: build it first (see the top of this file)")
         for kind, n in self.spec:
             for i in range(n):
                 name = f"STRESS-{kind}-{i + 1}"
-                p = subprocess.Popen([sys.executable, str(SENDER), name, SIZES[kind], "--channels", str(LANE_CHANNELS)],
+                p = subprocess.Popen([str(SENDER), name, SIZES[kind], "--channels", str(LANE_CHANNELS)],
                                      cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 self.procs.append(p)
         for p in self.procs:
@@ -332,8 +322,8 @@ class Load:
                 await c.post("/api/admin/ndi/scan")
                 snap = (await c.get("/api/admin/ndi")).json()
                 if not snap.get("available"):
-                    # --rust: the server picks a module switched on up to five seconds later, so wait for it before saying so
-                    if RUST and time.time() < deadline - 20:
+                    # The server picks up a module switched on up to five seconds later, so wait for it before saying so.
+                    if time.time() < deadline - 20:
                         await asyncio.sleep(2)
                         continue
                     raise SystemExit("the NDI runtime is not available: " + str(snap.get("error")))
@@ -645,40 +635,6 @@ async def scenario_modules(server: Server, cycles: int, viewers: int, keep: tupl
     return res
 
 
-# -- scenario: the audio bus soak ---------------------------------------------------------------------------------
-def scenario_bus(seconds: float, scenarios: str, engines: str) -> dict:
-    """native/relay-bus/bench/bench.py is the bus benchmark; this runs it long and samples the child's memory, so
-    a leak shows as a slope instead of one end-of-run number."""
-    bench = REPO / "native" / "relay-bus" / "bench" / "bench.py"
-    out: dict = {"runs": []}
-    rows = []
-    for eng in engines.split(","):
-        for scn in scenarios:
-            if eng != "rust" and scn == "F":
-                continue
-            if eng == "rust" and scn not in "ABCDEFG":
-                continue
-            result = REPO / "stress-results" / f"bus-{eng}-{scn}.json"
-            result.parent.mkdir(exist_ok=True)
-            proc = subprocess.Popen([sys.executable, str(bench), "--engine", eng, "--scenario", scn,
-                                     "--seconds", str(seconds), "--json", str(result)], cwd=REPO,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            sampler = Sampler(proc.pid, every=5.0)
-            sampler.start()
-            log, _ = proc.communicate()
-            res = sampler.finish()
-            data = json.loads(result.read_text()) if result.exists() else {}
-            run = {"engine": eng, "scenario": scn, "exit": proc.returncode, "memory": res,
-                   "cpu_pct": data.get("cpu_pct"), "speaker": data.get("speaker"), "input_dropped": data.get("input_dropped")}
-            out["runs"].append(run)
-            rows.append([eng, scn, proc.returncode, run["cpu_pct"], res.get("rss_start_mb"), res.get("rss_end_mb"),
-                         res.get("rss_growth_mb_per_min"), run["input_dropped"]])
-            if proc.returncode:
-                print(log[-1500:])
-    table(f"bus soak, {seconds:.0f} s per run (growth is MB/min of the whole bench process, harness included)",
-          ["engine", "scenario", "exit", "cpu %", "rss start", "rss end", "growth MB/min", "inputs dropped"], rows)
-    return out
-
 
 # -- the command line -------------------------------------------------------------------------------------------
 def ints(text: str) -> list[int]:
@@ -687,24 +643,19 @@ def ints(text: str) -> list[int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("scenario", choices=["http", "sse", "alerts", "modules", "bus", "all"])
-    ap.add_argument("--seconds", type=float, help="per step (http, sse, alerts) or per run (bus)")
+    ap.add_argument("scenario", choices=["http", "sse", "alerts", "modules", "all"])
+    ap.add_argument("--seconds", type=float, help="per step (http, sse, alerts)")
     ap.add_argument("--steps", default="10,50,200", help="http: concurrent workers, one step each")
     ap.add_argument("--viewers", default="50,200,500", help="sse: viewers held open, one step each; modules: how many")
     ap.add_argument("--listeners", type=int, default=100, help="alerts: pages listening")
     ap.add_argument("--rate", type=float, default=20, help="alerts: messages per second")
     ap.add_argument("--cycles", type=int, default=10, help="modules: on/off cycles per module")
-    ap.add_argument("--scenarios", default="BEG", help="bus: bench.py scenarios (B heavy, E busy Python, G bursty Python, ...)")
-    ap.add_argument("--engines", default="rust", help="bus: bench.py engines")
     ap.add_argument("--loaded", action="store_true",
                     help="first load Relay like a busy show: NDI cameras, the audio bus full, 32 meters (see Load)")
     ap.add_argument("--ndi", default="1080:4,720:2", help="with --loaded: cameras as size:count, sizes 1080, 720, 480")
     ap.add_argument("--max-underruns", type=int,
                     help="with --loaded: exit 1 when any NDI sound output underruns more than this during a scenario (#780); "
                          "each of a lane's dry spells counts once")
-    ap.add_argument("--rust", action="store_true",
-                    help="start native/target/release/relay-server (captions, audio and show on) in front of the Python app, and "
-                         "sample the server; build it first with cargo build --release -p relay-server")
     ap.add_argument("--quick", action="store_true", help="short runs, to check the harness works")
     ap.add_argument("--pyspy", action="store_true", help="record a flame graph of the server (needs py-spy)")
     ap.add_argument("--out", default=str(REPO / "stress-results"))
@@ -712,17 +663,13 @@ def main() -> int:
 
     if args.max_underruns is not None and not args.loaded:
         ap.error("--max-underruns needs --loaded")
-    if args.loaded and not args.rust:
-        ap.error("--loaded needs --rust: NDI, the cameras' receivers and the audio bus's NDI sound run in the Rust server")
-    global RUST
-    RUST = args.rust
     if args.loaded:
         PRE_ENABLED.append("ndi")
     quick = args.quick
     seconds = args.seconds or (5 if quick else 30)
     steps = [5, 20] if quick else ints(args.steps)
     ladder = [20] if quick else ints(args.viewers)
-    which = ["http", "sse", "alerts", "modules", "bus"] if args.scenario == "all" else [args.scenario]
+    which = ["http", "sse", "alerts", "modules"] if args.scenario == "all" else [args.scenario]
     spy = None
     if args.pyspy:
         spy = shutil.which("py-spy")
@@ -732,28 +679,24 @@ def main() -> int:
     for name in which:
         print(f"\n=== {name} ===")
         t0 = time.time()
-        if name == "bus":
-            results["scenarios"][name] = scenario_bus(args.seconds or (10 if quick else 120), "B" if quick else args.scenarios,
-                                                      args.engines)
-        else:
-            with Server(Path(spy) if spy else None) as server:
-                ndi = args.ndi if args.loaded else None
-                if name == "http":
-                    res = asyncio.run(with_load(server, ndi, scenario_http(server, seconds, steps)))
-                elif name == "sse":
-                    res = asyncio.run(with_load(server, ndi, scenario_sse(server, seconds, ladder)))
-                elif name == "alerts":
-                    res = asyncio.run(with_load(server, ndi, scenario_alerts(server, seconds, 10 if quick else args.listeners, args.rate)))
-                else:
-                    res = asyncio.run(with_load(server, ndi, scenario_modules(server, 2 if quick else args.cycles,
-                                                                              5 if quick else ladder[0], keep=("ndi",))))
-                res["server"] = server.resources()
-            results["scenarios"][name] = res
-            s = res["server"]
-            if s:
-                print(f"\nserver: rss {s['rss_start_mb']} -> {s['rss_end_mb']} MB (peak {s['rss_peak_mb']}, "
-                      f"{s['rss_growth_mb_per_min']} MB/min), cpu mean {s['cpu_pct_mean']}% peak {s['cpu_pct_peak']}%, "
-                      f"threads {s['threads_start']} -> {s['threads_end']}, open files {s['fds_start']} -> {s['fds_end']}")
+        with Server(Path(spy) if spy else None) as server:
+            ndi = args.ndi if args.loaded else None
+            if name == "http":
+                res = asyncio.run(with_load(server, ndi, scenario_http(server, seconds, steps)))
+            elif name == "sse":
+                res = asyncio.run(with_load(server, ndi, scenario_sse(server, seconds, ladder)))
+            elif name == "alerts":
+                res = asyncio.run(with_load(server, ndi, scenario_alerts(server, seconds, 10 if quick else args.listeners, args.rate)))
+            else:
+                res = asyncio.run(with_load(server, ndi, scenario_modules(server, 2 if quick else args.cycles,
+                                                                          5 if quick else ladder[0], keep=("ndi",))))
+            res["server"] = server.resources()
+        results["scenarios"][name] = res
+        s = res["server"]
+        if s:
+            print(f"\nserver: rss {s['rss_start_mb']} -> {s['rss_end_mb']} MB (peak {s['rss_peak_mb']}, "
+                  f"{s['rss_growth_mb_per_min']} MB/min), cpu mean {s['cpu_pct_mean']}% peak {s['cpu_pct_peak']}%, "
+                  f"threads {s['threads_start']} -> {s['threads_end']}, open files {s['fds_start']} -> {s['fds_end']}")
         results["scenarios"][name]["seconds"] = round(time.time() - t0, 1)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

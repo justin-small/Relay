@@ -25,8 +25,6 @@ use crate::tls::HSTS_MAX_AGE;
 pub const ADMIN_PREFIXES: [&str; 3] = ["/admin", "/api/admin", "/home"];
 /// The path of the board flasher, the one page that may use Web Serial.
 pub const FLASH_PATH: &str = "/admin/flash";
-/// Relay's own talk between the Rust server and the app behind it (`/api/internal/front`): never answered to a client.
-pub const INTERNAL_PREFIX: &str = "/api/internal";
 
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()";
 pub const FLASH_PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(self)";
@@ -96,9 +94,6 @@ pub fn permissions_policy_for(path: &str) -> &'static str {
 
 /// True when a listener of this kind refuses `path`.
 pub fn refuses(kind: &Kind, prefixes: &Prefixes, path: &str) -> bool {
-    if under(path, &[INTERNAL_PREFIX.to_owned()]) {
-        return true;
-    }
     match kind {
         Kind::Module(own) => !under(path, own),
         Kind::Viewer => under(path, &prefixes.listener) || is_admin_path(path) || under(path, &prefixes.panel),
@@ -130,7 +125,10 @@ pub async fn gate(State(state): State<GateState>, req: Request, next: Next) -> R
         set(&mut resp, "x-content-type-options", "nosniff");
         // SAMEORIGIN, not DENY: the overlay builder previews the real /overlay page in a frame on the panel itself.
         set(&mut resp, "x-frame-options", "SAMEORIGIN");
-        set(&mut resp, "referrer-policy", "no-referrer");
+        // A page with a secret in its address (a paging room, a board) asks for "no-referrer" itself; keep that.
+        if !resp.headers().contains_key("referrer-policy") {
+            set(&mut resp, "referrer-policy", "same-origin");
+        }
         set(&mut resp, "strict-transport-security", &format!("max-age={HSTS_MAX_AGE}"));
     }
     if !resp.headers().contains_key("permissions-policy") {

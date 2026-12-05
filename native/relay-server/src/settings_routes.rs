@@ -140,17 +140,12 @@ fn core_blocks(c: &mut Map<String, Value>) {
             .collect(),
     };
     c.insert("engine_schedules".into(), Value::Array(picked));
-    // Captions are the app's module; it saves nothing of its own.
+    // The pages expect a captions block; captions save nothing of their own in it.
     c.entry("captions").or_insert_with(|| json!({}));
 }
 
-/// The config an admin browser may see: the app's when it answers (it knows the modules only it has), else this server's.
+/// The config an admin browser may see.
 pub(crate) async fn redacted(api: &Api) -> Value {
-    if let Some(app) = &api.app {
-        if let Ok(v @ Value::Object(_)) = app.get("/api/internal/config/redacted").await {
-            return v;
-        }
-    }
     let mut cfg = api.settings.redacted();
     if let Some(c) = cfg.as_object_mut() {
         let legacy = c.get("realtime").and_then(|r| r["text_model"].as_str()).unwrap_or("").to_owned();

@@ -204,7 +204,7 @@ impl Channels {
         Ok(rows.iter().map(|r| (r.get("channel_id"), r.get("key"), r.get("direction"), r.get::<i64, _>("missing") != 0)).collect())
     }
 
-    /// Where a rename on the gear goes (a module's `gear.<id>`): the Python app until the module is ported.
+    /// Where a rename on the gear goes (a module's `gear.<id>`).
     pub fn set_gear(&self, gear: Option<Arc<dyn Gear>>) {
         *self.gear.write().unwrap_or_else(|e| e.into_inner()) = gear;
     }

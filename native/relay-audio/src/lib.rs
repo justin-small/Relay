@@ -27,8 +27,8 @@ pub use routing::Routing;
 /// The database handle the audio code reads and writes (`relay-auth` opens it).
 pub use sqlx::SqlitePool as Pool;
 
-/// Whether `relay.db` has the tables of the Python migrations 0014 (channels) and 0015 (routes). A file this server made itself, or
-/// one older than those, does not: the Python Relay brings it up to date.
+/// Whether `relay.db` has the tables of the Python migrations 0014 (channels) and 0015 (routes). Opening relay.db with
+/// `relay-auth` applies them.
 pub async fn check_tables(pool: &Pool) -> std::result::Result<(), String> {
     for (table, probe) in [
         ("channels", "select 1 from channels limit 1"),
@@ -38,7 +38,7 @@ pub async fn check_tables(pool: &Pool) -> std::result::Result<(), String> {
         ("salvo_routes", "select 1 from salvo_routes limit 1"),
     ] {
         if let Err(e) = sqlx::query(probe).fetch_optional(pool).await {
-            return Err(format!("relay.db has no {table} table yet ({e}); start the Python Relay once to update it"));
+            return Err(format!("relay.db has no {table} table yet ({e})"));
         }
     }
     Ok(())

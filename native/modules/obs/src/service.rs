@@ -5,12 +5,11 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use relay_core::caps::{AlertButtonsCap, HubCap, ALERT_BUTTONS, HUB};
 use relay_core::languages;
-use relay_core::routes::{RoutesCap, ROUTES};
 use relay_core::Host;
 use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
 
-use crate::machine::{Machine, Reporter, Timing};
+use crate::machine::{Machine, Timing};
 use crate::proto::ObsError;
 use crate::settings::{clean_settings, passwords, public, text, SOURCE_LANGUAGE};
 use crate::KEY;
@@ -79,19 +78,11 @@ impl Service {
         }
         let s = self.settings();
         let pw = passwords(&s["passwords"]);
-        let report: Reporter = {
-            let me = self.me.clone();
-            Arc::new(move || {
-                if let Some(s) = me.upgrade() {
-                    s.report_channels();
-                }
-            })
-        };
         let made: Vec<Arc<Machine>> = s["machines"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|cfg| Machine::new(self.host.clone(), cfg, pw.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("").to_owned(), self.timing.clone(), Arc::clone(&report)))
+            .map(|cfg| Machine::new(self.host.clone(), cfg, pw.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("").to_owned(), self.timing.clone()))
             .collect();
         *self.machines.write().unwrap_or_else(PoisonError::into_inner) = made.clone();
         for m in made {
@@ -118,13 +109,9 @@ impl Service {
         );
     }
 
-    /// Tell core the scenes of every computer that answered in this run; one that is off says nothing new, so its scenes do not turn missing.
-    pub fn report_channels(&self) {
-        let Some(routes) = self.host.using::<RoutesCap>(ROUTES) else { return };
-        let all: Vec<Value> = self.machines().iter().flat_map(|m| m.channels()).collect();
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move { routes.0.report("obs", all).await });
-        }
+    /// The scenes of every computer that answers now, each limited to its own keys: one that is off says nothing, so its scenes do not turn missing.
+    pub fn channel_groups(&self) -> Vec<Value> {
+        self.machines().iter().filter(|m| m.is_connected()).map(|m| json!({"within": format!("{}:", m.id()), "items": m.channels()})).collect()
     }
 
     /// The hook behind a slide tag's `obs=`: every connected computer that has the scene switches to it.

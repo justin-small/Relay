@@ -1,7 +1,7 @@
 # Rust bus against Python bus: benchmark results (issue 599, phase 3)
 
-Raw runs: `results/raw/*.json` (one file per run), aggregated in `results/summary.json`. Reproduce with
-`.venv/bin/python native/relay-bus/bench/bench.py --all` (or `--engine python|python-nortmixer|rust --scenario A..G`).
+A record: the Python engine, the benchmark script (`bench.py`) and the raw runs (`results/`) have been removed; the
+`python-final` tag and git history have them.
 Spread is `median (min-max)` over the repeats. **A, B and C are three 60 s runs each. D and E are ONE run per engine (a change of
 plan cut them short), so they have no spread and one run says little about the tails. F is one Rust run. G was written but
 not run (see Caveats).**
