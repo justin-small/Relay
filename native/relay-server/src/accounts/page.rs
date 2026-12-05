@@ -130,7 +130,7 @@ impl Accounts {
         };
         let view = merge(shell.registry.admin_view(&can), &app, &own, &can);
         let tabs: Map<String, Value> = view.tabs.into_iter().map(|(k, v)| (k, Value::Array(v))).collect();
-        let look = shell_view(&me["prefs"]);
+        let look = shell_view(&me["prefs"]["core"]);
         Accounts::render(
             &acc,
             "admin.html",

@@ -130,7 +130,7 @@ pub async fn gate(State(state): State<GateState>, req: Request, next: Next) -> R
         set(&mut resp, "x-content-type-options", "nosniff");
         // SAMEORIGIN, not DENY: the overlay builder previews the real /overlay page in a frame on the panel itself.
         set(&mut resp, "x-frame-options", "SAMEORIGIN");
-        set(&mut resp, "referrer-policy", "no-referrer");
+        set(&mut resp, "referrer-policy", "same-origin");
         set(&mut resp, "strict-transport-security", &format!("max-age={HSTS_MAX_AGE}"));
     }
     if !resp.headers().contains_key("permissions-policy") {

@@ -278,7 +278,7 @@ try:
             reply = ask(port, path, secure=secure)
             seen = (reply or (0, {}))[1]
             eq(f"{label}: nosniff", seen.get("x-content-type-options"), "nosniff")
-            eq(f"{label}: referrer policy", seen.get("referrer-policy"), "no-referrer")
+            eq(f"{label}: referrer policy", seen.get("referrer-policy"), "same-origin")
             eq(f"{label}: frame rule", seen.get("x-frame-options"), "SAMEORIGIN")
             check(f"{label}: permissions policy", "microphone=" in (seen.get("permissions-policy") or ""))
         page = ask(VIEWER, "/transcription")

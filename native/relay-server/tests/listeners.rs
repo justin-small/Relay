@@ -479,7 +479,7 @@ async fn the_panel_is_https_with_its_security_headers_and_the_fingerprint_that_w
     assert_eq!(ok.seen_fingerprint.as_deref(), Some(r.fingerprint.as_str()), "the browser sees the fingerprint the operator was shown");
     assert_eq!(ok.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(ok.header("x-frame-options"), Some("SAMEORIGIN"));
-    assert_eq!(ok.header("referrer-policy"), Some("no-referrer"));
+    assert_eq!(ok.header("referrer-policy"), Some("same-origin"));
     assert_eq!(ok.header("strict-transport-security"), Some("max-age=34300800"));
     assert!(get(r.panel, true, "/crew", &[]).await.status == 200, "a panel prefix answers on the panel");
     assert_eq!(get(r.panel, true, "/hello", &[]).await.status, 200, "viewer pages answer there too");

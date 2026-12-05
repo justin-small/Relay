@@ -200,7 +200,8 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
     };
 
     set_if_absent(&mut resp, "x-content-type-options", "nosniff");
-    set_if_absent(&mut resp, "referrer-policy", "no-referrer");
+    // Not "no-referrer": with it a browser sends `Origin: null` on a form post, and the Origin check refuses the sign-in forms.
+    set_if_absent(&mut resp, "referrer-policy", "same-origin");
     set_if_absent(&mut resp, "x-frame-options", "SAMEORIGIN");
     set_if_absent(&mut resp, "permissions-policy", crate::gate::permissions_policy_for(&path));
     if limits.csp && is_read && !resp.headers().contains_key("content-security-policy") {

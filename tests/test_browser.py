@@ -1,7 +1,7 @@
 """The pages in a real browser (Playwright, headless Chromium), used as real people would: the viewer pages with
 no account, then one person of each role (Member, Viewer, Operator, Admin, Owner) signing in through the sign-in
-form. For each role the operator panel shows exactly the pages that role's permissions allow (worked out from
-app/users.py, not written out here), the Start button only where it may start captions, and every page the role
+form. For each role the operator panel shows exactly the pages that role's permissions allow (as the server's
+/api/admin/me lists them), the Start button only where it may start captions, and every page the role
 can open runs with no script error, no console error and no failed request -- a 403 there means the page asked
 for something its user may not have. A Member is sent home instead of into the panel.
 This is the only test that runs the templates and app/static/ JavaScript together.
@@ -11,16 +11,13 @@ Skipped when Playwright is not installed. To run it:
     pip install playwright==1.65.2 && python -m playwright install chromium-headless-shell
     python tests/test_browser.py
 """
+import json
 import os
-import socket
 import sys
-import threading
-import time
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, done, eq, section, skip, tmpdir  # noqa: E402
+from _harness import check, done, eq, section, skip  # noqa: E402
+from _live import PASSWORD, Live, skip_without_server  # noqa: E402
 from _style_probe import EXEMPT, PROBE  # noqa: E402
 
 try:
@@ -29,49 +26,21 @@ except ImportError:
     skip("Playwright is not installed (pip install playwright, then python -m playwright install "
          "chromium-headless-shell)")
 
-TMP = tmpdir()
-os.environ["RELAY_CONFIG"] = os.path.join(TMP, "config.json")
-os.environ["RELAY_ANNOUNCE"] = "0"
-os.environ.pop("RELAY_DB_BACKUPS", None)
-import _db  # noqa: E402
+skip_without_server()
 
-_db.start()
-_db.reset()
-
-import uvicorn  # noqa: E402
-
-from app import config, users  # noqa: E402
-from app.main import app  # noqa: E402
+relay = Live(config={"modules": {"intercom": {"enabled": True}, "remote_access": {"enabled": True},
+                                 "intercom_remote": {"enabled": True}}})
+relay.start()
+ROLES = ["member", "viewer", "operator", "admin", "owner"]
+# One person of each role, named after it, and what the server says each may do.
+PERMISSIONS = {role: relay.user(role).get("/api/admin/me").json()["permissions"] for role in ROLES}
+BASE = relay.admin_url              # the operator panel
+VIEWER = relay.viewer_url
 
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-PORT = free_port()
-config.ensure_file()
-# The browser talks to the operator port (plain HTTP here); the viewer port is another, unused one.
-config.save({"admin_token": "t0ken", "port": free_port(), "admin_port": PORT,
-             "modules": {"intercom": {"enabled": True}, "remote_access": {"enabled": True},
-                         "intercom_remote": {"enabled": True}}})
-users.SCRYPT_N = 2 ** 10
-PASSWORD = "correct horse"
-for role in users.ROLES:                    # one person of each role, named after it
-    users.create(role, role.title(), role, PASSWORD, temporary=False)
-
-server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning", lifespan="on"))
-threading.Thread(target=server.run, daemon=True).start()
-deadline = time.monotonic() + 20
-while not server.started and time.monotonic() < deadline:
-    time.sleep(0.05)
-if not server.started:
-    check("the server starts", False)
-    done()
-BASE = f"http://127.0.0.1:{PORT}"
+def browser_context(browser, **kwargs):
+    # The panel's certificate is its own, minted for this folder; this test talks to a server it started itself.
+    return browser.new_context(ignore_https_errors=True, **kwargs)
 
 # Viewer pages anyone may open.
 PUBLIC = ["/", "/transcription", "/translation", "/both", "/present", "/status"]
@@ -119,10 +88,10 @@ def nav_click(page, name):
     tab.click()
 
 
-def visit(context, path):
+def visit(context, path, base=None):
     page = context.new_page()
     seen = watch(page)
-    r = page.goto(BASE + path, wait_until="load")
+    r = page.goto((base or BASE) + path, wait_until="load")
     page.wait_for_timeout(500)              # let the page's scripts run their first fetches
     return page, r, seen
 
@@ -139,22 +108,22 @@ try:
         try:
             browser = pw.chromium.launch()
         except PlaywrightError as e:
-            server.should_exit = True
+            relay.stop()
             skip(f"Playwright's Chromium is not installed ({str(e).splitlines()[0]})")
-        context = browser.new_context()
+        context = browser_context(browser)
 
         with section("viewer pages"):
             for path in PUBLIC:
-                page, r, seen = visit(context, path)
+                page, r, seen = visit(context, path, VIEWER)
                 clean(path, r, seen)
                 page.close()
 
         with section("viewer pages at phone width"):
-            pctx = browser.new_context(viewport={"width": 375, "height": 812})
+            pctx = browser_context(browser, viewport={"width": 375, "height": 812})
             for path in PUBLIC:
                 if path.startswith("/overlay"):
                     continue
-                page, r, seen = visit(pctx, path)
+                page, r, seen = visit(pctx, path, VIEWER)
                 if page.locator("[data-font=up]").count():
                     check(f"{path}: A+ and A- stay on a 375px screen", page.evaluate(
                         "() => ['up', 'down'].every(k => { const b = document.querySelector('[data-font=' + k + ']'); "
@@ -163,9 +132,9 @@ try:
                 page.close()
             pctx.close()
 
-        for role in users.ROLES:
-            allowed = users.role_permissions(role)
-            ctx = browser.new_context()
+        for role in ROLES:
+            allowed = PERMISSIONS[role]
+            ctx = browser_context(browser)
             with section(f"{role}: signing in"):
                 page, r, seen = visit(ctx, "/admin")
                 check(f"{role}: the operator panel asks for a sign-in",
@@ -215,7 +184,7 @@ try:
 
         # The shell (#434): the same pages through each layout setting and at phone width, plus the menus by keyboard.
         def owner_page(width=1280, height=800):
-            octx = browser.new_context(viewport={"width": width, "height": height})
+            octx = browser_context(browser, viewport={"width": width, "height": height})
             page, r, seen = visit(octx, "/admin")
             page.fill("input[name=username]", "owner")
             page.fill("input[name=password]", PASSWORD)
@@ -268,9 +237,11 @@ try:
                 octx.close()
 
         with section("remote crew: feed a main-bus lane into a channel's mix (#616)"):
-            from app.modules.intercom import store as intercom_store
+            def feeds():
+                return json.loads(relay.config_path.read_text(encoding="utf-8")).get("intercom_remote", {}).get("feeds")
 
-            intercom_store.create_channel("Stage")
+            made = relay.owner().post("/api/admin/intercom/channels", json={"name": "Stage"})
+            eq("a channel to feed", made.status_code, 200)
             octx, page, seen = owner_page()
             page.evaluate("() => { location.hash = 'intercom-remote' }")
             page.wait_for_selector("#irFeedAdd select")
@@ -284,15 +255,14 @@ try:
             check("the feed is listed with its channel, lane and gain", "Stage" in row and "Lane 3" in row, row)
             eq("and its gain", page.input_value("#irFeeds tbody tr input"), "-6")
             check("it waits until a remote phone listens", "Waiting for a remote phone" in row, row)
-            eq("it was saved in the module's settings", config.get()["intercom_remote"]["feeds"],
-               [{"channel": 1, "lane": 3, "gain_db": -6.0}])
+            eq("it was saved in the module's settings", feeds(), [{"channel": 1, "lane": 3, "gain_db": -6.0}])
             page.reload(wait_until="load")
             page.evaluate("() => { location.hash = 'intercom-remote' }")
             page.wait_for_selector("#irFeeds tbody tr")
             check("and is still there after a reload", "Lane 3" in page.inner_text("#irFeeds tbody tr"))
             page.click("#irFeeds tbody tr button")
             page.wait_for_function("() => !document.querySelector('#irFeeds tbody tr')")
-            eq("removing it clears the setting", config.get()["intercom_remote"]["feeds"], [])
+            eq("removing it clears the setting", feeds(), [])
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
@@ -371,6 +341,6 @@ try:
 
         browser.close()
 finally:
-    server.should_exit = True
+    relay.stop()
 
 done()

@@ -447,7 +447,8 @@ async fn every_port_sends_the_same_security_headers_even_on_a_refusal() {
         for path in ["/hello", "/nothing-here"] {
             let reply = send(r.addr, "GET", path, &[], &[]).await;
             assert_eq!(reply.header("x-content-type-options").as_deref(), Some("nosniff"), "{path}: {}", reply.head);
-            assert_eq!(reply.header("referrer-policy").as_deref(), Some("no-referrer"), "{path}");
+            // "no-referrer" would make a browser post forms with `Origin: null`, which the Origin check refuses.
+        assert_eq!(reply.header("referrer-policy").as_deref(), Some("same-origin"), "{path}");
             assert_eq!(reply.header("x-frame-options").as_deref(), Some("SAMEORIGIN"), "{path}");
             assert!(reply.header("permissions-policy").is_some(), "{path}");
         }
