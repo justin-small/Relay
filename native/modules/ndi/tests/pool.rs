@@ -62,6 +62,37 @@ fn close_all_lets_go_of_everything() {
     lease.release();
 }
 
+/// Threads follow the sources held, never the number of acquires, and letting go ends them (issue 782).
+#[test]
+fn acquiring_many_times_does_not_grow_the_thread_count() {
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    static ENDED: AtomicUsize = AtomicUsize::new(0);
+    struct OnExit;
+    impl Drop for OnExit {
+        fn drop(&mut self) {
+            ENDED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    // A thread-local is dropped when its thread ends, so this counts the receiver threads that have finished.
+    thread_local!(static GUARD: std::cell::OnceCell<OnExit> = const { std::cell::OnceCell::new() });
+    let pool = Pool::with_opener(Arc::default(), None, Arc::new(|_, _| {
+        GUARD.with(|g| {
+            g.get_or_init(|| OnExit);
+        });
+        STARTED.fetch_add(1, Ordering::SeqCst);
+        Err("no such source".to_owned())
+    }));
+    let acquire = |n: usize| pool.acquire(&format!("CAM {n}"), false, Arc::new(|_| {}), None).expect("lease");
+    let held: Vec<_> = (0..1000).map(|i| acquire(i % 4)).collect();
+    wait_for("one thread per source", || STARTED.load(Ordering::SeqCst) == 4);
+    drop(held);
+    assert_eq!((STARTED.load(Ordering::SeqCst), ENDED.load(Ordering::SeqCst)), (4, 4), "the last lease joins its thread");
+    for _ in 0..100 {
+        drop(acquire(0));
+        assert!(STARTED.load(Ordering::SeqCst) - ENDED.load(Ordering::SeqCst) == 0, "no thread outlives its lease");
+    }
+}
+
 fn viewers(max: i64) -> (Viewers, Arc<Pool>) {
     let (pool, _) = failing_pool(Arc::new(AtomicUsize::new(0)));
     let limits = Limits::from_settings(&serde_json::json!({"view_max": max}));
@@ -99,6 +130,26 @@ async fn a_browser_gets_frames_newer_than_the_one_it_has() {
     feed.publish(vec![9]);
     assert_eq!(waiting.await.expect("task").map(|(s, b)| (s, b.to_vec())), Some((2, vec![9])));
     assert!(feed.next(2, Duration::from_millis(50)).await.is_none(), "the same frame is not sent twice");
+}
+
+/// A browser that stops reading stops asking for frames, and nothing is converted for it (issue 781).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_nobody_is_waiting_for_is_not_encoded() {
+    let (v, _) = viewers(4);
+    let feed = v.open("A").expect("feed");
+    let limits = Limits::from_settings(&serde_json::json!({"view_fps": 60}));
+    let frame = relay_ndi::recv::Video { width: 8, height: 4, fps: 30.0, fourcc: "BGRA", data: vec![90; 128], timecode: 0, timestamp: 0, metadata: String::new() };
+    feed.on_frame(&frame, limits);
+    assert!(feed.next(0, Duration::from_millis(50)).await.is_none(), "the viewer was not reading, so the frame was not kept");
+    let waiting = { let f = Arc::clone(&feed); tokio::spawn(async move { f.next(0, Duration::from_secs(5)).await }) };
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !waiting.is_finished() {
+        assert!(std::time::Instant::now() < end, "timed out waiting for a frame");
+        feed.on_frame(&frame, limits);
+        tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: polls until the waiter has subscribed
+    }
+    let (seq, jpeg) = waiting.await.expect("task").expect("a frame");
+    assert_eq!((seq, &jpeg[..2]), (1, [0xFF, 0xD8].as_slice()));
 }
 
 #[test]

@@ -1,6 +1,11 @@
 //! The shared receiver pool (`Pool` of `service.py`, #294): one receiver per source however many listeners use it (the viewer, a multiview,
 //! the router), closed when the last listener leaves. A receiver is a thread of `relay-ndi` that queues what arrives; this pool reads the queue
 //! and hands each picture to its listeners on that thread, so a frame goes from the NDI library to a JPEG without leaving Rust.
+//!
+//! **Threads** (issue 782). `acquire` starts a thread only for a source (and bandwidth) that nobody holds yet, and the last lease joins it,
+//! so there are as many as receivers open, not as many as listeners or requests. They are not a shared worker pool because each one waits on
+//! its own receiver and does that source's work in order; a slow picture must not delay another source's sound. Under load a receiver accounts
+//! for six threads in all: this one, `relay-ndi`'s capture thread and four inside the NDI library.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

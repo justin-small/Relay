@@ -342,16 +342,17 @@ class Load:
                 await asyncio.sleep(2)
             else:
                 raise SystemExit(f"Relay found {len(found)} of {want} NDI test cameras in 45 s")
+            nlanes = min(32, len(self.names) * LANE_CHANNELS)   # fewer than six cameras leave lanes unpatched
             lanes = [{"lane": n + 1, "name": f"cam {n // LANE_CHANNELS + 1} ch {n % LANE_CHANNELS + 1}", "source": "ndi",
-                      "device": self.names[n // LANE_CHANNELS], "channel": n % LANE_CHANNELS} for n in range(32)]
+                      "device": self.names[n // LANE_CHANNELS], "channel": n % LANE_CHANNELS} for n in range(nlanes)]
             outputs = [{"id": f"o{i + 1}", "name": f"Out {i + 1}", "output": "ndi", "device": f"stress-out-{i + 1}",
                         "channels": OUT_CHANNELS} for i in range(OUTPUTS)]
             matrix = [{"in": lane, "out": o["id"], "ch": ch, "gain_db": -40.0}
-                      for o in outputs for ch in range(1, OUT_CHANNELS + 1) for lane in range(1, 33)]
+                      for o in outputs for ch in range(1, OUT_CHANNELS + 1) for lane in range(1, nlanes + 1)]
             r = await c.post("/api/admin/audiobus", json={"lanes": lanes, "outputs": outputs, "matrix": matrix}, timeout=120)
             if r.status_code != 200:
                 raise SystemExit(f"cannot set up the audio bus: {r.status_code} {r.text[:300]}")
-            meters = [{"id": f"m{n + 1}", "name": f"Meter {n + 1}", "lane": n + 1, "kind": "room"} for n in range(self.meters)]
+            meters = [{"id": f"m{n + 1}", "name": f"Meter {n + 1}", "lane": n + 1, "kind": "room"} for n in range(min(self.meters, nlanes))]
             r = await c.post("/api/admin/metering", json={"meters": meters})
             if r.status_code != 200:
                 raise SystemExit(f"cannot set up the meters: {r.status_code} {r.text[:300]}")
@@ -393,6 +394,7 @@ class Load:
                 "lane_states": sorted({l["state"] for l in lanes if l["patched"]}),
                 "inputs_dropped": sum(i["dropped"] or 0 for i in bus["inputs"]),
                 "output_underruns": sum(o["underruns"] for o in bus["outputs"]),
+                "underruns_by_output": {o["id"]: o["underruns"] for o in bus["outputs"]},
                 "output_states": sorted({o["state"] for o in bus["outputs"]}),
                 "meters_reading": len(live), "meters": len(rows),
                 "ndi_fps": sorted({round(s.get("fps") or 0) for s in ndi["sources"] if "STRESS-" in s["name"]})}
@@ -415,6 +417,8 @@ class Load:
         table("loaded state (audio bus, meters, NDI), before and after the scenario",
               ["", *keys], [["before", *[self.before.get(k) for k in keys]], ["after", *[after.get(k) for k in keys]]])
         print(f"  lane states {after['lane_states']}, output states {after['output_states']}")
+        d["underruns_during"] = {i: n - self.before["underruns_by_output"].get(i, 0) for i, n in after["underruns_by_output"].items()}
+        print(f"  underruns during the scenario, per output: {d['underruns_during']}")
         return d
 
 
@@ -665,6 +669,9 @@ def main() -> int:
     ap.add_argument("--loaded", action="store_true",
                     help="first load Relay like a busy show: NDI cameras, the audio bus full, 32 meters (see Load)")
     ap.add_argument("--ndi", default="1080:4,720:2", help="with --loaded: cameras as size:count, sizes 1080, 720, 480")
+    ap.add_argument("--max-underruns", type=int,
+                    help="with --loaded: exit 1 when any NDI sound output underruns more than this during a scenario (#780); "
+                         "each of a lane's dry spells counts once")
     ap.add_argument("--rust", action="store_true",
                     help="start native/target/release/relay-server (captions, audio and show on) in front of the Python app, and "
                          "sample the server; build it first with cargo build --release -p relay-server")
@@ -673,6 +680,8 @@ def main() -> int:
     ap.add_argument("--out", default=str(REPO / "stress-results"))
     args = ap.parse_args()
 
+    if args.max_underruns is not None and not args.loaded:
+        ap.error("--max-underruns needs --loaded")
     if args.loaded and not args.rust:
         ap.error("--loaded needs --rust: NDI, the cameras' receivers and the audio bus's NDI sound run in the Rust server")
     global RUST
@@ -721,6 +730,12 @@ def main() -> int:
     path = out / f"stress-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(results, indent=1, default=float))
     print(f"\nwrote {path}")
+    if args.max_underruns is not None:
+        over = [f"{name} {i}: {n}" for name, r in results["scenarios"].items()
+                for i, n in r.get("load", {}).get("underruns_during", {}).items() if n > args.max_underruns]
+        if over:
+            print(f"FAIL: more than {args.max_underruns} underruns ({', '.join(over)})")
+            return 1
     return 0
 
 

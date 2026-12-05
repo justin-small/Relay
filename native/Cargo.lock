@@ -4574,6 +4574,7 @@ version = "0.1.0"
 dependencies = [
  "jpeg-encoder",
  "libloading",
+ "quickcheck",
 ]
 
 [[package]]
