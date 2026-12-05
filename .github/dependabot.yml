@@ -19,7 +19,7 @@ updates:
     groups:
       tauri:
         patterns: ['@tauri-apps/*']
-  # The Python app (requirements.txt), until it is removed (#665). Releases do not ship it.
+  # The Python packages the tests and tools use (requirements.txt). Releases do not ship them.
   - package-ecosystem: pip
     directory: /
     schedule:

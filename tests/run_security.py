@@ -8,7 +8,7 @@
 
 The scans (the same commands as .github/workflows/security.yml, which calls this script):
 
-    bandit      Python code issues in app/, run.py, tools/ (medium and up). Findings already known are in
+    bandit      Python code issues in tools/ (medium and up). Findings already known are in
                 security/bandit-baseline.json; only new ones fail. Re-baseline after reviewing:
                     python tests/run_security.py --rebaseline
     gitleaks    Secrets in the git history.
@@ -36,7 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = "security/bandit-baseline.json"
-BANDIT_TARGETS = ["app", "run.py", "tools"]
+BANDIT_TARGETS = ["tools"]
 
 
 @dataclass
@@ -50,7 +50,7 @@ class Scan:
 
 
 def _bandit_argv(*extra: str) -> list[str]:
-  return ["-r", *BANDIT_TARGETS, "-x", "app/static", "-ll", "-q", *extra]
+  return ["-r", *BANDIT_TARGETS, "-ll", "-q", *extra]
 
 
 SCANS = [

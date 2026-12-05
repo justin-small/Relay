@@ -64,53 +64,35 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          # The Python the app is developed and tested on.
           python-version: '3.15'
           cache: pip
-      # sounddevice needs the PortAudio library to import, even with no
-      # audio devices present; the smoke test fakes the devices it needs.
-      # The runner's PortAudio is built with PulseAudio and fails to
-      # initialise -- so the import fails -- when no Pulse server answers.
-      # A headless one with a null sink is enough.
+      # The sound card library the server is built against needs the ALSA headers.
       # A mirror outage makes apt retry every package until the job's limit; fail fast instead.
-      - run: sudo apt-get update && sudo apt-get install -y libportaudio2 pulseaudio libasound2-dev
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
         timeout-minutes: 3
-      - run: pulseaudio -D --exit-idle-time=-1 --load=module-null-sink && pactl info | head -3
-      # httpx2 is test-only (starlette's TestClient), so it stays out of
-      # requirements.txt and the release build.
-      - run: pip install -r requirements.txt httpx2==2.13.1
+      - run: pip install -r requirements.txt
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
-      # The audio bus core is a Rust extension the app imports (#601); build and install it.
-      - name: Build the audio bus core
-        run: python tools/build_bus_wheel.py
-      - run: python tests/test_redact.py
-      - run: python tests/test_schedules.py
-      - run: python tests/test_announce.py
-      - run: python tests/test_panels.py
-      - run: python tests/test_planningcenter.py
-      - run: python tests/test_pclive.py
-      - run: python tests/test_servicefeed.py
-      - run: python tests/test_pccontrol.py
-      - run: python tests/test_alerts.py
-      - run: python tests/test_propresenter.py
-      - run: python tests/test_slidetags.py
-      - run: python tests/test_pclink.py
-      - run: python tests/test_pclobby.py
-      - run: python tests/test_overlays.py
-      - run: python tests/test_modules.py
-      - run: python tests/smoke_test.py
+      # libwebrtc (the remote intercom) needs clang 21 and the GLib headers to build.
+      - name: libwebrtc build tools
+        run: bash tools/ci_webrtc_linux.sh
+        timeout-minutes: 5
+      - name: The Rust tests
+        working-directory: native
+        run: cargo test --locked --no-fail-fast --workspace
+      - name: The suite
+        run: python tests/run_all.py --no-clippy
 
   # The guide build lives in guide.yml, which also runs on its own for pull requests that change the guide.
   guide:
