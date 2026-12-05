@@ -2,7 +2,7 @@
 //!
 //! A **feed** is one source being watched. It holds a lease on the shared receiver pool (so ten people watching one camera, or the viewer
 //! plus a multiview, cost one receiver), encodes the newest frame to JPEG at most `view_fps` times a second on the receiver's thread, and hands
-//! that same JPEG to every browser watching it. Nothing is encoded while nobody watches, and a feed closes (and gives its lease back) when its
+//! that same JPEG to every browser watching it. Nothing is encoded while nobody watches or is ready for a frame, and a feed closes (and gives its lease back) when its
 //! last viewer leaves. `view_max` feeds can be open at once; a viewer beyond that is told to try later.
 
 use std::collections::HashMap;
@@ -78,10 +78,11 @@ impl Feed {
         Arc::new(Feed { source: source.to_owned(), viewers: AtomicI64::new(1), tx: watch::channel((0, Bytes::new())).0, last: Mutex::new(None), failed: AtomicBool::new(false), lease: Mutex::new(None) })
     }
 
-    /// A picture from the receiver's thread: encode it if a viewer is watching and `view_fps` allows, and publish it.
-    fn on_frame(&self, v: &Video, limits: Limits) {
+    /// A picture from the receiver's thread: encode it if a browser is waiting and `view_fps` allows, and publish it.
+    /// A stream whose browser has stopped reading is not polled, so nobody waits and nothing is converted (issue 781).
+    pub fn on_frame(&self, v: &Video, limits: Limits) {
         let now = Instant::now();
-        if self.viewers.load(Ordering::SeqCst) <= 0 {
+        if self.viewers.load(Ordering::SeqCst) <= 0 || self.tx.receiver_count() == 0 {
             return;
         }
         {

@@ -12,3 +12,10 @@ description = "Relay's NDI engine (issue 606): finder, receiver, sender and rout
 libloading = "0.8"
 # A small pure-Rust JPEG encoder (MIT OR Apache-2.0) for the viewer's MJPEG stream.
 jpeg-encoder = "0.7"
+
+[dev-dependencies]
+quickcheck = "1"
+
+[[bench]]
+name = "picture"
+harness = false
