@@ -266,7 +266,9 @@ fn main() {
             let handle = app.handle().clone();
             let backend = backend::spawn(handle.clone());
             app.manage(updater::Updates::new());
-            let proxy_port = tauri::async_runtime::block_on(proxy::start(backend.pins.clone(), handle.clone()))?;
+            let updates = handle.clone();
+            let shell_routes: proxy::ShellRoutes = std::sync::Arc::new(move |method, path, token| updater::http(&updates, method, path, token));
+            let proxy_port = tauri::async_runtime::block_on(proxy::start(backend.pins.clone(), shell_routes))?;
             let autostart_on = handle.autolaunch().is_enabled().unwrap_or(false);
             app.manage(tray::build(&handle, autostart_on)?);
             // The main window is built here, not from the config alone, so it can answer links that open a window.
