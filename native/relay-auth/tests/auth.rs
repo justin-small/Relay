@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use relay_auth::lockout::{self, Lockout};
 use relay_auth::{
-    Actor, Auth, Cost, Error, NewUser, Record, Refusal, Search, User, UserChanges, AUTH_VERSIONS, TOKEN_PREFIX,
+    Actor, Auth, Cost, Error, NewUser, Record, Refusal, Search, User, UserChanges, MIGRATIONS, TOKEN_PREFIX,
 };
 
 
@@ -73,12 +73,19 @@ fn tmp_copy(from: &Path, dir: &Dir) -> PathBuf {
 }
 
 #[tokio::test]
-async fn a_new_file_gets_the_auth_tables_and_versions() {
+async fn a_new_file_gets_every_core_table_and_version() {
     let dir = Dir::new("new");
     let auth = open(&dir).await;
     let done: Vec<String> =
         sqlx::query_scalar("select version from schema_migrations where namespace = 'core' order by version").fetch_all(auth.pool()).await.unwrap();
-    assert_eq!(done, AUTH_VERSIONS.to_vec());
+    assert_eq!(done, MIGRATIONS.map(|m| m.0).to_vec());
+    // The list is the folder: a migration added there without being listed would never run.
+    let mut files: Vec<String> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/migrations"))
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().into_string().ok()?.strip_suffix(".sql").map(str::to_owned))
+        .collect();
+    files.sort();
+    assert_eq!(done, files);
     assert_eq!(auth.count_users().await.unwrap(), 0);
     drop(auth);
     // Opening it again changes nothing.
@@ -113,7 +120,7 @@ async fn a_database_python_made_opens_unchanged_and_its_scrypt_hashes_verify() {
 }
 
 #[tokio::test]
-async fn an_older_database_is_refused_with_the_missing_version() {
+async fn an_older_database_gets_the_migrations_it_is_missing_and_keeps_its_rows() {
     let dir = Dir::new("old");
     {
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}?mode=rwc", dir.db().display())).await.unwrap();
@@ -124,10 +131,26 @@ async fn an_older_database_is_refused_with_the_missing_version() {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::raw_sql(MIGRATIONS[0].1).execute(&pool).await.unwrap();
+        sqlx::raw_sql("insert into users (username, name, role, password_hash) values ('old', 'Old', 'owner', 'x')").execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+    let auth = open(&dir).await;
+    assert_eq!(auth.count_users().await.unwrap(), 1);
+    let done: i64 = sqlx::query_scalar("select count(*) from schema_migrations where namespace = 'core'").fetch_one(auth.pool()).await.unwrap();
+    assert_eq!(done, MIGRATIONS.len() as i64);
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_relays_is_refused() {
+    let dir = Dir::new("other");
+    {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}?mode=rwc", dir.db().display())).await.unwrap();
+        sqlx::raw_sql("create table something (x integer)").execute(&pool).await.unwrap();
         pool.close().await;
     }
     let err = Auth::open(&dir.db(), Cost::fast()).await.err().expect("refused");
-    assert!(err.contains("0002_api_tokens"), "{err}");
+    assert!(err.contains("not a Relay database"), "{err}");
 }
 
 #[tokio::test]

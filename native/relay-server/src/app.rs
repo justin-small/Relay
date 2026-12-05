@@ -45,6 +45,8 @@ pub struct Options {
     pub rust_show: bool,
     /// Run live captions here (#659) instead of in the app behind the server. Needs `rust_audio`: the room's audio is a lane of the bus.
     pub rust_captions: bool,
+    /// Serve the phones list here (#664); behind the app only when asked.
+    pub rust_phones: bool,
 }
 
 /// config.json's keys for the sockets.
@@ -106,7 +108,7 @@ pub struct App {
 }
 
 /// `relay.db`: `RELAY_DATABASE` when set, else beside config.json (`app/db.py` `path`).
-fn database_path() -> PathBuf {
+pub(crate) fn database_path() -> PathBuf {
     match std::env::var("RELAY_DATABASE").map(|v| v.trim().to_owned()) {
         Ok(v) if !v.is_empty() => PathBuf::from(v),
         _ => relay_core::paths::state_dir().join("relay.db"),
@@ -239,6 +241,11 @@ impl App {
                 }
                 let settings_store = Arc::new(settings_store);
                 accounts.set_settings(Arc::clone(&settings_store));
+                // On its own this server keeps the database: the audit log pruned and a backup each day (#664).
+                if opts.upstream.is_none() {
+                    let state_dir = opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                    tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), crate::dbbackup::backups_dir(&state_dir), shutdown.clone()));
+                }
                 accounts.announce_first_run().await;
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
@@ -421,8 +428,8 @@ impl App {
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry), front: front.clone() });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
-                // Phones: only when asked, until the intercom (a part held in Python) is ported and its part can be described from here.
-                if std::env::var_os("RELAY_RUST_PHONES").is_some() {
+                // Phones: behind the app only when asked, so the app keeps describing the intercom's part of each.
+                if opts.rust_phones {
                     routes = routes.merge(crate::accounts::phone_routes(accounts));
                 }
             }

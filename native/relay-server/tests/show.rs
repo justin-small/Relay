@@ -58,9 +58,6 @@ async fn site(tag: &str) -> Site {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.json"), "{}").unwrap();
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
-    for sql in [include_str!("../../../app/migrations/0005_alert_history.sql"), include_str!("../../../app/migrations/0008_screens_places.sql")] {
-        sqlx::raw_sql(sql).execute(auth.pool()).await.unwrap();
-    }
     let pool = auth.pool().clone();
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));

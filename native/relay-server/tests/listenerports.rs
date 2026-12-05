@@ -69,6 +69,7 @@ async fn a_module_learns_the_port_its_listener_opened() {
         rust_audio: false,
         rust_captions: false,
         rust_show: false,
+        rust_phones: false,
     };
     let app = App::start(options, Arc::new(registry), host.clone(), shutdown.clone()).await.unwrap();
     let ports = host.using::<ListenerPorts>(LISTENER_PORTS).expect("the server says which listeners are open");

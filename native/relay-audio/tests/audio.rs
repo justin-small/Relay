@@ -26,13 +26,10 @@ fn temp_db() -> PathBuf {
     dir.join("relay.db")
 }
 
-/// A database with the auth tables and the channels and routes tables of the Python migrations.
+/// A database as a new install has it.
 async fn database() -> (Auth, PathBuf) {
     let path = temp_db();
     let auth = Auth::open(&path, Cost::fast()).await.expect("open");
-    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.unwrap();
     (auth, path)
 }
 

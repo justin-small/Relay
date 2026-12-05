@@ -132,22 +132,19 @@ no tray: you use the operator panel from another device's browser.
 ### Requirements
 
 - **Debian 12 or 13, Ubuntu 24.04 or later, or Raspberry Pi OS (64-bit).**
-- **Python 3.13 or later.** Debian 13 and Ubuntu 24.04 have it. On Debian 12,
-  install one first (for example with `uv python install 3.13`) and add
-  `--python /path/to/python3.13` to the install command.
 - **A sound input** that Linux can see. List them with `arecord -l` (from the
   `alsa-utils` package).
 - A network connection, and an OpenAI API key, as above.
 
 ### Installing the service
 
-1. Download `Relay-v3.0.0.zip` from the release page (see
-   [Downloading Relay](#download)) and unzip it, or clone the project with
-   git:
+1. Download the server file for your machine from the release page (see
+   [Downloading Relay](#download)): `Relay-server-v3.0.0-linux-x64.tar.gz` for a
+   PC, or `Relay-server-v3.0.0-linux-arm64.tar.gz` for a Raspberry Pi. Unpack it:
 
    ```bash
-   git clone https://github.com/justin-small/Relay.git
-   cd Relay
+   tar -xzf Relay-server-v3.0.0-linux-x64.tar.gz
+   cd Relay-server
    ```
 
 2. Run the installer:
@@ -179,7 +176,7 @@ Lost the setup code? Print it again with
 | `sudo systemctl status relay` | Shows whether Relay is running. |
 | `journalctl -u relay -f` | Shows Relay's log as it happens. Press `Ctrl+C` to stop watching. |
 | `sudo systemctl restart relay` | Restarts Relay. |
-| `sudo tools/install-service.sh update` | Installs a newer Relay. Run `git pull` (or unzip the new release) first. |
+| `sudo tools/install-service.sh update` | Installs a newer Relay. Unpack the new release and run it from there. |
 | `sudo tools/install-service.sh reset-owner <username>` | Gives that account a new password and makes it an Owner. See [If nobody can sign in](#lockout). |
 | `sudo tools/install-service.sh uninstall` | Removes Relay but **keeps** `/var/lib/relay`, with your settings and accounts. |
 | `sudo tools/install-service.sh uninstall --purge` | Removes Relay and all its data. |

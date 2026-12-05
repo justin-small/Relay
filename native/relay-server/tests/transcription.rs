@@ -101,9 +101,6 @@ async fn rig(config: Value) -> Rig {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
-    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.unwrap();
     let cfg = Arc::new(relay_config::Settings::new(&dir.join("config.json")));
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::clone(&cfg)));
     let channels = Channels::new(auth.pool().clone());

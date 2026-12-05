@@ -1,9 +1,14 @@
-//! Relay desktop shell (#183): starts the backend, sits in the tray, shows the panel, starts at login.
+//! Relay desktop app (#183, #664): runs the server in this process, sits in the tray, shows the panel, starts at
+//! login.
 //!
-//! It does not replace the web UI; it launches and looks after the server. Nothing here is reachable
-//! from web content: the webview has no Tauri permissions (capabilities/default.json), the backend is
-//! started only from Rust (backend.rs), and the panel is loaded through a loopback proxy that pins the
-//! panel's certificate (proxy.rs).
+//! It does not replace the web UI; it runs and looks after the server. Nothing here is reachable from web
+//! content: the webview has no Tauri permissions (capabilities/default.json), the server is started only from
+//! Rust (backend.rs), and the panel is loaded through a loopback proxy that pins the panel's certificate
+//! (proxy.rs).
+//!
+//!   relay-desktop --reset-owner USERNAME | --restore-backup FILE [--passphrase] [--to DATABASE] | --fingerprint
+//!
+//! runs one command at the keyboard and exits, with Relay stopped.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -237,7 +242,49 @@ fn explain_tray_once(app: &AppHandle) {
         .show(|_| {});
 }
 
+/// What the server reads from the environment, set before any thread starts.
+fn prepare_environment(resources: Option<&std::path::Path>) {
+    std::env::set_var("RELAY_HOME", paths::state_dir());
+    std::env::set_var("RELAY_VERSION", env!("CARGO_PKG_VERSION"));
+    // Remote access runs the cloudflared that ships with the app; Relay downloads nothing at run time.
+    let name = if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" };
+    if let Some(bundled) = resources.map(|r| r.join("relay-files").join(name)).filter(|p| p.is_file()) {
+        if std::env::var_os("RELAY_CLOUDFLARED").is_none() {
+            std::env::set_var("RELAY_CLOUDFLARED", bundled);
+        }
+    }
+}
+
+/// `--reset-owner` and the other keyboard commands: the exit code, or `None` to open the app.
+fn command() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.iter().any(|a| matches!(a.as_str(), "--reset-owner" | "--restore-backup" | "--fingerprint")) {
+        return None;
+    }
+    // The installed Windows app has no console of its own, so it opens one to ask and answer in.
+    #[cfg(all(windows, not(debug_assertions)))]
+    // SAFETY: AllocConsole takes no arguments and only fails when there already is a console.
+    unsafe {
+        windows_sys::Win32::System::Console::AllocConsole();
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let code = runtime.block_on(relay_server::cli::run(&args))?;
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        println!("\n  Press Enter to close this window.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    Some(code.into())
+}
+
 fn main() {
+    let context = tauri::generate_context!();
+    let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
+    prepare_environment(resources.as_deref());
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    if let Some(code) = command() {
+        std::process::exit(code);
+    }
     // An update on trial that failed is undone before anything starts (rollback.rs).
     if let rollback::Launch::Exit = rollback::on_launch() {
         return;
@@ -264,7 +311,10 @@ fn main() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            let backend = backend::spawn(handle.clone());
+            backend::init_logging();
+            let app_dir = backend::app_dir(app.path().resource_dir().ok());
+            let version = app.package_info().version.to_string();
+            let backend = backend::spawn(move || relay_server::launch::Launch::standalone(app_dir.clone(), version.clone()));
             app.manage(updater::Updates::new());
             let updates = handle.clone();
             let shell_routes: proxy::ShellRoutes = std::sync::Arc::new(move |method, path, token| updater::http(&updates, method, path, token));
@@ -313,7 +363,7 @@ fn main() {
                 explain_tray_once(w.app_handle());
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Relay");
 
     app.run(|handle, event| match event {

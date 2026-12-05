@@ -1,7 +1,8 @@
 # One Cargo workspace for everything Rust under native/ (#652): the audio bus, the NDI engine, the RF spike, the Relay
 # Helper, the front door spike, and the Rust server (relay-core, relay-server and, from #661, one crate per module in
 # modules/). One lockfile and one target folder, so a dependency is resolved once and `cargo clippy` lints the lot.
-# desktop/src-tauri stays its own workspace until #664 moves the server inside the desktop app.
+# desktop/src-tauri is its own workspace: it runs the server inside the app (#664) by depending on relay-server by path,
+# and needs the system webview to build, which this workspace's CI jobs do not install.
 # The design is in docs/rust-server.md.
 [workspace]
 resolver = "2"

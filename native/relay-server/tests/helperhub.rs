@@ -112,6 +112,7 @@ async fn the_real_helper_pairs_with_the_server_and_opens_a_song() {
         rust_audio: false,
         rust_captions: false,
         rust_show: false,
+        rust_phones: false,
     };
     let app = App::start(options, registry, host.clone(), shutdown.clone()).await.unwrap();
     let (port, pin) = (app.admin_port(), app.fingerprint());

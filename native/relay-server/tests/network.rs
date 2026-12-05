@@ -93,15 +93,6 @@ async fn site(tag: &str) -> Site {
     let config = dir.join("config.json");
     std::fs::write(&config, json!({"modules": {"fakegear": {"enabled": true}}}).to_string()).unwrap();
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
-    for sql in [
-        include_str!("../../../app/migrations/0008_screens_places.sql"),
-        include_str!("../../../app/migrations/0011_gear_racks.sql"),
-        include_str!("../../../app/migrations/0012_ports.sql"),
-        include_str!("../../../app/migrations/0013_cables.sql"),
-        include_str!("../../../app/migrations/0016_connections.sql"),
-    ] {
-        sqlx::raw_sql(sql).execute(auth.pool()).await.unwrap();
-    }
     let pool = auth.pool().clone();
     relay_show::gear::check_tables(&pool).await.unwrap();
     connections_routes::check_tables(&pool).await.unwrap();

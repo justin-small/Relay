@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, fails  # noqa: E402
+from _harness import check, fails, tmpdir  # noqa: E402
 
 
 unit = (ROOT / "tools" / "relay.service").read_text(encoding="utf-8")
@@ -37,8 +37,8 @@ check("ports 80 and 443 without root: only that capability, bounded and ambient"
 check("restarts on failure", one("Restart") == "on-failure")
 check("starts at boot", "WantedBy=multi-user.target" in unit)
 check("the setup code is on for a machine with no browser", "RELAY_SETUP_CODE=1" in keys.get("Environment", []))
-check("output reaches the journal at once", "PYTHONUNBUFFERED=1" in keys.get("Environment", []))
-check("no bytecode is written into the read-only program folder", "PYTHONDONTWRITEBYTECODE=1" in keys.get("Environment", []))
+check("starts the Rust server, with no Python", one("ExecStart") == "/opt/relay/relay-server" and "python" not in unit.lower())
+check("the network cards can be listed", "AF_NETLINK" in one("RestrictAddressFamilies"))
 
 print("the installer")
 script = ROOT / "tools" / "install-service.sh"
@@ -50,6 +50,18 @@ for word in ("install", "update", "uninstall", "reset-owner", "setup-code", "--p
     check(f"offers {word}", word in text)
 check("every file it ships exists", all((ROOT / p).exists() for p in re.findall(r"^SHIP=\((.*)\)", text, re.M)[0].split()))
 check("uninstall keeps the state folder unless asked", 'if [ "$PURGE" = 1 ]' in text)
+check("installs no Python for itself", "venv/bin" not in text and "pip install" not in text and "python3-venv" not in text)
+
+print("the packaged files")
+sys.path.insert(0, str(ROOT / "tools"))
+from stage_files import stage  # noqa: E402
+
+out = Path(tmpdir("relay-stage-"))
+stage(out)
+check("core's pages and static files", (out / "app" / "templates").is_dir() and (out / "app" / "static" / "relay-ui.js").is_file())
+check("each module's", (out / "app" / "modules" / "signage" / "static" / "player.js").is_file())
+check("the two files beside them", (out / "config.example.json").is_file() and (out / "blocklist.txt").is_file())
+check("no Python source", not list(out.rglob("*.py")), list(out.rglob("*.py"))[:3])
 
 if fails:
     print(f"\n{len(fails)} failed")

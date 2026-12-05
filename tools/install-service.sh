@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Run Relay as a system service on a headless Linux machine (a small server, a Raspberry Pi in a rack).
-# No desktop session. Supported: Debian 12/13, Ubuntu 24.04+, Raspberry Pi OS (arm64).
+# No desktop session. Supported: Debian 12/13, Ubuntu 24.04+, Raspberry Pi OS (64-bit).
 #
 #   sudo tools/install-service.sh                 install (or repair) and start
-#   sudo tools/install-service.sh update          re-copy this checkout, refresh packages, restart
+#   sudo tools/install-service.sh update          copy this release over the installed one, restart
 #   sudo tools/install-service.sh uninstall       remove the service and program; keep the state folder
 #   sudo tools/install-service.sh uninstall --purge   ...and delete /var/lib/relay and the relay user
-#   sudo tools/install-service.sh reset-owner <username>   lockout recovery (tools/reset_owner.py)
+#   sudo tools/install-service.sh reset-owner <username>   lockout recovery
 #   sudo tools/install-service.sh setup-code      show the pending one-time setup code
 #
-# Options for install/update: --python <path to python3.13 or newer>  --no-apt
+# Run it from an unpacked server archive (Relay-server-<version>-linux-<arch>.tar.gz on the releases page), or
+# from a checkout after "cargo build --release -p relay-server" in native/.
+# Options for install/update: --no-apt
 # Logs: journalctl -u relay        State: /var/lib/relay        Program: /opt/relay
 set -euo pipefail
 
@@ -18,35 +20,30 @@ APP_DIR=/opt/relay
 STATE_DIR=/var/lib/relay
 UNIT=/etc/systemd/system/relay.service
 SVC_USER=relay
-# Python 3.13 or newer: the freeze spike (spike/RESULT.md) proved 3.13, 3.14 and 3.15 on Linux x64 and arm64.
-SHIP=(app run.py requirements.txt blocklist.txt config.example.json tools/reset_owner.py)
+# The files beside the program; the server's templates and static files are copied from app/.
+SHIP=(app blocklist.txt config.example.json)
 
 say()  { printf '  %s\n' "$*"; }
 die()  { printf '\n  %s\n\n' "$*" >&2; exit 1; }
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "Run this with sudo: sudo $0 ${CMD:-}"; }
 
-find_python() {
-  local want="${PYTHON:-}" cand
-  if [ -n "$want" ]; then
-    "$want" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 13) else 1)' 2>/dev/null \
-      || die "$want is not Python 3.13 or newer."
-    echo "$want"; return
-  fi
-  for cand in python3.15 python3.14 python3.13 python3; do
-    if command -v "$cand" >/dev/null 2>&1 \
-       && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 13) else 1)' 2>/dev/null; then
-      command -v "$cand"; return
-    fi
+find_binary() {
+  local cand
+  for cand in "$SRC/relay-server" "$SRC/native/target/release/relay-server"; do
+    [ -f "$cand" ] && { echo "$cand"; return; }
   done
   return 1
 }
 
 install_packages() {
   [ "$NO_APT" = 1 ] && return
-  command -v apt-get >/dev/null 2>&1 || { say "No apt: install python3-venv and the PortAudio library (libportaudio2) yourself."; return; }
-  say "Installing system packages (python3-venv, libportaudio2, ca-certificates)"
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-venv libportaudio2 ca-certificates >/dev/null
+  command -v apt-get >/dev/null 2>&1 || { say "No apt: install the ALSA library (libasound2) and CA certificates yourself."; return; }
+  say "Installing system packages (libasound2, ca-certificates)"
+  # Debian 13 and Ubuntu 24.04 call it libasound2t64.
+  local alsa=libasound2
+  apt-cache show libasound2t64 >/dev/null 2>&1 && alsa=libasound2t64
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$alsa" ca-certificates >/dev/null
 }
 
 make_user() {
@@ -60,40 +57,43 @@ make_user() {
 }
 
 copy_program() {
-  local item
-  install -d -m 0755 "$APP_DIR" "$APP_DIR/tools"
+  local binary item folder
+  binary="$(find_binary)" || die "No relay-server here. Download the server archive for this machine from the releases page
+  and run this from inside it (or, from a checkout: cd native && cargo build --release -p relay-server)."
   for item in "${SHIP[@]}"; do
-    [ -e "$SRC/$item" ] || die "$SRC/$item is missing: run this from a complete Relay checkout."
-    rm -rf "${APP_DIR:?}/$item"
-    cp -R "$SRC/$item" "$APP_DIR/$item"
+    [ -e "$SRC/$item" ] || die "$SRC/$item is missing: run this from a complete Relay archive or checkout."
   done
-  find "$APP_DIR/app" -name __pycache__ -type d -prune -exec rm -rf {} +
+  install -d -m 0755 "$APP_DIR"
+  # What an earlier, Python version of Relay installed here.
+  rm -rf "${APP_DIR:?}/venv" "${APP_DIR:?}/tools" "${APP_DIR:?}/run.py" "${APP_DIR:?}/requirements.txt"
+  rm -rf "${APP_DIR:?}/app"
+  (cd "$SRC/app" && for folder in templates static modules/*/templates modules/*/static; do
+    [ -d "$folder" ] || continue
+    mkdir -p "$APP_DIR/app/$(dirname "$folder")"
+    cp -R "$folder" "$APP_DIR/app/$folder"
+  done)
+  cp "$SRC/blocklist.txt" "$SRC/config.example.json" "$APP_DIR/"
+  # Moved into place, so a running service keeps its old file until it restarts.
+  install -m 0755 "$binary" "$APP_DIR/relay-server.new"
+  mv -f "$APP_DIR/relay-server.new" "$APP_DIR/relay-server"
   chown -R root:root "$APP_DIR"
   chmod -R go-w "$APP_DIR"
 }
 
-make_venv() {
-  local py
-  py="$(find_python)" || die "Relay needs Python 3.13 or newer and this machine has an older one (Debian 12 ships 3.11).
-  Install one and pass it: sudo $0 --python /path/to/python3.13
-  (for example 'uv python install 3.13', or build it from python.org), then run this again."
-  if [ ! -x "$APP_DIR/venv/bin/python" ] || ! "$APP_DIR/venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 13) else 1)' 2>/dev/null; then
-    say "Creating the virtualenv with $("$py" --version)"
-    rm -rf "$APP_DIR/venv"
-    "$py" -m venv "$APP_DIR/venv"
-  fi
-  say "Installing the pinned requirements"
-  "$APP_DIR/venv/bin/python" -m pip install --quiet --disable-pip-version-check --require-virtualenv -r "$APP_DIR/requirements.txt"
-  "$APP_DIR/venv/bin/python" -m compileall -q "$APP_DIR/app" "$APP_DIR/run.py" >/dev/null 2>&1 || true
-}
-
 fetch_cloudflared() {
-  # For the Remote access module (#50): a pinned, checksum-checked cloudflared. Fetched here, at install time,
-  # because Relay never downloads anything while it runs. Without it Relay still works; only Remote access can't.
-  say "Installing cloudflared for Remote access"
-  "$APP_DIR/venv/bin/python" "$SRC/tools/fetch_cloudflared.py" --dest "$APP_DIR/bin" >/dev/null \
-    || say "Couldn't fetch cloudflared: Relay works, but Remote access won't until you run 'sudo $0 update'."
-  chown -R root:root "$APP_DIR/bin" 2>/dev/null || true
+  # For the Remote access module (#50). A server archive carries a pinned, checksum-checked cloudflared; from a
+  # checkout it is fetched now, because Relay never downloads anything while it runs. Without it Relay still works.
+  install -d -m 0755 "$APP_DIR/bin"
+  if [ -f "$SRC/bin/cloudflared" ]; then
+    install -m 0755 "$SRC/bin/cloudflared" "$APP_DIR/bin/cloudflared"
+  elif command -v python3 >/dev/null 2>&1 && [ -f "$SRC/tools/fetch_cloudflared.py" ]; then
+    say "Fetching cloudflared for Remote access"
+    python3 "$SRC/tools/fetch_cloudflared.py" --dest "$APP_DIR/bin" >/dev/null \
+      || say "Couldn't fetch cloudflared: Relay works, but Remote access won't until you run 'sudo $0 update'."
+  else
+    say "No cloudflared here: Relay works, but Remote access won't."
+  fi
+  chown -R root:root "$APP_DIR/bin"
 }
 
 write_unit() {
@@ -111,7 +111,7 @@ wait_for_code() {
 }
 
 fingerprint() {
-  runuser -u "$SVC_USER" -- env RELAY_HOME="$STATE_DIR" "$APP_DIR/venv/bin/python" "$APP_DIR/run.py" --fingerprint 2>/dev/null | tail -1 || true
+  runuser -u "$SVC_USER" -- env RELAY_HOME="$STATE_DIR" "$APP_DIR/relay-server" --fingerprint 2>/dev/null | tail -1 || true
 }
 
 report() {
@@ -143,7 +143,6 @@ do_install() {
   install_packages
   make_user
   copy_program
-  make_venv
   fetch_cloudflared
   write_unit
   systemctl enable relay >/dev/null 2>&1
@@ -169,10 +168,10 @@ do_uninstall() {
 do_reset_owner() {
   need_root
   [ -n "${1:-}" ] || die "Usage: sudo $0 reset-owner <username>"
-  [ -x "$APP_DIR/venv/bin/python" ] || die "Relay is not installed."
-  # Stop first so the running service and this tool never write the database together.
+  [ -x "$APP_DIR/relay-server" ] || die "Relay is not installed."
+  # Stop first so the running service and this command never write the database together.
   systemctl stop relay
-  runuser -u "$SVC_USER" -- env RELAY_HOME="$STATE_DIR" "$APP_DIR/venv/bin/python" "$APP_DIR/tools/reset_owner.py" "$1" || {
+  runuser -u "$SVC_USER" -- env RELAY_HOME="$STATE_DIR" "$APP_DIR/relay-server" --reset-owner "$1" || {
     systemctl start relay; exit 1; }
   systemctl start relay
 }
@@ -183,14 +182,13 @@ do_setup_code() {
   say "No setup code is pending: an Owner already exists (sudo $0 reset-owner <username> if you are locked out)."
 }
 
-CMD=install; PYTHON=""; NO_APT=0; PURGE=0; REST=()
+CMD=install; NO_APT=0; PURGE=0; REST=()
 while [ $# -gt 0 ]; do
   case "$1" in
     install|update|uninstall|reset-owner|setup-code) CMD="$1" ;;
-    --python) PYTHON="${2:?--python needs a path}"; shift ;;
     --no-apt) NO_APT=1 ;;
     --purge) PURGE=1 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "Unknown option $1 (see --help)." ;;
     *) REST+=("$1") ;;
   esac

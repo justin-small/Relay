@@ -65,7 +65,7 @@ const BAD_API_TOKEN: &str = "That API token is not valid, has expired, or its us
 
 /// What the account routes share.
 pub struct Accounts {
-    auth: Auth,
+    pub(crate) auth: Auth,
     lockout: Lockout,
     pages: Pages,
     config_path: PathBuf,

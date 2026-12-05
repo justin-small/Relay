@@ -797,8 +797,8 @@ Windows). Replace `YOURNAME` with the username.
 
 | Computer | Command |
 |---|---|
-| macOS | `/Applications/Relay.app/Contents/Resources/relay-backend/relay --reset-owner YOURNAME` |
-| Windows | `"%LOCALAPPDATA%\Relay\relay-backend\relay.exe" --reset-owner YOURNAME` |
+| macOS | `/Applications/Relay.app/Contents/MacOS/relay-desktop --reset-owner YOURNAME` |
+| Windows | `"%LOCALAPPDATA%\Relay\relay-desktop.exe" --reset-owner YOURNAME` |
 | Linux, service install | `sudo tools/install-service.sh reset-owner YOURNAME` (from the Relay folder) |
 | From a source checkout | `python tools/reset_owner.py YOURNAME` |
 

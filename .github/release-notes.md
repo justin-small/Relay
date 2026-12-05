@@ -9,7 +9,9 @@ warn about them once. This is expected; the steps to get past it:
   to Applications. The first time, Gatekeeper says it cannot verify the app: open **System Settings > Privacy &
   Security**, scroll to the message about Relay and click **Open Anyway**.
 - **Linux** (`.AppImage` or `.deb`): `chmod +x` the AppImage and run it, or install the `.deb` with your package
-  manager. A headless service install uses `Relay-<tag>.zip`.
+  manager. A headless service install (Debian 12 or newer, Ubuntu 24.04, Raspberry Pi OS 64-bit) uses
+  `Relay-server-<tag>-linux-x64.tar.gz` or `-arm64.tar.gz`: unpack it and run `sudo tools/install-service.sh` inside.
+  Nothing needs Python.
 
 - **Relay Helper** (`Relay-Helper-windows-x64.exe`, `Relay-Helper-macos-arm64.pkg`, `Relay-Helper-macos-x64.pkg`): the same
   warnings. On Windows choose **More info**, then **Run anyway**. On a Mac, Control-click the package, choose **Open**,

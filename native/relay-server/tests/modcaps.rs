@@ -20,9 +20,6 @@ async fn database() -> (Auth, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.expect("open");
-    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.expect("gear");
-    sqlx::raw_sql(include_str!("../../../app/migrations/0007_directory_items.sql")).execute(auth.pool()).await.expect("directory");
-    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.expect("channels");
     (auth, dir)
 }
 

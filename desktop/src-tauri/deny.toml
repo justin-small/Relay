@@ -28,6 +28,7 @@ allow = [
   "BSL-1.0",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
+  "IJG",   # jpeg-encoder, in the embedded server: ships with the credit in THIRD-PARTY-NOTICES.md (tools/stage_files.py)
   "ISC",
   "MIT",
   "MIT-0",

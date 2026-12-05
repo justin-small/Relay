@@ -55,10 +55,7 @@ async fn the_tally_feed_needs_no_switch() {
     let password = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
     auth.create_user(NewUser { username: "admin", name: "admin", role: "admin", password: &password, temporary: false }, None).await.unwrap();
 
-    // The app's tables a new database lacks, and two ends of one camera as modules would report them.
-    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.unwrap();
+    // Two ends of one camera as modules would report them.
     let channels = Channels::new(auth.pool().clone());
     let end = |key: &str, name: &str| json!({"key": key, "kind": "video", "direction": "source", "gear_name": name});
     let atem = channels.sync("blackmagic", &[end("a:in1", "BOOTH (Camera 2)")], None, "").await.unwrap()["a:in1"].clone();
@@ -79,6 +76,7 @@ async fn the_tally_feed_needs_no_switch() {
         rust_audio: false,
         rust_captions: false,
         rust_show: false,
+        rust_phones: false,
     };
     let app = App::start(options, Arc::new(registry), host.clone(), shutdown.clone()).await.unwrap();
     let run = tokio::spawn(Arc::clone(&app).run());

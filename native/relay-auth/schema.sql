@@ -1,7 +1,7 @@
 -- The auth tables as they stand after app/migrations 0001 to 0004, 0009 and 0010 (#655). A new database gets them in one
--- go; the old migrations are not replayed. An existing database is never changed by this file: relay-auth reads
--- schema_migrations and only opens a file that already has every version in AUTH_VERSIONS. The tables are identical to
--- what Python's migrations build, so either server can open the file.
+-- go; those migrations are not replayed, and the other core ones in app/migrations are then applied (relay-auth `db.rs`).
+-- An existing database is never changed by this file: it gets the migrations it has not recorded in schema_migrations.
+-- The tables are identical to what Python's migrations build, so either server can open the file.
 
 create table users (
     id                   integer primary key autoincrement,

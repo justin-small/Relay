@@ -18,9 +18,6 @@ async fn lanes() -> (CoreLanes, Auth) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.expect("open");
-    sqlx::raw_sql("create table gear (id integer primary key)").execute(auth.pool()).await.expect("gear");
-    sqlx::raw_sql(include_str!("../../../app/migrations/0014_channels.sql")).execute(auth.pool()).await.expect("channels");
-    sqlx::raw_sql(include_str!("../../../app/migrations/0015_routes.sql")).execute(auth.pool()).await.expect("routes");
     let store = Arc::new(ConfigStore(Arc::new(relay_config::Settings::new(&dir.join("config.json")))));
     let channels = Channels::new(auth.pool().clone());
     let routing = Routing::new(channels.clone(), auth.pool().clone());
