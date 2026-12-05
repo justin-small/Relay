@@ -1,8 +1,11 @@
 # The Rust server: design (#652, part of #650)
 
-This settles the shape before anything is ported, so each later issue (#653 to #665) fits it instead of inventing its own.
-The strangler approach from #650 stands: the axum front door (`native/relay-front`, #651) forwards what is not ported to
-the running FastAPI, route by route. Everything below is for the Rust side of that line.
+This settled the shape before anything was ported, so each later issue (#653 to #665) fit it instead of inventing its own.
+
+**The port is finished (#665): `relay-server` serves everything, and the Python app, the front door (`relay-front`), the
+forwarding to Python and the Python wheels are removed** (git tag `python-final` holds the last version with them). The
+sections below are the record of how it was ported. Where one compares with Python (`app/*.py`, `run.py`), names a
+removed tool or test, or says something is "still the app's", it describes that time, not the tree now.
 
 ## Decisions
 
@@ -24,16 +27,14 @@ native/
   Cargo.toml  Cargo.lock  deny.toml      one workspace, one lockfile, one policy
   relay-core/                            the module trait, registry, errors, config, paths, shutdown
   relay-server/                          main.rs, modules.rs (the only list of modules)
-  modules/<id>/                          relay-module-<id>; none yet, the first arrive with #661
-  relay-bus/crates/{relay-bus,relay-bus-cpal,relay-bus-py}
-  relay-ndi/crates/{relay-ndi,relay-ndi-py}
-  relay-rf  relay-helper  relay-front
+  relay-auth  relay-config  relay-captions  relay-audio  relay-show  relay-links
+  modules/<id>/                          relay-module-<id>
+  relay-bus/crates/{relay-bus,relay-bus-cpal}
+  relay-ndi/crates/relay-ndi
+  relay-rf  relay-helper
 ```
 
-The server links `relay-bus` and `relay-ndi` as ordinary path dependencies, with no PyO3 in between (#657, #658). The
-`-py` crates stay in the workspace, because maturin builds the wheels the Python server still imports, but they are not in
-`default-members`, so `cargo build` and `cargo test` skip them (linking a Python extension needs libpython). Build and
-test them explicitly: `cargo clippy -p relay-bus-py`.
+The server links `relay-bus` and `relay-ndi` as ordinary path dependencies (#657, #658).
 
 Profiles are per workspace, so the old per-crate settings moved to the root: the bus, NDI and RF crates and every
 dependency build optimised in dev and test (the tests run an hour of audio in seconds); the server's own crates do not.
@@ -43,8 +44,7 @@ The helper's size-optimised, abort-on-panic release is the `release-helper` prof
 cargo build --profile release-helper -p relay-helper --locked --target <triple>   # target/<triple>/release-helper/
 ```
 
-CI, the release build, `tests/run_all.py`, `tests/run_security.py` and `tools/build_bus_wheel.py` run from `native/` now.
-`relay-front` loses its own `release` profile (LTO, one codegen unit); it is a spike and does not ship.
+CI, the release build, `tests/run_all.py` and `tests/run_security.py` run from `native/`.
 
 ## Modules
 
@@ -184,40 +184,27 @@ server's own first-run form (#768, below). When #664 removes the app, the listin
 
 ### Tests drive the running server (#663)
 
-`TestClient(app)` calls the Python app in process, so it cannot test the Rust server. `tests/_live.py` (`Live`) starts what a
-user runs, the app (`run.py --upstream-port`) and `relay-server`, on free ports in a throwaway home, and gives a test `httpx`
-clients through the real sockets and TLS (`owner()`, `user("operator")`, `viewer()`, `anonymous()`, `client(module_url("crew"))`;
-`restart_server()` restarts only the Rust side). `tests/test_live_server.py` is the model; `test_audit_live.py`, `test_auth_live.py`, `test_users_live.py` and `test_credentials_live.py`
-are the audit log, sign-in, accounts, devices and tokens of `test_audit.py` and `test_auth.py` moved over, and `test_crew_live.py`,
-`test_crew_chat_live.py` and `test_crew_checklists_live.py` are the Crew page, chat and checklists (the Rust Crew module),
-`test_alerts_live.py` is the alerts and panels routes, and `test_signage_live.py` is signage's id, player and stream edges.
-The module switch route is still the app's, so a test that switches a module on restarts the Rust server (`restart_server()`).
+`tests/_live.py` (`Live`) starts what a user runs, `relay-server`, on free ports in a throwaway home, and gives a test `httpx`
+clients through the real sockets and TLS (`owner()`, `user("operator")`, `viewer()`, `anonymous()`; `restart_server()` restarts
+it). `tests/test_live_server.py` is the model, and the other `tests/test_*_live.py` files cover the areas their names say. A test
+written against `Live` is a black-box HTTP test. CI builds `relay-server` first and runs them in `tests/run_all.py`.
 
-A test written against `Live` is a black-box HTTP test: the same assertions check a route before and after it is ported, and it
-still passes when #665 removes the app. `Live(app=False)` runs the Rust server alone (the app is started once to lay down the
-database and config, then stopped), so only what is ported answers; `PythonOnly` runs the app alone. CI builds `relay-server`
-first and runs both kinds in `tests/run_all.py`.
-
-`tests/test_parity_live.py` starts one of each and calls every route they both serve, signed out, as a Viewer and as the
-Owner: statuses, refusals and the shape of each GET's JSON must match. A new or newly ported route is covered with no line added.
-A difference that is meant goes in `KNOWN` there with its reason, and one that no longer differs must come out.
-
-The `TestClient` tests left are held by a baseline that may only shrink (`tests/test_honest_tests.py`, rule `testclient`):
-write new tests against `Live`, and move an old one over when its routes move. The same file holds Rust tests to "no
-unexplained `sleep(`" (rule `rustsleep`). Module boundaries are `tests/test_rust_modules.py` (below); the UI and style contracts
-(`tests/test_ui_contract.py`, `tests/test_style_contract.py`) read the templates, scripts and styles, which both servers serve.
+`tests/test_honest_tests.py` holds Rust tests to "no unexplained `sleep(`" (rule `rustsleep`). Module boundaries are
+`tests/test_rust_modules.py` (below); the UI and style contracts (`tests/test_ui_contract.py`, `tests/test_style_contract.py`)
+read the templates, scripts and styles the server serves.
 
 ### How "integrations are modules" is enforced
 
-Python's `tests/test_modules.py` reads imports with `ast`. Rust has no imports to read, but it has something stricter: a
-crate can only use what its `Cargo.toml` lists. `tests/test_rust_modules.py` reads the Cargo files and the sources and fails when:
+A crate can only use what its `Cargo.toml` lists. `tests/test_rust_modules.py` reads the Cargo files, the sources and core's
+pages and fails when:
 
 - a crate in `native/modules/` is not `relay-module-<id>` in a folder `<id>`;
 - any crate except `relay-server` depends on a module crate (core cannot import a module, a module cannot import a module);
 - a module depends on anything in the workspace except `relay-core`, `relay-bus` and `relay-ndi`;
 - the server's dependencies on module crates and `relay-server/src/modules.rs` disagree (a module that is never compiled
   in, or one that is listed and does not exist);
-- the sources of `relay-core`, or of `relay-server` outside `modules.rs`, name a module crate.
+- the sources of `relay-core`, or of `relay-server` outside `modules.rs`, name a module crate;
+- a core template or script names a module's route.
 
 A module opens connections through `Host::net()`, which routes each kind of traffic to its chosen network port, so the same test
 also fails when a module's source uses `tokio::net`, `std::net`'s TCP or UDP types or `socket2` itself. A line that is right (an

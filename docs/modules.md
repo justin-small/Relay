@@ -1,80 +1,80 @@
 # Modules: how integrations are built
 
-> The Rust server (`native/`, #650) has the same rule in its own form: one crate per module, a `Module` trait that mirrors the
-> interface below. See [rust-server.md](rust-server.md).
+> The server is Rust (`native/`); the Python server it replaced was removed in #665 (git tag `python-final` holds it).
+> Some sections below were written for it and still name its files: `app/<name>.py` and `app/modules/<id>/<name>.py` are
+> now crates under `native/` (modules in `native/modules/<id>/src/`), and `modules.using("x")` is `Host::using("x")`.
+> The tests they name are gone; the module rules are checked by `tests/test_rust_modules.py`. See
+> [rust-server.md](rust-server.md).
 
 **Rule: every integration with another product is a module that can be switched on and off.**
 ProPresenter, Planning Center, mixing consoles, wireless mics, lighting, streaming encoders — anything
-that talks to something outside Relay goes in `app/modules/<id>/`, never into core. A church that uses
+that talks to something outside Relay is a module crate, never part of core. A church that uses
 none of them runs none of their code.
 
-The rule is enforced. `tests/test_modules.py` runs on every pull request (`.github/workflows/tests.yml`)
+The rule is enforced. `tests/test_rust_modules.py` runs on every pull request (`.github/workflows/tests.yml`)
 and fails the build when it is broken. See [What the test checks](#what-the-test-checks).
 
 ## What counts as core
 
 The caption feeds and the transcription backends, translation settings, the audio path, viewers, panels and their firmware protocol, alerts, schedules,
-recordings and the admin panel itself. Core is the list `CORE_FILES` in `tests/test_modules.py`. Adding a
-file to that list is a design decision: say why in the pull request.
+recordings and the admin panel itself. Core is every crate in `native/` outside `native/modules/`, plus
+`app/templates/` and `app/static/`.
 
 ## Where a module lives
 
 ```
+native/modules/<id>/     the crate relay-module-<id>
+  src/lib.rs             MANIFEST and the type that implements relay_core::Module
+  src/*.rs               the integration itself: client, follower, routes
+  tests/                 its tests, against fakes
 app/modules/<id>/
-  __init__.py        defines MODULE = <YourModule>(), a subclass of app.modules.Module
-  *.py               the integration itself: client, follower, routes
-  templates/         its admin pages (included in admin.html only while it is on)
-  static/            its admin scripts and stylesheets (admin_styles), served at /static/modules/<id>/
+  templates/             its admin pages (included in admin.html only while it is on)
+  static/                its admin scripts and stylesheets (admin_styles), served at /static/modules/<id>/
+  migrations/            its tables, if it has any
 ```
+
+To add one: `cargo new native/modules/<id>` as `relay-module-<id>`, then one dependency line and one `Arc::new(...)`
+in `relay-server` (`src/modules.rs`).
 
 `<id>` is lower_snake_case and is also the module's key under `"modules"` in config.json.
 
 ## The interface
 
-```python
-from app.modules import AdminPage, Health, Manifest, Module
-from app.users import Permission
+A module implements `relay_core::Module` (`native/relay-core/src/module.rs`, which documents every method);
+`native/modules/dante/src/lib.rs` is a full example.
 
-class Mixer(Module):
-    manifest = Manifest(
-        id="mixer", name="Mixing console", version="1.0.0",
-        summary="Follows the console's scenes and mutes.",
-        settings_key="mixer",          # config.json key for its own settings
-        guide="/docs/mixer",           # setup guide, shown next to its settings
-        uses=(),                       # other modules it does more with, if they are on (it asks for them by name)
-        section="Sound",               # its heading in the admin sidebar (see below)
-    )
-    defaults = {"host": "", "port": 0}
-    admin_pages = (AdminPage(id="mixer", title="Mixing console", template="mixer.html"),)
-    admin_scripts = ("mixer.js",)
-    route_prefixes = ("/api/admin/mixer",)
-    permissions = (
-        Permission("mixer.view", "See the console's scenes and mutes", "Mixing console", "viewer"),
-        Permission("mixer.manage", "Change the console setup", "Mixing console", "admin"),
-    )
-
-    secret_settings = ("password",)        # settings config.json keeps encrypted (app/secretbox.py)
-    def clean(self, raw): ...              # normalise stored settings (runs on every config load)
-    def public(self, settings): ...        # what the admin browser may see: strip secrets
-    def configured(self, settings): ...    # was it set up before modules? decides its first switch
-    def routers(self): ...                 # FastAPI routers; mounted behind the on/off switch
-    async def start(self): ...             # start background work; set any hooks into core
-    async def stop(self): ...              # stop it all and clear those hooks
-    def health(self): ...                  # Health("ok" | "warn" | "error" | "idle", "detail")
-    async def test(self): ...              # {"ok": bool, "detail": str} for "Test connection"
-    def status(self): ...                  # keys merged into the status panels and admin read
-    def stream(self, name, request, params): ...   # a /stream?stream=<name> it owns, else None
-
-MODULE = Mixer()
+```rust
+pub const MANIFEST: Manifest = Manifest {
+    id: "mixer",
+    name: "Mixing console",
+    version: "1.0.0",
+    summary: "Follows the console's scenes and mutes.",
+    settings_key: "mixer",                 // config.json key for its own settings
+    guide: "/docs/mixer",                  // setup guide, shown next to its settings
+    uses: &[],                             // other modules it does more with, if they are on
+    route_prefixes: &["/api/admin/mixer"], // every route it adds is under one of these
+    renamed_from: "",
+    section: "Sound",                      // its heading in the admin sidebar (see below)
+};
 ```
 
+| Method | What it is |
+|---|---|
+| `manifest`, `permissions`, `admin_pages`, `admin_scripts`, `admin_styles` | what the module declares |
+| `defaults`, `clean`, `public`, `secret_settings`, `configured` | its settings: normalised on load, secrets stripped before a browser sees them |
+| `routes` | an axum `Router`, answering 404 while the module is off |
+| `attach`, `detach` | offer and withdraw what it provides by name; nothing that runs |
+| `start`, `stop` | its background work; `stop` undoes all of `start` |
+| `health`, `test`, `status`, `pills` | what the Modules page, "Test connection" and the status feed show |
+| `streams`, `stream`, `listeners`, `traffic` | a `/stream?stream=<name>` it owns, a port of its own, its traffic classes |
+
 **In the admin sidebar** each module that is on is one entry, under the heading named by `section`: one of
-`NAV_SECTIONS` in `app/modules/__init__.py` (Show, Crew, Screens, Sound, Building), else "Modules". A module with
+`NAV_SECTIONS` in `native/relay-core/src/registry.rs` (Show, Crew, Screens, Sound, Building), else "Modules". A module with
 one admin page is a link straight to it, named by the page's `title`; one with several is an entry named by the
 module's `name` that opens to its pages, so give those pages short titles that read well under it ("Control",
 "Settings"). The entry's icon is its first page's `icon`, and a dot beside it shows `health()`.
 
-What the registry (`app/modules/__init__.py`) does with it:
+What the registry (`native/relay-core/src/registry.rs`) does with it:
 
 | While the module is **on**                          | While it is **off**                         |
 |-----------------------------------------------------|---------------------------------------------|
@@ -1133,27 +1133,17 @@ result: on every operator page, in every preset, buttons are 34, 28 or 32px tall
 The pages that keep their own sizes (the viewer pages, overlay, rundown, signage, boards and cue canvases, tally,
 stage, the crew phone pages) are listed in `docs/ui-audit/standardization-spec.md`.
 
-## Shared names, slugs, days and clock times
+## Shared names, days and clock times
 
-Core and every module compare names, make slugs and read days and times through two core files (#522, part of the
+Core and every module compare names and read days and times through `relay-core` (#522, part of the
 shared-concepts epic #521, audit in `docs/reference/shared-concepts-audit.md`):
 
-- `app/text.py`: `same_name(a, b)` and `fold()` (case and spacing ignored) for matching a scene, cue, team, position or
-  tag by name; `plain()` and `strip_accents()` for fuzzy matching; `slug(name, taken)` for a new address.
-- `app/timewin.py`: **days count from Sunday = 0** everywhere (`weekday(d)`, never Python's `d.weekday()`, which
-  counts from Monday); `is_clock`, `clean_clock`, `minutes` and `us_clock` for "HH:MM"; `window_start(now, start,
-  end, day_ok)` for a daily window, including one past midnight.
+- `relay_core::text`: `same_name(a, b)` and `fold()` (case and spacing ignored) for matching a scene, cue, team,
+  position or tag by name; `plain()` and `strip_accents()` for fuzzy matching.
+- `relay_core::timewin`: **days count from Sunday = 0** everywhere.
 
-Import the function (`from ...text import same_name`) rather than the module where a function has a local named `text`.
-`tests/test_shared_concepts.py` fails on a new `.casefold()`, `unicodedata.normalize(`, `[^a-z0-9]` slug pattern,
-`.weekday()` or HH:MM pattern outside those two files, and on a new import of another module's package (`from ..signage
-import store`: use `modules.using("signage.content")`, see [Reaching another module](#reaching-another-module)); a use that is right is marked `# allow-shared: <why>` on its
-line. Its baseline, `tests/shared_concepts_baseline.txt`, may only shrink.
-
-**Time columns are ISO UTC text** (#529): a new column is `<name>_at text`, written with `db.now()` or `db.iso(ts)`
-(`2027-01-15T08:00:00Z`) and read with `db.epoch(text)` when arithmetic or a page counting in seconds needs a number.
-The test fails on a new `*_ts` or `*_epoch` column or an `_at` column typed real or integer. A session of the remote
-intercom is a row of `intercom_sessions` with `via = 'remote'`, not a table of its own.
+**Time columns are ISO UTC text** (#529): a new column is `<name>_at text` (`2027-01-15T08:00:00Z`), not a number.
+A session of the remote intercom is a row of `intercom_sessions` with `via = 'remote'`, not a table of its own.
 
 ## Named schedules and the Relay time zone
 
@@ -1272,32 +1262,25 @@ device or MQTT broker on a real show network was used.
 One pattern for a module to give core or another module something, and for them to ask for it (#523, part of the
 shared-concepts epic #521). Nothing imports a module: not core, and not another module.
 
-```python
-from app import modules                      # core's registry package
+```rust
+// In the module that has the thing, in attach(); the registry takes it back when the module is switched off:
+host.provide("mixer", "lighting.cues", cues);
 
-# In the module that has the thing, in attach(); the registry takes it back when the module is switched off,
-# and detach() may call withdraw() too:
-modules.provide("lighting.cues", fire)
-modules.withdraw("lighting.cues")
-
-# Anywhere that wants it, at the moment it needs it (not at import and not in attach(), so it does not matter which
-# module came on first):
-fire = modules.using("lighting.cues")        # None while the provider is off
-if fire is None:
-    return {"ok": False, "error": "Lighting is off."}
+// Anywhere that wants it, at the moment it needs it (not in attach(), so it does not matter which module came on
+// first). None while the provider is off:
+let Some(cues) = host.using::<LightingCues>("lighting.cues") else { return off() };
 ```
 
-A name is `<area>` or `<area>.<what>`, lower case. The owner is the module the `provide` call is made from, so turning
-that module off removes everything it provided (the registry calls `withdraw_all(owner)` after `detach`). Providing a
-name another module holds replaces it, and is logged. `modules.using_all("screen_pages.")` returns every capability
-under a prefix, by the rest of the name. `modules.provided()` lists them all with their owners (tests).
+A capability is an `Arc<T>` whose type lives in `relay-core` (`caps.rs`), so neither side names the other. A name is
+`<area>` or `<area>.<what>`, lower case. Turning the owner off removes everything it provided (`withdraw_all`).
+`host.using_all("screen_pages.")` returns every capability under a prefix, by the rest of the name.
 
 Other names offered today include `crew.notify` (crew: `(message, user ids)` sends a notification that buzzes until
 read; the audio mixers' watchdog uses it), `plan.rundown_now` (Planning Center: the rundown with each mic's channel and
 person) and `gear.<id>` / `routes.<id>` (below).
 
-To hear about something instead of asking for it, `modules.listen(topic, fn)` in `attach()`, `modules.unlisten(topic, fn)`
-in `detach()`; the provider calls `modules.announce(topic, *args)`. Planning Center announces `plan.changed` when the
+To hear about something instead of asking for it, `host.listen(owner, topic, fn)` in `attach()`; the provider calls
+`host.announce(topic, arg)`. Planning Center announces `plan.changed` when the
 followed plans change (the crew's people matching and the ProPresenter link listen); neither imports it.
 
 A provider offers a function (`lighting.cues`), a small object (`ndi` is a dict of functions) or a namespace
@@ -1328,19 +1311,16 @@ provide:
 in `uses`) says what it does then: shows nothing, refuses with a sentence, or waits. Do not keep what `using()` returned
 in a variable that lives past the call, since the provider can be switched off in between.
 
-**When two modules are one feature.** A module that is the other half of another (the remote intercom is the same
-feature as the intercom: its rooms, devices, presence and watchdog) may import it, listing it in `uses`. Such a use goes
-on the baseline in `tests/shared_concepts_baseline.txt` with the reason; the baseline may only shrink.
+**When two modules are one feature** (the remote intercom and the intercom), they still do not depend on each other:
+the shared seam is a capability in `relay-core` (`remote.rs`).
 
 ## Rules
 
-1. **Imports go one way, and never sideways.** A module may import core (`app.config`, `app.hub`, `app.engine`,
-   `app.panels`, `app.alerts`, ...). Core never imports a module: it reaches modules only through the registry and
-   what modules provide by name. If core needs to call into a module, the module provides a capability (`provide` in
-   `attach()`), or it is a method on `Module` that the registry calls for every module that is on. A module never imports another
-   module's package: it asks for what it needs with `using()` (see above).
-2. **A module that works with another names it in `uses`** and copes with it being off (`using()` gives None). It
-   may import only the modules it names, and `tests/test_shared_concepts.py` allows no new such import.
+1. **Dependencies go one way, and never sideways.** A module crate may depend on `relay-core`, `relay-bus` and
+   `relay-ndi`. Core never names a module: it reaches modules only through the registry and what modules provide by
+   name. If core needs to call into a module, the module provides a capability (`provide` in `attach()`), or it is a
+   method on `Module` that the registry calls for every module that is on. No module depends on another.
+2. **A module that works with another names it in `uses`** and copes with it being off (`using()` gives None).
 3. **Its routes are under its `route_prefixes`.** Core templates and scripts never name them; the way in
    is the module's own admin pages.
 4. **Settings stay under its own config key**, cleaned by `clean()`, with secrets stripped by `public()`.
@@ -1351,27 +1331,22 @@ on the baseline in `tests/shared_concepts_baseline.txt` with the reason; the bas
    A module may fetch a third-party program it supervises (intercom's `livekit-server`) once, on first switch-on,
    pinned to one release and checked against a SHA-256 in the module's source before it is unpacked; after that
    it runs with no internet.
-7. **Tests**: add `tests/test_<id>.py`. The contract checks in `tests/test_modules.py` cover every
-   module automatically.
+7. **Tests**: in the crate's `tests/`, against a fake of the other product. A module opens connections only through
+   `Host::net()`.
 
 ## What the test checks
 
-`tests/test_modules.py` fails when:
+`tests/test_rust_modules.py` fails when:
 
-- a core file imports a module package;
-- a new `.py` file appears in `app/` outside `app/modules/` without being listed in `CORE_FILES`;
-- a core file imports a network client (`socket`, `http.client`, `urllib.request`, `websockets`, ...)
-  that is not allowed for it in `CORE_NETWORK`;
-- a module opens a socket or connection itself instead of through `app/netsock.py` (exceptions, with a reason,
-  in `MODULE_SOCKETS`), or declares a traffic class whose id does not start with its own id;
-- a module's manifest is invalid, its templates or scripts are missing, or it imports a module it does not
-  name in `uses` (and `tests/test_shared_concepts.py` fails on any import of another module's package that is not on its
-  baseline);
-- a module does not declare `<id>.view` and `<id>.manage`, an admin route does not ask for one of
-  the module's own permissions, or a page needs a permission nobody declares;
-- a module's route is outside its `route_prefixes`, or answers while the module is off;
-- a module adds an admin page or status while it is off;
-- a core template or script names a module's route.
+- a crate in `native/modules/` is not `relay-module-<id>` in a folder `<id>`;
+- any crate except `relay-server` depends on a module crate;
+- a module depends on anything in the workspace except `relay-core`, `relay-bus` and `relay-ndi`;
+- the server's dependencies on module crates and `relay-server/src/modules.rs` disagree;
+- core's sources name a module crate, or a core template or script names a module's route;
+- a module opens a socket itself instead of through `Host::net()` (a line that is right is marked
+  `// allow-socket: <reason>`).
+
+The registry's behaviour (routes 404 while off, permissions, what a module adds only while on) is tested in `native/`.
 
 ## Renaming a module
 
