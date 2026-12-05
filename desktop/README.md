@@ -6,6 +6,10 @@ starts at login. Nothing in it needs Python.
 - **Server**: `src-tauri/src/backend.rs` starts `relay_server::launch` on a thread and Tokio runtime of its own,
   with `RELAY_HOME` set to the per-user state folder. A failed start is retried with backoff; *Restart* stops it
   and starts a new runtime. Its log is `logs/relay.log` in the state folder.
+- **Notifications**: with the window hidden or minimized, one native notification when the server goes down
+  (once per crash loop) or captions stop without being asked to (`notify.rs`). Stop, Restart, Quit and a scheduled
+  stop say nothing.
+- **Window**: the main window's size, position and maximized state are kept across restarts (`geometry.rs`).
 - **Files**: the pages the server reads and `cloudflared` are bundled as the `relay-files/` resource
   (`tools/stage_files.py`, `tools/fetch_cloudflared.py`).
 - **Panel**: the window loads `/admin` through a loopback proxy (`proxy.rs`) that pins the panel certificate's

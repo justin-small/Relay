@@ -440,6 +440,23 @@ async fn with_captions_turned_off_start_opens_the_stream_and_runs_none() {
 }
 
 #[tokio::test]
+async fn captions_count_as_dropped_only_when_nobody_asked_for_them_to_stop() {
+    let r = rig("dropped", base_cfg(), vec![]);
+    assert!(!r.cap.dropped(), "never started");
+    r.cap.start().await.unwrap();
+    assert!(!r.cap.dropped(), "running");
+    // A restart that cannot reopen the input leaves the show running with no captions.
+    *r.mic.fail.lock().unwrap() = Some("The input is gone.".to_owned());
+    r.cap.restart().await;
+    assert!(r.cap.dropped());
+    r.mem.save(&json!({"stream_captions": false}));
+    assert!(!r.cap.dropped(), "switched off on purpose");
+    r.mem.save(&json!({"stream_captions": true}));
+    r.cap.stop().await;
+    assert!(!r.cap.dropped(), "stopped on purpose");
+}
+
+#[tokio::test]
 async fn a_refused_part_refuses_the_whole_start() {
     let mut cfg = base_cfg();
     cfg["vercel_api_key"] = json!("");
