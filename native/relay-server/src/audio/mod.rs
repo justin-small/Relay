@@ -402,8 +402,8 @@ async fn audiobus_get(State(api): State<Api>, conn: Option<axum::Extension<Conn>
     let mut page = api.bus.page().await;
     page["sources"] = registry["sources"].clone();
     page["outputs"] = registry["outputs"].clone();
-    page["input_devices"] = json!(api.bus.devices(true));
-    page["output_devices"] = json!(api.bus.devices(false));
+    page["input_devices"] = json!(api.bus.devices(true).await);
+    page["output_devices"] = json!(api.bus.devices(false).await);
     Json(page).into_response()
 }
 
@@ -419,7 +419,7 @@ async fn audiobus_test(State(api): State<Api>, conn: Option<axum::Extension<Conn
 
 async fn audiobus_setup(State(api): State<Api>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
     let (who, body) = manage!(api, conn, req, Some("audio.manage"));
-    let outputs = api.bus.devices(false);
+    let outputs = api.bus.devices(false).await;
     let width = move |label: &str| outputs.iter().find(|d| d["label"] == label).and_then(|d| d["channels"].as_i64());
     let done = api.bus.setup(body.get("input").unwrap_or(&Value::Null), body.get("output"), width).await;
     match done {
