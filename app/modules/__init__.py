@@ -575,8 +575,12 @@ class Registry:
             await self._stop(mod, detach=False)
 
     async def _start(self, mod: Module) -> None:
+        """Attach and start a module. Behind the Rust server none starts here: the server runs its own copy of each, and two
+        would send every cue and push twice. The switch is still saved, and the server reads it."""
+        from .. import front
+
         mid = mod.manifest.id
-        if mid in self._running:
+        if front.server_runs() or mid in self._running:
             return
         try:
             mod.attach()

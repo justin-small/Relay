@@ -177,7 +177,7 @@ class Server:
             if not binary.exists():
                 raise SystemExit(f"{binary} is missing: cargo build --release -p relay-server --manifest-path native/Cargo.toml")
             env.update(RELAY_FRONT_TOKEN="stress-front-token", RELAY_UPSTREAM=f"http://127.0.0.1:{UPSTREAM_PORT}",
-                       RELAY_APP_DIR=str(REPO / "app"), RELAY_RUST_AUDIO="1", RELAY_RUST_CAPTIONS="1", RELAY_RUST_SHOW="1")
+                       RELAY_APP_DIR=str(REPO / "app"))
             self.proc = subprocess.Popen([str(binary)], cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT,
                                          start_new_session=True)
             self.py = subprocess.Popen([sys.executable, str(REPO / "run.py"), "--upstream-port", str(UPSTREAM_PORT)], cwd=REPO,

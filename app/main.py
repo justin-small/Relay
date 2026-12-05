@@ -417,7 +417,7 @@ async def _startup() -> None:
     recorder.configure(config.recordings_path(), cfg["recording"]["keep_runs"])
     engine.bind(asyncio.get_running_loop())
     # The bus is always on. Opening devices can take a moment, and a device that is not there yet is retried by the bus itself.
-    # Behind the Rust server with RELAY_RUST_AUDIO the server owns the bus and the meters (#657): this process only follows it.
+    # Behind the Rust server the server owns the bus and the meters (#657): this process only follows it.
     try:
         if audiobus.REMOTE:
             await asyncio.to_thread(audiobus.bus.start_remote)
@@ -430,7 +430,7 @@ async def _startup() -> None:
             await asyncio.to_thread(metering.meter.apply, cfg["metering"])
         except Exception:
             log.exception("The sound meter could not start")
-    if cfg["mixreport"]["enabled"]:
+    if not front.server_runs() and cfg["mixreport"]["enabled"]:  # behind the Rust server the report is the server's
         try:
             await asyncio.to_thread(mixreport.recorder.apply, cfg["mixreport"])
         except Exception:

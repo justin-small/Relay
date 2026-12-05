@@ -1,7 +1,6 @@
 """The audio bus, routes and meters on the Rust server (#657), with this app running behind it.
 
-Starts the real programs the way they run together (`python run.py --upstream-port N` and `relay-server --rust-audio`, both with
-RELAY_RUST_AUDIO=1) and checks over real HTTP what the Python audio tests check in process:
+Starts the real programs the way they run together (`python run.py --upstream-port N` and `relay-server`) and checks over real HTTP what the Python audio tests check in process:
 
 * the admin routes for the bus, routes and channels are answered by the server, behind the panel's sign-in, with the saved setting
   in config.json and the crosspoints in the routes table, where the app reads them;
@@ -61,7 +60,7 @@ Path(HOME, "config.json").write_text(json.dumps({
     "host": "127.0.0.1", "admin_host": "127.0.0.1", "port": VIEWER, "admin_port": ADMIN,
 }), encoding="utf-8")
 ENV = {**os.environ, "RELAY_HOME": HOME, "RELAY_CONFIG": str(Path(HOME, "config.json")), "RELAY_FRONT_TOKEN": TOKEN,
-       "RELAY_ANNOUNCE": "0", "RELAY_KEY_STORE": "file", "RELAY_RUST_AUDIO": "1", "PYTHONUNBUFFERED": "1"}
+       "RELAY_ANNOUNCE": "0", "RELAY_KEY_STORE": "file", "PYTHONUNBUFFERED": "1"}
 ENV.pop("RELAY_DB_BACKUPS", None)
 
 
@@ -119,7 +118,7 @@ try:
     with section("the app and the server start together, with the server owning the bus"):
         up = wait_for(lambda: ask(UPSTREAM, "/healthz"), timeout=60)  # allow-timeout: the app builds its database on first start
         check("the app answers on its loopback port", bool(up) and up[0] == 200)
-        server = subprocess.Popen([str(BINARY), "--rust-audio"], cwd=ROOT, env={**ENV, "RELAY_UPSTREAM": f"http://127.0.0.1:{UPSTREAM}"},
+        server = subprocess.Popen([str(BINARY)], cwd=ROOT, env={**ENV, "RELAY_UPSTREAM": f"http://127.0.0.1:{UPSTREAM}"},
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         ready = wait_for(lambda: ask(VIEWER, "/healthz"), timeout=60)  # allow-timeout: it waits for the app's plan, then mints the certificate
         check("the viewer port answers through the server", bool(ready) and ready[0] == 200)
@@ -149,7 +148,7 @@ try:
         wait_for(lambda: (js(ask(UPSTREAM, "/api/internal/front", headers={"X-Relay-Front": TOKEN})) or {}).get("published"), timeout=20)  # allow-timeout: the server reports its ports on its first look
 
     with section("the app's way into the bus"):
-        os.environ.update({"RELAY_FRONT_TOKEN": TOKEN, "RELAY_RUST_AUDIO": "1", "RELAY_RUST_URL": f"http://127.0.0.1:{VIEWER}"})
+        os.environ.update({"RELAY_FRONT_TOKEN": TOKEN, "RELAY_RUST_URL": f"http://127.0.0.1:{VIEWER}"})
         import numpy as np
         from app import audiobus, audiobus_remote
 

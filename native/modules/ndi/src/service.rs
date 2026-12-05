@@ -478,7 +478,7 @@ impl Service {
 
     fn start_router(self: &Arc<Self>) {
         let Some(routes) = self.routes() else {
-            tracing::info!("NDI routing is not available: the server has no core routes (start it with --rust-audio)");
+            tracing::info!("NDI routing is not available: the server has no core routes (its audio bus is not running)");
             return;
         };
         let (weak, w2, w3, w4, w5) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
@@ -513,10 +513,10 @@ impl Service {
         tokio::spawn(async move { router.start().await });
     }
 
-    /// Join the audio bus: NDI sound in and out of the 32 lanes. Needs the server's bus (`--rust-audio`).
+    /// Join the audio bus: NDI sound in and out of the 32 lanes. Needs the server's bus.
     fn start_bus(self: &Arc<Self>) {
         let Some(bus) = self.host.using::<LanesCap>(LANES).map(|c| Arc::clone(&c.0)) else {
-            tracing::info!("NDI sound is not on the audio bus: the server does not run the bus (start it with --rust-audio)");
+            tracing::info!("NDI sound is not on the audio bus: the server is not running the bus");
             return;
         };
         let pool = Arc::clone(&self.pool);

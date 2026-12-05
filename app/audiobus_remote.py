@@ -1,7 +1,7 @@
 """The audio bus when the Rust server owns it (#657, part of #650).
 
-`python run.py --upstream-port N` with `RELAY_RUST_AUDIO=1` (and the server started with `--rust-audio`) runs this app behind the Rust
-server, which then owns the sound cards, the lanes, the crosspoint matrix and the meters (native/relay-audio). Python still runs the
+`python run.py --upstream-port N` runs this app behind the Rust
+server, which owns the sound cards, the lanes, the crosspoint matrix and the meters (native/relay-audio). Python still runs the
 modules that use the bus, so this file is their way in. The bus keeps the API every consumer already uses (`audiobus.bus.lane(n)
 .subscribe`, `play_to`, `output(id).inject`, `status`, a module's network source and sender), and each call goes to the server's
 loopback door (`native/relay-server/src/internal.rs`, `/internal/audio/*`) with the same `X-Relay-Front` secret `app/front.py` uses.
@@ -40,8 +40,8 @@ REPORT_EVERY_S = 0.5
 
 
 def active() -> bool:
-    """True when the audio bus is the Rust server's: behind it, and asked for with RELAY_RUST_AUDIO."""
-    return front.enabled() and os.environ.get("RELAY_RUST_AUDIO", "").strip().lower() in ("1", "true", "yes", "on")
+    """True when the audio bus is the Rust server's, which it is whenever this app is behind it."""
+    return front.server_runs()
 
 
 def base_url() -> str:

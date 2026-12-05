@@ -5,8 +5,7 @@
 //! What only a Python module knows (the audio sources and outputs modules registered, how a module applies a route to its gear)
 //! comes from the app behind the server through `pyapp.rs`, until each of those modules is ported.
 //!
-//! The server runs the engine only when asked (`--rust-audio`, `RELAY_RUST_AUDIO=1`): the app behind it must then be started with the
-//! same switch, because two programs cannot both open the sound cards.
+//! The server owns the engine, and an app behind it follows it: two programs cannot both open the sound cards.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]

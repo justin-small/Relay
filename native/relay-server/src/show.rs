@@ -4,10 +4,6 @@
 //! The panels' and senders' routes are on the viewer port with no login, as they always were; what a stray client can do is
 //! bounded by `relay-show` (a few short strings, a fixed number of buttons, panels and streams). The admin routes sit behind the
 //! accounts, and write the audit entry Python's gate wrote for the same route.
-//!
-//! Switch it on with `relay-server --rust-show` (or `RELAY_RUST_SHOW=1`). The Python modules that call alerts and panels (OBS,
-//! REAPER, Dante, NDI, ProPresenter, Planning Center, tones, alert events) still hold their own in-memory copy until they are
-//! ported (#661), so do not run them against this switch.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
 #![allow(clippy::result_large_err)]

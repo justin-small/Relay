@@ -1,7 +1,7 @@
 """Open Sound Meter and ProdMesh RTA (#149) over HTTP against the running servers (#663, #675, #684): the admin routes and their refusals, a real UDP
 packet and a real WebSocket analyser, and the modules switched on and off.
 
-The black-box half of tests/test_sound_modules.py, against the Rust modules (served while the Rust server runs the audio bus, `--rust-audio`). Nothing is
+The black-box half of tests/test_sound_modules.py, against the Rust modules. Nothing is
 replaced: the packets come from a real UDP socket and the analyser is a real WebSocket server of this test's.
 
 Run: .venv/bin/python tests/test_sound_modules_live.py
@@ -61,7 +61,7 @@ ready.wait(5)
 ANALYSER = f"ws://127.0.0.1:{port_box[0]}/rta"
 UDP_PORT = free_port()
 
-with Live(config={"modules": {"open_sound_meter": {"enabled": True}, "prodmesh_rta": {"enabled": True}}}, env={"RELAY_RUST_AUDIO": "1"}) as relay:
+with Live(config={"modules": {"open_sound_meter": {"enabled": True}, "prodmesh_rta": {"enabled": True}}}) as relay:
     admin = relay.owner()
     viewer = relay.viewer()
 

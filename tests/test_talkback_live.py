@@ -1,8 +1,7 @@
 """Talkback (#93) over HTTP against the running servers (#663, #680): the admin routes, their refusals and who may use them, the settings kept, and the
 module switched on and off.
 
-The black-box half of tests/test_talkback.py, against the Rust module (served while the Rust server runs the captions, `--rust-captions`, which need the
-audio bus, `--rust-audio`). Starting a real session needs a patched lane and a transcription key, so the engine itself (text, cost, restarts) is the
+The black-box half of tests/test_talkback.py, against the Rust module. Starting a real session needs a patched lane and a transcription key, so the engine itself (text, cost, restarts) is the
 module's own Rust test, `native/modules/talkback/tests/talkback.rs`; here the refusals that come before a session are driven through the real server.
 
 Run: .venv/bin/python tests/test_talkback_live.py
@@ -22,7 +21,7 @@ TB = "/api/admin/talkback"
 NO_LANE = "Pick the audio bus lane that carries the talkback mic."
 CAPTURE = "The talkback lane could not be opened. Check the audio bus is on and a mic is patched to it."
 
-with Live(config={"modules": {"talkback": {"enabled": True}}}, env={"RELAY_RUST_AUDIO": "1", "RELAY_RUST_CAPTIONS": "1"}) as relay:
+with Live(config={"modules": {"talkback": {"enabled": True}}}) as relay:
     admin = relay.owner()
 
     with section("the page's state"):
