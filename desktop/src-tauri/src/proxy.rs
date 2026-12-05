@@ -20,7 +20,7 @@ use futures_util::TryStreamExt;
 use http_body_util::{combinators::BoxBody, BodyExt, StreamBody};
 use hyper::{
     body::{Frame, Incoming},
-    header::{HeaderName, HeaderValue, CONNECTION, HOST, SET_COOKIE, UPGRADE},
+    header::{HeaderValue,CONNECTION, HOST, SET_COOKIE, UPGRADE},
     service::service_fn,
     Method, Request, Response, StatusCode,
 };
@@ -192,7 +192,7 @@ async fn forward(
                 }
             }
         }
-        builder = builder.header(HeaderName::from(name.clone()), value.clone());
+        builder = builder.header(name.clone(), value.clone());
     }
     if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
         let bad = || error_page(StatusCode::BAD_GATEWAY, "Bad response.");

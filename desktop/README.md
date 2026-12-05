@@ -9,6 +9,11 @@ starts at login. Nothing in it needs Python.
 - **Notifications**: with the window hidden or minimized, one native notification when the server goes down
   (once per crash loop) or captions stop without being asked to (`notify.rs`). Stop, Restart, Quit and a scheduled
   stop say nothing.
+- **Links**: `relay://<page>` (for example `relay://alerts`) opens or focuses Relay on that panel page; the page
+  names are the panel's `#` addresses. Only the pages listed in `deeplink.rs` count, and a link with anything else
+  (a path, query or fragment) is ignored. A link never performs an action, and sign-in and permissions still apply.
+  A new panel page goes in that list (`tests/test_deep_links.py`). The installers register the scheme (an AppImage
+  registers itself on launch); on macOS it works only from a bundled app, not `cargo run`.
 - **Window**: the main window's size, position and maximized state are kept across restarts (`geometry.rs`).
 - **Files**: the pages the server reads and `cloudflared` are bundled as the `relay-files/` resource
   (`tools/stage_files.py`, `tools/fetch_cloudflared.py`).

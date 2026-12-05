@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod deeplink;
 mod geometry;
 mod notify;
 mod paths;
@@ -30,6 +31,7 @@ use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::AppHandleExt as _;
@@ -39,6 +41,8 @@ struct Shell {
     proxy_port: u16,
     /// The start-up page's own URL, so the window can come back to it.
     splash_url: Mutex<Option<Url>>,
+    /// A linked page waiting for the panel to come up. Held while `on_panel` changes, so a link is not lost.
+    pending: Mutex<Option<&'static str>>,
     on_panel: AtomicBool,
     quitting: AtomicBool,
 }
@@ -57,6 +61,29 @@ pub fn open_panel(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+}
+
+/// The panel's address in the app, at `page` or at its home.
+fn panel_url(proxy_port: u16, page: Option<&str>) -> Option<Url> {
+    let mut url = Url::parse(&format!("http://127.0.0.1:{proxy_port}/admin")).ok()?;
+    url.set_fragment(page);
+    Some(url)
+}
+
+/// Open Relay at the first allowed `relay://` link (deeplink.rs). Any other link does nothing at all. A link only
+/// ever navigates: with the panel not up yet, the page is kept for when it is.
+fn follow(app: &AppHandle, urls: &[Url]) {
+    let Some(page) = urls.iter().find_map(deeplink::page) else { return };
+    {
+        let sh = shell(app);
+        let mut pending = sh.pending.lock().unwrap();
+        if !sh.on_panel.load(Ordering::SeqCst) {
+            *pending = Some(page);
+        } else if let (Some(w), Some(url)) = (window(app), panel_url(sh.proxy_port, Some(page))) {
+            let _ = w.navigate(url);
+        }
+    }
+    open_panel(app);
 }
 
 /// A link the panel opens in a new window (`target="_blank"`, `window.open`). The system webview drops these unless
@@ -122,11 +149,12 @@ fn on_backend_change(app: &AppHandle, snap: backend::Snapshot) {
     rollback::on_backend(app, snap.status);
     let live = matches!(snap.status, Status::Running | Status::Capturing);
     if let Some(w) = window(app) {
+        let mut pending = sh.pending.lock().unwrap();
         if live && !sh.on_panel.swap(true, Ordering::SeqCst) {
-            let url = format!("http://127.0.0.1:{}/admin", sh.proxy_port);
-            if let Ok(u) = Url::parse(&url) {
+            if let Some(u) = panel_url(sh.proxy_port, pending.take()) {
                 let _ = w.navigate(u);
             }
+            drop(pending);
             first_run_defaults(app);
         } else if !live {
             if sh.on_panel.swap(false, Ordering::SeqCst) {
@@ -306,7 +334,14 @@ fn main() {
     let minimized = std::env::args().any(|a| a == "--minimized");
 
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_panel(app)))
+        // First, so a second launch is caught before anything else. A link in its arguments is handed to the
+        // deep-link plugin by this one, and `follow` decides whether the window opens.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().skip(1).any(|a| deeplink::is_link(a)) {
+                open_panel(app);
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -346,11 +381,25 @@ fn main() {
                 backend: backend.clone(),
                 proxy_port,
                 splash_url: Mutex::new(splash),
+                pending: Mutex::new(None),
                 on_panel: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
             });
             if !minimized {
                 open_panel(&handle);
+            }
+            let linked = handle.clone();
+            handle.deep_link().on_open_url(move |event| follow(&linked, &event.urls()));
+            // Started by a link (Windows and Linux read it from the arguments; macOS sends it as an event).
+            if let Ok(Some(urls)) = handle.deep_link().get_current() {
+                follow(&handle, &urls);
+            }
+            // The installers register the scheme; an AppImage has none, so it registers itself.
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("APPIMAGE").is_some() {
+                if let Err(e) = handle.deep_link().register_all() {
+                    eprintln!("could not register relay:// links: {e}");
+                }
             }
             updater::spawn_checks(&handle);
             rollback::show_notice(&handle);
@@ -387,10 +436,10 @@ fn main() {
         .build(context)
         .expect("error while building Relay");
 
-    app.run(|handle, event| match event {
+    app.run(|handle, event| {
         // Closing the last window must not end the app, and an exit that did not come from Quit still
         // stops the backend gracefully first.
-        RunEvent::ExitRequested { api, code, .. } => {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
             if let Some(sh) = handle.try_state::<Shell>() {
                 if !sh.quitting.load(Ordering::SeqCst) {
                     api.prevent_exit();
@@ -400,6 +449,5 @@ fn main() {
                 }
             }
         }
-        _ => {}
     });
 }
