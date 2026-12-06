@@ -39,7 +39,7 @@ tauri-plugin-window-state = "2"
 tauri-plugin-deep-link = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 # The server runs in this process: its audio loops are optimised for speed, and a panic in one task must not end the
 # app (no `panic = "abort"`).
