@@ -48,6 +48,19 @@ pub struct Endpoints {
 
 impl Default for Endpoints {
     fn default() -> Self {
+        // A debug build may be pointed at relay-mock's stand-in on this computer (docs/mock-server.md). A release build has no such path.
+        #[cfg(debug_assertions)]
+        if let Some(base) = std::env::var("RELAY_FAKE_GOOGLE").ok().filter(|b| b.starts_with("http://127.0.0.1:")) {
+            return Self {
+                api: format!("{base}/youtube/v3"),
+                device_url: format!("{base}/device/code"),
+                token_url: format!("{base}/token"),
+                revoke_url: format!("{base}/revoke"),
+                cloud: format!("{base}/cloud"),
+                min_interval: 1.0,
+                plain: true,
+            };
+        }
         Self {
             api: "https://www.googleapis.com/youtube/v3".to_owned(),
             device_url: "https://oauth2.googleapis.com/device/code".to_owned(),

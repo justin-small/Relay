@@ -18,7 +18,7 @@ use relay_core::caps::*;
 use relay_core::future::BoxFuture;
 use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
 use relay_module_reaper::client::{Timing, A_MARKER, A_REFRESH};
-use relay_module_reaper::osc::{self, Arg};
+pub use relay_module_reaper::osc::{self, Arg}; // pub: relay-mock includes this file and may not name the crate itself
 use relay_module_reaper::Reaper;
 use serde_json::{json, Value};
 use tokio::net::UdpSocket;

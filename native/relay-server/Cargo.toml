@@ -90,6 +90,10 @@ rand = "0.8"
 relay-auth = { path = "../relay-auth" }
 quickcheck = "1"
 proptest = "1"
+# For examples/relay-mock, which includes the modules' test fakes.
+url = "2"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+sha1 = "0.10"
 
 [lints]
 workspace = true
