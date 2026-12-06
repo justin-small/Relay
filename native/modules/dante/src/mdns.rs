@@ -230,6 +230,11 @@ pub struct Ask {
 
 impl Default for Ask {
     fn default() -> Self {
+        // A debug build may ask relay-mock's responder on this computer instead of the network (docs/mock-server.md).
+        #[cfg(debug_assertions)]
+        if let Some(group) = std::env::var("RELAY_FAKE_DANTE_MDNS").ok().and_then(|v| v.parse::<SocketAddr>().ok()).filter(|a| a.ip().is_loopback()) {
+            return Self { group, seconds: 2.0 };
+        }
         Self { group: GROUP, seconds: 2.0 }
     }
 }
