@@ -1,0 +1,176 @@
+"""relay-mock (docs/mock-server.md): a running Relay, set up with what the mock says to enter, talks to every fake in it."""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _harness import check, done, eq, section, skip, wait_for  # noqa: E402
+from _live import NATIVE, Live, free_port, skip_without_server  # noqa: E402
+
+MOCK = NATIVE / "target" / "debug" / "examples" / ("relay-mock.exe" if os.name == "nt" else "relay-mock")
+
+skip_without_server()
+if shutil.which("cargo") is None:
+    skip("cargo is not installed")
+built = subprocess.run(["cargo", "build", "--locked", "-p", "relay-server", "--example", "relay-mock"], cwd=NATIVE,
+                       capture_output=True, text=True, timeout=900)  # allow-timeout: a cold build compiles every dependency
+if built.returncode != 0:
+    raise RuntimeError("relay-mock does not build:\n" + built.stdout + built.stderr)
+
+
+def start_mock(osm_port: int) -> tuple[subprocess.Popen, str]:
+    proc = subprocess.Popen([str(MOCK), "--base", "0", "--osm", str(osm_port)], stdout=subprocess.PIPE, text=True)
+    lines: queue.Queue[str] = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
+    while True:
+        line = lines.get(timeout=5)
+        if line.startswith("Control page: "):
+            return proc, line.split(": ", 1)[1].strip().rstrip("/")
+
+
+def config_for(d: dict) -> dict:
+    """The settings file of a Relay that has typed in everything the mock's page says."""
+    def at(device: str, field: str = "Port") -> str:
+        return dict(d[device]["setup"])[field]
+
+    def port(device: str) -> int:
+        return int(at(device))
+
+    host = "127.0.0.1"
+    modules = ["obs", "propresenter", "reaper", "blackmagic", "unifi", "dante", "audio_mixers", "lighting", "wireless_mics",
+               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube"]
+    config: dict = {"modules": {m: {"enabled": True} for m in modules}}
+    config["obs"] = {"machines": [{"id": "m1", "name": "OBS", "host": host, "port": port("obs")}],
+                     "passwords": json.dumps({"m1": at("obs", "Password")})}
+    config["propresenter"] = {"enabled": True, "computers": [{"id": "main", "name": "Pro", "host": host, "port": port("propresenter")}]}
+    config["reaper"] = {"machines": [{"id": "r1", "name": "REAPER", "host": host, "port": port("reaper"),
+                                      "listen_port": int(at("reaper", "Listen port"))}]}
+    config["blackmagic"] = {"devices": [{"id": k, "name": k, "kind": k, "host": host, "port": port(k), "enabled": True}
+                                        for k in ("atem", "hyperdeck", "videohub")]}
+    config["unifi"] = {"host": host, "port": port("unifi"), "api_key": at("unifi", "API key"),
+                       "fingerprint": at("unifi", "Certificate fingerprint")}
+    if "allen_heath" in d:
+        config["audio_mixers"] = {"desks": [{"id": i, "name": i, "model": m, "host": host} for i, m in
+                                            [("a", "avantis"), ("y", "cl5"), ("x", "x32"), ("w", "wing")]]}
+    config["lighting"] = {"programs": [{"id": k, "name": k, "backend": b, "host": host, "port": port(k)} for k, b in
+                                       [("tlc", "thelightingcontroller"), ("qlcplus", "qlcplus")]],
+                          "passwords": json.dumps({"tlc": at("tlc", "Password")})}
+    config["wireless_mics"] = {"receivers": [{"id": "a1", "name": "Rack", "host": host, "port": port("shure"), "channels": 2}]}
+    config["tally_arbiter"] = {"host": host, "port": port("tally_arbiter")}
+    config["prodmesh_rta"] = {"url": at("rta", "Address")}
+    config["open_sound_meter"] = {"port": int(at("open_sound_meter"))}
+    config["planning_center"] = {"app_id": "mock", "secret": "mock"}
+    config["youtube"] = {"client_id": "mock", "client_secret": "mock"}
+    return config
+
+
+with section("relay-mock and Relay together"):
+    mock, url = start_mock(free_port())
+    try:
+        import httpx2 as httpx
+
+        page = httpx.Client(base_url=url, timeout=5)
+
+        def devices() -> dict:
+            return {x["id"]: x for x in page.get("/state").json()}
+
+        d = devices()
+        env = dict(pair for x in d.values() for pair in x["env"])
+        # The webhook is typed in on the Alert events out page against an alert button, which this test does not make.
+        talked_to = [k for k, v in d.items() if v["online"] is not None and k != "webhook"]
+        with Live(config=config_for(d), env=env) as relay:
+            owner = relay.owner()
+            # These three are asked only when someone looks, so the test looks.
+            eq("the lighting page loads", owner.get("/api/admin/lighting").status_code, 200)
+            tested = owner.post("/api/admin/planning-center/test", json={}).json()
+            eq("Planning Center's connection test reads the mock's service types", [t["name"] for t in tested.get("service_types", [])], ["Sunday Morning"])
+            connect = owner.post("/api/admin/youtube/account/connect", json={})
+            eq("YouTube's sign-in starts", connect.status_code, 200)
+            for name in talked_to:
+                check(f"Relay talks to the fake {name}", wait_for(lambda: devices()[name]["heard"] > 0, timeout=5),
+                      relay.log.read_text(encoding="utf-8", errors="replace")[-2000:])
+
+            # Connecting is not enough: each module has to understand what its fake says.
+            def reads(label: str, path: str, found) -> None:
+                last: dict = {}
+
+                def ok() -> bool:
+                    last["doc"] = owner.get(f"/api/admin/{path}").json()
+                    try:
+                        return bool(found(last["doc"]))
+                    except (KeyError, IndexError, TypeError):  # not there yet
+                        return False
+
+                check(label, wait_for(ok, timeout=5), json.dumps(last.get("doc"))[:600])
+
+            reads("OBS is connected", "obs", lambda x: x["machines"][0]["live"]["state"] == "connected")
+            reads("REAPER's tracks are read", "reaper", lambda x: x["machines"][0]["state"]["tracks"][0]["name"] == "Pastor")
+            reads("the ATEM's inputs are read", "blackmagic", lambda x: x["devices"][0]["inputs"][0]["name"] == "Wide")
+            reads("the stage box is found", "dante", lambda x: x["devices"][0]["name"] == "Mock-Stagebox" and x["devices"][0]["reachable"])
+            if "allen_heath" in d:
+                reads("the desk's channel names are read", "audio_mixers", lambda x: x["desks"][0]["strips"][0]["name"] == "Pastor")
+            reads("both lighting programs list their cues", "lighting", lambda x: {c["program"] for c in x["cues"]} == {"tlc", "qlcplus"})
+            reads("the wireless channels are read", "wireless-mics", lambda x: x["cards"][0]["name"] == "Pastor")
+            reads("the tally is read", "tally-arbiter", lambda x: x["cameras"][0]["program"])
+            reads("the analyser is read", "prodmesh-rta", lambda x: x["connected"] and x["signal"] == "Present")
+            reads("Open Sound Meter's packets are read", "open-sound-meter", lambda x: x["heard"])
+            reads("YouTube's account is connected", "youtube", lambda x: x["account"]["account"] == "Mock Church")
+            reads("the UniFi console is read", "unifi", lambda x: x["configured"] and x["api"] == "v2")
+
+            # And the other way: what Relay is told to do arrives at the fake.
+            def does(label: str, path: str, body: dict, arrived, method: str = "POST") -> None:
+                r = owner.request(method, f"/api/admin/{path}", json=body)
+                check(f"{label}: accepted", r.status_code == 200, f"{r.status_code} {r.text[:300]}")
+                check(f"{label}: arrives", wait_for(lambda: arrived(devices()), timeout=5),
+                      json.dumps({k: v["state"] for k, v in devices().items() if k in path or k in label.lower()})[:600])
+
+            def said(device: str, key: str, text: str):
+                return lambda now: text in json.dumps(now[device]["state"][key])
+
+            reads("ProPresenter's slide is read", "propresenter/live", lambda x: x["title"] == "Great Song" and x["slide_count"] == 3)
+            does("ProPresenter stage message", "propresenter/stage", {"text": "Two minutes"}, said("propresenter", "stage message", "Two minutes"))
+            does("ATEM program", "blackmagic/program", {"device": "atem", "source": 2}, said("atem", "commands from Relay", "CPgI"))
+            does("HyperDeck record", "blackmagic/hyperdeck/record", {"device": "hyperdeck"}, said("hyperdeck", "commands from Relay", "record"))
+            # Not checked: a Videohub route. Relay answers 409 "No module that is on can apply this" because core lists the
+            # router's ports as channels but no module offers to apply them (see docs/mock-server.md).
+
+            if "allen_heath" in d:
+                reads("the WING answers", "audio_mixers", lambda x: x["desks"][3]["connected"] and x["desks"][3]["strips"][0]["name"] == "Pastor")
+                strips = {x["id"]: x["strips"] for x in owner.get("/api/admin/audio_mixers").json()["desks"]}
+                for desk, device, key in [("y", "yamaha", "recent lines from Relay"), ("x", "x32", "recent addresses from Relay"),
+                                          ("w", "wing", "recent addresses from Relay")]:
+                    check(f"the {device} desk's strips are listed", bool(strips[desk]))
+                    does(f"{device} mute", f"audio_mixers/{desk}/control", {"action": "mute", "strip": strips[desk][0]["key"], "value": True},
+                         lambda now, device=device, key=key: bool(now[device]["state"][key]))
+
+            cues = {c["program"]: c["id"] for c in owner.get("/api/admin/lighting").json()["cues"] if c["kind"] == "button"}
+            for program in ("tlc", "qlcplus"):
+                before = len(devices()[program]["state"]["recent commands"])
+                does(f"{program} cue", "lighting/press", {"cue": cues[program]},
+                     lambda now, program=program, before=before: len(now[program]["state"]["recent commands"]) > before)
+
+            picked = owner.post("/api/admin/planning-center/service-types", json={"ids": [t["id"] for t in tested["service_types"]]})
+            eq("Planning Center's service type is followed", picked.status_code, 200)
+            reads("today's plan is read", "planning-center/live", lambda x: x["service_types"][0]["plan"]["title"] == "Mock Sunday" and x["service_types"][0]["items"])
+
+        with section("the control page changes a fake"):
+            ok = page.post("/act/obs/scene", json={"value": "Worship"})
+            eq("an action is accepted", ok.status_code, 200)
+            eq("and done", devices()["obs"]["state"]["program"], "Worship")
+            eq("a wrong value is refused", page.post("/act/obs/scene", json={"value": "Nowhere"}).status_code, 400)
+            page.post("/act/obs/offline", json={})
+            eq("a fake can be taken offline", devices()["obs"]["online"], False)
+            eq("a form post from another site is refused", page.post("/act/obs/online", data={"value": ""}).status_code, 415)
+            eq("another name for this computer is refused", page.get("/state", headers={"Host": "evil.example"}).status_code, 403)
+    finally:
+        mock.terminate()
+        mock.wait(timeout=5)
+
+done()

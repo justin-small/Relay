@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use relay_core::caps::*;
 use relay_core::future::BoxFuture;
 use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
-use relay_module_blackmagic::atem as p;
+pub use relay_module_blackmagic::atem as p; // pub: relay-mock includes this file and may not name the crate itself
 use relay_module_blackmagic::timing::Timing;
 use relay_module_blackmagic::Blackmagic;
 use serde_json::{json, Value};

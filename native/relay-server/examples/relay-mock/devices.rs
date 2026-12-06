@@ -1,0 +1,348 @@
+//! The fakes the modules' own tests use, put on fixed ports with what the control page can show and change.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::device::{toggle, Action, Device, Ports};
+use crate::link::Link;
+use crate::{atem_fake as bm, dante_fake as dante, mixer_fake as mixers, obs_fake as obs, propresenter_fake as pp, reaper_fake as reaper, unifi_fake as unifi};
+use mixers::Arg;
+
+const OBS_PASSWORD: &str = "relaymock";
+
+pub async fn obs(ports: Ports) -> Result<Vec<Device>, String> {
+    let fake = obs::Fake::start(OBS_PASSWORD).await;
+    let link = Link::tcp(ports.at(1), fake.port).await?;
+    let (see, act) = (Arc::clone(&fake), Arc::clone(&fake));
+    Ok(vec![Device::new("obs", "OBS Studio", "OBS")
+        .setup(&[("Host", "127.0.0.1"), ("Port", &link.port.to_string()), ("Password", OBS_PASSWORD)])
+        .link(link)
+        .state(move || {
+            let mut s = see.lock();
+            let old = s.requests.len().saturating_sub(100);
+            s.requests.drain(..old);
+            json!({"program": s.program, "scenes": s.scenes, "stream": s.stream["outputActive"], "record": s.record["outputActive"], "cpu": s.stats["cpuUsage"]})
+        })
+        .actions(&[Action::field("scene", "Switch scene", "scene name"), Action::button("stream", "Stream on/off"), Action::button("record", "Record on/off"), Action::field("cpu", "Set CPU use", "percent")], move |action, value| {
+            match action {
+                "scene" => {
+                    let mut s = act.lock();
+                    if !s.scenes.iter().any(|n| n == value) {
+                        return Err(format!("There is no scene called {value}."));
+                    }
+                    s.program = value.to_owned();
+                    drop(s);
+                    act.event("CurrentProgramSceneChanged", json!({"sceneName": value}));
+                }
+                "stream" => {
+                    let on = toggle(&mut act.lock().stream["outputActive"]);
+                    act.event("StreamStateChanged", json!({"outputActive": on, "outputState": if on { "OBS_WEBSOCKET_OUTPUT_STARTED" } else { "OBS_WEBSOCKET_OUTPUT_STOPPED" }}));
+                }
+                "record" => {
+                    toggle(&mut act.lock().record["outputActive"]);
+                }
+                _ => act.lock().stats["cpuUsage"] = json!(value.trim().parse::<f64>().map_err(|_| "Type a number.".to_owned())?),
+            }
+            Ok(())
+        })])
+}
+
+pub async fn propresenter(ports: Ports) -> Result<Vec<Device>, String> {
+    let fake = pp::Fake::start().await;
+    fake.lock().default_song();
+    let link = Link::tcp(ports.at(2), fake.port).await?;
+    let (see, act) = (Arc::clone(&fake), Arc::clone(&fake));
+    Ok(vec![Device::new("propresenter", "ProPresenter", "ProPresenter")
+        .setup(&[("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
+        .link(link)
+        .state(move || {
+            let mut s = see.lock();
+            let old = s.requests.len().saturating_sub(100);
+            s.requests.drain(..old);
+            json!({"presentation": s.presentation.as_ref().map(|p| p.name.clone()), "slide": s.index, "slides": s.texts(), "stage message": s.stage})
+        })
+        .actions(&[Action::button("next", "Next slide"), Action::button("previous", "Previous slide"), Action::button("song", "Put the song up"), Action::button("clear", "Clear"), Action::field("present", "Show a presentation", "name")], move |action, value| {
+            {
+                let mut s = act.lock();
+                let last = s.texts().len().saturating_sub(1);
+                match action {
+                    "next" => s.index = s.index.map(|i| (i + 1).min(last)),
+                    "previous" => s.index = s.index.map(|i| i.saturating_sub(1)),
+                    "song" => s.default_song(),
+                    "clear" => s.clear(),
+                    _ => {
+                        let name = value.trim();
+                        if name.is_empty() {
+                            return Err("Type a name.".into());
+                        }
+                        s.present(&format!("P-{name}"), name);
+                    }
+                }
+                s.pending.clear();
+            }
+            act.push(&["presentation/current", "presentation/slide_index", "status/slide"]);
+            Ok(())
+        })])
+}
+
+pub async fn reaper(ports: Ports) -> Result<Vec<Device>, String> {
+    // With no fixed ports (--base 0), any free one for Relay to listen on.
+    let relay_listens = match ports.at(4) {
+        0 => std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map_err(|e| e.to_string())?.port(),
+        port => port,
+    };
+    let fake = reaper::Fake::start(relay_listens).await;
+    let link = Link::udp(ports.at(3), fake.port).await?;
+    let (see, act) = (Arc::clone(&fake), Arc::clone(&fake));
+    Ok(vec![Device::new("reaper", "REAPER", "REAPER")
+        .setup(&[("Host", "127.0.0.1"), ("Port", &link.port.to_string()), ("Listen port", &relay_listens.to_string())])
+        .link(link)
+        .state(move || {
+            let mut s = see.lock();
+            let old = s.got.len().saturating_sub(100);
+            s.got.drain(..old);
+            json!({"recording": s.recording, "markers": s.markers.iter().map(|m| m.1.clone()).collect::<Vec<_>>(),
+                "tracks": s.tracks.iter().map(|(n, (name, armed))| json!({"track": n, "name": name, "armed": *armed > 0.0})).collect::<Vec<_>>()})
+        })
+        .actions(&[Action::button("record", "Record on/off"), Action::field("arm", "Arm or disarm a track", "track number"), Action::button("silent", "Stop or resume answering")], move |action, value| {
+            match action {
+                "record" => {
+                    let on = {
+                        let mut s = act.lock();
+                        s.recording = !s.recording;
+                        s.recording
+                    };
+                    let f = |v: bool| vec![reaper::Arg::Float(if v { 1.0 } else { 0.0 })];
+                    act.say(&[("/record", f(on)), ("/play", f(on)), ("/stop", f(!on))]);
+                }
+                "arm" => {
+                    let n: u32 = value.trim().parse().map_err(|_| "Type a track number.".to_owned())?;
+                    let armed = {
+                        let mut s = act.lock();
+                        let t = s.tracks.get_mut(&n).ok_or("There is no such track.")?;
+                        t.1 = if t.1 > 0.0 { 0.0 } else { 1.0 };
+                        t.1 as f32
+                    };
+                    act.say(&[(&format!("/track/{n}/recarm"), vec![reaper::Arg::Float(armed)])]);
+                }
+                _ => {
+                    let mut s = act.lock();
+                    s.silent = !s.silent;
+                }
+            }
+            Ok(())
+        })])
+}
+
+pub async fn blackmagic(ports: Ports) -> Result<Vec<Device>, String> {
+    let mut out = Vec::new();
+
+    let switcher = bm::Switcher::start().await;
+    let link = Link::udp(ports.at(10), switcher.port).await?;
+    // The tests send the state themselves; here it goes out after each new connection, with a ping to keep it alive.
+    let alive = Arc::clone(&switcher);
+    tokio::spawn(async move {
+        let mut dumped = 0;
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let hellos = alive.state().hellos;
+            if hellos != dumped {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                alive.dump();
+                dumped = hellos;
+            } else if dumped > 0 {
+                alive.push(&[], None);
+            }
+        }
+    });
+    let (see, act) = (Arc::clone(&switcher), Arc::clone(&switcher));
+    out.push(Device::new("atem", "ATEM switcher", "Blackmagic")
+        .setup(&[("Type", "ATEM"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
+        .link(link)
+        .state(move || {
+            let mut s = see.state();
+            let old = s.got.len().saturating_sub(50);
+            s.got.drain(..old);
+            let acks = s.acks.len().saturating_sub(50);
+            s.acks.drain(..acks);
+            json!({"connections": s.hellos, "commands from Relay": s.got.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()})
+        })
+        .actions(&[Action::field("program", "Cut to input", "1, 2 or 3")], move |_, value| {
+            let n: u16 = value.trim().parse().ok().filter(|n| (1..=3).contains(n)).ok_or("Type 1, 2 or 3.")?;
+            let [hi, lo] = n.to_be_bytes();
+            let tally: Vec<(u16, u8)> = (1..=3).map(|i| (i, u8::from(i == n))).collect();
+            act.push(&[bm::p::command("PrgI", &[0, 0, hi, lo]), bm::tally_cmd(&tally)], None);
+            Ok(())
+        }));
+
+    let deck = bm::Deck::start().await;
+    deck.state().status = "stopped".into();
+    deck.state().clips = vec![("Take one.mov".into(), 10), ("Take two.mov".into(), 10)];
+    let link = Link::tcp(ports.at(11), deck.port).await?;
+    let see = Arc::clone(&deck);
+    out.push(Device::new("hyperdeck", "HyperDeck recorder", "Blackmagic")
+        .setup(&[("Type", "HyperDeck"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
+        .link(link)
+        .state(move || {
+            let mut s = see.state();
+            let old = s.seen.len().saturating_sub(50);
+            s.seen.drain(..old);
+            json!({"status": s.status, "clips": s.clips.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "commands from Relay": s.seen})
+        }));
+
+    let hub = bm::Hub::start().await;
+    let link = Link::tcp(ports.at(12), hub.port).await?;
+    let see = Arc::clone(&hub);
+    out.push(Device::new("videohub", "Videohub router", "Blackmagic")
+        .setup(&[("Type", "Videohub"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
+        .link(link)
+        .state(move || {
+            let mut s = see.state();
+            let old = s.seen.len().saturating_sub(50);
+            s.seen.drain(..old);
+            json!({"routing (output: input)": s.routing})
+        }));
+    Ok(out)
+}
+
+pub async fn unifi(ports: Ports) -> Result<Vec<Device>, String> {
+    let console = unifi::console().await;
+    let link = Link::tcp(ports.at(20), console.port).await?;
+    let (fp, state, see) = (console.fp.clone(), Arc::clone(&console.state), Arc::clone(&console.state));
+    Ok(vec![Device::new("unifi", "UniFi console", "UniFi")
+        .setup(&[("Host", "127.0.0.1"), ("Port", &link.port.to_string()), ("API key", unifi::KEY), ("Certificate fingerprint", &fp)])
+        .link(link)
+        .state(move || {
+            let mut seen = see.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let old = seen.len().saturating_sub(20);
+            seen.drain(..old);
+            let clients = see.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|c| c["display_name"].clone()).collect::<Vec<Value>>();
+            json!({"clients": clients, "recent requests": *seen})
+        })
+        .actions(&[Action::field("remove", "Disconnect a client", "client name"), Action::button("restore", "Reconnect all clients")], move |action, value| {
+            let mut clients = state.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if action == "restore" {
+                *clients = unifi::clients();
+            } else {
+                let before = clients.len();
+                clients.retain(|c| c["display_name"].as_str() != Some(value.trim()));
+                if before == clients.len() {
+                    return Err("No client has that name.".into());
+                }
+            }
+            Ok(())
+        })])
+}
+
+/// The desks keep their makers' ports: the mixer settings have no port field.
+pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
+    let mut out = Vec::new();
+    let (name, model, wire) = if sq {
+        ("Allen & Heath SQ", "an SQ", mixers::sq().await.wire)
+    } else {
+        ("Allen & Heath Avantis", "Avantis", mixers::avantis().await)
+    };
+    let link = Link::tcp(51325, wire.port).await?;
+    let wire = Arc::new(wire);
+    let see = Arc::clone(&wire);
+    out.push(Device::new("allen_heath", name, "Audio mixers")
+        .setup(&[("Model", model), ("Host", "127.0.0.1")])
+        .link(link)
+        .state(move || {
+            let mut got = mixers::lock(&see.got);
+            let old = got.len().saturating_sub(96);
+            got.drain(..old);
+            json!({"connections": see.connections(), "last bytes from Relay": got.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")})
+        }));
+
+    let cl = Arc::new(mixers::yamaha_cl().await);
+    let link = Link::tcp(49280, cl.wire.port).await?;
+    let (see, act) = (Arc::clone(&cl), Arc::clone(&cl));
+    out.push(Device::new("yamaha", "Yamaha CL5", "Audio mixers")
+        .setup(&[("Model", "Yamaha CL5"), ("Host", "127.0.0.1")])
+        .link(link)
+        .state(move || {
+            let mut s = mixers::lock(&see.state);
+            let old = s.lines.len().saturating_sub(20);
+            s.lines.drain(..old);
+            json!({"scene": s.scene, "channel 1 name": s.params.get(&("MIXER:Current/InCh/Label/Name".to_owned(), 0, 0)), "recent lines from Relay": s.lines})
+        })
+        .actions(&[Action::field("rename", "Rename channel 1", "name"), Action::button("mute", "Mute/unmute channel 1")], move |action, value| {
+            let (what, v) = {
+                let mut s = mixers::lock(&act.state);
+                let (what, v) = if action == "rename" {
+                    ("MIXER:Current/InCh/Label/Name", format!("\"{}\"", value.replace('"', "")))
+                } else {
+                    let on = s.params.get(&("MIXER:Current/InCh/Fader/On".to_owned(), 0, 0)).is_some_and(|v| v == "1");
+                    ("MIXER:Current/InCh/Fader/On", if on { "0".to_owned() } else { "1".to_owned() })
+                };
+                s.params.insert((what.to_owned(), 0, 0), v.clone());
+                (what, v)
+            };
+            act.notify(&format!("NOTIFY set {what} 0 0 {v}"));
+            Ok(())
+        }));
+
+    for (id, name, wing, port) in [("x32", "Behringer X32", false, 10023), ("wing", "Behringer WING", true, 2223)] {
+        let desk = Arc::new(mixers::Osc::start(wing).await);
+        // A WING says nothing until it is asked about something it holds, so it holds what a small desk would.
+        if wing {
+            desk.set("/ch/1/name", Arg::from("Pastor"));
+            desk.set("/ch/1/mute", Arg::Int(0));
+            desk.set("/ch/1/fdr", Arg::Float(-10.0));
+            desk.set("/$ctl/lib/$actidx", Arg::Int(2));
+        } else {
+            desk.set("/ch/01/config/name", Arg::from("Pastor"));
+        }
+        let link = Link::udp(port, desk.port).await?;
+        let (see, act) = (Arc::clone(&desk), Arc::clone(&desk));
+        let runtime = tokio::runtime::Handle::current();
+        out.push(Device::new(id, name, "Audio mixers")
+            .setup(&[("Model", name), ("Host", "127.0.0.1")])
+            .link(link)
+            .state(move || {
+                let mut got = mixers::lock(&see.got);
+                let old = got.len().saturating_sub(20);
+                got.drain(..old);
+                json!({"recent addresses from Relay": got.iter().map(|g| g.0.clone()).collect::<Vec<_>>()})
+            })
+            .actions(&[Action::field("name", "Rename channel 1", "name")], move |_, value| {
+                let (desk, address, name) = (Arc::clone(&act), if wing { "/ch/1/name" } else { "/ch/01/config/name" }, value.to_owned());
+                desk.set(address, Arg::from(name.as_str()));
+                runtime.spawn(async move { desk.say(address, &[Arg::from(name.as_str())]).await });
+                Ok(())
+            }));
+    }
+    Ok(out)
+}
+
+/// A stage box that Relay finds by asking this responder instead of the network (debug builds only, see docs/mock-server.md).
+pub async fn dante(ports: Ports) -> Result<Vec<Device>, String> {
+    let device = dante::FakeDevice::start(&[(1, "01@Mock-Console"), (2, "")]).await;
+    let arc = Link::udp(ports.at(61), device.port).await?;
+    let answer = dante::announcement("Mock-Stagebox", "mock-stagebox", arc.port, [127, 0, 0, 1], &["01", "02"]);
+    let (responder, task) = dante::responder(answer).await;
+    std::mem::forget(task);
+    let mdns = Link::udp(ports.at(60), responder.port()).await?;
+    let (see, act) = (Arc::clone(&device), Arc::clone(&device));
+    let _ = mdns;
+    Ok(vec![Device::new("dante", "Dante stage box", "Dante")
+        .setup(&[("Found by itself", "as Mock-Stagebox, once Relay has the variable below")])
+        .env("RELAY_FAKE_DANTE_MDNS", &format!("127.0.0.1:{}", mdns.port))
+        .link(arc)
+        .state(move || {
+            let s = see.lock();
+            json!({"clock leader": s.leader, "locked": s.locked, "errors": s.errors, "subscriptions": s.subs.iter().map(|(c, (src, _))| (c.to_string(), src.clone())).collect::<std::collections::BTreeMap<_, _>>()})
+        })
+        .actions(&[Action::button("lock", "Clock lock on/off"), Action::field("subscribe", "Set receive channel 2", "channel@device, or empty")], move |action, value| {
+            if action == "lock" {
+                let mut s = act.lock();
+                s.locked = !s.locked;
+            } else {
+                act.subscribe(2, value.trim());
+            }
+            Ok(())
+        })])
+}

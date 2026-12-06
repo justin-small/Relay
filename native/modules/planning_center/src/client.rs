@@ -229,9 +229,19 @@ pub struct Client {
     sleep: Sleeper,
 }
 
+/// Planning Center, or in a debug build relay-mock's stand-in on this computer (docs/mock-server.md). A release build has no other
+/// answer, and not even a debug build sends the credentials off this computer.
+fn default_base() -> String {
+    #[cfg(debug_assertions)]
+    if let Some(base) = std::env::var("RELAY_FAKE_PLANNING_CENTER").ok().filter(|b| b.starts_with("http://127.0.0.1:")) {
+        return base;
+    }
+    BASE_URL.to_owned()
+}
+
 impl Client {
     pub fn new(net: Net, app_id: &str, secret: &str) -> Self {
-        Self { app_id: app_id.to_owned(), secret: secret.to_owned(), base: BASE_URL.to_owned(), net, rate: Mutex::new(Rate::default()), sleep: real_sleep() }
+        Self { app_id: app_id.to_owned(), secret: secret.to_owned(), base: default_base(), net, rate: Mutex::new(Rate::default()), sleep: real_sleep() }
     }
 
     /// Talk to `base` (no trailing slash needed) instead of Planning Center: a test's server.

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use relay_module_audio_mixers::ah::{self, Midi, MidiParser, NrpnState};
-use relay_module_audio_mixers::osc::{self, Arg};
+pub use relay_module_audio_mixers::osc::{self, Arg}; // pub: relay-mock includes this file and may not name the crate itself
 use relay_module_audio_mixers::yamaha;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};

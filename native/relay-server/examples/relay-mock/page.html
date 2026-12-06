@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay mock devices</title>
+<style>
+:root { color-scheme: light dark; font: 15px/1.4 system-ui, sans-serif; }
+body { margin: 1.5rem; }
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr)); gap: 1rem; }
+section { border: 1px solid GrayText; border-radius: 8px; padding: 1rem; min-width: 0; }
+input { min-width: 0; flex: 1; }
+h2 { font-size: 1.05rem; margin: 0; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .1rem .75rem; margin: .5rem 0; }
+dd { margin: 0; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+.row { display: flex; gap: .4rem; margin-top: .4rem; flex-wrap: wrap; }
+.offline { opacity: .6; }
+#say { color: red; min-height: 1.4em; }
+</style>
+</head>
+<body>
+<h1>Relay mock devices</h1>
+<p id="say" role="status"></p>
+<main></main>
+<script>
+const main = document.querySelector("main"), say = document.getElementById("say"), cards = new Map();
+const el = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+
+async function act(id, name, value) {
+  const r = await fetch(`/act/${id}/${name}`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({value})});
+  say.textContent = r.ok ? "" : (await r.json()).error;
+  refresh();
+}
+
+function build(d) {
+  const card = el("section"), title = el("h2", d.name), list = el("dl");
+  for (const [k, v] of [["Module", d.module], ...d.setup, ...d.env.map(([k, v]) => [k, v])]) list.append(el("dt", k), el("dd", v));
+  card.append(title, list);
+  for (const a of d.actions) {
+    const row = el("div"), button = el("button", a.label);
+    row.className = "row";
+    let input;
+    if (a.takes) { input = el("input"); input.placeholder = a.takes; input.setAttribute("aria-label", a.label); row.append(input); }
+    button.onclick = () => act(d.id, a.name, input ? input.value : "");
+    row.append(button);
+    card.append(row);
+  }
+  let power;
+  if (d.online !== null) {
+    power = el("button");
+    power.onclick = () => act(d.id, power.dataset.next, "");
+    const row = el("div"); row.className = "row"; row.append(power); card.append(row);
+  }
+  const state = el("pre");
+  card.append(state);
+  main.append(card);
+  return {card, state, power};
+}
+
+async function refresh() {
+  let devices;
+  try { devices = await (await fetch("/state")).json(); } catch { say.textContent = "relay-mock is not running."; return; }
+  for (const d of devices) {
+    if (!cards.has(d.id)) cards.set(d.id, build(d));
+    const c = cards.get(d.id);
+    c.state.textContent = JSON.stringify(d.state, null, 1);
+    c.card.classList.toggle("offline", d.online === false);
+    if (c.power) { c.power.textContent = d.online ? "Take offline" : "Bring back online"; c.power.dataset.next = d.online ? "offline" : "online"; }
+  }
+}
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
