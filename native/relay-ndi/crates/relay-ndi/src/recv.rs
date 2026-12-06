@@ -29,11 +29,11 @@ struct Buffers(Mutex<Vec<Vec<u8>>>);
 impl Buffers {
     /// An empty buffer, with a spare's room when there is one.
     fn take(&self) -> Vec<u8> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).pop().unwrap_or_default()
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop().unwrap_or_default()
     }
 
     fn put(&self, mut buf: Vec<u8>) {
-        let mut spare = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut spare = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if spare.len() < SPARE_BUFFERS {
             buf.clear();
             spare.push(buf);
@@ -147,7 +147,7 @@ fn fourcc_name(f: u32) -> Option<&'static str> {
 
 pub fn db(peak: f32) -> f64 {
     if peak > 1e-6 {
-        ((20.0 * (peak as f64).log10()) * 10.0).round() / 10.0
+        ((20.0 * f64::from(peak).log10()) * 10.0).round() / 10.0
     } else {
         LEVEL_FLOOR
     }
@@ -168,7 +168,7 @@ impl Receiver {
             name: me.as_ptr(),
         };
         // SAFETY: the strings outlive the call; the library copies them.
-        let h = unsafe { (api.recv_create)(&create) };
+        let h = unsafe { (api.recv_create)(&raw const create) };
         if h.is_null() {
             return Err("NDI would not open that source.".into());
         }
@@ -179,7 +179,7 @@ impl Receiver {
             overflow: AtomicU64::new(0),
             video_seen: AtomicU64::new(0),
         });
-        let (a2, s2, h2) = (api.clone(), shared.clone(), h as usize);
+        let (a2, s2, h2) = (std::sync::Arc::clone(&api), std::sync::Arc::clone(&shared), h as usize);
         let thread = std::thread::Builder::new()
             .name("relay-ndi-recv".into())
             .spawn(move || capture_loop(a2, h2 as Handle, s2))
@@ -189,9 +189,9 @@ impl Receiver {
 
     /// The next thing that arrived, waiting up to `timeout` for it.
     pub fn next(&self, timeout: Duration) -> Option<Event> {
-        let mut q = self.shared.queue.lock().unwrap_or_else(|p| p.into_inner());
+        let mut q = self.shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if q.is_empty() {
-            q = self.shared.wake.wait_timeout_while(q, timeout, |q| q.is_empty()).unwrap_or_else(|p| p.into_inner()).0;
+            q = self.shared.wake.wait_timeout_while(q, timeout, |q| q.is_empty()).unwrap_or_else(std::sync::PoisonError::into_inner).0;
         }
         q.pop_front()
     }
@@ -199,7 +199,7 @@ impl Receiver {
     pub fn counts(&self) -> Counts {
         let (mut total, mut dropped) = (Performance::default(), Performance::default());
         // SAFETY: both out-pointers are valid; the handle is live until `close`.
-        unsafe { (self.api.recv_performance)(self.h as Handle, &mut total, &mut dropped) };
+        unsafe { (self.api.recv_performance)(self.h as Handle, &raw mut total, &raw mut dropped) };
         Counts {
             video_total: total.video,
             video_dropped: dropped.video,
@@ -220,7 +220,7 @@ impl Receiver {
     pub fn close(&self) {
         self.shared.stop.store(true, Relaxed);
         self.shared.wake.notify_all();
-        if let Some(t) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(t) = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let _ = t.join();
             // SAFETY: the capture thread has ended, so nothing else uses the handle; destroyed once.
             unsafe { (self.api.recv_destroy)(self.h as Handle) };
@@ -235,7 +235,7 @@ impl Drop for Receiver {
 }
 
 fn push(shared: &Shared, ev: Event) {
-    let mut q = shared.queue.lock().unwrap_or_else(|p| p.into_inner());
+    let mut q = shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (is_video, cap) = match ev {
         Event::Video(..) => (true, VIDEO_QUEUE),
         Event::Audio(_) => (false, AUDIO_QUEUE),
@@ -264,10 +264,12 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
     while !shared.stop.load(Relaxed) {
         // SAFETY: all-zero is a valid empty frame for these plain C structs.
         let mut v: VideoFrame = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
         let mut a: AudioFrame = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
         let mut m: MetadataFrame = unsafe { std::mem::zeroed() };
         // SAFETY: the out-structs are valid for the call; `h` stays live until the thread is joined.
-        let t = unsafe { (api.recv_capture)(h, &mut v, &mut a, &mut m, CAPTURE_MS) };
+        let t = unsafe { (api.recv_capture)(h, &raw mut v, &raw mut a, &raw mut m, CAPTURE_MS) };
         match t {
             ffi::FRAME_VIDEO => {
                 if let Some(video) = copy_video(&v, &buffers) {
@@ -275,19 +277,20 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
                     push(&shared, Event::Video(video, Instant::now()));
                 }
                 // SAFETY: `v` was filled by this capture and is freed once.
-                unsafe { (api.recv_free_video)(h, &v) };
+                unsafe { (api.recv_free_video)(h, &raw const v) };
             }
             ffi::FRAME_AUDIO => {
                 if let Some(audio) = copy_audio(&a) {
                     push(&shared, Event::Audio(audio));
                 }
                 // SAFETY: `a` was filled by this capture and is freed once.
-                unsafe { (api.recv_free_audio)(h, &a) };
+                unsafe { (api.recv_free_audio)(h, &raw const a) };
             }
             ffi::FRAME_METADATA => {
                 // SAFETY: the library gave a NUL-terminated string in `m`, freed once after the copy.
                 let xml = unsafe { ffi::text(m.data) };
-                unsafe { (api.recv_free_metadata)(h, &m) };
+                // SAFETY: `m` was filled by this capture and is freed once, after the copy above.
+                unsafe { (api.recv_free_metadata)(h, &raw const m) };
                 if !xml.is_empty() {
                     push(&shared, Event::Meta(xml));
                 }
@@ -318,7 +321,7 @@ fn copy_video(v: &VideoFrame, buffers: &Arc<Buffers>) -> Option<Video> {
         }
     }
     let data = Pixels { buf: data, home: Arc::downgrade(buffers) };
-    let fps = if v.frame_rate_d > 0 { v.frame_rate_n as f64 / v.frame_rate_d as f64 } else { 0.0 };
+    let fps = if v.frame_rate_d > 0 { f64::from(v.frame_rate_n) / f64::from(v.frame_rate_d) } else { 0.0 };
     // SAFETY: the library gave a NUL-terminated string, or null, valid until the frame is freed.
     let metadata = unsafe { ffi::text(v.metadata) };
     Some(Video { width: w as u32, height: h as u32, fps, fourcc: name, data, timecode: v.timecode, timestamp: v.timestamp, metadata })
@@ -333,7 +336,7 @@ pub fn channel_levels(planar: &[f32], ch: usize, n: usize) -> (f32, Vec<(f64, f6
         let (mut peak, mut sum) = (0f32, 0f64);
         for &s in row {
             peak = peak.max(s.abs());
-            sum += (s as f64) * (s as f64);
+            sum += f64::from(s) * f64::from(s);
         }
         all = all.max(peak);
         out.push((db(peak), db(((sum / n.max(1) as f64).sqrt()) as f32)));
@@ -353,7 +356,8 @@ fn copy_audio(a: &AudioFrame) -> Option<Audio> {
     let mut data = Vec::with_capacity(ch * n);
     for c in 0..ch {
         // SAFETY: planar float audio: channel `c` starts `c * stride` bytes in and holds `n` aligned f32 samples.
-        let row = unsafe { std::slice::from_raw_parts(a.data.add(c * stride) as *const f32, n) };
+        #[allow(clippy::cast_ptr_alignment, reason = "the library's planar float audio is 4-byte aligned, and the stride was checked to be a multiple of 4")]
+        let row = unsafe { std::slice::from_raw_parts(a.data.wrapping_add(c * stride).cast::<f32>(), n) };
         data.extend_from_slice(row);
     }
     let (peak, levels) = channel_levels(&data, ch, n);
@@ -441,7 +445,7 @@ mod tests {
             [|v| v.xres = 0, |v| v.yres = 0, |v| v.data = std::ptr::null_mut(), |v| v.stride = 3, |v| v.fourcc = 0];
         for spoil in spoiled {
             // SAFETY: a plain C struct, copied bit for bit.
-            let mut v: VideoFrame = unsafe { std::ptr::read(&good) };
+            let mut v: VideoFrame = unsafe { std::ptr::read(&raw const good) };
             spoil(&mut v);
             assert!(copy_video(&v, &buffers).is_none());
         }

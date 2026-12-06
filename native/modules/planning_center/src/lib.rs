@@ -6,7 +6,6 @@
 //! but only whether one is saved ever reaches the browser. While on it provides [`relay_core::caps::PLAN`] and the signage source `pc_text`.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "planning_center";
 
@@ -187,11 +186,11 @@ impl Module for PlanningCenter {
         let control = Control::new(host.clone(), Arc::clone(&follower), Arc::clone(&feed));
         let sync = PlanSync::new(host.clone(), Arc::clone(&follower), Arc::clone(&maker), Arc::clone(&memory));
         let ctx = Ctx { host: host.clone(), follower, feed, control, sync, make_client: maker };
-        let (f1, f2, f3, f4, f5, f6) = (ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone(), ctx.follower.clone());
+        let (f1, f2, f3, f4, f5, f6) = (std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower));
         let feed = Arc::clone(&ctx.feed);
-        let zoned = ctx.follower.clone();
+        let zoned = std::sync::Arc::clone(&ctx.follower);
         let plan = Arc::new(PlanCap {
-            zone: Box::new(move || zoned.zone().name.to_string()),
+            zone: Box::new(move || zoned.zone().name),
             service_types: Box::new(move || f1.settings()["service_types"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
             offered: Box::new(move || feed.offered()),
             label: Box::new(move || plan_label(&f2)),
@@ -328,7 +327,7 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
             name: names.get(&t.st).cloned().unwrap_or_default(),
             service_type: t.st,
             plan: t.plan.as_ref().map(|p| json!({"id": p["id"], "title": p["title"], "dates": p["dates"]})),
-            day: t.day.map(|d| d.to_string()).unwrap_or_default(),
+            day: t.day.map_or_default(|d| d.to_string()),
             items: t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"]})).collect(),
             live: t.live,
             team: t.team,
@@ -393,12 +392,9 @@ fn teams(f: &Follower) -> Vec<Value> {
         for team in &t.catalog {
             let id = plan::s(team, "id");
             let at = found.iter().position(|x| plan::s(x, "id") == id);
-            let mine = match at {
-                Some(i) => &mut found[i],
-                None => {
-                    found.push(json!({"id": id, "name": team["name"], "positions": []}));
-                    found.last_mut().unwrap_or_else(|| unreachable!("just pushed"))
-                }
+            let mine = if let Some(i) = at { &mut found[i] } else {
+                found.push(json!({"id": id, "name": team["name"], "positions": []}));
+                found.last_mut().unwrap_or_else(|| unreachable!("just pushed"))
             };
             let known: Vec<String> = mine["positions"].as_array().into_iter().flatten().map(|p| plan::s(p, "id")).collect();
             for p in team["positions"].as_array().into_iter().flatten() {

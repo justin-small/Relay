@@ -215,7 +215,7 @@ impl Inner {
 
     fn fail(&self, sentence: &str) {
         let mut s = self.lock();
-        s.state.last_error = sentence.to_owned();
+        sentence.clone_into(&mut s.state.last_error);
         s.state.last_error_at = epoch();
         drop(s);
         self.bump();
@@ -243,7 +243,7 @@ impl Inner {
                 let sock = self.net.udp(&self.traffic, &UdpOptions::default()).map_err(|e| e.message)?;
                 sock.connect(to).await.map_err(|_| "The serial server could not be reached.".to_owned())?;
                 let sock = Arc::new(sock);
-                Ok((In::Udp(sock.clone()), Out::Udp(sock)))
+                Ok((In::Udp(std::sync::Arc::clone(&sock)), Out::Udp(sock)))
             }
             Settings::Serial { device, baud, databits, parity, stopbits, flow } => {
                 let refused = || format!("Could not open the serial port {device}.");
@@ -375,7 +375,7 @@ impl Link {
     }
 
     fn spawn(&self) -> JoinHandle<()> {
-        let task = tokio::spawn(self.inner.clone().run());
+        let task = tokio::spawn(std::sync::Arc::clone(&self.inner).run());
         *self.abort.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task.abort_handle());
         task
     }

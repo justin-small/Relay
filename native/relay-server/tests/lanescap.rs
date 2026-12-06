@@ -20,7 +20,7 @@ async fn lanes() -> (CoreLanes, Auth) {
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.expect("open");
     let store = Arc::new(ConfigStore(Arc::new(relay_config::Settings::new(&dir.join("config.json")))));
     let channels = Channels::new(auth.pool().clone());
-    let routing = Routing::new(channels.clone(), auth.pool().clone());
+    let routing = Routing::new(std::sync::Arc::clone(&channels), auth.pool().clone());
     let bus = AudioBus::new(Backing::fake(), store, channels, routing);
     (CoreLanes::new(bus), auth)
 }

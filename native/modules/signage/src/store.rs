@@ -96,7 +96,7 @@ fn id_of(v: &Value) -> i64 {
 }
 
 pub fn epoch_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 pub fn now_iso() -> String {
@@ -419,7 +419,7 @@ impl Store {
             Some(Value::String(s)) if s.is_empty() => "media".to_owned(),
             Some(v) => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
         };
-        let reference = raw.get("ref").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
+        let reference = raw.get("ref").map_or_default(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned));
         let source_ok = {
             let b = source.as_bytes();
             !b.is_empty() && b.len() <= 41 && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
@@ -432,9 +432,9 @@ impl Store {
         }
         let duration = match raw.get("duration_s") {
             None => 10.0,
-            Some(Value::Null) | Some(Value::Bool(false)) => 0.0,
+            Some(Value::Null | Value::Bool(false)) => 0.0,
             Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-            Some(Value::String(s)) => s.trim().parse::<f64>().or_else(|_| invalid("A duration must be a number of seconds.").map(|_: ()| 0.0))?,
+            Some(Value::String(s)) => s.trim().parse::<f64>().or_else(|_| invalid("A duration must be a number of seconds.").map(|(): ()| 0.0))?,
             Some(_) => return invalid("A duration must be a number of seconds."),
         };
         if !(0.0..=86400.0).contains(&duration) || duration.is_nan() {
@@ -459,7 +459,7 @@ impl Store {
     pub async fn playlists(&self) -> Result<Vec<Value>> {
         let mut lists = rows_json(&sqlx::query("select * from signage_playlists order by name collate nocase, id").fetch_all(&self.pool).await?);
         let items = rows_json(&sqlx::query("select * from signage_items order by playlist_id, position").fetch_all(&self.pool).await?);
-        let mut by: std::collections::HashMap<i64, Vec<Value>> = Default::default();
+        let mut by: std::collections::HashMap<i64, Vec<Value>> = std::collections::HashMap::default();
         for mut it in items {
             let described = self.source_describe(it["source"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or("")).await?;
             if let (Some(o), Some(d)) = (it.as_object_mut(), described.as_object()) {
@@ -678,7 +678,7 @@ impl Store {
         }
         let pid = self.playlist_ref(raw.get("playlist_id").unwrap_or(&Value::Null)).await?;
         let gid = match raw.get("group_id") {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+            None | Some(Value::Null | Value::Bool(false)) => None,
             Some(Value::Number(n)) if n.as_i64() == Some(0) => None,
             Some(v) => {
                 let g = match v {
@@ -932,12 +932,9 @@ impl Store {
     pub async fn resolve(&self, screen: &Value, now_secs: i64, slots: Option<&[Value]>, overrides: Option<&[Value]>) -> Result<Value> {
         let iso = timewin::iso(now_secs);
         let loaded;
-        let overrides = match overrides {
-            Some(o) => o,
-            None => {
-                loaded = self.overrides().await?;
-                &loaded
-            }
+        let overrides = if let Some(o) = overrides { o } else {
+            loaded = self.overrides().await?;
+            &loaded
         };
         // A module's tag layer (ProPresenter's slide-note tags) is above what an operator chose by hand and above the schedule.
         let tagged = self.host.using::<relay_core::caps::SignageLayer>(&format!("{}tag", relay_core::caps::SIGNAGE_LAYER)).and_then(|l| (l.0)(screen, now_secs));
@@ -968,12 +965,9 @@ impl Store {
             return Ok(json!({"playlist_id": o["playlist_id"], "layer": "override", "until": o["expires_at"], "why": format!("Put on by hand for {what}")}));
         }
         let loaded_slots;
-        let rows = match slots {
-            Some(s) => s,
-            None => {
-                loaded_slots = self.slots().await?;
-                &loaded_slots
-            }
+        let rows = if let Some(s) = slots { s } else {
+            loaded_slots = self.slots().await?;
+            &loaded_slots
         };
         let (date, minute) = schedules::local_of_utc(now_secs.div_euclid(60), &self.tz_name());
         let open = |r: &str, d: Date, m: i64| self.open_ref(r, d, m);

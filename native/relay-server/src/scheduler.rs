@@ -63,7 +63,7 @@ pub struct Scheduler {
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Scheduler {
@@ -106,7 +106,7 @@ impl Scheduler {
     /// The named schedules the operator picked to start and stop the engine, the time zone and the plan's service times.
     pub fn setup(&self) -> (Vec<Value>, String) {
         let cfg = self.settings.get_value();
-        let picked = cfg["engine_schedules"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let picked = cfg["engine_schedules"].as_array().map_or(&[][..], Vec::as_slice);
         let scheds = picked.iter().filter_map(|r| r.as_str().and_then(|r| schedules::find(&cfg["schedules"], r))).cloned().collect();
         (scheds, schedules::clean_zone(cfg["timezone"].as_str().unwrap_or("")).to_owned())
     }
@@ -155,7 +155,7 @@ impl Scheduler {
                 Some(w) if st.held == Some(w.start) => {}
                 Some(w) if running => {
                     st.owned_until = Some(w.stop);
-                    st.owned_tz = w.tz.clone();
+                    st.owned_tz.clone_from(&w.tz);
                 }
                 Some(w) => start = Some(w.clone()),
             }
@@ -197,7 +197,7 @@ impl Scheduler {
         let mut st = lock(&self.state);
         st.fail = None;
         st.owned_until = Some(win.stop);
-        st.owned_tz = win.tz.clone();
+        st.owned_tz.clone_from(&win.tz);
         st.started_by = Some(label.clone());
         tracing::info!("Scheduled start: {label}, until {}", schedules::fmt_instant(win.stop, &win.tz));
     }

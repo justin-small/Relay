@@ -124,8 +124,8 @@ impl Wireless {
         }
         st.people_at = Some(Instant::now());
         drop(st);
-        let people = self.host.using::<RundownNow>(RUNDOWN_NOW).map(|f| (f.0)("", "")["people"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
-        self.lock().people = people.clone();
+        let people = self.host.using::<RundownNow>(RUNDOWN_NOW).map_or_default(|f| (f.0)("", "")["people"].as_array().cloned().unwrap_or_default());
+        self.lock().people.clone_from(&people);
         people
     }
 

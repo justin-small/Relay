@@ -2,7 +2,6 @@
 //! record per physical display: what it shows now, what it should show, a hand-held override and a flash. A flash goes through the
 //! Rust alerts and "open now" through the scheduler, so they are mounted with both.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 

@@ -64,7 +64,7 @@ fn the_midi_stream() {
 #[test]
 fn the_sq() {
     let sq = Sq::new(m("sq5"), 1);
-    assert_eq!(ah::sq_level(0.0), ((15196 >> 7) as u8, (15196 & 0x7F) as u8));
+    assert_eq!(ah::sq_level(0.0), ((0x3B5C >> 7) as u8, (0x3B5C & 0x7F) as u8));
     let (c, f) = ah::sq_level(-10.0);
     assert_eq!(ah::sq_db(c, f), -10.0);
     assert_eq!(sq.mute("in", 1, true), vec![0xB0, 0x63, 0, 0xB0, 0x62, 0, 0xB0, 0x06, 0, 0xB0, 0x26, 1]);

@@ -160,7 +160,7 @@ async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Reque
     if !said.is_empty() {
         return bad(&said, 409);
     }
-    let name = strip_key.and_then(|s| d.mirror.strip(s)).map(|s| s.shown()).unwrap_or_default();
+    let name = strip_key.and_then(|s| d.mirror.strip(s)).map_or_default(|s| s.shown());
     let value = &payload["value"];
     let what = match action {
         "mute" => format!("{} {name}", if truthy(value) { "muted" } else { "unmuted" }),

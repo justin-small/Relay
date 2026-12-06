@@ -47,7 +47,7 @@ impl Hardening {
     }
 
     pub fn limits(&self) -> Arc<Limits> {
-        self.limits.read().map(|l| Arc::clone(&l)).unwrap_or_default()
+        self.limits.read().map_or_default(|l| Arc::clone(&l))
     }
 
     pub fn set_limits(&self, limits: Limits) {

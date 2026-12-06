@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! LiveKit's webhook and the signalling proxy: what is believed, what reaches the media server, and what cuts a phone off.
 
 mod common;
@@ -105,7 +106,6 @@ async fn echo() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
         while let Ok((socket, _)) = listener.accept().await {
             let tx = tx.clone();
             tokio::spawn(async move {
-                #[allow(clippy::result_large_err)] // the library's callback signature
                 let seen = move |req: &tokio_tungstenite::tungstenite::handshake::server::Request, res| {
                     tx.send(req.uri().to_string()).ok();
                     Ok(res)

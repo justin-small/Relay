@@ -12,7 +12,7 @@ fn blocklist_target(config: &Path, cfg: &Value) -> std::path::PathBuf {
     let set = std::env::var("RELAY_BLOCKLIST").ok().filter(|v| !v.is_empty());
     let name = set.or_else(|| cfg["blocklist_file"].as_str().filter(|v| !v.is_empty()).map(str::to_owned)).unwrap_or_else(|| "blocklist.txt".into());
     // An absolute name replaces the folder.
-    config.parent().map(Path::to_path_buf).unwrap_or_default().join(name)
+    config.parent().map_or_default(Path::to_path_buf).join(name)
 }
 
 /// Rewrite `config` if it still holds an old key. A file that is missing or not a JSON object is left for the loader to refuse.

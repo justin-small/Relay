@@ -5,7 +5,6 @@
 //! that offers `schedules.used.<module>`.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead), as in captions.rs.
-#![allow(clippy::result_large_err)]
 
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;

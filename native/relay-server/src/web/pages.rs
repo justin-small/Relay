@@ -33,7 +33,7 @@ impl Pages {
             move |name| Ok(template_path(&root, name).and_then(|p| fs::read_to_string(p).ok()))
         });
         env.set_auto_escape_callback(|name| {
-            let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+            let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
             if matches!(ext, "html" | "htm" | "xml") {
                 AutoEscape::Html
             } else {

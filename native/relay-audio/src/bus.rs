@@ -194,13 +194,13 @@ impl AudioBus {
         let (engine, fake, watcher): (Arc<Engine>, Option<Arc<FakeBackend>>, Option<DeviceWatcher>) = match backing {
             Backing::Cpal => {
                 let b = Arc::new(CpalBackend::new());
-                (Arc::new(Engine::new(b as Arc<dyn Backend>)), None, Some(DeviceWatcher::start(signal.clone())))
+                (Arc::new(Engine::new(b as Arc<dyn Backend>)), None, Some(DeviceWatcher::start(std::sync::Arc::clone(&signal))))
             }
-            Backing::Fake(f) => (Arc::new(Engine::new(f.clone() as Arc<dyn Backend>)), Some(f), None),
+            Backing::Fake(f) => (Arc::new(Engine::new(std::sync::Arc::clone(&f) as Arc<dyn Backend>)), Some(f), None),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (e, f, s, st) = (engine.clone(), fake.clone(), signal, stop.clone());
+            let (e, f, s, st) = (std::sync::Arc::clone(&engine), fake.clone(), signal, std::sync::Arc::clone(&stop));
             std::thread::Builder::new().name("relay-bus-supervisor".into()).spawn(move || supervisor(e, f, s, st)).ok()
         };
         let (changed, _) = watch::channel(0);
@@ -209,7 +209,7 @@ impl AudioBus {
             fake,
             store,
             channels,
-            routing: routing.clone(),
+            routing: std::sync::Arc::clone(&routing),
             state: Mutex::new(State { config: json!({"lanes": [], "outputs": [], "matrix": []}), running: false, patches: HashMap::new(), modules: BTreeMap::new(), external: json!({})}),
             cache: Mutex::new(Cache { key: u64::MAX, at: None, routes: Vec::new() }),
             cards: Fresh::default(),
@@ -245,11 +245,11 @@ impl AudioBus {
 
     /// A new set of analysis probes on this bus's engine; the meters own theirs.
     pub fn probe_hub(&self) -> ProbeHub {
-        ProbeHub::new(self.engine.clone())
+        ProbeHub::new(std::sync::Arc::clone(&self.engine))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Wakes on every change of the running setting: a Python driver of a network source or sender waits on this.
@@ -288,7 +288,7 @@ impl AudioBus {
         for lang in targets {
             let low = lang.to_lowercase();
             let mut title = low.chars();
-            let shown = title.next().map(|f| f.to_uppercase().collect::<String>() + title.as_str()).unwrap_or_default();
+            let shown = title.next().map_or_default(|f| f.to_uppercase().collect::<String>() + title.as_str());
             found.push((format!("speech:{low}"), format!("Spoken translation: {shown}")));
         }
         found.extend(self.state().modules.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -340,14 +340,14 @@ impl AudioBus {
     pub async fn routes(&self) -> Vec<Route> {
         let key = self.cache_key();
         {
-            let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if c.key == key && c.at.is_some_and(|t| t.elapsed() < MAX_AGE) {
                 return c.routes.clone();
             }
         }
         match read_routes(&self.channels, &self.routing).await {
             Ok(routes) => {
-                *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Cache { key, at: Some(Instant::now()), routes: routes.clone() };
+                *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Cache { key, at: Some(Instant::now()), routes: routes.clone() };
                 routes
             }
             Err(e) => {
@@ -388,7 +388,7 @@ impl AudioBus {
             }
         }
         for (key, r) in refs.iter().filter(|(k, _)| k.starts_with("out:")) {
-            self.routing.replace(&json!(r), per.get(key).map(Vec::as_slice).unwrap_or(&[]), false).await?;
+            self.routing.replace(&json!(r), per.get(key).map_or(&[][..], Vec::as_slice), false).await?;
         }
         self.invalidate();
         Ok(())
@@ -401,7 +401,7 @@ impl AudioBus {
         let refs = self.report_channels(cfg).await.unwrap_or_default();
         let mut sources: Vec<Value> = Vec::new();
         for key in FIRST_PATCHED {
-            let label = CORE_DESTINATIONS.iter().find(|(k, _)| *k == key).map(|x| x.1).unwrap_or(key);
+            let label = CORE_DESTINATIONS.iter().find(|(k, _)| *k == key).map_or(key, |x| x.1);
             if let Some(r) = self.channels.ensure(PROVIDER, &format!("{DEST_PREFIX}{key}"), "audio", "source", label).await? {
                 sources.push(json!(r));
             }
@@ -420,18 +420,15 @@ impl AudioBus {
     pub async fn runtime_config(&self, raw: &Value) -> Value {
         let mut cfg = normalize(raw);
         let cells = cfg["matrix"].as_array().cloned().unwrap_or_default();
-        if !cells.is_empty() {
-            let moved = self.save_matrix(&cfg, &cells).await;
-            match moved {
-                Ok(()) => {
-                    let mut bare = cfg.clone();
-                    bare["matrix"] = json!([]);
-                    self.store.save_audio_bus(&bare);
-                }
-                Err(_) => tracing::warn!("The audio bus matrix could not be moved: the database is down"),
-            }
-        } else {
+        if cells.is_empty() {
             self.report_channels(&cfg).await;
+        } else {
+            let moved = self.save_matrix(&cfg, &cells).await;
+            if let Ok(()) = moved {
+                let mut bare = cfg.clone();
+                bare["matrix"] = json!([]);
+                self.store.save_audio_bus(&bare);
+            } else { tracing::warn!("The audio bus matrix could not be moved: the database is down") }
         }
         cfg["matrix"] = json!(self.matrix_from_routes().await);
         cfg
@@ -461,7 +458,7 @@ impl AudioBus {
         self.report_channels(&cfg).await;
         let patches = self.destination_patches().await;
         let engine_cfg = engine_config(&self.for_engine(&cfg));
-        let me = self.clone();
+        let me = std::sync::Arc::clone(self);
         let ok = tokio::task::spawn_blocking(move || me.engine.apply(&engine_cfg)).await;
         match ok {
             Ok(Ok(())) => {}
@@ -486,7 +483,7 @@ impl AudioBus {
     }
 
     pub async fn stop(self: &Arc<Self>) {
-        let me = self.clone();
+        let me = std::sync::Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || me.engine.apply(&relay_bus::Config { enabled: false, ..Default::default() })).await;
         let mut st = self.state();
         st.running = false;
@@ -497,10 +494,10 @@ impl AudioBus {
     pub fn close(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.engine.shutdown();
-        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(t) = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let _ = t.join();
         }
-        self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.watcher.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     }
 
     /// Start the bus the way Relay starts it: the saved setting with the routes' matrix. Nothing is opened when nothing is patched.
@@ -691,11 +688,11 @@ impl AudioBus {
             let ext = spec.and_then(|s| ext_in(&format!("{}:{}", s["source"].as_str().unwrap_or("").to_lowercase(), s["device"].as_str().unwrap_or("").to_lowercase())));
             let (state, error) = match (&ext, spec) {
                 (Some(x), _) => (x["state"].as_str().unwrap_or("closed").to_owned(), x["error"].clone()),
-                (None, Some(_)) => (e.and_then(|l| l.state).map(|s| state_name(s).to_owned()).unwrap_or_else(|| "closed".into()), e.and_then(|l| l.error.clone()).map_or(Value::Null, Value::String)),
+                (None, Some(_)) => (e.and_then(|l| l.state).map_or_else(|| "closed".into(), |s| state_name(s).to_owned()), e.and_then(|l| l.error.clone()).map_or(Value::Null, Value::String)),
                 (None, None) => ("unpatched".into(), Value::Null),
             };
-            let m = meter(e.map(|l| &l.meter).unwrap_or(&none_meter));
-            let mut lane = json!({"lane": n, "name": spec.map(|s| s["name"].clone()).unwrap_or_else(|| json!("")), "patched": spec.is_some(),
+            let m = meter(e.map_or(&none_meter, |l| &l.meter));
+            let mut lane = json!({"lane": n, "name": spec.map_or_else(|| json!(""), |s| s["name"].clone()), "patched": spec.is_some(),
                 "source": spec.map(|s| s["source"].clone()), "device": spec.map(|s| s["device"].clone()), "channel": spec.map(|s| s["channel"].clone()),
                 "state": state, "error": error, "subscribers": e.map_or(0, |l| l.subscribers)});
             if let (Some(l), Some(m)) = (lane.as_object_mut(), m.as_object()) {
@@ -719,13 +716,13 @@ impl AudioBus {
             let ext = external["outputs"].get(id);
             let (state, error) = match ext {
                 Some(x) => (x["state"].as_str().unwrap_or("closed").to_owned(), x["error"].clone()),
-                None => (e.map(|o| state_name(o.state).to_owned()).unwrap_or_else(|| "closed".into()), e.and_then(|o| o.error.clone()).map_or(Value::Null, Value::String)),
+                None => (e.map_or_else(|| "closed".into(), |o| state_name(o.state).to_owned()), e.and_then(|o| o.error.clone()).map_or(Value::Null, Value::String)),
             };
             let ext_under = ext.and_then(|x| x["underruns"].as_u64()).unwrap_or(0);
             outputs.push(json!({"id": id, "name": spec["name"], "output": spec["output"], "device": spec["device"], "channels": spec["channels"],
                 "latency_ms": spec["latency_ms"], "state": state, "error": error,
                 "underruns": e.map_or(0, |o| o.underruns) + ext_under, "resyncs": e.map_or(0, |o| o.resyncs),
-                "queued_ms": e.map_or(0.0, |o| f64::from(o.queued_ms)), "meters": e.map(|o| o.meters.iter().map(meter).collect::<Vec<_>>()).unwrap_or_default(),
+                "queued_ms": e.map_or(0.0, |o| f64::from(o.queued_ms)), "meters": e.map_or_default(|o| o.meters.iter().map(meter).collect::<Vec<_>>()),
                 "ratio": e.map_or(1.0, |o| f64::from(o.ratio)), "drift": e.map_or(0.0, |o| f64::from(o.drift))}));
         }
         json!({"running": running, "lane_rate": LANE_RATE, "lanes": lanes, "inputs": inputs, "outputs": outputs, "matrix": cfg["matrix"]})

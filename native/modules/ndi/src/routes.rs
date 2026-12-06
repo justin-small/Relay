@@ -404,7 +404,7 @@ async fn admin_tests(State((host, slot)): State<Ctx>, request: Request) -> Respo
         .iter()
         .map(|t| {
             let mut t = t.clone();
-            if !t["id"].as_str().is_some_and(|i| !i.is_empty()) {
+            if t["id"].as_str().is_none_or(str::is_empty) {
                 t["id"] = json!(crate::settings::new_id());
             }
             t
@@ -666,7 +666,7 @@ pub fn router(host: Host, slot: Slot) -> Router {
         .route("/api/admin/ndi/analysis/reset", gate(&host, "ndi.view", post(analysis_reset)))
         .route("/api/admin/ndi/analysis/record/stop", gate(&host, "ndi.manage", post(analysis_record_stop)))
         .route("/api/admin/ndi/analysis/recording", gate(&host, "ndi.view", get(analysis_download)))
-        .with_state(slot.clone())
+        .with_state(std::sync::Arc::clone(&slot))
         .merge(
             Router::new()
                 .route("/ndi/view/{*source}", get(view_page))
@@ -683,7 +683,7 @@ pub fn router(host: Host, slot: Slot) -> Router {
                 .route("/api/admin/ndi/router/salvos", gate(&host, "ndi.manage", post(salvo_save)))
                 .route("/api/admin/ndi/router/salvos/{sid}", gate(&host, "ndi.manage", axum::routing::delete(salvo_delete)))
                 .route("/api/admin/ndi/router/salvos/{sid}/take", gate(&host, "ndi.manage", post(salvo_take)))
-                .with_state((host.clone(), slot.clone())),
+                .with_state((host.clone(), std::sync::Arc::clone(&slot))),
         )
         .merge(Router::new().route("/api/admin/ndi/analysis/record", gate(&host, "ndi.manage", post(analysis_record))).with_state((host.clone(), slot)))
 }

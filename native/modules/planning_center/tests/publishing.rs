@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Publishing calls (`test_youtube_schedule.py`'s "Publishing calls against a fake Planning Center", #411) and the `plan.api` capability the YouTube module
 //! reads them through (#673), against a fake Planning Center on 127.0.0.1 over real sockets.
 
@@ -131,7 +132,7 @@ impl SettingsStore for Store {
 async fn the_capability_uses_the_token_saved_now_and_answers_in_fixed_sentences() {
     let (base, _) = fake().await;
     let store = Arc::new(Store(Mutex::new(json!({}))));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let make: MakeClient = Arc::new(move |s: &Value| {
         let (id, secret) = (s["app_id"].as_str()?, s["secret"].as_str()?);
         (!id.is_empty() && !secret.is_empty()).then(|| Arc::new(Client::new(Net::unrouted(), id, secret).with_base(&base)) as Arc<dyn Services>)
@@ -156,7 +157,7 @@ async fn check_ins_reads_use_the_saved_token_and_reach_only_check_ins() {
     use relay_core::caps::{PlanCheckins, PLAN_CHECKINS};
     let (base, seen) = fake().await;
     let store = Arc::new(Store(Mutex::new(json!({}))));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let make: MakeClient = Arc::new(move |s: &Value| {
         let (id, secret) = (s["app_id"].as_str()?, s["secret"].as_str()?);
         (!id.is_empty() && !secret.is_empty()).then(|| Arc::new(Client::new(Net::unrouted(), id, secret).with_base(&base)) as Arc<dyn Services>)

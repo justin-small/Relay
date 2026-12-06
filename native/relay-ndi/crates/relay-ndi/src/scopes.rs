@@ -90,7 +90,7 @@ impl Planes<'_> {
             (self.src[o], self.src[o + 2])
         } else {
             let o = (y * self.w + x) * 4;
-            let (r, g, b) = (self.src[o + self.order[0]] as f32, self.src[o + self.order[1]] as f32, self.src[o + self.order[2]] as f32);
+            let (r, g, b) = (f32::from(self.src[o + self.order[0]]), f32::from(self.src[o + self.order[1]]), f32::from(self.src[o + self.order[2]]));
             let (kr, kb) = (self.kr as f32, self.kb as f32);
             let kg = (1.0 - self.kr - self.kb) as f32;
             let yy = kr * r + kg * g + kb * b;
@@ -140,7 +140,7 @@ fn planes<'a>(f: &Frame<'a>) -> Option<Planes<'a>> {
             let kg32 = (1.0 - kr - kb) as f32;
             let mut y = vec![0u8; w * h];
             for (d, px) in y.iter_mut().zip(f.data.as_chunks::<4>().0) {
-                let (r, g, b) = (px[order[0]] as f32, px[order[1]] as f32, px[order[2]] as f32);
+                let (r, g, b) = (f32::from(px[order[0]]), f32::from(px[order[1]]), f32::from(px[order[2]]));
                 *d = c8(16.0 + (kr32 * r + kg32 * g + kb32 * b) * 219.0 / 255.0);
             }
             Some(Planes { w, h, y, kr, kb, src: f.data, uyvy: false, order })
@@ -154,7 +154,7 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 pub fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = u32::from(c[0]) << 16 | u32::from(*c.get(1).unwrap_or(&0)) << 8 | u32::from(*c.get(2).unwrap_or(&0));
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
         out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
@@ -172,12 +172,12 @@ fn pack(rows: usize, cols: usize, at: impl Fn(usize, usize) -> u32) -> Pack {
             m = m.max(at(r, c));
         }
     }
-    let m = if m == 0 { 1.0 } else { m as f64 };
+    let m = if m == 0 { 1.0 } else { f64::from(m) };
     let lm = m.ln_1p();
     let mut img = Vec::with_capacity(rows * cols);
     for r in 0..rows {
         for c in 0..cols {
-            img.push(((at(r, c) as f64).ln_1p() / lm * 255.0) as u8);
+            img.push((f64::from(at(r, c)).ln_1p() / lm * 255.0) as u8);
         }
     }
     Pack { w: cols, h: rows, b64: base64(&img) }
@@ -196,7 +196,7 @@ fn level_grid(level: &[u8], hs: usize, ws: usize, cols: usize) -> Vec<u32> {
 }
 
 fn first_over(v: impl Iterator<Item = u8>, len: usize) -> usize {
-    v.enumerate().find(|(_, x)| *x > BLACK_PEAK).map(|(i, _)| i).unwrap_or(len)
+    v.enumerate().find(|(_, x)| *x > BLACK_PEAK).map_or(len, |(i, _)| i)
 }
 
 /// The scopes and readouts for one frame, and the grid to pass as `prev` next time. None when the pixel format is
@@ -228,7 +228,7 @@ pub fn scopes(f: &Frame, prev: Option<&Grid>) -> Option<(Scopes, Grid)> {
             ymin = ymin.min(v as u8);
             ymax = ymax.max(v as u8);
         }
-        sum += v as u64 * n as u64;
+        sum += v as u64 * u64::from(n);
         if v < 16 {
             sub += n as usize;
         }
@@ -250,9 +250,9 @@ pub fn scopes(f: &Frame, prev: Option<&Grid>) -> Option<(Scopes, Grid)> {
             let (sy, sx) = (i * s, j * s);
             let y = p.y[sy * w + sx];
             let (cb, cr) = p.chroma(sx, sy);
-            let yy = (y as f32 - 16.0) * 255.0 / 219.0;
-            let pb = (cb as f32 - 128.0) * 255.0 / 224.0;
-            let pr = (cr as f32 - 128.0) * 255.0 / 224.0;
+            let yy = (f32::from(y) - 16.0) * 255.0 / 219.0;
+            let pb = (f32::from(cb) - 128.0) * 255.0 / 224.0;
+            let pr = (f32::from(cr) - 128.0) * 255.0 / 224.0;
             let r = yy + k_r * pr;
             let b = yy + k_b * pb;
             let g = (yy - kr * r - kb * b) / k_g;
@@ -276,12 +276,12 @@ pub fn scopes(f: &Frame, prev: Option<&Grid>) -> Option<(Scopes, Grid)> {
     let mut gv = Vec::with_capacity(gh * gw);
     for i in 0..gh {
         for j in 0..gw {
-            gv.push(p.y[i * step_y * w + j * step_x] as f32);
+            gv.push(f32::from(p.y[i * step_y * w + j * step_x]));
         }
     }
     let grid = Grid { w: gw, h: gh, v: gv };
     let diff = prev.filter(|g| g.w == grid.w && g.h == grid.h).map(|g| {
-        let total: f64 = g.v.iter().zip(&grid.v).map(|(a, b)| (b - a).abs() as f64).sum();
+        let total: f64 = g.v.iter().zip(&grid.v).map(|(a, b)| f64::from((b - a).abs())).sum();
         total / grid.v.len() as f64
     });
 
@@ -289,7 +289,7 @@ pub fn scopes(f: &Frame, prev: Option<&Grid>) -> Option<(Scopes, Grid)> {
         let mut t = 0u64;
         for i in 0..hs {
             for j in 1..ws {
-                t += (ys[i * ws + j] as i32 - ys[i * ws + j - 1] as i32).unsigned_abs() as u64;
+                t += u64::from((i32::from(ys[i * ws + j]) - i32::from(ys[i * ws + j - 1])).unsigned_abs());
             }
         }
         t as f64 / (hs * (ws - 1)) as f64

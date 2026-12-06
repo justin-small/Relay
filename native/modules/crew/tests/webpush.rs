@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Web push (RFC 8291 and 8292) on `ring`, checked against what Python's `cryptography` wrote for the same keys, and against a phone's side of the
 //! exchange, so a message the Python server could send, this one can too.
 
@@ -21,7 +22,7 @@ fn the_keys_and_the_body_are_what_python_made_for_the_same_secret() {
     let as_public = unhex("040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794");
     let (cek, nonce) = derive(&shared, &auth, &ua, &as_public, &salt).unwrap();
     let sealed = seal(&cek, nonce, br#"{"title":"Notification","body":"Load in"}"#).unwrap();
-    let mut body = salt.clone();
+    let mut body = salt;
     body.extend_from_slice(&RECORD_SIZE.to_be_bytes());
     body.push(65);
     body.extend_from_slice(&as_public);

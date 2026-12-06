@@ -135,13 +135,13 @@ pub fn from_desk(desk: &Value) -> String {
         }
         let kind = text_of(&s, "kind").replace('_', " ");
         let port = match s.get("port") {
-            Some(Value::Null) | None | Some(Value::Bool(false)) => String::new(),
+            Some(Value::Null | Value::Bool(false)) | None => String::new(),
             Some(Value::Number(n)) if n.as_f64() == Some(0.0) => String::new(),
             Some(p) => display(Some(p)),
         };
         let port = [kind, port].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
         let socket = match s.get("socket") {
-            Some(Value::Null) | None | Some(Value::Bool(false)) => String::new(),
+            Some(Value::Null | Value::Bool(false)) | None => String::new(),
             Some(Value::Number(n)) if n.as_f64() == Some(0.0) => String::new(),
             Some(x) => display(Some(x)),
         };
@@ -180,7 +180,7 @@ pub fn switch_ports(devices: &[Value], unifi: Option<&[Value]>) -> BTreeMap<Stri
         let sw = c.and_then(|c| gear.get(text_of(c, "uplink_mac")).copied());
         if let (Some(c), Some(sw)) = (c, sw) {
             let label = match text_of(c, "port_name") {
-                "" => list(sw, "ports").find(|p| p.get("port") == c.get("uplink_port")).map(|p| text_of(p, "name")).unwrap_or("").to_owned(),
+                "" => list(sw, "ports").find(|p| p.get("port") == c.get("uplink_port")).map_or("", |p| text_of(p, "name")).to_owned(),
                 given => given.to_owned(),
             };
             out.insert(text_of(d, "name").to_owned(), json!({"switch": sw["name"], "port": c["uplink_port"], "label": label, "speed": c.get("speed").cloned().unwrap_or(Value::Null)}));

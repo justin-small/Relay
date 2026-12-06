@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Routed outbound sockets for modules (#662): an unrouted class connects and sends as before, and a class routed to a port
 //! that is not here answers with a fixed sentence (strict) or uses the default network (fallback).
 

@@ -394,7 +394,7 @@ impl AtemClient {
             tokio::select! {
                 got = sock.recv(&mut buf) => match got {
                     Ok(n) => self.datagram(&buf[..n]),
-                    Err(_) => lock(&self.core).error = "Could not reach the switcher".to_owned(),
+                    Err(_) => "Could not reach the switcher".clone_into(&mut lock(&self.core).error),
                 },
                 _ = tick.tick() => {
                     let now = mono();

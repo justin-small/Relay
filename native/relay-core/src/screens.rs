@@ -25,9 +25,9 @@ pub trait ScreenDirectory: Send + Sync + 'static {
     /// Name a screen (a panel too, with `panel_ok`); a name another screen has merges the two.
     fn rename<'a>(&'a self, id: i64, name: &'a str, panel_ok: bool) -> BoxFuture<'a, ScreenResult<i64>>;
     /// The keys a screen is known by.
-    fn keys<'a>(&'a self, id: i64) -> BoxFuture<'a, ScreenResult<Vec<String>>>;
+    fn keys(&self, id: i64) -> BoxFuture<'_, ScreenResult<Vec<String>>>;
     /// A screen by id, as the table holds it plus its `ref` and `place_ref`.
-    fn get<'a>(&'a self, id: i64) -> BoxFuture<'a, ScreenResult<Option<Value>>>;
+    fn get(&self, id: i64) -> BoxFuture<'_, ScreenResult<Option<Value>>>;
     /// The screen was heard from just now, at this address.
     fn touch<'a>(&'a self, id: i64, address: &'a str) -> BoxFuture<'a, ScreenResult<()>>;
 }

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What the module ports had left behind (#764): the status, pills and health a running module adds, and the sentence for a traffic
 //! class whose network port is unplugged.
 

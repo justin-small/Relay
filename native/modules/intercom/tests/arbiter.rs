@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Talk leases and priority modes, decided by the real arbiter with a clock the test moves and effects that write down what they were asked to do.
 
 use std::sync::{Arc, Mutex};
@@ -69,7 +70,7 @@ fn rig(mode: &str, max_talkers: i64) -> Rig {
         world.rights.lock().unwrap().push((u, 1, rights(u)));
     }
     world.rights.lock().unwrap().push((5, 1, Rights { can_talk: false, can_listen: true, priority: 5, talk_selected: false }));
-    arbiter.bind(world.clone());
+    arbiter.bind(std::sync::Arc::clone(&world) as _);
     Rig { arbiter, world, clock }
 }
 

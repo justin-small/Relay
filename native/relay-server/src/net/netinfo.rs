@@ -208,7 +208,7 @@ pub fn speeds() -> std::collections::HashMap<String, u64> {
     if let Some((_, speeds)) = kept.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(30)) {
         return speeds.clone();
     }
-    let said = std::process::Command::new("/sbin/ifconfig").args(["-a", "-v"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let said = std::process::Command::new("/sbin/ifconfig").args(["-a", "-v"]).output().map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let speeds = ifconfig_speeds(&said);
     *kept = Some((Instant::now(), speeds.clone()));
     speeds

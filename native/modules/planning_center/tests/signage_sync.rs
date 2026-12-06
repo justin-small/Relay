@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_planning_center_signage.py` checks: the files attached to the followed plan and to its items, and text slides for plan
 //! items, copied into signage's library and one playlist, with signage on and off. Planning Center and signage are answered from tables.
 
@@ -19,9 +20,9 @@ use sha2_free::sha_hex;
 mod sha2_free {
     /// A stand-in digest for the fake library: equal bytes, equal name.
     pub fn sha_hex(b: &[u8]) -> String {
-        let mut h: u64 = 1469598103934665603;
+        let mut h: u64 = 1_469_598_103_934_665_603;
         for x in b {
-            h = (h ^ u64::from(*x)).wrapping_mul(1099511628211);
+            h = (h ^ u64::from(*x)).wrapping_mul(1_099_511_628_211);
         }
         format!("{h:016x}{h:016x}{h:016x}{h:016x}")
     }
@@ -180,7 +181,7 @@ fn save(r: &Rig, signage: Value) {
 
 fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let pc = Arc::new(Pc::default());
     pc.item_files.lock().unwrap().insert("i1".into(), vec![att("a1", "welcome.jpg", "image/jpeg", "https://files/a1", "2026-11-01T10:00:00Z", false), att("d1", "sheet.pdf", "application/pdf", "https://files/d1", "x", false), att("l1", "link", "image/jpeg", "", "x", true)]);
     pc.item_files.lock().unwrap().insert("i2".into(), vec![att("v1", "loop.mp4", "video/mp4", "https://files/v1", "2026-11-01T10:00:00Z", false)]);
@@ -194,7 +195,7 @@ fn rig() -> Rig {
     }
     let maker: MakeClient = {
         let pc = Arc::clone(&pc);
-        Arc::new(move |_| Some(pc.clone() as Arc<dyn Services>))
+        Arc::new(move |_| Some(std::sync::Arc::clone(&pc) as Arc<dyn Services>))
     };
     let follower = Follower::new(host.clone(), Arc::clone(&maker));
     let mut tr = Track::new("77");
@@ -219,7 +220,7 @@ fn rand_tag() -> u64 {
 fn signage_on(r: &Rig, on: bool) {
     r.host.withdraw_all("signage");
     if on {
-        r.host.provide("signage", SIGNAGE_CONTENT, Arc::new(ContentCap(r.lib.clone())));
+        r.host.provide("signage", SIGNAGE_CONTENT, Arc::new(ContentCap(std::sync::Arc::clone(&r.lib) as _)));
     }
 }
 

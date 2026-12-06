@@ -313,7 +313,7 @@ fn stereo(i: i64) -> (i64, char) {
 /// What an Avantis output record plays: a bus (with its name), an input's direct out, PAFL, and so on.
 fn bus_label(t: u8, i: i64, tables: &[(&str, Vec<String>)]) -> String {
     let named = |base: &str, n: i64, table: &str, leg: Option<char>| {
-        let nm = tables.iter().find(|(g, _)| *g == table).map(|(_, t)| name_of(t, usize::try_from(n).unwrap_or(0))).unwrap_or_default();
+        let nm = tables.iter().find(|(g, _)| *g == table).map_or_default(|(_, t)| name_of(t, usize::try_from(n).unwrap_or(0)));
         let leg = leg.map_or(String::new(), |l| format!(" {l}"));
         format!("{base} {n}{leg}{}", if nm.is_empty() { String::new() } else { format!(" ({nm})") })
     };
@@ -366,6 +366,7 @@ fn avantis(dat: &[u8], version: &str) -> Res<Value> {
             continue;
         }
         let nm = name_of(in_names, n);
+        #[allow(clippy::redundant_clone, reason = "`nm` is read again by `named` in the same macro call")]
         inputs.push(json!({"channel": n, "name": if nm.is_empty() { n.to_string() } else { nm.clone() }, "named": !nm.is_empty(), "source": avantis_source(t, i)}));
     }
     let mut outputs = Vec::new();
@@ -414,6 +415,7 @@ fn dlive(dat: &[u8], version: &str) -> Res<Value> {
             continue;
         }
         let nm = name_of(&table, n);
+        #[allow(clippy::redundant_clone, reason = "`nm` is read again by `named` in the same macro call")]
         inputs.push(json!({"channel": n, "name": if nm.is_empty() { n.to_string() } else { nm.clone() }, "named": !nm.is_empty(), "source": dlive_source(t, i)}));
     }
     Ok(json!({"family": "dlive", "firmware": version, "verified": false, "inputs": inputs, "outputs": []}))
@@ -489,7 +491,7 @@ pub fn walk_limited(data: &[u8], limit: usize) -> Result<usize, ShowFileError> {
 
 // -- what is kept ---------------------------------------------------------------------------------------------------------------
 fn s(v: &Value, n: usize) -> String {
-    v.as_str().map(|t| t.chars().take(n).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|t| t.chars().take(n).collect())
 }
 
 fn n(v: &Value, hi: i64) -> i64 {

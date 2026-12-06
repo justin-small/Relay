@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Fetching livekit-server: what is accepted, what is thrown away, and that only the one program in the archive lands on disk.
 
 mod common;

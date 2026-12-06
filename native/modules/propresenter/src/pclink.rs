@@ -220,7 +220,7 @@ impl Link {
     }
 
     fn tracks(&self) -> Vec<LinkTrack> {
-        self.plan().map(|p| (p.tracks)()).unwrap_or_default()
+        self.plan().map_or_default(|p| (p.tracks)())
     }
 
     // -- lifecycle -------------------------------------------------------------------------------------------------------------
@@ -292,7 +292,7 @@ impl Link {
             Err(e) => {
                 tracing::info!("Link: could not read ProPresenter ({:?})", e.kind);
                 let mut st = self.st();
-                st.load_error = read_error(e.kind).to_owned();
+                read_error(e.kind).clone_into(&mut st.load_error);
                 st.retry_at = (self.clock)() + RETRY_S;
                 Err(e)
             }
@@ -301,7 +301,7 @@ impl Link {
 
     async fn read_lists(&self) -> Result<(), ProError> {
         let client = self.f.need_client()?;
-        let bad = |_| ProError::new(Kind::Bad, "bad id");
+        let bad = |()| ProError::new(Kind::Bad, "bad id");
         let tree = client.read("/v1/playlists").await?;
         let owned = text(&self.settings()["owned"], "uuid");
         let lists: Vec<Value> = playlists_in(&tree).into_iter().filter(|p| !text(p, "uuid").is_empty() && text(p, "uuid") != owned).take(MAX_PLAYLISTS).collect();
@@ -352,7 +352,7 @@ impl Link {
     pub fn rows(&self) -> Vec<Value> {
         let tr = self.track();
         let s = self.settings();
-        let items: Vec<Value> = tr.as_ref().map(|t| t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"]})).collect()).unwrap_or_default();
+        let items: Vec<Value> = tr.as_ref().map_or_default(|t| t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"]})).collect());
         let (pool, playlists, loaded_at) = {
             let st = self.st();
             (st.pool.clone(), st.playlists.clone(), st.loaded_at)
@@ -376,7 +376,7 @@ impl Link {
         }
         let mut st = self.st();
         st.rows_key = Some(key);
-        st.rows = best_rows.clone();
+        st.rows.clone_from(&best_rows);
         st.synced_name = if best_n > 0 { name } else { String::new() };
         best_rows
     }
@@ -419,12 +419,12 @@ impl Link {
         let titles: BTreeMap<String, String> = tr.iter().flat_map(|t| t.items.iter().map(|i| (text(i, "id"), text(i, "title")))).collect();
         let live = tr.as_ref().and_then(|t| t.live.clone()).unwrap_or_else(|| json!({}));
         let cur = live["current"]["item"].as_str().map(str::to_owned);
-        let mine = pres.as_ref().map(|p| plmatch::items_for(&self.rows(), &p.uuid, &p.name)).unwrap_or_default();
+        let mine = pres.as_ref().map_or_default(|p| plmatch::items_for(&self.rows(), &p.uuid, &p.name));
         let pick: Option<String> = if cur.as_ref().is_some_and(|c| mine.contains(c)) {
             cur.clone()
         } else {
             // the matching item nearest after Planning Center's, else the first
-            let order: Vec<String> = tr.as_ref().map(plan_item_ids).unwrap_or_default();
+            let order: Vec<String> = tr.as_ref().map_or_default(plan_item_ids);
             let at: i64 = cur.as_ref().and_then(|c| order.iter().position(|o| o == c)).map_or(-1, |p| p as i64);
             let after = mine.iter().find(|m| order.iter().position(|o| o == *m).is_some_and(|p| p as i64 > at));
             after.or_else(|| mine.first()).cloned()
@@ -487,8 +487,8 @@ impl Link {
         {
             let mut st = self.st();
             if uuid != st.act_uuid {
-                st.act_uuid = uuid.clone();
-                st.act_name = pres.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+                st.act_uuid.clone_from(&uuid);
+                st.act_name = pres.as_ref().map_or_default(|p| p.name.clone());
                 st.act_since = at;
                 if uuid.is_some() {
                     st.act_n += 1; // a new activation: one try each, so a re-triggered slide of the same one is not
@@ -659,7 +659,7 @@ impl Link {
                 // the answer did not say: find the playlist that was not there before
                 let after = playlists_in(&client.read("/v1/playlists").await?);
                 let before: BTreeSet<String> = tree.iter().map(|t| text(t, "uuid")).collect();
-                uuid = after.iter().find(|p| text(p, "name") == name && !before.contains(&text(p, "uuid"))).map(|p| text(p, "uuid")).unwrap_or_default();
+                uuid = after.iter().find(|p| text(p, "name") == name && !before.contains(&text(p, "uuid"))).map_or_default(|p| text(p, "uuid"));
             }
             if uuid.is_empty() {
                 return Err(LinkFail::Told("not_identified"));

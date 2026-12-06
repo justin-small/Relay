@@ -2,7 +2,6 @@
 //! the rules of `relay_show::boards`. A module's widgets, follow source and presses are asked for by name (`board.widgets.<id>`,
 //! `board.fetch.<id>`, `board.press.<id>`, `board.follow.<source>`).
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -109,7 +108,7 @@ async fn save(ctx: &Ctx, items: Vec<Value>) -> Result<(), Response> {
 fn module_widgets(ctx: &Ctx) -> Vec<Value> {
     let mut offers = ctx.b.host.using_all::<BoardWidgets>(BOARD_WIDGETS);
     offers.sort_by(|a, b| a.0.cmp(&b.0));
-    let modules = ctx.b.api.registry.as_ref().map(|r| r.modules()).unwrap_or_default();
+    let modules = ctx.b.api.registry.as_ref().map_or_default(|r| r.modules());
     let mut out = Vec::new();
     for (id, offer) in offers {
         let own: BTreeSet<&str> = modules.iter().filter(|m| m.manifest().id == id).flat_map(|m| m.permissions().iter().map(|p| p.id)).collect();
@@ -132,7 +131,7 @@ async fn route_options(ctx: &Ctx, direction: &str) -> Value {
 async fn catalogue(ctx: &Ctx) -> Map<String, Value> {
     let cfg = ctx.b.api.settings.get_value();
     let choices = Choices { source_label: relay_core::languages::SOURCE.label.to_owned(), sound_sources: ctx.b.audio.metering.choices() };
-    let mut cat = boards::catalogue(&choices, &module_widgets(ctx), cfg["boards"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+    let mut cat = boards::catalogue(&choices, &module_widgets(ctx), cfg["boards"].as_array().map_or(&[][..], Vec::as_slice));
     let (to, from) = (route_options(ctx, "destination").await, route_options(ctx, "source").await);
     if let Some(fields) = cat.get_mut("route").and_then(|d| d["fields"].as_array_mut()) {
         for f in fields {
@@ -532,17 +531,14 @@ async fn signed_in(ctx: &Ctx, conn: &Ext, headers: &HeaderMap) -> Option<Caller>
 fn drawn(items: &Value, cat: &Map<String, Value>) -> Vec<Value> {
     let mut out = items.as_array().cloned().unwrap_or_default();
     for it in &mut out {
-        match it["type"].as_str().and_then(|t| cat.get(t)) {
-            Some(d) => {
-                let title = boards::item_title(d, &it["props"]);
-                it["kind"] = d["kind"].clone();
-                it["title"] = json!(title);
-            }
-            None => {
-                it["kind"] = json!("text");
-                it["title"] = json!("");
-                it["off"] = json!("This widget's module is off.");
-            }
+        if let Some(d) = it["type"].as_str().and_then(|t| cat.get(t)) {
+            let title = boards::item_title(d, &it["props"]);
+            it["kind"] = d["kind"].clone();
+            it["title"] = json!(title);
+        } else {
+            it["kind"] = json!("text");
+            it["title"] = json!("");
+            it["off"] = json!("This widget's module is off.");
         }
     }
     out
@@ -561,7 +557,7 @@ async fn board_page(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
     let public = board["public"] == true;
     let (parts, _) = req.into_parts();
     let perms: BTreeSet<String> = if public && !edit {
-        signed_in(&ctx, &conn, &parts.headers).await.map(|w| w.user.permissions()).unwrap_or_default()
+        signed_in(&ctx, &conn, &parts.headers).await.map_or_default(|w| w.user.permissions())
     } else {
         if !secure(&conn) {
             return (StatusCode::NOT_FOUND, Html("Not found")).into_response();
@@ -570,7 +566,7 @@ async fn board_page(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
         if let Err(r) = Accounts::module_gate(&ctx.b.api.acc, &parts, Some(need)).await {
             return r;
         }
-        signed_in(&ctx, &conn, &parts.headers).await.map(|w| w.user.permissions()).unwrap_or_default()
+        signed_in(&ctx, &conn, &parts.headers).await.map_or_default(|w| w.user.permissions())
     };
     if edit {
         // Boards are laid out on the Boards page now; an old ?edit=1 link goes there.
@@ -676,7 +672,7 @@ async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
     if board["public"] != true && (!secure(&conn) || Accounts::module_gate(&ctx.b.api.acc, &parts, Some("boards.view")).await.is_err()) {
         return said(StatusCode::NOT_FOUND, "Not found");
     }
-    let screen = serde_urlencoded::from_str::<Vec<(String, String)>>(raw.as_deref().unwrap_or_default()).unwrap_or_default().into_iter().rfind(|(k, _)| k == "screen").map(|(_, v)| v).unwrap_or_default();
+    let screen = serde_urlencoded::from_str::<Vec<(String, String)>>(raw.as_deref().unwrap_or_default()).unwrap_or_default().into_iter().rfind(|(k, _)| k == "screen").map_or_default(|(_, v)| v);
     let mut elsewhere = String::new();
     if boards::screen_id_ok(&screen) {
         let ip = crate::harden::layer::client_ip(conn.as_ref().map(|c| c.0.peer.ip()), &parts.headers);

@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A rig that gives the lighting module recording stand-ins for what core offers it (the settings store, the audit log, who may do what), and a way to ask
 //! its routes the way the server does.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -94,9 +95,9 @@ pub fn quick() -> Timing {
 
 pub fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let module = Arc::new(Lighting::new().with_timing(quick()));
     relay_core::Module::attach(&*module, &host);
     Rig { module, host, store, board }

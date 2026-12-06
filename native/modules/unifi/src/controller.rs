@@ -228,7 +228,7 @@ impl Controller {
             if !cookie.is_empty() {
                 builder = builder.header("Cookie", cookie);
             }
-            let bytes = body.map(|b| Bytes::from(b.to_string())).unwrap_or_default();
+            let bytes = body.map_or_default(|b| Bytes::from(b.to_string()));
             if body.is_some() {
                 builder = builder.header("Content-Type", "application/json").header("Content-Length", bytes.len());
             }
@@ -275,7 +275,7 @@ impl Controller {
     /// Sign in as the local user. Returns the session cookie (`TOKEN=...`); a [`Fail`] when refused.
     pub async fn login(&self, username: &str, password: &str) -> R<String> {
         let (status, _, headers) = self.request("POST", "/api/auth/login", Some(&json!({"username": username, "password": password, "rememberMe": false})), false, "").await?;
-        let cookie = headers.iter().find(|(k, _)| k == "set-cookie").map(|(_, v)| v.split(';').next().unwrap_or("").to_owned()).unwrap_or_default();
+        let cookie = headers.iter().find(|(k, _)| k == "set-cookie").map_or_default(|(_, v)| v.split(';').next().unwrap_or("").to_owned());
         if status != 200 || cookie.is_empty() {
             return Err(Fail::problem("The console refused the local user. Check the name and password, and that it is a local account, not a UI.com one."));
         }
@@ -549,7 +549,7 @@ pub fn client_from_integration(x: &Value) -> Option<Value> {
         ("name", json!(text(&x["name"], 80))),
         ("hostname", json!("")),
         ("wired", json!(truthy(&x["type"]) && py_str(&x["type"]).to_uppercase() == "WIRED")),
-        ("uplink", json!(x["uplinkDeviceId"].as_str().map(|s| s.to_lowercase().chars().take(64).collect::<String>()).unwrap_or_default())),
+        ("uplink", json!(x["uplinkDeviceId"].as_str().map_or_default(|s| s.to_lowercase().chars().take(64).collect::<String>()))),
         ("port", Value::Null),
         ("ssid", json!("")),
         ("network", json!("")),

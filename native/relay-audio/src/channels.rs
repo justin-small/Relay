@@ -47,7 +47,7 @@ pub struct End {
 impl End {
     pub fn json(&self) -> Value {
         json!({"id": self.id, "provider": self.provider, "key": self.key, "gear": self.gear,
-               "gear_ref": self.gear.map(|g| format!("gear:relay:{g}")).unwrap_or_default(), "direction": self.direction,
+               "gear_ref": self.gear.map_or_default(|g| format!("gear:relay:{g}")), "direction": self.direction,
                "number": self.number, "gear_name": self.gear_name, "missing": self.missing})
     }
     fn name(&self) -> String {
@@ -206,11 +206,11 @@ impl Channels {
 
     /// Where a rename on the gear goes (a module's `gear.<id>`).
     pub fn set_gear(&self, gear: Option<Arc<dyn Gear>>) {
-        *self.gear.write().unwrap_or_else(|e| e.into_inner()) = gear;
+        *self.gear.write().unwrap_or_else(std::sync::PoisonError::into_inner) = gear;
     }
 
     fn gear(&self) -> Option<Arc<dyn Gear>> {
-        self.gear.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.gear.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// A number that goes up whenever any channel is written, so a reader of names can tell its copy is stale.
@@ -234,16 +234,16 @@ impl Channels {
         Channel {
             id,
             kind: r.get("kind"),
-            shown: if !name.is_empty() { name.clone() } else { lead.map(End::name).unwrap_or_else(|| format!("Channel {id}")) },
+            shown: if name.is_empty() { lead.map_or_else(|| format!("Channel {id}"), End::name) } else { name.clone() },
             name,
             note: r.get("note"),
-            gear_name: lead.map(End::name).unwrap_or_default(),
+            gear_name: lead.map_or_default(End::name),
             can_device,
             missing: live.is_empty(),
             providers,
-            direction: lead.map(|e| e.direction.clone()).unwrap_or_else(|| "source".into()),
+            direction: lead.map_or_else(|| "source".into(), |e| e.direction.clone()),
             number: lead.and_then(|e| e.number),
-            gear_ref: lead.and_then(|e| e.gear).map(|g| format!("gear:relay:{g}")).unwrap_or_default(),
+            gear_ref: lead.and_then(|e| e.gear).map_or_default(|g| format!("gear:relay:{g}")),
             ends,
         }
     }

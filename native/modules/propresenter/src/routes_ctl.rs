@@ -2,7 +2,6 @@
 //! the one client, which refuses it in view-only mode (409). Errors answer through [`pp_error`] or a fixed sentence, never an exception's text.
 //! The same slide view is open without the admin login only while `view.public` is on (off by default: slide images are licensed content).
 
-#![allow(clippy::result_large_err)]
 
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, Request, State};

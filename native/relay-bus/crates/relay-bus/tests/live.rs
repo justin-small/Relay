@@ -258,7 +258,7 @@ fn an_input_with_big_late_blocks_does_not_starve_its_lanes() {
     let r = rig();
     let lane = lane(1, "ndi", "cam", ChannelSel::Index(0));
     let id = input_id("ndi", &lane.device);
-    let out = OutputSpec { id: "send".into(), name: "".into(), output: "net".into(), device: None, channels: 1, latency_ms: 60 };
+    let out = OutputSpec { id: "send".into(), name: String::new(), output: "net".into(), device: None, channels: 1, latency_ms: 60 };
     r.eng
         .apply(&Config { enabled: true, lanes: vec![lane], outputs: vec![out], matrix: vec![cell(1, "send", 1, 0.0)] })
         .unwrap();
@@ -303,7 +303,7 @@ fn pushed_audio_reaches_a_device_output_through_a_lane() {
     let block: Vec<f32> = (0..441).flat_map(|_| [-0.5, 0.35]).collect();
     for step in 1..=300 {
         r.eng.push(&id, &block, 2, 44_100).unwrap();
-        r.fake.run_until(step as f64 * 0.01);
+        r.fake.run_until(f64::from(step) * 0.01);
     }
     let st = r.eng.status();
     assert_eq!(st.inputs[0].state, StreamState::Open);
@@ -318,7 +318,7 @@ fn a_pull_output_is_paced_by_the_callers_clock() {
     let r = rig();
     let lane = lane(1, "ndi", "cam", ChannelSel::Index(0));
     let id = input_id("ndi", &lane.device);
-    let out = OutputSpec { id: "send".into(), name: "".into(), output: "net".into(), device: None, channels: 2, latency_ms: 60 };
+    let out = OutputSpec { id: "send".into(), name: String::new(), output: "net".into(), device: None, channels: 2, latency_ms: 60 };
     r.eng
         .apply(&Config { enabled: true, lanes: vec![lane], outputs: vec![out], matrix: vec![cell(1, "send", 1, 0.0), cell(1, "send", 2, -6.0206)] })
         .unwrap();
@@ -339,7 +339,7 @@ fn a_pull_output_is_paced_by_the_callers_clock() {
     assert!(near(last[900], 0.4, 3e-3) && near(last[901], 0.2, 3e-3), "channel 2 is 6 dB down: {} {}", last[900], last[901]);
     // It settles on the source's 0.2% excess within the minute; a few early underruns/resyncs are not allowed
     // either, because the loop starts from a primed ring.
-    assert!(near(o.drift, 1.0 / 1.0020833, 1e-4), "the sender's pacing is 0.208% slower than the source's: {}", o.drift);
+    assert!(near(o.drift, 1.0 / 1.002_083_3, 1e-4), "the sender's pacing is 0.208% slower than the source's: {}", o.drift);
     assert_eq!(o.resyncs, 0);
     assert_eq!(o.underruns, 0);
     assert!(r.eng.pull("nope", 10).is_err());

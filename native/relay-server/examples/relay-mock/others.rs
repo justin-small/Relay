@@ -159,7 +159,7 @@ async fn qlc_serve(sock: TcpStream, state: Arc<Mutex<Qlc>>, push: Push, log: Log
                 if parts[0] != "QLC+API" {
                     note(&log, t.as_str().to_owned());
                     if let Some(w) = lock(&state).widgets.iter_mut().find(|w| w.0 == parts[0]) {
-                        w.3 = parts.get(1).copied().unwrap_or("0").to_owned();
+                        parts.get(1).copied().unwrap_or("0").clone_into(&mut w.3);
                     }
                     continue;
                 }
@@ -370,7 +370,7 @@ pub async fn tally(ports: Ports) -> Result<Vec<Device>, String> {
             if !matches!(device, "d1" | "d2") {
                 return Err("Type d1 or d2.".into());
             }
-            lock(&state).program = device.to_owned();
+            device.clone_into(&mut lock(&state).program);
             let _ = push.send(String::new());
             Ok(())
         })])
@@ -504,7 +504,7 @@ fn listing(data: Vec<Value>) -> Value {
 
 /// A time `hours` from now, as Planning Center writes it.
 fn hours_from_now(hours: i64) -> String {
-    jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(hours)).map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default()
+    jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(hours)).map_or_default(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 fn planning_center_answer(path: &str) -> (u16, Value) {

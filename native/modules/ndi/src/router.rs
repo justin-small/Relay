@@ -180,10 +180,7 @@ impl Router {
             self.open(&r).await;
         }
         (self.0.d.report)().await;
-        match self.0.d.routes.reapply(KEY).await {
-            Ok(problems) => problems.iter().for_each(|p| tracing::info!("NDI route: {p}")),
-            Err(_) => tracing::info!("NDI routes were not applied: the database is down"),
-        }
+        if let Ok(problems) = self.0.d.routes.reapply(KEY).await { for p in &problems { tracing::info!("NDI route: {p}"); } } else { tracing::info!("NDI routes were not applied: the database is down") }
     }
 
     /// Routes and presets saved in the settings before core routes (#544) become core routes, once: the outputs stay here, the sources they
@@ -245,7 +242,7 @@ impl Router {
     }
 
     pub fn stop(&self) {
-        let live: Vec<Arc<dyn Instance>> = self.0.live.lock().map(|mut l| l.drain().map(|(_, v)| v).collect()).unwrap_or_default();
+        let live: Vec<Arc<dyn Instance>> = self.0.live.lock().map_or_default(|mut l| l.drain().map(|(_, v)| v).collect());
         if let Ok(mut t) = self.0.target.lock() {
             t.clear();
         }
@@ -417,7 +414,7 @@ impl Router {
         let seen: HashMap<&str, &Value> = views.iter().filter_map(|v| Some((v["destination"].as_str()?, v))).collect();
         let names: HashMap<&str, String> = world.iter().filter_map(|c| Some((c["ref"].as_str()?, source_name(c).unwrap_or_else(|| c["shown"].as_str().unwrap_or("").to_owned())))).collect();
         let first = |v: &Value, k: &str| v[k].as_array().and_then(|a| a.first()).and_then(|x| x["ref"].as_str()).and_then(|r| names.get(r).cloned()).unwrap_or_default();
-        let live = self.0.live.lock().map(|l| l.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let live = self.0.live.lock().map_or_default(|l| l.keys().cloned().collect::<Vec<_>>());
         let routes: Vec<Value> = self
             .0
             .outputs()
@@ -431,8 +428,8 @@ impl Router {
                 o["ndi"] = json!(ndi_name(r["name"].as_str().unwrap_or("")));
                 o["live"] = json!(live.iter().any(|l| l == id));
                 o["error"] = json!(self.0.err.lock().ok().and_then(|e| e.get(id).cloned()).unwrap_or_default());
-                o["source"] = json!(v.map(|v| first(v, "sources")).unwrap_or_default());
-                o["asked"] = json!(v.map(|v| first(v, "wanted")).unwrap_or_default());
+                o["source"] = json!(v.map_or_default(|v| first(v, "sources")));
+                o["asked"] = json!(v.map_or_default(|v| first(v, "wanted")));
                 o["state"] = v.map_or(json!("none"), |v| v["state"].clone());
                 o["ref"] = json!(c.map_or("", |c| c["ref"].as_str().unwrap_or("")));
                 o

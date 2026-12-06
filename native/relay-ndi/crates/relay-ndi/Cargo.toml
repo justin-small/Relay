@@ -19,3 +19,6 @@ quickcheck = "1"
 [[bench]]
 name = "picture"
 harness = false
+
+[lints]
+workspace = true

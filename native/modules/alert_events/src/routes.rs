@@ -100,7 +100,7 @@ pub fn state(rows: &[Value], last: &Value) -> Value {
 }
 
 async fn admin_state(State(c): State<Ctx>) -> Response {
-    let rows = c.host.using::<AlertEventsCap>(ALERT_EVENTS).map(|cap| cap.0.buttons()).unwrap_or_default();
+    let rows = c.host.using::<AlertEventsCap>(ALERT_EVENTS).map_or_default(|cap| cap.0.buttons());
     Json(state(&rows, &c.service.last())).into_response()
 }
 

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The audio bus, routes, channels and meters on a real SQLite file (the Python migrations 0014 and 0015 applied) and the engine's
 //! deterministic fake sound card. The rules are the ones `tests/test_audiobus.py`, `test_routing.py`, `test_channels.py` and
 //! `test_metering.py` pin for the Python server.
@@ -76,9 +77,9 @@ struct World {
 async fn world() -> World {
     let (auth, _) = database().await;
     let channels = Channels::new(auth.pool().clone());
-    let routing = Routing::new(channels.clone(), auth.pool().clone());
+    let routing = Routing::new(std::sync::Arc::clone(&channels), auth.pool().clone());
     let store = Arc::new(Memory::default());
-    let bus = AudioBus::new(Backing::fake(), store.clone(), channels.clone(), routing.clone());
+    let bus = AudioBus::new(Backing::fake(), std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&channels), std::sync::Arc::clone(&routing));
     World { _auth: auth, channels, routing, bus, store }
 }
 
@@ -280,7 +281,7 @@ impl Provider for Output {
 async fn a_route_is_what_was_asked_and_the_gear_has_the_last_word() {
     let w = world().await;
     let screen = Arc::new(Output { told: Mutex::new(Vec::new()), exclusive: true, gain: false });
-    w.routing.set_external(HashMap::from([("ndi".to_owned(), screen.clone() as Arc<dyn Provider>)]));
+    w.routing.set_external(HashMap::from([("ndi".to_owned(), std::sync::Arc::clone(&screen) as Arc<dyn Provider>)]));
     w.channels.sync("ndi", &[report("cam1", "video", "source", "Camera 1", 1), report("cam2", "video", "source", "Camera 2", 2), report("tv", "video", "destination", "Lobby TV", 1)], None, "").await.unwrap();
     // Python's route order: a source can't feed itself, a kind must match, an unknown channel is refused
     assert!(matches!(w.routing.set(&json!("channel:relay:3"), &json!("channel:relay:3"), &Value::Null, true).await, Err(Error::Refused("route_same"))));
@@ -316,7 +317,7 @@ async fn a_route_is_what_was_asked_and_the_gear_has_the_last_word() {
 async fn a_preset_takes_a_set_of_routes_in_one_go() {
     let w = world().await;
     let screen = Arc::new(Output { told: Mutex::new(Vec::new()), exclusive: true, gain: false });
-    w.routing.set_external(HashMap::from([("ndi".to_owned(), screen.clone() as Arc<dyn Provider>)]));
+    w.routing.set_external(HashMap::from([("ndi".to_owned(), std::sync::Arc::clone(&screen) as Arc<dyn Provider>)]));
     w.channels.sync("ndi", &[report("cam1", "video", "source", "Camera 1", 1), report("cam2", "video", "source", "Camera 2", 2), report("tv", "video", "destination", "Lobby TV", 1)], None, "").await.unwrap();
     w.routing.set(&json!("channel:relay:3"), &json!("channel:relay:1"), &Value::Null, true).await.unwrap();
     let saved = w.routing.save_salvo("  Opening  ", &[json!("channel:relay:3")], "ndi", None).await.unwrap();
@@ -337,7 +338,7 @@ async fn a_preset_takes_a_set_of_routes_in_one_go() {
 async fn an_old_preset_is_kept_without_applying_anything() {
     let w = world().await;
     let screen = Arc::new(Output { told: Mutex::new(Vec::new()), exclusive: true, gain: false });
-    w.routing.set_external(HashMap::from([("ndi".to_owned(), screen.clone() as Arc<dyn Provider>)]));
+    w.routing.set_external(HashMap::from([("ndi".to_owned(), std::sync::Arc::clone(&screen) as Arc<dyn Provider>)]));
     w.channels.sync("ndi", &[report("cam1", "video", "source", "Camera 1", 1), report("tv", "video", "destination", "Lobby TV", 1)], None, "").await.unwrap();
     let kept = w.routing.import_salvo("  Old  ", "ndi", &[(json!("channel:relay:2"), json!("channel:relay:1")), (json!("channel:relay:99"), json!("channel:relay:1"))]).await.unwrap().expect("kept");
     assert_eq!(kept["name"], "Old");
@@ -394,9 +395,9 @@ async fn the_matrix_comes_from_routes_and_a_change_shows_at_once() {
 async fn the_bus_runs_a_lane_into_an_output_and_meters_it() {
     let w = world().await;
     w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": setup_payload()["outputs"], "matrix": [{"in": 1, "out": "main", "ch": 1}]})).await.unwrap();
-    let bus = w.bus.clone();
+    let bus = std::sync::Arc::clone(&w.bus);
     wait_for("the lane to carry sound", || {
-        let bus = bus.clone();
+        let bus = std::sync::Arc::clone(&bus);
         async move { bus.status()["lanes"][0]["state"] == "open" && bus.status()["lanes"][0]["peak_dbfs"].as_f64().unwrap_or(-120.0) > -60.0 }
     })
     .await;
@@ -485,12 +486,12 @@ fn meters_are_cleaned_and_capped() {
 async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
     let w = world().await;
     w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": []})).await.unwrap();
-    let meters = Metering::new(w.bus.clone(), w.store.clone());
+    let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);
     let saved = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}]})).await;
     assert_eq!(saved["config"]["meters"][0]["calibrated"], false);
-    let m = meters.clone();
+    let m = std::sync::Arc::clone(&meters);
     wait_for("the meter to hear the lane", || {
-        let m = m.clone();
+        let m = std::sync::Arc::clone(&m);
         async move { m.snapshot("m1").is_some_and(|s| s["state"] == "ok" && s["a_slow"].as_f64().unwrap_or(0.0) > 40.0) }
     })
     .await;
@@ -514,7 +515,7 @@ async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
 #[tokio::test]
 async fn other_tools_readings_go_stale_and_junk_is_dropped() {
     let w = world().await;
-    let meters = Metering::new(w.bus.clone(), w.store.clone());
+    let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);
     meters.register_source("osm", "Open Sound Meter").await;
     assert_eq!(meters.public().unwrap()["sources"]["osm"]["state"], "no_input");
     meters.publish("osm", &json!({"a_fast": 71.234, "a_slow": "nope", "bands": [1, 2, 3], "warn_db": 80}));

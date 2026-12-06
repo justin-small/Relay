@@ -17,16 +17,16 @@ fn close(a: f64, b: f64) -> bool {
 fn the_ratio_is_what_difflib_gives() {
     // Values from `difflib.SequenceMatcher(None, a, b).ratio()`.
     for (a, b, want) in [
-        ("michael", "mike", 0.545454545455),
+        ("michael", "mike", 0.545_454_545_455),
         ("smith", "smyth", 0.8),
-        ("jonathan", "johnathan", 0.941176470588),
+        ("jonathan", "johnathan", 0.941_176_470_588),
         ("abcd", "bcde", 0.75),
-        ("kitten", "sitting", 0.615384615385),
-        ("o brien", "obrien", 0.923076923077),
+        ("kitten", "sitting", 0.615_384_615_385),
+        ("o brien", "obrien", 0.923_076_923_077),
         ("anderson", "andersen", 0.875),
-        ("garcia", "garcea", 0.833333333333),
+        ("garcia", "garcea", 0.833_333_333_333),
         ("xyz", "abc", 0.0),
-        ("aaaa", "aa", 0.666666666667),
+        ("aaaa", "aa", 0.666_666_666_667),
     ] {
         assert!((ratio(a, b) - want).abs() < 1e-9, "{a} / {b}: {} is not {want}", ratio(a, b));
     }

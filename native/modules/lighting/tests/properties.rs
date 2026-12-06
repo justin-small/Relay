@@ -85,7 +85,7 @@ quickcheck! {
 
     /// An OSC packet is always a whole number of four-byte words, and its address and tags read back.
     fn osc_packets_are_whole_words(words: Vec<String>) -> bool {
-        let safe: Vec<String> = words.into_iter().map(|w| w.chars().filter(|c| c.is_ascii_alphanumeric()).collect()).collect();
+        let safe: Vec<String> = words.into_iter().map(|w| w.chars().filter(char::is_ascii_alphanumeric).collect()).collect();
         let args: Vec<Arg> = safe.iter().map(|w| Arg::Str(w)).collect();
         let packet = message("/a/b", &args);
         packet.len().is_multiple_of(4) && packet.starts_with(b"/a/b\0")

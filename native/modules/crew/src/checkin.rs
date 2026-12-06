@@ -33,7 +33,7 @@ pub fn is_lan(host: &str) -> bool {
     let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() else { return false };
     let ip = match ip {
         IpAddr::V6(v) => v.to_ipv4_mapped().map_or(IpAddr::V6(v), IpAddr::V4),
-        v4 => v4,
+        v4 @ IpAddr::V4(_) => v4,
     };
     private(ip) && !ip.is_loopback() && !ip.is_unspecified()
 }
@@ -44,7 +44,7 @@ fn finite(v: &Value) -> Option<f64> {
 
 /// Whether the position (`lat`, `lon`, `accuracy` as sent) is inside the fence (`{"lat", "lon", "radius_m"}`).
 pub fn inside(fence: &Value, lat: &Value, lon: &Value, accuracy: &Value) -> bool {
-    if fence.is_null() || fence.as_object().is_some_and(|o| o.is_empty()) {
+    if fence.is_null() || fence.as_object().is_some_and(serde_json::Map::is_empty) {
         return false;
     }
     let (Some(lat), Some(lon), Some(acc)) = (finite(lat), finite(lon), finite(accuracy)) else { return false };
@@ -121,7 +121,7 @@ pub async fn board(pool: &SqlitePool, rules: &[Value], plan: &Plan<'_>, now: f64
             None => people.push((id, vec![member])),
         }
     }
-    let zone = plan.tracks.first().map(|t| t.zone.as_str()).unwrap_or("");
+    let zone = plan.tracks.first().map_or("", |t| t.zone.as_str());
     let mut rows: Vec<(Option<f64>, String, Value)> = Vec::new();
     for (person, held) in people {
         let user = links.get(person).copied();

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Dante's heartbeat (`tests/test_dante_heartbeat.py` ported): the level scale, a packet read and what does not fit refused, records captured from real
 //! gear, and the latest heartbeat of each sender kept for a few seconds.
 
@@ -49,7 +50,7 @@ fn a_packet_is_read_and_what_does_not_fit_is_no_reading() {
     let len = u16::try_from(good.len() - 4).unwrap().to_be_bytes();
     runs_off[2..4].copy_from_slice(&len);
     assert_eq!(hb::parse(&runs_off), None, "a record that runs off the end");
-    let mut disagrees = good.clone();
+    let mut disagrees = good;
     disagrees[0x20 + 12..0x20 + 14].copy_from_slice(&9u16.to_be_bytes());
     assert_eq!(hb::parse(&disagrees).unwrap().presence, None, "a level count that disagrees with the record has no levels");
     assert_eq!(hb::parse(&[0xff, 0xfe]), None, "a short packet");

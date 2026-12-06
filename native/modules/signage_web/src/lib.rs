@@ -7,7 +7,6 @@
 //! by name and never imports this crate. The "Web & YouTube" tab and `signageweb.js` are declared in `PAGES` and drawn by the server (#719).
 
 // axum's `Response` is the error half of every route helper (the answer to send instead): the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub mod check;
 pub mod links;
@@ -179,7 +178,7 @@ async fn admin_edit(State(c): State<Ctx>, Path(lid): Path<String>, req: Request)
         Err(r) => return r,
     };
     let raw = json!({"id": lid, "url": payload.get("url").unwrap_or(&old["url"]), "name": payload.get("name").unwrap_or(&old["name"])});
-    let mut link = match links::clean_link(&raw, &Default::default()) {
+    let mut link = match links::clean_link(&raw, &std::collections::HashSet::default()) {
         Ok(l) => l,
         Err(e) => return error(400, e.0),
     };

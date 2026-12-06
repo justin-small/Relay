@@ -1,7 +1,7 @@
 //! The audit log route (`/api/admin/audit`).
 
-use super::request::*;
-use super::*;
+use super::request::{Who, Need, SIGNED, failure};
+use super::{json, Accounts, Conn, Value, Actor, Search, State, Arc, Request, Response, IntoResponse, Json};
 
 #[derive(serde::Deserialize, Default)]
 struct AuditQuery {
@@ -21,14 +21,14 @@ impl Accounts {
     /// Change an account's name as the account behind `request` (a module's "accept the spelling"). The sentence is for the page.
     pub async fn rename_user(&self, parts: &axum::http::request::Parts, user_id: i64, name: &str) -> Result<(), &'static str> {
         const REFUSED: &str = "You cannot change that account's name.";
-        let actor = self.caller(&parts.headers, parts.extensions.get::<Conn>().cloned(), None).await.map_err(|_| REFUSED)?;
+        let actor = self.caller(&parts.headers, parts.extensions.get::<Conn>().copied(), None).await.map_err(|_| REFUSED)?;
         self.auth.update_user(user_id, relay_auth::UserChanges { name: Some(name), role: None, disabled: None }, Some(&actor.user)).await.map(|_| ()).map_err(|_| REFUSED)
     }
 
     /// The accounts that are turned on, as a module's person picker shows them.
     pub async fn people(&self) -> Option<Vec<Value>> {
         let rows = self.auth.list_users().await.ok()?;
-        Some(rows.into_iter().filter(|u| !u.disabled).map(|u| serde_json::json!({"id": u.id, "name": if !u.name.is_empty() { u.name.clone() } else if !u.username.is_empty() { u.username.clone() } else { format!("#{}", u.id) }})).collect())
+        Some(rows.into_iter().filter(|u| !u.disabled).map(|u| serde_json::json!({"id": u.id, "name": if !u.name.is_empty() { u.name } else if !u.username.is_empty() { u.username } else { format!("#{}", u.id) }})).collect())
     }
 
     /// Whose username and password these are, for a module's own sign-in page.

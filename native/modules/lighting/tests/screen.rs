@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A cue page on a tablet screen (`tests/test_lighting_screen.py` ported): the per-page key, the page and its presses with no sign-in, rate limits, and what a
 //! screen is told. A fake lighting program, no real one.
 

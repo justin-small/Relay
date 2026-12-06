@@ -6,7 +6,6 @@
 //! presentation and, if wanted, each stage message, and ProPresenter slide tags (`[relay:reaper=record]`) drive it through `tag.action.reaper`, and
 //! any module through `reaper.recording`. One UDP socket per REAPER computer, on the `reaper` traffic class's network port.
 
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "reaper";
 
@@ -53,7 +52,7 @@ const PAGES: &[AdminPage] = &[AdminPage {
     id: "reaper",
     title: "REAPER",
     template: "reaper.html",
-    icon: r##"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.5" fill="currentColor"/>"##,
+    icon: r#"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.5" fill="currentColor"/>"#,
     permission: "",
     tab_of: "",
 }];

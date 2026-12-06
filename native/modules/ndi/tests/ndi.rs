@@ -133,7 +133,7 @@ fn an_announcement_becomes_a_source() {
     assert_eq!(f.groups, vec!["public".to_owned(), "Booth".to_owned()]);
     assert_eq!(visible(found.clone(), &["Other".to_owned()]).len(), 1, "public is always watched");
     assert!(visible(vec![relay_module_ndi::discovery::Found { groups: vec!["Booth".into()], ..f.clone() }], &["Other".to_owned()]).is_empty());
-    assert!(visible(found.clone(), &[]).len() == 1);
+    assert_eq!(visible(found.clone(), &[]).len(), 1);
 }
 
 #[test]

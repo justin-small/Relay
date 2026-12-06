@@ -59,8 +59,8 @@ impl Row {
     }
 
     fn span(&self) -> (f64, f64) {
-        let t0 = if self.t0 != 0.0 { self.t0 } else { self.t1 };
-        let t1 = if self.t1 != 0.0 { self.t1 } else { t0 };
+        let t0 = if self.t0 == 0.0 { self.t1 } else { self.t0 };
+        let t1 = if self.t1 == 0.0 { t0 } else { self.t1 };
         if t1 >= t0 {
             (t0, t1)
         } else {
@@ -213,9 +213,9 @@ fn pair_row(srcs: Option<&[&Row]>, tr: Option<&Row>, confidence: &'static str, t
         t0: round3(t0),
         time: zone(t0).clock(),
         confidence,
-        source: srcs.map(|s| s.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
-        target: tr.map(|t| t.text.clone()).unwrap_or_default(),
-        source_seq: srcs.map(|s| s.iter().map(|r| r.seq.clone()).collect()).unwrap_or_default(),
+        source: srcs.map_or_default(|s| s.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" ")),
+        target: tr.map_or_default(|t| t.text.clone()),
+        source_seq: srcs.map_or_default(|s| s.iter().map(|r| r.seq.clone()).collect()),
         target_seq: tr.map_or(Value::Null, |t| t.seq.clone()),
     }
 }

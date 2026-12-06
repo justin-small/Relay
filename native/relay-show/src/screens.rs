@@ -91,7 +91,7 @@ fn screen_row(r: &SqliteRow) -> Value {
         "during_schedule": r.get::<String, _>("during_schedule"), "during_kind": r.get::<String, _>("during_kind"),
         "during_ref": r.get::<String, _>("during_ref"), "last_board": r.get::<String, _>("last_board"),
         "hold_kind": r.get::<String, _>("hold_kind"), "hold_ref": r.get::<String, _>("hold_ref"),
-        "ref": screen_ref(r.get::<i64, _>("id")), "place_ref": place.map(place_ref).unwrap_or_default()})
+        "ref": screen_ref(r.get::<i64, _>("id")), "place_ref": place.map_or_default(place_ref)})
 }
 
 /// Whether `relay.db` has the screens tables (migration 0008). Opening relay.db applies them.
@@ -209,7 +209,7 @@ impl Screens {
 
     /// Every screen, with its place name and the keys it is known by, by place then name.
     pub async fn listing(&self) -> Result<Vec<Value>> {
-        let mut keyed: std::collections::HashMap<i64, Vec<String>> = Default::default();
+        let mut keyed: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::default();
         for r in sqlx::query("select key, screen_id from screen_keys order by key").fetch_all(&self.pool).await? {
             keyed.entry(r.get("screen_id")).or_default().push(r.get("key"));
         }
@@ -262,10 +262,10 @@ impl Screens {
                 sqlx::query("insert into screens (name, kind, created_at) values (?, ?, ?)").bind(free).bind(kind).bind(&stamp).execute(&mut *tx).await?;
                 row = sqlx::query("select * from screens where id = last_insert_rowid()").fetch_optional(&mut *tx).await?;
             }
-            let id: i64 = row.as_ref().map(|r| r.get("id")).unwrap_or_default();
+            let id: i64 = row.as_ref().map_or_default(|r| r.get("id"));
             sqlx::query("insert or ignore into screen_keys (key, screen_id) values (?, ?)").bind(key).bind(id).execute(&mut *tx).await?;
         }
-        let id: i64 = row.map(|r| r.get("id")).unwrap_or_default();
+        let id: i64 = row.map_or_default(|r| r.get("id"));
         let address: String = address.chars().take(64).collect();
         sqlx::query("update screens set last_seen = case when ? then ? else last_seen end, address = coalesce(nullif(?, ''), address), last_board = coalesce(nullif(?, ''), last_board), kind = case when ? = 'panel' then 'panel' else kind end where id = ?")
             .bind(heard)
@@ -486,10 +486,10 @@ impl ScreenDirectory for Screens {
     fn rename<'a>(&'a self, id: i64, name: &'a str, panel_ok: bool) -> BoxFuture<'a, ScreenResult<i64>> {
         Box::pin(async move { lift(Screens::rename(self, id, name, panel_ok).await) })
     }
-    fn keys<'a>(&'a self, id: i64) -> BoxFuture<'a, ScreenResult<Vec<String>>> {
+    fn keys(&self, id: i64) -> BoxFuture<'_, ScreenResult<Vec<String>>> {
         Box::pin(async move { lift(Screens::keys(self, id).await) })
     }
-    fn get<'a>(&'a self, id: i64) -> BoxFuture<'a, ScreenResult<Option<Value>>> {
+    fn get(&self, id: i64) -> BoxFuture<'_, ScreenResult<Option<Value>>> {
         Box::pin(async move { lift(Screens::get(self, id).await) })
     }
     fn touch<'a>(&'a self, id: i64, address: &'a str) -> BoxFuture<'a, ScreenResult<()>> {

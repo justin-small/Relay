@@ -31,7 +31,7 @@ fn make() -> String {
 
 /// The code kept in `dir`, or `""`.
 pub fn active(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join(FILE)).map(|t| t.trim().to_owned()).unwrap_or_default()
+    std::fs::read_to_string(dir.join(FILE)).map_or_default(|t| t.trim().to_owned())
 }
 
 /// Whether `supplied` is the code (case, dashes and spaces ignored). Constant time.

@@ -13,7 +13,7 @@ const DISCARD_SLOTS: usize = 256;
 /// Things the realtime side hands back to be dropped off its thread. The fields are never read; holding them
 /// until the engine drops them is the point. `Item` takes any boxed object without allocating (the box already exists);
 /// a boxed slice cannot be turned into one of those without a second allocation, so it has its own variant.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a helper that not every test uses")]
 pub(crate) enum Discard {
     Item(Box<dyn Any + Send>),
     Matrix(Box<[f32]>),

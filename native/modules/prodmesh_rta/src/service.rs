@@ -85,7 +85,7 @@ impl Service {
     /// What the admin page shows.
     pub fn snapshot(&self) -> Value {
         let mut out = self.settings();
-        let seen = self.current().map(|c| c.seen()).unwrap_or_default();
+        let seen = self.current().map_or_default(|c| c.seen());
         out["configured"] = json!(out["url"] != json!(""));
         out["connected"] = json!(seen.connected);
         out["error"] = json!(seen.error);

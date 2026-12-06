@@ -63,12 +63,12 @@ static ZONE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
 /// Name the Relay zone (config `timezone`, a US zone), for [`relay_zone`]. An unknown name is Eastern, as everywhere else.
 pub fn set_zone(name: &str) {
-    *ZONE.write().unwrap_or_else(|e| e.into_inner()) = name.to_owned();
+    name.clone_into(&mut ZONE.write().unwrap_or_else(std::sync::PoisonError::into_inner));
 }
 
 /// How a Unix time reads in the one Relay zone: run ids, transcript times and the exports are in the operator's own time.
 pub fn relay_zone(ts: f64) -> Civil {
-    let name = ZONE.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let name = ZONE.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     let secs = ts.floor() as i64;
     let (date, minute) = relay_core::schedules::local_of_utc(secs.div_euclid(60), &name);
     Civil { year: date.y, month: date.m as u32, day: date.d as u32, hour: (minute / 60) as u32, minute: (minute % 60) as u32, second: secs.rem_euclid(60) as u32 }

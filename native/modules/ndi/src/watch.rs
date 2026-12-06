@@ -118,20 +118,19 @@ impl Watch {
     }
 
     pub fn active(&self) -> Vec<Value> {
-        self.watcher.lock().map(|w| w.active().into_iter().map(|(s, k, why)| json!({"source": s, "kind": k.name(), "text": why})).collect()).unwrap_or_default()
+        self.watcher.lock().map_or_default(|w| w.active().into_iter().map(|(s, k, why)| json!({"source": s, "kind": k.name(), "text": why})).collect())
     }
 
     /// Release every receiver and clear what was raised (NDI is stopping, or the service is over).
     pub fn stop(&self) -> bool {
-        let leases = self.leases.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+        let leases = self.leases.lock().map_or_default(|mut l| std::mem::take(&mut *l));
         let events: Vec<Event> = self
             .watcher
             .lock()
-            .map(|mut w| {
+            .map_or_default(|mut w| {
                 let sources: HashSet<String> = w.active().into_iter().map(|a| a.0).collect();
                 sources.iter().flat_map(|s| w.forget(s)).collect()
-            })
-            .unwrap_or_default();
+            });
         drop(leases);
         self.on_service.store(false, std::sync::atomic::Ordering::SeqCst);
         !events.is_empty()

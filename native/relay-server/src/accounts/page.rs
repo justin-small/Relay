@@ -8,8 +8,8 @@ use axum::response::Response;
 use relay_core::Registry;
 use serde_json::{json, Map, Value};
 
-use super::request::*;
-use super::*;
+use super::request::{Who, failure, see_other};
+use super::{Accounts, Conn, ADMIN_COOKIE, HOME_PATH, Shared};
 
 /// What the page asks of the rest of the server.
 pub struct Shell {
@@ -45,7 +45,7 @@ impl Accounts {
         let pw = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "pw=1"));
         match acc.any_users().await {
             Ok(true) => {}
-            Ok(false) => return acc.setup_page(&who, Default::default(), 200),
+            Ok(false) => return acc.setup_page(&who, crate::accounts::setup::Shown::default(), 200),
             Err(e) => return failure(e),
         }
         let user = match acc.auth.session_user(&who.cookie(ADMIN_COOKIE)).await {

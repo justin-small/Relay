@@ -1,7 +1,6 @@
 //! OBS's routes (`routes.py`): the admin page's, and the scene screen's (no sign-in: the link's per-computer key is its whole authority). Mounted by the
 //! registry, so every one answers 404 while the module is off.
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::HashMap;
 use std::net::IpAddr;

@@ -224,7 +224,7 @@ impl LaneRx {
         // Cubic interpolation at a read position that advances 1/rel input frames per output frame. `inbuf` holds
         // four frames of history and then this block's new input; `pos` is where the first output sits (in [1, 2)),
         // so it needs `pos + CHUNK/rel` rounded down, minus one, new frames, and keeps the last four as history.
-        let step = 1.0 / self.rel as f64;
+        let step = 1.0 / f64::from(self.rel);
         let end = self.pos + CHUNK as f64 * step;
         let need = end as usize - 1;
         if slots < need {
@@ -291,7 +291,7 @@ pub(crate) struct OutputCore {
     cur: Vec<f32>,
     tgt: Vec<f32>,
     /// Boxed for the same reason as the taps in input.rs: the box arrives in a command and leaves on the discard queue.
-    #[allow(clippy::vec_box)]
+    #[allow(clippy::vec_box, reason = "a clip moves as a pointer, so the realtime thread never frees one")]
     clips: Vec<Box<Clip>>,
     meters: Vec<Meter>,
     /// The block being mixed, channel-major (`ch` runs of CHUNK frames) so each (lane, channel) cell is one
@@ -319,8 +319,8 @@ impl OutputCore {
         glitches: Arc<Glitches>,
     ) -> Self {
         let conv = (dev_rate != LANE_RATE).then(|| FixedIn::new(LANE_RATE, dev_rate, ch, CHUNK));
-        let carry_frames = conv.as_ref().map_or(CHUNK, |c| c.out_frames_max());
-        let meters = shared.meters.iter().map(|m| Meter::new(m.clone())).collect();
+        let carry_frames = conv.as_ref().map_or(CHUNK, super::resamp::FixedIn::out_frames_max);
+        let meters = shared.meters.iter().map(|m| Meter::new(std::sync::Arc::clone(m))).collect();
         Self {
             ch,
             dev_rate,
@@ -426,9 +426,9 @@ impl OutputCore {
         for (c, m) in self.meters.iter_mut().enumerate() {
             m.feed(out, c, ch, frames, self.dev_rate as f32);
         }
-        for s in out[..usable].iter_mut() {
+        for s in &mut out[..usable] {
             // Not `clamp`: that passes a NaN through to the device. This turns one into -1.0, which is loud enough to notice.
-            #[allow(clippy::manual_clamp)]
+            #[allow(clippy::manual_clamp, reason = "`clamp` passes a NaN through to the device")]
             {
                 *s = s.max(-1.0).min(1.0);
             }
@@ -447,7 +447,7 @@ impl OutputCore {
         for lane in 0..MAX_LANES {
             let base = lane * ch;
             let gains = base..base + ch;
-            if self.cur[gains.clone()].iter().all(|&g| g == 0.0) && self.tgt[gains.clone()].iter().all(|&g| g == 0.0) {
+            if self.cur[gains.clone()].iter().all(|&g| g == 0.0) && self.tgt[gains].iter().all(|&g| g == 0.0) {
                 // Not routed (any more). Keep its ring empty so that if the matrix uses it again it starts clean.
                 if let Some(rx) = self.lanes[lane].as_deref_mut() {
                     rx.park();

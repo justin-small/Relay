@@ -56,7 +56,7 @@ impl Link {
         let stop = Arc::new(AtomicBool::new(false));
         let counts = Arc::new(Counts::default());
         let spawned = {
-            let (src, stop, counts, id) = (src.clone(), stop.clone(), counts.clone(), input_id.to_string());
+            let (src, stop, counts, id) = (std::sync::Arc::clone(&src), std::sync::Arc::clone(&stop), std::sync::Arc::clone(&counts), input_id.to_string());
             std::thread::Builder::new().name("relay-bus-link".into()).spawn(move || carry(&src, tap, &dst, &id, &stop, &counts))
         };
         match spawned {

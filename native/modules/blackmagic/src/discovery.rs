@@ -202,7 +202,7 @@ pub fn collect(records: &[Record], services: &BTreeSet<String>) -> Vec<Value> {
     let srv: Vec<(String, (u16, String))> = records.iter().filter(|(_, t, d, _)| *t == SRV && d.len() >= 7).map(|(n, _, d, t)| (lower(n), (u16::from_be_bytes([d[4], d[5]]), t.clone()))).collect();
     let txt: Vec<(String, Vec<(String, String)>)> = records.iter().filter(|(_, t, _, _)| *t == TXT).map(|(n, _, d, _)| (lower(n), parse_txt(d))).collect();
     let addr: Vec<(String, String)> = records.iter().filter(|(_, t, d, _)| *t == A && d.len() == 4).map(|(n, _, d, _)| (lower(n).trim_end_matches('.').to_owned(), Ipv4Addr::new(d[0], d[1], d[2], d[3]).to_string())).collect();
-    let find_txt = |name: &str| txt.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()).unwrap_or_default();
+    let find_txt = |name: &str| txt.iter().find(|(n, _)| n == name).map_or_default(|(_, t)| t.clone());
     let mut found: Vec<(String, Value)> = Vec::new();
     for (n, ty, _, full) in records {
         let service = lower(n);
@@ -211,7 +211,7 @@ pub fn collect(records: &[Record], services: &BTreeSet<String>) -> Vec<Value> {
         }
         let suffix = format!(".{service}");
         let instance = if lower(full).ends_with(&suffix) { full.get(..full.len().saturating_sub(suffix.len())).unwrap_or(full).to_owned() } else { full.clone() };
-        let (port, host) = srv.iter().find(|(k, _)| *k == lower(full)).map(|(_, v)| v.clone()).unwrap_or((0, String::new()));
+        let (port, host) = srv.iter().find(|(k, _)| *k == lower(full)).map_or((0, String::new()), |(_, v)| v.clone());
         let t: Vec<(String, String)> = if service == HTTP {
             find_txt(&lower(full))
         } else {
@@ -225,7 +225,7 @@ pub fn collect(records: &[Record], services: &BTreeSet<String>) -> Vec<Value> {
         };
         let model = [get(&t, "name"), get(&t, "model"), get(&t, "device name"), instance.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("");
         let (fid, label) = family(&[&service, get(&t, "class"), get(&t, "name"), &instance]);
-        let address = addr.iter().find(|(k, _)| *k == lower(&host).trim_end_matches('.')).map(|(_, v)| v.clone()).unwrap_or_default();
+        let address = addr.iter().find(|(k, _)| *k == lower(&host).trim_end_matches('.')).map_or_default(|(_, v)| v.clone());
         let firmware = [get(&t, "release version"), get(&t, "internal version"), get(&t, "version")].into_iter().find(|s| !s.is_empty()).unwrap_or("");
         found.push((
             lower(full),

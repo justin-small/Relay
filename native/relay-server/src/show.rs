@@ -6,7 +6,6 @@
 //! accounts, and write the audit entry Python's gate wrote for the same route.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
-#![allow(clippy::result_large_err)]
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -82,10 +81,10 @@ impl Env for Link {
         self.panels.get().map_or(0, |p| p.push_alert(pid, message))
     }
     fn panel_name(&self, pid: &str) -> String {
-        self.panels.get().map(|p| p.display_name(pid)).unwrap_or_default()
+        self.panels.get().map_or_default(|p| p.display_name(pid))
     }
     fn in_place(&self, place: i64) -> Option<Vec<(String, String)>> {
-        self.places.read().unwrap_or_else(|e| e.into_inner()).get(&place).cloned()
+        self.places.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&place).cloned()
     }
 }
 
@@ -142,7 +141,7 @@ impl ShowApi {
 pub type Api = Arc<ShowApi>;
 
 fn lock<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    l.write().unwrap_or_else(|e| e.into_inner())
+    l.write().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Start alerts and panels on `relay.db` and `config.json`. `None` (and the reason in the log) when the database does not have the
@@ -157,20 +156,20 @@ pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path,
     let clock = relay_show::SystemClock::shared();
     let link = Arc::new(Link { panels: std::sync::OnceLock::new(), places: RwLock::default() });
     let screens = Arc::new(Screens::new(pool.clone()));
-    let state_dir = config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let state_dir = config_path.parent().map_or_default(std::path::Path::to_path_buf);
     let fw = Arc::new(firmware::Store::new(&state_dir));
-    let registry = Registry::new(store.clone(), fw.clone(), clock.clone());
-    let _ = link.panels.set(registry.clone());
-    let alerts = Alerts::new(link.clone(), store, Arc::new(Rows(pool.clone())), clock.clone());
+    let registry = Registry::new(std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&fw), std::sync::Arc::clone(&clock));
+    let _ = link.panels.set(std::sync::Arc::clone(&registry));
+    let alerts = Alerts::new(std::sync::Arc::clone(&link) as _, store, Arc::new(Rows(pool.clone())), std::sync::Arc::clone(&clock));
     {
-        let alerts = alerts.clone();
+        let alerts = std::sync::Arc::clone(&alerts);
         registry.set_alerts_for(Box::new(move |pid| alerts.active_for_panel(pid)));
     }
     refresh_places(&screens, &link).await;
     {
         // Once a second: end alerts nobody tapped in time, so the sender sees "Not seen" when it happens. The place members are
         // read again every few seconds; the history is trimmed every hour.
-        let (alerts, screens, link, pool, shutdown) = (alerts.clone(), screens.clone(), link.clone(), pool.clone(), shutdown.clone());
+        let (alerts, screens, link, pool, shutdown) = (std::sync::Arc::clone(&alerts), std::sync::Arc::clone(&screens), std::sync::Arc::clone(&link), pool.clone(), shutdown.clone());
         tokio::spawn(async move {
             let mut n: u64 = 0;
             loop {
@@ -190,7 +189,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path,
         });
     }
     prune(&pool).await;
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock, followed: Default::default() }))
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock, followed: std::sync::OnceLock::default() }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
@@ -247,7 +246,7 @@ fn ok_with(state: Value) -> Response {
 
 // ------------------------------------------------------------------------------------------------------------------ panels (public)
 async fn panel_checkin(State(api): State<Api>, conn: Ext, req: Request) -> Response {
-    let peer = conn.as_ref().map(|c| c.0.peer.ip().to_string()).unwrap_or_default();
+    let peer = conn.as_ref().map_or_default(|c| c.0.peer.ip().to_string());
     let raw = match read_limited(req, panels::CHECKIN_MAX_BYTES).await {
         Ok(r) => r,
         Err(r) => return r,
@@ -260,17 +259,14 @@ async fn panel_checkin(State(api): State<Api>, conn: Ext, req: Request) -> Respo
     match api.panels.checkin(&body, &peer) {
         Ok(reply) => {
             // A panel that checks in is a screen of type panel, named as the Panels page names it. The check-in itself succeeds either way.
-            let (screens, pid, panel) = (api.screens.clone(), body["id"].as_str().unwrap_or("").to_owned(), api.panels.panel(body["id"].as_str().unwrap_or("")));
+            let (screens, pid, panel) = (std::sync::Arc::clone(&api.screens), body["id"].as_str().unwrap_or("").to_owned(), api.panels.panel(body["id"].as_str().unwrap_or("")));
             if let Some(p) = panel {
                 tokio::spawn(async move {
-                    match screens.adopt(&format!("panel:{pid}"), &p.name, "panel", &p.ip, "", true).await {
-                        Ok(core) => {
-                            if let Some(id) = core["id"].as_i64() {
-                                let _ = screens.sync_panel_name(id, &p.name).await;
-                            }
+                    if let Ok(core) = screens.adopt(&format!("panel:{pid}"), &p.name, "panel", &p.ip, "", true).await {
+                        if let Some(id) = core["id"].as_i64() {
+                            let _ = screens.sync_panel_name(id, &p.name).await;
                         }
-                        Err(_) => tracing::warn!("A panel checked in but could not be listed as a screen"),
-                    }
+                    } else { tracing::warn!("A panel checked in but could not be listed as a screen") }
                 });
             }
             Json(reply).into_response()
@@ -289,7 +285,7 @@ async fn panel_events(State(api): State<Api>, Path(pid): Path<String>) -> Respon
         return detail(404, UNKNOWN_PANEL);
     }
     let rx = api.panels.subscribe(&pid);
-    let reg = api.panels.clone();
+    let reg = std::sync::Arc::clone(&api.panels);
     stream_of(rx, move || reg.unsubscribe(&pid), None)
 }
 
@@ -357,7 +353,7 @@ async fn account(api: &Api, conn: &Ext, headers: &HeaderMap) -> Result<String, R
         return Err(detail(401, SIGN_IN));
     }
     let caller = api.acc.caller(headers, conn.as_ref().map(|c| c.0), Some("alerts.send")).await?;
-    Ok(caller.user.name.clone())
+    Ok(caller.user.name)
 }
 
 async fn alert_body(req: Request) -> Result<(HeaderMap, Map<String, Value>), Response> {
@@ -409,7 +405,7 @@ async fn alert_message_clear(State(api): State<Api>, conn: Ext, req: Request) ->
 
 async fn alert_messages_stream(State(api): State<Api>) -> Response {
     let rx = api.alerts.subscribe_messages();
-    let a = api.alerts.clone();
+    let a = std::sync::Arc::clone(&api.alerts);
     let beat: Arc<dyn Fn() -> Bytes + Send + Sync> = Arc::new(move || Bytes::from(format!("data: {}\n\n", alerts::compact(&a.message_state()))));
     stream_of(rx, || {}, Some(beat))
 }
@@ -417,7 +413,7 @@ async fn alert_messages_stream(State(api): State<Api>) -> Response {
 pub fn sender_stream(api: &Api) -> Response {
     // Repeated at each heartbeat, so a panel's silence timer never fires on a quiet stream.
     let rx = api.alerts.subscribe_sender();
-    let a = api.alerts.clone();
+    let a = std::sync::Arc::clone(&api.alerts);
     let beat: Arc<dyn Fn() -> Bytes + Send + Sync> = Arc::new(move || Bytes::from(format!("data: {}\n\n", alerts::compact(&a.state()))));
     stream_of(rx, || {}, Some(beat))
 }
@@ -490,7 +486,7 @@ async fn alert_screen_stream(State(api): State<Api>, req: Request) -> Response {
         Err(e) => return detail(e.status, e.sentence()),
     };
     // An alert screen is a core screen (#527): the one called this name, or a new one, so every page lists it once.
-    let screens = api.screens.clone();
+    let screens = std::sync::Arc::clone(&api.screens);
     let key = format!("alert:{}", name.to_lowercase());
     let named = name.clone();
     tokio::spawn(async move {
@@ -498,7 +494,7 @@ async fn alert_screen_stream(State(api): State<Api>, req: Request) -> Response {
             tracing::warn!("An alert screen opened but could not be listed as a screen");
         }
     });
-    let a = api.alerts.clone();
+    let a = std::sync::Arc::clone(&api.alerts);
     stream_of(rx, move || a.screen_closed(&name), None)
 }
 
@@ -612,7 +608,7 @@ fn firmware_boards(api: &Api, rows: &[Value]) -> Vec<Value> {
 pub fn panels_frame(api: &Api) -> Value {
     let rows = api.panels.listing();
     let boards = firmware_boards(api, &rows);
-    let default = boards.iter().find(|b| b["board"] == firmware::DEFAULT_BOARD).map(|b| b["firmware"].clone()).unwrap_or(Value::Null);
+    let default = boards.iter().find(|b| b["board"] == firmware::DEFAULT_BOARD).map_or(Value::Null, |b| b["firmware"].clone());
     json!({"type": "panels", "panels": rows, "limit": panels::MAX_PANELS, "offline_after_s": panels::OFFLINE_AFTER_S, "boards": boards, "firmware": default})
 }
 
@@ -675,7 +671,7 @@ async fn upload(api: &Api, conn: Ext, req: Request, kind: Kind, limit: usize, ac
     };
     let raw = read_limited(req, limit).await?;
     let filename = q.get("filename").unwrap_or("").to_owned();
-    let (fw, now) = (api.fw.clone(), api.clock.epoch());
+    let (fw, now) = (std::sync::Arc::clone(&api.fw), api.clock.epoch());
     let done = tokio::task::spawn_blocking(move || fw.store(&raw, &filename, want, kind, now)).await.map_err(|_| detail(500, "The image could not be saved."))?;
     let info = done.map_err(|e| detail(400, &e))?;
     api.acc.record(&who, action, summary, "", None).await;
@@ -705,7 +701,7 @@ async fn admin_firmware_delete(State(api): State<Api>, conn: Ext, req: Request) 
         Ok(b) => b,
         Err(r) => return r,
     };
-    let (fw, b) = (api.fw.clone(), board.to_owned());
+    let (fw, b) = (std::sync::Arc::clone(&api.fw), board.to_owned());
     let had = tokio::task::spawn_blocking(move || fw.remove(&b, Kind::App)).await.unwrap_or(false);
     api.panels.firmware_changed(Some(board));
     api.acc.record(&who, "panels.firmware_delete", "Deleted the uploaded panel firmware", "", None).await;
@@ -783,7 +779,7 @@ async fn admin_flash_delete(State(api): State<Api>, conn: Ext, req: Request) -> 
         Ok(b) => b.to_owned(),
         Err(r) => return r,
     };
-    let fw = api.fw.clone();
+    let fw = std::sync::Arc::clone(&api.fw);
     let had = tokio::task::spawn_blocking(move || fw.remove(&board, Kind::Flash)).await.unwrap_or(false);
     api.acc.record(&who, "panels.flash_delete", "Deleted the board flash image", "", None).await;
     Json(json!({"ok": true, "removed": had})).into_response()
@@ -836,7 +832,7 @@ async fn admin_panel_update(State(api): State<Api>, Path(pid): Path<String>, con
         let followed = api.followed.get().map_or_else(Vec::new, |f| f());
         if let Some(st) = payload.get("service_type") {
             let text = if st.is_string() { st.as_str().unwrap_or("").to_owned() } else { st.to_string() };
-            if !(st.is_null() || text.is_empty()) && !followed.contains(&text) {
+            if !(st.is_null() || text.is_empty() || followed.contains(&text)) {
                 return detail(400, "Relay does not follow that service type");
             }
             up.service_type = Some(st.clone());

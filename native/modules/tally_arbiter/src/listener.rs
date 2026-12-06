@@ -168,8 +168,7 @@ impl Listener {
             }
             let frame = match tokio::time::timeout(self.timing.poll, ws.next()).await {
                 Err(_) => continue,
-                Ok(None) => return Err(CLOSED),
-                Ok(Some(Err(_))) => return Err(CLOSED),
+                Ok(None | Some(Err(_))) => return Err(CLOSED),
                 Ok(Some(Ok(frame))) => frame,
             };
             let text = match frame {

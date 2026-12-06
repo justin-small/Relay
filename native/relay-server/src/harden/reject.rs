@@ -88,7 +88,7 @@ impl Rejections {
         let path: String = path.split('?').next().unwrap_or("").chars().take(PATH_MAX).collect();
         tracing::warn!(kind = why.name(), peer, path = %path, "request refused");
         {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *inner.counts.entry(why).or_insert(0) += 1;
             if inner.recent.len() >= KEEP {
                 inner.recent.pop_front();
@@ -99,7 +99,7 @@ impl Rejections {
     }
 
     pub fn count(&self, why: Why) -> u64 {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).counts.get(&why).copied().unwrap_or(0)
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).counts.get(&why).copied().unwrap_or(0)
     }
 
     pub fn total(&self) -> u64 {
@@ -113,7 +113,7 @@ impl Rejections {
 
     /// The counters and the newest `limit` entries, newest first.
     pub fn describe(&self, limit: usize) -> Value {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let counts: Vec<Value> = Why::ALL.iter().map(|w| json!({"kind": w.name(), "label": w.label(), "count": inner.counts.get(w).copied().unwrap_or(0)})).collect();
         let recent: Vec<Value> = inner
             .recent

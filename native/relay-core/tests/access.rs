@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What modules get from `Host` (#662): a gated route refuses until the server hands over its accounts and then asks them for
 //! the named permission, and settings read and save through the store.
 

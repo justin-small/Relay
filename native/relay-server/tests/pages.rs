@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Pages and static files (#654): every template renders as recorded.
 //!
 //! `tests/pages/*.json` hold a template's name, a context and the HTML that comes out (first recorded from the Python
@@ -25,7 +26,7 @@ fn captured() -> Vec<(String, Value)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
     let mut out: Vec<(String, Value)> = fs::read_dir(dir)
         .expect("tests/pages is there")
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .map(|e| (e.file_name().to_string_lossy().into_owned(), serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap()))
         .collect();
@@ -41,7 +42,7 @@ fn without_versions(html: &str) -> String {
     while let Some(at) = rest.find("?v=") {
         out.push_str(&rest[..at + 3]);
         rest = &rest[at + 3..];
-        let hex = rest.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+        let hex = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
         out.push('V');
         rest = &rest[hex..];
     }

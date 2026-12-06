@@ -5,7 +5,6 @@
 //! multiviews, analysis, the router, test patterns, page outputs, the Bridge, the bus input and output, and the hooks and board widgets other
 //! modules use. `docs/rust-server.md` says what each needs of core and what is left.
 
-#![allow(clippy::result_large_err)]
 
 pub mod bridge;
 pub mod hooks;
@@ -163,7 +162,7 @@ impl Module for Ndi {
             }))));
             let (defs, data) = (Arc::downgrade(&service), Arc::downgrade(&service));
             host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::BOARD_WIDGETS, MANIFEST.id), Arc::new(relay_core::caps::BoardWidgets {
-                definitions: Box::new(move || defs.upgrade().map(|s| widgets::definitions(&s.sources())).unwrap_or_default()),
+                definitions: Box::new(move || defs.upgrade().map_or_default(|s| widgets::definitions(&s.sources()))),
                 data: Box::new(move |items: &[Value]| data.upgrade().map_or(Value::Null, |s| s.board_data(items))),
             }));
             let started = service.start();

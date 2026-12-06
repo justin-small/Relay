@@ -15,7 +15,7 @@ pub fn default_style() -> Value {
 
 /// Plain text on one line: whitespace squeezed, cut to `limit`, `""` for anything that is not a string.
 pub fn text(value: &Value, limit: usize) -> String {
-    value.as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(limit).collect()).unwrap_or_default()
+    value.as_str().map_or_default(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(limit).collect())
 }
 
 pub fn text_str(value: &str, limit: usize) -> String {

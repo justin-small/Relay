@@ -56,7 +56,7 @@ proptest::proptest! {
         proptest::prop_assert!(mqtt::valid_topic(&topic) && mqtt::valid_filter(&topic));
         proptest::prop_assert!(mqtt::topic_matches(&topic, &topic));
         proptest::prop_assert!(mqtt::topic_matches("#", &topic));
-        let mut one = parts.clone();
+        let mut one = parts;
         let at = at % one.len();
         one[at] = "+".to_owned();
         proptest::prop_assert!(mqtt::topic_matches(&one.join("/"), &topic));

@@ -101,7 +101,7 @@ impl Service {
             "host": s["host"], "port": s["port"], "configured": s["host"] != json!(""),
             "connected": connected,
             "error": l.as_ref().map_or("", |l| l.error()),
-            "cameras": if connected { l.map(|l| l.cameras()).unwrap_or_default() } else { Vec::new() },
+            "cameras": if connected { l.map_or_default(|l| l.cameras()) } else { Vec::new() },
         })
     }
 

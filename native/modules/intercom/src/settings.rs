@@ -44,7 +44,7 @@ pub fn defaults() -> Value {
 }
 
 fn text(v: &Value, limit: usize) -> String {
-    v.as_str().map(|s| s.trim().chars().take(limit).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|s| s.trim().chars().take(limit).collect())
 }
 
 pub fn clean(raw: &Value) -> Value {

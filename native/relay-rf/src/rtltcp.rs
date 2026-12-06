@@ -30,7 +30,7 @@ impl Client {
         if &h[..4] != b"RTL0" {
             return Err("not an rtl_tcp server".into());
         }
-        let tuner = u32::from_be_bytes(h[4..8].try_into().unwrap());
+        let tuner = u32::from_be_bytes([h[4], h[5], h[6], h[7]]);
         let mut c = Client { s, rate, tuner };
         c.cmd(CMD_RATE, rate)?;
         Ok(c)
@@ -107,7 +107,7 @@ pub fn serve_one<S: Tunable>(l: &TcpListener, src: &mut S, stop: &AtomicBool) ->
     std::thread::spawn(move || {
         let mut m = [0u8; 5];
         while rd.read_exact(&mut m).is_ok() {
-            if tx.send((m[0], u32::from_be_bytes(m[1..].try_into().unwrap()))).is_err() {
+            if tx.send((m[0], u32::from_be_bytes([m[1], m[2], m[3], m[4]]))).is_err() {
                 break;
             }
         }
@@ -121,12 +121,12 @@ pub fn serve_one<S: Tunable>(l: &TcpListener, src: &mut S, stop: &AtomicBool) ->
                 CMD_RATE => src.set_rate(p)?,
                 CMD_GAIN_MODE => {
                     manual = p == 1;
-                    src.set_gain(manual, gain)?
+                    src.set_gain(manual, gain)?;
                 }
                 CMD_GAIN => {
                     gain = p as i32;
                     if manual {
-                        src.set_gain(true, gain)?
+                        src.set_gain(true, gain)?;
                     }
                 }
                 CMD_PPM => src.set_ppm(p as i32)?,
@@ -158,7 +158,7 @@ mod tests {
             Ok(())
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
-            let raw = dsp::synth(self.rate, &[(521_000_000.0 - self.center as f64, 0.5)], buf.len() / 2, 0.01);
+            let raw = dsp::synth(self.rate, &[(521_000_000.0 - f64::from(self.center), 0.5)], buf.len() / 2, 0.01);
             buf.copy_from_slice(&raw);
             Ok(buf.len())
         }
@@ -186,7 +186,7 @@ mod tests {
         let addr = l.local_addr().unwrap().to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let ppm = Arc::new(Mutex::new(0));
-        let (st, pp) = (stop.clone(), ppm.clone());
+        let (st, pp) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&ppm));
         let h = std::thread::spawn(move || {
             let mut src = Synth { center: 0, rate: 0, ppm: pp };
             serve_one(&l, &mut src, &st)

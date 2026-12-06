@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Wireless mics (`tests/test_wireless_mics.py` ported): Shure framing and state, a receiver against a fake Shure receiver on loopback, settings, warnings, positions
 //! and the admin routes with the module on and off.
 //!
@@ -306,9 +307,9 @@ struct Rig {
 
 async fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let church = Arc::new(Church::default());
     *church.0.lock().unwrap() = vec![
         DirItem { reference: "team:pco:7".into(), name: "Band".into(), parent: String::new(), team: String::new(), missing: false },
@@ -329,7 +330,7 @@ async fn rig() -> Rig {
             self.0.item(r)
         }
     }
-    host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Shared(church.clone())))));
+    host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Shared(std::sync::Arc::clone(&church))))));
     let module = Arc::new(WirelessMics::new());
     Module::attach(&*module, &host);
     Rig { module, host, board, church, store }

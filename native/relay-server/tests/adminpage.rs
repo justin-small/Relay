@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The operator panel's page (#719) served by the Rust server: the gates of `_page_gate`, and the sidebar, tabs, scripts and
 //! styles of the modules that are on, for the user asking. Real database, real modules, the real `admin.html`.
 
@@ -214,7 +215,7 @@ fn the_view_is_cut_down_to_the_permissions_of_the_user() {
     assert_eq!(view.scripts, vec!["signage/signage.js", "signage/player.js"]);
     assert_eq!(view.styles, vec!["signage/signage.css"]);
     let none = |_: &str| false;
-    assert_eq!(s.registry.admin_view(&none), Default::default(), "no page, no entry, no script");
+    assert_eq!(s.registry.admin_view(&none), relay_core::registry::AdminView::default(), "no page, no entry, no script");
 }
 
 #[test]

@@ -114,7 +114,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         private::make_private_dir(dir)?;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex(4)));
     private::write_private(path, &tmp, text)?;
     private::restrict(path);
@@ -133,10 +133,7 @@ impl SecretBox {
     fn file_key(&self, create: bool) -> Option<[u8; 32]> {
         let path = self.dir.join(KEY_FILE);
         match std::fs::read_to_string(&path) {
-            Ok(text) => match b64d(text.trim()).and_then(|b| <[u8; 32]>::try_from(b).ok()) {
-                Some(key) => return Some(key),
-                None => tracing::warn!("secret store: {} does not hold a 32-byte key", path.display()),
-            },
+            Ok(text) => if let Some(key) = b64d(text.trim()).and_then(|b| <[u8; 32]>::try_from(b).ok()) { return Some(key) } else { tracing::warn!("secret store: {} does not hold a 32-byte key", path.display()) },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::warn!("secret store: could not read {}: {e}", path.display()),
         }
@@ -208,7 +205,7 @@ impl SecretBox {
             match self.keyring_key() {
                 Ok((key, label)) => {
                     primary = Some(key);
-                    location = label.to_owned();
+                    label.clone_into(&mut location);
                 }
                 Err(e) => tracing::warn!("secret store: the keyring could not be used ({e}); using the key file instead"),
             }
@@ -218,7 +215,7 @@ impl SecretBox {
         match primary {
             None => {
                 primary = self.file_key(true);
-                location = if self.store == Store::Keyring { "key file (the keyring could not be used)" } else { "key file" }.to_owned();
+                if self.store == Store::Keyring { "key file (the keyring could not be used)" } else { "key file" }.clone_into(&mut location);
             }
             Some(_) => {
                 // Values sealed while the keyring was down still open.
@@ -292,7 +289,7 @@ impl SecretBox {
     }
 
     fn warn(&self, purpose: &str, what: &str) {
-        let first = self.warned.lock().map(|mut w| w.insert(purpose.to_owned())).unwrap_or(true);
+        let first = self.warned.lock().map_or(true, |mut w| w.insert(purpose.to_owned()));
         if first {
             tracing::warn!("secret store: the stored {purpose} {what}; it is treated as not set");
         }

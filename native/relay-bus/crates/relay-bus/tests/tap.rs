@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Taps: non-realtime readers on a lane, with their own ring and an optional output rate.
 
 mod common;
@@ -20,7 +21,7 @@ fn a_24k_tap_gets_continuous_audio() {
     let mut all: Vec<f32> = Vec::new();
     let mut dropped = 0;
     for step in 1..=300 {
-        r.fake.run_until(step as f64 * 0.02); // 6 s of audio, read every 20 ms
+        r.fake.run_until(f64::from(step) * 0.02); // 6 s of audio, read every 20 ms
         let got = r.eng.read_tap(tap, 100_000, Duration::ZERO).unwrap();
         dropped += got.dropped;
         all.extend(got.samples);

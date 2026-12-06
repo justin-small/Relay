@@ -90,11 +90,10 @@ fn frame(samples: &[i16]) -> AudioFrame<'_> {
 pub fn ice_config(servers: &Value) -> RtcConfiguration {
     let list: Vec<IceServer> = servers
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+        .map_or_default(Vec::as_slice)
         .iter()
         .map(|s| IceServer {
-            urls: s["urls"].as_array().map(|u| u.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+            urls: s["urls"].as_array().map_or_default(|u| u.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect()),
             username: s["username"].as_str().unwrap_or("").to_owned(),
             password: s["credential"].as_str().unwrap_or("").to_owned(),
         })

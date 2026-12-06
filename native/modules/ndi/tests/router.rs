@@ -150,7 +150,7 @@ impl Routes for MemRoutes {
     fn salvos<'a>(&'a self, scope: &'a str) -> BoxFuture<'a, RouteResult<Vec<Value>>> {
         Box::pin(async move {
             Ok(self.salvos.lock().expect("lock").iter().filter(|s| s.2 == scope).map(|(id, name, _, rows)| {
-                json!({"id": id, "name": name, "routes": rows.iter().map(|(d, s)| json!({"destination": cref(*d), "source": s.map(cref).unwrap_or_default()})).collect::<Vec<_>>()})
+                json!({"id": id, "name": name, "routes": rows.iter().map(|(d, s)| json!({"destination": cref(*d), "source": s.map_or_default(cref)})).collect::<Vec<_>>()})
             }).collect())
         })
     }
@@ -207,7 +207,7 @@ impl Routes for MemRoutes {
             if !c[i].missing {
                 return Err(RouteError::Refused("That channel is still reported; only a missing one can be forgotten."));
             }
-            c[i].provider = "forgotten".to_owned();
+            "forgotten".clone_into(&mut c[i].provider);
             self.routes.lock().expect("lock").retain(|(d, s)| *d != i && *s != i);
             Ok(())
         })
@@ -285,7 +285,7 @@ async fn world() -> World {
     let told = Arc::new(Told::default());
     let settings = Arc::new(Mutex::new(json!({"router_outputs": []})));
     let running = Arc::new(AtomicBool::new(true));
-    let core: Arc<dyn Routes> = routes.clone();
+    let core: Arc<dyn Routes> = std::sync::Arc::clone(&routes) as _;
     let router = Router::new(Deps {
         routes: Arc::clone(&core),
         backend: Arc::new(FakeNdi(Arc::clone(&told))),

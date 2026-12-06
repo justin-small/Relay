@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The parts that need no network: `test_youtube.py`'s "settings: cleaned" and `test_youtube_schedule.py`'s pure sections (settings are cleaned, when services
 //! are, which broadcast an episode gets).
 

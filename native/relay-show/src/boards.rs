@@ -309,7 +309,7 @@ pub fn clean_props(raw: &Value, definition: Option<&Value>) -> Value {
             "number" => json!(number(&value, -1_000_000, 1_000_000, f["default"].as_i64().unwrap_or(0))),
             "area" => {
                 let max = f["max"].as_u64().unwrap_or(TEXT_MAX as u64) as usize;
-                let s: String = value.as_str().map(|s| s.chars().take(max).collect::<String>().trim().to_owned()).unwrap_or_default();
+                let s: String = value.as_str().map_or_default(|s| s.chars().take(max).collect::<String>().trim().to_owned());
                 let joined = s.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
                 json!(joined.chars().take(max).collect::<String>())
             }
@@ -335,7 +335,7 @@ pub fn clean_item(raw: &Value, cat: Option<&Map<String, Value>>) -> Option<Value
 
 fn clean_items(raw: &Value, cat: Option<&Map<String, Value>>, cols: i64, rows: i64, seen: &mut Vec<String>) -> Vec<Value> {
     let mut items = Vec::new();
-    for it in raw.as_array().map(Vec::as_slice).unwrap_or(&[]).iter().take(MAX_ITEMS) {
+    for it in raw.as_array().map_or(&[][..], Vec::as_slice).iter().take(MAX_ITEMS) {
         let Some(mut c) = clean_item(it, cat) else { continue };
         if seen.contains(&c["id"].as_str().unwrap_or("").to_owned()) {
             c["id"] = json!(token_hex(5));
@@ -463,7 +463,7 @@ pub fn find_item<'a>(board: &'a Value, item_id: &str) -> Option<&'a Value> {
 /// The stored boards (config load): bounded, with unique addresses; a board with no usable address is dropped.
 pub fn clean_list(raw: &Value) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    for b in raw.as_array().map(Vec::as_slice).unwrap_or(&[]).iter().take(MAX_BOARDS) {
+    for b in raw.as_array().map_or(&[][..], Vec::as_slice).iter().take(MAX_BOARDS) {
         let c = clean_board(b, None, None);
         if !c["id"].as_str().unwrap_or("").is_empty() && !out.iter().any(|o| o["id"] == c["id"]) {
             out.push(c);
@@ -519,7 +519,7 @@ pub fn show_label(board: &Value, show: &str, short: bool) -> String {
         return format!("Rotate {joined}, every {} s", rot["every"]);
     }
     let label = |n: usize, p: &Value| if short { p["name"].as_str().unwrap_or("").to_owned() } else { format!("{n} · {}", p["name"].as_str().unwrap_or("")) };
-    pages.iter().enumerate().find(|(_, p)| p["id"] == show).map(|(n, p)| label(n + 1, p)).unwrap_or_else(|| label(1, &pages[0]))
+    pages.iter().enumerate().find(|(_, p)| p["id"] == show).map_or_else(|| label(1, &pages[0]), |(n, p)| label(n + 1, p))
 }
 
 fn rotate_of(board: &Value) -> Value {

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Blackmagic wire formats and settings, with no network (`tests/test_blackmagic.py` and `tests/test_blackmagic_text.py` ported): ATEM packets and
 //! commands, the HyperDeck and Videohub text protocols read from bytes cut anywhere, the settings as Python cleaned them, and the mDNS answers real switchers
 //! sent.
@@ -208,7 +209,7 @@ fn feed_hub(w: &mut HubWire, f: &mut Flags, bytes: &[u8]) {
 #[test]
 fn videohub_reads_the_prelude_and_later_changes() {
     let (mut w, mut f) = (HubWire::new(), Flags::default());
-    let pre = prelude(&[(0, 0), (1, 1), (2, 2)].into_iter().collect(), &Default::default());
+    let pre = prelude(&[(0, 0), (1, 1), (2, 2)].into_iter().collect(), &std::collections::BTreeMap::default());
     feed_hub(&mut w, &mut f, &pre[..pre.len() - 20]);
     assert!(!f.connected, "not ready before the prelude ends");
     let mut w2 = HubWire::new();
@@ -236,9 +237,9 @@ fn videohub_reads_the_prelude_and_later_changes() {
 #[test]
 fn videohub_commands_are_blocks() {
     assert_eq!(videohub::route_text(&[(2, 0), (0, 1)].into_iter().collect()).unwrap(), "VIDEO OUTPUT ROUTING:\n0 1\n2 0\n\n");
-    assert!(videohub::route_text(&Default::default()).is_none());
+    assert!(videohub::route_text(&std::collections::BTreeMap::default()).is_none());
     assert_eq!(videohub::labels_text("input", &[(1, "A\nB".to_owned())].into_iter().collect()).unwrap(), "INPUT LABELS:\n1 A B\n\n");
-    assert!(videohub::labels_text("output", &Default::default()).is_none());
+    assert!(videohub::labels_text("output", &std::collections::BTreeMap::default()).is_none());
     assert_eq!(videohub::lock_text(3, true), "VIDEO OUTPUT LOCKS:\n3 O\n\n");
     assert_eq!(videohub::lock_text(3, false), "VIDEO OUTPUT LOCKS:\n3 U\n\n");
 }

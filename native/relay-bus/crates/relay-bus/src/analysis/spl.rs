@@ -174,7 +174,7 @@ impl SplAnalyzer {
     }
 
     pub fn feed(&mut self, block: &[f32]) {
-        self.pending.extend(block.iter().map(|&x| x as f64));
+        self.pending.extend(block.iter().map(|&x| f64::from(x)));
         let mut used = 0;
         while self.pending.len() - used >= HOP {
             let hop: Vec<f64> = self.pending[used..used + HOP].to_vec();

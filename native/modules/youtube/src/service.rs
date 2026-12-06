@@ -201,7 +201,7 @@ impl Service {
                 s.problem.clear();
             }
             // A fixed sentence of our own: the exception's text never reaches a page (CodeQL stack-trace exposure).
-            Err(Fail::Problem(_)) => lock(&self.state).problem = UNREACHABLE.to_owned(),
+            Err(Fail::Problem(_)) => UNREACHABLE.clone_into(&mut lock(&self.state).problem),
         }
         self.publish();
     }
@@ -251,18 +251,18 @@ impl Service {
         if status == 401 {
             drop(s);
             self.account.refused();
-            lock(&self.state).problem = "YouTube refused Relay's sign-in. Relay will try again.".to_owned();
+            "YouTube refused Relay's sign-in. Relay will try again.".clone_into(&mut lock(&self.state).problem);
         } else if status == 403 && has_any(&why, &["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"]) {
             s.quota_until = quota_reset(at);
-            s.problem = "YouTube's daily allowance for Relay is used up. Live status comes back after midnight Pacific time.".to_owned();
+            "YouTube's daily allowance for Relay is used up. Live status comes back after midnight Pacific time.".clone_into(&mut s.problem);
         } else if status == 403 && has_any(&why, &["insufficientPermissions"]) {
-            s.problem = "YouTube did not give Relay permission to read the channel. Press Connect again.".to_owned();
+            "YouTube did not give Relay permission to read the channel. Press Connect again.".clone_into(&mut s.problem);
         } else if status == 403 && has_any(&why, &["liveStreamingNotEnabled", "forbidden"]) {
             s.broadcasts.clear();
-            s.problem = "This channel cannot go live yet (live streaming is not switched on in YouTube Studio).".to_owned();
+            "This channel cannot go live yet (live streaming is not switched on in YouTube Studio).".clone_into(&mut s.problem);
         } else {
             tracing::warn!("youtube: liveBroadcasts answered HTTP {status} {:?}", why.iter().take(3).collect::<Vec<_>>());
-            s.problem = "YouTube did not answer as expected. Relay will try again.".to_owned();
+            "YouTube did not answer as expected. Relay will try again.".clone_into(&mut s.problem);
         }
     }
 

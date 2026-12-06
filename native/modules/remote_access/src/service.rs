@@ -21,7 +21,7 @@ use crate::tunnel::{State, Tunnel};
 
 pub const KEY: &str = "remote_access";
 /// Relay's cloud releases an address that hasn't checked in for 90 days, so a box left running checks in this often.
-pub const CHECK_IN_EVERY: Duration = Duration::from_secs(12 * 3600);
+pub const CHECK_IN_EVERY: Duration = Duration::from_hours(12);
 
 fn text(settings: &Value, key: &str) -> String {
     settings.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
@@ -100,12 +100,12 @@ impl Service {
     }
 
     pub fn cloud_error(&self) -> String {
-        self.cloud_error.lock().map(|e| e.clone()).unwrap_or_default()
+        self.cloud_error.lock().map_or_default(|e| e.clone())
     }
 
     fn set_error(&self, kind: &str) {
         if let Ok(mut e) = self.cloud_error.lock() {
-            *e = kind.to_owned();
+            kind.clone_into(&mut e);
         }
     }
 

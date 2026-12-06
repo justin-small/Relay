@@ -7,7 +7,6 @@
 //! stream of audio seconds, shown next to the main feed's.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "talkback";
 

@@ -71,7 +71,7 @@ fn presence_makes_joins_roams_and_leaves() {
     pr.update(std::slice::from_ref(&a), 150.0, 300.0);
     assert_eq!(kinds(pr.update(std::slice::from_ref(&a), 460.0, 300.0)), ["leave"], "gone past the grace: a leave");
     let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = heard.clone();
+    let sink = std::sync::Arc::clone(&heard);
     let id = pr.listen(move |e| sink.lock().unwrap().push(e["mac"].as_str().unwrap().to_owned()));
     pr.update(&[a.clone(), json!({"mac": CAM})], 500.0, 300.0);
     pr.unlisten(id);
@@ -89,7 +89,7 @@ fn the_controllers_answers_become_what_the_page_shows() {
     assert_eq!((&net["status"], &net["latency_ms"], &net["drops"], &net["availability"], &net["down_bps"]), (&json!("ok"), &json!(21.0), &json!(2.0), &json!(99.5), &json!(2_000_000.0)), "internet now");
     assert_eq!(net["monitors"][0]["target"], json!("1.1.1.1"));
     let c = clients();
-    let g = readings::gear(&devices(), &c, &Default::default());
+    let g = readings::gear(&devices(), &c, &std::collections::BTreeMap::default());
     assert_eq!(g.iter().map(|x| x["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["gateway", "switch", "access point"], "gateway first, then switch, then AP");
     let sw = &g[1];
     assert_eq!(sw["update"], json!("2.1.7"), "firmware update");

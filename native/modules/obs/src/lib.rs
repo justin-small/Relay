@@ -7,7 +7,6 @@
 //! that the status view shows. Relay only ever talks out to the address the operator typed, through the `obs` traffic class's network port.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "obs";
 
@@ -53,7 +52,7 @@ const PAGES: &[AdminPage] = &[AdminPage {
     id: "obs",
     title: "OBS Studio",
     template: "obs.html",
-    icon: r##"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.5"/>"##,
+    icon: r#"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.5"/>"#,
     permission: "",
     tab_of: "",
 }];

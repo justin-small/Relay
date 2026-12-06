@@ -1,7 +1,7 @@
 //! A fake UniFi OS console over real HTTPS with a self-signed certificate (what `tests/test_unifi.py` ran in Python), answers shaped like a real UCG Max on
 //! Network 10.6.109 (values made up), and a rig that gives the module recording stand-ins for what core offers it (the settings store, the audit log, who may
 //! do what, the database), and a way to ask its routes the way the server does.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -368,9 +368,9 @@ pub fn quick() -> Tuning {
 
 pub async fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.expect("database");
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     let module = Arc::new(UniFi::new().with_tuning(quick()));

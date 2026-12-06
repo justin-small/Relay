@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Signal map (`tests/test_signalmap.py` ported): a pasted patch list read as typed, the join with Dante's live routing, the switch port a device is plugged into,
 //! a desk's show-file patch as patch text, and the routes with Dante off then on, who may use them and the audit trail. The database is a real SQLite one,
 //! and Dante, UniFi and the sound desk module are offered as the real modules offer them (`Host::provide`).
@@ -200,7 +201,7 @@ async fn rig() -> Rig {
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.expect("database");
     let host = Host::new(Shutdown::new()).with_store(Arc::new(Store(Mutex::new(HashMap::new()))));
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let module = Arc::new(SignalMap::new());
     Module::attach(&*module, &host);
     migrate(&pool).await.expect("migrate");

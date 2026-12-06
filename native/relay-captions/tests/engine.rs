@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Start, Stop and the status pages read (`app/engine.py`, `app/stream.py`, `app/modules/captions/pipeline.py`), with the capture,
 //! the socket and the chat model played by the test.
 
@@ -190,11 +191,11 @@ fn rig(name: &str, cfg: Value, scripts: Vec<Vec<Value>>) -> Rig {
     let room = Arc::new(Room::default());
     let cap = Captions::new(Parts {
         hub: Arc::clone(&hub),
-        settings: mem.clone(),
-        capture: mic.clone(),
-        chat: model.clone(),
-        connect: socket.clone(),
-        outside: room.clone(),
+        settings: std::sync::Arc::clone(&mem) as _,
+        capture: std::sync::Arc::clone(&mic) as _,
+        chat: std::sync::Arc::clone(&model) as _,
+        connect: std::sync::Arc::clone(&socket) as _,
+        outside: std::sync::Arc::clone(&room) as _,
         backends: Backends::builtin(),
         recorder: Recorder::default(),
     });

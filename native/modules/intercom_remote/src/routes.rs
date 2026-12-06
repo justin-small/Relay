@@ -81,7 +81,6 @@ struct Ctx {
 }
 
 impl Ctx {
-    #[allow(clippy::result_large_err)] // the response is the error
     fn on(&self) -> Result<Arc<Running>, Response> {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner).clone();
         running.ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "The remote intercom is starting."))
@@ -109,7 +108,7 @@ async fn page(kind: &'static str, text: &'static str) -> Response {
 /// The address a request came from, behind the tunnel the one Cloudflare names.
 fn client(parts: &Parts) -> String {
     let named = parts.headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
-    named.map_or_else(|| parts.extensions.get::<Peer>().map(|p| p.0.to_string()).unwrap_or_default(), str::to_owned)
+    named.map_or_else(|| parts.extensions.get::<Peer>().map_or_default(|p| p.0.to_string()), str::to_owned)
 }
 
 async fn sign_in(State(c): State<Ctx>, parts: Parts, raw: Bytes) -> Response {
@@ -153,7 +152,7 @@ async fn socket(State(c): State<Ctx>, parts: Parts, ws: WebSocketUpgrade) -> Res
     };
     let Some(intercom) = c.host.using::<IntercomCap>(INTERCOM) else { return error(StatusCode::SERVICE_UNAVAILABLE, "The intercom is off.") };
     let ip = client(&parts);
-    ws.on_upgrade(move |socket| intercom.0.serve(socket, ip, running.hooks.clone()))
+    ws.on_upgrade(move |socket| intercom.0.serve(socket, ip, std::sync::Arc::clone(&running.hooks) as _))
 }
 
 /// The main bus's lanes, by number and name.

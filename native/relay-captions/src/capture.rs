@@ -201,7 +201,7 @@ impl Pump {
             self.clip_until = now + CLIP_HOLD_S;
         }
         self.peak = f64::from(peak);
-        let elapsed = if self.peak_ts != 0.0 { now - self.peak_ts } else { 0.0 };
+        let elapsed = if self.peak_ts == 0.0 { 0.0 } else { now - self.peak_ts };
         self.peak_ts = now;
         let mut decayed = self.peak_hold;
         if elapsed > 0.0 {
@@ -238,7 +238,7 @@ pub struct Consumers {
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Consumers {

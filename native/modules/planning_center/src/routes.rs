@@ -2,7 +2,6 @@
 //! panels' Next / Previous / Take control / Release presses. Mounted by the registry, so every one answers 404 while the module is off.
 
 // axum's `Response` is the error half of every helper (the answer to send instead): the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -320,7 +319,7 @@ pub fn rundown_now(c: &Ctx, st: &str, want: &str) -> Value {
     let settings = c.follower.settings();
     let (msg, draws) = rundown::build(&tr, &settings, at, &c.follower.zone(), want, &mut rundown::rng());
     if draws != settings["rundown"]["draws"] {
-        let mut next = settings.clone();
+        let mut next = settings;
         next["rundown"]["draws"] = draws;
         let _ = c.host.replace_settings(KEY, &next);
     }
@@ -384,7 +383,7 @@ fn settings_view(c: &Ctx) -> Value {
                             .flatten()
                             .map(|r| {
                                 let got = cx.channels.and_then(|x| x.by_ref(&plan::text(r)));
-                                json!({"ref": r, "name": got.as_ref().map(|g| g.shown.clone()).unwrap_or_default(), "missing": got.as_ref().is_none_or(|g| g.missing)})
+                                json!({"ref": r, "name": got.as_ref().map_or_default(|g| g.shown.clone()), "missing": got.as_ref().is_none_or(|g| g.missing)})
                             })
                             .collect(),
                     );
@@ -451,7 +450,7 @@ async fn rundown_settings(State(c): State<Ctx>, req: Request) -> Response {
         let r = v.as_str().unwrap_or("");
         let listed = with_cx(&c.host, |cx| cx.directory.is_some_and(|d| d.knows(r)));
         let kind_ok = relay_core::caps::parse_item(r).is_some_and(|(k, p, _)| k == "position" && p == relay_core::caps::PCO);
-        if !r.is_empty() && !(listed && kind_ok) {
+        if !(r.is_empty() || listed && kind_ok) {
             return error(400, "Pick a position Planning Center lists.");
         }
         rs["leader_position_ref"] = json!(r);

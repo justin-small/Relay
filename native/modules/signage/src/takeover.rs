@@ -209,7 +209,7 @@ impl Store {
 
     // ------------------------------------------------------------------ alerts as a banner
     fn active_alerts(&self) -> Vec<Value> {
-        self.host.using::<AlertsCap>(ALERTS).map(|a| (a.0)()).unwrap_or_default()
+        self.host.using::<AlertsCap>(ALERTS).map_or_default(|a| (a.0)())
     }
 
     pub fn alert_wanted(screen: &Value, settings: &Value) -> bool {

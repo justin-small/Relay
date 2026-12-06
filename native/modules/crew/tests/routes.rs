@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Crew's routes on a real database and the real trait: the settings page, people and roles, check-in and devices, with the module on and off.
 //! The caller is named by a header (`x-user`, `x-perms`) because the accounts live in the server, not in this crate.
 
@@ -147,8 +148,8 @@ async fn rig() -> Rig {
     }
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
     let accounts = Arc::new(Accounts { notes: Mutex::new(Vec::new()), searches: Mutex::new(Vec::new()), renames: Mutex::new(Vec::new()) });
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
-    host.set_authorizer(accounts.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
+    host.set_authorizer(std::sync::Arc::clone(&accounts) as _);
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(Vault))));
     let posted: Posted = Arc::default();
@@ -160,7 +161,7 @@ async fn rig() -> Rig {
         let code = answer.load(std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { Ok(code) })
     });
-    let module = Arc::new(relay_module_crew::Crew::new().with_sender(sender.clone()));
+    let module = Arc::new(relay_module_crew::Crew::new().with_sender(std::sync::Arc::clone(&sender)));
     module.attach(&host);
     module.start(host.clone(), json!({})).await.expect("start");
     Rig { sender, posted, status, host, module, pool, accounts, store }
@@ -1300,7 +1301,7 @@ async fn the_booth_off_screen_and_the_no_sound_walk() {
     assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", "crew.nosound", None).await.1["detail"], "The sound check is not available right now.");
 
     let engine = Arc::new(Engine(Mutex::new(Some(json!({"running": true, "nosound": {"verdict": "unknown", "steps": [{"id": "source"}]}})))));
-    r.host.provide("core", CAPTURE, Arc::new(CaptureCap(engine.clone())));
+    r.host.provide("core", CAPTURE, Arc::new(CaptureCap(std::sync::Arc::clone(&engine) as _)));
     assert_eq!(r.as_user(Method::GET, "/crew/api/today", "2", MEMBER, None).await.1["running"], true);
     assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", "crew.nosound", None).await.1, json!({"verdict": "unknown", "steps": [{"id": "source"}]}));
     assert_eq!(r.as_user(Method::GET, "/crew/api/nosound", "2", MEMBER, None).await.0, StatusCode::FORBIDDEN, "it takes crew.nosound");

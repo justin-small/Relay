@@ -1,0 +1,10 @@
+# Settings for the lint set in Cargo.toml's [workspace.lints].
+
+# A panic is the assertion in a test. This covers #[test] functions only: a test file with helpers of its own
+# allows unwrap_used at its top.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+
+# result_large_err stays on, but an axum Response (128 bytes) is an ordinary error value here.
+large-error-threshold = 256

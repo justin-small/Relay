@@ -60,9 +60,9 @@ impl RouteProvider for Screen {
 async fn setup() -> (CoreRoutes, Arc<Screen>, Auth) {
     let (auth, _) = database().await;
     let channels = Channels::new(auth.pool().clone());
-    let core = CoreRoutes { routing: Routing::new(channels.clone(), auth.pool().clone()), channels };
+    let core = CoreRoutes { routing: Routing::new(std::sync::Arc::clone(&channels), auth.pool().clone()), channels };
     let screen = Arc::new(Screen::default());
-    core.register("demo", screen.clone());
+    core.register("demo", std::sync::Arc::clone(&screen) as _);
     core.report(
         "demo",
         vec![

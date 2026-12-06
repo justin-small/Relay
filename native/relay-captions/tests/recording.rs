@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The recorder's run layout and the exports derived from it.
 
 use std::io::Read;

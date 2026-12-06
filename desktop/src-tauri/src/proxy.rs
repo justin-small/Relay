@@ -43,7 +43,7 @@ pub type ShellRoutes = Arc<dyn Fn(&str, &str, Option<&str>) -> (u16, &'static st
 
 /// Upper-case hex with no separators, so `AB:CD`, `abcd` and `AB CD` compare equal.
 pub fn normalise(fingerprint: &str) -> String {
-    fingerprint.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_uppercase()
+    fingerprint.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_uppercase()
 }
 
 pub fn fingerprint_of(cert: &[u8]) -> String {
@@ -73,7 +73,7 @@ impl ServerCertVerifier for PinVerifier {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        let pinned = normalise(&self.pins.fingerprint.read().unwrap());
+        let pinned = normalise(&self.pins.fingerprint.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         if !pinned.is_empty() && fingerprint_of(end_entity.as_ref()) == pinned {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
@@ -161,9 +161,9 @@ async fn forward(
     // Taken before the request is split up: it resolves once the 101 below has gone to the webview.
     let upgrade = wants_websocket(&req).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
-    let path = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let path = parts.uri.path_and_query().map_or("/", tauri::http::uri::PathAndQuery::as_str);
     let mut out = client.request(parts.method.clone(), format!("https://127.0.0.1:{admin}{path}"));
-    for (name, value) in parts.headers.iter() {
+    for (name, value) in &parts.headers {
         if !HOP_BY_HOP.contains(&name.as_str()) {
             out = out.header(name, value);
         }
@@ -180,7 +180,7 @@ async fn forward(
         Err(_) => return Ok(error_page(StatusCode::BAD_GATEWAY, "Relay's panel could not be reached, or its certificate did not match.")),
     };
     let mut builder = Response::builder().status(resp.status());
-    for (name, value) in resp.headers().iter() {
+    for (name, value) in resp.headers() {
         if HOP_BY_HOP.contains(&name.as_str()) {
             continue;
         }
@@ -215,13 +215,13 @@ async fn forward(
 pub async fn start(pins: Arc<Pins>, shell: ShellRoutes) -> std::io::Result<u16> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let port = listener.local_addr()?.port();
-    let client = client(pins.clone());
+    let client = client(std::sync::Arc::clone(&pins));
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };
-            let (pins, client, shell) = (pins.clone(), client.clone(), shell.clone());
+            let (pins, client, shell) = (std::sync::Arc::clone(&pins), client.clone(), std::sync::Arc::clone(&shell));
             tokio::spawn(async move {
-                let svc = service_fn(move |req| forward(req, port, pins.clone(), client.clone(), shell.clone()));
+                let svc = service_fn(move |req| forward(req, port, std::sync::Arc::clone(&pins), client.clone(), std::sync::Arc::clone(&shell)));
                 let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc).with_upgrades().await;
             });
         }
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn only_the_pinned_certificate_is_accepted() {
         let pins = Arc::new(Pins::default());
-        let verifier = PinVerifier::new(pins.clone());
+        let verifier = PinVerifier::new(std::sync::Arc::clone(&pins));
         let cert = CertificateDer::from(vec![1u8, 2, 3, 4]);
         let name = ServerName::try_from("127.0.0.1").unwrap();
         let check = |v: &PinVerifier| v.verify_server_cert(&cert, &[], &name, &[], UnixTime::now());
@@ -294,7 +294,6 @@ mod tests {
                 tokio::spawn(async move {
                     let Ok(tls) = acceptor.accept(stream).await else { return };
                     let mut asked = String::new();
-                    #[allow(clippy::result_large_err)] // the callback's signature is tungstenite's
                     let note = |req: &WsRequest, resp: WsResponse| -> Result<WsResponse, ErrorResponse> {
                         let h = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("-").to_string();
                         asked = format!("{} {} {} {}", h("host"), h("origin"), req.uri(), h("cookie"));

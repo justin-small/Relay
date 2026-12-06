@@ -27,7 +27,7 @@ pub const DEFAULT_STYLE: Style = Style { shape: "rounded", bg: "#18181b", fg: "#
 
 /// Plain text on one line: whitespace squeezed, cut to `limit` characters, `""` for anything that is not a string.
 pub fn text(value: &Value, limit: usize) -> String {
-    value.as_str().map(|s| squeeze(s).chars().take(limit).collect()).unwrap_or_default()
+    value.as_str().map_or_default(|s| squeeze(s).chars().take(limit).collect())
 }
 
 fn is_color(s: &str) -> bool {
@@ -95,15 +95,12 @@ pub fn place(items: Vec<Map<String, Value>>, cols: i64, rows: i64) -> Vec<Map<St
         let mut x = number(it.get("x").unwrap_or(&null), 0, cols - w, 0);
         let mut y = number(it.get("y").unwrap_or(&null), 0, rows - h, 0);
         if !free(&taken, x, y, w, h) {
-            let spot = match first_free(&taken, cols, rows, w, h) {
-                Some(s) => s,
-                None => {
-                    w = 1;
-                    h = 1;
-                    match first_free(&taken, cols, rows, 1, 1) {
-                        Some(s) => s,
-                        None => continue,
-                    }
+            let spot = if let Some(s) = first_free(&taken, cols, rows, w, h) { s } else {
+                w = 1;
+                h = 1;
+                match first_free(&taken, cols, rows, 1, 1) {
+                    Some(s) => s,
+                    None => continue,
                 }
             };
             (x, y) = spot;

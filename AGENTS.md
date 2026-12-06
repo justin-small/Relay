@@ -124,7 +124,13 @@ Every change under `native/` keeps its tests current and uses the Rust tools, no
   `cargo public-api -p <crate>` (and `cargo semver-checks` once a crate is published) when you change a `pub` item.
 - **On demand.** `cargo expand` (macro output), `cargo bloat --release` (what makes the binary big), `cargo flamegraph`
   (where the time goes), `cargo hack check --each-feature` (once a crate has feature flags).
-- **Clippy.** `cargo clippy --locked --all-targets --workspace -- -D warnings`, as in "Run the whole suite".
+- **Clippy.** `cargo clippy --locked --all-targets --workspace -- -D warnings`, as in "Run the whole suite". One lint set
+  covers all the Rust: `[workspace.lints]` in `native/Cargo.toml` (`all` and `pedantic`, plus `unwrap_used`, the unsafe
+  and clone lints, and `allow_attributes_without_reason`) with its settings in `native/clippy.toml`. A new crate adds
+  `[lints] workspace = true`. Do not add a lint table of your own; allow a lint for one item with `#[allow(..., reason =
+  "...")]`, and add a workspace-wide allow only with a comment saying why. `desktop/src-tauri` is a workspace of its own and
+  keeps a copy of the table and of `clippy.toml`; `tests/test_clippy_lints.py` fails when the copies drift. Run
+  `cargo clippy --locked --all-targets` there too when you change it.
 
 CI runs `cargo test`, clippy, cargo-audit and cargo-deny. Locally, `tests/run_all.py` runs clippy and `tests/run_security.py`
 runs cargo-deny; everything else here is run by

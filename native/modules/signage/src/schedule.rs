@@ -69,7 +69,7 @@ pub fn clean_slot(raw: &Value) -> Result<Map<String, Value>, Refused> {
     }
     let (start_date, end_date) = (text_of(raw.get("start_date")), text_of(raw.get("end_date")));
     for d in [&start_date, &end_date] {
-        if !d.is_empty() && !(d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })) {
+        if !(d.is_empty() || d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })) {
             return Err("Dates are written YYYY-MM-DD.");
         }
         if !d.is_empty() && !date_ok(d) {
@@ -95,7 +95,7 @@ pub fn clean_slot(raw: &Value) -> Result<Map<String, Value>, Refused> {
         return Err("The start and end time must differ.");
     }
     let mut days: Vec<i64> = Vec::new();
-    for d in raw.get("days").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+    for d in raw.get("days").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
         match d {
             Value::Number(n) if n.as_i64().is_some_and(|d| (0..=6).contains(&d)) => {
                 let d = n.as_i64().unwrap_or(0);
@@ -159,7 +159,7 @@ pub fn matching<'a>(slots: &'a [Value], screen: &Value, date: Date, minute: i64,
     for s in slots {
         let Some(level) = level(s, screen) else { continue };
         let Some(began) = occurrence_start(s, date, minute, open_ref) else { continue };
-        found.push(((level, if is_range(s) { 0 } else { 1 }, -began, s["id"].as_i64().unwrap_or(0)), s));
+        found.push(((level, i64::from(!is_range(s)), -began, s["id"].as_i64().unwrap_or(0)), s));
     }
     found.sort_by_key(|p| p.0);
     found.into_iter().map(|(_, s)| s).collect()

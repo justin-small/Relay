@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Audio Mixers against fake desks on localhost (`test_audio_mixers.py`'s live part): each driver following its desk and sending commands, the desks as core
 //! channels, a rename from the Network page reaching the desk, sends as core routes, the watchdog's notification, the Planning Center name push, board widgets
 //! and a desk that goes away. The fakes speak what the published protocols say, over real sockets; no real desk.
@@ -143,7 +144,7 @@ async fn five() -> Five {
     }
     let r = rig(json!({"desks": [desk("av", "FOH", "avantis", fah.port), desk("cl", "Monitors", "cl5", fya.wire.port), desk("sq", "Youth", "sq5", fsq.wire.port), desk("x", "Chapel", "x32", fx.port)]}));
     r.start().await;
-    let s = r.service().clone();
+    let s = std::sync::Arc::clone(r.service());
     for id in ["av", "cl", "sq", "x"] {
         let d = s.desk(id).expect("desk");
         wait_for("every desk connects", || d.driver.connected()).await;
@@ -224,7 +225,7 @@ async fn sends_are_routes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_watchdog_notifies_once_per_difference() {
     let f = five().await;
-    let (s, x) = (f.r.service().clone(), f.r.service().desk("x").unwrap());
+    let (s, x) = (std::sync::Arc::clone(f.r.service()), f.r.service().desk("x").unwrap());
     f.r.crew_on();
     s.save(&json!({"watchdog": {"on": true, "user_id": 7, "names": true, "scene": true, "mutes": ["x:main1"]}})).expect("saved");
     f.fx.set("/main/st/mix/on", Arg::Int(1));
@@ -269,7 +270,7 @@ async fn the_watchdog_notifies_once_per_difference() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mic_names_come_from_planning_center() {
     let f = five().await;
-    let s = f.r.service().clone();
+    let s = std::sync::Arc::clone(f.r.service());
     assert_eq!(s.name_preview().await["problem"], json!("Turn on Planning Center to name channels from the plan."), "off without Planning Center");
     let in2 = f.r.routes.channel_ref("x:in2").expect("a channel");
     f.r.host.provide("planning_center", RUNDOWN_NOW, std::sync::Arc::new(RundownNow(Box::new(move |_t: &str, _w: &str| {
@@ -290,7 +291,7 @@ async fn mic_names_come_from_planning_center() {
 #[tokio::test(flavor = "multi_thread")]
 async fn boards_show_the_desk() {
     let f = five().await;
-    let s = f.r.service().clone();
+    let s = std::sync::Arc::clone(f.r.service());
     let x = s.desk("x").unwrap();
     assert_eq!(s.control("x", "name", Some("in1"), &json!("Pastor Mic")), "");
     wait_for("the name", || x.mirror.strip("in1").unwrap().name.as_deref() == Some("Pastor Mic")).await;
@@ -344,7 +345,7 @@ async fn boards_show_the_desk() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_desk_that_goes_away() {
     let f = five().await;
-    let s = f.r.service().clone();
+    let s = std::sync::Arc::clone(f.r.service());
     let av = s.desk("av").unwrap();
     f.fah.close();
     wait_for("it says so", || !av.driver.connected()).await;

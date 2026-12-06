@@ -96,7 +96,6 @@ fn plural(n: u64) -> &'static str {
 }
 
 /// Nearest-rank percentile; `None` for no values.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // a few hundred samples
 pub fn percentile(values: &[f64], p: f64) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -110,7 +109,7 @@ pub fn eval_livekit(state: State, detail: &str, fails: u32, counts: Option<(u64,
     let card = Card::new("livekit", "LiveKit", json!({"rooms": counts.map(|c| c.0), "participants": counts.map(|c| c.1), "failed_checks": fails}));
     let said = |fallback: &str| if detail.is_empty() { fallback.to_owned() } else { detail.to_owned() };
     match state {
-        State::Running if fails == 0 => card.is(Level::Ok, format!("Running{}", counts.map(|(r, p)| format!(": {r} rooms, {p} on")).unwrap_or_default())),
+        State::Running if fails == 0 => card.is(Level::Ok, format!("Running{}", counts.map_or_default(|(r, p)| format!(": {r} rooms, {p} on")))),
         State::Running => card.is(Level::Warn, format!("{fails} health check{} failed", plural(fails.into()))),
         State::Downloading | State::Starting | State::Restarting => card.is(Level::Warn, said("Starting")),
         State::Missing | State::Error => card.is(Level::Error, said("Not running")),
@@ -133,7 +132,7 @@ pub fn eval_app(t: &Value, lag_ms: Option<f64>, over_error_s: f64, rss_mb: Optio
     } else if let Some(rss) = rss_mb.filter(|r| *r > threshold(t, "rss_warn_mb")) {
         card.is(Level::Warn, format!("Using {rss:.0} MB of memory"))
     } else {
-        card.is(Level::Ok, format!("Loop {lag:.0} ms{}", rss_mb.map(|r| format!(", {r:.0} MB")).unwrap_or_default()))
+        card.is(Level::Ok, format!("Loop {lag:.0} ms{}", rss_mb.map_or_default(|r| format!(", {r:.0} MB"))))
     }
 }
 
@@ -285,7 +284,6 @@ impl LossTracker {
     }
 
     /// `(loss %, mean jitter ms)` over the window; `None` where there is not enough to say.
-    #[allow(clippy::cast_precision_loss)] // a handful of samples
     pub fn view(&self, device_id: i64, now: f64) -> (Option<f64>, Option<f64>) {
         let q: Vec<&Sample> = self.history.get(&device_id).into_iter().flatten().filter(|s| now - s.0 <= LOSS_WINDOW_S + EVERY_S).collect();
         let jitter: Vec<f64> = q.iter().filter_map(|s| s.3).collect();
@@ -304,7 +302,6 @@ impl LossTracker {
     }
 }
 
-#[allow(clippy::cast_precision_loss)] // memory sizes
 fn rss_mb() -> Option<f64> {
     memory_stats::memory_stats().map(|m| m.physical_mem as f64 / 1_048_576.0)
 }
@@ -314,7 +311,6 @@ fn open_files() -> Option<usize> {
 }
 
 /// `(write ms, WAL MB, hours since the last backup)`; no write time when the database cannot be written.
-#[allow(clippy::cast_precision_loss)] // file sizes and ages
 async fn probe_db(pool: &SqlitePool) -> (Option<f64>, Option<f64>, Option<f64>) {
     let file: Option<String> = sqlx::query_scalar("select file from pragma_database_list where name = 'main'").fetch_optional(pool).await.ok().flatten();
     let wal = file.filter(|f| !f.is_empty()).map(|f| std::fs::metadata(format!("{f}-wal")).map_or(0.0, |m| m.len() as f64 / 1_048_576.0));

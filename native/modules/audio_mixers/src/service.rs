@@ -81,7 +81,7 @@ impl Service {
             running: AtomicBool::new(false),
             watcher: Mutex::new(None),
             reloading: tokio::sync::Mutex::new(()),
-            me: me.clone(),
+            me: std::sync::Weak::clone(me),
         })
     }
 
@@ -148,7 +148,7 @@ impl Service {
             let mirror = Mirror::new(m);
             let driver = drivers::make(cfg.clone(), Arc::clone(&mirror), self.host.net().clone(), self.tuning.clone());
             let desk = Arc::new(Desk { cfg, raw: w.clone(), mirror, driver, st: Mutex::new(DeskState::default()) });
-            let me = self.me.clone();
+            let me = std::sync::Weak::clone(&self.me);
             desk.mirror.on_change(Arc::new(move |what: &str, _key: &str| {
                 if let Some(s) = me.upgrade() {
                     s.changed(what);
@@ -769,7 +769,7 @@ impl RouteProvider for Provider {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a helper that not every test uses")]
 fn unused() {
     let _ = has_strip;
 }

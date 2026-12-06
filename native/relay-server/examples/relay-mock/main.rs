@@ -3,7 +3,12 @@
 //!
 //!     cargo run -p relay-server --example relay-mock
 
-#![allow(dead_code, clippy::type_complexity)] // the included test fakes carry helpers only their tests use
+#![allow(
+    dead_code,
+    clippy::type_complexity,
+    clippy::wildcard_imports,
+    reason = "the included test fakes carry helpers only their tests use, and import with `use super::*` as in their tests"
+)]
 
 // The same fakes the modules' tests drive, so there is one copy of each protocol.
 #[path = "../../../modules/blackmagic/tests/fake/mod.rs"]

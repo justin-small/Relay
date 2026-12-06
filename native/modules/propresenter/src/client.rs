@@ -172,7 +172,7 @@ impl Client {
         let work = async {
             let tcp = self.net.connect_tcp(TRAFFIC, self.bare_host(), self.port, timeout).await.map_err(|e| self.refused(&e))?;
             let url = format!("/{}", path.trim_start_matches('/'));
-            let data = body.map(|b| serde_json::to_vec(b).unwrap_or_default()).unwrap_or_default();
+            let data = body.map_or_default(|b| serde_json::to_vec(b).unwrap_or_default());
             let mut req = Request::builder().method(method).uri(url).header("Host", self.authority()).header("Accept", "application/json").header("Connection", "close");
             if body.is_some() {
                 req = req.header("Content-Type", "application/json");

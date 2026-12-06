@@ -250,7 +250,7 @@ impl Media {
     pub fn prune_mirror(&self, current: &[String]) -> usize {
         let folder = self.mirror_dir();
         let Ok(entries) = fs::read_dir(&folder) else { return 0 };
-        let snapshots = fs::read_dir(&self.backups).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("relay-"))).unwrap_or(false);
+        let snapshots = fs::read_dir(&self.backups).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("relay-")));
         if snapshots {
             return 0;
         }
@@ -281,9 +281,9 @@ impl Media {
         let used: u64 = [self.media_dir(), self.thumbs_dir()]
             .iter()
             .filter_map(|d| fs::read_dir(d).ok())
-            .flat_map(|d| d.flatten())
+            .flat_map(std::iter::Iterator::flatten)
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
+            .filter_map(|e| e.metadata().ok().filter(std::fs::Metadata::is_file).map(|m| m.len()))
             .sum();
         (used, -1)
     }

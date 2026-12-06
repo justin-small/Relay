@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Tally Arbiter (`tests/test_tally_arbiter.py` ported): the Socket.IO frames, turning devices and bus states into cameras, the listener against a fake
 //! Tally Arbiter server over a real local WebSocket, publishing into the shared tally, and the admin routes with the module on and off. Nothing is replaced:
 //! the server is a real WebSocket server on loopback.
@@ -43,7 +44,7 @@ fn frames() {
     assert_eq!(decode(r#"42/n,["x",1]"#), Frame::Event("x".into(), vec![json!(1)]));
     assert_eq!(decode("42/n"), Frame::Other, "a namespace and nothing after it");
     assert_eq!(decode("42not json"), Frame::Other);
-    assert_eq!(decode(r#"42[1,2]"#), Frame::Other, "an event is named by text");
+    assert_eq!(decode(r"42[1,2]"), Frame::Other, "an event is named by text");
     assert_eq!(decode(""), Frame::Other);
 }
 
@@ -250,11 +251,11 @@ fn fast() -> Timing {
 
 fn rig(timing: Timing) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let screens = Arc::new(Screens::default());
-    host.provide("core", TALLY, Arc::new(TallyCap(screens.clone())));
+    host.provide("core", TALLY, Arc::new(TallyCap(std::sync::Arc::clone(&screens) as _)));
     let module = Arc::new(TallyArbiter::new().with_timing(timing));
     module.attach(&host);
     Rig { module, host, store, screens, board }

@@ -82,12 +82,12 @@ pub fn resample(planar: &[f32], ch: usize, n: usize, from: u32, to: u32) -> (Vec
     if from == to || n == 0 || from == 0 {
         return (planar.to_vec(), n);
     }
-    let m = ((n as u64 * to as u64) / from as u64).max(1) as usize;
+    let m = ((n as u64 * u64::from(to)) / u64::from(from)).max(1) as usize;
     let mut out = Vec::with_capacity(ch * m);
     for c in 0..ch {
         let row = &planar[c * n..(c + 1) * n];
         for i in 0..m {
-            let pos = i as f64 * from as f64 / to as f64;
+            let pos = i as f64 * f64::from(from) / f64::from(to);
             let (a, frac) = (pos.floor() as usize, pos - pos.floor());
             let (x, y) = (row[a.min(n - 1)], row[(a + 1).min(n - 1)]);
             out.push(x + (y - x) * frac as f32);
@@ -120,7 +120,7 @@ impl AudioSink {
         let n = cstr(name);
         let create = SendCreate { name: n.as_ptr(), groups: ptr::null(), clock_video: false, clock_audio: true };
         // SAFETY: `create` and `n` outlive the call.
-        let h = unsafe { (api.send_create)(&create) };
+        let h = unsafe { (api.send_create)(&raw const create) };
         if h.is_null() {
             return Err("NDI would not create the output.".into());
         }
@@ -132,7 +132,7 @@ impl AudioSink {
             sent: AtomicU64::new(0),
             capacity,
         });
-        let (a2, s2, h2) = (api.clone(), shared.clone(), h as usize);
+        let (a2, s2, h2) = (std::sync::Arc::clone(&api), std::sync::Arc::clone(&shared), h as usize);
         let thread = std::thread::Builder::new()
             .name("relay-ndi-audio-out".into())
             .spawn(move || sink_loop(a2, h2 as Handle, s2, rate))
@@ -145,7 +145,7 @@ impl AudioSink {
     }
 
     pub fn channels(&self) -> usize {
-        self.shared.ring.lock().unwrap_or_else(|p| p.into_inner()).channels()
+        self.shared.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner).channels()
     }
 
     /// Frames `write` takes now.
@@ -154,7 +154,7 @@ impl AudioSink {
     }
 
     pub fn queued(&self) -> usize {
-        self.shared.ring.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.shared.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
     }
 
     pub fn underruns(&self) -> u64 {
@@ -168,13 +168,13 @@ impl AudioSink {
     /// Queue interleaved float audio; returns the frames taken.
     pub fn write(&self, block: &[f32], frames: usize) -> usize {
         let take = frames.min(self.free());
-        self.shared.ring.lock().unwrap_or_else(|p| p.into_inner()).push_interleaved(block, take);
+        self.shared.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push_interleaved(block, take);
         take
     }
 
     pub fn close(&self) {
         self.shared.stop.store(true, Relaxed);
-        if let Some(t) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(t) = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let _ = t.join();
             // SAFETY: the sending thread has ended, so nothing else uses the handle; destroyed once.
             unsafe { (self.api.send_destroy)(self.h as Handle) };
@@ -201,14 +201,14 @@ fn send_planar(api: &Api, h: Handle, planar: &[f32], ch: usize, n: usize, rate: 
         timestamp: 0,
     };
     // SAFETY: `a` points at `planar`, which the library only reads (synchronously) and which outlives the call.
-    unsafe { (api.send_audio)(h, &a) };
+    unsafe { (api.send_audio)(h, &raw const a) };
 }
 
 fn sink_loop(api: Arc<Api>, h: Handle, shared: Arc<SinkShared>, rate: u32) {
     let chunk = (rate / 100) as usize; // 10 ms
     while !shared.stop.load(Relaxed) {
         let (planar, real, ch) = {
-            let mut r = shared.ring.lock().unwrap_or_else(|p| p.into_inner());
+            let mut r = shared.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let ch = r.channels();
             let (p, real) = r.take(chunk);
             (p, real, ch)
@@ -245,7 +245,7 @@ impl Combiner {
         let vrx = if video.is_empty() { None } else { Some(Receiver::open(video, false, wait)?) };
         let arx = if audio.is_empty() { None } else { Some(Receiver::open(audio, true, wait)?) };
         let shared = Arc::new(CombineShared { stop: AtomicBool::new(false), frames: AtomicU64::new(0) });
-        let (s2, name) = (shared.clone(), name.to_string());
+        let (s2, name) = (std::sync::Arc::clone(&shared), name.to_string());
         let thread = std::thread::Builder::new()
             .name("relay-ndi-combine".into())
             .spawn(move || combine_loop(&name, vrx, arx, s2))
@@ -260,7 +260,7 @@ impl Combiner {
 
     pub fn close(&self) {
         self.shared.stop.store(true, Relaxed);
-        if let Some(t) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(t) = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let _ = t.join();
         }
     }
@@ -294,51 +294,45 @@ fn combine_loop(name: &str, vrx: Option<Receiver>, arx: Option<Receiver>, shared
         if let Some(a) = &arx {
             drain_audio(a, &mut ring);
         }
-        match &vrx {
-            Some(v) => {
-                let Some(ev) = v.next(Duration::from_millis(40)) else { continue };
-                let Event::Video(pic, _) = ev else { continue };
-                let fourcc: &'static str = if pic.fourcc == "UYVY" { "UYVY" } else { "BGRA" };
-                if pic.fourcc != "UYVY" && pic.fourcc != "BGRA" {
+        if let Some(v) = &vrx {
+            let Some(ev) = v.next(Duration::from_millis(40)) else { continue };
+            let Event::Video(pic, _) = ev else { continue };
+            let fourcc: &'static str = if pic.fourcc == "UYVY" { "UYVY" } else { "BGRA" };
+            if pic.fourcc != "UYVY" && pic.fourcc != "BGRA" {
+                continue;
+            }
+            let stale = sender.as_ref().is_none_or(|(_, w, h, f)| (*w, *h, *f) != (pic.width, pic.height, fourcc));
+            if stale {
+                sender = None; // closes the old one first, so the name is free
+                if let Ok(s) = Sender::open(name, pic.width, pic.height, pic.fps, fourcc) { sender = Some((s, pic.width, pic.height, fourcc)) } else {
+                    std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
-                let stale = sender.as_ref().is_none_or(|(_, w, h, f)| (*w, *h, *f) != (pic.width, pic.height, fourcc));
-                if stale {
-                    sender = None; // closes the old one first, so the name is free
-                    match Sender::open(name, pic.width, pic.height, pic.fps, fourcc) {
-                        Ok(s) => sender = Some((s, pic.width, pic.height, fourcc)),
-                        Err(_) => {
-                            std::thread::sleep(Duration::from_millis(200));
-                            continue;
-                        }
+            }
+            let per_frame = if pic.fps > 1.0 { (f64::from(OUT_RATE) / pic.fps).round() as usize } else { 1600 };
+            if let Some((tx, ..)) = &sender {
+                let audio = if arx.is_some() { Some(ring.take(per_frame).0) } else { None };
+                let _ = tx.send(&pic.data, audio.as_ref().map(|a| (a.as_slice(), 2usize, per_frame)));
+                shared.frames.fetch_add(1, Relaxed);
+            }
+        } else {
+            // Sound only: pass it on as it arrives.
+            if audio_sink.is_none() {
+                audio_sink = AudioSink::open(name, 2, OUT_RATE).ok();
+            }
+            if let Some(s) = &audio_sink {
+                let queued = ring.len();
+                if queued > 0 {
+                    let (p, _) = ring.take(queued);
+                    let mut inter = Vec::with_capacity(p.len());
+                    for f in 0..queued {
+                        inter.push(p[f]);
+                        inter.push(p[queued + f]);
                     }
-                }
-                let per_frame = if pic.fps > 1.0 { (OUT_RATE as f64 / pic.fps).round() as usize } else { 1600 };
-                if let Some((tx, ..)) = &sender {
-                    let audio = if arx.is_some() { Some(ring.take(per_frame).0) } else { None };
-                    let _ = tx.send(&pic.data, audio.as_ref().map(|a| (a.as_slice(), 2usize, per_frame)));
-                    shared.frames.fetch_add(1, Relaxed);
+                    s.write(&inter, queued);
                 }
             }
-            None => {
-                // Sound only: pass it on as it arrives.
-                if audio_sink.is_none() {
-                    audio_sink = AudioSink::open(name, 2, OUT_RATE).ok();
-                }
-                if let Some(s) = &audio_sink {
-                    let queued = ring.len();
-                    if queued > 0 {
-                        let (p, _) = ring.take(queued);
-                        let mut inter = Vec::with_capacity(p.len());
-                        for f in 0..queued {
-                            inter.push(p[f]);
-                            inter.push(p[queued + f]);
-                        }
-                        s.write(&inter, queued);
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
     if let Some(a) = &arx {

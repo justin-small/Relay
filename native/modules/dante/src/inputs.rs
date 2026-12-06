@@ -29,7 +29,7 @@ pub fn local_feeds(devices: &[Value], here: &BTreeSet<String>) -> Vec<String> {
             for s in subs {
                 let ch = usize::try_from(s["channel"].as_i64().unwrap_or(0)).unwrap_or(0);
                 if (1..=top).contains(&ch) && s["status"] != json!("none") {
-                    feeds[ch - 1] = s["source"].as_str().unwrap_or("").to_owned();
+                    s["source"].as_str().unwrap_or("").clone_into(&mut feeds[ch - 1]);
                 }
             }
             return feeds;

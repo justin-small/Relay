@@ -135,7 +135,7 @@ impl Service {
     // ---------------------------------------------------------------------------------------------- this computer
     /// This computer's network ports, as core reports them (none when core offers no list).
     pub fn local_ports(&self) -> Vec<LocalPort> {
-        self.host.using::<InterfacesCap>(INTERFACES).map(|c| (c.0)()).unwrap_or_default()
+        self.host.using::<InterfacesCap>(INTERFACES).map_or_default(|c| (c.0)())
     }
 
     /// Every address this computer has.
@@ -353,7 +353,7 @@ impl Service {
     /// The hardware address of the port that has `address`, or zeros.
     fn mac_of(&self, address: &str) -> [u8; 6] {
         let ports = self.local_ports();
-        let hex: String = ports.iter().find(|p| p.addresses.iter().any(|a| a == address) && !p.mac.is_empty()).map(|p| p.mac.replace([':', '-'], "")).unwrap_or_default();
+        let hex: String = ports.iter().find(|p| p.addresses.iter().any(|a| a == address) && !p.mac.is_empty()).map_or_default(|p| p.mac.replace([':', '-'], ""));
         let mut out = [0u8; 6];
         if hex.len() >= 12 {
             for (i, b) in out.iter_mut().enumerate() {

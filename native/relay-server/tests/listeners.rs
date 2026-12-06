@@ -436,7 +436,7 @@ async fn start() -> Running {
         viewer: addr_of(&server, "viewers"),
         panel: addr_of(&server, "panel"),
         module: addr_of(&server, "signage.screens"),
-        fingerprint: panel.info.fingerprint.clone(),
+        fingerprint: panel.info.fingerprint,
         server,
         _dir: dir,
     }

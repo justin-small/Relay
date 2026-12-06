@@ -140,8 +140,8 @@ impl Engine {
             })
             .collect();
         let inner = Inner {
-            backend: backend.clone(),
-            glitches: glitches.clone(),
+            backend: std::sync::Arc::clone(&backend),
+            glitches: std::sync::Arc::clone(&glitches),
             cfg: Config::default(),
             running: false,
             lanes,
@@ -156,7 +156,7 @@ impl Engine {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     // -- configuration ------------------------------------------------------------------------------------
@@ -242,7 +242,7 @@ impl Engine {
                 None => return Err(Error::UnknownInput(input_id.to_string())),
             }
         };
-        let mut core = core.lock().unwrap_or_else(|e| e.into_inner());
+        let mut core = core.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         core.ensure_format(channels, rate);
         core.process(data);
         Ok(())
@@ -252,14 +252,14 @@ impl Engine {
     pub fn pull(&self, output_id: &str, frames: usize) -> Result<Vec<f32>, Error> {
         let (core, ch) = self.pull_core(output_id)?;
         let mut out = vec![0.0; frames * ch];
-        core.lock().unwrap_or_else(|e| e.into_inner()).render(&mut out);
+        core.lock().unwrap_or_else(std::sync::PoisonError::into_inner).render(&mut out);
         Ok(out)
     }
 
     /// The same without allocating: fills `out` (a whole number of frames of the output's channel count).
     pub fn pull_into(&self, output_id: &str, out: &mut [f32]) -> Result<(), Error> {
         let (core, _) = self.pull_core(output_id)?;
-        core.lock().unwrap_or_else(|e| e.into_inner()).render(out);
+        core.lock().unwrap_or_else(std::sync::PoisonError::into_inner).render(out);
         Ok(())
     }
 
@@ -267,7 +267,7 @@ impl Engine {
         let g = self.lock();
         match g.outputs.get(output_id) {
             Some(o) => match &o.pull {
-                Some(core) => Ok((core.clone(), o.spec.channels)),
+                Some(core) => Ok((std::sync::Arc::clone(core), o.spec.channels)),
                 None => Err(Error::UnknownOutput(output_id.to_string())),
             },
             None => Err(Error::UnknownOutput(output_id.to_string())),
@@ -330,7 +330,7 @@ impl Engine {
     /// are ready; with a zero timeout it returns what is there. `dropped` counts lane frames lost since the last
     /// read because the reader was too slow.
     pub fn read_tap(&self, tap: u64, max_frames: usize, timeout: Duration) -> Result<TapRead, Error> {
-        let reader = self.lock().taps.get(&tap).map(|t| t.reader.clone()).ok_or(Error::UnknownTap(tap))?;
+        let reader = self.lock().taps.get(&tap).map(|t| std::sync::Arc::clone(&t.reader)).ok_or(Error::UnknownTap(tap))?;
         Ok(reader.read(max_frames, timeout))
     }
 
@@ -347,7 +347,7 @@ impl Engine {
                 let input = spec.and_then(|s| g.inputs.get(&s.input_id()));
                 LaneStatus {
                     lane: n + 1,
-                    name: spec.map(|s| s.name.clone()).unwrap_or_default(),
+                    name: spec.map_or_default(|s| s.name.clone()),
                     patched: spec.is_some(),
                     input: spec.map(|s| s.input_id()),
                     state: spec.map(|_| input.map_or(StreamState::Closed, |i| g.input_state(i, now))),
@@ -496,13 +496,13 @@ impl Inner {
 
     fn open_input(&mut self, rt: &mut InputRt, now: f64) {
         let (cmd_tx, cmd_rx) = command_queue();
-        let (disc_tx, disc_rx) = discard_queue(self.glitches.clone());
+        let (disc_tx, disc_rx) = discard_queue(std::sync::Arc::clone(&self.glitches));
         if rt.external {
-            let core = InputCore::new(1, LANE_RATE, cmd_rx, disc_tx, rt.shared.clone());
+            let core = InputCore::new(1, LANE_RATE, cmd_rx, disc_tx, std::sync::Arc::clone(&rt.shared));
             rt.ext = Some(Arc::new(Mutex::new(core)));
         } else {
             let opened = self.backend.input_format(rt.device.as_deref()).and_then(|fmt| {
-                let mut core = InputCore::new(fmt.channels, fmt.rate, cmd_rx, disc_tx, rt.shared.clone());
+                let mut core = InputCore::new(fmt.channels, fmt.rate, cmd_rx, disc_tx, std::sync::Arc::clone(&rt.shared));
                 let stream = self.backend.open_input(rt.device.as_deref(), fmt, Box::new(move |d| core.process(d)))?;
                 Ok((fmt, stream))
             });
@@ -618,11 +618,11 @@ impl Inner {
 
     fn open_output(&mut self, rt: &mut OutputRt, now: f64) {
         let (cmd_tx, cmd_rx) = command_queue();
-        let (disc_tx, disc_rx) = discard_queue(self.glitches.clone());
+        let (disc_tx, disc_rx) = discard_queue(std::sync::Arc::clone(&self.glitches));
         let ch = rt.spec.channels;
         if rt.spec.is_device() {
             let opened = self.backend.output_format(rt.spec.device.as_deref(), ch).and_then(|fmt| {
-                let mut core = OutputCore::new(ch, fmt.rate, cmd_rx, disc_tx, rt.shared.clone(), self.glitches.clone());
+                let mut core = OutputCore::new(ch, fmt.rate, cmd_rx, disc_tx, std::sync::Arc::clone(&rt.shared), std::sync::Arc::clone(&self.glitches));
                 let stream = self.backend.open_output(rt.spec.device.as_deref(), fmt, Box::new(move |b| core.render(b)))?;
                 Ok((fmt, stream))
             });
@@ -639,7 +639,7 @@ impl Inner {
                 }
             }
         } else {
-            let core = OutputCore::new(ch, LANE_RATE, cmd_rx, disc_tx, rt.shared.clone(), self.glitches.clone());
+            let core = OutputCore::new(ch, LANE_RATE, cmd_rx, disc_tx, std::sync::Arc::clone(&rt.shared), std::sync::Arc::clone(&self.glitches));
             rt.pull = Some(Arc::new(Mutex::new(core)));
             rt.format = Some(DeviceFormat { channels: ch, rate: LANE_RATE });
         }
@@ -670,7 +670,7 @@ impl Inner {
 
     /// Send each running output the gains the configuration says, if they differ from what it already has.
     fn send_matrices(&mut self) {
-        for (id, o) in self.outputs.iter_mut() {
+        for (id, o) in &mut self.outputs {
             let Some(cmd) = &o.cmd else { continue };
             let ch = o.spec.channels;
             let mut dense = vec![0.0f32; MAX_LANES * ch];
@@ -764,7 +764,7 @@ impl Inner {
 
         if let (Some((k, g)), Some(spec)) = (&live, &spec) {
             if tap_at.is_none() {
-                let tap = Tap::new(n, spec.channel, self.lanes[n].shared.clone());
+                let tap = Tap::new(n, spec.channel, std::sync::Arc::clone(&self.lanes[n].shared));
                 if self.send_in(k, *g, InCmd::AddTap(Box::new(tap))) {
                     tap_at = Some((k.clone(), *g));
                     channel_sent = spec.channel;
@@ -814,13 +814,13 @@ impl Inner {
     fn make_wire(&mut self, n: usize, key: &str, gen: u64, who: Who, who_gen: u64) -> Option<Wire> {
         let id = self.take_id();
         let shared = &self.inputs.get(key)?.shared;
-        let (input_dropped, block) = (shared.dropped.clone(), shared.block.clone());
+        let (input_dropped, block) = (std::sync::Arc::clone(&shared.dropped), std::sync::Arc::clone(&shared.block));
         match &who {
             Who::Output(oid) => {
                 let o = self.outputs.get(oid)?;
                 let cmd = o.cmd.as_ref()?;
                 let (tx, rx) = new_ring(RING_FRAMES);
-                let sink = Sink { id, tx, input_dropped, own_dropped: o.shared.dropped.clone(), glitches: self.glitches.clone() };
+                let sink = Sink { id, tx, input_dropped, own_dropped: std::sync::Arc::clone(&o.shared.dropped), glitches: std::sync::Arc::clone(&self.glitches) };
                 let lane_rx = LaneRx::new(rx, target_frames(o.spec.latency_ms), o.shared.drift.get(), block);
                 // Consumer end first, so the ring is never fed with nobody to read it.
                 cmd.send(OutCmd::SetLane(n, Some(Box::new(lane_rx))), &self.glitches).ok()?;
@@ -832,7 +832,7 @@ impl Inner {
             Who::Tap(tid) => {
                 let t = self.taps.get(tid)?;
                 let (tx, rx) = new_ring(t.reader.capacity);
-                let sink = Sink { id, tx, input_dropped, own_dropped: t.reader.dropped.clone(), glitches: self.glitches.clone() };
+                let sink = Sink { id, tx, input_dropped, own_dropped: std::sync::Arc::clone(&t.reader.dropped), glitches: std::sync::Arc::clone(&self.glitches) };
                 t.reader.set_rx(Some(rx));
                 if !self.send_in(key, gen, InCmd::AddSink(n, Box::new(sink))) {
                     t.reader.set_rx(None);

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The panel registry (the rules of `tests/test_panels.py`), with a clock the test moves.
 
 mod common;
@@ -42,7 +43,7 @@ fn rig() -> Rig {
     let dir = std::env::temp_dir().join(format!("relay-show-panels-{}-{}", std::process::id(), relay_show::alerts::token_hex(4)));
     std::fs::create_dir_all(&dir).unwrap();
     let fw = Arc::new(firmware::Store::new(&dir));
-    Rig { reg: Registry::new(cfg.clone(), fw, clock.clone()), cfg, clock, dir }
+    Rig { reg: Registry::new(std::sync::Arc::clone(&cfg) as _, fw, std::sync::Arc::clone(&clock) as _), cfg, clock, dir }
 }
 
 impl Drop for Rig {

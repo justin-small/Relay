@@ -7,7 +7,6 @@
 //! of need, so the order the modules came on in does not matter and nothing is paged while either is off.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "parent_paging";
 

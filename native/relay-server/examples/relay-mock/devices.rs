@@ -32,7 +32,7 @@ pub async fn obs(ports: Ports) -> Result<Vec<Device>, String> {
                     if !s.scenes.iter().any(|n| n == value) {
                         return Err(format!("There is no scene called {value}."));
                     }
-                    s.program = value.to_owned();
+                    value.clone_into(&mut s.program);
                     drop(s);
                     act.event("CurrentProgramSceneChanged", json!({"sceneName": value}));
                 }

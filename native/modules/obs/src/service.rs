@@ -27,7 +27,7 @@ pub struct Service {
 
 impl Service {
     pub fn new(host: Host, timing: Timing) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { host, timing, machines: RwLock::new(Vec::new()), running: Mutex::new(false), me: me.clone() })
+        Arc::new_cyclic(|me| Self { host, timing, machines: RwLock::new(Vec::new()), running: Mutex::new(false), me: std::sync::Weak::clone(me) })
     }
 
     /// The saved settings, cleaned.
@@ -84,7 +84,7 @@ impl Service {
             .flatten()
             .map(|cfg| Machine::new(self.host.clone(), cfg, pw.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("").to_owned(), self.timing.clone()))
             .collect();
-        *self.machines.write().unwrap_or_else(PoisonError::into_inner) = made.clone();
+        (*self.machines.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&made);
         for m in made {
             m.start();
         }
@@ -93,7 +93,7 @@ impl Service {
     /// Hand core the caption lines the hub commits. It may run off the event loop, so each caption goes to the runtime the module started on.
     fn add_sink(&self) {
         let Some(hub) = self.host.using::<HubCap>(HUB) else { return };
-        let (me, handle) = (self.me.clone(), tokio::runtime::Handle::current());
+        let (me, handle) = (std::sync::Weak::clone(&self.me), tokio::runtime::Handle::current());
         hub.0.add_line_sink(
             SINK,
             Arc::new(move |e: &relay_core::hub::LineEvent| {

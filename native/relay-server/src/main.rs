@@ -58,7 +58,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), String> {
     let running = launch::start(Launch {
         config_path: paths::config_path(),
-        app_dir: arg("--app-dir", "RELAY_APP_DIR").map(Into::into).unwrap_or_else(default_app_dir),
+        app_dir: arg("--app-dir", "RELAY_APP_DIR").map_or_else(default_app_dir, Into::into),
         // The release build sets RELAY_VERSION while compiling; a checkout says "dev".
         version: std::env::var("RELAY_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| option_env!("RELAY_VERSION").unwrap_or("dev").to_owned()),
     })

@@ -23,7 +23,7 @@ impl AtomicF32 {
     }
     #[inline]
     pub fn set(&self, v: f32) {
-        self.0.store(v.to_bits(), Ordering::Relaxed)
+        self.0.store(v.to_bits(), Ordering::Relaxed);
     }
     /// Lower the stored value to `v` if `v` is smaller. Only valid for values >= 0, where the bit pattern of an
     /// f32 sorts the same way as the number.

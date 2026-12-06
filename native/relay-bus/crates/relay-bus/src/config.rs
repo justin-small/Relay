@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn validation_catches_bad_shapes() {
         let mut cfg = Config { enabled: true, ..Default::default() };
-        cfg.outputs.push(OutputSpec { id: "a".into(), name: "".into(), output: "portaudio".into(), device: None, channels: 2, latency_ms: 60 });
+        cfg.outputs.push(OutputSpec { id: "a".into(), name: String::new(), output: "portaudio".into(), device: None, channels: 2, latency_ms: 60 });
         cfg.matrix.push(Cell { lane: 1, out: "a".into(), ch: 2, gain_db: 0.0 });
         assert!(cfg.validate().is_ok());
         cfg.matrix.push(Cell { lane: 1, out: "a".into(), ch: 3, gain_db: 0.0 });

@@ -24,7 +24,7 @@ pub fn enumerate() -> Result<Vec<Found>, String> {
             pid: x.product_id,
             manufacturer: x.manufacturer.clone(),
             product: x.product.clone(),
-            serial: x.serial.clone(),
+            serial: x.serial,
         })
         .collect())
 }

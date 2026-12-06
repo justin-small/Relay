@@ -10,9 +10,9 @@
 //!   peak, left/right correlation, octave bands, and one row a second.
 //! * `filters` and `gating` are ported from PLVS (see `THIRD-PARTY-NOTICES.md`).
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a helper that not every test uses")]
 mod filters;
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a helper that not every test uses")]
 mod gating;
 pub mod loudness;
 pub mod probe;

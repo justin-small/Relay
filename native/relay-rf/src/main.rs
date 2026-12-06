@@ -18,7 +18,7 @@ fn main() -> Result<(), String> {
             s.read(&mut raw)?;
             s.read(&mut raw)?;
             let sp = dsp::power_spectrum(&raw, 4096);
-            println!("floor {:.1} dBFS, max {:.1} dBFS", dsp::noise_floor(&sp), sp.iter().cloned().fold(f32::MIN, f32::max));
+            println!("floor {:.1} dBFS, max {:.1} dBFS", dsp::noise_floor(&sp), sp.iter().copied().fold(f32::MIN, f32::max));
         }
         Some("roster") => {
             // each frequency is read 300 kHz off the tuner centre, away from the RTL-SDR's DC spike
@@ -43,7 +43,7 @@ fn main() -> Result<(), String> {
             let mut s = sdr::Sdr::open(0)?;
             let sw = sweep::run(&mut s, mhz(2).ok_or("start MHz")?, mhz(3).ok_or("stop MHz")?, 4096, 16)?;
             let mut v: Vec<f32> = sw.points.iter().map(|p| p.1).collect();
-            v.sort_by(|a, b| a.total_cmp(b));
+            v.sort_by(f32::total_cmp);
             let floor = v[v.len() / 2];
             let p = &sw.points;
             for i in 2..p.len() - 2 {
@@ -62,7 +62,7 @@ fn main() -> Result<(), String> {
             }
         }
         Some("serve") => {
-            let l = std::net::TcpListener::bind(a.get(2).map(String::as_str).unwrap_or("0.0.0.0:1234")).map_err(|e| e.to_string())?;
+            let l = std::net::TcpListener::bind(a.get(2).map_or("0.0.0.0:1234", String::as_str)).map_err(|e| e.to_string())?;
             let mut s = sdr::Sdr::open(0)?;
             let stop = std::sync::atomic::AtomicBool::new(false);
             loop {

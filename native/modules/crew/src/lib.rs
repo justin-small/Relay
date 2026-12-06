@@ -7,7 +7,6 @@
 //! Ported so far: the settings, people and roles, check-in and Wi-Fi devices. Call times, notifications, chat, checklists and resources follow.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "crew";
 
@@ -71,7 +70,7 @@ const PAGES: &[AdminPage] = &[AdminPage {
     id: "crew",
     title: "Crew app",
     template: "admin.html",
-    icon: r##"<circle cx="6" cy="5" r="2.5"/><circle cx="11.5" cy="6" r="2"/><path d="M1.5 13c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M10 9.2c2.5-.3 4.5.9 4.5 3.8"/>"##,
+    icon: r#"<circle cx="6" cy="5" r="2.5"/><circle cx="11.5" cy="6" r="2"/><path d="M1.5 13c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M10 9.2c2.5-.3 4.5.9 4.5 3.8"/>"#,
     permission: "",
     tab_of: "",
 }];
@@ -120,7 +119,7 @@ impl Crew {
 
     /// The chats open right now (what a test or the status counts).
     pub fn hub(&self) -> Arc<chat::Hub> {
-        self.ctx.get().map(|c| Arc::clone(&c.hub)).unwrap_or_default()
+        self.ctx.get().map_or_default(|c| Arc::clone(&c.hub))
     }
 }
 
@@ -273,7 +272,7 @@ impl Module for Crew {
             }));
             // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).
             let sender = self.wanted_sender.get().cloned().unwrap_or_else(|| webpush::over_net(host.net().clone()));
-            *c.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender.clone());
+            *c.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&sender));
             let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone(), sender));
             *self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             Ok(())

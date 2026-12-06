@@ -209,11 +209,11 @@ impl Viewers {
     }
 
     pub fn count(&self) -> HashMap<String, i64> {
-        self.feeds.lock().map(|f| f.iter().map(|(s, f)| (s.clone(), f.viewers())).collect()).unwrap_or_default()
+        self.feeds.lock().map_or_default(|f| f.iter().map(|(s, f)| (s.clone(), f.viewers())).collect())
     }
 
     pub fn close_all(&self) {
-        let all: Vec<Arc<Feed>> = self.feeds.lock().map(|mut f| f.drain().map(|(_, f)| f).collect()).unwrap_or_default();
+        let all: Vec<Arc<Feed>> = self.feeds.lock().map_or_default(|mut f| f.drain().map(|(_, f)| f).collect());
         for f in all {
             f.end();
         }

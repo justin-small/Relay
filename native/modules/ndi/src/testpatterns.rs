@@ -254,7 +254,7 @@ impl Tests {
     pub fn status(&self) -> Vec<Value> {
         let s = (self.d.settings)();
         let on: Vec<&str> = s["tests_on"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        let runs = self.runs.lock().map_or_default(|r| r.clone());
         s["tests"]
             .as_array()
             .into_iter()
@@ -277,7 +277,7 @@ impl Tests {
 
     /// The NDI names of the sources that are sending now.
     pub fn names(&self) -> Vec<String> {
-        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        let runs = self.runs.lock().map_or_default(|r| r.clone());
         let mut v: Vec<String> = runs.values().filter(|r| r.status.lock().is_ok_and(|s| s.state == "on")).map(|r| test_ndi_name(&r.test)).collect();
         v.sort();
         v
@@ -293,7 +293,7 @@ impl Tests {
             let ids: Vec<String> = runs.keys().filter(|k| !want.iter().any(|t| t["id"] == k.as_str())).cloned().collect();
             ids.iter().filter_map(|k| runs.remove(k)).collect()
         };
-        gone.iter().for_each(|r| Self::stop_run(r));
+        for r in &gone { Self::stop_run(r); }
         for t in want {
             let id = t["id"].as_str().unwrap_or("").to_owned();
             let current = self.runs.lock().ok().and_then(|r| r.get(&id).cloned());
@@ -338,8 +338,8 @@ impl Tests {
     }
 
     pub fn close(&self) {
-        let all: Vec<Arc<Run>> = self.runs.lock().map(|mut r| r.drain().map(|(_, v)| v).collect()).unwrap_or_default();
-        all.iter().for_each(|r| Self::stop_run(r));
+        let all: Vec<Arc<Run>> = self.runs.lock().map_or_default(|mut r| r.drain().map(|(_, v)| v).collect());
+        for r in &all { Self::stop_run(r); }
     }
 
     /// Start one source again (its picture changed).
@@ -394,7 +394,7 @@ fn drive(d: &Deps, t: &Value, image: &std::path::Path, status: &Mutex<Status>, s
         let clock = (d.clock)().text24();
         let patch = burn.as_mut().map(|b| b.patch(&clock, n, fps, channel));
         let frame = patterns::draw_frame(&pattern, &base, w, h, epoch(), n, patch.as_ref().map(|(x, y, pw, ph, px)| Patch { x: *x, y: *y, w: *pw, h: *ph, bgra: px }).as_ref());
-        let sound = tone.as_mut().map(|t| t.next_frame());
+        let sound = tone.as_mut().map(relay_ndi::patterns::Tone::next_frame);
         let sent = match &sound {
             Some((data, samples)) => sink.send_av(&frame, Some((data, 2, *samples))),
             None => sink.send_av(&frame, None),
@@ -411,9 +411,8 @@ fn drive(d: &Deps, t: &Value, image: &std::path::Path, status: &Mutex<Status>, s
             (count, t0) = (0, Instant::now());
             (d.notify)();
         }
-        if wake.recv_timeout(period.saturating_sub(start.elapsed())).is_ok() {
-            continue;
-        }
+        // Wait out the rest of the frame, or less if woken: either way the next pass starts.
+        let _ = wake.recv_timeout(period.saturating_sub(start.elapsed()));
     };
     sink.close();
     result

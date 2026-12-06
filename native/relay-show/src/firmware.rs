@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 /// An application slot in `partitions.csv`.
-pub const SLOT_BYTES: usize = 0x1E0000;
+pub const SLOT_BYTES: usize = 0x001E_0000;
 pub const PROJECT_NAME: &str = "relay-display-app";
 /// The flash each board has, in MB; both boards have 16.
 pub const FLASH_MB: u32 = 16;
@@ -356,11 +356,11 @@ impl Store {
         let (image, meta) = self.paths(found, kind).ok_or("unknown board")?;
         // The image first, the description second: a crash between the two leaves a description whose size no longer matches.
         let tmp = folder.join(format!("{}.bin.tmp", kind.stem()));
-        fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, &image)).map_err(|_| "The image could not be saved.".to_owned())?;
+        fs::write(&tmp, data).and_then(|()| fs::rename(&tmp, &image)).map_err(|_| "The image could not be saved.".to_owned())?;
         let mtmp = folder.join(format!("{}.json.tmp", kind.stem()));
         let body = json!({"version": info.version, "size": info.size, "sha256": info.sha256, "uploaded_at": info.uploaded_at,
             "filename": info.filename, "board": info.board});
-        fs::write(&mtmp, body.to_string()).and_then(|_| fs::rename(&mtmp, &meta)).map_err(|_| "The image could not be saved.".to_owned())?;
+        fs::write(&mtmp, body.to_string()).and_then(|()| fs::rename(&mtmp, &meta)).map_err(|_| "The image could not be saved.".to_owned())?;
         Ok(info)
     }
 

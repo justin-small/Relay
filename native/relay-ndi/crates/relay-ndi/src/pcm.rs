@@ -12,13 +12,10 @@ pub fn mix_s16(planar: &[f32], ch: usize, n: usize, pick: &[usize]) -> Vec<u8> {
         out.resize(n * 4, 0);
         return out;
     }
-    let (left, right): (Vec<usize>, Vec<usize>) = match chosen.len() {
-        1 => (chosen.clone(), chosen.clone()),
-        _ => {
-            let l = chosen.iter().copied().step_by(2).collect();
-            let r = chosen.iter().copied().skip(1).step_by(2).collect();
-            (l, r)
-        }
+    let (left, right): (Vec<usize>, Vec<usize>) = if chosen.len() == 1 { (chosen.clone(), chosen) } else {
+        let l = chosen.iter().copied().step_by(2).collect();
+        let r = chosen.iter().copied().skip(1).step_by(2).collect();
+        (l, r)
     };
     let side = |set: &[usize], i: usize| -> f32 {
         if set.is_empty() {

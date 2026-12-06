@@ -173,15 +173,12 @@ pub fn title_for(template: &str, svc: &Svc, tz: &str) -> String {
         let token = [("{name}", svc.name.as_str()), ("{title}", if svc.title.is_empty() { svc.name.as_str() } else { svc.title.as_str() }), ("{date}", when.as_str()), ("{time}", clock.as_str())]
             .into_iter()
             .find(|(t, _)| rest.starts_with(t));
-        match token {
-            Some((t, v)) => {
-                out.push_str(v);
-                rest = &rest[t.len()..];
-            }
-            None => {
-                out.push('{');
-                rest = &rest[1..];
-            }
+        if let Some((t, v)) = token {
+            out.push_str(v);
+            rest = &rest[t.len()..];
+        } else {
+            out.push('{');
+            rest = &rest[1..];
         }
     }
     out.push_str(rest);
@@ -476,7 +473,7 @@ impl Planner {
             return;
         }
         if let Err(e) = self.schedule(&st, at).await {
-            lock(&self.state).problem = e.words().to_owned();
+            e.words().clone_into(&mut lock(&self.state).problem);
             return;
         }
         if push {
@@ -500,7 +497,7 @@ impl Planner {
                 Ok(w) => w,
                 Err(e) => {
                     tracing::warn!("youtube: reading Planning Center plans failed: {e}");
-                    lock(&self.state).problem = "Relay could not read Planning Center's plans; it scheduled from its own rules.".to_owned();
+                    "Relay could not read Planning Center's plans; it scheduled from its own rules.".clone_into(&mut lock(&self.state).problem);
                     let rules: Vec<Value> = sched["rules"].as_array().cloned().unwrap_or_default();
                     rule_times(&rules, at, sched["days_ahead"].as_i64().unwrap_or(7), &tz)
                 }
@@ -512,23 +509,20 @@ impl Planner {
                 let taken: Vec<String> = created.values().map(|v| s(v, "id").to_owned()).collect();
                 let have = lock(&self.state).upcoming.iter().find(|b| b.start.is_some_and(|x| x != 0.0 && (x - svc.start).abs() <= ALREADY_S) && !taken.contains(&b.id)).cloned();
                 let made = have.is_none();
-                let have = match have {
-                    Some(h) => h,
-                    None => {
-                        let h = self.create(&svc, sched, &tz).await?;
-                        let mut state = lock(&self.state);
-                        state.upcoming.push(h.clone());
-                        state.upcoming.sort_by(|a, b| a.start.unwrap_or(f64::INFINITY).total_cmp(&b.start.unwrap_or(f64::INFINITY)));
-                        state.made.push(h.title.clone());
-                        tracing::info!("youtube: scheduled {} for {}", h.id, svc.key);
-                        h
-                    }
+                let have = if let Some(h) = have { h } else {
+                    let h = self.create(&svc, sched, &tz).await?;
+                    let mut state = lock(&self.state);
+                    state.upcoming.push(h.clone());
+                    state.upcoming.sort_by(|a, b| a.start.unwrap_or(f64::INFINITY).total_cmp(&b.start.unwrap_or(f64::INFINITY)));
+                    state.made.push(h.title.clone());
+                    tracing::info!("youtube: scheduled {} for {}", h.id, svc.key);
+                    h
                 };
                 created.insert(svc.key.clone(), json!({"id": have.id, "at": svc.start, "made": made}));
                 self.save(&json!({"created": created}));
             }
         } else if sched["on"] == json!(true) {
-            lock(&self.state).problem = "Press Connect again and allow Relay to schedule live streams.".to_owned();
+            "Press Connect again and allow Relay to schedule live streams.".clone_into(&mut lock(&self.state).problem);
         }
         if created != st.created {
             self.save(&json!({"created": created}));

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The helper hub (#762) against the real Relay Helper (`native/relay-helper`) and scripted sockets: pairing and its lock-out,
 //! hello, calls, timeouts, disconnects, removal and the admin routes. The first test starts the whole server and pairs the helper
 //! with its HTTPS panel, pinned to the certificate, then has it open a song as the ProPresenter module asks.
@@ -129,7 +130,7 @@ async fn the_real_helper_pairs_with_the_server_and_opens_a_song() {
 
     let opened = Arc::new(Opened::default());
     let mut caps = relay_helper::capability::Registry::new();
-    caps.register(Arc::new(ProPresenter::new(ProPresenterConfig::default(), opened.clone(), dir.0.join("scratch"))));
+    caps.register(Arc::new(ProPresenter::new(ProPresenterConfig::default(), std::sync::Arc::clone(&opened) as _, dir.0.join("scratch"))));
     let (config_for_run, caps_for_run) = (paired.clone(), caps.clone());
     let running = tokio::spawn(async move { client::session(&config_for_run, &caps_for_run).await });
     let helpers = host.using::<HelpersCap>(HELPERS).unwrap();
@@ -188,7 +189,7 @@ async fn rig(limits: Limits) -> Rig {
     let acc = Accounts::new(auth, Pages::new(&app_dir), config.clone());
     let hub = Arc::new(Hub::with_limits(Arc::new(relay_config::Settings::new(&config)), "1.2.3", limits));
     let shutdown = Shutdown::new();
-    let router = helperhub::routes(helperhub::Routes { hub: hub.clone(), acc, fingerprint: Arc::default(), shutdown: shutdown.clone() });
+    let router = helperhub::routes(helperhub::Routes { hub: std::sync::Arc::clone(&hub), acc, fingerprint: Arc::default(), shutdown: shutdown.clone() });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws/helper", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
@@ -208,7 +209,7 @@ async fn next(ws: &mut Socket) -> Option<Value> {
     loop {
         match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("a frame or a close") {
             Some(Ok(Message::Text(t))) => return Some(serde_json::from_str(t.as_str()).unwrap()),
-            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
             Some(Ok(_)) => {}
         }
     }
@@ -235,7 +236,7 @@ async fn connect(r: &Rig, id: &str, token: &str) -> Socket {
 }
 
 fn call(hub: &Arc<Hub>) -> tokio::task::JoinHandle<Result<Value, relay_core::caps::HelperError>> {
-    let hub = hub.clone();
+    let hub = std::sync::Arc::clone(hub);
     tokio::spawn(async move { hub.run("propresenter", "status", Value::Null).await })
 }
 

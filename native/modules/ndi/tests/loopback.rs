@@ -59,7 +59,7 @@ async fn a_sent_picture_comes_out_as_a_jpeg() {
     let _ = feeder.join();
     let (_, jpeg) = got.expect("a JPEG within 8 seconds");
     assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "a JPEG starts with its marker");
-    assert!(pool.info(&found.name).is_none() || pool.info(&found.name).is_some_and(|i| i.width == 320 && i.height == 180));
+    assert!(pool.info(&found.name).is_none_or(|i| i.width == 320 && i.height == 180));
 }
 
 /// The module's own hooks on real NDI: an output another module registers is found by the service's scan, and `subscribe` hands its pictures
@@ -147,5 +147,5 @@ fn closing_an_output_under_a_sender_that_is_still_sending_is_safe() {
     }
     out.close();
     worker.join().expect("the sending thread ended instead of crashing");
-    assert!(out.send(&[0u8; 320 * 180 * 4], None).is_err(), "a closed output refuses a picture");
+    assert!(out.send(&vec![0u8; 320 * 180 * 4], None).is_err(), "a closed output refuses a picture");
 }

@@ -28,7 +28,7 @@ quickcheck! {
         let rows: Vec<_> = names.iter().map(|n| json!({"ch": "", "name": n, "port": "", "socket": "", "upstream": ""})).collect();
         let devs = vec![json!({"name": "Box", "reachable": true, "transmit": ["Kick", "Snare"], "subscriptions": []})];
         let j = patch::join(&rows, live.then_some(devs.as_slice()), &BTreeMap::new(), &BTreeSet::new());
-        let counted: i64 = j["counts"].as_object().unwrap().values().filter_map(|n| n.as_i64()).sum();
+        let counted: i64 = j["counts"].as_object().unwrap().values().filter_map(serde_json::Value::as_i64).sum();
         j["rows"].as_array().unwrap().len() == rows.len() && counted as usize == rows.len()
     }
 }

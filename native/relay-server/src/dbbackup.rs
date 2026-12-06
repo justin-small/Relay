@@ -56,7 +56,7 @@ pub fn due(dir: &Path) -> bool {
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
     path.with_file_name(format!(".{name}.{suffix}"))
 }
 
@@ -152,7 +152,7 @@ pub async fn restore(file: &Path, dest: &Path, passphrase: &str, settings: &Sett
     if !plain.starts_with(b"SQLite format 3\0") {
         return Err("The backup does not hold a Relay database.".into());
     }
-    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = dest.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
     let tmp = sibling(dest, "restore.tmp");
     let failed = |e: std::io::Error| format!("Could not restore: {e}");
     write_file(&tmp, &sibling(&tmp, "new"), &plain).map_err(failed)?;

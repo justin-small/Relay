@@ -13,10 +13,10 @@ pub struct Plan {
 }
 
 pub fn plan(start_hz: u32, stop_hz: u32, rate: u32) -> Plan {
-    let step_hz = rate as f64 * (KEEP_TO - SKIP);
+    let step_hz = f64::from(rate) * (KEEP_TO - SKIP);
     let mut centers = vec![];
-    let mut c = start_hz as f64 - rate as f64 * SKIP;
-    while c + rate as f64 * SKIP < stop_hz as f64 {
+    let mut c = f64::from(start_hz) - f64::from(rate) * SKIP;
+    while c + f64::from(rate) * SKIP < f64::from(stop_hz) {
         centers.push(c as u32);
         c += step_hz;
     }
@@ -51,7 +51,7 @@ pub fn run<S: IqSource>(src: &mut S, start: u32, stop: u32, bins: usize, frames:
         let spec = dsp::fft_shift(&dsp::power_spectrum(&raw, bins));
         let (lo, hi) = (((0.5 + SKIP) * bins as f64) as usize, ((0.5 + KEEP_TO) * bins as f64) as usize);
         for (i, v) in spec.iter().enumerate().take(hi).skip(lo) {
-            points.push((c as f64 + (i as f64 - bins as f64 / 2.0) * rate as f64 / bins as f64, *v));
+            points.push((f64::from(c) + (i as f64 - bins as f64 / 2.0) * f64::from(rate) / bins as f64, *v));
         }
     }
     Ok(Sweep { points, seconds: t0.elapsed().as_secs_f64() })
@@ -68,8 +68,8 @@ mod tests {
         for w in p.centers.windows(2) {
             assert_eq!(w[1] - w[0], 780_000);
         }
-        let first_kept = p.centers[0] as f64 + 2_400_000.0 * SKIP;
-        let last_kept = *p.centers.last().unwrap() as f64 + 2_400_000.0 * KEEP_TO;
+        let first_kept = f64::from(p.centers[0]) + 2_400_000.0 * SKIP;
+        let last_kept = f64::from(*p.centers.last().unwrap()) + 2_400_000.0 * KEEP_TO;
         assert!(first_kept <= 470_000_000.0 + 1.0 && last_kept >= 608_000_000.0);
     }
 
@@ -96,7 +96,7 @@ mod tests {
             Ok(())
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
-            let off = self.tone_hz - self.center as f64;
+            let off = self.tone_hz - f64::from(self.center);
             let mut tones = vec![(off, 0.5)];
             if self.dc {
                 tones.push((0.0, 0.3));

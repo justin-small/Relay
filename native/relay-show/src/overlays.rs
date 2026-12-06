@@ -251,7 +251,7 @@ pub fn validate(payload: &Map<String, Value>, taken: &[String], oid: Option<&str
         }
         wanted = format!("{base}-{n}");
     }
-    let settings = payload.get("settings").and_then(Value::as_object).map(clean).unwrap_or_default();
+    let settings = payload.get("settings").and_then(Value::as_object).map_or_default(clean);
     Ok(json!({"id": wanted, "name": name, "settings": settings}))
 }
 

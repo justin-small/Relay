@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_slidetags.py` checks (#138, stage 5): the parser, the deck-wide fallback, the settle (debounce) and no-re-fire rules, and that nothing
 //! fires while tags are off. The watcher is driven directly with `observe`, on a real runtime with short settle times; the follower reading notes from a
 //! fake ProPresenter is in `follower.rs` and `control.rs`.
@@ -73,7 +74,7 @@ fn deck_wide_defaults() {
 
     let t = Tags::default();
     let d1 = t.deck_for("U1", &notes);
-    let d2 = t.deck_for("U1", &notes.clone());
+    let d2 = t.deck_for("U1", &notes);
     assert!(Arc::ptr_eq(&d1, &d2) && t.deck_reads() == 1, "a presentation's notes are parsed once, then served from the cache");
     let mut more = notes.clone();
     more.push("[relay-deck:captions]".into());

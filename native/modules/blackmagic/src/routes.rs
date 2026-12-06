@@ -4,7 +4,6 @@
 //! one switcher keeps working. Every device has a `kind`: `atem`, `hyperdeck` or `videohub`, and a control route refuses a device of another kind.
 //! A note, a cable, a preset and a Videohub route are core's when it offers them (see `book.rs`), else kept in `config.json`.
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -87,7 +86,7 @@ fn apply(item: &mut Value, payload: &Value) -> Option<&'static str> {
         item["port"] = port.clone();
     }
     if let Some(name) = payload.get("name") {
-        if !name.as_str().is_some_and(|n| !n.trim().is_empty()) {
+        if name.as_str().is_none_or(|n| n.trim().is_empty()) {
             return Some("Give the device a name.");
         }
         item["name"] = name.clone();

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_propresenter.py` checks of control (#138 stage 2): the routes' roles, next/previous, the slide grid and its thumbnails, playlists,
 //! macros and the operator-safe selection, looks, timers, messages, the media transport, screens, view-only refusal and ProPresenter being away.
 //! A fake ProPresenter over real sockets (`tests/fake`); the follower runs against it, so the control GETs are told apart from the follower's own reads

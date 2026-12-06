@@ -44,7 +44,7 @@ pub fn token_from(query: &str, authorization: &str) -> String {
     if !got.is_empty() {
         return got.to_owned();
     }
-    authorization.get(..7).filter(|p| p.eq_ignore_ascii_case("bearer ")).map(|_| authorization[7..].trim().to_owned()).unwrap_or_default()
+    authorization.get(..7).filter(|p| p.eq_ignore_ascii_case("bearer ")).map_or_default(|_| authorization[7..].trim().to_owned())
 }
 
 /// Open LiveKit's own signalling socket on this computer, the phone's query string passed through unchanged.

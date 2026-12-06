@@ -146,7 +146,7 @@ impl Transcript {
                     if !self.turn_text && text.starts_with(&self.last_partial) && text.len() > self.last_partial.len() {
                         let grown = text[self.last_partial.len()..].to_owned();
                         self.delta(&grown, now, wall, &mut out);
-                        self.last_partial = text.to_owned();
+                        text.clone_into(&mut self.last_partial);
                     }
                     return (out, None);
                 }
@@ -226,7 +226,7 @@ impl Transcript {
             // ("tierna" arriving as "tier" + "na"), and splitting there corrupts it.
             match body.rfind(' ') {
                 Some(cut) if cut > 0 => {
-                    self.partial = body[cut..].trim_start().to_owned();
+                    body[cut..].trim_start().clone_into(&mut self.partial);
                     self.last_delta = Some(now);
                     out.push(Emit::Final(body[..cut].to_owned()));
                 }

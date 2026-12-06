@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Talkback (`tests/test_talkback.py` ported): the settings, the refusals (no lane, no key, rehearsal, no lane to open), text arriving, the cost beside the main
 //! feed's, a restart, following the captions' backend and language, the lines other modules ask for, and the admin routes with the module on and off.
 //!
@@ -197,11 +198,11 @@ struct Rig {
 
 fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let service = Arc::new(Service { main: Mutex::new(json!({"running": false, "audio_s": 0.0, "cost_usd": null})), ..Service::default() });
-    host.provide("core", TRANSCRIPTION, Arc::new(TranscriptionCap(service.clone())));
+    host.provide("core", TRANSCRIPTION, Arc::new(TranscriptionCap(std::sync::Arc::clone(&service) as _)));
     let module = Arc::new(Talkback::new());
     module.attach(&host);
     Rig { module, host, store, board, service }

@@ -104,7 +104,7 @@ pub fn find<'a>(scheds: &'a Value, value: &str) -> Option<&'a Value> {
 pub fn is_open_local(s: &Value, now_date: Date, now_minute: i64, tz: &str) -> bool {
     let tz = clean_zone(tz);
     let at = localize(now_date, now_minute, tz);
-    for w in s["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for w in s["windows"].as_array().map_or(&[][..], Vec::as_slice) {
         let (Some(start), Some(stop)) = (timewin::clean_clock(&w["start_time"], false), timewin::clean_clock(&w["stop_time"], false)) else { continue };
         let (start, stop) = (timewin::minutes(&start), timewin::minutes(&stop));
         let overnight = stop <= start;
@@ -113,7 +113,7 @@ pub fn is_open_local(s: &Value, now_date: Date, now_minute: i64, tz: &str) -> bo
         let dates: Vec<Date> = if w["repeat"] == "once" {
             first.into_iter().collect()
         } else {
-            let days: Vec<i64> = w["days"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+            let days: Vec<i64> = w["days"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_i64).collect());
             // One day back: an overnight window that began yesterday is live now.
             (-1..=1)
                 .map(|n| now_date.plus(n))
@@ -165,7 +165,7 @@ pub fn window_summary(w: &Value) -> String {
     if w["repeat"] == "once" {
         return format!("Once on {} · {span}", fmt_date(w["start_date"].as_str().unwrap_or("")));
     }
-    let days: Vec<usize> = w["days"].as_array().map(|a| a.iter().filter_map(|d| d.as_u64().map(|d| d as usize)).collect()).unwrap_or_default();
+    let days: Vec<usize> = w["days"].as_array().map_or_default(|a| a.iter().filter_map(|d| d.as_u64().map(|d| d as usize)).collect());
     let when = if days.len() == 7 { "Every day".to_owned() } else { format!("Every {}", days.iter().map(|d| DAY_ABBR[d % 7]).collect::<Vec<_>>().join(", ")) };
     let (from, to) = (w["start_date"].as_str().filter(|s| !s.is_empty()), w["end_date"].as_str().filter(|s| !s.is_empty()));
     let bounds = match (from, to) {
@@ -223,7 +223,7 @@ fn window_dates(w: &Value, from: i64, to: i64, tz: &str) -> Vec<Date> {
     if w["repeat"] == "once" {
         return first.into_iter().collect();
     }
-    let days: Vec<i64> = w["days"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    let days: Vec<i64> = w["days"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_i64).collect());
     // One day back: an overnight window that began yesterday is live now.
     let start = local_of_utc(from.div_euclid(60), tz).0.plus(-1);
     let end = local_of_utc(to.div_euclid(60), tz).0;
@@ -244,7 +244,7 @@ pub fn occurrences(s: &Value, from: i64, to: i64, tz: &str, plan: PlanSource<'_>
     let (name, id) = (display_name(s), s["id"].as_str().unwrap_or("").to_owned());
     let mut out = Vec::new();
     let make = |a: i64, b: i64| Window { start: a, stop: b, names: vec![name.clone()], ids: vec![id.clone()], tz: tz.to_owned() };
-    for w in s["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for w in s["windows"].as_array().map_or(&[][..], Vec::as_slice) {
         let (Some(start), Some(stop)) = (timewin::clean_clock(&w["start_time"], false), timewin::clean_clock(&w["stop_time"], false)) else { continue };
         let (start, stop) = (timewin::minutes(&start), timewin::minutes(&stop));
         let overnight = stop <= start;
@@ -431,7 +431,7 @@ pub fn validate_window(raw: &Value) -> Result<Value, &'static str> {
     let mut end_date = parse_date(&raw["end_date"], "bad_end_date")?;
     let mut days: Vec<i64> = Vec::new();
     if repeat == "weekly" {
-        for d in raw["days"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        for d in raw["days"].as_array().map_or(&[][..], Vec::as_slice) {
             let n = match d {
                 Value::Bool(b) => i64::from(*b),
                 Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)).ok_or("days_range")?,
@@ -489,7 +489,7 @@ pub fn validate(raw: &Value, sid: Option<&str>, new_id: impl FnOnce() -> String)
     if name.is_empty() {
         return Err("no_name");
     }
-    let wins = raw["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let wins = raw["windows"].as_array().map_or(&[][..], Vec::as_slice);
     if wins.len() > MAX_WINDOWS {
         return Err("too_many_windows");
     }
@@ -510,7 +510,7 @@ pub fn is_expired(s: &Value, now: i64, tz: &str) -> bool {
         return false;
     }
     let mut lasts = Vec::new();
-    for w in s["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for w in s["windows"].as_array().map_or(&[][..], Vec::as_slice) {
         let last = if w["repeat"] == "once" { &w["start_date"] } else { &w["end_date"] };
         match last.as_str().filter(|l| !l.is_empty()).and_then(Date::parse) {
             Some(d) => lasts.push(d),

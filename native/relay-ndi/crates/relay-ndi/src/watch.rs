@@ -65,7 +65,7 @@ impl Watcher {
             match &mut f.raised {
                 Some((text, gone)) => {
                     *gone = None;
-                    *text = why.clone();
+                    text.clone_from(why);
                 }
                 None if now - f.since >= self.hold => {
                     f.raised = Some((why.clone(), None));
@@ -76,7 +76,7 @@ impl Watcher {
         }
         let held: Vec<Kind> = problems.iter().map(|(k, _)| *k).collect();
         let mut done = Vec::new();
-        for ((s, kind), f) in self.faults.iter_mut() {
+        for ((s, kind), f) in &mut self.faults {
             if s != source || held.contains(kind) {
                 continue;
             }

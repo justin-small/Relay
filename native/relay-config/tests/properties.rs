@@ -28,7 +28,7 @@ quickcheck! {
         let old = json!({"blocklist_file": format!("/app/config/{inside}"), "recording": {"dir": other}, "list": [format!("/app/config/{key}")], "port": 8000, "host": key});
         let Value::Object(old) = old else { return false };
         let (new, _): (Map<String, Value>, _) = convert_config(old);
-        let text = |v: &Value| v.as_str().map(str::to_owned).unwrap_or_default();
+        let text = |v: &Value| v.as_str().map_or_default(str::to_owned);
         !new.contains_key("port") && !new.contains_key("host") && !text(&new["blocklist_file"]).is_empty() && !text(&new["recording"]["dir"]).is_empty()
             && (inside.starts_with("/app/config/") || !text(&new["blocklist_file"]).starts_with("/app/config/"))
     }

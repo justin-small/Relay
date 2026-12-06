@@ -77,27 +77,24 @@ impl Link {
                     continue;
                 }
                 let known = peers.lock().unwrap_or_else(PoisonError::into_inner).get(&from).cloned();
-                let far = match known {
-                    Some(far) => far,
-                    None => {
-                        let Ok(far) = UdpSocket::bind("127.0.0.1:0").await else { continue };
-                        if far.connect(("127.0.0.1", target)).await.is_err() {
-                            continue;
-                        }
-                        let far = Arc::new(far);
-                        peers.lock().unwrap_or_else(PoisonError::into_inner).insert(from, Arc::clone(&far));
-                        let (back, near, me) = (Arc::clone(&far), Arc::clone(&near), Arc::clone(&me));
-                        tokio::spawn(async move {
-                            let mut buf = vec![0u8; 65536];
-                            loop {
-                                let Ok(n) = back.recv(&mut buf).await else { continue };
-                                if me.online() {
-                                    let _ = near.send_to(&buf[..n], from).await;
-                                }
-                            }
-                        });
-                        far
+                let far = if let Some(far) = known { far } else {
+                    let Ok(far) = UdpSocket::bind("127.0.0.1:0").await else { continue };
+                    if far.connect(("127.0.0.1", target)).await.is_err() {
+                        continue;
                     }
+                    let far = Arc::new(far);
+                    peers.lock().unwrap_or_else(PoisonError::into_inner).insert(from, Arc::clone(&far));
+                    let (back, near, me) = (Arc::clone(&far), Arc::clone(&near), Arc::clone(&me));
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 65536];
+                        loop {
+                            let Ok(n) = back.recv(&mut buf).await else { continue };
+                            if me.online() {
+                                let _ = near.send_to(&buf[..n], from).await;
+                            }
+                        }
+                    });
+                    far
                 };
                 me.heard.fetch_add(1, Ordering::SeqCst);
                 let _ = far.send(&buf[..n]).await;

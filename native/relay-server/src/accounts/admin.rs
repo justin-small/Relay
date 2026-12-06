@@ -1,7 +1,7 @@
 //! Users and trusted devices (`/api/admin/users*`, `/api/admin/trusted-devices*`).
 
-use super::request::*;
-use super::*;
+use super::request::{title, Who, Need, SIGNED, failure, body_object, text, detail, text_opt, set_cookie};
+use super::{json, Value, User, Map, Accounts, State, Arc, Conn, Request, Response, IntoResponse, Json, NewUser, Path, BAD_REQUEST, UserChanges, Refusal, NOT_ALLOWED, DEVICE_COOKIE_MAX_AGE};
 use super::DEVICE_COOKIE;
 
 fn roles() -> Value {
@@ -28,7 +28,7 @@ fn user_change(before: Option<&User>, after: &User) -> (String, Value) {
     }
     let summary = if words.is_empty() { format!("saved {} unchanged", after.name) } else { words.join("; ") };
     let mut c = summary.chars();
-    let summary = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    let summary = c.next().map_or_default(|f| f.to_uppercase().collect::<String>() + c.as_str());
     (summary, Value::Object(changes))
 }
 

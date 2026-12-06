@@ -153,7 +153,7 @@ pub fn clean_pages(raw: &Value, keys: Option<&HashMap<String, String>>) -> Vec<V
             let mut cue = Map::new();
             cue.insert("id".into(), json!(cid));
             let name = text(c.get("name").unwrap_or(&null), 60);
-            cue.insert("name".into(), json!(if name.is_empty() { cid.clone() } else { name }));
+            cue.insert("name".into(), json!(if name.is_empty() { cid } else { name }));
             for k in ["x", "y", "w", "h"] {
                 cue.insert(k.into(), c.get(k).cloned().unwrap_or(Value::Null));
             }
@@ -211,6 +211,7 @@ pub fn clean_programs(raw: &Value) -> Vec<Value> {
         let mut prog = clean_program(item);
         let id = prog["id"].as_str().unwrap_or("").to_owned();
         if id.is_empty() || seen.contains(&id) {
+            #[allow(clippy::maybe_infinite_iter, reason = "`find` stops at the first free id, long before the range runs out")]
             let fresh = std::iter::once("main".to_owned()).chain((2..).map(|n| format!("p{n}"))).find(|i| !seen.contains(i)).unwrap_or_default();
             prog["id"] = json!(fresh);
         }

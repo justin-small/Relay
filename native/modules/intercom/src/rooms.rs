@@ -56,7 +56,7 @@ pub fn wants_armed(rights: Option<&Rights>) -> bool {
 }
 
 fn audio_tracks(p: &Value) -> Vec<&Value> {
-    p["tracks"].as_array().map(|t| t.iter().filter(|t| t["type"] == "AUDIO" || t["type"] == 0).collect()).unwrap_or_default()
+    p["tracks"].as_array().map_or_default(|t| t.iter().filter(|t| t["type"] == "AUDIO" || t["type"] == 0).collect())
 }
 
 impl Rooms {

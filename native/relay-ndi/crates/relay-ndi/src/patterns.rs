@@ -53,7 +53,7 @@ fn rnd(v: f64) -> usize {
 fn bars(w: usize, h: usize) -> Canvas {
     let mut c = Canvas::new(w, h, [0, 0, 0, 255]);
     let (top, mid) = ((h as f64 * 0.67) as usize, (h as f64 * 0.75) as usize);
-    let edges: Vec<usize> = (0..8).map(|i| rnd(i as f64 * w as f64 / 7.0)).collect();
+    let edges: Vec<usize> = (0..8).map(|i| rnd(f64::from(i) * w as f64 / 7.0)).collect();
     for (i, b) in BARS.iter().enumerate() {
         c.fill(0, top, edges[i], edges[i + 1], rgb(*b));
     }
@@ -95,11 +95,11 @@ fn grid(w: usize, h: usize) -> Canvas {
     let t = (h / 540).max(1);
     let line = rgb([120, 120, 120]);
     for i in 0..17 {
-        let x = (w - t).min(rnd(i as f64 * w as f64 / 16.0));
+        let x = (w - t).min(rnd(f64::from(i) * w as f64 / 16.0));
         c.fill(0, h, x, x + t, line);
     }
     for j in 0..10 {
-        let y = (h - t).min(rnd(j as f64 * h as f64 / 9.0));
+        let y = (h - t).min(rnd(f64::from(j) * h as f64 / 9.0));
         c.fill(y, y + t, 0, w, line);
     }
     let white = rgb([255, 255, 255]);
@@ -185,9 +185,9 @@ pub fn blend(frame: &mut [u8], w: usize, h: usize, patch: &Patch) {
         for x in x0..x1 {
             let s = ((y - patch.y) as usize * patch.w + (x - patch.x) as usize) * 4;
             let d = (y as usize * w + x as usize) * 4;
-            let a = patch.bgra[s + 3] as f32 / 255.0;
+            let a = f32::from(patch.bgra[s + 3]) / 255.0;
             for k in 0..3 {
-                frame[d + k] = (patch.bgra[s + k] as f32 * a + frame[d + k] as f32 * (1.0 - a)) as u8;
+                frame[d + k] = (f32::from(patch.bgra[s + k]) * a + f32::from(frame[d + k]) * (1.0 - a)) as u8;
             }
             frame[d + 3] = frame[d + 3].max(patch.bgra[s + 3]);
         }
@@ -301,7 +301,7 @@ impl Tone {
     pub fn channel(&self) -> &'static str {
         if self.mode != "id" {
             ""
-        } else if (self.n / RATE as u64).is_multiple_of(2) {
+        } else if (self.n / u64::from(RATE)).is_multiple_of(2) {
             "LEFT"
         } else {
             "RIGHT"
@@ -311,7 +311,7 @@ impl Tone {
     /// The audio for the next video frame, planar: all of channel 0, then all of channel 1. Frame lengths follow the
     /// exact rate (1600, 1600, ... or 1601, 1602 at 29.97), so sound and picture stay together however long it runs.
     pub fn next_frame(&mut self) -> (Vec<f32>, usize) {
-        let r = RATE as f64;
+        let r = f64::from(RATE);
         let count = (((self.frames + 1) as f64 * r / self.fps).floor() - (self.frames as f64 * r / self.fps).floor()) as usize;
         let mut out = vec![0f32; 2 * count];
         if self.mode == "tone" || self.mode == "id" {

@@ -64,7 +64,7 @@ fn a_host_name_saved_while_running_is_answered_without_a_restart() {
         .stderr(Stdio::null())
         .spawn()
         .expect("relay-server");
-    let _server = Server(child, home.clone());
+    let _server = Server(child, home);
     wait_for("the viewer port", || status(viewer, "127.0.0.1") == Some(200));
     assert_eq!(status(viewer, NAME), Some(421), "not a name of this install yet");
     settings = serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("json");

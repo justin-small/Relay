@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The backup passphrase's setting (what `app/backup.py`'s `passphrase_setting` writes and its `derive` reads back) and the
 //! encrypted backup itself (#664).
 

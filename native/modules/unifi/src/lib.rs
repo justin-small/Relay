@@ -8,7 +8,6 @@
 //! user's sign-in.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "unifi";
 
@@ -167,12 +166,9 @@ impl Module for UniFi {
             let Some(c) = self.ctx.get() else { return Ok(()) };
             // The internet history lives in relay.db. Without it it is not kept, and the rest still works.
             match host.using::<SqlitePool>(relay_core::screens::DB) {
-                Some(pool) => match history::migrate(&pool).await {
-                    Ok(()) => c.service.use_database(Some((*pool).clone())),
-                    Err(_) => {
-                        tracing::warn!("unifi: its table could not be made, so the internet history is not kept");
-                        c.service.use_database(None);
-                    }
+                Some(pool) => if let Ok(()) = history::migrate(&pool).await { c.service.use_database(Some((*pool).clone())) } else {
+                    tracing::warn!("unifi: its table could not be made, so the internet history is not kept");
+                    c.service.use_database(None);
                 },
                 None => c.service.use_database(None),
             }
@@ -214,7 +210,7 @@ impl Module for UniFi {
     }
 
     fn pills(&self) -> Vec<Value> {
-        self.ctx.get().map(|c| c.service.pill()).unwrap_or_default()
+        self.ctx.get().map_or_default(|c| c.service.pill())
     }
 
     fn health(&self) -> Health {

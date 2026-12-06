@@ -5,7 +5,7 @@ pub fn iq_to_complex(raw: &[u8]) -> Vec<Complex<f32>> {
     raw.as_chunks::<2>()
         .0
         .iter()
-        .map(|p| Complex::new((p[0] as f32 - 127.5) / 127.5, (p[1] as f32 - 127.5) / 127.5))
+        .map(|p| Complex::new((f32::from(p[0]) - 127.5) / 127.5, (f32::from(p[1]) - 127.5) / 127.5))
         .collect()
 }
 
@@ -31,14 +31,14 @@ pub fn power_spectrum(raw: &[u8], n: usize) -> Vec<f32> {
 
 /// Bin index for a frequency offset from the centre (Hz, may be negative).
 pub fn bin_for(offset_hz: f64, rate: u32, n: usize) -> usize {
-    let b = (offset_hz / rate as f64 * n as f64).round() as i64;
+    let b = (offset_hz / f64::from(rate) * n as f64).round() as i64;
     b.rem_euclid(n as i64) as usize
 }
 
 /// Peak level within `width_hz` around `offset_hz`: what a mic carrier reads (issue 362/364).
 pub fn level_at(spec: &[f32], rate: u32, offset_hz: f64, width_hz: f64) -> f32 {
     let n = spec.len();
-    let half = ((width_hz / 2.0) / rate as f64 * n as f64).ceil() as i64;
+    let half = ((width_hz / 2.0) / f64::from(rate) * n as f64).ceil() as i64;
     let c = bin_for(offset_hz, rate, n) as i64;
     (-half..=half).map(|d| spec[(c + d).rem_euclid(n as i64) as usize]).fold(f32::MIN, f32::max)
 }
@@ -46,7 +46,7 @@ pub fn level_at(spec: &[f32], rate: u32, offset_hz: f64, width_hz: f64) -> f32 {
 /// Median bin level: a robust noise floor even with carriers present.
 pub fn noise_floor(spec: &[f32]) -> f32 {
     let mut v = spec.to_vec();
-    v.sort_by(|a, b| a.total_cmp(b));
+    v.sort_by(f32::total_cmp);
     v[v.len() / 2]
 }
 
@@ -60,15 +60,15 @@ pub fn fft_shift(spec: &[f32]) -> Vec<f32> {
 pub fn synth(rate: u32, tones: &[(f64, f32)], n: usize, noise: f32) -> Vec<u8> {
     let mut seed = 12345u32;
     let mut rnd = move || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
     };
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n {
-        let t = i as f64 / rate as f64;
+        let t = i as f64 / f64::from(rate);
         let (mut re, mut im) = (rnd() * noise, rnd() * noise);
         for (f, a) in tones {
-            if f.abs() > rate as f64 / 2.0 {
+            if f.abs() > f64::from(rate) / 2.0 {
                 continue; // out of band: a real tuner filters it, the synth must not alias it in
             }
             let ph = 2.0 * std::f64::consts::PI * f * t;

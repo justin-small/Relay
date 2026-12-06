@@ -145,7 +145,7 @@ pub fn init_logging() {
     let dir = paths::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("relay.log");
-    if std::fs::metadata(&path).map(|m| m.len() > LOG_KEEP_BYTES).unwrap_or(false) {
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_KEEP_BYTES) {
         let _ = std::fs::rename(&path, dir.join("relay.log.1"));
     }
     *logs().file.lock().unwrap_or_else(PoisonError::into_inner) = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
@@ -163,7 +163,7 @@ pub fn spawn(launch: impl Fn() -> Launch + Send + 'static) -> Backend {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), log_tail: String::new(), dropped: false });
     let pins = Arc::new(Pins::default());
-    let shared = pins.clone();
+    let shared = std::sync::Arc::clone(&pins);
     std::thread::Builder::new()
         .name("relay-supervisor".into())
         .spawn(move || supervise(launch, cmd_rx, state_tx, shared))
@@ -228,7 +228,7 @@ fn wait_backoff(cmds: &mut mpsc::UnboundedReceiver<Cmd>, secs: u64) -> Option<on
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().ok()?;
     runtime.block_on(async {
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(secs)) => None,
+            () = tokio::time::sleep(Duration::from_secs(secs)) => None,
             cmd = cmds.recv() => match cmd {
                 Some(Cmd::Quit(ack)) => Some(ack),
                 _ => None,
@@ -257,7 +257,7 @@ fn look(running: &Running, pins: &Pins) -> Info {
         fingerprint: running.app.fingerprint(),
         ips: relay_server::netinfo::lan_ips(&relay_server::netinfo::interfaces()),
     };
-    *pins.fingerprint.write().unwrap_or_else(PoisonError::into_inner) = info.fingerprint.clone();
+    (*pins.fingerprint.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&info.fingerprint);
     pins.admin_port.store(info.admin_port, Ordering::SeqCst);
     info
 }
@@ -272,7 +272,7 @@ async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state
             Ok(Err(e)) => return failed(format!("Relay could not start: {e}")),
             Err(e) => return failed(format!("Relay could not start: {e}.")),
         },
-        _ = tokio::time::sleep(READY_TIMEOUT) => return failed("Relay did not finish starting within a minute.".into()),
+        () = tokio::time::sleep(READY_TIMEOUT) => return failed("Relay did not finish starting within a minute.".into()),
         Some(cmd) = cmds.recv() => return match cmd {
             Cmd::Restart => Outcome::Restart,
             Cmd::Quit(ack) => Outcome::Quit(ack),
@@ -365,7 +365,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let app = app_dir(None);
-        let path = config.clone();
+        let path = config;
         let backend = spawn(move || Launch { config_path: path.clone(), app_dir: app.clone(), version: "test".into() });
         let up = until(&backend, "running", |s| s.status == Status::Running);
         let info = up.info.unwrap();

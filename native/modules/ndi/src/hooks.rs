@@ -16,7 +16,7 @@ pub struct Hooks(pub Weak<Service>);
 
 impl NdiHooks for Hooks {
     fn sources(&self) -> Vec<Value> {
-        self.0.upgrade().filter(|s| s.running()).map(|s| s.sources()).unwrap_or_default()
+        self.0.upgrade().filter(|s| s.running()).map_or_default(|s| s.sources())
     }
 
     fn subscribe(&self, source: &str, on_frame: OnFrame) -> Option<Unsubscribe> {

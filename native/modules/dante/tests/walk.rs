@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Dante steps of the "No sound?" walk (`walk.py`): where the walk stops, and what it says.
 
 use std::collections::BTreeSet;

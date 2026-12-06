@@ -32,3 +32,6 @@ quickcheck = "1"
 http-body-util = "0.1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+
+[lints]
+workspace = true

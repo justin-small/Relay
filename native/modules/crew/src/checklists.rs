@@ -183,15 +183,12 @@ pub async fn save(pool: &SqlitePool, data: &Value, list_id: Option<i64>) -> Resu
     let mut keep: Vec<i64> = Vec::new();
     for (n, item) in data["items"].as_array().into_iter().flatten().filter_map(Value::as_str).enumerate() {
         let hit = old.iter().find(|(oid, text)| text == item && !keep.contains(oid)).map(|o| o.0);
-        match hit {
-            Some(h) => {
-                keep.push(h);
-                sqlx::query("update crew_checklist_items set sort = ? where id = ?").bind(n as i64).bind(h).execute(&mut *tx).await?;
-            }
-            None => {
-                let new: i64 = sqlx::query_scalar("insert into crew_checklist_items (checklist_id, sort, text) values (?, ?, ?) returning id").bind(id).bind(n as i64).bind(item).fetch_one(&mut *tx).await?;
-                keep.push(new);
-            }
+        if let Some(h) = hit {
+            keep.push(h);
+            sqlx::query("update crew_checklist_items set sort = ? where id = ?").bind(n as i64).bind(h).execute(&mut *tx).await?;
+        } else {
+            let new: i64 = sqlx::query_scalar("insert into crew_checklist_items (checklist_id, sort, text) values (?, ?, ?) returning id").bind(id).bind(n as i64).bind(item).fetch_one(&mut *tx).await?;
+            keep.push(new);
         }
     }
     for (oid, _) in &old {

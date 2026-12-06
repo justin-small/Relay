@@ -22,7 +22,7 @@ pub const SWITCHES: [&str; 3] = ["gateway", "switch", "ap"];
 pub const UPLINK_KEY: &str = "eth";
 
 fn text(v: &Value, n: usize) -> String {
-    v.as_str().map(|s| s.trim().chars().take(n).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|s| s.trim().chars().take(n).collect())
 }
 
 pub fn mac_of(v: &Value) -> String {
@@ -36,7 +36,7 @@ pub fn mac_of(v: &Value) -> String {
 }
 
 fn ip_text(raw: &str) -> String {
-    raw.trim().parse::<IpAddr>().map(|a| a.to_string()).unwrap_or_default()
+    raw.trim().parse::<IpAddr>().map_or_default(|a| a.to_string())
 }
 
 fn host_of(v: &Value) -> String {
@@ -184,7 +184,7 @@ pub fn merge(sources: &[Source]) -> Vec<Value> {
             if !s(row, "mac").is_empty() {
                 by_mac.insert(s(row, "mac").to_owned(), at);
             }
-            for ip in row.get("ips").map(strings).unwrap_or_default() {
+            for ip in row.get("ips").map_or_default(strings) {
                 by_ip.insert(ip, at);
             }
             if !s(row, "host").is_empty() {

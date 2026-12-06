@@ -1,7 +1,8 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A fake Google (YouTube Data API, Google's token endpoints and relay-cloud) over real sockets on 127.0.0.1, what `tests/test_youtube.py` scripted with its
 //! `FakeGoogle`; a fake of what Planning Center and the shared stream status offer the module; and a rig that gives the module recording stand-ins for what core
 //! offers it (the settings store, the audit log, who may do what), and a way to ask its routes the way the server does.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,7 +104,7 @@ async fn serve(mut sock: tokio::net::TcpStream, world: Arc<Mutex<World>>) {
         buf.extend_from_slice(&chunk[..n]);
     }
     let body = &buf[head_end..];
-    let kind = headers.get("content-type").map(String::as_str).unwrap_or("");
+    let kind = headers.get("content-type").map_or("", String::as_str);
     let form: BTreeMap<String, String> = if kind.starts_with("application/x-www-form-urlencoded") { url::form_urlencoded::parse(body).map(|(k, v)| (k.into_owned(), v.into_owned())).collect() } else { BTreeMap::new() };
     let json = if kind.starts_with("application/json") { serde_json::from_slice(body).unwrap_or(Value::Null) } else { Value::Null };
     let bearer = headers.get("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("").to_owned();
@@ -290,13 +291,13 @@ pub fn tuning(g: &Google) -> Tuning {
 
 pub async fn rig(g: &Google) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let streams = Arc::new(Streams::default());
-    host.provide("core", STREAMS, Arc::new(StreamsCap(streams.clone())));
+    host.provide("core", STREAMS, Arc::new(StreamsCap(std::sync::Arc::clone(&streams) as _)));
     let plan = Arc::new(FakePlan::default());
-    host.provide("planning_center", PLAN_API, Arc::new(PlanApi(plan.clone())));
+    host.provide("planning_center", PLAN_API, Arc::new(PlanApi(std::sync::Arc::clone(&plan) as _)));
     let module = Arc::new(YouTube::new().with_tuning(tuning(g)));
     relay_core::Module::attach(&*module, &host);
     Rig { module, host, store, board, streams, plan }

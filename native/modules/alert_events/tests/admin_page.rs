@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The admin page this module declares is the one the Python app drew (#719): its sidebar entry, its scripts and its styles, compared with the render
 //! `tools/capture_pages.py` recorded of `admin.html` with every module on. (Health and its sentence are the module's own and are not compared.)
 

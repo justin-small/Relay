@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Properties that hold for any input, for the code that decides from arbitrary text: the blocklist, the run id, the pairing and the
 //! line-committing rules.
 

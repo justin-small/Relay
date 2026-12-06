@@ -1,7 +1,6 @@
 //! REAPER's admin routes (`routes.py`). Mounted by the registry, so each answers 404 while the module is off. A command is sent once and never retried:
 //! UDP has no answer to wait for, and REAPER's own feedback shows what happened.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 

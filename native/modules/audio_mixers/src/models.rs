@@ -38,7 +38,7 @@ impl Model {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
 const fn m(id: &'static str, label: &'static str, family: &'static str, port: u16, counts: [u32; 4], scenes: u32, name_len: usize, note: &'static str) -> Model {
     Model { id, label, family, port, counts, scenes, name_len, colours: true, meters: false, note }
 }

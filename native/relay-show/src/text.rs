@@ -25,7 +25,7 @@ pub fn one_line(value: &str, limit: usize) -> String {
 
 /// `one_line` of a JSON value, empty for anything but a string.
 pub fn one_line_of(value: &Value, limit: usize) -> String {
-    value.as_str().map(|s| one_line(s, limit)).unwrap_or_default()
+    value.as_str().map_or_default(|s| one_line(s, limit))
 }
 
 /// Panels' `_text`: control characters dropped (not turned into spaces), trimmed, at most `limit` characters.

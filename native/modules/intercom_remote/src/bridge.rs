@@ -155,18 +155,15 @@ impl Bridge {
         let mut attempt = 0u32;
         self.set(State::Connecting, "Connecting to Cloudflare");
         loop {
-            match self.connect().await {
-                Err(e) => self.set(State::Reconnecting, &e.text),
-                Ok(()) => {
-                    if attempt > 0 {
-                        self.restarts.fetch_add(1, Ordering::SeqCst);
-                    }
-                    attempt = 0;
-                    self.set(State::Connected, "Connected to Cloudflare");
-                    self.watch().await;
-                    self.set(State::Reconnecting, "Lost the link to Cloudflare. Trying again.");
-                    self.outside.lost();
+            if let Err(e) = self.connect().await { self.set(State::Reconnecting, &e.text) } else {
+                if attempt > 0 {
+                    self.restarts.fetch_add(1, Ordering::SeqCst);
                 }
+                attempt = 0;
+                self.set(State::Connected, "Connected to Cloudflare");
+                self.watch().await;
+                self.set(State::Reconnecting, "Lost the link to Cloudflare. Trying again.");
+                self.outside.lost();
             }
             self.teardown().await;
             tokio::time::sleep(Duration::from_secs(backoff(attempt))).await;

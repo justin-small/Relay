@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The watchdog's checks forced into their warn and error states, and the live page's routes: the snapshot, the stream and the operator's
 //! overrides, as `tests/test_intercom_watchdog.py` and `tests/test_intercom_live.py` have them for the app.
 

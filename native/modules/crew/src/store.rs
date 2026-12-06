@@ -172,12 +172,13 @@ pub async fn people_list(pool: &SqlitePool, current: &Namer) -> Result<Vec<Value
             let own = r.get::<Option<String>, _>("crew_role").unwrap_or_default();
             let usual_here = usual.get(&id).cloned().unwrap_or_default();
             let link = linked.get(&id);
+            let crew_role = if own.is_empty() { usual_here.clone() } else { own.clone() };
             json!({"id": id, "username": r.get::<String, _>("username"), "name": r.get::<String, _>("name"),
                    "account_role": r.get::<String, _>("account_role"), "disabled": r.get::<i64, _>("disabled") != 0,
-                   "crew_role": if own.is_empty() { usual_here.clone() } else { own.clone() }, "crew_role_set": own,
+                   "crew_role": crew_role, "crew_role_set": own,
                    "usual_position": usual_here, "linked": link.is_some(),
-                   "pc_name": link.map(|l| l.name.clone()).unwrap_or_default(),
-                   "suggested_name": link.map(|l| l.suggested_name.clone()).unwrap_or_default()})
+                   "pc_name": link.map_or_default(|l| l.name.clone()),
+                   "suggested_name": link.map_or_default(|l| l.suggested_name.clone())})
         })
         .collect())
 }

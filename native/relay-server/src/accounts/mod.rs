@@ -7,7 +7,6 @@
 //! in `setup.rs`.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
-#![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
 use std::sync::Arc;

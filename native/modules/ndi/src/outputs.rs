@@ -74,7 +74,7 @@ pub fn page_url(base: &str, url: &str) -> String {
 /// Draws one page. The real one is headless Chromium (`render::Renderer`); a test gives its own.
 pub trait Frames: Send + Sync {
     /// The page as it is now, or the last picture again when it has not changed within `wait`.
-    fn frame<'a>(&'a self, wait: Duration) -> BoxFuture<'a, Result<Bgra, String>>;
+    fn frame(&self, wait: Duration) -> BoxFuture<'_, Result<Bgra, String>>;
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
     /// The CPU seconds this page's browser (and what it started) has used so far, or `None` when that cannot be read.
     fn cpu_seconds(&self) -> Option<f64> {
@@ -142,7 +142,7 @@ pub trait Maker: Send + Sync {
 pub struct Real;
 
 impl Frames for crate::render::Renderer {
-    fn frame<'a>(&'a self, wait: Duration) -> BoxFuture<'a, Result<Bgra, String>> {
+    fn frame(&self, wait: Duration) -> BoxFuture<'_, Result<Bgra, String>> {
         Box::pin(self.frame_within(wait))
     }
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -246,7 +246,7 @@ impl Outputs {
     pub fn status(&self) -> Vec<Value> {
         let s = (self.d.settings)();
         let on: Vec<&str> = s["out_on"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        let runs = self.runs.lock().map_or_default(|r| r.clone());
         self.defs()
             .into_iter()
             .map(|mut d| {
@@ -265,7 +265,7 @@ impl Outputs {
 
     /// The NDI names of the outputs that are sending now.
     pub fn names(&self) -> Vec<String> {
-        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        let runs = self.runs.lock().map_or_default(|r| r.clone());
         let mut v: Vec<String> = runs.values().filter(|r| r.status.lock().is_ok_and(|s| s.state == "on")).map(|r| ndi_name(r.def["name"].as_str().unwrap_or(""))).collect();
         v.sort();
         v
@@ -333,7 +333,7 @@ impl Outputs {
     }
 
     pub async fn close(&self) {
-        let all: Vec<Arc<Run>> = self.runs.lock().map(|mut r| r.drain().map(|(_, v)| v).collect()).unwrap_or_default();
+        let all: Vec<Arc<Run>> = self.runs.lock().map_or_default(|mut r| r.drain().map(|(_, v)| v).collect());
         for r in all {
             Self::stop_run(&r).await;
         }

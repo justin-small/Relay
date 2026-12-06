@@ -93,7 +93,7 @@ pub async fn make_owner(auth: &Auth, username: &str, password: &str) -> Result<S
 }
 
 async fn restore(file: PathBuf, ask_passphrase: bool, to: Option<String>) -> Result<(), String> {
-    let dest = to.map(PathBuf::from).unwrap_or_else(crate::app::database_path);
+    let dest = to.map_or_else(crate::app::database_path, PathBuf::from);
     let passphrase = if ask_passphrase { ask("Backup passphrase: ")? } else { String::new() };
     let settings = relay_config::Settings::new(&paths::config_path());
     let kept = crate::dbbackup::restore(&file, &dest, &passphrase, &settings).await?;

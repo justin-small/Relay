@@ -184,7 +184,7 @@ impl Lobby {
         let ann = self.f.announcement();
         Some(Seen {
             on: settings::truthy(&layers["announcements"]),
-            uuid: ann.as_ref().map(|a| a.uuid.clone()).unwrap_or_default(),
+            uuid: ann.as_ref().map_or_default(|a| a.uuid.clone()),
             cue: self.f.announcement_index(),
             cues: ann.map_or(0, |a| a.cues.len() as i64),
         })
@@ -374,7 +374,7 @@ impl Lobby {
             Err(LobbyError::Control(_)) => {
                 let mut st = self.st();
                 st.failures += 1;
-                st.error = FAILED.to_owned();
+                FAILED.clone_into(&mut st.error);
                 if matches!(st.failures, 1 | 10) {
                     tracing::warn!("Lobby rotation step failed");
                 }

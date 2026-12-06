@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Parent paging (`tests/test_parent_paging.py` ported): the Check-Ins reads, the settings and room links, the room page's rules (the link is the key, never
 //! through the tunnel), the three ways a page reaches ProPresenter, and how pages end. Planning Center and ProPresenter are what the module is given by name
 //! (`plan.checkins`, `propresenter.messages`), answered here from a table.
@@ -48,7 +49,7 @@ impl CheckinsReads for FakePc {
             if let Some(f) = *self.fail.lock().unwrap() {
                 return Err(f);
             }
-            let p = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+            let p = |k: &str| params.iter().find(|(n, _)| n == k).map_or_default(|(_, v)| v.clone());
             Ok(match path.as_str() {
                 "/check-ins/v2/events" => json!({"data": [{"id": "9", "attributes": {"name": "Sunday Kids"}}]}),
                 "/check-ins/v2/events/9/locations" => json!({"data": [
@@ -192,12 +193,12 @@ fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
     let host = Host::new(Shutdown::new()).with_store(store);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let pc = Arc::new(FakePc::default());
     pc.kids.lock().unwrap().insert("301".into(), vec![("1", "Emma", "Stone", "x7k", Value::Null), ("2", "Liam", "", "B2M", Value::Null), ("3", "Gone", "Home", "Q9Q", json!("2026-11-15T10:00:00Z")), ("4", "No", "Code", "", Value::Null)]);
     let pp = FakePp::new();
-    host.provide("planning_center", PLAN_CHECKINS, Arc::new(PlanCheckins(pc.clone())));
-    host.provide("propresenter", PRO_MESSAGES, Arc::new(ProMessages(pp.clone())));
+    host.provide("planning_center", PLAN_CHECKINS, Arc::new(PlanCheckins(pc)));
+    host.provide("propresenter", PRO_MESSAGES, Arc::new(ProMessages(std::sync::Arc::clone(&pp) as _)));
     host.provide("core", PAGES, Arc::new(PagesCap(Arc::new(Pages))));
     let module = Arc::new(ParentPaging::new());
     module.attach(&host);

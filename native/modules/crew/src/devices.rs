@@ -33,14 +33,14 @@ pub fn clean_mac(raw: &Value) -> String {
 
 /// A network hostname (`^[a-z0-9][a-z0-9.\-_]{0,62}$`), lower-cased, else `""`.
 pub fn clean_hostname(raw: &Value) -> String {
-    let text = raw.as_str().map(|s| s.trim().to_lowercase()).unwrap_or_default();
+    let text = raw.as_str().map_or_default(|s| s.trim().to_lowercase());
     let b = text.as_bytes();
     let ok = !b.is_empty() && b.len() <= 63 && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_'));
     if ok { text } else { String::new() }
 }
 
 fn label(raw: &Value) -> String {
-    raw.as_str().map(|s| relay_core::text::squeeze(s).chars().take(LABEL_MAX).collect()).unwrap_or_default()
+    raw.as_str().map_or_default(|s| relay_core::text::squeeze(s).chars().take(LABEL_MAX).collect())
 }
 
 fn agent(raw: &str) -> String {

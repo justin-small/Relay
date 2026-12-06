@@ -25,7 +25,7 @@ impl Finder {
         let api = ffi::api()?;
         let create = FindCreate { show_local_sources: show_local, groups: ptr::null(), extra_ips: ptr::null() };
         // SAFETY: `create` outlives the call; null groups and extra IPs mean the SDK's configuration.
-        let h = unsafe { (api.find_create)(&create) };
+        let h = unsafe { (api.find_create)(&raw const create) };
         if h.is_null() {
             return Err("NDI would not start looking for sources.".into());
         }
@@ -40,19 +40,23 @@ impl Finder {
 
     pub fn sources(&mut self) -> Vec<SourceInfo> {
         let mut n: u32 = 0;
-        // SAFETY: the returned array is valid until the next call on this finder, and is copied out before then.
-        unsafe {
-            let p = (self.api.find_sources)(self.h, &mut n);
-            if p.is_null() {
-                return Vec::new();
-            }
-            (0..n as usize)
-                .map(|i| {
-                    let s = &*p.add(i);
-                    SourceInfo { name: ffi::text(s.name), address: ffi::text(s.url) }
-                })
-                .collect()
+        // SAFETY: `h` is live until drop, and `n` is valid for the call.
+        let p = unsafe { (self.api.find_sources)(self.h, &raw mut n) };
+        if p.is_null() {
+            return Vec::new();
         }
+        // The returned array is valid until the next call on this finder, and is copied out before then.
+        (0..n as usize)
+            .map(|i| {
+                // SAFETY: the library returned `n` entries at `p`, and `i` is below `n`.
+                let s = unsafe { &*p.wrapping_add(i) };
+                // SAFETY: the library's names and addresses are NUL-terminated strings that live as long as the entry.
+                let name = unsafe { ffi::text(s.name) };
+                // SAFETY: as for the name.
+                let address = unsafe { ffi::text(s.url) };
+                SourceInfo { name, address }
+            })
+            .collect()
     }
 
     /// Look for `seconds` (returning early once the list has been still for a moment), then list what was seen.

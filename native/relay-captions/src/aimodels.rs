@@ -107,7 +107,7 @@ pub fn normalize(raw: Option<&Value>, legacy_text_model: &str) -> Value {
         let cur = saved.and_then(|s| s.get(t.id)).filter(|c| c.is_object());
         let (mut openai_default, mut vercel_default) = (t.openai_model.to_owned(), t.model.to_owned());
         if t.id == "translation" && !legacy_text_model.is_empty() && cur.is_none() {
-            openai_default = legacy_text_model.to_owned();
+            legacy_text_model.clone_into(&mut openai_default);
             if legacy_text_model != t.openai_model && !legacy_text_model.contains('/') {
                 vercel_default = format!("openai/{legacy_text_model}");
             }
@@ -220,8 +220,7 @@ fn money(value: f64) -> String {
 pub fn price(pricing: Option<&Value>) -> (String, Option<bool>) {
     let flat: Vec<(&str, f64)> = pricing
         .and_then(Value::as_object)
-        .map(|o| o.iter().filter(|(_, v)| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_))).filter_map(|(k, v)| num(v).map(|f| (k.as_str(), f))).collect())
-        .unwrap_or_default();
+        .map_or_default(|o| o.iter().filter(|(_, v)| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_))).filter_map(|(k, v)| num(v).map(|f| (k.as_str(), f))).collect());
     if flat.is_empty() {
         return ("price not listed".to_owned(), None);
     }
@@ -310,7 +309,7 @@ impl Catalogue {
         let mut held = self.held.lock().await;
         if refresh || held.models.is_empty() || held.at.is_none_or(|at| at.elapsed() > self.ttl) {
             match fetch.get(&self.url).await.and_then(|data| {
-                let list = data.get("data").and_then(Value::as_array).map(|a| trim(a)).unwrap_or_default();
+                let list = data.get("data").and_then(Value::as_array).map_or_default(|a| trim(a));
                 if list.is_empty() {
                     Err("empty list".to_owned())
                 } else {

@@ -16,7 +16,7 @@ quickcheck! {
     }
 
     fn a_message_reads_back(path: String, ints: Vec<i32>, words: Vec<String>) -> bool {
-        let address = format!("/{}", path.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>());
+        let address = format!("/{}", path.chars().filter(char::is_ascii_alphanumeric).collect::<String>());
         let mut args: Vec<Arg> = ints.into_iter().map(Arg::Int).collect();
         args.extend(words.into_iter().map(|w| Arg::Str(w.replace('\0', ""))));
         args.push(Arg::Float(1.5));

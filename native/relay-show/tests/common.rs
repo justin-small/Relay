@@ -1,5 +1,6 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Shared fakes: a clock a test moves, panels that record what they were pushed, and a settings store held in memory.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

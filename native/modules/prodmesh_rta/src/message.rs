@@ -52,8 +52,7 @@ pub fn parse_message(text: &str) -> Option<Message> {
     let lufs = number(find(&obj, &["lufs", "loudness"], 0));
     let signal: String = find(&obj, &["signal", "state", "signalstate"], 0)
         .and_then(Value::as_str)
-        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).take(SIGNAL_MAX).collect())
-        .unwrap_or_default();
+        .map_or_default(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).take(SIGNAL_MAX).collect());
     if reading.is_empty() && lufs.is_none() && signal.is_empty() {
         return None;
     }

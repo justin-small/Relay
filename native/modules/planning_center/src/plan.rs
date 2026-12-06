@@ -128,7 +128,7 @@ pub fn included(doc: &Value) -> Vec<((String, String), &Value)> {
 
 /// `str(row["id"])`.
 pub fn id_of(row: &Value) -> String {
-    row.get("id").map(text).unwrap_or_default()
+    row.get("id").map_or_default(text)
 }
 
 pub fn find<'a>(inc: &[((String, String), &'a Value)], kind: &str, id: Option<&str>) -> Option<&'a Value> {
@@ -153,8 +153,7 @@ pub fn rel_ids(row: &Value, name: &str) -> Vec<String> {
         .and_then(|r| r.get(name))
         .and_then(|r| r.get("data"))
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|d| d.get("id").filter(|v| !v.is_null()).map(text)).collect())
-        .unwrap_or_default()
+        .map_or_default(|a| a.iter().filter_map(|d| d.get("id").filter(|v| !v.is_null()).map(text)).collect())
 }
 
 /// Whether a relationship names its records at all (`"data"` is present), even an empty list.

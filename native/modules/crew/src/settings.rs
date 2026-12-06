@@ -83,7 +83,7 @@ pub fn clean_geofence(raw: &Value) -> Result<Option<Value>, &'static str> {
 
 /// `Crew.clean`: right types, in range, a bad value becomes the default.
 pub fn clean(raw: &Value) -> Value {
-    let name: String = raw.get("name").and_then(Value::as_str).map(|n| squeeze(n).chars().take(NAME_MAX).collect()).unwrap_or_default();
+    let name: String = raw.get("name").and_then(Value::as_str).map_or_default(|n| squeeze(n).chars().take(NAME_MAX).collect());
     let fence = clean_geofence(raw.get("geofence").unwrap_or(&Value::Null)).ok().flatten();
     let port = match raw.get("join_port") {
         Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)).filter(|p| *p != 0),

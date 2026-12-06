@@ -44,10 +44,10 @@ impl Biquad {
 }
 
 fn kw_coeffs(sr: f64) -> (BiquadCoeffs, BiquadCoeffs) {
-  let vh = 10_f64.powf(3.999843853973347 / 20.0);
-  let vb = vh.powf(0.4996667741545416);
-  let f0 = 1681.974450955533_f64;
-  let q1 = 0.7071752369554196_f64;
+  let vh = 10_f64.powf(3.999_843_853_973_347 / 20.0);
+  let vb = vh.powf(0.499_666_774_154_541_6);
+  let f0 = 1_681.974_450_955_533_f64;
+  let q1 = 0.707_175_236_955_419_6_f64;
   let k1 = (std::f64::consts::PI * f0 / sr).tan();
   let d0 = 1.0 + k1 / q1 + k1 * k1;
   let s1 = BiquadCoeffs {
@@ -57,8 +57,8 @@ fn kw_coeffs(sr: f64) -> (BiquadCoeffs, BiquadCoeffs) {
     a1: 2.0 * (k1 * k1 - 1.0) / d0,
     a2: (1.0 - k1 / q1 + k1 * k1) / d0,
   };
-  let f1 = 38.13547087602444_f64;
-  let q2 = 0.5003270373238773_f64;
+  let f1 = 38.135_470_876_024_44_f64;
+  let q2 = 0.500_327_037_323_877_3_f64;
   let k2 = (std::f64::consts::PI * f1 / sr).tan();
   let d1 = 1.0 + k2 / q2 + k2 * k2;
   let s2 = BiquadCoeffs {

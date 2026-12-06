@@ -234,7 +234,7 @@ impl Service {
         };
         self.stop_session().await;
         let me: Weak<Self> = Arc::downgrade(self);
-        let (d, f) = (me.clone(), me);
+        let (d, f) = (std::sync::Weak::clone(&me), me);
         let request = SessionRequest {
             name: NAME.to_owned(),
             lane,
@@ -394,7 +394,7 @@ impl Service {
         match self.plan(&cap) {
             Err(e) => json!({"ok": false, "detail": e.message}),
             Ok((lane, planned, _)) => {
-                let warning = planned["warning"].as_str().filter(|w| !w.is_empty()).map(|w| format!(" {w}")).unwrap_or_default();
+                let warning = planned["warning"].as_str().filter(|w| !w.is_empty()).map_or_default(|w| format!(" {w}"));
                 json!({"ok": true, "detail": format!("Ready: lane {lane} through {}.{warning}", planned["label"].as_str().unwrap_or(""))})
             }
         }

@@ -57,7 +57,7 @@ struct Log {
 struct FakeFrames(usize, usize, Arc<Log>);
 
 impl Frames for FakeFrames {
-    fn frame<'a>(&'a self, _wait: Duration) -> BoxFuture<'a, Result<Bgra, String>> {
+    fn frame(&self, _wait: Duration) -> BoxFuture<'_, Result<Bgra, String>> {
         Box::pin(async move { Ok(Bgra { width: self.0, height: self.1, data: vec![7; self.0 * self.1 * 4] }) })
     }
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {

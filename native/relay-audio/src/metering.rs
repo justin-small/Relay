@@ -78,12 +78,11 @@ fn clean_meter(raw: &Value, taken: &[String], n: usize) -> Value {
         out["name"] = json!(name);
     }
     out["enabled"] = json!(match raw.get("enabled") {
-        None => true,
         Some(Value::Bool(b)) => *b,
         Some(Value::Null) => false,
         Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
         Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
+        None | Some(_) => true,
     });
     if let Some(l) = raw.get("lane").and_then(py_int) {
         out["lane"] = json!(l.clamp(1, LANES));
@@ -150,7 +149,7 @@ impl Metering {
     }
 
     fn run(&self) -> std::sync::MutexGuard<'_, Running> {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
+        self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn config(&self) -> Value {
@@ -282,7 +281,7 @@ impl Metering {
             sources.insert(s["id"].as_str().unwrap_or("").to_owned(), Value::Object(o));
         }
         sources.extend(ext);
-        let mut head = mine.first().map(pick).unwrap_or_else(|| Map::from_iter([("state".to_owned(), json!("off"))]));
+        let mut head = mine.first().map_or_else(|| Map::from_iter([("state".to_owned(), json!("off"))]), pick);
         if !sources.is_empty() {
             head.insert("sources".into(), Value::Object(sources));
         }
@@ -308,7 +307,7 @@ impl Metering {
 
     /// Add a source without telling the bus yet (a module registers, then publishes at once); [`Self::report_sources`] tells it.
     pub fn add_source(&self, id: &str, label: &str) {
-        let mut s = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let label: String = label.chars().take(40).collect();
         if let Some((_, e)) = s.iter_mut().find(|(k, _)| k == id) {
             e.label = label;
@@ -318,7 +317,7 @@ impl Metering {
     }
 
     pub fn remove_source(&self, id: &str) {
-        self.sources.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| k != id);
+        self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(k, _)| k != id);
     }
 
     pub async fn register_source(&self, id: &str, label: &str) {
@@ -333,7 +332,7 @@ impl Metering {
 
     /// `(id, label)` of every registered source from other tools.
     pub fn sources(&self) -> Vec<(String, String)> {
-        self.sources.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.label.clone())).collect()
+        self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.label.clone())).collect()
     }
 
     /// `(id, label)` of everything a sound widget can read: Relay's own meters, then each tool's source.
@@ -366,7 +365,7 @@ impl Metering {
         if clean.is_empty() {
             return;
         }
-        if let Some((_, e)) = self.sources.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|(k, _)| k == id) {
+        if let Some((_, e)) = self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter_mut().find(|(k, _)| k == id) {
             e.reading = Some(clean);
             e.at = Some(Instant::now());
         }
@@ -374,7 +373,7 @@ impl Metering {
 
     fn external_public(&self) -> Map<String, Value> {
         let mut out = Map::new();
-        for (k, v) in self.sources.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        for (k, v) in self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
             let fresh = v.reading.is_some() && v.at.is_some_and(|t| t.elapsed() <= EXTERNAL_STALE);
             let mut o = Map::new();
             o.insert("label".into(), json!(v.label));

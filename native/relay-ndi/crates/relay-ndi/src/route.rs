@@ -17,7 +17,7 @@ impl Router {
         let n = cstr(name);
         let create = RoutingCreate { name: n.as_ptr(), groups: ptr::null() };
         // SAFETY: `create` and `n` outlive the call.
-        let h = unsafe { (api.routing_create)(&create) };
+        let h = unsafe { (api.routing_create)(&raw const create) };
         if h.is_null() {
             return Err("NDI would not create the output.".into());
         }
@@ -25,7 +25,7 @@ impl Router {
     }
 
     fn handle(&self) -> Option<Handle> {
-        self.h.lock().unwrap_or_else(|p| p.into_inner()).map(|h| h as Handle)
+        self.h.lock().unwrap_or_else(std::sync::PoisonError::into_inner).map(|h| h as Handle)
     }
 
     pub fn change(&self, source: &str, address: &str) -> bool {
@@ -33,16 +33,16 @@ impl Router {
         let (n, a) = (cstr(source), cstr(address));
         let src = Source { name: n.as_ptr(), url: if address.is_empty() { ptr::null() } else { a.as_ptr() } };
         // SAFETY: the strings outlive the call; the library copies them.
-        unsafe { (self.api.routing_change)(h, &src) }
+        unsafe { (self.api.routing_change)(h, &raw const src) }
     }
 
     pub fn clear(&self) -> bool {
         // SAFETY: the handle is live while it is in `h`.
-        self.handle().map(|h| unsafe { (self.api.routing_clear)(h) }).unwrap_or(false)
+        self.handle().is_some_and(|h| unsafe { (self.api.routing_clear)(h) })
     }
 
     pub fn close(&self) {
-        if let Some(h) = self.h.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(h) = self.h.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             // SAFETY: taken out of `h`, so destroyed once.
             unsafe { (self.api.routing_destroy)(h as Handle) }
         }

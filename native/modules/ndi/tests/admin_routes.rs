@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The settings and Bridge routes and the viewer pages, on the real module with the permission check, the settings store and the page service
 //! the server provides standing in as small real implementations. The caller is named by a header (`x-user`, `x-perms`).
 
@@ -121,8 +122,8 @@ fn rig(saved: Value) -> Rig {
     let store = Arc::new(Store::default());
     store.0.lock().unwrap().insert("ndi".to_owned(), saved.clone());
     let accounts = Arc::new(Accounts::default());
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
-    host.set_authorizer(accounts.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
+    host.set_authorizer(std::sync::Arc::clone(&accounts) as _);
     host.provide("core", PAGES, Arc::new(PagesCap(Arc::new(Pages))));
     let module = Ndi::with_service(host.clone(), Service::new(host, saved));
     Rig { module, accounts, store }

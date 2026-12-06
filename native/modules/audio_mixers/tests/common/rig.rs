@@ -1,6 +1,6 @@
 //! What the module is given in a test: a settings store, an authorizer that can refuse, core's routes (kept in memory), the crew's notify and the plan's
 //! rundown. Everything of the module's own is real.
-#![allow(dead_code, clippy::type_complexity)]
+#![allow(dead_code, clippy::type_complexity, reason = "a helper that not every test uses; the types are spelled out where they are used")]
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -181,11 +181,11 @@ pub struct Rig {
 pub fn rig(settings: Value) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
     lock(&store.0).insert("audio_mixers".to_owned(), clean_settings(&settings));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let routes = Arc::new(FakeRoutes::default());
-    host.provide("core", ROUTES, Arc::new(RoutesCap(routes.clone())));
+    host.provide("core", ROUTES, Arc::new(RoutesCap(std::sync::Arc::clone(&routes) as _)));
     let module = Arc::new(AudioMixers::with_tuning(tuning()));
     module.attach(&host);
     Rig { module, host, store, board, routes, notified: Arc::default() }

@@ -90,7 +90,7 @@ async fn for_part(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, user_id: i64, de
 /// Make a device for `user_id`. Returns `(credential, row)`; the credential is not kept and not shown again.
 pub async fn create(pool: &SqlitePool, user_id: i64, name: &Value, user_agent: &str, platform: &Value, device: Option<i64>) -> Result<(String, Value)> {
     let user_agent = squeeze(user_agent, UA_MAX);
-    let named = name.as_str().map(|n| squeeze(n, NAME_MAX)).unwrap_or_default();
+    let named = name.as_str().map_or_default(|n| squeeze(n, NAME_MAX));
     let name = if named.is_empty() { default_name(&user_agent).to_owned() } else { named };
     let platform = PLATFORMS.iter().copied().find(|p| platform.as_str() == Some(p)).unwrap_or("web");
     let credential = new_credential();
@@ -181,7 +181,7 @@ pub async fn authenticate(pool: &SqlitePool, credential: &Value) -> Result<Optio
 
 /// Rename a phone; `user_id` limits it to that user's own.
 pub async fn rename(pool: &SqlitePool, device_id: i64, name: &Value, user_id: Option<i64>) -> Result<()> {
-    let name = name.as_str().map(|n| squeeze(n, NAME_MAX)).unwrap_or_default();
+    let name = name.as_str().map_or_default(|n| squeeze(n, NAME_MAX));
     if name.is_empty() {
         return Err(Invalid::new("Give the phone a name."));
     }
@@ -247,7 +247,7 @@ pub async fn describe_core(pool: &SqlitePool, core_id: i64) -> Result<Vec<String
     let rows = sqlx::query("select last_seen_at from intercom_devices where device_id = ? and revoked_at is null").bind(core_id).fetch_all(pool).await?;
     Ok(rows
         .iter()
-        .map(|r| format!("Signed in to the intercom{}", r.get::<Option<String>, _>("last_seen_at").filter(|s| !s.is_empty()).map(|s| format!(", last heard {s}")).unwrap_or_default()))
+        .map(|r| format!("Signed in to the intercom{}", r.get::<Option<String>, _>("last_seen_at").filter(|s| !s.is_empty()).map_or_default(|s| format!(", last heard {s}"))))
         .collect())
 }
 

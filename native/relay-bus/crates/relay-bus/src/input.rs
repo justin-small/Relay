@@ -40,7 +40,7 @@ pub(crate) struct Tap {
     pub channel: ChannelSel,
     /// Boxed so that moving a sink in from a command, or out to the discard queue, moves a pointer; unboxing
     /// one on the realtime thread would free the box there.
-    #[allow(clippy::vec_box)]
+    #[allow(clippy::vec_box, reason = "a sink moves as a pointer, so the realtime thread never frees one")]
     pub sinks: Vec<Box<Sink>>,
     pub meter: Meter,
 }
@@ -73,7 +73,7 @@ pub(crate) struct InputCore {
     rate: u32,
     rs: Option<FixedIn>,
     /// Boxed for the same reason as `Tap::sinks`.
-    #[allow(clippy::vec_box)]
+    #[allow(clippy::vec_box, reason = "a tap moves as a pointer, so the realtime thread never frees one")]
     taps: Vec<Box<Tap>>,
     mono: Vec<f32>,
     cmd: Consumer<InCmd>,
@@ -193,7 +193,7 @@ fn distribute(taps: &mut [Box<Tap>], mono: &mut [f32], ch: usize, buf: &[f32]) {
                 }
             }
             tap.meter.feed(out, 0, 1, n, LANE_RATE as f32);
-            for sink in tap.sinks.iter_mut() {
+            for sink in &mut tap.sinks {
                 push_sink(sink, out);
             }
         }

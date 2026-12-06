@@ -1,7 +1,8 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Fake Blackmagic devices on 127.0.0.1 (`tests/test_blackmagic.py`'s `FakeSwitcher`, `tests/test_blackmagic_text.py`'s `FakeDeck` and `FakeHub`): a real UDP
 //! socket that speaks the ATEM protocol, and two real TCP listeners that speak the HyperDeck and Videohub text protocols; and a rig that gives the module
 //! recording stand-ins for what core offers it (the shared tally, the audit log, permissions). No real devices.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -526,10 +527,10 @@ pub fn rig() -> Rig {
 
 pub fn rig_with(timing: Timing, finder: Option<relay_module_blackmagic::service::Finder>) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
-    host.provide("core", TALLY, Arc::new(TallyCap(Arc::new(Tally(board.clone())))));
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
+    host.provide("core", TALLY, Arc::new(TallyCap(Arc::new(Tally(std::sync::Arc::clone(&board))))));
     let mut m = Blackmagic::new().with_timing(timing);
     if let Some(f) = finder {
         m = m.with_finder(f);
@@ -562,7 +563,7 @@ impl Rig {
     }
 
     pub fn tally(&self) -> Vec<Value> {
-        Tally(self.board.clone()).cameras()
+        Tally(std::sync::Arc::clone(&self.board)).cameras()
     }
 
     pub async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {

@@ -16,10 +16,10 @@ fn a_price_reads_the_way_a_picker_shows_it() {
     assert_eq!(shown(json!({"input": "0.0000001", "output": "0.0000005"})), ("$0.10 in, $0.50 out per 1M tokens".to_owned(), Some(false)), "rounded before it is cut, so 0.0999… reads $0.10");
     assert_eq!(shown(json!({"input": 5e-8, "output": 4e-7})), ("$0.05 in, $0.40 out per 1M tokens".to_owned(), Some(false)));
     assert_eq!(shown(json!({"input": 5e-9, "output": 1e-8})), ("$0.005 in, $0.01 out per 1M tokens".to_owned(), Some(false)));
-    assert_eq!(shown(json!({"input": 0.000003})), ("$3.00 per 1M tokens".to_owned(), Some(false)));
+    assert_eq!(shown(json!({"input": 0.000_003})), ("$3.00 per 1M tokens".to_owned(), Some(false)));
     assert_eq!(shown(json!({"transcription_duration_cost_per_second": 0.0001})), ("$0.36 per hour of audio".to_owned(), Some(false)));
     assert_eq!(shown(json!({"speech_output_cost_per_second": 0.001, "input": 1})), ("$3.60 per hour of audio".to_owned(), Some(false)));
-    assert_eq!(shown(json!({"speech_input_character_cost": 0.000015})), ("$15.00 per 1M characters".to_owned(), Some(false)));
+    assert_eq!(shown(json!({"speech_input_character_cost": 0.000_015})), ("$15.00 per 1M characters".to_owned(), Some(false)));
 }
 
 #[test]

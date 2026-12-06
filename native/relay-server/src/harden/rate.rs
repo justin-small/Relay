@@ -18,7 +18,7 @@ pub struct RateTable {
 impl RateTable {
     /// Would one more event for `key` pass? `None` when it does, else how long until it would. Does not count it.
     pub fn check(&self, class: Class, key: &str, rate: Rate, now: Instant) -> Option<Duration> {
-        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        let mut hits = self.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let queue = hits.get_mut(&(class, key.to_owned()))?;
         Self::trim(queue, rate.window, now);
         if queue.len() < rate.count as usize {
@@ -31,7 +31,7 @@ impl RateTable {
     /// Count one event. Returns `Some(wait)` when it was over the limit (it is still counted only up to the limit, so a flood cannot
     /// push its own release further away).
     pub fn hit(&self, class: Class, key: &str, rate: Rate, now: Instant) -> Option<Duration> {
-        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        let mut hits = self.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if hits.len() >= SWEEP_AT {
             hits.retain(|_, q| q.back().is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_secs(3600)));
         }
@@ -52,7 +52,7 @@ impl RateTable {
     }
 
     pub fn keys(&self) -> usize {
-        self.hits.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
     }
 }
 

@@ -3,7 +3,6 @@
 //! (`restart`, `apply_parts`, `apply_ai`) and the hub directly, so a changed lane, language, key, AI model, `stream_captions` or
 //! blocklist takes effect at once.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 
@@ -237,7 +236,7 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
     // Takes effect on the next start: an event already being recorded keeps writing where it began, rather than losing its file
     // mid-run.
     let keep = cfg.pointer("/recording/keep_runs").and_then(Value::as_i64).unwrap_or(20);
-    captions.recorder().lock().unwrap_or_else(|e| e.into_inner()).configure(&api.settings.recordings_path_for(&cfg), keep);
+    captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).configure(&api.settings.recordings_path_for(&cfg), keep);
 
     let mut report = None;
     if let Some(parsed) = terms {

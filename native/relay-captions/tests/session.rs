@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! `tests/test_realtime.py` and the session half of `tests/test_transcribe.py`: the connection loop against a scripted server, on
 //! tokio's paused clock, so a backoff of fifteen seconds takes none.
 
@@ -16,6 +17,7 @@ enum Step {
     /// The connect fails with this sentence.
     Fail(&'static str),
     /// A socket that sends these events, then hangs up (`Some(why)` is a failure) or stays open.
+    #[allow(clippy::option_option, reason = "None stays open, Some(None) hangs up cleanly, Some(Some(why)) hangs up with a failure")]
     Socket(Vec<Value>, Option<Option<&'static str>>),
 }
 
@@ -108,7 +110,7 @@ fn rig(backend: &str, cfg: Value, script: Vec<Step>) -> Rig {
     let session = Arc::new(Session::new(
         "transcribe",
         spec(backend, cfg),
-        server.clone(),
+        std::sync::Arc::clone(&server) as _,
         Arc::new(move |t| g1.deltas.lock().unwrap().push(t.to_owned())),
         Arc::new(move |t| g2.finals.lock().unwrap().push(t.to_owned())),
         Arc::new(|| {}),
@@ -312,7 +314,7 @@ async fn the_first_try_connects_and_the_later_ones_reconnect() {
     let session = Arc::new(Session::new(
         "transcribe",
         spec("openai", json!({})),
-        server.clone(),
+        std::sync::Arc::clone(&server) as _,
         Arc::new(|_| {}),
         Arc::new(|_| {}),
         Arc::new(move || {

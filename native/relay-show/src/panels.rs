@@ -107,7 +107,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
 /// `str(x or "")`.
 fn py_str(v: Option<&Value>) -> String {
     match v {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => String::new(),
+        None | Some(Value::Null | Value::Bool(false)) => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     }
@@ -298,7 +298,7 @@ fn r1(x: f64) -> f64 {
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Registry {
@@ -371,7 +371,7 @@ impl Registry {
 
     /// Languages the operator may give this panel: every target whose script it can draw (all, for a panel that has not said).
     pub fn offered_languages(&self, pid: &str) -> Vec<Value> {
-        let scripts = self.st().panels.get(pid).map(|p| p.scripts.clone()).unwrap_or_default();
+        let scripts = self.st().panels.get(pid).map_or_default(|p| p.scripts.clone());
         let mut out: Vec<(String, Value)> = languages::TARGETS
             .iter()
             .filter(|t| scripts.is_empty() || scripts.iter().any(|s| s == t.script))
@@ -433,7 +433,7 @@ impl Registry {
     }
 
     fn offered_languages_in(&self, st: &State, pid: &str) -> Vec<Value> {
-        let scripts = st.panels.get(pid).map(|p| p.scripts.clone()).unwrap_or_default();
+        let scripts = st.panels.get(pid).map_or_default(|p| p.scripts.clone());
         let mut out: Vec<(String, Value)> = languages::TARGETS
             .iter()
             .filter(|t| scripts.is_empty() || scripts.iter().any(|s| s == t.script))
@@ -549,15 +549,15 @@ impl Registry {
             let old_rotation_rev = panel.rotation_rev;
             panel.name = bounded(body.get("name").unwrap_or(&Value::Null), 64);
             panel.version = bounded(body.get("version").unwrap_or(&Value::Null), 32);
-            panel.board = body.get("board").and_then(Value::as_str).filter(|b| board_ok(b)).unwrap_or("").to_owned();
+            body.get("board").and_then(Value::as_str).filter(|b| board_ok(b)).unwrap_or("").clone_into(&mut panel.board);
             panel.rotation = body.get("rotation").and_then(Value::as_i64).filter(|r| ROTATIONS.contains(r));
             panel.rotation_rev = clamp_int(body.get("rotation_rev"), 0, I31, 0);
             if let (Some(o), Some(n)) = (old_rotation, panel.rotation) {
                 if o != n {
-                    panel.rotation_changed_by = if panel.rotation_rev != old_rotation_rev { "admin" } else { "screen" }.into();
+                    panel.rotation_changed_by = if panel.rotation_rev == old_rotation_rev { "screen" } else { "admin" }.into();
                 }
             }
-            panel.scripts = body.get("scripts").and_then(Value::as_array).map(|a| a.iter().take(8).filter_map(Value::as_str).filter(|s| script_ok(s)).map(str::to_owned).collect()).unwrap_or_default();
+            panel.scripts = body.get("scripts").and_then(Value::as_array).map_or_default(|a| a.iter().take(8).filter_map(Value::as_str).filter(|s| script_ok(s)).map(str::to_owned).collect());
             panel.feeds = reported_feeds(body.get("feeds"));
             panel.ip = reported_ip(body.get("ip")).unwrap_or_else(|| peer_ip.to_owned());
             panel.uptime_s = clamp_int(body.get("uptime_s"), 0, I31, 0);
@@ -596,7 +596,7 @@ impl Registry {
             }
             reply["service"] = service_of(stored.get(&pid));
             reply["policy"] = policy_of(stored.get(&pid));
-            st.panels.insert(pid.clone(), panel);
+            st.panels.insert(pid, panel);
         }
         self.changed();
         Ok(reply)
@@ -734,7 +734,7 @@ impl Registry {
             }
             let mut version = bounded(body.get("version").unwrap_or(&Value::Null), 32);
             if firmware::parse_version(&version).is_none() {
-                version = panel.update_request.as_ref().map(|r| r.0.clone()).unwrap_or_default();
+                version = panel.update_request.as_ref().map_or_default(|r| r.0.clone());
             }
             let progress = if ["ready", "restarting", "installed"].contains(&state) { 100 } else { clamp_int(body.get("progress"), 0, 100, 0) };
             panel.update = Some(json!({"state": state, "version": version, "progress": progress,
@@ -784,7 +784,7 @@ impl Registry {
             m["type"] = json!("service_mode");
             send(&m);
         }
-        if let Some(r) = pending_rotation(&stored, &panel.clone().unwrap_or(Panel { id: pid.to_owned(), ..Panel::default() })) {
+        if let Some(r) = pending_rotation(&stored, &panel.unwrap_or(Panel { id: pid.to_owned(), ..Panel::default() })) {
             send(&r);
         }
         let policy = policy_of(stored.get(pid));
@@ -873,7 +873,7 @@ impl Registry {
                 }
                 let before = panel.feeds.clone();
                 if self.send_feeds(&mut st, &stored, &panel.id, &new) > 0 {
-                    st.swapped.insert(panel.id.clone(), (before, new));
+                    st.swapped.insert(panel.id, (before, new));
                     done += 1;
                 }
             }

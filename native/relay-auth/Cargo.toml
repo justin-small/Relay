@@ -22,3 +22,6 @@ tracing = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "rt", "macros", "time", "test-util"] }
+
+[lints]
+workspace = true

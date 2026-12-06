@@ -39,7 +39,7 @@ pub(crate) struct FixedIn {
 
 impl FixedIn {
     pub fn new(in_rate: u32, out_rate: u32, channels: usize, chunk: usize) -> Self {
-        let rs = new_async(out_rate as f64 / in_rate as f64, 1.0, chunk, channels, FixedAsync::Input);
+        let rs = new_async(f64::from(out_rate) / f64::from(in_rate), 1.0, chunk, channels, FixedAsync::Input);
         let out_frames_max = rs.output_frames_max();
         Self { rs, channels, chunk, stage: vec![0.0; chunk * channels], filled: 0, out: vec![0.0; out_frames_max * channels], out_frames_max }
     }
@@ -83,7 +83,7 @@ pub(crate) fn resample_offline(x: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || x.is_empty() {
         return x.to_vec();
     }
-    let mut rs = new_async(to as f64 / from as f64, 1.0, 1024, 1, FixedAsync::Input);
+    let mut rs = new_async(f64::from(to) / f64::from(from), 1.0, 1024, 1, FixedAsync::Input);
     let need = rs.process_all_needed_output_len(x.len());
     let mut out = vec![0.0f32; need];
     let input = InterleavedSlice::new(x, 1, x.len()).expect("mono clip");

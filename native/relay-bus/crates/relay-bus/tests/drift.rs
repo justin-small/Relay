@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Each output follows its own clock: an hour of audio against clocks that are fast and slow.
 
 mod common;
@@ -37,7 +38,7 @@ fn an_hour_against_fast_and_slow_output_clocks() {
     }
     let mut worst = [0.0f32; 3];
     for minute in 2..=60 {
-        r.fake.run_until(minute as f64 * 60.0);
+        r.fake.run_until(f64::from(minute) * 60.0);
         let st = r.eng.status();
         for (i, id) in ["fast", "slow", "exact"].iter().enumerate() {
             let o = output(&st, id);
@@ -105,7 +106,7 @@ fn an_input_clock_that_is_fast_makes_the_output_play_it_faster() {
     let st = r.eng.status();
     let o = output(&st, "o");
     // The lane arrives 0.1% fast, so the output consumes at 0.999 of nominal ratio.
-    assert!(near(o.drift, 0.999001, 5e-5), "got {}", o.drift);
+    assert!(near(o.drift, 0.999_001, 5e-5), "got {}", o.drift);
     assert!(near(o.ratio, o.drift, 1.5e-3), "the instantaneous ratio stays close to the learned one");
     assert_eq!(o.resyncs + o.underruns, 0);
 }

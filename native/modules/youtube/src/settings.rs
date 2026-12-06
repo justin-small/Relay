@@ -49,7 +49,7 @@ fn clamp(v: &Value, (lo, hi, default): (i64, i64, i64)) -> i64 {
 
 /// Stripped and cut to `n` characters; `""` when it is not text.
 pub fn text(v: &Value, n: usize) -> String {
-    v.as_str().map(|s| s.trim().chars().take(n).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|s| s.trim().chars().take(n).collect())
 }
 
 /// A Planning Center id: 1 to 20 digits.

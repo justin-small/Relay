@@ -95,7 +95,7 @@ impl Realtime {
             }
         }
         let got: Vec<Value> = match self.call("POST", "/v1/realtime/turn".to_owned(), None).await {
-            Ok(out) => out["iceServers"].as_array().map(|a| a.iter().filter(|s| s.is_object() && s["urls"].is_array()).cloned().collect()).unwrap_or_default(),
+            Ok(out) => out["iceServers"].as_array().map_or_default(|a| a.iter().filter(|s| s.is_object() && s["urls"].is_array()).cloned().collect()),
             Err(_) => Vec::new(),
         };
         let (servers, keep) = if got.is_empty() { (json!([{"urls": [STUN]}]), TURN_RETRY) } else { (Value::Array(got), TURN_REUSE) };

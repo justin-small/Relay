@@ -284,25 +284,22 @@ impl Driver {
 
     fn open_sink(&self, spec: &Value, st: &OutState) -> bool {
         let name = sink_name(spec["device"].as_str().unwrap_or(""));
-        match self.maker.audio_out(&name, Self::channels_of(spec), RATE) {
-            Some(s) => {
-                if let Ok(mut g) = st.sink.lock() {
-                    *g = Some(s);
-                }
-                if let Ok(mut e) = st.error.lock() {
-                    *e = None;
-                }
-                true
+        if let Some(s) = self.maker.audio_out(&name, Self::channels_of(spec), RATE) {
+            if let Ok(mut g) = st.sink.lock() {
+                *g = Some(s);
             }
-            None => {
-                if let Ok(mut e) = st.error.lock() {
-                    *e = Some("NDI would not create that sound output.".to_owned());
-                }
-                if let Ok(mut n) = st.next_try.lock() {
-                    *n = Some(Instant::now() + self.timing.retry_every);
-                }
-                false
+            if let Ok(mut e) = st.error.lock() {
+                *e = None;
             }
+            true
+        } else {
+            if let Ok(mut e) = st.error.lock() {
+                *e = Some("NDI would not create that sound output.".to_owned());
+            }
+            if let Ok(mut n) = st.next_try.lock() {
+                *n = Some(Instant::now() + self.timing.retry_every);
+            }
+            false
         }
     }
 
@@ -333,14 +330,14 @@ impl Driver {
     /// Say how every input and output is doing (the Audio bus page shows it next to the engine's own).
     pub fn report(&self) {
         let mut inputs = serde_json::Map::new();
-        for (id, i) in self.intakes.lock().map(|g| g.iter().map(|(k, v)| (k.clone(), (v.state(), v.error.clone(), v.device.clone(), v.lanes.clone(), Arc::clone(&v.flow)))).collect::<Vec<_>>()).unwrap_or_default() {
+        for (id, i) in self.intakes.lock().map_or_default(|g| g.iter().map(|(k, v)| (k.clone(), (v.state(), v.error.clone(), v.device.clone(), v.lanes.clone(), Arc::clone(&v.flow)))).collect::<Vec<_>>()) {
             let (state, error, device, lanes, flow) = i;
             let open = state == "open";
             inputs.insert(id, json!({"source": ID, "device": device, "label": device, "state": state, "error": error, "rate": open.then(|| flow.rate.load(Ordering::SeqCst)),
                                      "channels": open.then(|| flow.channels.load(Ordering::SeqCst)), "lanes": lanes, "dropped": 0}));
         }
         let mut outputs = serde_json::Map::new();
-        for (id, o) in self.outputs.lock().map(|g| g.iter().map(|(k, v)| (k.clone(), Arc::clone(&v.state))).collect::<Vec<_>>()).unwrap_or_default() {
+        for (id, o) in self.outputs.lock().map_or_default(|g| g.iter().map(|(k, v)| (k.clone(), Arc::clone(&v.state))).collect::<Vec<_>>()) {
             let sink = o.sink.lock().ok().and_then(|s| s.clone());
             let error = o.error.lock().ok().and_then(|e| e.clone());
             let state = if sink.is_some() { "open" } else if error.is_some() { "waiting" } else { "closed" };
@@ -351,9 +348,9 @@ impl Driver {
     }
 
     fn close_all(&self) {
-        let ins: Vec<Intake> = self.intakes.lock().map(|mut i| i.drain().map(|(_, v)| v).collect()).unwrap_or_default();
+        let ins: Vec<Intake> = self.intakes.lock().map_or_default(|mut i| i.drain().map(|(_, v)| v).collect());
         drop(ins);
-        let outs: Vec<OutRun> = self.outputs.lock().map(|mut o| o.drain().map(|(_, v)| v).collect()).unwrap_or_default();
+        let outs: Vec<OutRun> = self.outputs.lock().map_or_default(|mut o| o.drain().map(|(_, v)| v).collect());
         outs.iter().for_each(Self::stop_out);
     }
 
@@ -363,11 +360,11 @@ impl Driver {
     }
 
     pub fn input_states(&self) -> HashMap<String, &'static str> {
-        self.intakes.lock().map(|i| i.iter().map(|(k, v)| (k.clone(), v.state())).collect()).unwrap_or_default()
+        self.intakes.lock().map_or_default(|i| i.iter().map(|(k, v)| (k.clone(), v.state())).collect())
     }
 
     pub fn output_ids(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.outputs.lock().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let mut v: Vec<String> = self.outputs.lock().map_or_default(|o| o.keys().cloned().collect());
         v.sort();
         v
     }

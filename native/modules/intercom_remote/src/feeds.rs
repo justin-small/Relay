@@ -29,7 +29,6 @@ fn whole(v: &Value) -> Option<i64> {
     match v {
         Value::Bool(b) => Some(i64::from(*b)),
         Value::String(s) => s.trim().parse().ok(),
-        #[allow(clippy::cast_possible_truncation)] // out of range is refused by the caller's bounds
         _ => v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)),
     }
 }
@@ -46,7 +45,7 @@ fn number(v: &Value) -> Option<f64> {
 pub fn clean_list(raw: &Value) -> Vec<Feed> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for item in raw.as_array().map(Vec::as_slice).unwrap_or_default() {
+    for item in raw.as_array().map_or_default(Vec::as_slice) {
         if !item.is_object() {
             continue;
         }

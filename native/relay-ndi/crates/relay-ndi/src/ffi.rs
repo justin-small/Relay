@@ -153,6 +153,7 @@ api! {
 // SAFETY: the NDI library documents its functions as thread-safe for distinct instances, and the handles carry no
 // thread affinity.
 unsafe impl Send for Api {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for Api {}
 
 /// The library's file name on this platform.
@@ -188,13 +189,13 @@ static ORDER: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Folders to look in before the usual places. Only the first `api()` call reads them.
 pub fn set_search_dirs(dirs: Vec<PathBuf>) {
-    *ORDER.lock().unwrap_or_else(|p| p.into_inner()) = dirs;
+    *ORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = dirs;
 }
 
 /// The NDI runtime, loaded and initialised once. The error says why not.
 pub fn api() -> Result<Arc<Api>, String> {
     API.get_or_init(|| {
-        let dirs = ORDER.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let dirs = ORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let mut last = String::from("The NDI runtime was not found.");
         for path in candidates(&dirs) {
             if path.is_absolute() && !path.exists() {
@@ -224,6 +225,7 @@ pub unsafe fn text(p: *const c_char) -> String {
     if p.is_null() {
         String::new()
     } else {
-        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+        // SAFETY: `p` is not null, and the caller promises it points at a NUL-terminated string.
+        unsafe { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
     }
 }

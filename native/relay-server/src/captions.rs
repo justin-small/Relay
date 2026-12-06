@@ -6,7 +6,6 @@
 //! status to the pages and hear `stream.started` and `stream.stopped`. `scheduler.rs` (#723) starts and stops the stream on time.
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
-#![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,7 +83,7 @@ impl Settings for ConfigSettings {
     }
 
     fn save(&self, patch: &Value) {
-        let keys: Vec<&str> = patch.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+        let keys: Vec<&str> = patch.as_object().map_or_default(|o| o.keys().map(String::as_str).collect());
         if let Err(e) = self.config.save(patch, &[]) {
             tracing::error!("the settings {keys:?} were not saved: {e:?}");
         }
@@ -154,7 +153,7 @@ impl TapCapture {
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// `"lane3"`, `"3"` or `3` as a lane number, 1 to 32.
@@ -273,12 +272,12 @@ impl Outside for ServerOutside {
         json!([])
     }
     fn pills(&self) -> Value {
-        Value::Array(self.registry.as_ref().map(|r| r.pills()).unwrap_or_default())
+        Value::Array(self.registry.as_ref().map_or_default(|r| r.pills()))
     }
     fn module_health(&self) -> Value {
         let mut out = Map::new();
         if let Some(registry) = &self.registry {
-            let mut kept = self.health.lock().unwrap_or_else(|e| e.into_inner());
+            let mut kept = self.health.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if kept.as_ref().is_none_or(|(at, _)| at.elapsed() >= HEALTH_FOR) {
                 *kept = Some((Instant::now(), registry.health_states()));
             }
@@ -347,7 +346,7 @@ impl Show for CaptionsShow {
         self.show.as_ref().map_or_else(|| json!({"type": "alerts"}), show::alerts_frame)
     }
     fn panels_online(&self) -> String {
-        self.show.as_ref().map(|s| s.panels.online_signature().join(",")).unwrap_or_default()
+        self.show.as_ref().map_or_default(|s| s.panels.online_signature().join(","))
     }
 }
 
@@ -393,11 +392,11 @@ pub fn start(s: Start) -> Api {
     let outside = ServerOutside::new(s.host.clone(), s.registry.clone());
     let captions = Captions::new(Parts {
         hub: Arc::clone(&s.hub),
-        settings: settings.clone(),
+        settings: std::sync::Arc::clone(&settings) as _,
         capture: TapCapture::new(s.bus),
         chat: Arc::new(Https::new(s.net.clone())),
         connect: Arc::new(WebSockets::new(s.net)),
-        outside: outside.clone(),
+        outside: std::sync::Arc::clone(&outside) as _,
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
@@ -412,7 +411,7 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host.clone(), fetch });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host, fetch });
     outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
@@ -607,7 +606,7 @@ async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: 
 // ---------------------------------------------------------------- recordings
 
 fn run_or_404(api: &Api, run_id: &str) -> Result<PathBuf, Response> {
-    api.captions.recorder().lock().unwrap_or_else(|e| e.into_inner()).run_dir(run_id).ok_or_else(|| detail(404, "unknown run"))
+    api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).run_dir(run_id).ok_or_else(|| detail(404, "unknown run"))
 }
 
 fn download(body: Vec<u8>, filename: &str, media: &str) -> Response {
@@ -623,7 +622,7 @@ fn download(body: Vec<u8>, filename: &str, media: &str) -> Response {
 }
 
 fn meta_of(api: &Api, run_id: &str) -> Value {
-    api.captions.recorder().lock().unwrap_or_else(|e| e.into_inner()).list_run(run_id).unwrap_or_else(|| json!({"run_id": run_id}))
+    api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list_run(run_id).unwrap_or_else(|| json!({"run_id": run_id}))
 }
 
 fn rows_of(dir: &std::path::Path) -> Vec<Row> {
@@ -635,7 +634,7 @@ async fn admin_recordings(State(api): State<Api>, conn: Ext, req: Request) -> Re
         return r;
     }
     let cfg = api.settings.get();
-    let runs = api.captions.recorder().lock().unwrap_or_else(|e| e.into_inner()).list_runs();
+    let runs = api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list_runs();
     Json(json!({
         "enabled": cfg.pointer("/recording/enabled").cloned().unwrap_or(json!(false)),
         "keep_runs": cfg.pointer("/recording/keep_runs").cloned().unwrap_or(json!(20)),
@@ -709,7 +708,7 @@ async fn admin_recording_delete(State(api): State<Api>, Path(run_id): Path<Strin
         return r;
     }
     let (deleted, runs) = {
-        let rec = api.captions.recorder().lock().unwrap_or_else(|e| e.into_inner());
+        let rec = api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (rec.delete_run(&run_id), rec.list_runs())
     };
     if !deleted {

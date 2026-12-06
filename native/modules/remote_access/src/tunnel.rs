@@ -110,7 +110,7 @@ impl Tunnel {
     /// cloudflared's own option to leave through the port remote access is routed to (#348): it opens its edge connections
     /// itself, so Relay can only tell it the source address. Nothing when the class follows the system default.
     fn edge_bind_args(&self) -> Vec<String> {
-        self.net.routed_address(TRAFFIC).map(|a| vec!["--edge-bind-address".to_owned(), a.to_string()]).unwrap_or_default()
+        self.net.routed_address(TRAFFIC).map_or_default(|a| vec!["--edge-bind-address".to_owned(), a.to_string()])
     }
 
     /// Run the tunnel with `token`; a no-op while it already runs with that token.
@@ -119,7 +119,7 @@ impl Tunnel {
         if i.task.as_ref().is_some_and(|t| !t.is_finished()) && i.token == token {
             return;
         }
-        i.token = token.to_owned();
+        token.clone_into(&mut i.token);
         if let Some(old) = i.task.take() {
             old.abort();
         }

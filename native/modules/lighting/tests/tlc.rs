@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! ShowXpress / TheLightingController (`tests/test_lighting_tlc.py` ported) against a fake Live API server on loopback: login and a wrong password, the list
 //! (XML read safely), toggling and flash buttons, release, faders, pushed changes on the held connection, and failures. No real controller.
 

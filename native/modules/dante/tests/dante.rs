@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Dante module (`tests/test_dante.py` ported): the inventory folded from mDNS answers (as the field survey found them), the control-port check against
 //! a real UDP socket on loopback, what a device says about itself, the gear it offers, a whole scan against a fake responder and a fake device, and the
 //! module switched on and off at run time.
@@ -21,7 +22,7 @@ use tokio::net::UdpSocket;
 
 fn found(service: &str, label: &str, host: &str, port: u16, ips: &[&str], txt: &[(&str, &str)]) -> Found {
     let mut f = Found::new(service, &format!("{label}.{service}"));
-    f.host = host.to_owned();
+    host.clone_into(&mut f.host);
     f.port = Some(port);
     f.ips = ips.iter().map(|s| (*s).to_owned()).collect();
     f.txt = txt.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();

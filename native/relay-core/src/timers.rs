@@ -34,7 +34,7 @@ pub fn timer_fields(raw: &Value) -> (Map<String, Value>, String) {
         }
     }
     if let Some(show) = raw.get("show").filter(|v| !v.is_null()) {
-        let good: Vec<String> = show.as_array().map(|a| a.iter().filter_map(Value::as_str).filter(|u| timer_id_ok(u)).map(str::to_owned).collect()).unwrap_or_default();
+        let good: Vec<String> = show.as_array().map_or_default(|a| a.iter().filter_map(Value::as_str).filter(|u| timer_id_ok(u)).map(str::to_owned).collect());
         if show.as_array().is_none_or(|a| a.len() != good.len()) && problem.is_empty() {
             problem = "Timers to show is a list of timer IDs.".into();
         }

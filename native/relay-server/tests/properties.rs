@@ -46,7 +46,7 @@ quickcheck! {
     fn a_module_port_answers_exactly_its_own_prefix(path: String) -> bool {
         let own = vec!["/signage".to_owned()];
         let kind = Kind::Module(Arc::new(own.clone()));
-        refuses(&kind, &prefixes(), &path) == !under(&path, &own)
+        refuses(&kind, &prefixes(), &path) != under(&path, &own)
     }
 
     fn the_panel_never_serves_what_belongs_to_a_module_port(suffix: String) -> bool {
@@ -63,7 +63,7 @@ quickcheck! {
     fn a_link_leaves_out_only_the_default_port(port: u16) -> bool {
         let https = link("https", "relay.local", port, "/");
         let http = link("http", "relay.local", port, "/");
-        (port == 443) == !https.contains(&format!(":{port}/")) && (port == 80) == !http.contains(&format!(":{port}/"))
+        (port == 443) != https.contains(&format!(":{port}/")) && (port == 80) != http.contains(&format!(":{port}/"))
     }
 
     fn an_install_name_is_one_short_printable_label(s: String) -> bool {

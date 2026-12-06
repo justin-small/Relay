@@ -114,7 +114,7 @@ fn set(resp: &mut Response, name: &'static str, value: &str) {
 pub async fn gate(State(state): State<GateState>, req: Request, next: Next) -> Response {
     let path = decoded_path(req.uri().path());
     let refused = {
-        let prefixes = state.prefixes.read().map(|p| p.clone()).unwrap_or_default();
+        let prefixes = state.prefixes.read().map_or_default(|p| p.clone());
         refuses(&state.kind, &prefixes, &path)
     };
     if refused {

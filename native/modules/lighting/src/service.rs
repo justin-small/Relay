@@ -62,7 +62,7 @@ impl Service {
     fn set_error(&self, id: &str, text: &str) {
         let mut e = lock(&self.errors);
         match e.iter_mut().find(|(k, _)| k == id) {
-            Some(slot) => slot.1 = text.to_owned(),
+            Some(slot) => text.clone_into(&mut slot.1),
             None => e.push((id.to_owned(), text.to_owned())),
         }
     }
@@ -75,12 +75,12 @@ impl Service {
     }
 
     pub fn error_of(&self, id: &str) -> String {
-        lock(&self.errors).iter().find(|(k, _)| k == id).map(|(_, v)| v.clone()).unwrap_or_default()
+        lock(&self.errors).iter().find(|(k, _)| k == id).map_or_default(|(_, v)| v.clone())
     }
 
     /// The first program's complaint, or none.
     pub fn error(&self) -> String {
-        lock(&self.errors).iter().find(|(_, v)| !v.is_empty()).map(|(_, v)| v.clone()).unwrap_or_default()
+        lock(&self.errors).iter().find(|(_, v)| !v.is_empty()).map_or_default(|(_, v)| v.clone())
     }
 
     // ------------------------------------------------------------------------------------------------------------------ life cycle

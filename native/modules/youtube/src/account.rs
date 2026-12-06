@@ -201,7 +201,7 @@ impl Provider {
 
     /// POST `form` (or GET when `None`) to `url`; `(status, JSON object)`. A connection that fails is a [`Fail::Problem`].
     pub async fn call(&self, url: &str, form: Option<Vec<(String, String)>>, token: &str) -> Result<(u16, Value), Fail> {
-        if !url.starts_with("https://") && !(self.ends.plain && url.starts_with("http://")) {
+        if !(url.starts_with("https://") || self.ends.plain && url.starts_with("http://")) {
             return Err(Fail::problem(format!("{NAME} sign-in is not set up in this copy of Relay.")));
         }
         // Cloudflare (in front of relay-cloud) refuses a default User-Agent with a 403, so name Relay.
@@ -232,7 +232,7 @@ impl Provider {
 
     pub async fn device_code(&self, client: &Client, scopes: &[String]) -> Result<Code, Fail> {
         let (status, d) = self.call(&self.ends.device_url, Some(vec![("client_id".into(), client.id.clone()), ("scope".into(), scopes.join(" "))]), "").await?;
-        if status != 200 || !d["device_code"].as_str().is_some_and(|s| !s.is_empty()) || !d["user_code"].as_str().is_some_and(|s| !s.is_empty()) {
+        if status != 200 || d["device_code"].as_str().is_none_or(str::is_empty) || d["user_code"].as_str().is_none_or(str::is_empty) {
             tracing::warn!("oauth: google refused a sign-in code (HTTP {status}, {})", err_code(&d));
             return Err(Fail::problem(format!("{NAME} did not give a sign-in code. Try again in a minute.")));
         }
@@ -279,7 +279,7 @@ impl Provider {
             refresh_token: pick("refresh_token", old.map(|o| o.refresh_token.as_str())),
             expires_at: if expires > 0.0 { now() + expires } else { 0.0 },
             scope: pick("scope", old.map(|o| o.scope.as_str())),
-            extra: old.map(|o| o.extra.clone()).unwrap_or_default(),
+            extra: old.map_or_default(|o| o.extra.clone()),
         }
     }
 
@@ -447,14 +447,9 @@ impl Account {
         i.needs_sign_in = false;
         let rec = if raw.is_empty() {
             Map::new()
-        } else {
-            match serde_json::from_str::<Value>(&raw) {
-                Ok(Value::Object(o)) => o,
-                _ => {
-                    tracing::warn!("oauth: the stored youtube account could not be read; it needs connecting again");
-                    Map::new()
-                }
-            }
+        } else if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(&raw) { o } else {
+            tracing::warn!("oauth: the stored youtube account could not be read; it needs connecting again");
+            Map::new()
         };
         i.tokens = rec.get("tokens").and_then(Tokens::from_json);
         i.record = rec;
@@ -520,7 +515,7 @@ impl Account {
     /// The scopes the connected account was granted.
     pub fn granted(&self) -> Vec<String> {
         self.load();
-        lock(&self.inner).tokens.as_ref().map(|t| t.scope.split_whitespace().map(str::to_owned).collect()).unwrap_or_default()
+        lock(&self.inner).tokens.as_ref().map_or_default(|t| t.scope.split_whitespace().map(str::to_owned).collect())
     }
 
     // ---------------------------------------------------------------- connect
@@ -565,13 +560,13 @@ impl Account {
             let got = if code.session.is_empty() { self.provider.poll(&client, &code).await } else { self.provider.cloud_poll(&code).await };
             match got {
                 Err(e) => {
-                    lock(&self.inner).message = e.message().to_owned();
+                    e.message().clone_into(&mut lock(&self.inner).message);
                     ran_out = false;
                     break;
                 }
                 Ok(Polled::SlowDown) => interval += SLOW_DOWN,
                 Ok(Polled::Denied) => {
-                    lock(&self.inner).message = "Sign-in was declined.".to_owned();
+                    "Sign-in was declined.".clone_into(&mut lock(&self.inner).message);
                     ran_out = false;
                     break;
                 }
@@ -587,12 +582,11 @@ impl Account {
         {
             let mut i = lock(&self.inner);
             if ran_out {
-                i.message = if code.session.is_empty() {
+                if code.session.is_empty() {
                     "The code ran out before it was entered. Press Connect for a new one."
                 } else {
                     "The sign-in link ran out before it was used. Press Connect for a new one."
-                }
-                .to_owned();
+                }.clone_into(&mut i.message);
             }
             if i.code_id == id {
                 i.code = None;
@@ -604,7 +598,7 @@ impl Account {
         let who = match self.provider.identity(&tokens).await {
             Ok(w) => w,
             Err(e) => {
-                lock(&self.inner).message = e.message().to_owned();
+                e.message().clone_into(&mut lock(&self.inner).message);
                 self.revoke_quietly(&tokens).await;
                 return;
             }
