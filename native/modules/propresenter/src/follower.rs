@@ -510,8 +510,8 @@ impl Follower {
 
     fn handle(&self, msg: &Value) {
         let mut url = msg["url"].as_str().unwrap_or("").trim_matches('/').to_owned();
-        if let Some(rest) = url.strip_prefix("v1/") {
-            url = rest.to_owned();
+        if let Some(rest) = url.strip_prefix("v1/").map(str::to_owned) {
+            url = rest;
         }
         let data = msg["data"].clone();
         if !STREAM_PATHS.contains(&url.as_str()) {
@@ -522,7 +522,7 @@ impl Follower {
             let mut st = self.st();
             match url.as_str() {
                 "stage/message" => {
-                    st.stage_message = data.as_str().unwrap_or("").to_owned();
+                    data.as_str().unwrap_or("").clone_into(&mut st.stage_message);
                     if st.stage_message.is_empty() {
                         st.stage_owner = None;
                     }
@@ -887,7 +887,7 @@ impl Follower {
         {
             let mut st = self.st();
             st.misses += 1;
-            st.error = why.to_owned();
+            why.clone_into(&mut st.error);
             if st.misses >= MISSES_FOR_DOWN {
                 if !st.announced_down {
                     tracing::warn!("ProPresenter is not answering: {why}");

@@ -1,7 +1,8 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! CPU cost of the heavy configuration on the fake backend (callbacks run inline, so wall time over simulated
 //! time is the core's share of one CPU): `cargo run --release --example cpu`.
 use relay_bus::fake::{signal, DeviceSpec, FakeBackend};
-use relay_bus::*;
+use relay_bus::{Config, LaneSpec, DEVICE_SOURCE, ChannelSel, OutputSpec, Cell, Engine, TapOptions};
 use std::time::{Duration, Instant};
 
 fn config(with_extra: bool) -> Config {
@@ -52,13 +53,13 @@ fn main() {
     let fake = FakeBackend::new();
     for d in 0..4 {
         let rate = if d % 2 == 1 { 44_100 } else { 48_000 };
-        fake.add_input(&format!("in{d}"), DeviceSpec::new(8, rate, 256), signal::sine(300.0 + d as f64 * 50.0, rate, 0.03));
+        fake.add_input(&format!("in{d}"), DeviceSpec::new(8, rate, 256), signal::sine(300.0 + f64::from(d) * 50.0, rate, 0.03));
     }
     fake.add_output("spk", DeviceSpec::new(2, 48_000, 256));
     for k in 1..=3 {
         fake.add_output(&format!("o{k}"), DeviceSpec::new(8, 48_000, 256));
     }
-    let eng = Engine::new(fake.clone());
+    let eng = Engine::new(std::sync::Arc::clone(&fake) as _);
     let taps: Vec<u64> = (1..=4).map(|l| eng.open_tap(l, TapOptions { rate: Some(24_000), capacity_ms: 4000 }).unwrap()).collect();
     eng.apply(&config(true)).unwrap();
     let (mut t, start) = (0.0, Instant::now());

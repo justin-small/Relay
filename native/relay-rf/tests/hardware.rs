@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Tests against a real RTL-SDR. They skip (and say so) when no dongle is plugged in, so CI stays green.
 //! One dongle means one test at a time: a single #[test] runs the steps in order.
 use relay_rf::{dsp, imd, rtltcp, sdr, sweep, IqSource};
@@ -72,7 +73,7 @@ fn real_dongle() {
     assert!(sw.seconds < 20.0);
     let floor = {
         let mut v: Vec<f32> = sw.points.iter().map(|p| p.1).collect();
-        v.sort_by(|a, b| a.total_cmp(b));
+        v.sort_by(f32::total_cmp);
         v[v.len() / 2]
     };
     let peak = sw.points.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
@@ -82,7 +83,7 @@ fn real_dongle() {
     let occupied = |f: f64| {
         sw.points.iter().filter(|p| (p.0 - f).abs() < 100e3).any(|p| p.1 > floor + 10.0)
     };
-    let ch = imd::pick(BAND.0 as f64, BAND.1 as f64, 25e3, 8, 400e3, 100e3, occupied);
+    let ch = imd::pick(f64::from(BAND.0), f64::from(BAND.1), 25e3, 8, 400e3, 100e3, occupied);
     println!("clean channels: {:?}", ch.iter().map(|f| f / 1e6).collect::<Vec<_>>());
     assert!(ch.len() >= 4);
 
@@ -97,7 +98,7 @@ fn real_dongle() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
     let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let st = stop.clone();
+    let st = std::sync::Arc::clone(&stop);
     let h = std::thread::spawn(move || {
         rtltcp::serve_one(&l, &mut s, &st).unwrap();
         s

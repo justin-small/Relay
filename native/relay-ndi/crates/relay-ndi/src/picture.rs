@@ -111,10 +111,10 @@ fn render(data: &[u8], width: usize, height: usize, fourcc: &str, max_width: usi
 /// One row of UYVY as RGB.
 fn uyvy_row(src: &[u8], dst: &mut [u8]) {
     for (px, o) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<6>().0.iter_mut()) {
-        let (u, v) = (px[0] as f32 - 128.0, px[2] as f32 - 128.0);
+        let (u, v) = (f32::from(px[0]) - 128.0, f32::from(px[2]) - 128.0);
         let (r, g, b) = (1.7927 * v, -0.2132 * u - 0.5329 * v, 2.1124 * u);
         for (k, y) in [px[1], px[3]].into_iter().enumerate() {
-            let y = (y as f32 - 16.0) * 1.1644;
+            let y = (f32::from(y) - 16.0) * 1.1644;
             o[3 * k] = (y + r).clamp(0.0, 255.0) as u8;
             o[3 * k + 1] = (y + g).clamp(0.0, 255.0) as u8;
             o[3 * k + 2] = (y + b).clamp(0.0, 255.0) as u8;
@@ -147,6 +147,7 @@ fn across_fixed<const PX: usize, const T: usize, const BGR: bool>(pixels: &[[u16
 }
 
 /// One output pixel: the input pixels under it, each by its weight.
+#[allow(clippy::inline_always, reason = "called for every output pixel with constant parameters, so the scaling loops need it inlined")]
 #[inline(always)]
 fn mix<const PX: usize, const BGR: bool>(pixels: &[[u16; PX]], weights: &[u16]) -> [u8; 3] {
     let mut sum = [1u32 << 15; 4]; // half, to round; four lanes, so a pixel is one SIMD add
@@ -227,7 +228,7 @@ mod tests {
         let d: Vec<u8> = [128u8, 126, 128, 126].repeat(8 * 4 / 2);
         let img = to_rgb(&d, 8, 4, "UYVY", 100).unwrap();
         assert_eq!((img.width, img.height), (8, 4));
-        assert!(img.data.iter().all(|v| (*v as i32 - 128).abs() <= 1), "{:?}", &img.data[..6]);
+        assert!(img.data.iter().all(|v| (i32::from(*v) - 128).abs() <= 1), "{:?}", &img.data[..6]);
     }
 
     #[test]

@@ -9,7 +9,6 @@
 //! real desk (`models::TESTED`).
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "audio_mixers";
 

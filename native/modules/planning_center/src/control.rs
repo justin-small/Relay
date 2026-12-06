@@ -142,10 +142,10 @@ impl Control {
         if offered.is_empty() && self.follower.client().is_none() {
             return Err(Refused("not_connected"));
         }
-        let configured = self.panels().map(|p| s(&p.0.service(pid), "service_type")).unwrap_or_default();
+        let configured = self.panels().map_or_default(|p| s(&p.0.service(pid), "service_type"));
         let mut st = if configured.is_empty() { s(body, "type") } else { configured };
         if st.is_empty() && offered.len() == 1 {
-            st = offered[0].clone();
+            st.clone_from(&offered[0]);
         }
         if !offered.contains(&st) {
             return Err(Refused("not_followed"));
@@ -209,7 +209,7 @@ impl Control {
             if !offered.contains(&st) {
                 return Err(Refused("not_followed"));
             }
-            if !self.follower.track(&st).is_some_and(|t| t.plan.is_some()) {
+            if self.follower.track(&st).is_none_or(|t| t.plan.is_none()) {
                 return Err(Refused("no_plan"));
             }
             let _turn = self.lock.lock().await;

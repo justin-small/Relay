@@ -29,3 +29,6 @@ webpki-roots = "0.26"
 quickcheck = "1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "test-util"] }
+
+[lints]
+workspace = true

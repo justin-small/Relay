@@ -28,7 +28,7 @@ pub struct Live {
 }
 
 fn epoch() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 impl Live {
@@ -41,7 +41,7 @@ impl Live {
     }
 
     pub fn report(&self, slug: &str, item_id: Option<i64>, label: &str) {
-        let mut map = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !map.contains_key(slug) && map.len() >= NOW_MAX {
             return;
         }
@@ -51,11 +51,11 @@ impl Live {
     }
 
     pub fn playing(&self, slug: &str) -> Option<Now> {
-        self.now.lock().unwrap_or_else(|e| e.into_inner()).get(slug).cloned()
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(slug).cloned()
     }
 
     pub fn forget(&self, slug: Option<&str>) {
-        let mut map = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match slug {
             Some(s) => {
                 map.remove(s);
@@ -67,7 +67,7 @@ impl Live {
     /// A player says it has played a "once" push to its end.
     pub fn done(&self, slug: &str, push_id: i64) {
         {
-            let mut map = self.done.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if map.contains_key(slug) || map.len() < NOW_MAX {
                 map.insert(slug.to_owned(), push_id);
             }
@@ -76,10 +76,10 @@ impl Live {
     }
 
     pub fn done_id(&self, slug: &str) -> Option<i64> {
-        self.done.lock().unwrap_or_else(|e| e.into_inner()).get(slug).copied()
+        self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(slug).copied()
     }
 
     pub fn done_clear(&self) {
-        self.done.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 }

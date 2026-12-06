@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! relay-auth against a real SQLite file: the rules of app/users.py and app/audit.py (tests/test_users.py, test_audit.py), the
 //! hash formats, and a database the Python server made.
 
@@ -15,7 +16,7 @@ use relay_auth::{
 fn secret(name: &str) -> String {
     use rand::RngCore;
     static MADE: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, v)) = made.iter().find(|(k, _)| k == name) {
         return v.clone();
     }
@@ -403,7 +404,7 @@ async fn signed_out_hooks_run_when_every_sign_in_ends() {
     let boss = make(&auth, "boss", "owner").await;
     let u = make(&auth, "hank", "viewer").await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = seen.clone();
+    let sink = std::sync::Arc::clone(&seen);
     auth.on_signed_out(move |id| sink.lock().unwrap().push(id));
     auth.end_sessions(u.id, None).await.unwrap();
     auth.set_password(u.id, &secret("reset"), true, Some(&boss)).await.unwrap();
@@ -506,7 +507,7 @@ fn an_old_or_damaged_lockout_file_is_an_empty_table() {
     std::fs::write(&file, format!(r#"{{"1.2.3.4": [5, {hour_ago}]}}"#)).unwrap();
     assert!(Lockout::persisted(file.clone()).locked("1.2.3.4").is_none());
     std::fs::write(&file, "not json").unwrap();
-    assert!(Lockout::persisted(file.clone()).locked("1.2.3.4").is_none());
+    assert!(Lockout::persisted(file).locked("1.2.3.4").is_none());
     assert!(Lockout::persisted(dir.0.join("missing.json")).locked("1.2.3.4").is_none());
 }
 

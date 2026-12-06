@@ -72,7 +72,7 @@ pub struct Backend {
 
 impl Backend {
     pub fn key(&self, cfg: &Value) -> String {
-        self.key_setting.as_deref().map(|k| cfg.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned()).unwrap_or_default()
+        self.key_setting.as_deref().map_or_default(|k| cfg.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned())
     }
 
     pub fn available(&self, cfg: &Value) -> bool {

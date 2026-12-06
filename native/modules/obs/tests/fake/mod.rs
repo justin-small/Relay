@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A fake obs-websocket 5 server on 127.0.0.1 (`tests/test_obs.py`'s `FakeObs`), and a rig that gives the module recording stand-ins for what core offers it
 //! (stream status, tally, alert buttons, the hub, the audit log).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,7 +68,7 @@ impl Fake {
             program: "Walk-in".into(),
             stream: json!({"outputActive": false, "outputReconnecting": false, "outputDuration": 0, "outputBytes": 0, "outputCongestion": 0.0, "outputSkippedFrames": 0, "outputTotalFrames": 0}),
             record: json!({"outputActive": false, "outputPaused": false, "outputDuration": 0, "outputBytes": 0}),
-            stats: json!({"cpuUsage": 3.0, "memoryUsage": 300.0, "activeFps": 30.0, "averageFrameRenderTime": 4.0, "availableDiskSpace": 100000.0, "renderSkippedFrames": 0, "renderTotalFrames": 0, "outputSkippedFrames": 0, "outputTotalFrames": 0}),
+            stats: json!({"cpuUsage": 3.0, "memoryUsage": 300.0, "activeFps": 30.0, "averageFrameRenderTime": 4.0, "availableDiskSpace": 100_000.0, "renderSkippedFrames": 0, "renderTotalFrames": 0, "outputSkippedFrames": 0, "outputTotalFrames": 0}),
             captions: Vec::new(),
             studio: false,
             preview: None,
@@ -165,7 +166,7 @@ impl Fake {
                 "SetCurrentProgramScene" => {
                     ok = s.scenes.contains(&name);
                     if ok {
-                        s.program = name.clone();
+                        s.program.clone_from(&name);
                         later.push(("CurrentProgramSceneChanged", json!({"sceneName": name})));
                     }
                 }
@@ -192,7 +193,7 @@ impl Fake {
                     ok = s.studio;
                     if ok {
                         let (p, v) = (s.program.clone(), s.preview.clone().unwrap_or_default());
-                        s.program = v.clone();
+                        s.program.clone_from(&v);
                         s.preview = Some(p.clone());
                         later.push(("CurrentProgramSceneChanged", json!({"sceneName": v})));
                         later.push(("CurrentPreviewSceneChanged", json!({"sceneName": p})));
@@ -378,14 +379,14 @@ pub async fn rig(password: &str) -> Rig {
     let _ = NEXT.fetch_add(1, Ordering::SeqCst);
     let fake = Fake::start(password).await;
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let hub = Hub::new();
     host.provide("core", HUB, Arc::new(HubCap(Arc::clone(&hub))));
-    host.provide("core", STREAMS, Arc::new(StreamsCap(Arc::new(Streams(board.clone())))));
-    host.provide("core", TALLY, Arc::new(TallyCap(Arc::new(Tally(board.clone())))));
-    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(board.clone())))));
+    host.provide("core", STREAMS, Arc::new(StreamsCap(Arc::new(Streams(std::sync::Arc::clone(&board))))));
+    host.provide("core", TALLY, Arc::new(TallyCap(Arc::new(Tally(std::sync::Arc::clone(&board))))));
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(std::sync::Arc::clone(&board))))));
     let module = Arc::new(Obs::new().with_timing(quick()));
     relay_core::Module::attach(&*module, &host);
     Rig { module, host, store, board, hub, fake }

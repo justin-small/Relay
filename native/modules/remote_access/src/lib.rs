@@ -129,7 +129,7 @@ async fn show(State(slot): State<Slot>) -> Response {
 
 async fn enroll(State(slot): State<Slot>, Json(payload): Json<Value>) -> Response {
     let Some(service) = service_of(&slot) else { return error(StatusCode::SERVICE_UNAVAILABLE, "Remote access is starting.") };
-    let code = payload.get("code").map(|c| c.as_str().map_or_else(|| c.to_string(), str::to_owned)).unwrap_or_default();
+    let code = payload.get("code").map_or_default(|c| c.as_str().map_or_else(|| c.to_string(), str::to_owned));
     let code = code.trim();
     if code.is_empty() || code.chars().count() > 40 {
         return error(StatusCode::BAD_REQUEST, "Enter the enrollment code you were given.");
@@ -189,7 +189,7 @@ impl Module for RemoteAccess {
 
     /// The public name the tunnel serves this install at: requests through it carry it as their `Host`.
     fn hosts(&self, settings: &Value) -> Vec<String> {
-        service::url(settings).strip_prefix("https://").map(|h| vec![h.to_owned()]).unwrap_or_default()
+        service::url(settings).strip_prefix("https://").map_or_default(|h| vec![h.to_owned()])
     }
 
     fn clean(&self, raw: &Value) -> Value {

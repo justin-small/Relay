@@ -205,7 +205,7 @@ async fn audio_tally_studio_alerts_and_outputs() {
     assert!(until(4.0, || m.audio()[0]["db"] == json!(-6.0)).await, "the loudest channel, in dB: {:?}", m.audio());
     assert_eq!(m.audio().len(), 1, "only watched inputs");
 
-    let cams = |r: &fake::Rig| -> Vec<(i64, bool, bool)> { r.board.tally.lock().unwrap().get("obs_m1").map(|c| c.iter().map(|x| (x["n"].as_i64().unwrap(), x["program"] == json!(true), x["preview"] == json!(true))).collect()).unwrap_or_default() };
+    let cams = |r: &fake::Rig| -> Vec<(i64, bool, bool)> { r.board.tally.lock().unwrap().get("obs_m1").map_or_default(|c| c.iter().map(|x| (x["n"].as_i64().unwrap(), x["program"] == json!(true), x["preview"] == json!(true))).collect()) };
     assert!(until(4.0, || cams(&r) == [(1, true, false), (2, false, false)]).await, "{:?}", cams(&r));
     m.set_studio(true).await.unwrap();
     m.set_preview("Worship").await.unwrap();

@@ -12,7 +12,7 @@ async fn a_module_that_is_not_set_up_says_what_is_missing() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut registry = Registry::new(Arc::new(Config::load(&dir.join("config.json")).unwrap()), Host::new(Shutdown::new()));
     let module = Arc::new(PlanningCenter::new());
-    registry.register(module.clone()).unwrap();
+    registry.register(std::sync::Arc::clone(&module) as _).unwrap();
     assert!(module.has_test());
     assert_eq!(module.test().await, json!({"ok": false, "detail": "Save an application ID and secret first."}));
     let _ = std::fs::remove_dir_all(dir);

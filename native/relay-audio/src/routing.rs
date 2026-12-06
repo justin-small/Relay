@@ -118,31 +118,31 @@ impl Routing {
 
     /// Core code that owns destinations (the audio bus) offers the same interface a module does, under its provider id.
     pub fn provide_core(&self, provider: &str, api: Arc<dyn Provider>) {
-        self.core.write().unwrap_or_else(|e| e.into_inner()).insert(provider.to_owned(), api);
+        self.core.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.to_owned(), api);
     }
 
     /// The modules that are on and can apply routes; replaces the last set.
     pub fn set_external(&self, providers: HashMap<String, Arc<dyn Provider>>) {
-        *self.external.write().unwrap_or_else(|e| e.into_inner()) = providers;
+        *self.external.write().unwrap_or_else(std::sync::PoisonError::into_inner) = providers;
     }
 
     /// A module ported to Rust offers its interface under its provider id; unlike `set_external` it is not replaced by the app's answer.
     pub fn provide_native(&self, provider: &str, api: Arc<dyn Provider>) {
-        self.native.write().unwrap_or_else(|e| e.into_inner()).insert(provider.to_owned(), api);
+        self.native.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.to_owned(), api);
     }
 
     pub fn withdraw_native(&self, provider: &str) {
-        self.native.write().unwrap_or_else(|e| e.into_inner()).remove(provider);
+        self.native.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(provider);
     }
 
     fn api(&self, provider: &str) -> Option<Arc<dyn Provider>> {
         self.core
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(provider)
             .cloned()
-            .or_else(|| self.native.read().unwrap_or_else(|e| e.into_inner()).get(provider).cloned())
-            .or_else(|| self.external.read().unwrap_or_else(|e| e.into_inner()).get(provider).cloned())
+            .or_else(|| self.native.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(provider).cloned())
+            .or_else(|| self.external.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(provider).cloned())
     }
 
     fn appliers(&self, dest: &Channel) -> Vec<(End, Arc<dyn Provider>)> {
@@ -401,7 +401,7 @@ impl Routing {
         for (src_ref, gain) in wanted {
             let src = self.channel_of(src_ref).await?;
             Self::check(Some(&dest), src.as_ref())?;
-            let id = src.map(|s| s.id).unwrap_or_default();
+            let id = src.map_or_default(|s| s.id);
             pairs.retain(|(s, _)| *s != id);
             pairs.push((id, gain_of(gain)));
         }
@@ -485,7 +485,7 @@ impl Routing {
                "routes": rows.iter().map(|x| json!({
                    "destination": reference(x.destination),
                    "destination_name": names.get(&x.destination).cloned().unwrap_or_default(),
-                   "source": x.source.map(reference).unwrap_or_default(),
+                   "source": x.source.map_or_default(reference),
                    "source_name": x.source.and_then(|s| names.get(&s).cloned()).unwrap_or_default(),
                    "gain_db": x.gain_db})).collect::<Vec<_>>()})
     }
@@ -505,7 +505,7 @@ impl Routing {
             .filter(|r| want.as_ref().is_none_or(|w| r.get::<String, _>("scope") == *w))
             .map(|r| {
                 let id: i64 = r.get("id");
-                Self::salvo_json(id, &r.get::<String, _>("name"), &r.get::<String, _>("scope"), rows.get(&id).map(Vec::as_slice).unwrap_or(&[]), &names)
+                Self::salvo_json(id, &r.get::<String, _>("name"), &r.get::<String, _>("scope"), rows.get(&id).map_or(&[][..], Vec::as_slice), &names)
             })
             .collect())
     }

@@ -73,7 +73,7 @@ pub struct ProbeHub {
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Inner {
@@ -130,7 +130,7 @@ impl ProbeHub {
     /// A hub whose worker thread pumps every 10 ms.
     pub fn new(engine: Arc<Engine>) -> Self {
         let hub = Self::manual(engine);
-        let inner = hub.inner.clone();
+        let inner = std::sync::Arc::clone(&hub.inner);
         let handle = std::thread::Builder::new()
             .name("relay-probes".into())
             .spawn(move || {

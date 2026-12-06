@@ -85,7 +85,7 @@ fn text(v: Option<&Value>) -> Option<&str> {
 
 /// `a.b.c.d` or an IPv6 address, normalised, else "".
 pub fn clean_ip(v: &Value) -> String {
-    v.as_str().and_then(|s| s.trim().parse::<IpAddr>().ok()).map(|a| a.to_string()).unwrap_or_default()
+    v.as_str().and_then(|s| s.trim().parse::<IpAddr>().ok()).map_or_default(|a| a.to_string())
 }
 
 fn host_ok(h: &str) -> bool {
@@ -202,7 +202,7 @@ pub fn clean_tests(raw: Option<&Value>) -> Value {
         let name_ok = {
             let mut cs = name.chars();
             let n = name.chars().count();
-            cs.next().is_some_and(|c| c.is_alphanumeric()) && n <= 60 && name.chars().all(|c| c.is_alphanumeric() || c == '_' || " .-()".contains(c))
+            cs.next().is_some_and(char::is_alphanumeric) && n <= 60 && name.chars().all(|c| c.is_alphanumeric() || c == '_' || " .-()".contains(c))
         };
         if id.is_empty() || !name_ok || out.iter().any(|x| x["id"] == id || same_name(x["name"].as_str().unwrap_or(""), &name)) {
             continue;
@@ -355,7 +355,7 @@ pub fn clean_settings(raw: &Value) -> Value {
     out.insert("out_size".into(), json!(text(get("out_size")).filter(|s| ["1280x720", "1920x1080"].contains(s)).unwrap_or("1280x720")));
     out.insert("out_fps".into(), json!(int(get("out_fps")).map_or(30, |f| f.clamp(5, 30))));
     let tests = clean_tests(get("tests"));
-    let known: Vec<String> = tests.as_array().map(|a| a.iter().filter_map(|t| t["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let known: Vec<String> = tests.as_array().map_or_default(|a| a.iter().filter_map(|t| t["id"].as_str().map(str::to_owned)).collect());
     let mut tests_on: Vec<String> = Vec::new();
     for v in list(get("tests_on")) {
         if let Some(s) = v.as_str().filter(|s| known.iter().any(|k| k == s)) {

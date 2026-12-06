@@ -24,3 +24,6 @@ keyring = { version = "3", default-features = false, features = ["windows-native
 
 [dev-dependencies]
 quickcheck = "1"
+
+[lints]
+workspace = true

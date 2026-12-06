@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_propresenter_signage.py` checks (#208): announcement slides copied into signage as pictures and a playlist, and the slide-note tags that
 //! switch screens (parsing, the layer, pushes, live views, resume), with signage on and off. ProPresenter is a fake over real sockets; signage is the
 //! capabilities it offers (`signage.content`, `signage.control`), held in memory here, because a module depends on no other module. That the real signage
@@ -162,8 +163,8 @@ impl SignageControl for Screens {
 fn signage_on(r: &Rig) -> (Arc<Library>, Arc<Screens>) {
     let library = Arc::new(Library::default());
     let screens = Arc::new(Screens { library: Arc::clone(&library), takeovers: Mutex::new(Vec::new()), bumps: Mutex::new(0) });
-    r.host.provide("signage", SIGNAGE_CONTENT, Arc::new(ContentCap(library.clone())));
-    r.host.provide("signage", SIGNAGE_CONTROL, Arc::new(ControlCap(screens.clone())));
+    r.host.provide("signage", SIGNAGE_CONTENT, Arc::new(ContentCap(std::sync::Arc::clone(&library) as _)));
+    r.host.provide("signage", SIGNAGE_CONTROL, Arc::new(ControlCap(std::sync::Arc::clone(&screens) as _)));
     (library, screens)
 }
 

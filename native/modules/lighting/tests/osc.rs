@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Chroma-Q Vista and Lightkey over OSC (`tests/test_lighting_vista.py` and `test_lighting_lightkey.py` ported) against a real UDP socket on loopback: the
 //! packets, the addresses and their limits, a tap, a release, the fade time, and the connection test. No real console.
 

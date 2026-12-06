@@ -236,12 +236,9 @@ pub fn visible(sources: Vec<Found>, groups: &[String]) -> Vec<Found> {
 
 /// Ask the LAN (and each extra address) for NDI sources and return what answers within `seconds`.
 pub async fn scan(net: &Net, seconds: f64, extra_ips: &[String]) -> Vec<Found> {
-    let sock = match net.udp(TRAFFIC, &UdpOptions::default()) {
-        Ok(s) => s,
-        Err(_) => {
-            tracing::info!("NDI mDNS search is not possible on the network port chosen for it");
-            return Vec::new();
-        }
+    let sock = if let Ok(s) = net.udp(TRAFFIC, &UdpOptions::default()) { s } else {
+        tracing::info!("NDI mDNS search is not possible on the network port chosen for it");
+        return Vec::new();
     };
     let _ = sock.set_multicast_ttl_v4(255);
     let _ = sock.join_multicast_v4(MDNS_GROUP, Ipv4Addr::UNSPECIFIED);

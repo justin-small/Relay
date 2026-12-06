@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The phone socket over a real TCP connection to the module's router, with a stand-in LiveKit behind it: signing in, the messages a phone sends, talk
 //! leases reaching other phones and the media server, and every way a socket ends.
 
@@ -209,7 +210,7 @@ async fn a_phone_is_given_a_token_for_its_channel_only_and_not_too_many() {
     say(&mut ws, json!({"type": "token", "channel": s.main})).await;
     let got = until(&mut ws, "token").await.unwrap();
     assert_eq!((got["room"].clone(), got["expires_in"].clone()), (json!(s.room), json!(300)));
-    assert!(got["token"].as_str().unwrap().split('.').count() == 3);
+    assert_eq!(got["token"].as_str().unwrap().split('.').count(), 3);
     say(&mut ws, json!({"type": "token", "channel": s.main + 9})).await;
     assert_eq!(until(&mut ws, "error").await.unwrap(), json!({"type": "error", "for": "token", "text": "You are not on that channel."}));
     for _ in 0..28 {

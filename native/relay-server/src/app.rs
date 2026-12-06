@@ -144,7 +144,7 @@ fn core_spec(key: &str, what: &str, class: &str, secure: bool, configured: &str,
 }
 
 fn crew_addresses(net: &Net) -> Vec<String> {
-    let label = netroute::core_classes().get("crew").map(|c| c.0).unwrap_or("crew");
+    let label = netroute::core_classes().get("crew").map_or("crew", |c| c.0);
     let resolved = netroute::resolve("crew", label, Policy::Fallback, &net.network, &net.ports);
     netroute::link_addresses(&resolved, &net.ports)
 }
@@ -164,7 +164,7 @@ fn names_for(settings: &Settings, net: &Net) -> Names {
 
 /// The address to announce: the "discovery" class's port when it is routed, else the first LAN address.
 fn discovery_ip(net: &Net) -> Option<String> {
-    let label = netroute::core_classes().get("discovery").map(|c| c.0).unwrap_or("discovery");
+    let label = netroute::core_classes().get("discovery").map_or("discovery", |c| c.0);
     let resolved = netroute::resolve("discovery", label, Policy::Fallback, &net.network, &net.ports);
     netroute::link_addresses(&resolved, &net.ports).into_iter().next()
 }
@@ -211,7 +211,7 @@ impl App {
                 let settings_store = Arc::new(settings_store);
                 accounts.set_settings(Arc::clone(&settings_store));
                 // The database is kept: the audit log pruned and a backup each day (#664).
-                let state_dir = opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                let state_dir = opts.config_path.parent().map_or_default(std::path::Path::to_path_buf);
                 tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), crate::dbbackup::backups_dir(&state_dir), shutdown.clone()));
                 accounts.announce_first_run().await;
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
@@ -283,67 +283,64 @@ impl App {
                 };
                 if let Some(channels) = &channels {
                     let list = crate::modcaps::ChannelList::new(Arc::clone(channels));
-                    host.provide("core", relay_core::caps::CHANNELS, Arc::new(relay_core::caps::ChannelsCap(list.clone())));
+                    host.provide("core", relay_core::caps::CHANNELS, Arc::new(relay_core::caps::ChannelsCap(std::sync::Arc::clone(&list) as _)));
                     crate::tally::follow_names(Arc::clone(&tally), list, shutdown.clone());
                 }
                 if opts.audio {
-                    match audio_api {
-                        Some(audio) => {
-                            let api = crate::captions::start(crate::captions::Start {
-                                acc: Arc::clone(&accounts),
-                                bus: Arc::clone(&audio.bus),
-                                config: Arc::new(relay_config::Settings::new(&opts.config_path)),
-                                state_dir: opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default(),
-                                show: show_api.clone(),
-                                sound: Some(Arc::clone(&audio.metering)),
-                                net: host.net().clone(),
-                                hub: relay_core::hub::Hub::with(relay_captions::redact::factory(), Box::new(relay_captions::clock::wall)),
-                                shutdown: shutdown.clone(),
-                                registry: Some(Arc::clone(&registry)),
-                                host: Some(host.clone()),
-                            });
-                            crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
-                            let feed = Arc::clone(&tally);
-                            api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
-                            captions_stream = true;
-                            engine_here = Some(Arc::clone(&api.captions));
-                            // Booth-off and "No sound?" read the engine.
-                            {
-                                let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
-                                host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(capture))));
-                            }
-                            // What a module that records with the service (REAPER) follows: Start and the engine's schedule windows.
-                            let (engine, scheduler) = (Arc::clone(&api.captions), Arc::clone(&api.scheduler));
-                            host.provide("core", relay_core::caps::STREAM_RUNNING, Arc::new(relay_core::caps::StreamRunningCap(Box::new(move || engine.running()))));
-                            host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(move || scheduler.window_open()))));
-                            // Talkback transcribes a lane of the bus on a session of its own, through the captions' backends.
-                            host.provide(
-                                "core",
-                                relay_core::caps::TRANSCRIPTION,
-                                Arc::new(relay_core::caps::TranscriptionCap(Arc::new(crate::modcaps::TranscriptionForModules::new(
-                                    Arc::clone(&audio.bus),
-                                    Arc::clone(&api.settings),
-                                    Arc::clone(&api.captions),
-                                    Arc::new(relay_captions::net::WebSockets::new(host.net().clone())),
-                                )))),
-                            );
-                            routes = routes.merge(crate::viewer::routes(crate::viewer::Viewer { api: Arc::clone(&api), alerts: show_api.clone(), admin_port: Arc::clone(&panel_port) }));
-                            routes = routes.merge(crate::system_routes::routes(crate::system_routes::Ctx { api: Arc::clone(&api), bus: Arc::clone(&audio.bus), serving: Arc::clone(&serving), mix: crate::system_routes::recorder(&api, &audio.bus, &opts.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default()) }));
-                            if let Some(show) = &show_api {
-                                routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
-                            }
-                            if let Some(show) = &show_api {
-                                routes = routes.merge(crate::boards_routes::routes(crate::boards_routes::Boards { api: Arc::clone(&api), show: Arc::clone(show), audio: Arc::clone(&audio), host: host.clone() }));
-                            }
-                            routes = routes.merge(crate::captions::routes(api));
+                    if let Some(audio) = audio_api {
+                        let api = crate::captions::start(crate::captions::Start {
+                            acc: Arc::clone(&accounts),
+                            bus: Arc::clone(&audio.bus),
+                            config: Arc::new(relay_config::Settings::new(&opts.config_path)),
+                            state_dir: opts.config_path.parent().map_or_default(std::path::Path::to_path_buf),
+                            show: show_api.clone(),
+                            sound: Some(Arc::clone(&audio.metering)),
+                            net: host.net().clone(),
+                            hub: relay_core::hub::Hub::with(relay_captions::redact::factory(), Box::new(relay_captions::clock::wall)),
+                            shutdown: shutdown.clone(),
+                            registry: Some(Arc::clone(&registry)),
+                            host: Some(host.clone()),
+                        });
+                        crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                        let feed = Arc::clone(&tally);
+                        api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
+                        captions_stream = true;
+                        engine_here = Some(Arc::clone(&api.captions));
+                        // Booth-off and "No sound?" read the engine.
+                        {
+                            let capture = crate::modulehost::EngineCapture { captions: Arc::clone(&api.captions), host: host.clone() };
+                            host.provide("core", relay_core::caps::CAPTURE, Arc::new(relay_core::caps::CaptureCap(Arc::new(capture))));
                         }
-                        None => tracing::error!("captions cannot be served: they read the room's audio from the audio bus, which is not running"),
-                    }
+                        // What a module that records with the service (REAPER) follows: Start and the engine's schedule windows.
+                        let (engine, scheduler) = (Arc::clone(&api.captions), Arc::clone(&api.scheduler));
+                        host.provide("core", relay_core::caps::STREAM_RUNNING, Arc::new(relay_core::caps::StreamRunningCap(Box::new(move || engine.running()))));
+                        host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(move || scheduler.window_open()))));
+                        // Talkback transcribes a lane of the bus on a session of its own, through the captions' backends.
+                        host.provide(
+                            "core",
+                            relay_core::caps::TRANSCRIPTION,
+                            Arc::new(relay_core::caps::TranscriptionCap(Arc::new(crate::modcaps::TranscriptionForModules::new(
+                                Arc::clone(&audio.bus),
+                                Arc::clone(&api.settings),
+                                Arc::clone(&api.captions),
+                                Arc::new(relay_captions::net::WebSockets::new(host.net().clone())),
+                            )))),
+                        );
+                        routes = routes.merge(crate::viewer::routes(crate::viewer::Viewer { api: Arc::clone(&api), alerts: show_api.clone(), admin_port: Arc::clone(&panel_port) }));
+                        routes = routes.merge(crate::system_routes::routes(crate::system_routes::Ctx { api: Arc::clone(&api), bus: Arc::clone(&audio.bus), serving: Arc::clone(&serving), mix: crate::system_routes::recorder(&api, &audio.bus, &opts.config_path.parent().map_or_default(std::path::Path::to_path_buf)) }));
+                        if let Some(show) = &show_api {
+                            routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
+                        }
+                        if let Some(show) = &show_api {
+                            routes = routes.merge(crate::boards_routes::routes(crate::boards_routes::Boards { api: Arc::clone(&api), show: Arc::clone(show), audio: Arc::clone(&audio), host: host.clone() }));
+                        }
+                        routes = routes.merge(crate::captions::routes(api));
+                    } else { tracing::error!("captions cannot be served: they read the room's audio from the audio bus, which is not running") }
                 }
                 // The helpers' sockets, the Modules, Connections and Network pages.
                 {
                     let hub = Arc::new(crate::helperhub::Hub::new(settings_store, opts.version.clone()));
-                    host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(hub.clone())));
+                    host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(std::sync::Arc::clone(&hub) as _)));
                     routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
                     match crate::connections_routes::check_tables(&core_pool).await {
@@ -486,11 +483,11 @@ impl App {
     }
 
     pub fn viewer_port(&self) -> u16 {
-        self.find("viewers").map(|g| g.port).unwrap_or(self.settings.port)
+        self.find("viewers").map_or(self.settings.port, |g| g.port)
     }
 
     pub fn admin_port(&self) -> u16 {
-        self.find("panel").map(|g| g.port).unwrap_or(self.settings.admin_port)
+        self.find("panel").map_or(self.settings.admin_port, |g| g.port)
     }
 
     fn find(&self, key: &str) -> Option<GroupInfo> {
@@ -498,7 +495,7 @@ impl App {
     }
 
     pub fn fingerprint(&self) -> String {
-        self.panel.lock().map(|p| p.fingerprint().to_owned()).unwrap_or_default()
+        self.panel.lock().map_or_default(|p| p.fingerprint().to_owned())
     }
 
     /// The notices the admin page shows: a module port that could not open, and each listener's own.
@@ -515,7 +512,6 @@ impl App {
         let mut out = Vec::new();
         for g in &groups {
             let how = match g.spec.key.as_str() {
-                "viewers" => "(plain HTTP)",
                 "panel" => "(HTTPS, self-signed)",
                 _ => "(plain HTTP)",
             };
@@ -556,7 +552,7 @@ impl App {
         }
         let panel_urls: Vec<String> = hosts.iter().map(|h| crate::listen::link("https", h, admin_port, "/admin")).collect();
         let certificate = self.panel.lock().ok().map(|p| p.report());
-        let bound = self.server.groups().into_iter().filter_map(|g| Some((g.spec.traffic.clone()?, g.hosts.clone()))).collect();
+        let bound = self.server.groups().into_iter().filter_map(|g| Some((g.spec.traffic.clone()?, g.hosts))).collect();
         if let Ok(mut s) = self.serving.write() {
             s.bound = bound;
             s.urls = urls;
@@ -615,7 +611,7 @@ impl App {
             for id in running {
                 let r = netroute::resolve(id, id, Policy::Fallback, &network, &ports);
                 let key = format!("{:?}|{:?}|{}|{}", r.port_id, r.address, r.available, r.fallback);
-                addresses.insert(id.to_owned(), r.address.clone());
+                addresses.insert(id.to_owned(), r.address);
                 if let Some(before) = seen.insert(id.to_owned(), key.clone()) {
                     if before != key {
                         told.push(id);

@@ -39,12 +39,11 @@ pub(crate) async fn offer(host: &Host, service: Arc<Service>) -> tokio::task::Jo
         Arc::new(PageOutputs(Box::new(move || {
             let port = crate::routes::served_port(&h);
             kept.read()
-                .map(|list| {
+                .map_or_default(|list| {
                     list.iter()
                         .map(|(name, slug)| json!({"id": format!("signage:{slug}"), "name": format!("Signage ({name})"), "group": "Signage", "url": format!("http://127.0.0.1:{port}{}", Store::player_path(slug)), "alpha": false}))
                         .collect()
                 })
-                .unwrap_or_default()
         }))),
     );
     let shutdown = host.shutdown.clone();

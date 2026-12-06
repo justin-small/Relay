@@ -132,11 +132,11 @@ impl Auth {
     /// Call `hook(user_id)` whenever every sign-in of a user has ended (password changed or reset, account turned off or
     /// deleted, "sign out everywhere"). A module holds one; core never names a module.
     pub fn on_signed_out(&self, hook: impl Fn(i64) + Send + Sync + 'static) {
-        self.hooks.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::new(hook));
+        self.hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arc::new(hook));
     }
 
     pub(crate) fn signed_out(&self, user_id: i64) {
-        let hooks: Vec<Hook> = self.hooks.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let hooks: Vec<Hook> = self.hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         for hook in hooks {
             hook(user_id);
         }

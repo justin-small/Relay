@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The overlay rules, as `tests/test_overlay*.py` check them in Python.
 
 use quickcheck::quickcheck;

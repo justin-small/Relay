@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What the hub promises (#656), from `app/hub.py`: the frame format and sequence ids, the late-joiner snapshot, resume on reconnect,
 //! the finals-only feed, a slow viewer dropped, the blocklist hook and the status stream.
 
@@ -267,7 +268,7 @@ struct Words {
 impl Redact for Words {
     fn feed(&mut self, delta: &str) -> String {
         self.held.push_str(delta);
-        let cut = self.held.rfind(' ').map(|i| i + 1).unwrap_or(0);
+        let cut = self.held.rfind(' ').map_or(0, |i| i + 1);
         let rest = self.held.split_off(cut);
         let ready = std::mem::replace(&mut self.held, rest);
         self.whole(&ready)

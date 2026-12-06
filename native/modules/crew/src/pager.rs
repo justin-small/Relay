@@ -18,7 +18,7 @@ fn now() -> f64 {
 
 /// Look at the rules once: the ones whose moment is `at`. Returns how many people were notified in all.
 pub async fn once(host: &Host, pool: &SqlitePool, at: f64) -> usize {
-    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map(|l| (l.tracks)()).unwrap_or_default();
+    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map_or_default(|l| (l.tracks)());
     if tracks.is_empty() {
         return 0;
     }
@@ -94,11 +94,11 @@ pub async fn sync_now(host: &Host, pool: &SqlitePool, seen: &std::sync::Mutex<St
             tracing::warn!("crew: could not bring saved names up to date: {}", e.text);
         }
     }
-    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map(|l| (l.tracks)()).unwrap_or_default();
+    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map_or_default(|l| (l.tracks)());
     if let Err(e) = crate::sync::record_positions(pool, &tracks, &today(pool).await).await {
         tracing::warn!("crew: could not learn usual positions: {}", e.text);
     }
-    let found = host.using::<PlanCap>(PLAN).map(|p| crate::sync::people_of(&(p.people)())).unwrap_or_default();
+    let found = host.using::<PlanCap>(PLAN).map_or_default(|p| crate::sync::people_of(&(p.people)()));
     let mut sig: Vec<String> = found.iter().map(|p| format!("{}\u{0}{}", p.id, p.name)).collect();
     sig.sort();
     let sig = sig.join("\u{1}");
@@ -140,7 +140,7 @@ pub async fn wifi(host: &Host, pool: &SqlitePool, at: f64) -> usize {
     if clients.is_empty() {
         return 0;
     }
-    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map(|l| (l.tracks)()).unwrap_or_default();
+    let tracks: Vec<LinkTrack> = host.using::<PlanLink>(PLAN_LINK).map_or_default(|l| (l.tracks)());
     let key = crate::checkin::plan_key(&tracks, at);
     match crate::devices::arrive_present(pool, &clients, &key, at).await {
         Ok(new) => {

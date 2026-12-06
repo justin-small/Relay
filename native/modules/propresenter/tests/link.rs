@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_pclink.py` checks (#138 stage 6): the matching rules, the link reading ProPresenter and matching the plan, follow the plan, ProPresenter
 //! driving Services LIVE (the dwell, one try an activation, what each outcome says), the setlist swap and its refusals, and the routes. ProPresenter is a
 //! fake over real sockets. Planning Center is the capability it provides (`plan.link`), held in memory here because a module depends on no other module: how
@@ -97,7 +98,7 @@ fn the_link_settings_are_checked_and_the_owned_playlist_is_never_set_by_a_save()
     assert!(link_fields(&json!({"dwell_s": 3000})).0.is_empty(), "dwell is clamped by refusing");
     assert_eq!(Value::Object(link_fields(&json!({"drive": "yes"})).0), json!({"drive": false}), "a string for a switch is not on");
     assert!(!link_fields(&json!({"owned": {"uuid": "X", "name": "Relay \u{2013} x"}})).0.contains_key("owned"), "owned is not settable by a save");
-    let mut base = d.clone();
+    let mut base = d;
     base["owned"] = json!({"uuid": "PL-1", "name": "Relay \u{2013} 2026-11-15"});
     assert_eq!(clean_link_settings(&json!({"drive": true}), &base)["owned"]["uuid"], "PL-1", "an owned playlist survives a save");
     base["owned"] = json!({"uuid": "PL-1", "name": "Sunday"});

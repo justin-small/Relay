@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Talkback's seam (#680): `core.transcription` as the server gives it, on a real lane tap of the audio bus (the engine's fake sound card), the captions'
 //! real backends and a scripted transcription socket. A session of its own opens its own tap, so the captions' capture is untouched.
 
@@ -104,21 +105,21 @@ async fn rig(config: Value) -> Rig {
     let cfg = Arc::new(relay_config::Settings::new(&dir.join("config.json")));
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::clone(&cfg)));
     let channels = Channels::new(auth.pool().clone());
-    let routing = Routing::new(channels.clone(), auth.pool().clone());
+    let routing = Routing::new(std::sync::Arc::clone(&channels), auth.pool().clone());
     let bus = AudioBus::new(Backing::fake(), store, channels, routing);
     let settings = Arc::new(ConfigSettings::new(Arc::clone(&cfg), dir.clone()));
     let socket = Arc::new(Socket::default());
     let captions = Captions::new(Parts {
         hub: Hub::with(relay_captions::redact::factory(), Box::new(clock::wall)),
-        settings: settings.clone(),
+        settings: std::sync::Arc::clone(&settings) as _,
         capture: Arc::new(Idle(Consumers::new())),
         chat: Arc::new(NoChat),
-        connect: socket.clone(),
+        connect: std::sync::Arc::clone(&socket) as _,
         outside: relay_server::captions::ServerOutside::new(None, None),
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
-    let seam = TranscriptionForModules::new(Arc::clone(&bus), settings, captions, socket.clone());
+    let seam = TranscriptionForModules::new(Arc::clone(&bus), settings, captions, std::sync::Arc::clone(&socket) as _);
     Rig { dir, bus, socket, seam }
 }
 
@@ -199,7 +200,7 @@ async fn a_lane_tap_feeds_a_session_of_its_own() {
     assert!(r.socket.urls.lock().unwrap()[0].contains("scribe-v2-realtime"), "it connected to the backend's own address");
 
     // the room's sound reaches the session: the sound card is simulated, so time is moved here
-    let fake = r.bus.fake().expect("a fake sound card").clone();
+    let fake = std::sync::Arc::clone(r.bus.fake().expect("a fake sound card"));
     let heard = until(8.0, || {
         fake.advance(0.1);
         r.socket.bytes.load(Ordering::SeqCst) > 0

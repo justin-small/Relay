@@ -64,13 +64,13 @@ impl TapReader {
     }
 
     pub fn set_rx(&self, rx: Option<Consumer<f32>>) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).rx = rx;
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).rx = rx;
     }
 
     /// Up to `max_frames` samples; waits up to `timeout` for at least some to arrive when none are ready.
     pub fn read(&self, max_frames: usize, timeout: Duration) -> TapRead {
         let deadline = Instant::now() + timeout;
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let st = &mut *st;
         // Not `max_frames`: callers ask for a ceiling (24000) and get a few hundred samples, and the caller may hold
         // on to what it gets. Grown as needed, and trimmed to its length at the end.

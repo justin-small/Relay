@@ -59,7 +59,7 @@ pub fn clean_desk(raw: &Value, n: usize) -> Option<Value> {
     let obj = raw.as_object()?;
     let m = model(obj.get("model")?.as_str()?)?;
     let id = obj.get("id").and_then(Value::as_str).filter(|i| valid_id(i)).map_or_else(|| format!("desk{n}"), str::to_owned);
-    let name: String = obj.get("name").and_then(Value::as_str).map(|s| strip(s).chars().take(NAME_MAX).collect()).unwrap_or_default();
+    let name: String = obj.get("name").and_then(Value::as_str).map_or_default(|s| strip(s).chars().take(NAME_MAX).collect());
     Some(json!({
         "id": id,
         "name": if name.is_empty() { m.label.to_owned() } else { name },

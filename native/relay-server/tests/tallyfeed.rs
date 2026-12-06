@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The camera screens' feed is answered on the viewer port with no switch (#754): a server started without the audio bus or captions
 //! provides `core.tally` and streams what a module publishes into it. A camera linked to a core channel shows that channel's name (#753).
 

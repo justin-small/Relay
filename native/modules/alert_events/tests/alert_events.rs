@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Alert events out (`tests/test_alert_events.py` ported): the OSC packet, the webhook body, the settings, the listener the module adds to the alerts, the
 //! Companion state read, and the module on and off. The webhook goes to a real HTTP server on loopback and OSC to a real UDP socket; nothing is replaced.
 
@@ -117,11 +118,11 @@ struct Rig {
 
 fn rig() -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let alerts = Arc::new(Alerts::default());
-    host.provide("core", ALERT_EVENTS, Arc::new(AlertEventsCap(alerts.clone())));
+    host.provide("core", ALERT_EVENTS, Arc::new(AlertEventsCap(std::sync::Arc::clone(&alerts) as _)));
     let module = Arc::new(Events::new().with_timeout(Duration::from_millis(800)));
     module.attach(&host);
     Rig { module, host, store, alerts, board }

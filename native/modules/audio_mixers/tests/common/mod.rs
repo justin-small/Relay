@@ -1,5 +1,5 @@
 //! Helpers the show-file tests and the route tests share: archives built in memory, and the two real Avantis exports.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 pub mod fakes;
 pub mod rig;

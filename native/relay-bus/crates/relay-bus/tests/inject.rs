@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Clips injected on top of an output: heard on the next block, in the right channels, stoppable.
 
 mod common;

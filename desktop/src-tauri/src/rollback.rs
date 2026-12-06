@@ -68,7 +68,7 @@ fn save(p: &Pending) {
 fn app_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     if cfg!(target_os = "macos") {
-        exe.ancestors().nth(3).filter(|p| p.extension().map(|e| e == "app").unwrap_or(false)).map(Path::to_path_buf)
+        exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
     } else if cfg!(windows) {
         exe.parent().map(Path::to_path_buf)
     } else {
@@ -79,7 +79,7 @@ fn app_path() -> Option<PathBuf> {
 fn run(cmd: &mut Command) -> Result<(), String> {
     let status = cmd.status().map_err(|e| e.to_string())?;
     // robocopy's codes below 8 all mean "copied" (1 = something was copied, 2 = extras, ...).
-    let ok = if cfg!(windows) { status.code().map(|c| c < 8).unwrap_or(false) } else { status.success() };
+    let ok = if cfg!(windows) { status.code().is_some_and(|c| c < 8) } else { status.success() };
     if ok { Ok(()) } else { Err(format!("copy failed ({status})")) }
 }
 

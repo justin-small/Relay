@@ -230,7 +230,7 @@ fn schedule_occasions(rule: &Value, named: &str, schedules: &Value, now: f64, re
         let today_ok = if w["repeat"] == "once" {
             first == Some(today)
         } else {
-            let days: Vec<i64> = w["days"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+            let days: Vec<i64> = w["days"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_i64).collect());
             days.contains(&today.weekday()) && first.is_none_or(|f| today >= f) && last.is_none_or(|l| today <= l)
         };
         let at = localize(today, timewin::minutes(&start), zone);

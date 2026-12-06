@@ -84,7 +84,7 @@ fn checked_level(item: &Map<String, Value>, label: &str, default: &'static str) 
 }
 
 fn seconds(raw: Option<&Value>, default: i64, lo: i64, hi: i64) -> i64 {
-    raw.and_then(py_int).map(|n| n.clamp(lo, hi)).unwrap_or(default)
+    raw.and_then(py_int).map_or(default, |n| n.clamp(lo, hi))
 }
 
 fn lower(s: &str) -> String {
@@ -135,7 +135,7 @@ fn checked_targets(item: &Map<String, Value>, label: &str) -> Result<(Vec<String
 
 pub fn clean_replies(raw: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for item in raw.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for item in raw.as_array().map_or(&[][..], Vec::as_slice) {
         let text = clean_reply(item);
         if !text.is_empty() && !out.iter().any(|o| lower(o) == lower(&text)) && out.len() < MAX_REPLIES {
             out.push(text);
@@ -178,7 +178,7 @@ pub fn clean_messages(raw: &Value) -> Value {
     let raw = raw.as_object().unwrap_or(&empty);
     let mut presets: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    for item in raw.get("presets").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+    for item in raw.get("presets").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
         let Some(item) = item.as_object() else { continue };
         if presets.len() >= MAX_PRESETS {
             continue;
@@ -277,7 +277,7 @@ pub fn clean_stored(raw: &Value) -> Value {
     let mut buttons: Vec<Value> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    for item in raw.get("buttons").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+    for item in raw.get("buttons").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
         let Some(item) = item.as_object() else { continue };
         if buttons.len() >= MAX_BUTTONS {
             continue;
@@ -341,9 +341,8 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
         ids.push(bid.clone());
         let check = |key: &str, what: &str| -> Result<Vec<Value>, String> {
             match item.get(key) {
-                None | Some(Value::Null) => Ok(vec![]),
                 Some(Value::Array(a)) => Ok(a.clone()),
-                Some(Value::Bool(false)) => Ok(vec![]),
+                None | Some(Value::Null | Value::Bool(false)) => Ok(vec![]),
                 Some(_) => Err(format!("{name}: {what}")),
             }
         };

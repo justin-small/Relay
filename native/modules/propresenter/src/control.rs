@@ -428,7 +428,7 @@ impl Control {
             }
             let shown = s["macros_mode"] == "all" || allowed.contains(&uuid);
             if shown || everything {
-                let mut row = ident.clone();
+                let mut row = ident;
                 row["color"] = json!(hex_color(&o["color"]));
                 row["selected"] = json!(allowed.contains(&uuid));
                 row["shown"] = json!(shown);

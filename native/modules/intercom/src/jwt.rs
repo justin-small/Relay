@@ -27,7 +27,6 @@ pub fn claims(token: &str, key: &str, secret: &str) -> Option<Value> {
 }
 
 /// Whether `now` is inside the token's `nbf`..`exp`, give or take `leeway` seconds. A missing time is not checked.
-#[allow(clippy::cast_precision_loss)] // a unix time is far inside f64's exact range
 pub fn in_time(claims: &Value, now: i64, leeway: i64) -> bool {
     let over = claims["exp"].as_f64().is_some_and(|e| (now - leeway) as f64 > e);
     let early = claims["nbf"].as_f64().is_some_and(|n| ((now + leeway) as f64) < n);

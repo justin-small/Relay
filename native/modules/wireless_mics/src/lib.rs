@@ -7,7 +7,6 @@
 //! (`plan.rundown_now`), both asked at the moment of need, so it works with Planning Center off (manual gear and receivers still show, with no names).
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "wireless_mics";
 

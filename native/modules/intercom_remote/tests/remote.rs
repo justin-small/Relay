@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The remote intercom without a network (`tests/test_intercom_remote.py`): a real database, and a stand-in for each of the intercom's seam, Relay's
 //! cloud and the audio side. The audio side's own `libwebrtc` calls need real sessions and are not checked here.
 
@@ -332,7 +333,7 @@ impl Rig {
         if admin {
             request = request.header("x-admin", "1");
         }
-        let response = self.router.clone().oneshot(request.body(Body::from(body.map(|b| b.to_string()).unwrap_or_default())).unwrap()).await.unwrap();
+        let response = self.router.clone().oneshot(request.body(Body::from(body.map_or_default(|b| b.to_string()))).unwrap()).await.unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -347,7 +348,7 @@ impl Rig {
     }
 
     fn hooks(&self) -> Arc<dyn PhoneHooks> {
-        self.module.running().unwrap().hooks.clone()
+        std::sync::Arc::clone(&self.module.running().unwrap().hooks) as _
     }
 
     /// Ada's remote phone, signed in, and let onto its socket.
@@ -529,7 +530,7 @@ async fn a_remote_phone_listens_and_talks_through_cloudflare_and_lets_go_when_it
     let closed = format!("DELETE /v1/realtime/sessions/{cf}");
     eventually("its session and mixes are freed", || has(&r.cloud.calls, &closed) && has(&r.media.calls, "unlisten 1") && has(&r.media.calls, "unlisten 2")).await;
     assert!(has(&r.media.calls, &format!("untalk 1 {}", phone.device)));
-    assert!(has(&r.intercom, r#"log remote_session_started 1 {}"#) && has(&r.intercom, r#"log remote_session_ended 1 {"reason":"gone"}"#));
+    assert!(has(&r.intercom, r"log remote_session_started 1 {}") && has(&r.intercom, r#"log remote_session_ended 1 {"reason":"gone"}"#));
 }
 
 #[tokio::test]

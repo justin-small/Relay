@@ -1,5 +1,5 @@
 //! Fake desks on localhost: each speaks what the published protocols say, over a real socket, and records what Relay sent.
-#![allow(dead_code, clippy::type_complexity)]
+#![allow(dead_code, clippy::type_complexity, reason = "a helper that not every test uses; the types are spelled out where they are used")]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

@@ -82,7 +82,7 @@ fn printable(c: char) -> bool {
 
 /// Whitespace made one space, cut to `limit` characters; `""` when it is not text.
 pub fn text(value: &Value, limit: usize) -> String {
-    value.as_str().map(|s| squeeze(s).chars().take(limit).collect()).unwrap_or_default()
+    value.as_str().map_or_default(|s| squeeze(s).chars().take(limit).collect())
 }
 
 /// A label as the protocol can carry it: one line, no control characters, 60 characters at most.

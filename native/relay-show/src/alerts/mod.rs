@@ -223,7 +223,7 @@ impl Alerts {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Events out (#219): a module adds one while it is on and removes it by `name` when it stops.
@@ -242,7 +242,7 @@ impl Alerts {
     }
 
     pub fn set_on_change(&self, f: Option<OnChange>) {
-        *self.on_change.lock().unwrap_or_else(|e| e.into_inner()) = f;
+        *self.on_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = f;
     }
 
     // ------------------------------------------------------------ settings
@@ -251,7 +251,7 @@ impl Alerts {
     }
 
     fn buttons(cfg: &Value) -> &[Value] {
-        cfg["buttons"].as_array().map(Vec::as_slice).unwrap_or(&[])
+        cfg["buttons"].as_array().map_or(&[][..], Vec::as_slice)
     }
 
     fn button_in(cfg: &Value, bid: &str) -> Option<Value> {
@@ -324,7 +324,7 @@ impl Alerts {
                     row["from"] = json!(a.sender);
                     row["seen_on"] = json!(a.seen_on);
                     row["reply"] = json!(a.reply);
-                    let since = if a.ended != 0.0 { a.ended } else { a.started };
+                    let since = if a.ended == 0.0 { a.started } else { a.ended };
                     row["age_s"] = json!(round(now - since));
                     if a.state == "on" {
                         row["ends_in_s"] = json!(round(auto - (now - a.started)).max(0));
@@ -408,42 +408,39 @@ impl Alerts {
         let mut st = self.lock();
         self.expire_in(&mut st);
         let now = self.clock.now();
-        match st.latest.get(bid).cloned().filter(|a| a.state == "on") {
-            Some(alert) => {
-                if now - alert.started < PRESS_GAP_S {
-                    return Ok(self.state_with(&st, &cfg));
-                }
-                self.end_alert(&mut st, alert, "cancelled");
+        if let Some(alert) = st.latest.get(bid).cloned().filter(|a| a.state == "on") {
+            if now - alert.started < PRESS_GAP_S {
+                return Ok(self.state_with(&st, &cfg));
             }
-            None => {
-                let alert = Alert {
-                    id: token_hex(8),
-                    button: bid.to_owned(),
-                    sender: clean_name_str(sender),
-                    started: now,
-                    state: "on",
-                    seen_on: String::new(),
-                    ended: 0.0,
-                    level: level.unwrap_or_else(|| clean_level(&button["level"], DEFAULT_ALERT_LEVEL)),
-                    reply: String::new(),
-                    at: self.clock.stamp(),
-                    targets: self.target_names(&button),
-                };
-                st.latest.insert(bid.to_owned(), alert.clone());
-                self.emit("alert.sent", Some(&alert), None, Some(&button));
-                let message = self.alert_message(&alert, &button, &cfg);
-                if button["stage"] == true {
-                    let name = button["name"].as_str().unwrap_or("");
-                    let text = if alert.sender.is_empty() { name.to_owned() } else { format!("{name} (from {})", alert.sender) };
-                    self.stage(&alert.id, Some(&text));
-                }
-                let (panels, names) = self.targets_of(&button);
-                for pid in &panels {
-                    self.env.push_panel(pid, &message);
-                }
-                for name in &names {
-                    self.push_screen(&st, name, &message);
-                }
+            self.end_alert(&mut st, alert, "cancelled");
+        } else {
+            let alert = Alert {
+                id: token_hex(8),
+                button: bid.to_owned(),
+                sender: clean_name_str(sender),
+                started: now,
+                state: "on",
+                seen_on: String::new(),
+                ended: 0.0,
+                level: level.unwrap_or_else(|| clean_level(&button["level"], DEFAULT_ALERT_LEVEL)),
+                reply: String::new(),
+                at: self.clock.stamp(),
+                targets: self.target_names(&button),
+            };
+            st.latest.insert(bid.to_owned(), alert.clone());
+            self.emit("alert.sent", Some(&alert), None, Some(&button));
+            let message = self.alert_message(&alert, &button, &cfg);
+            if button["stage"] == true {
+                let name = button["name"].as_str().unwrap_or("");
+                let text = if alert.sender.is_empty() { name.to_owned() } else { format!("{name} (from {})", alert.sender) };
+                self.stage(&alert.id, Some(&text));
+            }
+            let (panels, names) = self.targets_of(&button);
+            for pid in &panels {
+                self.env.push_panel(pid, &message);
+            }
+            for name in &names {
+                self.push_screen(&st, name, &message);
             }
         }
         self.broadcast_state(&mut st);
@@ -496,9 +493,9 @@ impl Alerts {
     /// `(panel ids, browser screen names)` a button flashes. An entry in `screens` that is a place ref (`place:relay:3`) stands
     /// for every screen in that place, panels and browsers alike.
     pub fn targets_of(&self, item: &Value) -> (Vec<String>, Vec<String>) {
-        let mut panels: Vec<String> = item["panels"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+        let mut panels: Vec<String> = item["panels"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
         let mut names: Vec<String> = Vec::new();
-        for entry in item["screens"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        for entry in item["screens"].as_array().map_or(&[][..], Vec::as_slice) {
             let entry = entry.as_str().unwrap_or("");
             match crate::screens::place_id(entry) {
                 None => names.push(entry.to_owned()),
@@ -545,7 +542,7 @@ impl Alerts {
         if let Some(reply) = reply.filter(|r| !r.is_null() && r.as_str() != Some("")) {
             if let Some(text) = reply.as_str() {
                 let want = clean_reply(&Value::String(text.to_owned())).to_lowercase();
-                chosen = cfg["replies"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|r| r.to_lowercase() == want).unwrap_or("").to_owned();
+                cfg["replies"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|r| r.to_lowercase() == want).unwrap_or("").clone_into(&mut chosen);
             }
             if chosen.is_empty() {
                 return Err(Refused::new(400, "bad_reply"));
@@ -670,7 +667,7 @@ impl Alerts {
     }
 
     fn admin_changed(&self) {
-        if let Some(f) = self.on_change.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(f) = self.on_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
             f();
         }
     }

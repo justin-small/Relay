@@ -442,7 +442,7 @@ impl Inner {
                 let handlers: Vec<Handler> = {
                     let mut s = self.lock();
                     s.state.received += 1;
-                    s.subs.iter().filter(|(f, _)| topic_matches(f, &topic)).map(|(_, (_, h))| h.clone()).collect()
+                    s.subs.iter().filter(|(f, _)| topic_matches(f, &topic)).map(|(_, (_, h))| std::sync::Arc::clone(h)).collect()
                 };
                 for handler in handlers {
                     handler(&topic, &payload, p.flags & 1 == 1);
@@ -599,7 +599,7 @@ impl Client {
     }
 
     fn spawn(&self) -> JoinHandle<()> {
-        let task = tokio::spawn(self.inner.clone().run());
+        let task = tokio::spawn(std::sync::Arc::clone(&self.inner).run());
         *self.abort.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task.abort_handle());
         task
     }

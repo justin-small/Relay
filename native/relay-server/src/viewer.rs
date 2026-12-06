@@ -3,7 +3,6 @@
 //! the rules of `relay_show::overlays`. They are mounted beside the Rust captions, which say what is live; `/alert` only with the
 //! Rust alerts too.
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU16, Ordering};

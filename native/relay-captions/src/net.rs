@@ -99,7 +99,7 @@ impl Https {
         if body.is_some() {
             builder = builder.header("Content-Type", "application/json");
         }
-        let request = builder.body(Full::new(Bytes::from(body.map(Value::to_string).unwrap_or_default()))).map_err(|_| "The request could not be made.".to_owned())?;
+        let request = builder.body(Full::new(Bytes::from(body.map_or_default(Value::to_string)))).map_err(|_| "The request could not be made.".to_owned())?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.map_err(|_| "The server did not answer.".to_owned())?;
         let driver = tokio::spawn(connection);
         let result = async {

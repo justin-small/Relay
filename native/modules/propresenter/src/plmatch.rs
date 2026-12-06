@@ -87,15 +87,12 @@ fn without_parens(s: &str) -> String {
             '[' => Some(']'),
             _ => None,
         };
-        match close.and_then(|c| chars[i + 1..].iter().position(|x| *x == c)) {
-            Some(n) => {
-                out.push(' ');
-                i += n + 2;
-            }
-            None => {
-                out.push(chars[i]);
-                i += 1;
-            }
+        if let Some(n) = close.and_then(|c| chars[i + 1..].iter().position(|x| *x == c)) {
+            out.push(' ');
+            i += n + 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
         }
     }
     out

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Intercom's data and routes on a real database and the real module trait: channels and members, the production label, the log, phones and their
 //! credentials. The caller is named by a header (`x-user`, `x-perms`) because the accounts live in the server, not in this crate.
 
@@ -98,7 +99,7 @@ async fn rig() -> Rig {
             .expect("user");
     }
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     host.set_authorizer(Arc::new(Accounts));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     let module = Arc::new(Intercom::new());

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! `texttranslate.py`'s rules, with a chat model that answers from the test.
 
 use std::sync::{Arc, Mutex};
@@ -57,7 +58,7 @@ fn rig(reply: Reply, gate: Option<Arc<Semaphore>>) -> Rig {
     let on_final: relay_captions::translate::Final = Arc::new(move |t, x| {
         let _ = tx.send((t.to_owned(), x.to_owned()));
     });
-    let tr = Translator::new(chat.clone(), &Setup { url: "https://x/chat", key: "sk-1", model: "m-1", reasoning_effort: "", source_label: "English" }, on_final, Arc::new(|| {}));
+    let tr = Translator::new(std::sync::Arc::clone(&chat) as _, &Setup { url: "https://x/chat", key: "sk-1", model: "m-1", reasoning_effort: "", source_label: "English" }, on_final, Arc::new(|| {}));
     tr.start();
     Rig { tr, chat, out }
 }
@@ -108,7 +109,7 @@ async fn lines_wait_for_the_last_and_carry_two_lines_of_context() {
 #[tokio::test]
 async fn a_backlog_is_sent_as_one_line() {
     let gate = Arc::new(Semaphore::new(0));
-    let mut r = rig(Box::new(|b| answer("es", &text_of(b))), Some(gate.clone()));
+    let mut r = rig(Box::new(|b| answer("es", &text_of(b))), Some(std::sync::Arc::clone(&gate)));
     r.tr.set_targets(["SPANISH".to_owned()]);
     r.tr.submit("first");
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -182,7 +183,7 @@ async fn a_rejected_key_is_fatal_and_stops_the_lines_until_the_route_changes() {
 #[tokio::test]
 async fn a_target_switched_off_in_flight_is_not_published() {
     let gate = Arc::new(Semaphore::new(0));
-    let mut r = rig(Box::new(|_| answer("es", "Hola")), Some(gate.clone()));
+    let mut r = rig(Box::new(|_| answer("es", "Hola")), Some(std::sync::Arc::clone(&gate)));
     r.tr.set_targets(["SPANISH".to_owned()]);
     r.tr.submit("Hello.");
     tokio::time::timeout(Duration::from_secs(5), async {

@@ -52,7 +52,7 @@ fn plan_key(ctx: &Ctx) -> String {
 
 /// Today's followed plans, while Planning Center is on (`_state`).
 fn tracks(ctx: &Ctx) -> Vec<LinkTrack> {
-    ctx.host.using::<PlanLink>(PLAN_LINK).map(|link| (link.tracks)()).unwrap_or_default()
+    ctx.host.using::<PlanLink>(PLAN_LINK).map_or_default(|link| (link.tracks)())
 }
 
 fn now() -> f64 {
@@ -60,7 +60,7 @@ fn now() -> f64 {
 }
 
 fn peer_ip(parts: &Parts) -> String {
-    parts.extensions.get::<Peer>().map(|p| p.0.to_string()).unwrap_or_default()
+    parts.extensions.get::<Peer>().map_or_default(|p| p.0.to_string())
 }
 
 fn user_agent(parts: &Parts) -> String {
@@ -401,7 +401,7 @@ async fn leads_add(State(ctx): State<Ctx>, req: Request) -> Response {
     if let Err(e) = checklists::add_lead(&c.pool, dir_of(&c.dir), &c.body["user_id"], &c.body["position"], &c.body["position_ref"]).await {
         return fail(e);
     }
-    let target = c.body["user_id"].as_i64().map(|u| u.to_string()).unwrap_or_default();
+    let target = c.body["user_id"].as_i64().map_or_default(|u| u.to_string());
     ctx.host.note(&c.parts, "crew.checklist_lead", "Made someone a checklist lead", &target, Some(json!({"position": c.body["position"]}))).await;
     leads_body(&c).await.map_or_else(|r| r, |v| Json(v).into_response())
 }
@@ -409,7 +409,7 @@ async fn leads_add(State(ctx): State<Ctx>, req: Request) -> Response {
 async fn leads_remove(State(ctx): State<Ctx>, Path(user_id): Path<i64>, RawQuery(query): RawQuery, req: Request) -> Response {
     let c = start!(ctx, req, false);
     let q = query.unwrap_or_default();
-    let get = |name: &str| q.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).map(percent_decode).unwrap_or_default();
+    let get = |name: &str| q.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).map_or_default(percent_decode);
     let (position, reference) = (get("position"), get("position_ref"));
     if let Err(e) = checklists::remove_lead(&c.pool, user_id, &position, &reference).await {
         return fail(e);
@@ -429,7 +429,7 @@ async fn admin_save(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    if !payload["name"].as_str().is_some_and(|n| !n.trim().is_empty()) {
+    if payload["name"].as_str().is_none_or(|n| n.trim().is_empty()) {
         return detail(400, "Give the crew page a name.");
     }
     let Some(show) = payload["show_plan"].as_bool() else { return detail(400, "Choose whether the page shows the plan.") };
@@ -548,7 +548,7 @@ async fn my_checkin(ctx: &Ctx, pool: &SqlitePool, me: &Caller, parts: &Parts) ->
     let key = plan_key(ctx);
     let row = store::arrival(pool, me.id, &key).await.map_err(fail)?;
     let fence = current_settings(ctx)["geofence"].clone();
-    Ok(json!({"arrived": row.is_some(), "ts": row.as_ref().map(|r| r.0), "method": row.map(|r| r.1).unwrap_or_default(),
+    Ok(json!({"arrived": row.is_some(), "ts": row.as_ref().map(|r| r.0), "method": row.map_or_default(|r| r.1),
               "lan": checkin::is_lan(&peer_ip(parts)), "geofence": !fence.is_null()}))
 }
 
@@ -773,7 +773,7 @@ fn schedules_of(ctx: &Ctx) -> Value {
 async fn calltimes_body(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
     let schedules = schedules_of(ctx);
     let rules = calltimes::list_rules(&c.pool, dir_of(&c.dir), &schedules).await.map_err(fail)?;
-    let teams: Vec<Value> = dir_of(&c.dir).map(|d| d.teams()).unwrap_or_default().into_iter().map(|t| json!({"ref": t.reference, "name": t.name, "parent": null, "missing": t.missing})).collect();
+    let teams: Vec<Value> = dir_of(&c.dir).map_or_default(relay_core::caps::Directory::teams).into_iter().map(|t| json!({"ref": t.reference, "name": t.name, "parent": null, "missing": t.missing})).collect();
     let named: Vec<Value> = schedules
         .as_array()
         .into_iter()
@@ -912,7 +912,7 @@ async fn chat_stream(State(ctx): State<Ctx>, req: Request) -> Response {
     };
     let (id, mut events) = ctx.hub.subscribe(&c.me, role_chan);
     let (out, body) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::convert::Infallible>>(8);
-    let hub = ctx.hub.clone();
+    let hub = std::sync::Arc::clone(&ctx.hub);
     tokio::spawn(async move {
         let frame = |v: &Value| bytes::Bytes::from(format!("data: {v}\n\n"));
         if out.send(Ok(frame(&json!({"type": "ready"})))).await.is_ok() {
@@ -1206,7 +1206,7 @@ fn link(scheme: &str, host: &str, port: u16, path: &str) -> String {
 /// The two addresses of the crew page for a phone (#236): the HTTPS one, on Relay's current LAN address and the HTTPS port (not the viewer port), and the
 /// plain-HTTP join page the QR code points at, which explains the certificate first. `host` is what the phone itself reached, when it is the one asking.
 fn join_addresses(ctx: &Ctx, host: Option<&str>) -> Value {
-    let ips = ctx.host.using::<relay_core::screens::LinksCap>(relay_core::screens::LINKS).map(|l| (l.0)("crew")).unwrap_or_default();
+    let ips = ctx.host.using::<relay_core::screens::LinksCap>(relay_core::screens::LINKS).map_or_default(|l| (l.0)("crew"));
     let mut at = host.map(str::to_owned).or_else(|| ips.first().cloned()).unwrap_or_default();
     if at.contains(':') && !at.starts_with('[') {
         at = format!("[{at}]");

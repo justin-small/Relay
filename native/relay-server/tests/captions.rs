@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Live captions over HTTP (#659), on a real database and a real config.json, with the audio, the socket and the chat model played
 //! by the test: what `tests/test_stream.py`, `tests/test_realtime.py` and the Python routes check, through the router the server serves.
 
@@ -49,7 +50,7 @@ struct Mic {
 impl Capture for Mic {
     fn start(&self, lane: &str, _gate: bool) -> Result<(), String> {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        *self.lane.lock().unwrap() = lane.to_owned();
+        lane.clone_into(&mut self.lane.lock().unwrap());
         self.open.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -180,19 +181,19 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
     let outside = relay_server::captions::ServerOutside::new(None, None);
     let captions = Captions::new(Parts {
         hub: Arc::clone(&hub),
-        settings: settings.clone(),
+        settings: std::sync::Arc::clone(&settings) as _,
         capture: Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), starts: Arc::clone(&starts), lane: Arc::clone(&lane) }),
         chat: Arc::new(Model),
         connect: Arc::new(Socket { events: Mutex::new(events.into()) }),
-        outside: outside.clone(),
+        outside: std::sync::Arc::clone(&outside) as _,
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
     let sound = if sound {
         let store = Arc::new(relay_server::audio::ConfigStore(Arc::clone(&cfg)));
         let channels = relay_audio::Channels::new(auth.pool().clone());
-        let routing = relay_audio::Routing::new(channels.clone(), auth.pool().clone());
-        let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store.clone(), channels, routing);
+        let routing = relay_audio::Routing::new(std::sync::Arc::clone(&channels), auth.pool().clone());
+        let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), std::sync::Arc::clone(&store) as _, channels, routing);
         bus.save(&json!({"lanes": [{"lane": 1, "name": "Mic", "source": "portaudio", "device": "Fake Mic", "channel": "mix"}], "outputs": []})).await.unwrap();
         Some(relay_audio::Metering::new(bus, store))
     } else {
@@ -208,7 +209,7 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
         m.register_source("osm", "Open Sound Meter").await;
         m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
     }
-    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host: None, fetch: gateway.clone() });
+    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host: None, fetch: std::sync::Arc::clone(&gateway) as _ });
     let scheduler = Arc::clone(&api.scheduler);
     outside.set_scheduler(Arc::clone(&scheduler));
     Site { api: Arc::clone(&api), dir, starts, lane, asked, gateway, auth, router: relay_server::viewer::routes(relay_server::viewer::Viewer { api: Arc::clone(&api), alerts: None, admin_port: Arc::new(std::sync::atomic::AtomicU16::new(8443)) }).merge(routes(api)), shutdown, captions, scheduler, settings }
@@ -937,7 +938,7 @@ async fn the_shell_reads_state_urls_devices_and_the_no_sound_walk() {
     let s = site_with("system", config(false), vec![], false).await;
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
     let channels = relay_audio::Channels::new(s.auth.pool().clone());
-    let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
+    let routing = relay_audio::Routing::new(std::sync::Arc::clone(&channels), s.auth.pool().clone());
     let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store, channels, routing);
     let serving = relay_server::system_routes::SharedServing::default();
     serving.write().unwrap().urls = vec!["http://10.0.0.5".to_owned()];
@@ -991,10 +992,10 @@ async fn the_stream_mix_report_is_set_read_and_downloaded() {
     let s = site_with("mixreport", config(false), vec![], false).await;
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
     let channels = relay_audio::Channels::new(s.auth.pool().clone());
-    let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
+    let routing = relay_audio::Routing::new(std::sync::Arc::clone(&channels), s.auth.pool().clone());
     let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store, channels, routing);
     let mix = relay_server::system_routes::recorder(&s.api, &bus, &s.dir);
-    let routes = relay_server::system_routes::routes(relay_server::system_routes::Ctx { api: Arc::clone(&s.api), bus, serving: Default::default(), mix });
+    let routes = relay_server::system_routes::routes(relay_server::system_routes::Ctx { api: Arc::clone(&s.api), bus, serving: Arc::default(), mix });
     let folder = s.dir.join("mixreports");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -1053,9 +1054,9 @@ async fn boards_are_built_shown_pressed_and_audited() {
     let show = relay_server::show::start(s.auth.pool().clone(), Arc::clone(&acc), &s.dir.join("config.json"), s.shutdown.clone()).await.expect("the tables are there");
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
     let channels = relay_audio::Channels::new(s.auth.pool().clone());
-    let routing = relay_audio::Routing::new(channels.clone(), s.auth.pool().clone());
-    let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), store.clone(), channels.clone(), routing.clone());
-    let metering = relay_audio::Metering::new(bus.clone(), store);
+    let routing = relay_audio::Routing::new(std::sync::Arc::clone(&channels), s.auth.pool().clone());
+    let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&channels), std::sync::Arc::clone(&routing));
+    let metering = relay_audio::Metering::new(std::sync::Arc::clone(&bus), store);
     let audio = Arc::new(relay_server::audio::AudioApi { acc, bus, routing, channels, metering });
 
     // A module's widgets, follow source and press, as a module that is on offers them.

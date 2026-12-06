@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Dante routing and presets (`tests/test_dante_routing.py` ported): the write packets byte for byte as Dante Controller sent them, fake devices over real
 //! UDP sockets that read and write subscriptions, confirmation, who made a change, undo, locks, refusals, and presets saved, compared, applied and undone.
 

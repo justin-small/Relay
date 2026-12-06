@@ -25,3 +25,6 @@ tracing = "0.1"
 quickcheck = "1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[lints]
+workspace = true

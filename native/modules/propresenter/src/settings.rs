@@ -318,7 +318,7 @@ pub fn clean_port(value: &Value) -> i64 {
 pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
     let mut out: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    for item in raw.as_array().map(Vec::as_slice).unwrap_or_default().iter().take(MAX_COMPUTERS) {
+    for item in raw.as_array().map_or_default(Vec::as_slice).iter().take(MAX_COMPUTERS) {
         if !item.is_object() {
             continue;
         }
@@ -339,7 +339,7 @@ pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
     }
     let chosen = match primary.as_str() {
         Some(p) if seen.iter().any(|i| i == p) => p.to_owned(),
-        _ => out.first().map(|c| s(c, "id")).unwrap_or_default(),
+        _ => out.first().map_or_default(|c| s(c, "id")),
     };
     (out, chosen)
 }

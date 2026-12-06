@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Remote access end to end (#662), offline: a fake relay-cloud on 127.0.0.1 and a fake cloudflared (a shell script). Enrolling,
 //! checking in, running the tunnel with its token in the environment (never on the command line), releasing, and the gate on the
 //! routes. One test, because the fake cloudflared is chosen with an environment variable the whole process shares.
@@ -69,7 +70,7 @@ async fn fake_cloud(state: Arc<Mutex<CloudState>>) -> String {
                     .to_owned();
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let (code, out) = respond(&state, &method, &path, &body, &auth);
-                let raw = out.map(|o| o.to_string()).unwrap_or_default();
+                let raw = out.map_or_default(|o| o.to_string());
                 let reply = format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}", raw.len());
                 let _ = sock.write_all(reply.as_bytes()).await;
             });

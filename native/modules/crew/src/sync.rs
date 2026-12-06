@@ -26,7 +26,7 @@ pub async fn adopt(pool: &SqlitePool, dir: &dyn Directory) -> Result<usize> {
         let names: Vec<String> = sqlx::query_scalar(select).fetch_all(pool).await?;
         for name in names {
             let Some(found) = kinds.iter().find_map(|k| dir.match_name(k, &name)) else { continue };
-            let shown = dir.item(&found).map(|i| i.name).unwrap_or_else(|| name.clone());
+            let shown = dir.item(&found).map_or_else(|| name.clone(), |i| i.name);
             let q = match which {
                 "calltimes" => "update crew_calltimes set team_ref = ?, team = ? where team_ref = '' and team = ?",
                 "checklists" => "update crew_checklists set position_ref = ?, position = ? where position_ref = '' and position = ?",

@@ -125,19 +125,19 @@ struct Fake {
 
 impl Ctx for Fake {
     fn settings(&self) -> Value {
-        self.cfg.lock().map(|c| c.clone()).unwrap_or_default()
+        self.cfg.lock().map_or_default(|c| c.clone())
     }
     fn auto(&self) -> Vec<String> {
         vec!["AUTO".to_owned()]
     }
     fn problems(&self, _: &str, _: bool) -> Vec<(Kind, String)> {
-        self.problem.lock().map(|p| p.clone()).unwrap_or_default()
+        self.problem.lock().map_or_default(|p| p.clone())
     }
     fn acquire(&self, _: &str) -> Option<Lease> {
         None
     }
     fn in_service(&self, _: &str) -> bool {
-        self.in_service.lock().map(|b| *b).unwrap_or(false)
+        self.in_service.lock().is_ok_and(|b| *b)
     }
     fn changed(&self) {
         self.changed.fetch_add(1, Ordering::SeqCst);

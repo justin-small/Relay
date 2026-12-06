@@ -137,7 +137,7 @@ fn enum_name(root: &DynamicMessage, path: &str) -> String {
     let Some(fd) = m.descriptor().get_field_by_name(last) else { return String::new() };
     let Kind::Enum(ed) = fd.kind() else { return String::new() };
     let n = m.get_field(&fd).as_enum_number().unwrap_or(0);
-    ed.get_value(n).map(|v| v.name().to_owned()).unwrap_or_default()
+    ed.get_value(n).map_or_default(|v| v.name().to_owned())
 }
 
 /// The message at `path`, made (empty) along the way, for writing into.
@@ -357,7 +357,7 @@ fn rtf_escape(text: &str) -> String {
             }
             c if (c as u32) < 128 => out.push(c),
             c => {
-                let code = c as u32 as i64;
+                let code = i64::from(c as u32);
                 out.push_str(&format!("\\u{}?", if code < 32768 { code } else { code - 65536 }));
             }
         }
@@ -661,13 +661,12 @@ fn read_slide(cue: &DynamicMessage) -> Slide {
     if gnum(cue, "completion_action_type") as i64 == 3 {
         // after time
         slide.advance_after = gnum(cue, "completion_time");
-        slide.completion = match gnum(cue, "completion_target_type") as i64 {
+        match gnum(cue, "completion_target_type") as i64 {
             1 => "next",
             4 => "first",
             2 => "random",
             _ => "",
-        }
-        .to_owned();
+        }.clone_into(&mut slide.completion);
     }
     for action in gmsgs(cue, "actions") {
         if enum_name(&action, "type") == "ACTION_TYPE_PRESENTATION_SLIDE" {

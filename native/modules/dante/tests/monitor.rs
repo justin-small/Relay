@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Dante monitoring (`tests/test_dante_monitor.py` ported): the request layouts, a fake Dante device over real UDP sockets on loopback, problems that raise
 //! once and clear, the history that survives a restart, and the stage alert button named Dante.
 

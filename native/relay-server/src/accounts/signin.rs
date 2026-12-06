@@ -1,7 +1,7 @@
 //! The sign-in, PIN, password and sign-out forms (`/admin/login`, `/admin/login/pin`, `/admin/password`, `/admin/logout`).
 
-use super::request::*;
-use super::*;
+use super::request::{Who, see_other, set_cookie, failure, no_store, detail, form, field, home_for};
+use super::{json, Response, ADMIN_COOKIE, Refusal, Accounts, IntoResponse, StatusCode, Html, Value, setup, DEVICE_COOKIE, User, Record, State, Arc, Conn, Request, lockout, Error, MISMATCH, HeaderValue, SET_COOKIE};
 
 fn signed_in(who: &Who, session: &relay_auth::Session, to: &str) -> Response {
     let mut resp = see_other(to);
@@ -26,7 +26,7 @@ impl Accounts {
     /// For a server-rendered page of a module (`_page_gate`): the signed-in account, or the response to send instead (the sign-in form, the forced password
     /// change, or "not allowed"). `permission` is checked when given.
     pub async fn module_gate(acc: &Accounts, parts: &axum::http::request::Parts, permission: Option<&str>) -> Result<relay_core::access::Caller, Response> {
-        let who = Who::of(&parts.headers, parts.extensions.get::<crate::serve::Conn>().cloned());
+        let who = Who::of(&parts.headers, parts.extensions.get::<crate::serve::Conn>().copied());
         match acc.any_users().await {
             Ok(true) => {}
             Ok(false) => return Err(Accounts::login_page(acc, &who, "", 200, "", false, None).await),
@@ -75,7 +75,7 @@ impl Accounts {
             acc,
             "login.html",
             json!({"mode": mode, "error": error, "username": username, "pin_users": pin_users, "pin_user": pin_user,
-                   "device_name": device.map(|d| d.name).unwrap_or_default()}),
+                   "device_name": device.map_or_default(|d| d.name)}),
             status,
         )
     }
@@ -137,7 +137,7 @@ impl Accounts {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
         let f = form(&body);
-        let raw = f.get("user_id").map(String::as_str).unwrap_or("");
+        let raw = f.get("user_id").map_or("", String::as_str);
         let uid: i64 = if raw.is_ascii() && !raw.is_empty() && raw.len() < 10 && raw.bytes().all(|b| b.is_ascii_digit()) { raw.parse().unwrap_or(-1) } else { -1 };
         let pin_account = format!("#{uid}");
         if let Some(left) = acc.locked_for(&who.ip, Some(&pin_account), "/admin/login/pin") {

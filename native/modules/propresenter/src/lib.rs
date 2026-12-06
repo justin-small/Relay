@@ -7,7 +7,6 @@
 //! authentication. Nothing is sent until the operator has switched the integration on and entered an address.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "propresenter";
 
@@ -82,7 +81,7 @@ const PAGES: &[AdminPage] = &[
         id: "ppcontrol",
         title: "Control",
         template: "control.html",
-        icon: r##"<rect x="2" y="2.5" width="12" height="8" rx="1"/><path d="M6.5 5l3 1.5-3 1.5z" fill="currentColor"/><path d="M4 13.5h8"/>"##,
+        icon: r#"<rect x="2" y="2.5" width="12" height="8" rx="1"/><path d="M6.5 5l3 1.5-3 1.5z" fill="currentColor"/><path d="M4 13.5h8"/>"#,
         permission: "",
         tab_of: "",
     },
@@ -90,7 +89,7 @@ const PAGES: &[AdminPage] = &[
         id: "ppsongs",
         title: "Songs",
         template: "songs.html",
-        icon: r##"<path d="M6 12.5V3.5l7-1.5v9"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="11" r="1.8"/>"##,
+        icon: r#"<path d="M6 12.5V3.5l7-1.5v9"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="11" r="1.8"/>"#,
         permission: "",
         tab_of: "",
     },
@@ -106,7 +105,7 @@ const PAGES: &[AdminPage] = &[
         id: "propresenter",
         title: "Settings",
         template: "settings.html",
-        icon: r##"<rect x="2" y="2.5" width="12" height="8" rx="1"/><path d="M5 13.5h6M8 10.5v3"/>"##,
+        icon: r#"<rect x="2" y="2.5" width="12" height="8" rx="1"/><path d="M5 13.5h6M8 10.5v3"/>"#,
         permission: "",
         tab_of: "",
     },
@@ -157,8 +156,8 @@ impl ProPresenter {
 /// presentation's groups and labels, and the presentations seen since start).
 fn board_follow(f: &Arc<Follower>, seen: &Mutex<Vec<String>>) -> Value {
     let pres = f.presentation();
-    let label = pres.as_ref().zip(f.slide_index()).and_then(|(p, i)| usize::try_from(i).ok().and_then(|i| p.cues.get(i))).map(|c| client::text(c, "label").trim().to_owned()).unwrap_or_default();
-    let name = pres.as_ref().map(|p| p.name.trim().to_owned()).unwrap_or_default();
+    let label = pres.as_ref().zip(f.slide_index()).and_then(|(p, i)| usize::try_from(i).ok().and_then(|i| p.cues.get(i))).map_or_default(|c| client::text(c, "label").trim().to_owned());
+    let name = pres.as_ref().map_or_default(|p| p.name.trim().to_owned());
     let remembered = {
         let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
         if !name.is_empty() {
@@ -200,7 +199,7 @@ fn offers(follower: &Arc<Follower>) -> ProOffers {
 
 /// "Connected", naming the leading computer when there are several, and the version it reports.
 fn connected_sentence(saved: &Value, version: &str) -> String {
-    let computers = saved["computers"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let computers = saved["computers"].as_array().map_or_default(Vec::as_slice);
     if computers.len() > 1 {
         let lead = computers.iter().find(|c| c["id"] == saved["primary"]).and_then(|c| c["name"].as_str()).unwrap_or("");
         let to = if lead.is_empty() { String::new() } else { format!(" to {lead}") };
@@ -277,7 +276,7 @@ impl Module for ProPresenter {
                     return Some(web::detail(400, "unknown audience"));
                 }
                 let pid = query.get("panel").map_or("", String::as_str);
-                if !pid.is_empty() && !(pid.len() == 32 && pid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+                if !(pid.is_empty() || pid.len() == 32 && pid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
                     return Some(web::detail(400, "not a panel id"));
                 }
                 if !c.timers.allowed() {
@@ -404,16 +403,13 @@ impl Module for ProPresenter {
                 return json!({"ok": false, "detail": "Enter the machine's address and ProPresenter's port first."});
             }
             let client = Client::new(p.ctx.host.net(), host, port, Arc::new(|| false));
-            match client.version().await {
-                Ok(info) => {
-                    let name = info["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" to {n}")).unwrap_or_default();
-                    json!({"ok": true, "detail": format!("Connected{name}.")})
-                }
-                Err(_) => {
-                    let problem = p.ctx.host.net().problem(MANIFEST.id);
-                    let detail = ["Could not reach ProPresenter at the saved address and port.", problem.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-                    json!({"ok": false, "detail": detail})
-                }
+            if let Ok(info) = client.version().await {
+                let name = info["name"].as_str().filter(|n| !n.is_empty()).map_or_default(|n| format!(" to {n}"));
+                json!({"ok": true, "detail": format!("Connected{name}.")})
+            } else {
+                let problem = p.ctx.host.net().problem(MANIFEST.id);
+                let detail = ["Could not reach ProPresenter at the saved address and port.", problem.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                json!({"ok": false, "detail": detail})
             }
         })
     }

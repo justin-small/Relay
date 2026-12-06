@@ -145,7 +145,7 @@ impl Cloud {
         if !secret.is_empty() {
             builder = builder.header("Authorization", format!("Bearer {secret}"));
         }
-        let payload = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+        let payload = body.map_or_default(|b| b.to_string().into_bytes());
         let request = builder
             .header("Content-Length", payload.len())
             .body(Full::new(Bytes::from(payload)))

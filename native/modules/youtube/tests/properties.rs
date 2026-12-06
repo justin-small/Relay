@@ -18,7 +18,7 @@ quickcheck! {
     /// Cleaning what was already cleaned changes nothing: no rule is renumbered twice, no id is made twice.
     fn cleaning_settings_twice_is_cleaning_once(head: (i64, String, String, String), rules: Vec<(i64, String, String)>, types: Vec<String>, from: bool, live: i64) -> bool {
         let (days, stream, title, privacy) = head;
-        let raw = json!({"live_s": live, "idle_s": live.to_string(), "client_id": title.clone(), "schedule": schedule_of(days, stream, title, privacy, rules, types, from)});
+        let raw = json!({"live_s": live, "idle_s": live.to_string(), "client_id": title, "schedule": schedule_of(days, stream, title, privacy, rules, types, from)});
         let once = clean_settings(&raw);
         clean_settings(&once) == once
     }

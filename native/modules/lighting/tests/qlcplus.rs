@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The QLC+ program (`tests/test_lighting_qlcplus.py` ported) against a fake QLC+ web API server on loopback: listing buttons and sliders, state, a press,
 //! levels, functions, a held connection that follows pushes, the connection test, and failures. No real QLC+.
 
@@ -99,7 +100,7 @@ impl Server {
                             "getFunctionStatus" => Some(format!("QLC+API|getFunctionStatus|{}", st.functions[parts[2]].1)),
                             "setFunctionStatus" => {
                                 let run = if parts[3] == "1" { "Running" } else { "Stopped" };
-                                st.functions.get_mut(parts[2]).unwrap().1 = run.to_owned();
+                                run.clone_into(&mut st.functions.get_mut(parts[2]).unwrap().1);
                                 st.received.push(msg.clone());
                                 let _ = self.pushes.send(format!("FUNCTION|{}|{run}", parts[2]));
                                 None

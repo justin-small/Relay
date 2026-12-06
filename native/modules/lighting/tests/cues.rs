@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The cue interface through a fake program (`tests/test_lighting.py` ported): the programs listed with what each needs, the admin routes and their
 //! permissions, the audit trail, the slide-tag hook, several programs at once, a press that is never repeated, health, and the module switched off.
 //! One test, in order, since the fakes record into shared state.
@@ -91,12 +92,12 @@ impl Backend for Blind {
 }
 
 fn open_fake(p: Program, _net: Net, _t: Timing) -> Arc<dyn Backend> {
-    OPENED.lock().unwrap().push((p.id.clone(), p.host.clone()));
+    OPENED.lock().unwrap().push((p.id.clone(), p.host));
     Arc::new(Fake { second: false })
 }
 
 fn open_second(p: Program, _net: Net, _t: Timing) -> Arc<dyn Backend> {
-    OPENED.lock().unwrap().push((p.id.clone(), p.host.clone()));
+    OPENED.lock().unwrap().push((p.id.clone(), p.host));
     Arc::new(Fake { second: true })
 }
 

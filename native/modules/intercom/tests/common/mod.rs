@@ -1,7 +1,8 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Shared by the rooms and live tests: the accounts, the settings, a migrated database with a few users, and a stand-in for LiveKit's room service that
 //! checks the signed token on every call, as the real one does, and keeps rooms, phones and tracks the test can look at and change.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};

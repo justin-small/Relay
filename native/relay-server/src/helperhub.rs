@@ -4,7 +4,6 @@
 //!
 //! Nothing a helper sends is stored except its name, system and version.
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -380,7 +379,7 @@ impl Hub {
                     "created": rec["created"],
                     "online": conn.is_some(),
                     "connected_at": conn.map(|c| c.connected_at),
-                    "capabilities": conn.map(|c| c.caps.clone()).unwrap_or_default(),
+                    "capabilities": conn.map_or_default(|c| c.caps.clone()),
                 })
             })
             .collect();

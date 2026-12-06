@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! ProPresenter drives Services LIVE (#138 stage 6; `pccontrol.drive`): the same Next / Previous presses a panel uses, one at a time, and NEVER taking
 //! control. Planning Center is a fake that behaves as a real account does (Next and Previous are refused, 403, without control; `toggle_control` takes it).
 

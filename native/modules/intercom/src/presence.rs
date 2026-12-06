@@ -389,12 +389,9 @@ impl Presence {
         };
         let mut got = None;
         if let Some(data) = data.as_ref().filter(|d| d.is_object() && d["type"] == "hello") {
-            match devices::authenticate(&self.pool, &data["credential"]).await {
-                Ok(found) => got = found,
-                Err(_) => {
-                    Self::close(ws, CODE_TRY_AGAIN, "try_again").await;
-                    return None;
-                }
+            if let Ok(found) = devices::authenticate(&self.pool, &data["credential"]).await { got = found } else {
+                Self::close(ws, CODE_TRY_AGAIN, "try_again").await;
+                return None;
             }
         }
         if let (Some(hooks), Some(auth)) = (hooks, &got) {
@@ -435,7 +432,7 @@ impl Presence {
                             Self::close(ws, CODE_TIMEOUT, "timeout").await;
                             return "timeout";
                         }
-                        Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => return "closed",
+                        Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => return "closed",
                         Ok(Some(Ok(Message::Text(t)))) => t,
                         Ok(Some(Ok(_))) => continue, // ping, pong and binary frames are not messages
                     };

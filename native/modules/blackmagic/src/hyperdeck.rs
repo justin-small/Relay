@@ -40,7 +40,6 @@ pub fn refused(code: i64) -> &'static str {
         150 => "The HyperDeck cannot do that in its current state.",
         151 => "The HyperDeck does not support that codec.",
         160 => "The HyperDeck does not support that format.",
-        161 => "The HyperDeck refused that.",
         162 => "The HyperDeck's disk is not ready.",
         _ => "The HyperDeck refused that.",
     }
@@ -188,7 +187,7 @@ impl DeckWire {
             208 | 508 => {
                 let was = st.status.clone();
                 if STATUSES.contains(&get("status")) {
-                    st.status = get("status").to_owned();
+                    get("status").clone_into(&mut st.status);
                 }
                 if was == "record" && st.status != "record" {
                     out.push("clips get\r\n".to_owned()); // a finished recording is a new clip
@@ -234,7 +233,7 @@ impl DeckWire {
                 st.remote_override = truthy(get("override"));
             }
             200 => st.notice.clear(),
-            100..=199 => st.notice = refused(code).to_owned(),
+            100..=199 => refused(code).clone_into(&mut st.notice),
             _ => {}
         }
     }

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The windows the engine's scheduler runs on (#723): `app/schedules.py`'s `occurrences`, `windows`, `current_window`, `next_window` and
 //! `fmt_instant`, on schedules as config.json stores them.
 
@@ -35,7 +36,7 @@ fn an_overnight_window_runs_into_the_next_day_and_a_disabled_schedule_is_never_o
     // Saturday 2026-11-21 22:00 EST is Sunday 03:00 UTC; Sunday 01:00 EST is 06:00 UTC.
     assert!(current_window(&night, utc(2026, 11, 22, 6, 0), NY, None).is_some(), "Saturday's window runs into Sunday");
     assert!(current_window(&night, utc(2026, 11, 22, 8, 0), NY, None).is_none());
-    let mut off = night.clone();
+    let mut off = night;
     off[0]["enabled"] = json!(false);
     assert!(current_window(&off, utc(2026, 11, 22, 6, 0), NY, None).is_none());
     assert!(next_window(&off, utc(2026, 11, 20, 0, 0), NY, None).is_none());

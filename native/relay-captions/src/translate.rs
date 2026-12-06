@@ -113,7 +113,7 @@ struct Inner {
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 enum Outcome {
@@ -195,9 +195,9 @@ impl Translator {
     pub fn use_route(&self, url: &str, key: &str, model: &str) {
         let was_error = {
             let mut s = lock(&self.0.state);
-            s.url = url.to_owned();
-            s.key = key.to_owned();
-            s.model = model.to_owned();
+            url.clone_into(&mut s.url);
+            key.clone_into(&mut s.key);
+            model.clone_into(&mut s.model);
             s.fatal = false;
             s.state == "error"
         };
@@ -282,9 +282,8 @@ impl Translator {
             match job.await {
                 Ok(Outcome::Failed(e)) => errors.push(e),
                 Ok(Outcome::Dropped) => dropped += 1,
-                Ok(Outcome::Published) => {}
-                Err(_) => {}
-            }
+                Ok(Outcome::Published) | Err(_) => {}
+                }
         }
         let connected = {
             let mut s = lock(&self.0.state);

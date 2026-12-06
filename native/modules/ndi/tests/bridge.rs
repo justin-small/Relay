@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Bridge machines, the sdk restart flag and the operator's picture detail (#658).
 
 use std::sync::atomic::{AtomicUsize, Ordering};

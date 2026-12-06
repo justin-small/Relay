@@ -191,13 +191,10 @@ pub fn parse(notes: &str) -> Parsed {
             continue;
         }
         let (value, end) = if text[j] == '=' {
-            match read_value(&text, j + 1) {
-                Some((v, end)) => (Some(v), end),
-                None => {
-                    warnings.push(format!("[relay:{action}=... has no closing ] on its line, so it was ignored."));
-                    i = start;
-                    continue;
-                }
+            if let Some((v, end)) = read_value(&text, j + 1) { (Some(v), end) } else {
+                warnings.push(format!("[relay:{action}=... has no closing ] on its line, so it was ignored."));
+                i = start;
+                continue;
             }
         } else {
             (None, j + 1)
@@ -378,7 +375,7 @@ impl Tags {
             }
             return;
         }
-        let key: Key = (o.uuid.map(str::to_owned), o.index, o.notes.to_owned(), o.deck.map(|d| d.sig.clone()).unwrap_or_default());
+        let key: Key = (o.uuid.map(str::to_owned), o.index, o.notes.to_owned(), o.deck.map_or_default(|d| d.sig.clone()));
         {
             let mut inner = lock(&self.inner);
             if inner.key.as_ref() == Some(&key) {
@@ -389,26 +386,23 @@ impl Tags {
                 t.abort();
             }
         }
-        let (slide_tags, deck_tags, warnings) = match o.uuid {
-            None => (Vec::new(), Vec::new(), Vec::new()),
-            Some(_) => {
-                let got = parse(o.notes);
-                // The tags of the slide that is up count as deck tags even if the deck has not been read (yet).
-                let mut deck_tags: Vec<Tag> = o.deck.map(|d| d.tags.clone()).unwrap_or_default();
-                for t in got.deck {
-                    if !deck_tags.contains(&t) {
-                        deck_tags.push(t);
-                    }
+        let (slide_tags, deck_tags, warnings) = if o.uuid.is_none() { (Vec::new(), Vec::new(), Vec::new()) } else {
+            let got = parse(o.notes);
+            // The tags of the slide that is up count as deck tags even if the deck has not been read (yet).
+            let mut deck_tags: Vec<Tag> = o.deck.map_or_default(|d| d.tags.clone());
+            for t in got.deck {
+                if !deck_tags.contains(&t) {
+                    deck_tags.push(t);
                 }
-                let mut warnings: Vec<String> = Vec::new();
-                for w in got.warnings.into_iter().chain(o.deck.map(|d| d.warnings.clone()).unwrap_or_default()) {
-                    if !warnings.contains(&w) {
-                        warnings.push(w);
-                    }
-                }
-                warnings.truncate(MAX_WARNINGS);
-                (got.slide, deck_tags, warnings)
             }
+            let mut warnings: Vec<String> = Vec::new();
+            for w in got.warnings.into_iter().chain(o.deck.map_or_default(|d| d.warnings.clone())) {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+            }
+            warnings.truncate(MAX_WARNINGS);
+            (got.slide, deck_tags, warnings)
         };
         let resolved = resolve(&slide_tags, &deck_tags);
         let labels = |v: &[Tag]| v.iter().map(Tag::label).collect::<Vec<_>>();

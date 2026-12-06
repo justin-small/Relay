@@ -268,7 +268,7 @@ impl Supervisor {
         let binary = self.binary().is_some();
         let i = lock(&self.inner);
         let uptime = i.started.filter(|_| i.state == State::Running).map_or(0, |t| t.elapsed().as_secs());
-        json!({"state": i.state.name(), "detail": i.detail, "uptime_s": uptime, "node_ip": route.map(|r| r.0).unwrap_or_default(),
+        json!({"state": i.state.name(), "detail": i.detail, "uptime_s": uptime, "node_ip": route.map_or_default(|r| r.0),
                "ports": {"signal": self.signal_port, "tcp": TCP_PORT, "udp": UDP_PORT}, "version": VERSION, "binary": binary,
                "can_download": download::asset().is_some(), "log": i.log})
     }
@@ -295,6 +295,7 @@ impl Supervisor {
     }
 
     /// The admin's Restart: stop the process, forget the give-up count and start again.
+    #[allow(clippy::unused_async_trait_impl, reason = "the trait asks for an async fn; this one never waits")]
     pub async fn restart(self: &Arc<Self>) {
         let running = lock(&self.inner).task.as_ref().is_some_and(|t| !t.is_finished());
         if running {

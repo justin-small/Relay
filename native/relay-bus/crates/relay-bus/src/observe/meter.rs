@@ -72,7 +72,7 @@ impl Meter {
             let a = x.abs();
             sumsq += x * x;
             peak = peak.max(a);
-            clipped += (a >= CLIP_LEVEL) as u64;
+            clipped += u64::from(a >= CLIP_LEVEL);
         }
         let dt = frames as f32 / rate;
         // 20 dB per second is a factor of 10^(-dt).

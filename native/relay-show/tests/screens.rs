@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Screens and places on a real SQLite file made from the Python migration 0008 (`tests/test_screens.py`'s rules).
 
 use relay_show::screens::{self, Error, Screens};

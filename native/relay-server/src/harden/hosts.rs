@@ -43,17 +43,17 @@ impl Hosts {
 
     pub fn allows(&self, authority: &str) -> bool {
         let name = host_of(authority);
-        self.names.read().map(|s| s.contains(&name)).unwrap_or(true)
+        self.names.read().map_or(true, |s| s.contains(&name))
     }
 
     pub fn list(&self) -> Vec<String> {
-        self.names.read().map(|s| s.iter().cloned().collect()).unwrap_or_default()
+        self.names.read().map_or_default(|s| s.iter().cloned().collect())
     }
 
     /// True until the first `set`: a server being built answers before its network is read, and the tests that do not care about
     /// hosts never set one. (`set` always includes loopback, so a list in use is never empty.)
     pub fn open(&self) -> bool {
-        self.names.read().map(|s| s.is_empty()).unwrap_or(true)
+        self.names.read().map_or(true, |s| s.is_empty())
     }
 }
 

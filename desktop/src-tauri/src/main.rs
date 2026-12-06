@@ -76,7 +76,7 @@ fn follow(app: &AppHandle, urls: &[Url]) {
     let Some(page) = urls.iter().find_map(deeplink::page) else { return };
     {
         let sh = shell(app);
-        let mut pending = sh.pending.lock().unwrap();
+        let mut pending = sh.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !sh.on_panel.load(Ordering::SeqCst) {
             *pending = Some(page);
         } else if let (Some(w), Some(url)) = (window(app), panel_url(sh.proxy_port, Some(page))) {
@@ -149,7 +149,7 @@ fn on_backend_change(app: &AppHandle, snap: backend::Snapshot) {
     rollback::on_backend(app, snap.status);
     let live = matches!(snap.status, Status::Running | Status::Capturing);
     if let Some(w) = window(app) {
-        let mut pending = sh.pending.lock().unwrap();
+        let mut pending = sh.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if live && !sh.on_panel.swap(true, Ordering::SeqCst) {
             if let Some(u) = panel_url(sh.proxy_port, pending.take()) {
                 let _ = w.navigate(u);
@@ -158,7 +158,7 @@ fn on_backend_change(app: &AppHandle, snap: backend::Snapshot) {
             first_run_defaults(app);
         } else if !live {
             if sh.on_panel.swap(false, Ordering::SeqCst) {
-                if let Some(u) = sh.splash_url.lock().unwrap().clone() {
+                if let Some(u) = sh.splash_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
                     let _ = w.navigate(u);
                 }
             }
@@ -216,7 +216,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "fingerprint" => {
-            let fp = sh.backend.snapshot().info.map(|i| i.fingerprint).unwrap_or_default();
+            let fp = sh.backend.snapshot().info.map_or_default(|i| i.fingerprint);
             app.dialog()
                 .message(format!(
                     "SHA-256 fingerprint of the panel certificate:\n\n{fp}\n\nCheck it against what a browser shows when it warns about the certificate."
@@ -352,10 +352,10 @@ fn main() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 let app = webview.app_handle();
                 if let Some(sh) = app.try_state::<Shell>() {
-                    if !sh.on_panel.load(Ordering::SeqCst) {
-                        push_splash(app, &sh.backend.snapshot());
-                    } else {
+                    if sh.on_panel.load(Ordering::SeqCst) {
                         updater::push(app); // the panel is a fresh page: show an offered update on it
+                    } else {
+                        push_splash(app, &sh.backend.snapshot());
                     }
                 }
             }
@@ -369,7 +369,7 @@ fn main() {
             app.manage(updater::Updates::new());
             let updates = handle.clone();
             let shell_routes: proxy::ShellRoutes = std::sync::Arc::new(move |method, path, token| updater::http(&updates, method, path, token));
-            let proxy_port = tauri::async_runtime::block_on(proxy::start(backend.pins.clone(), shell_routes))?;
+            let proxy_port = tauri::async_runtime::block_on(proxy::start(std::sync::Arc::clone(&backend.pins), shell_routes))?;
             let autostart_on = handle.autolaunch().is_enabled().unwrap_or(false);
             app.manage(tray::build(&handle, autostart_on)?);
             // The main window is built here, not from the config alone, so it can answer links that open a window.
@@ -409,7 +409,7 @@ fn main() {
                 wait_for_termination().await;
                 begin_quit(&quit_handle);
             });
-            let mut rx = backend.state.clone();
+            let mut rx = backend.state;
             tauri::async_runtime::spawn(async move {
                 let mut watcher = notify::Watcher::default();
                 loop {

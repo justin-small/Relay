@@ -4,7 +4,6 @@
 //! signed-in phones with their credentials (a part of a core device), the settings, the phone's socket and talk leases, and the media server's
 //! signalling proxy and webhook, the supervised livekit-server, the watchdog and the live page.
 
-#![allow(clippy::result_large_err)]
 
 pub mod arbiter;
 pub mod devices;
@@ -63,7 +62,7 @@ const PAGES: &[AdminPage] = &[
         id: "intercom",
         title: "Channels",
         template: "admin.html",
-        icon: r##"<path d="M2.5 9.5v-2a5.5 5.5 0 0 1 11 0v2"/><rect x="1.5" y="9" width="3" height="4.5" rx="1"/><rect x="11.5" y="9" width="3" height="4.5" rx="1"/>"##,
+        icon: r#"<path d="M2.5 9.5v-2a5.5 5.5 0 0 1 11 0v2"/><rect x="1.5" y="9" width="3" height="4.5" rx="1"/><rect x="11.5" y="9" width="3" height="4.5" rx="1"/>"#,
         permission: "",
         tab_of: "",
     },
@@ -71,7 +70,7 @@ const PAGES: &[AdminPage] = &[
         id: "intercom-phones",
         title: "Signed-in phones",
         template: "phones.html",
-        icon: r##"<rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/>"##,
+        icon: r#"<rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/>"#,
         permission: "intercom.manage",
         tab_of: "",
     },
@@ -127,10 +126,7 @@ impl Ctx {
 
     /// Read the talk channels again for `gear.intercom`.
     pub(crate) async fn gear_changed(&self, pool: &SqlitePool) {
-        match store::gear_list(pool).await {
-            Ok(list) => *self.gear.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(list),
-            Err(_) => tracing::warn!("intercom: the talk channels could not be read"),
-        }
+        if let Ok(list) = store::gear_list(pool).await { *self.gear.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(list) } else { tracing::warn!("intercom: the talk channels could not be read") }
     }
 }
 
@@ -381,7 +377,7 @@ impl Module for Intercom {
                 loop {
                     store::prune_events(&prune_pool, days).await.ok();
                     tokio::select! {
-                        () = tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)) => {}
+                        () = tokio::time::sleep(std::time::Duration::from_hours(24)) => {}
                         () = shutdown.wait() => return,
                     }
                 }
@@ -419,7 +415,7 @@ impl Module for Intercom {
         let label = c.label.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let text = if label.is_empty() { "INTERCOM LIVE".to_owned() } else { format!("INTERCOM LIVE · {label}") };
         let mut out = vec![serde_json::json!({"id": "intercom", "text": text, "count": live.count(), "href": "#intercom"})];
-        let cards = c.watchdog().map(|w| w.cards()).unwrap_or_default();
+        let cards = c.watchdog().map_or_default(|w| w.cards());
         let bad: Vec<_> = cards.iter().filter(|card| card.state >= watchdog::Level::Warn).collect();
         if let Some(first) = bad.first() {
             let what = if bad.len() == 1 { first.title.to_uppercase() } else { format!("{} PROBLEMS", bad.len()) };

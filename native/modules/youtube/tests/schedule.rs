@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! `tests/test_youtube_schedule.py` against a fake YouTube on real sockets and a fake Planning Center offered by name (`plan.api`): creating and binding
 //! broadcasts once, taking one made in Studio, sending links once and on Send, refusals, and the routes and their permissions.
 

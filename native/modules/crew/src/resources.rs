@@ -151,7 +151,7 @@ pub fn clean_url(raw: &Value, kind: &str, allowed: &[String]) -> Result<String> 
         let vid = if matches!(host.as_str(), "youtu.be" | "www.youtu.be") && !path.trim_matches('/').is_empty() {
             path.trim_matches('/').split('/').next().unwrap_or("").to_owned()
         } else if matches!(host.as_str(), "youtube.com" | "www.youtube.com" | "m.youtube.com") && path == "/watch" {
-            u.query_pairs().find(|(k, _)| k == "v").map(|(_, v)| v.into_owned()).unwrap_or_default()
+            u.query_pairs().find(|(k, _)| k == "v").map_or_default(|(_, v)| v.into_owned())
         } else {
             String::new()
         };
@@ -219,7 +219,7 @@ async fn room(pool: &SqlitePool, position: &str, position_ref: &str) -> Result<(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
 pub async fn add_url(pool: &SqlitePool, dir: Dir<'_>, user_id: i64, kind: &Value, title: &Value, position: &Value, url: &Value, allowed: &[String], position_ref: &Value) -> Result<i64> {
     let kind = match kind.as_str() {
         Some(k @ ("link" | "embed")) => k,
@@ -320,7 +320,7 @@ async fn receive(tmp: &Path, mut body: axum::body::Body) -> Result<(u64, Vec<u8>
     Ok((size, head))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
 pub async fn change(pool: &SqlitePool, dir: Dir<'_>, rid: i64, title: &Value, position: &Value, url: &Value, allowed: &[String], position_ref: &Value) -> Result<()> {
     let Some(row) = get(pool, rid).await? else { return Err(Invalid::with(404, "No such resource.")) };
     let t = clean_title(title)?;

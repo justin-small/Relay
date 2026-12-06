@@ -409,7 +409,7 @@ async fn other_owner(tx: &mut Transaction<'_, Sqlite>, id: i64) -> Result<bool> 
     Ok(any.is_some())
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a helper that not every test uses")]
 fn _unused(_: Error) {
     let _ = later(0);
 }

@@ -80,7 +80,7 @@ impl Ws {
         loop {
             match self.inner.next().await {
                 Some(Ok(Message::Text(t))) => return Ok(t.as_str().to_owned()),
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err(Gone),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Gone),
                 Some(Ok(_)) => {}
             }
         }
@@ -240,7 +240,7 @@ impl QlcPlus {
         let mut ws = self.session().await?;
         let got = async {
             let running = ws.ask(&["getFunctionStatus", fid]).await?.first().map(String::as_str) == Some("Running");
-            ws.send(format!("QLC+API|setFunctionStatus|{fid}|{}", if running { 0 } else { 1 })).await?;
+            ws.send(format!("QLC+API|setFunctionStatus|{fid}|{}", i32::from(!running))).await?;
             tokio::time::sleep(self.t.settle).await;
             Ok::<_, Gone>(())
         }
@@ -264,7 +264,7 @@ impl QlcPlus {
 async fn hold(p: &Program, net: &Net, t: &Timing, copy: &Mutex<Copy>) -> Result<(), Gone> {
     let mut ws = Ws::connect(p, net, t.timeout).await.map_err(|_| Gone)?;
     let cues = scan(&mut ws, p.functions).await?;
-    lock(copy).cues = cues.clone();
+    lock(copy).cues.clone_from(&cues);
     loop {
         let (on, pct) = statuses(&mut ws, &cues).await?;
         {

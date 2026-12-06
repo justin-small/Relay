@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What relay-config promises (#656): config.json read, normalised and saved as `app/config.py` does, and secrets sealed in the
 //! format of `app/secretbox.py`. Each test runs real code on a real folder. The Python side is checked with a value its own
 //! `secretbox.seal` made (the golden below), so a drift in either server shows here.

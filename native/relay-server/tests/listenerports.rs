@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The server tells a module which port its own listener opened (#763): for a stand-in module with a port of its own.
 
 use std::path::PathBuf;

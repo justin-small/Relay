@@ -93,7 +93,7 @@ fn valid_id(id: &str) -> bool {
 /// Add a module's permissions. A bad id or role, or an id already registered differently, registers none of them and returns
 /// the reason; registering an identical permission again does nothing.
 pub fn register(perms: &[Permission]) -> Result<(), String> {
-    let mut cat = catalogue_lock().write().unwrap_or_else(|e| e.into_inner());
+    let mut cat = catalogue_lock().write().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut seen: Vec<&Permission> = Vec::new();
     for perm in perms {
         if !valid_id(&perm.id) {
@@ -119,7 +119,7 @@ pub fn register(perms: &[Permission]) -> Result<(), String> {
 }
 
 pub fn catalogue() -> Vec<Permission> {
-    catalogue_lock().read().unwrap_or_else(|e| e.into_inner()).clone()
+    catalogue_lock().read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
 /// The permissions a role grants.

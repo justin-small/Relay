@@ -356,7 +356,7 @@ async fn player_page(State(c): State<Ctx>, Path(slug): Path<String>) -> Response
 
 // ================================================================== admin
 async fn screen_urls(c: &Ctx, slug: &str, port: i64) -> Vec<String> {
-    let ips = c.host.using::<LinksCap>(LINKS).map(|l| (l.0)("viewers")).unwrap_or_default();
+    let ips = c.host.using::<LinksCap>(LINKS).map_or_default(|l| (l.0)("viewers"));
     ips.iter().map(|ip| format!("http://{}:{port}/signage/{slug}", if ip.contains(':') && !ip.starts_with('[') { format!("[{ip}]") } else { ip.clone() })).collect()
 }
 
@@ -455,14 +455,14 @@ async fn admin_preview(State(c): State<Ctx>, req: Request) -> Response {
     let st = &s.store;
     let now = epoch_secs();
     let built = async {
-        if !screen.is_empty() {
-            let Some(sc) = st.screen_by_slug(&screen).await? else { return Ok(None) };
-            Ok(Some(st.player_state(&sc, now).await?))
-        } else {
+        if screen.is_empty() {
             let Some(p) = st.playlist_get(playlist).await? else { return Ok(None) };
             let day = st.today(Some(now));
             let items = st.playable_items(p["id"].as_i64().unwrap_or(0), &day).await?;
             Ok::<_, Error>(Some(json!({"screen": {"slug": "", "name": p["name"], "sound": false}, "playlist": {"id": p["id"], "name": p["name"], "from": ""}, "items": items, "today": day})))
+        } else {
+            let Some(sc) = st.screen_by_slug(&screen).await? else { return Ok(None) };
+            Ok(Some(st.player_state(&sc, now).await?))
         }
     };
     let mut state = match built.await {
@@ -538,7 +538,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         change.insert("alert_screens".into(), a.clone());
     }
     if let Some(g) = payload.get("alert_groups") {
-        let Some(ids) = g.as_array().filter(|a| a.iter().all(|i| i.is_i64())) else { return error(400, "Choose groups from the list.") };
+        let Some(ids) = g.as_array().filter(|a| a.iter().all(serde_json::Value::is_i64)) else { return error(400, "Choose groups from the list.") };
         let known: Vec<i64> = match st.groups().await {
             Ok(gs) => gs.iter().filter_map(|g| g["id"].as_i64()).collect(),
             Err(e) => return refuse(e),

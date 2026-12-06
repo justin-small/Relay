@@ -20,7 +20,7 @@ pub struct Permit {
 impl Conns {
     /// A permit, or `None` when this address or the server as a whole is at its cap.
     pub fn admit(self: &Arc<Self>, ip: IpAddr, per_peer: usize, total: usize) -> Option<Permit> {
-        let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut peers = self.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.total.load(Ordering::Relaxed) >= total || peers.get(&ip).copied().unwrap_or(0) >= per_peer {
             return None;
         }
@@ -34,13 +34,13 @@ impl Conns {
     }
 
     pub fn open_for(&self, ip: IpAddr) -> usize {
-        self.peers.lock().unwrap_or_else(|e| e.into_inner()).get(&ip).copied().unwrap_or(0)
+        self.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&ip).copied().unwrap_or(0)
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let mut peers = self.conns.peers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut peers = self.conns.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(n) = peers.get_mut(&self.ip) {
             *n -= 1;
             if *n == 0 {

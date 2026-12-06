@@ -234,7 +234,7 @@ impl LoudnessMeter {
     pub fn feed(&mut self, left: &[f32], right: &[f32]) {
         debug_assert_eq!(left.len(), right.len());
         for (&l, &r) in left.iter().zip(right) {
-            let (l, r) = (l as f64, r as f64);
+            let (l, r) = (f64::from(l), f64::from(r));
             let (kl, kr) = self.kf.tick_lr(l, r);
             self.block_sq[0] += kl * kl;
             self.block_sq[1] += kr * kr;
@@ -248,7 +248,7 @@ impl LoudnessMeter {
             self.sums[2] += l * l;
             self.sums[3] += r * r;
             self.sums[4] += l * r;
-            let mono = 0.5 * (l + r);
+            let mono = f64::midpoint(l, r);
             self.sec_sq[0] += l * l;
             self.sec_sq[1] += r * r;
             self.sec_sq[2] += mono * mono;

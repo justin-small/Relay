@@ -84,7 +84,7 @@ fn pick(entry: &Value, team: &str, pos: &str, live: Option<&Cx>) -> (String, Str
         if let Some(d) = cx.directory {
             let found: Vec<_> = d.positions().into_iter().filter(|p| !p.missing && same_name(&p.name, &pos) && (team.is_empty() || same_name(&p.team, &team))).collect();
             if found.len() == 1 {
-                pref = found[0].reference.clone();
+                pref.clone_from(&found[0].reference);
             }
         }
     }
@@ -657,10 +657,10 @@ pub fn build(track: &Track, settings: &Value, now: f64, zone: &Zone, want_time: 
         let people: Vec<&Value> = members.iter().copied().filter(|m| matches(mp, m)).collect();
         let key = draw_key(&s(plan, "id"), &tid, mp);
         let got = draw_mics(mp, &people, draws.get(&key).unwrap_or(&Value::Null), rng);
-        if !got.is_empty() {
-            draws.insert(key, Value::Object(got.iter().map(|(a, b)| (a.clone(), json!(b))).collect()));
-        } else {
+        if got.is_empty() {
             draws.retain(|k, _| *k != key);
+        } else {
+            draws.insert(key, Value::Object(got.iter().map(|(a, b)| (a.clone(), json!(b))).collect()));
         }
         for (mid, mic) in got {
             mic_of.insert(mid.clone(), mic);
@@ -681,7 +681,7 @@ pub fn build(track: &Track, settings: &Value, now: f64, zone: &Zone, want_time: 
 
     let song = |item: &Value| -> Value {
         let lead: String = note(item, &s(rs, "leader_note")).lines().next().unwrap_or("").trim().chars().take(60).collect();
-        let lead = if lead.is_empty() { leader_default.map(|m| s(m, "name")).unwrap_or_default() } else { lead };
+        let lead = if lead.is_empty() { leader_default.map_or_default(|m| s(m, "name")) } else { lead };
         json!({"key": item["key"], "leader": lead, "mics": singers.iter().map(|p| json!({"mic": p["mic"], "name": p["name"]})).collect::<Vec<_>>()})
     };
 
@@ -737,7 +737,7 @@ pub fn build(track: &Track, settings: &Value, now: f64, zone: &Zone, want_time: 
             let on = cur_item.is_some_and(|c| m.is_some() && ((c["type"] == "song") == mp.sings));
             // channel_ref names the core input channel (#542), so a soundboard module can show the holder's name on it.
             let refs = mp.refs.get(mic).cloned().unwrap_or(Refs::One(String::new()));
-            let seed = format!("{dk}:{mic}:{}", m.map(|x| s(x, "id")).unwrap_or_default());
+            let seed = format!("{dk}:{mic}:{}", m.map_or_default(|x| s(x, "id")));
             channels.push(json!({
                 "mic": mic, "label": mp.names.get(mic).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| mp.label.clone()), "position": mp.position, "team": mp.team,
                 "channel_ref": pick_ref(&refs, &seed), "channel_refs": refs.list(),

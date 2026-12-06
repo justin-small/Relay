@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let signal = ChangeSignal::new();
-    let watcher = DeviceWatcher::start(signal.clone());
+    let watcher = DeviceWatcher::start(std::sync::Arc::clone(&signal));
     println!("watching with {:?} ({}); Ctrl-C to stop", watcher.method(), watcher.method().as_str());
     for d in list_devices() {
         println!("  {} in={} out={} default_in={} default_out={}", d.name, d.inputs, d.outputs, d.is_default_input, d.is_default_output);

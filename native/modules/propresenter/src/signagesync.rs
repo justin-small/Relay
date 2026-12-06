@@ -188,14 +188,11 @@ impl Sync {
             let Some((sha, ext, size)) = content.receive(Body::from(big.clone())).await? else {
                 return Err(relay_core::caps::ContentError("signage refused the picture".into()));
             };
-            let row = match by_sha.get(&sha) {
-                Some(r) => r.clone(),
-                None => {
-                    let r = content.media_add(name, &sha, &ext, size).await?;
-                    by_sha.insert(sha, r.clone());
-                    let _ = content.media_thumb(&text(&r, "id"), small).await;
-                    r
-                }
+            let row = if let Some(r) = by_sha.get(&sha) { r.clone() } else {
+                let r = content.media_add(name, &sha, &ext, size).await?;
+                by_sha.insert(sha, r.clone());
+                let _ = content.media_thumb(&text(&r, "id"), small).await;
+                r
             };
             refs.push(text(&row, "id"));
         }

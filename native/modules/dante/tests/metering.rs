@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Dante metering for hardware boxes (`tests/test_dante_metering.py` ported): the level scale, the request byte for byte as a real stage box accepted it,
 //! packets captured from real devices, and a fake box that pushes meters after one request.
 

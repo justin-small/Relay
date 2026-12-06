@@ -215,7 +215,7 @@ pub fn gear(devices: &[Value], clients: &[Value], before: &Counters) -> Vec<Valu
             if !warn.is_empty() {
                 warns.push(format!("{name} port {idx}: {warn}"));
             }
-            let client = who.map(|w| py_str(or_v(&w["name"], or_v(&w["hostname"], &w["mac"])))).unwrap_or_default();
+            let client = who.map_or_default(|w| py_str(or_v(&w["name"], or_v(&w["hostname"], &w["mac"]))));
             ports.push(json!({
                 "port": idx, "name": text(&p["name"], 40), "up": up, "speed": num(speed), "best": best, "duplex": duplex, "uplink": truthy(&p["is_uplink"]),
                 "poe": poe, "poe_w": num(poe_w), "poe_good": poe_good, "bps": rate, "use": num(usage.map(|u| round_to(u, 3))), "errors": errors,
@@ -397,12 +397,9 @@ pub fn av(flows: &[Value], clients: &[Value], window_s: f64) -> Vec<Value> {
         for (end, other) in [(src, dst), (dst, src)] {
             let Some(c) = find(end) else { continue };
             let mac = c["mac"].as_str().unwrap_or("").to_owned();
-            let at = match seen.iter().position(|r| r.mac == mac) {
-                Some(i) => i,
-                None => {
-                    seen.push(Row { mac: mac.clone(), name: py_str(or_v(&c["name"], or_v(&c["hostname"], &c["mac"]))), ip: c["ip"].as_str().unwrap_or("").to_owned(), kinds: BTreeSet::new(), bytes: 0.0, peers: BTreeSet::new(), wired: truthy(&c["wired"]) });
-                    seen.len() - 1
-                }
+            let at = if let Some(i) = seen.iter().position(|r| r.mac == mac) { i } else {
+                seen.push(Row { mac: mac.clone(), name: py_str(or_v(&c["name"], or_v(&c["hostname"], &c["mac"]))), ip: c["ip"].as_str().unwrap_or("").to_owned(), kinds: BTreeSet::new(), bytes: 0.0, peers: BTreeSet::new(), wired: truthy(&c["wired"]) });
+                seen.len() - 1
             };
             seen[at].kinds.insert(kind);
             seen[at].bytes += total;
@@ -415,7 +412,7 @@ pub fn av(flows: &[Value], clients: &[Value], window_s: f64) -> Vec<Value> {
     seen.into_iter()
         .map(|r| {
             json!({"mac": r.mac, "name": r.name, "ip": r.ip, "kinds": r.kinds.into_iter().collect::<Vec<_>>(), "bytes": r.bytes, "peers": r.peers.into_iter().take(8).collect::<Vec<_>>(),
-                   "where": "", "wired": r.wired, "bps": if window_s != 0.0 { json!(r.bytes * 8.0 / window_s) } else { Value::Null }})
+                   "where": "", "wired": r.wired, "bps": if window_s == 0.0 { Value::Null } else { json!(r.bytes * 8.0 / window_s) }})
         })
         .collect()
 }

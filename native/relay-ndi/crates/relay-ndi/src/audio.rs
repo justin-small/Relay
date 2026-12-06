@@ -34,14 +34,14 @@ type Biquad = (f64, f64, f64, f64, f64);
 
 /// K-weighting (BS.1770): a high shelf then a high-pass, as normalised biquads for the sample rate.
 fn k_coeffs(fs: f64) -> (Biquad, Biquad) {
-    let (f0, g, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
+    let (f0, g, q) = (1_681.974_450_955_533, 3.999_843_853_973_347, 0.707_175_236_955_419_6);
     let k = (PI * f0 / fs).tan();
     let vh = 10f64.powf(g / 20.0);
-    let vb = vh.powf(0.4996667741545416);
+    let vb = vh.powf(0.499_666_774_154_541_6);
     let a0 = 1.0 + k / q + k * k;
     let shelf = ((vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0,
                  2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0);
-    let (f0, q) = (38.13547087602444, 0.5003270373238773);
+    let (f0, q) = (38.135_470_876_024_44, 0.500_327_037_323_877_3);
     let k = (PI * f0 / fs).tan();
     let a0 = 1.0 + k / q + k * k;
     let high = (1.0, -2.0, 1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0);
@@ -184,7 +184,7 @@ impl AudioMeter {
     pub fn new() -> AudioMeter {
         AudioMeter {
             taps: true_peak_taps(),
-            hann: (0..1024).map(|k| 0.5 - 0.5 * (2.0 * PI * k as f64 / 1024.0).cos()).collect(),
+            hann: (0..1024).map(|k| 0.5 - 0.5 * (2.0 * PI * f64::from(k) / 1024.0).cos()).collect(),
             rate: 0,
             ch: 0,
             last: None,
@@ -236,7 +236,7 @@ impl AudioMeter {
         self.hold_t = vec![0.0; ch];
         self.hold_upd = vec![0.0; ch];
         self.tpeak = vec![LEVEL_FLOOR; ch];
-        self.k = k_coeffs(rate as f64);
+        self.k = k_coeffs(f64::from(rate));
         self.st = vec![([0.0; 2], [0.0; 2]); ch];
         self.buf = vec![VecDeque::new(); ch];
         self.tail = vec![vec![0.0; TP_TAPS - 1]; ch];
@@ -257,16 +257,16 @@ impl AudioMeter {
             self.setup(ch, rate);
         }
         let row = |i: usize| &samples[i * n..(i + 1) * n];
-        let win_n = ((rate as f64 * 0.05) as usize).max(1).min(n);
+        let win_n = ((f64::from(rate) * 0.05) as usize).max(1).min(n);
         for i in 0..ch {
             let x = row(i);
-            let a_max = x.iter().fold(0f32, |m, v| m.max(v.abs())) as f64;
+            let a_max = f64::from(x.iter().fold(0f32, |m, v| m.max(v.abs())));
             let pk = db(a_max);
             self.peak[i] = pk;
             let win = &x[n - win_n..];
-            let ms = win.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / win_n as f64;
+            let ms = win.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / win_n as f64;
             self.rms[i] = db(ms.sqrt());
-            self.dc[i] = round_to(x.iter().map(|v| *v as f64).sum::<f64>() / n as f64, 4);
+            self.dc[i] = round_to(x.iter().map(|v| f64::from(*v)).sum::<f64>() / n as f64, 4);
             if pk >= self.hold[i] {
                 (self.hold[i], self.hold_t[i], self.hold_upd[i]) = (pk, now, now);
             } else if now - self.hold_t[i] > 1.5 {
@@ -282,8 +282,8 @@ impl AudioMeter {
             }
         }
         for i in 0..ch {
-            let mut ext: Vec<f64> = self.tail[i].iter().map(|v| *v as f64).collect();
-            ext.extend(row(i).iter().map(|v| *v as f64));
+            let mut ext: Vec<f64> = self.tail[i].iter().map(|v| f64::from(*v)).collect();
+            ext.extend(row(i).iter().map(|v| f64::from(*v)));
             let mut top = 0f64;
             if ext.len() >= TP_TAPS {
                 for k in 0..=ext.len() - TP_TAPS {
@@ -297,7 +297,7 @@ impl AudioMeter {
             self.tpeak[i] = self.tpeak[i].max(db(top));
             self.tail[i] = ext[ext.len() - (TP_TAPS - 1)..].iter().map(|v| *v as f32).collect();
         }
-        let loudest = self.rms.iter().cloned().fold(f64::MIN, f64::max);
+        let loudest = self.rms.iter().copied().fold(f64::MIN, f64::max);
         if self.silent_since.is_none() && loudest < -60.0 {
             self.silent_since = Some(now);
         } else if loudest >= -60.0 {
@@ -307,7 +307,7 @@ impl AudioMeter {
             let (l, r) = (row(0), row(1));
             let (mut ll, mut rr, mut lr) = (0f64, 0f64, 0f64);
             for (a, b) in l.iter().zip(r) {
-                let (a, b) = (*a as f64, *b as f64);
+                let (a, b) = (f64::from(*a), f64::from(*b));
                 ll += a * a;
                 rr += b * b;
                 lr += a * b;
@@ -318,7 +318,7 @@ impl AudioMeter {
         }
         if n >= 1024 {
             let seg = &row(0)[n - 1024..];
-            let mut re: Vec<f64> = seg.iter().zip(&self.hann).map(|(s, w)| (*s * (*w as f32)) as f64).collect();
+            let mut re: Vec<f64> = seg.iter().zip(&self.hann).map(|(s, w)| f64::from(*s * (*w as f32))).collect();
             let mut im = vec![0.0; 1024];
             fft(&mut re, &mut im);
             self.spectrum = (1..513)
@@ -339,7 +339,7 @@ impl AudioMeter {
             if self.weights[i] == 0.0 {
                 continue;
             }
-            let mut y: Vec<f64> = samples[i * n..(i + 1) * n].iter().map(|v| *v as f64).collect();
+            let mut y: Vec<f64> = samples[i * n..(i + 1) * n].iter().map(|v| f64::from(*v)).collect();
             biquad(&mut y, shelf, &mut self.st[i].0);
             biquad(&mut y, high, &mut self.st[i].1);
             self.buf[i].extend(y.iter().map(|v| v * v));
@@ -460,8 +460,8 @@ mod tests {
     use super::*;
 
     fn tone(freq: f64, amp: f64, rate: u32, secs: f64, ch: usize) -> Vec<f32> {
-        let n = (rate as f64 * secs) as usize;
-        let one: Vec<f32> = (0..n).map(|i| (amp * (2.0 * PI * freq * i as f64 / rate as f64).sin()) as f32).collect();
+        let n = (f64::from(rate) * secs) as usize;
+        let one: Vec<f32> = (0..n).map(|i| (amp * (2.0 * PI * freq * i as f64 / f64::from(rate)).sin()) as f32).collect();
         (0..ch).flat_map(|_| one.clone()).collect()
     }
 
@@ -471,7 +471,7 @@ mod tests {
         let amp = 10f64.powf(-23.0 / 20.0) * 1.0;
         for k in 0..40 {
             let x = tone(1000.0, amp, 48000, 0.1, 2);
-            m.feed(&x, 2, 4800, 48000, k as f64 * 0.1);
+            m.feed(&x, 2, 4800, 48000, f64::from(k) * 0.1);
         }
         let s = m.snapshot(4.0).unwrap();
         assert!((s.integrated.unwrap() - -23.0).abs() < 0.5, "{:?}", s.integrated);
@@ -483,7 +483,7 @@ mod tests {
     fn silence_alarms_after_two_seconds_and_stale_audio_has_no_snapshot() {
         let mut m = AudioMeter::new();
         for k in 0..30 {
-            m.feed(&vec![0.0; 2 * 4800], 2, 4800, 48000, k as f64 * 0.1);
+            m.feed(&vec![0.0; 2 * 4800], 2, 4800, 48000, f64::from(k) * 0.1);
         }
         assert!(m.snapshot(2.95).unwrap().alarms.contains(&("SILENCE", "warn")));
         assert!(m.snapshot(10.0).is_none());
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_fft_finds_a_tone() {
-        let mut re: Vec<f64> = (0..1024).map(|i| (2.0 * PI * 64.0 * i as f64 / 1024.0).sin()).collect();
+        let mut re: Vec<f64> = (0..1024).map(|i| (2.0 * PI * 64.0 * f64::from(i) / 1024.0).sin()).collect();
         let mut im = vec![0.0; 1024];
         fft(&mut re, &mut im);
         let bin = (0..512).max_by(|a, b| (re[*a].hypot(im[*a])).total_cmp(&re[*b].hypot(im[*b]))).unwrap();

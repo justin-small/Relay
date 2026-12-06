@@ -65,7 +65,7 @@ pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), sqlx::Error> 
 
 /// A channel or phone name: spaces squeezed, at least one character, cut at `NAME_MAX`.
 fn name_of(v: &Value) -> Result<String> {
-    let text = v.as_str().map(relay_core::text::squeeze).unwrap_or_default();
+    let text = v.as_str().map_or_default(relay_core::text::squeeze);
     if text.is_empty() {
         return Err(Invalid::new("Give the channel a name."));
     }
@@ -86,7 +86,7 @@ const PRIORITY: &str = "Priority must be a whole number from 1 to 9.";
 const BAD_MODE: &str = "Pick Pre-empt, Party line or One at a time.";
 
 fn colour_of(v: &Value) -> String {
-    v.as_str().map(|s| s.chars().take(20).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|s| s.chars().take(20).collect())
 }
 
 // ---------------------------------------------------------------------------------------------------------- the log
@@ -352,7 +352,7 @@ pub async fn update_channel(pool: &SqlitePool, id: i64, form: &Value, actor: Opt
 /// Set the order phones show channels in. `ids` must be every channel, once.
 pub async fn reorder_channels(pool: &SqlitePool, ids: &Value, actor: Option<i64>) -> Result<()> {
     let have: Vec<i64> = sqlx::query_scalar("select id from intercom_channels").fetch_all(pool).await?;
-    let mut given: Vec<i64> = ids.as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    let mut given: Vec<i64> = ids.as_array().map_or_default(|a| a.iter().filter_map(Value::as_i64).collect());
     let (mut have_sorted, listed) = (have, ids.as_array().map_or(0, Vec::len));
     have_sorted.sort_unstable();
     let order = given.clone();
@@ -396,7 +396,7 @@ pub async fn production(pool: &SqlitePool) -> Result<String> {
 
 /// Set the production label ("Sunday 9:00"): spaces squeezed, cut at 80. It never changes who is on which channel.
 pub async fn set_production(pool: &SqlitePool, label: &Value, actor: Option<i64>) -> Result<String> {
-    let text: String = label.as_str().map(relay_core::text::squeeze).unwrap_or_default().chars().take(80).collect();
+    let text: String = label.as_str().map_or_default(relay_core::text::squeeze).chars().take(80).collect();
     let mut tx = pool.begin().await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "insert into intercom_production (org_id, label, set_by, set_at) values (1, ?, ?, {NOW}) on conflict (org_id) do update set label = excluded.label, set_by = excluded.set_by, set_at = excluded.set_at"

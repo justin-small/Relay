@@ -30,21 +30,21 @@ impl ChangeSignal {
     }
 
     pub fn notify(&self) {
-        *self.count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        *self.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
         self.cv.notify_all();
     }
 
     /// Waits up to `timeout` for a change since `seen` (updated to the current count). True if there was one.
     pub fn wait(&self, seen: &mut u64, timeout: Duration) -> bool {
-        let g = self.count.lock().unwrap_or_else(|e| e.into_inner());
-        let (g, _) = self.cv.wait_timeout_while(g, timeout, |c| *c == *seen).unwrap_or_else(|e| e.into_inner());
+        let g = self.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (g, _) = self.cv.wait_timeout_while(g, timeout, |c| *c == *seen).unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = *g != *seen;
         *seen = *g;
         changed
     }
 
     pub fn count(&self) -> u64 {
-        *self.count.lock().unwrap_or_else(|e| e.into_inner())
+        *self.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -78,7 +78,7 @@ impl DeviceWatcher {
     /// possible and harmless).
     pub fn start(signal: Arc<ChangeSignal>) -> Self {
         #[cfg(target_os = "macos")]
-        if let Some(l) = mac::Listeners::register(signal.clone()) {
+        if let Some(l) = mac::Listeners::register(std::sync::Arc::clone(&signal)) {
             return Self { method: WatchMethod::CoreAudioListener, stop: None, thread: None, listener: Some(l) };
         }
         let (stop, rx) = mpsc::channel::<()>();
@@ -165,7 +165,7 @@ mod mac {
         selectors: Vec<u32>,
     }
 
-    // The raw pointer is to a leaked Arc<ChangeSignal> (Sync); it is only handed back to CoreAudio.
+    // SAFETY: the raw pointer is to a leaked Arc<ChangeSignal> (Sync); it is only handed back to CoreAudio.
     unsafe impl Send for Listeners {}
 
     impl Listeners {

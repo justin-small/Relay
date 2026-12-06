@@ -53,3 +53,69 @@ strip = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+
+# The same lint set as native/Cargo.toml [workspace.lints] (this app is a workspace of its own); tests/test_clippy_lints.py
+# fails when the two differ. Settings for it are in clippy.toml, a copy of native/clippy.toml.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Panics and leftovers.
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+# Locks, unsafe code and clones.
+await_holding_lock = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+redundant_clone = "warn"
+clone_on_ref_ptr = "warn"
+
+# Every suppression says why.
+allow_attributes_without_reason = "warn"
+
+# Relay's crates are applications, not published libraries.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+module_inception = "allow"
+enum_glob_use = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"
+
+# Casts need judgment one at a time: a later pass.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+
+# Show files and downloads are matched on their exact extension, not case-folded.
+case_sensitive_file_extension_comparisons = "allow"
+
+# Pedantic lints that fired about 270 times when this set was adopted and point at taste, not defects. Each can be turned
+# on in a pass of its own: allow it here, then remove the line and fix what it finds.
+needless_pass_by_value = "allow"
+unused_self = "allow"
+unused_async = "allow"
+unnecessary_wraps = "allow"
+ref_option = "allow"
+implicit_hasher = "allow"
+float_cmp = "allow"
+too_many_lines = "allow"
+items_after_statements = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+return_self_not_must_use = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+manual_let_else = "allow"
+
+# Style noise.
+many_single_char_names = "allow"
+similar_names = "allow"
+assert_is_empty = "allow"

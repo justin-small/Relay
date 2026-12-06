@@ -164,7 +164,7 @@ impl Service {
     fn controller(&self, s: &Value) -> Controller {
         let mut ctl = Controller::from_settings(self.host.net(), s).with_timeout(self.tuning.timeout);
         if let Some(id) = lock(&self.inner).site["id"].as_str() {
-            ctl.site_id = id.to_owned();
+            id.clone_into(&mut ctl.site_id);
         }
         ctl
     }
@@ -207,7 +207,7 @@ impl Service {
         match outcome {
             Err(Fail::Untrusted(fp)) => {
                 i.untrusted = fp;
-                i.problem = UNTRUSTED.to_owned();
+                UNTRUSTED.clone_into(&mut i.problem);
             }
             Err(Fail::Problem(t)) => {
                 i.problem = t;
@@ -216,9 +216,9 @@ impl Service {
             Ok(found) => {
                 i.problem.clear();
                 i.untrusted.clear();
-                i.api = ctl.api.clone();
+                i.api.clone_from(&ctl.api);
                 i.checked_at = started;
-                i.clients = found.clone();
+                i.clients.clone_from(&found);
                 i.presence.update(&found, started, s["away_s"].as_f64().unwrap_or(300.0));
             }
         }
@@ -373,7 +373,7 @@ impl Service {
     async fn hold(&self, ctl: &Controller, s: &Value) -> Result<(), Fail> {
         let (user, pass) = (s["username"].as_str().unwrap_or(""), s["password"].as_str().unwrap_or(""));
         let cookie = ctl.login(user, pass).await?;
-        lock(&self.inner).cookie = cookie.clone();
+        lock(&self.inner).cookie.clone_from(&cookie);
         let tls = ctl.connect().await?;
         let closed = || Fail::problem("The event stream closed. Relay reconnects by itself.");
         let authority = if ctl.host.contains(':') { format!("[{}]:{}", ctl.host, ctl.port) } else { format!("{}:{}", ctl.host, ctl.port) };
@@ -388,8 +388,7 @@ impl Service {
         let mut last_poke: Option<Instant> = None;
         loop {
             match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
-                Err(_) => {}
-                Ok(None | Some(Err(_))) => break,
+                Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => break,
                 Ok(Some(Ok(Message::Text(msg)))) => {
                     let kind = serde_json::from_str::<Value>(msg.as_str()).ok().and_then(|v| v["meta"]["message"].as_str().map(str::to_owned)).unwrap_or_default();
                     if EVENT_KINDS.contains(&kind.as_str()) {
@@ -403,8 +402,7 @@ impl Service {
                         }
                     }
                 }
-                Ok(Some(Ok(Message::Close(_)))) => break,
-                Ok(Some(Ok(_))) => {}
+                Err(_) | Ok(Some(Ok(_))) => {}
             }
             if self.settings()["username"] != s["username"] {
                 break;
@@ -482,13 +480,13 @@ impl Service {
         let loss = ext["loss"].as_f64().unwrap_or(0.0);
         let lat = net["latency_ms"].as_f64();
         let bad = !status_ok || loss >= 34.0 || lat.unwrap_or(0.0) >= 150.0;
-        let mut text = if !status_ok {
-            "INTERNET DOWN".to_owned()
-        } else {
+        let mut text = if status_ok {
             match lat {
                 Some(l) => format!("INTERNET {} MS", l.trunc() as i64),
                 None => "INTERNET".to_owned(),
             }
+        } else {
+            "INTERNET DOWN".to_owned()
         };
         if loss >= 34.0 && status_ok {
             text += &format!(" · {}% LOST", loss.trunc() as i64);
@@ -503,7 +501,7 @@ impl Service {
     fn where_of(&self, i: &Inner, c: &Value) -> String {
         let up = c["uplink"].as_str().unwrap_or("");
         let from_gear = i.parts.get("gear").and_then(Value::as_array).into_iter().flatten().find(|g| g["mac"].as_str() == Some(up)).and_then(|g| g["name"].as_str()).unwrap_or("").to_owned();
-        let name = if !from_gear.is_empty() { from_gear } else { c["uplink_name"].as_str().unwrap_or("").to_owned() };
+        let name = if from_gear.is_empty() { c["uplink_name"].as_str().unwrap_or("").to_owned() } else { from_gear };
         if c["wired"] == json!(true) {
             return match c["port"].as_i64() {
                 Some(p) => format!("{} port {p}", if name.is_empty() { "switch" } else { &name }),
@@ -583,7 +581,7 @@ impl Service {
         let i = lock(&self.inner);
         let mut online = i.presence.online();
         let key = |c: &Value| -> String {
-            ["name", "hostname", "mac"].iter().filter_map(|k| c[*k].as_str().filter(|v| !v.is_empty())).next().unwrap_or("").to_lowercase()
+            ["name", "hostname", "mac"].iter().find_map(|k| c[*k].as_str().filter(|v| !v.is_empty())).unwrap_or("").to_lowercase()
         };
         online.sort_by_key(key);
         let clients: Vec<Value> = online
@@ -618,7 +616,7 @@ impl Service {
             "untrusted": if i.untrusted.is_empty() { String::new() } else { show_fingerprint(&i.untrusted) },
             "site": i.site, "api": i.api, "checked_at": if i.checked_at == 0.0 { Value::Null } else { json!(i.checked_at) }, "stream": Value::Object(i.stream.clone()),
             "warnings": warnings, "clients": clients, "events": events,
-            "internet": part("internet"), "speedtests": i.parts.get("speedtests").and_then(Value::as_array).map(|a| a.iter().take(30).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "internet": part("internet"), "speedtests": i.parts.get("speedtests").and_then(Value::as_array).map_or_default(|a| a.iter().take(30).cloned().collect::<Vec<_>>()),
             "gear": i.parts.get("gear").cloned().unwrap_or_else(|| json!([])), "wifi": part("wifi"), "av": part("av"),
             "changes": changes.iter().filter(|c| truthy(&c["change"])).take(50).collect::<Vec<_>>(),
             "signins": changes.iter().filter(|c| !truthy(&c["change"])).count(),

@@ -42,7 +42,7 @@ impl Module for Demo {
         Router::new().route("/api/demo/ping", get(|| async { "pong" }))
     }
     fn hosts(&self, settings: &Value) -> Vec<String> {
-        settings.get("name").and_then(Value::as_str).map(|n| vec![n.to_owned()]).unwrap_or_default()
+        settings.get("name").and_then(Value::as_str).map_or_default(|n| vec![n.to_owned()])
     }
     fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
@@ -99,7 +99,7 @@ async fn a_module_that_is_off_answers_404_and_one_that_is_on_answers() {
     let config = Arc::new(Config::load(&dir.join("config.json")).expect("config"));
     let demo = Arc::new(Demo::default());
     let mut registry = Registry::new(Arc::clone(&config), Host::new(Shutdown::new()));
-    registry.register(demo.clone()).expect("register");
+    registry.register(std::sync::Arc::clone(&demo) as _).expect("register");
     let registry = Arc::new(registry);
     let app = registry.routes();
 

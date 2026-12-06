@@ -38,27 +38,24 @@ fn clamp(v: &Value, (lo, hi, default): (i64, i64, i64)) -> i64 {
 }
 
 fn trimmed(v: &Value, n: usize) -> String {
-    v.as_str().map(|s| s.trim().chars().take(n).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|s| s.trim().chars().take(n).collect())
 }
 
 /// An address or name, from whatever was pasted (`https://192.168.1.1/network/default` is `192.168.1.1`); `""` when it is not one.
 pub fn clean_host(raw: &Value) -> String {
     let Some(text) = raw.as_str() else { return String::new() };
     let text = text.trim();
-    let host = match text.split_once("://") {
-        Some((_, rest)) => {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            if let Some(inner) = authority.strip_prefix('[') {
-                inner.split(']').next().unwrap_or("").to_lowercase()
-            } else {
-                authority.split(':').next().unwrap_or("").to_lowercase()
-            }
+    let host = if let Some((_, rest)) = text.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        if let Some(inner) = authority.strip_prefix('[') {
+            inner.split(']').next().unwrap_or("").to_lowercase()
+        } else {
+            authority.split(':').next().unwrap_or("").to_lowercase()
         }
-        None => {
-            let first = text.split('/').next().unwrap_or("");
-            if first.matches(':').count() == 1 { first.split(':').next().unwrap_or("").to_owned() } else { first.to_owned() }
-        }
+    } else {
+        let first = text.split('/').next().unwrap_or("");
+        if first.matches(':').count() == 1 { first.split(':').next().unwrap_or("").to_owned() } else { first.to_owned() }
     };
     let host = host.trim_matches(|c| c == '[' || c == ']');
     let ok = (1..=253).contains(&host.chars().count()) && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
@@ -94,7 +91,7 @@ pub fn is_local_mac(mac: &str) -> bool {
 
 /// Whitespace made one space, cut to `n` characters; `""` when it is not text (`readings._t`).
 pub fn text(v: &Value, n: usize) -> String {
-    v.as_str().map(|s| squeeze(s).chars().take(n).collect()).unwrap_or_default()
+    v.as_str().map_or_default(|s| squeeze(s).chars().take(n).collect())
 }
 
 /// What the module keeps under `"unifi"`, cleaned: right types, in range, unknown keys dropped.

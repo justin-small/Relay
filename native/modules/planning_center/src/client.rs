@@ -236,7 +236,7 @@ impl Client {
 
     /// Talk to `base` (no trailing slash needed) instead of Planning Center: a test's server.
     pub fn with_base(mut self, base: &str) -> Self {
-        self.base = base.trim_end_matches('/').to_owned();
+        base.trim_end_matches('/').clone_into(&mut self.base);
         self
     }
 
@@ -252,7 +252,7 @@ impl Client {
     }
 
     pub fn rate(&self) -> Rate {
-        self.rate.lock().map(|r| *r).unwrap_or_default()
+        self.rate.lock().map_or_default(|r| *r)
     }
 
     fn set_rate(&self, update: impl FnOnce(&mut Rate)) {
@@ -443,12 +443,9 @@ impl Client {
                 let tid = s(&t, "id");
                 let body = json!({"data": {"type": "EpisodeTime", "id": tid, "attributes": {"video_url": video_url}}});
                 let doc = self.patch(&format!("/publishing/v2/episodes/{episode}/episode_times/{}", pid(&tid)?), &body).await?;
-                t = match doc.get("data").filter(|d| d.is_object() && !d.as_object().is_some_and(serde_json::Map::is_empty)) {
-                    Some(d) => episode_time(d),
-                    None => {
-                        t["video_url"] = json!(video_url);
-                        t
-                    }
+                t = if let Some(d) = doc.get("data").filter(|d| d.is_object() && !d.as_object().is_some_and(serde_json::Map::is_empty)) { episode_time(d) } else {
+                    t["video_url"] = json!(video_url);
+                    t
                 };
             }
             out.push(t);
@@ -537,7 +534,7 @@ impl Client {
     /// control when that person already has it.
     pub async fn me(&self) -> Result<Value, PcError> {
         let doc = self.get("/services/v2/me", &[]).await?;
-        Ok(json!(doc.get("data").filter(|d| !d.is_null()).map(id_of).unwrap_or_default()))
+        Ok(json!(doc.get("data").filter(|d| !d.is_null()).map_or_default(id_of)))
     }
 
     /// Press a LIVE button as the token's owner: `go_to_next_item`, `go_to_previous_item` or `toggle_control`. The path has no LIVE id.
@@ -581,7 +578,7 @@ impl Client {
                     "sequence": i(&a, "sequence"),
                     "key": key_name,
                     "arrangement": text(&arr["name"]),
-                    "arrangement_sequence": seq_src.as_array().map(|x| x.iter().map(|v| json!(text(v))).collect::<Vec<_>>()).unwrap_or_default(),
+                    "arrangement_sequence": seq_src.as_array().map_or_default(|x| x.iter().map(|v| json!(text(v))).collect::<Vec<_>>()),
                     "notes": mine("ItemNote").iter().map(|n| { let na = attrs(Some(n)); json!({"category": text(&na["category_name"]), "content": text(&na["content"])}) }).collect::<Vec<_>>(),
                     "times": mine("ItemTime").iter().map(|t| item_time(Some(t))).collect::<Vec<_>>(),
                 }));

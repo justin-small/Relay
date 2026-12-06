@@ -76,7 +76,7 @@ impl Service {
             Box::new(move |event: &Value| {
                 me.inner().last = event.clone();
                 if tx.try_send(event.clone()).is_err() {
-                    me.inner().last_error = "Events are arriving faster than they can be sent; one was dropped.".to_owned();
+                    "Events are arriving faster than they can be sent; one was dropped.".clone_into(&mut me.inner().last_error);
                 }
             }),
         );
@@ -98,7 +98,7 @@ impl Service {
             let errors = self.deliver(&self.settings(), &event).await;
             let mut inner = self.inner();
             inner.sent += 1;
-            inner.last_error = errors.first().copied().unwrap_or_default().to_owned();
+            errors.first().copied().unwrap_or_default().clone_into(&mut inner.last_error);
         }
     }
 
@@ -136,7 +136,7 @@ impl Service {
         use relay_core::{Health, HealthState};
         let error = self.last_error();
         if !error.is_empty() {
-            return Health::owned(HealthState::Warn, error.to_string());
+            return Health::owned(HealthState::Warn, error);
         }
         let cfg = self.settings();
         match (cfg["webhook"]["enabled"] == Value::Bool(true), cfg["osc"]["enabled"] == Value::Bool(true)) {

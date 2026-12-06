@@ -85,7 +85,7 @@ pub async fn start(launch: Launch) -> Result<Running, String> {
     let host = Host::new(shutdown.clone())
         .with_viewer_port(viewer_port.clone())
         .with_store(Arc::new(crate::modulehost::SealedStore(Arc::clone(&sealed))))
-        .with_net(relay_core::Net::new(router.clone()));
+        .with_net(relay_core::Net::new(std::sync::Arc::clone(&router) as _));
     host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(crate::modulehost::SealedSecrets(sealed)))));
     let mut registry = Registry::new(Arc::clone(&config), host.clone());
     modules::register_all(&mut registry).map_err(|e| e.to_string())?;

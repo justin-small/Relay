@@ -239,12 +239,12 @@ impl Server {
             Err(_) => return Vec::new(),
         };
         let mut moved = Vec::new();
-        for g in groups.iter_mut() {
+        for g in &mut groups {
             if g.spec.traffic.is_none() {
                 continue;
             }
             let plan = g.spec.plan(net, g.port);
-            g.notes = plan.notes.clone();
+            g.notes.clone_from(&plan.notes);
             let have: Vec<String> = g.tasks.keys().cloned().collect();
             if have.len() == plan.hosts.len() && plan.hosts.iter().all(|h| have.contains(h)) {
                 continue;
@@ -327,13 +327,9 @@ async fn accept_loop(
     serving: Handle,
 ) {
     loop {
-        let (sock, peer) = match listener.accept().await {
-            Ok(pair) => pair,
-            // A connection that died before it was accepted, or no file descriptors for a moment: keep serving.
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
-            }
+        let (sock, peer) = if let Ok(pair) = listener.accept().await { pair } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
         };
         let limits = hard.limits();
         // Taken before any handshake and held until the connection ends, so a client that never speaks still counts.
@@ -382,8 +378,8 @@ async fn accept_loop(
             // kept-alive connection that timed out after real requests is only a connection that ended.
             if let Err(e) = result {
                 let hyper_err = e.downcast_ref::<hyper::Error>();
-                let slow = hyper_err.is_some_and(|h| h.is_timeout()) && served.load(std::sync::atomic::Ordering::Relaxed) == 0;
-                let big = hyper_err.is_some_and(|h| h.is_parse_too_large());
+                let slow = hyper_err.is_some_and(hyper::Error::is_timeout) && served.load(std::sync::atomic::Ordering::Relaxed) == 0;
+                let big = hyper_err.is_some_and(hyper::Error::is_parse_too_large);
                 if slow || big {
                     hard.rejections.record(Why::SlowHeader, &conn.peer.ip().to_string(), "");
                 }

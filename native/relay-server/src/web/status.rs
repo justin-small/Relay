@@ -120,7 +120,7 @@ impl StreamStatus {
         if !HEALTH.contains(&p.health) {
             return Err("unknown health");
         }
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !entries.contains_key(source) && entries.len() >= MAX_SOURCES {
             return Err("too many stream sources");
         }
@@ -141,12 +141,12 @@ impl StreamStatus {
     }
 
     pub fn clear(&self, source: &str) {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(source);
+        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
     }
 
     /// Sorted by label then source. Without `admin` the `detail` is left out.
     pub fn entries(&self, admin: bool) -> Vec<Value> {
-        let mut out: Vec<Value> = self.entries.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let mut out: Vec<Value> = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
         out.sort_by_key(|e| (e["label"].as_str().unwrap_or("").to_lowercase(), e["source"].as_str().unwrap_or("").to_owned()));
         if !admin {
             for e in &mut out {
@@ -161,7 +161,7 @@ impl StreamStatus {
 
 /// The input as a screen shows it: `state` is off, lost, clipping, silent or ok; `dbfs` the level, rounded.
 pub fn input_state(audio: &Value, running: bool) -> Value {
-    let dbfs = audio.get("rms_dbfs").and_then(Value::as_f64).map(|f| f.round() as i64).unwrap_or(-60);
+    let dbfs = audio.get("rms_dbfs").and_then(Value::as_f64).map_or(-60, |f| f.round() as i64);
     let truthy = |k: &str| audio.get(k).is_some_and(|v| v.as_bool().unwrap_or(!v.is_null() && v != &json!("") && v != &json!(0)));
     let state = if !running || !truthy("running") {
         "off"

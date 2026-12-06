@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The account routes (#655) over HTTP, on a real database: what tests/test_auth.py, test_users.py and test_audit.py check of
 //! the Python server, driven through the router the server serves.
 
@@ -23,7 +24,7 @@ use tower::ServiceExt;
 /// within one run), and none of the text is written in the source.
 fn secret(name: &str) -> &'static str {
     static MADE: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, v)) = made.iter().find(|(k, _)| k == name) {
         return v;
     }
@@ -77,7 +78,7 @@ async fn site(tag: &str) -> Site {
     // The app folder of the first run is a copy holding only the packaged blocklist beside it.
     std::fs::write(dir.join("packaged-blocklist"), "").unwrap();
     let first = Arc::new(FirstRun { app_dir: dir.join("packaged").join("app"), registry: None });
-    let router = routes(acc.clone()).merge(first_run_routes(acc.clone(), first));
+    let router = routes(std::sync::Arc::clone(&acc)).merge(first_run_routes(std::sync::Arc::clone(&acc), first));
     Site { dir, acc, auth, router }
 }
 
@@ -232,7 +233,7 @@ async fn the_security_page_data_is_for_those_who_may_view_settings() {
     let hard = relay_server::harden::Hardening::new(relay_server::harden::Limits::default());
     hard.hosts.set(["relay.test".to_owned()]);
     hard.rejections.record(relay_server::harden::Why::BadHost, "10.0.0.7", "/admin?token=secret");
-    let router = s.router.clone().merge(relay_server::harden::routes::routes(Arc::clone(&hard), s.acc.clone()));
+    let router = s.router.clone().merge(relay_server::harden::routes::routes(Arc::clone(&hard), std::sync::Arc::clone(&s.acc)));
     let ask = |cookie: String| {
         let router = router.clone();
         async move {
@@ -522,7 +523,7 @@ async fn a_headless_install_takes_the_setup_code_from_any_device() {
     assert_eq!(code.len(), 14);
     assert_eq!(setupcode::prepare(&s.dir).unwrap(), code, "kept across restarts");
     let first = Arc::new(FirstRun { app_dir: s.dir.join("app"), registry: None });
-    let s2 = Site { router: first_run_routes(acc.clone(), first), acc, auth: s.auth.clone(), dir: s.dir.clone() };
+    let s2 = Site { router: first_run_routes(std::sync::Arc::clone(&acc), first), acc, auth: s.auth.clone(), dir: s.dir.clone() };
     assert_eq!(s2.form("/admin/setup", "", &owner_form("", None), LAN).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(s2.form("/admin/setup", "", &owner_form("AAAA-AAAA-AAAA", None), LAN).await.status, StatusCode::UNAUTHORIZED);
     let typed = code.to_lowercase().replace('-', " ");
@@ -582,7 +583,7 @@ async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be
     use relay_core::caps::{DevicePart, DEVICE_PART_PREFIX};
     use relay_core::{Host, Shutdown};
     let mut s = site("phones").await;
-    s.router = routes(s.acc.clone()).merge(relay_server::accounts::phone_routes(s.acc.clone()));
+    s.router = routes(std::sync::Arc::clone(&s.acc)).merge(relay_server::accounts::phone_routes(std::sync::Arc::clone(&s.acc)));
     let host = Host::new(Shutdown::new());
     s.acc.set_host(host.clone());
     s.user("boss", "owner", false).await;

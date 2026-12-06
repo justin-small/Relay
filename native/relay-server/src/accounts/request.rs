@@ -53,8 +53,7 @@ impl Who {
             .flat_map(|v| v.split(';'))
             .filter_map(|p| p.trim().split_once('='))
             .find(|(k, _)| *k == name)
-            .map(|(_, v)| v.to_owned())
-            .unwrap_or_default()
+            .map_or_default(|(_, v)| v.to_owned())
     }
 
     pub(super) fn user_agent(&self) -> &str {
@@ -138,10 +137,10 @@ pub(super) fn form(body: &Bytes) -> std::collections::HashMap<String, String> {
 }
 
 pub(super) fn field(map: &std::collections::HashMap<String, String>, key: &str, limit: usize) -> String {
-    map.get(key).map(|v| v.chars().take(limit).collect()).unwrap_or_default()
+    map.get(key).map_or_default(|v| v.chars().take(limit).collect())
 }
 
 pub(super) fn title(role: &str) -> String {
     let mut c = role.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next().map_or_default(|f| f.to_uppercase().collect::<String>() + c.as_str())
 }

@@ -129,7 +129,7 @@ fn pin(sock: &Socket, r: &Resolved, port: Option<&Port>) -> Result<bool, RouteEr
         };
         return if rc == 0 { Ok(true) } else { Err(could_not()) };
     }
-    #[allow(unreachable_code)]
+    #[allow(unreachable_code, reason = "the Windows branch above returns, so this is reached only on other systems")]
     {
         let _ = (sock, could_not, port);
         Ok(false)

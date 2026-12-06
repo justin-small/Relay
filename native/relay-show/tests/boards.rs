@@ -96,7 +96,7 @@ fn naming_pages_and_rotations() {
     let cat = cat();
     let board = boards::create(&[], &json!({"name": "Pages"}), &cat).unwrap();
     let clock = json!({"id": "c1", "type": "clock", "x": 0, "y": 0, "w": 2, "h": 2, "props": {}});
-    let mut pages = vec![json!({"id": "p1", "name": "Welcome", "items": [clock.clone()]}), json!({"name": "  Captions  ", "items": [clock.clone(), {"id": "cue2", "type": "lighting.cue", "x": 2, "y": 0, "w": 2, "h": 1}]}), json!({"id": "BAD ID", "name": "", "items": []})];
+    let mut pages = vec![json!({"id": "p1", "name": "Welcome", "items": [clock]}), json!({"name": "  Captions  ", "items": [clock, {"id": "cue2", "type": "lighting.cue", "x": 2, "y": 0, "w": 2, "h": 1}]}), json!({"id": "BAD ID", "name": "", "items": []})];
     pages.extend((0..20).map(|n| json!({"name": format!("Extra {n}")})));
     let b = boards::update(&board, &json!({"pages": pages}), &cat).unwrap();
     assert_eq!(b["pages"].as_array().unwrap().len(), boards::MAX_PAGES);

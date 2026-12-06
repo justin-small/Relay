@@ -4,8 +4,8 @@
 use relay_auth::{Phone, PhoneRefusal};
 use relay_core::caps::{DevicePart, DEVICE_PART_PREFIX};
 
-use super::request::*;
-use super::*;
+use super::request::{detail, failure, body_object, text, Who, Need, SIGNED};
+use super::{json, Response, Accounts, Arc, Value, IntoResponse, Json, Request, User, State, Conn, Path, Shared, Router, get, put, post};
 
 const SIGNIN: &str = "signin";
 const SESSION: &str = "session";
@@ -21,7 +21,7 @@ impl Accounts {
     }
 
     fn parts(&self) -> Vec<(String, Arc<DevicePart>)> {
-        let mut found = self.host.get().map(|h| h.using_all::<DevicePart>(DEVICE_PART_PREFIX)).unwrap_or_default();
+        let mut found = self.host.get().map_or_default(|h| h.using_all::<DevicePart>(DEVICE_PART_PREFIX));
         found.sort_by(|a, b| a.0.cmp(&b.0));
         found
     }

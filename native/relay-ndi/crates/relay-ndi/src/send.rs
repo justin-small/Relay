@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, RwLock};
 /// A frame rate as NDI wants it, a fraction: the broadcast rates keep their 1001 denominator.
 pub fn frame_rate(fps: f64) -> (i32, i32) {
     let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
-    for (n, d) in [(24000, 1001), (30000, 1001), (60000, 1001), (120000, 1001)] {
-        if (fps - n as f64 / d as f64).abs() < 0.005 {
+    for (n, d) in [(24000, 1001), (30000, 1001), (60000, 1001), (120_000, 1001)] {
+        if (fps - f64::from(n) / f64::from(d)).abs() < 0.005 {
             return (n, d);
         }
     }
@@ -52,7 +52,7 @@ impl Sender {
         let n = cstr(name);
         let create = SendCreate { name: n.as_ptr(), groups: ptr::null(), clock_video: true, clock_audio: true };
         // SAFETY: `create` and `n` outlive the call.
-        let h = unsafe { (api.send_create)(&create) };
+        let h = unsafe { (api.send_create)(&raw const create) };
         if h.is_null() {
             return Err("NDI would not create the output.".into());
         }
@@ -75,11 +75,11 @@ impl Sender {
         if self.closing.load(Ordering::SeqCst) {
             return Err("closed".into());
         }
-        let open = self.h.read().unwrap_or_else(|p| p.into_inner());
+        let open = self.h.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(h) = *open else { return Err("closed".into()) };
         let h = h as Handle;
         let (n_video, n_samples) = {
-            let mut c = self.sent.lock().unwrap_or_else(|p| p.into_inner());
+            let mut c = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let before = *c;
             c.0 += 1;
             if let Some((_, _, samples)) = audio {
@@ -88,7 +88,7 @@ impl Sender {
             before
         };
         let tick = |ok: bool, ticks: f64| if ok { ticks as i64 } else { ffi::TIMECODE_SYNTHESIZE };
-        let video_tc = tick(self.audio_offset_ms.is_some(), n_video as f64 * 1e7 * self.rate.1 as f64 / self.rate.0 as f64);
+        let video_tc = tick(self.audio_offset_ms.is_some(), n_video as f64 * 1e7 * f64::from(self.rate.1) / f64::from(self.rate.0));
         let audio_tc = tick(self.audio_offset_ms.is_some(), n_samples as f64 * 1e7 / 48000.0 + self.audio_offset_ms.unwrap_or(0.0) * 1e4);
         if let Some((planar, channels, samples)) = audio {
             if planar.len() >= channels * samples && channels > 0 && samples > 0 {
@@ -104,7 +104,7 @@ impl Sender {
                     timestamp: 0,
                 };
                 // SAFETY: `a` points at `planar`, which the library only reads and which outlives the call.
-                unsafe { (self.api.send_audio)(h, &a) };
+                unsafe { (self.api.send_audio)(h, &raw const a) };
             }
         }
         let v = VideoFrame {
@@ -116,19 +116,19 @@ impl Sender {
             aspect: self.width as f32 / self.height as f32,
             format: ffi::FORMAT_PROGRESSIVE,
             timecode: video_tc,
-            data: bgra.as_ptr() as *mut u8,
+            data: bgra.as_ptr().cast_mut(),
             stride: self.width * self.bytes_per_pixel as i32,
             metadata: meta.as_ref().map_or(ptr::null(), |m| m.as_ptr()),
             timestamp: 0,
         };
         // SAFETY: the synchronous send reads `bgra` (at least `need` bytes) and finishes with it before returning.
-        unsafe { (self.api.send_video)(h, &v) };
+        unsafe { (self.api.send_video)(h, &raw const v) };
         Ok(())
     }
 
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
-        if let Some(h) = self.h.write().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(h) = self.h.write().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             // SAFETY: taken out of `h`, so destroyed once.
             unsafe { (self.api.send_destroy)(h as Handle) }
         }

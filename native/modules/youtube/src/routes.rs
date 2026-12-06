@@ -172,7 +172,7 @@ async fn publishing_channels(State(c): State<Ctx>) -> Response {
         Ok(v) => v,
         Err(e) => return error(502, &e),
     };
-    let followed: Vec<String> = c.host.settings("planning_center").map(|p| p["service_types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let followed: Vec<String> = c.host.settings("planning_center").map_or_default(|p| p["service_types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect());
     let types: Vec<Value> = match pc.0.service_types().await {
         Ok(v) => v.as_array().into_iter().flatten().filter(|t| t["id"].as_str().is_some_and(|i| followed.iter().any(|f| f == i))).cloned().collect(),
         Err(_) => Vec::new(),
@@ -230,7 +230,7 @@ async fn link_send(State(c): State<Ctx>, Path(link_id): Path<String>, req: Reque
     if out["ok"] != json!(true) {
         return error(409, out["error"].as_str().unwrap_or(""));
     }
-    let episode = c.planner.stored().links.iter().find(|x| x["id"] == link_id.as_str()).map(|x| x["episode"].as_str().unwrap_or("").to_owned()).unwrap_or_default();
+    let episode = c.planner.stored().links.iter().find(|x| x["id"] == link_id.as_str()).map_or_default(|x| x["episode"].as_str().unwrap_or("").to_owned());
     c.host.note(&parts, "youtube.send", "Sent the YouTube link to Planning Center", &episode, Some(json!({"video": out["video"]}))).await;
     let mut body = c.planner.snapshot();
     body["sent"] = out;

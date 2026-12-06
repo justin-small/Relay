@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_signage_web.py` checks of the Python module: link parsing, what the player is told, the framing and embedding checks,
 //! the admin routes and the sources signage plays from, with signage's own side stood in for by what it asks of a source. Nothing touches a
 //! network: the fetch is replaced, and the real fetcher is shown to refuse private addresses and to read an answer off an open stream.
@@ -63,7 +64,7 @@ fn links_are_cleaned_and_bad_ones_refused() {
     assert!(clean_link(&json!({"url": format!("https://example.org/{}", "a".repeat(500))}), &none).is_err());
     let a = clean_link(&json!({"url": format!("https://youtu.be/{V}"), "name": "  Welcome   loop "}), &none).unwrap();
     assert_eq!((a["kind"].as_str(), a["name"].as_str()), (Some("youtube"), Some("Welcome loop")));
-    let mut a_with_id = a.clone();
+    let mut a_with_id = a;
     a_with_id["id"] = json!("aaaaaaaa");
     let stored = clean_stored(&json!({"links": [a_with_id.clone(), a_with_id, {"url": "javascript:x"}, "x"]}));
     let ids: Vec<&str> = stored["links"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
@@ -277,8 +278,8 @@ fn rig() -> Rig {
     let settings = Arc::new(Settings(Mutex::new(HashMap::new())));
     let host = Host::new(Shutdown::new()).with_store(settings);
     let gate = Arc::new(Gate::default());
-    host.set_authorizer(gate.clone());
-    let module = SignageWeb::with_fetcher(Arc::new(Shared(answers.clone())));
+    host.set_authorizer(std::sync::Arc::clone(&gate) as _);
+    let module = SignageWeb::with_fetcher(Arc::new(Shared(std::sync::Arc::clone(&answers))));
     module.attach(&host);
     let router = module.routes();
     Rig { module, host, answers, gate, router }

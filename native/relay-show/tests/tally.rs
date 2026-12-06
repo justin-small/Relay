@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The shared tally (`tests/test_tally.py` ported): publishing from more than one source, merging, clearing, and the stream's message.
 
 use quickcheck::quickcheck;

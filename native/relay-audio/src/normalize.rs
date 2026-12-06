@@ -23,7 +23,7 @@ pub fn py_int(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)),
         Value::String(s) => s.trim().parse::<i64>().ok(),
-        Value::Bool(b) => Some(*b as i64),
+        Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
     }
 }
@@ -33,7 +33,7 @@ pub fn py_float(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok(),
-        Value::Bool(b) => Some(*b as i64 as f64),
+        Value::Bool(b) => Some(i64::from(*b) as f64),
         _ => None,
     }
 }
@@ -216,14 +216,14 @@ pub fn migrate_legacy_input(cfg: &mut Value) {
         if s.is_empty() { DEVICE_SOURCE.to_owned() } else { s }
     };
     let bus = cfg.get("audio_bus").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
-    let mut lanes: Vec<Value> = bus.get("lanes").and_then(Value::as_array).map(|a| a.iter().filter(|x| x.is_object()).cloned().collect()).unwrap_or_default();
+    let mut lanes: Vec<Value> = bus.get("lanes").and_then(Value::as_array).map_or_default(|a| a.iter().filter(|x| x.is_object()).cloned().collect());
     if source == LANE_SOURCE {
         let device = py_str(cfg.get("audio_device").unwrap_or(&Value::Null)).to_lowercase().replace("lane", "");
         cfg["audio_lane"] = json!(int_in(Some(&json!(device.trim())), 1, LANES, 1, false));
     } else {
         let taken: std::collections::HashSet<i64> = lanes.iter().filter_map(|l| l["lane"].as_i64()).collect();
         let want = int_in(cfg.get("audio_lane"), 1, LANES, 1, false);
-        let n = if !taken.contains(&want) { want } else { (1..=LANES).find(|k| !taken.contains(k)).unwrap_or(0) };
+        let n = if taken.contains(&want) { (1..=LANES).find(|k| !taken.contains(k)).unwrap_or(0) } else { want };
         if n != 0 {
             let channel = match cfg.get("input_channel") {
                 Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("mix") => json!("mix"),

@@ -7,7 +7,6 @@
 //! Every call to Google and relay-cloud leaves through the `youtube` traffic class's network port (`Host::net()`).
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "youtube";
 

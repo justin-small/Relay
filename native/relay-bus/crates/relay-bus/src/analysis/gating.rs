@@ -33,9 +33,9 @@ impl OrderNode {
   }
 
   fn new_weighted(key: f64, sum0: f64, sum1: f64, weight: usize) -> Self {
-    let mut priority = key.to_bits().wrapping_add(0x9e3779b97f4a7c15);
-    priority = (priority ^ (priority >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    priority = (priority ^ (priority >> 27)).wrapping_mul(0x94d049bb133111eb);
+    let mut priority = key.to_bits().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    priority = (priority ^ (priority >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    priority = (priority ^ (priority >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     priority ^= priority >> 31;
     Self {
       key,
@@ -83,8 +83,7 @@ impl ExactOrderTree {
     self
       .root
       .as_ref()
-      .map(|node| (node.count, node.sum0, node.sum1))
-      .unwrap_or((0, 0.0, 0.0))
+      .map_or((0, 0.0, 0.0), |node| (node.count, node.sum0, node.sum1))
   }
 
   fn totals_above(&self, threshold: f64) -> (usize, f64, f64) {
@@ -202,8 +201,7 @@ fn totals_above(root: &Option<Box<OrderNode>>, threshold: f64) -> (usize, f64, f
   let (right_count, right_sum0, right_sum1) = node
     .right
     .as_ref()
-    .map(|right| (right.count, right.sum0, right.sum1))
-    .unwrap_or((0, 0.0, 0.0));
+    .map_or((0, 0.0, 0.0), |right| (right.count, right.sum0, right.sum1));
   (
     left_count + node.own_count + right_count,
     left_sum0 + node.own_sum0 + right_sum0,
@@ -213,7 +211,7 @@ fn totals_above(root: &Option<Box<OrderNode>>, threshold: f64) -> (usize, f64, f
 
 fn kth(root: &Option<Box<OrderNode>>, index: usize) -> Option<f64> {
   let node = root.as_ref()?;
-  let left_count = node.left.as_ref().map(|left| left.count).unwrap_or(0);
+  let left_count = node.left.as_ref().map_or(0, |left| left.count);
   if index < left_count {
     kth(&node.left, index)
   } else if index < left_count + node.own_count {

@@ -38,7 +38,7 @@ pub struct AccountsAuthorizer(pub Shared);
 
 impl Authorizer for AccountsAuthorizer {
     fn require<'a>(&'a self, request: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>> {
-        Box::pin(async move { self.0.require(&request.headers, request.extensions.get::<Conn>().cloned(), permission).await })
+        Box::pin(async move { self.0.require(&request.headers, request.extensions.get::<Conn>().copied(), permission).await })
     }
 
     fn note<'a>(&'a self, request: &'a Parts, action: &'a str, summary: &'a str, target: &'a str, detail: Option<Value>) -> BoxFuture<'a, ()> {
@@ -47,14 +47,14 @@ impl Authorizer for AccountsAuthorizer {
 
     fn who<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
-            let caller = self.0.caller(&request.headers, request.extensions.get::<Conn>().cloned(), None).await.ok()?;
-            Some(if caller.user.name.is_empty() { caller.user.username.clone() } else { caller.user.name.clone() }).filter(|n| !n.is_empty())
+            let caller = self.0.caller(&request.headers, request.extensions.get::<Conn>().copied(), None).await.ok()?;
+            Some(if caller.user.name.is_empty() { caller.user.username } else { caller.user.name }).filter(|n| !n.is_empty())
         })
     }
 
     fn caller<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<relay_core::access::Caller>> {
         Box::pin(async move {
-            let c = self.0.caller(&request.headers, request.extensions.get::<Conn>().cloned(), None).await.ok()?;
+            let c = self.0.caller(&request.headers, request.extensions.get::<Conn>().copied(), None).await.ok()?;
             Some(relay_core::access::Caller {
                 id: c.user.id,
                 username: c.user.username.clone(),
@@ -92,7 +92,7 @@ impl Authorizer for AccountsAuthorizer {
 
 impl AccountsAuthorizer {
     async fn write(&self, request: &Parts, action: &str, summary: &str, target: &str, detail: Option<Value>) {
-        if let Ok(caller) = self.0.caller(&request.headers, request.extensions.get::<Conn>().cloned(), None).await {
+        if let Ok(caller) = self.0.caller(&request.headers, request.extensions.get::<Conn>().copied(), None).await {
             self.0.record(&caller, action, summary, target, detail).await;
         }
     }

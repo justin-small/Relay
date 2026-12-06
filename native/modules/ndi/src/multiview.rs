@@ -327,7 +327,7 @@ impl Compositor {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        let leases = self.leases.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+        let leases = self.leases.lock().map_or_default(|mut l| std::mem::take(&mut *l));
         drop(leases);
         let t = self.thread.lock().ok().and_then(|mut t| t.take());
         if let Some(t) = t {
@@ -405,7 +405,7 @@ impl Compositor {
             }
         }
         if b["meter"] == true {
-            let mut peaks: Vec<Option<f64>> = env.analysis.audio_levels(source).map(|l| l.into_iter().map(Some).collect()).unwrap_or_else(|| env.analysis.audio_level(source).map(|d| vec![Some(d)]).unwrap_or_default());
+            let mut peaks: Vec<Option<f64>> = env.analysis.audio_levels(source).map_or_else(|| env.analysis.audio_level(source).map_or_default(|d| vec![Some(d)]), |l| l.into_iter().map(Some).collect());
             peaks.truncate(MAX_METER_BARS);
             if peaks.is_empty() {
                 peaks.push(None);
@@ -464,11 +464,11 @@ impl Multiviews {
     }
 
     pub fn count(&self) -> HashMap<String, i64> {
-        self.open.lock().map(|o| o.iter().map(|(k, c)| (k.clone(), c.viewers())).collect()).unwrap_or_default()
+        self.open.lock().map_or_default(|o| o.iter().map(|(k, c)| (k.clone(), c.viewers())).collect())
     }
 
     pub fn close_all(&self) {
-        let all: Vec<Arc<Compositor>> = self.open.lock().map(|mut o| o.drain().map(|(_, c)| c).collect()).unwrap_or_default();
+        let all: Vec<Arc<Compositor>> = self.open.lock().map_or_default(|mut o| o.drain().map(|(_, c)| c).collect());
         for c in all {
             c.stop();
         }

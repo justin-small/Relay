@@ -61,15 +61,12 @@ pub fn inventory(found: &[Found]) -> Vec<Value> {
         if key.is_empty() {
             continue;
         }
-        let at = match out.iter().position(|d| d["key"] == json!(key)) {
-            Some(i) => i,
-            None => {
-                if out.len() >= MAX_DEVICES {
-                    continue;
-                }
-                out.push(json!({"name": name.trim(), "key": key, "host": "", "ips": [], "ports": {}, "model": "", "manufacturer": "", "router_info": "", "arc_version": "", "via": false, "transmit": []}));
-                out.len() - 1
+        let at = if let Some(i) = out.iter().position(|d| d["key"] == json!(key)) { i } else {
+            if out.len() >= MAX_DEVICES {
+                continue;
             }
+            out.push(json!({"name": name.trim(), "key": key, "host": "", "ips": [], "ports": {}, "model": "", "manufacturer": "", "router_info": "", "arc_version": "", "via": false, "transmit": []}));
+            out.len() - 1
         };
         let d = &mut out[at];
         if !f.host.is_empty() && text(&d["host"]).is_empty() {

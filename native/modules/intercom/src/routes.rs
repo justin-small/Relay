@@ -188,7 +188,7 @@ async fn events_csv(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
     };
     let mut out = String::from("\u{feff}time (UTC),event,person,phone,channel,by,detail\r\n");
     for r in &rows {
-        let detail = r.get("detail").filter(|d| d.as_object().is_some_and(|o| !o.is_empty())).map(cell).unwrap_or_default();
+        let detail = r.get("detail").filter(|d| d.as_object().is_some_and(|o| !o.is_empty())).map_or_default(cell);
         let mut cells: Vec<String> = ["at", "kind", "user", "device", "channel", "actor"].iter().map(|k| cell(&r[*k])).collect();
         cells.push(detail);
         out.push_str(&cells.join(","));
@@ -355,7 +355,7 @@ fn presence(ctx: &Ctx) -> Option<Arc<Presence>> {
 /// The phone's socket. It signs in with its device credential, not a cookie or a password.
 async fn socket(State(ctx): State<Ctx>, parts: Parts, upgrade: WebSocketUpgrade) -> Response {
     let Some(live) = presence(&ctx) else { return error(503, "The intercom is starting.") };
-    let ip = parts.extensions.get::<Peer>().map(|p| p.0.to_string()).unwrap_or_default();
+    let ip = parts.extensions.get::<Peer>().map_or_default(|p| p.0.to_string());
     upgrade.max_message_size(16 * 1024).on_upgrade(move |ws| async move { live.serve(ws, &ip).await }).into_response()
 }
 
@@ -363,7 +363,7 @@ async fn socket(State(ctx): State<Ctx>, parts: Parts, upgrade: WebSocketUpgrade)
 async fn signal(State(ctx): State<Ctx>, parts: Parts, RawQuery(q): RawQuery, upgrade: WebSocketUpgrade) -> Response {
     let refuse = || error(403, "Sign in to the intercom first.");
     let Some(live) = presence(&ctx) else { return refuse() };
-    let ip = parts.extensions.get::<Peer>().map(|p| p.0.to_string()).unwrap_or_default();
+    let ip = parts.extensions.get::<Peer>().map_or_default(|p| p.0.to_string());
     if live.too_many_bad(&ip, false) {
         return refuse();
     }

@@ -120,7 +120,7 @@ pub fn listen(host: &str, port: u16, what: &str) -> Result<Opened, String> {
 pub fn listen_via(host: &str, port: u16, what: &str, alt: Option<u16>) -> Result<Opened, String> {
     match bind(host, port) {
         Ok(socket) => {
-            let port = socket.local_addr().map(|a| a.port()).unwrap_or(port);
+            let port = socket.local_addr().map_or(port, |a| a.port());
             Ok(Opened { socket, port, note: None })
         }
         Err(e) => {

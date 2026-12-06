@@ -46,7 +46,7 @@ pub fn sub_map(device: &Value) -> Subs {
 }
 
 pub fn leader_of(devices: &[Value]) -> String {
-    devices.iter().find(|d| d["clock"]["leader"] == json!(true)).map(|d| text(&d["name"]).to_owned()).unwrap_or_default()
+    devices.iter().find(|d| d["clock"]["leader"] == json!(true)).map_or_default(|d| text(&d["name"]).to_owned())
 }
 
 /// Problems keyed in the order they were found (a map that keeps insertion order, as Python's dict does).
@@ -319,7 +319,7 @@ fn settle(inner: &mut Inner, now: &Problems) -> (Vec<Event>, Option<(String, boo
     let started: Vec<String> = now.0.iter().filter(|(k, _)| !inner.active.iter().any(|(a, _)| a == k)).map(|(_, v)| v.clone()).collect();
     let ended: Vec<String> = inner.active.iter().filter(|(k, _)| !now.has(k)).map(|(_, v)| v.clone()).collect();
     let was_quiet = inner.active.is_empty();
-    inner.active = now.0.clone();
+    inner.active.clone_from(&now.0);
     let mut events: Vec<Event> = started.iter().map(|why| (String::new(), "problem".to_owned(), why.clone())).collect();
     events.extend(ended.iter().map(|why| (String::new(), "recovered".to_owned(), why.clone())));
     let call = if !started.is_empty() && was_quiet {

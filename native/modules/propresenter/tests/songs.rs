@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_ppfile.py`, `test_ppsongparse.py` and `test_ppsongs.py` check (#497, #633): a song ProPresenter exported is read the way the program
 //! shows it, a song Relay builds reads back the same, a pasted lyric sheet or a PDF becomes sections of slides, and a request becomes files for the helper.
 //! The helper is the capability the server provides (`core.helpers`), held in memory here; the helper program has its own tests.
@@ -384,7 +385,7 @@ async fn the_routes_send_through_the_helper_and_answer_with_sentences() {
     r.gate.refuse.lock().unwrap().clear();
 
     let helper = Arc::new(Helper { calls: Mutex::new(Vec::new()), answer: Mutex::new(Ok(json!({"opened": 2}))) });
-    r.host.provide("core", HELPERS, Arc::new(HelpersCap(helper.clone())));
+    r.host.provide("core", HELPERS, Arc::new(HelpersCap(std::sync::Arc::clone(&helper) as _)));
     let (_, state, _) = r.send(Method::GET, &format!("{B}/songs/helper"), None).await;
     assert_eq!((state["connected"].clone(), state["helper"].clone()), (json!(true), json!("FOH Mac")), "the helper is seen");
     let mut other = song();

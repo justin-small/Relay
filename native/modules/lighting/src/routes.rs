@@ -1,7 +1,6 @@
 //! Lighting's routes (`routes.py`): the admin page's, and the cue page on a tablet screen (no sign-in: the link's per-page key is its whole authority).
 //! Mounted by the registry, so every one answers 404 while the module is off.
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -96,13 +95,13 @@ pub type Pressed = Result<(), (u16, String)>;
 
 /// Press, release or set the level of one cue, once. The audit note names the page and the cue ("Lighting: Worship, Verse"); with no request, `source`
 /// says where a system press came from ("... (from a ProPresenter slide tag)").
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
 pub async fn do_cue(c: &Ctx, verb: &str, cue: &Value, request: Option<&Parts>, page_only: bool, level: Option<i64>, by_name: bool, source: &str) -> Pressed {
     let Some(cue_id) = cue.as_str() else { return Err((400, "Choose a cue.".to_owned())) };
     let mut cue_id = cue_id.to_owned();
     if by_name {
         let Some((_, named)) = c.service.page_cue_named(&cue_id) else { return Err((404, "No cue with that name is on a lighting page.".to_owned())) };
-        cue_id = named["id"].as_str().unwrap_or("").to_owned();
+        named["id"].as_str().unwrap_or("").clone_into(&mut cue_id);
     }
     let Some((label, cue_id)) = c.service.find(&cue_id, page_only).await else { return Err((404, "That cue is not on a lighting page.".to_owned())) };
     if let Err(e) = c.service.act(verb, &cue_id, level).await {
@@ -161,18 +160,15 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     let cur = c.service.programs();
-    let sent: Vec<Value> = match payload["programs"].as_array() {
-        Some(list) => list.clone(),
-        None => {
-            let mut first = cur.first().cloned().unwrap_or_else(|| json!({"id": "main"}));
-            for k in PROGRAM_FIELDS {
-                if let Some(v) = payload.get(k) {
-                    first[k] = v.clone();
-                }
+    let sent: Vec<Value> = if let Some(list) = payload["programs"].as_array() { list.clone() } else {
+        let mut first = cur.first().cloned().unwrap_or_else(|| json!({"id": "main"}));
+        for k in PROGRAM_FIELDS {
+            if let Some(v) = payload.get(k) {
+                first[k] = v.clone();
             }
-            first["password"] = json!(non_empty(&payload["password"]).or_else(|| cur.first().and_then(|f| f["password"].as_str())).unwrap_or(""));
-            std::iter::once(first).chain(cur.iter().skip(1).cloned()).collect()
         }
+        first["password"] = json!(non_empty(&payload["password"]).or_else(|| cur.first().and_then(|f| f["password"].as_str())).unwrap_or(""));
+        std::iter::once(first).chain(cur.iter().skip(1).cloned()).collect()
     };
     let saved: HashMap<&str, &str> = cur.iter().map(|p| (p["id"].as_str().unwrap_or(""), p["password"].as_str().unwrap_or(""))).collect();
     let items: Vec<Value> = sent
@@ -180,7 +176,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         .filter(|i| i.is_object())
         .map(|i| {
             let mut i = i.clone();
-            let keep = non_empty(&i["password"]).map(str::to_owned).unwrap_or_else(|| saved.get(i["id"].as_str().unwrap_or("")).copied().unwrap_or("").to_owned());
+            let keep = non_empty(&i["password"]).map_or_else(|| saved.get(i["id"].as_str().unwrap_or("")).copied().unwrap_or("").to_owned(), str::to_owned);
             i["password"] = json!(keep);
             i
         })

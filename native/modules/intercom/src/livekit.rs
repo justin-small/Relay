@@ -64,7 +64,7 @@ pub fn who(ident: &str) -> Option<(i64, i64)> {
 }
 
 /// A token for one room. Publishing is off at join; only Relay can turn it on, in the running room.
-#[allow(clippy::too_many_arguments)] // every field of the token's claims
+#[allow(clippy::too_many_arguments, reason = "every field of the token's claims")]
 pub fn mint_token(key: &str, secret: &str, channel_id: i64, user_id: i64, device_id: i64, name: &str, can_subscribe: bool, now: i64) -> String {
     let name: String = name.chars().take(80).collect();
     sign(

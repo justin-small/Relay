@@ -90,3 +90,6 @@ rand = "0.8"
 relay-auth = { path = "../relay-auth" }
 quickcheck = "1"
 proptest = "1"
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
 //! Helpers shared by the test binaries.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use relay_bus::fake::FakeBackend;
 use relay_bus::*;
@@ -18,7 +18,7 @@ pub struct Rig {
 
 pub fn rig() -> Rig {
     let fake = FakeBackend::new();
-    let eng = Engine::new(fake.clone());
+    let eng = Engine::new(std::sync::Arc::clone(&fake) as _);
     Rig { fake, eng }
 }
 

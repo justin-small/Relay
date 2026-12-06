@@ -31,7 +31,7 @@ fn py_space(c: char) -> bool {
 }
 
 fn name(value: &Value, n: i64) -> String {
-    let text: String = value.as_str().map(|s| s.split(py_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect()).unwrap_or_default();
+    let text: String = value.as_str().map_or_default(|s| s.split(py_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect());
     if text.is_empty() {
         format!("Camera {n}")
     } else {

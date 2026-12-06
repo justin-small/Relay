@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What the server took over from the Python app's start-up and tools (#664): the daily database backup and its restore,
 //! the rewrite of an older config.json and `--reset-owner`.
 

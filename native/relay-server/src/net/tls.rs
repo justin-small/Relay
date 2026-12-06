@@ -237,7 +237,7 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 fn mint(dir: &Path, fqdn: &str, dns: &[String], ips: &[String], now: OffsetDateTime) -> Result<(Vec<u8>, String), String> {
     let mut params = CertificateParams::default();
     let mut subject = DistinguishedName::new();
-    let cn = if !fqdn.is_empty() { fqdn } else { dns.last().map(String::as_str).filter(|d| !d.is_empty()).unwrap_or("relay-panel") };
+    let cn = if fqdn.is_empty() { dns.last().map(String::as_str).filter(|d| !d.is_empty()).unwrap_or("relay-panel") } else { fqdn };
     subject.push(DnType::CommonName, cn.chars().take(64).collect::<String>());
     params.distinguished_name = subject;
     params.subject_alt_names = dns
@@ -404,9 +404,7 @@ impl Panel {
     pub fn server_config(&self) -> Arc<rustls::ServerConfig> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map(|b| b.with_no_client_auth().with_cert_resolver(self.resolver()))
-            .unwrap_or_else(|_| unreachable!("the ring provider supports the default protocol versions"));
+            .with_safe_default_protocol_versions().map_or_else(|_| unreachable!("the ring provider supports the default protocol versions"), |b| b.with_no_client_auth().with_cert_resolver(self.resolver()));
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         Arc::new(cfg)
     }

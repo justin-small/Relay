@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 use std::time::{Duration, Instant};
 
 use relay_module_ndi::analysis::{parse_meta, source_type, Analyzer};
@@ -21,7 +22,7 @@ fn analyzer() -> (Analyzer, std::path::PathBuf) {
 /// Frames arrive at `fps`, stamped on the monotonic clock the analyzer uses (`now` back-dated), so the test does not wait.
 fn feed_steady(a: &Analyzer, key: &str, n: usize, fps: f64) {
     let v = video(16, 8, fps);
-    let start = Instant::now() - Duration::from_secs_f64(n as f64 / fps);
+    let start = Instant::now().checked_sub(Duration::from_secs_f64(n as f64 / fps)).unwrap();
     for i in 0..n {
         a.on_video(key, key, false, &v, start + Duration::from_secs_f64(i as f64 / fps));
     }

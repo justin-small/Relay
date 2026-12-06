@@ -110,7 +110,6 @@ impl MixBus {
         if self.engine.pull_into(&out_id(channel), &mut out).is_err() {
             return vec![0; FRAME]; // the channel was closed while its track was still asking
         }
-        #[allow(clippy::cast_possible_truncation)] // clamped to the range first
         out.iter().map(|s| (s * FULL).clamp(-FULL, FULL - 1.0) as i16).collect()
     }
 

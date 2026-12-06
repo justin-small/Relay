@@ -262,7 +262,7 @@ impl Renderer {
         let t = self.cdp.call("Target.createTarget", json!({"url": "about:blank"}), None).await?;
         let target = t["targetId"].as_str().ok_or("Chromium made no page.")?.to_owned();
         let a = self.cdp.call("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?;
-        self.session = a["sessionId"].as_str().ok_or("Chromium made no page.")?.to_owned();
+        a["sessionId"].as_str().ok_or("Chromium made no page.")?.clone_into(&mut self.session);
         let s = Some(self.session.as_str());
         self.cdp.call("Page.enable", json!({}), s).await?;
         self.cdp.call("Emulation.setDeviceMetricsOverride", json!({"width": self.width, "height": self.height, "deviceScaleFactor": 1, "mobile": false}), s).await?;

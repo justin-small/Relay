@@ -2,7 +2,7 @@
 //! (docs/reference/propresenter-live-test.md): `POST /v1/status/updates` streams `{"url","data"}` messages separated by a blank line, in HTTP chunks
 //! that cut messages anywhere; slide pushes are sometimes missed; `timer/system_time` arrives unasked; one unknown path fails the request with 400.
 //! Mutate `fake.lock()` from the test; `push()` sends a stream message (or doesn't, to model a missed push).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -161,7 +161,7 @@ impl Inner {
     }
 
     pub fn texts(&self) -> Vec<String> {
-        self.presentation.as_ref().map(|p| p.groups.iter().flat_map(|(_, g)| g.clone()).collect()).unwrap_or_default()
+        self.presentation.as_ref().map_or_default(|p| p.groups.iter().flat_map(|(_, g)| g.clone()).collect())
     }
 
     pub fn status_slide(&self) -> Value {
@@ -253,7 +253,7 @@ impl Inner {
     }
 
     pub fn world(&self) -> (bool, String, Option<usize>) {
-        (self.ann_on, self.announcement.as_ref().map(|a| a.0.clone()).unwrap_or_default(), self.ann_index)
+        (self.ann_on, self.announcement.as_ref().map_or_default(|a| a.0.clone()), self.ann_index)
     }
 
     /// Every presentation name ProPresenter holds, exactly.
@@ -651,7 +651,7 @@ impl Fake {
                 if path == "/v1/stage/message" {
                     let Ok(value) = serde_json::from_slice::<Value>(body) else { return (400, b"bad json".to_vec(), "application/json") };
                     let Some(text) = value.as_str() else { return (400, b"Json deserialize error: invalid type: map, expected a string".to_vec(), "application/json") };
-                    inner.stage = text.to_owned();
+                    text.clone_into(&mut inner.stage);
                     inner.pending.push("stage/message");
                     return (204, Vec::new(), "application/json");
                 }
@@ -824,9 +824,9 @@ pub fn quick() -> Timing {
 pub async fn rig() -> Rig {
     let fake = Fake::start().await;
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
-    host.set_authorizer(gate.clone());
+    host.set_authorizer(std::sync::Arc::clone(&gate) as _);
     let module = Arc::new(ProPresenter::new().with_timing(quick()));
     module.attach(&host);
     Rig { module, host, store, gate, fake }

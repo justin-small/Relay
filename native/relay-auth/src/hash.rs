@@ -64,8 +64,7 @@ pub fn verify_secret(secret: &str, stored: Option<&str>) -> bool {
     let Some(stored) = stored else { return false };
     if stored.starts_with("$argon2") {
         return PasswordHash::new(stored)
-            .map(|h| Argon2::default().verify_password(secret.as_bytes(), &h).is_ok())
-            .unwrap_or(false);
+            .is_ok_and(|h| Argon2::default().verify_password(secret.as_bytes(), &h).is_ok());
     }
     verify_scrypt(secret, stored)
 }

@@ -54,7 +54,7 @@ impl Clock for SystemClock {
         stamp_of(self.epoch())
     }
     fn epoch(&self) -> f64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
     }
 }
 

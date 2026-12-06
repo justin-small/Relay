@@ -8,7 +8,6 @@
 //! `lighting` traffic class's network port (`Host::net()`).
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "lighting";
 
@@ -60,7 +59,7 @@ const PAGES: &[AdminPage] = &[AdminPage {
     id: "lighting",
     title: "Lighting",
     template: "lighting.html",
-    icon: r##"<circle cx="8" cy="6" r="3"/><path d="M6.5 10.5h3M7 13h2"/>"##,
+    icon: r#"<circle cx="8" cy="6" r="3"/><path d="M6.5 10.5h3M7 13h2"/>"#,
     permission: "",
     tab_of: "",
 }];
@@ -266,7 +265,7 @@ impl Module for Lighting {
         }
         let error = c.service.error();
         if !error.is_empty() {
-            return Health::owned(HealthState::Warn, error.to_string());
+            return Health::owned(HealthState::Warn, error);
         }
         match programs.len() {
             1 => Health::new(HealthState::Ok, "Ready"),

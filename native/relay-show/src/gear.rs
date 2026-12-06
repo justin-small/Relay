@@ -356,20 +356,17 @@ impl Registry {
                 ids.insert(r.get::<i64, _>("gear_id"));
             }
         }
-        let gid = match ids.first() {
-            Some(&first) => {
-                for &other in ids.iter().skip(1) {
-                    merge(&mut tx, first, other).await?;
-                }
-                first
+        let gid = if let Some(&first) = ids.first() {
+            for &other in ids.iter().skip(1) {
+                merge(&mut tx, first, other).await?;
             }
-            None => {
-                if count(&mut tx, "select count(*) n from gear").await? >= MAX_GEAR {
-                    return Err(Error::Refused("too_many"));
-                }
-                let shown = if text.is_empty() { wanted[0].split_once(':').map_or("", |s| s.1).chars().take(NAME_MAX).collect() } else { text.clone() };
-                sqlx::query("insert into gear (name, kind, model, created_at) values (?, ?, ?, ?)").bind(shown).bind(kind).bind(model).bind(&now).execute(&mut *tx).await?.last_insert_rowid()
+            first
+        } else {
+            if count(&mut tx, "select count(*) n from gear").await? >= MAX_GEAR {
+                return Err(Error::Refused("too_many"));
             }
+            let shown = if text.is_empty() { wanted[0].split_once(':').map_or("", |s| s.1).chars().take(NAME_MAX).collect() } else { text.clone() };
+            sqlx::query("insert into gear (name, kind, model, created_at) values (?, ?, ?, ?)").bind(shown).bind(kind).bind(model).bind(&now).execute(&mut *tx).await?.last_insert_rowid()
         };
         for k in &wanted {
             sqlx::query("insert or ignore into gear_keys (key, gear_id) values (?, ?)").bind(k).bind(gid).execute(&mut *tx).await?;

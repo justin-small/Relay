@@ -306,7 +306,7 @@ impl PlanSync {
                 if s(it, "title").trim().is_empty() {
                     continue;
                 }
-                let body = if cat.is_empty() { String::new() } else { it["notes"].as_array().into_iter().flatten().find(|n| s(n, "category").to_lowercase() == cat).map(|n| s(n, "content")).unwrap_or_default() };
+                let body = if cat.is_empty() { String::new() } else { it["notes"].as_array().into_iter().flatten().find(|n| s(n, "category").to_lowercase() == cat).map_or_default(|n| s(n, "content")) };
                 let digest = Sha1::digest(format!("{st}:{}", s(it, "id")).as_bytes());
                 let key: String = digest.iter().map(|b| format!("{b:02x}")).collect::<String>().chars().take(16).collect();
                 out.push(json!({"kind": "text", "key": key, "title": s(it, "title").trim().chars().take(120).collect::<String>(),
@@ -371,7 +371,7 @@ impl PlanSync {
             drop(tx);
         };
         let body = Body::from_stream(futures_util::stream::unfold(body_rx, |mut r| async move { r.recv().await.map(|c| (c, r)) }));
-        let (_, got) = tokio::join!(pump, content.receive(body));
+        let ((), got) = tokio::join!(pump, content.receive(body));
         got.map_err(|_| SyncError::Key("store"))
     }
 
@@ -397,15 +397,12 @@ impl PlanSync {
             }
             // A type signage does not play, or too big: skipped.
             let Some((sha, ext, size)) = self.download(client, content, x).await? else { continue };
-            let row = match by_sha.get(&sha) {
-                Some(r) => r.clone(),
-                None => {
-                    let name = format!("{PREFIX}{} {}", s(x, "label"), s(x, "name")).trim().to_owned();
-                    let r = content.media_add(&name, &sha, &ext, size).await.map_err(store)?;
-                    by_sha.insert(sha, r.clone());
-                    rows.insert(s(&r, "id"), r.clone());
-                    r
-                }
+            let row = if let Some(r) = by_sha.get(&sha) { r.clone() } else {
+                let name = format!("{PREFIX}{} {}", s(x, "label"), s(x, "name")).trim().to_owned();
+                let r = content.media_add(&name, &sha, &ext, size).await.map_err(store)?;
+                by_sha.insert(sha, r.clone());
+                rows.insert(s(&r, "id"), r.clone());
+                r
             };
             files.insert(id, json!({"updated": x["updated_at"], "media": row["id"]}));
             refs.push(("media".to_owned(), s(&row, "id")));

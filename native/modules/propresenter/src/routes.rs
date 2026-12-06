@@ -2,7 +2,6 @@
 //! the registry, so every one answers 404 while the module is off. A page that asks for something ProPresenter did not do answers a fixed sentence
 //! chosen by the error's kind, never the exception's own text.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -274,7 +274,7 @@ impl Machine {
             screen: Mutex::new(screen),
             host,
             timing,
-            me: me.clone(),
+            me: std::sync::Weak::clone(me),
             base: Instant::now(),
             state: Mutex::new(State::new()),
             conn: Mutex::new(None),
@@ -378,7 +378,7 @@ impl Machine {
         let events = EVENTS | if self.cfg.audio.is_empty() { 0 } else { METERS };
         loop {
             let hear: OnEvent = {
-                let me = self.me.clone();
+                let me = std::sync::Weak::clone(&self.me);
                 Arc::new(move |kind: &str, data: Value| {
                     if let Some(m) = me.upgrade() {
                         m.event(kind, &data);
@@ -459,8 +459,8 @@ impl Machine {
         {
             let mut st = lock(&self.state);
             st.scenes = scenes.into_iter().map(|s| s.1).take(200).collect();
-            st.program = d["currentProgramSceneName"].as_str().unwrap_or("").to_owned();
-            st.preview_scene = d["currentPreviewSceneName"].as_str().unwrap_or("").to_owned();
+            d["currentProgramSceneName"].as_str().unwrap_or("").clone_into(&mut st.program);
+            d["currentPreviewSceneName"].as_str().unwrap_or("").clone_into(&mut st.preview_scene);
         }
         Ok(())
     }
@@ -468,10 +468,11 @@ impl Machine {
     async fn read_replay(&self, conn: &Connection) {
         let r = conn.request("GetReplayBufferStatus", None).await;
         let mut st = lock(&self.state);
-        match r {
-            Ok(d) => (st.replay_available, st.replay_active) = (true, flag(&d["outputActive"])),
-            Err(_) => (st.replay_available, st.replay_active) = (false, false), // not switched on in OBS's output settings
-        }
+        // Not switched on in OBS's output settings: the call fails, and the replay buffer is not available.
+        (st.replay_available, st.replay_active) = match r {
+            Ok(d) => (true, flag(&d["outputActive"])),
+            Err(_) => (false, false),
+        };
     }
 
     /// Only the service's name and YouTube's broadcast id: the key and server never leave this function.
@@ -521,7 +522,7 @@ impl Machine {
             return Ok(());
         }
         if st.stream_state.is_empty() || st.stream_state == "OBS_WEBSOCKET_OUTPUT_STOPPED" {
-            st.stream_state = "OBS_WEBSOCKET_OUTPUT_STARTED".to_owned();
+            "OBS_WEBSOCKET_OUTPUT_STARTED".clone_into(&mut st.stream_state);
         }
         let (nbytes, skipped, total) = (int(&st_["outputBytes"]), int(&st_["outputSkippedFrames"]), int(&st_["outputTotalFrames"]));
         if let Some(last) = st.last_bytes {
@@ -558,10 +559,10 @@ impl Machine {
             match kind {
                 "CurrentProgramSceneChanged" => {
                     if let Some(n) = data["sceneName"].as_str().filter(|n| !n.is_empty()) {
-                        st.program = n.to_owned();
+                        n.clone_into(&mut st.program);
                     }
                 }
-                "CurrentPreviewSceneChanged" => st.preview_scene = data["sceneName"].as_str().unwrap_or("").to_owned(),
+                "CurrentPreviewSceneChanged" => data["sceneName"].as_str().unwrap_or("").clone_into(&mut st.preview_scene),
                 "StudioModeStateChanged" => {
                     st.studio = flag(&data["studioModeEnabled"]);
                     if st.studio {
@@ -783,7 +784,7 @@ impl Machine {
             return Err(ObsError::new("OBS has no scene with that name."));
         }
         conn.request("SetCurrentProgramScene", Some(json!({"sceneName": scene}))).await?;
-        lock(&self.state).program = scene.to_owned();
+        scene.clone_into(&mut lock(&self.state).program);
         self.publish();
         Ok(())
     }
@@ -801,7 +802,7 @@ impl Machine {
             return Err(ObsError::new("OBS has no scene with that name."));
         }
         conn.request("SetCurrentPreviewScene", Some(json!({"sceneName": scene}))).await?;
-        lock(&self.state).preview_scene = scene.to_owned();
+        scene.clone_into(&mut lock(&self.state).preview_scene);
         self.publish();
         Ok(())
     }
@@ -835,7 +836,7 @@ impl Machine {
         }
         let conn = self.connected()?;
         if which == "stream" && action == "stop" {
-            lock(&self.state).stream_state = "OBS_WEBSOCKET_OUTPUT_STOPPING".to_owned(); // an operator's stop is not "stopped by itself"
+            "OBS_WEBSOCKET_OUTPUT_STOPPING".clone_into(&mut lock(&self.state).stream_state); // an operator's stop is not "stopped by itself"
         }
         conn.request(req, None).await?;
         if which == "record" && action == "pause" {
@@ -863,13 +864,10 @@ impl Machine {
             if !wanted || !self.is_connected() || busy {
                 continue;
             }
-            match self.output(which, "start").await {
-                Ok(()) => {
-                    lock(&self.state).started_by_start.insert(if which == "record" { "record" } else { "stream" });
-                    self.host.record("obs.start", &format!("OBS ({}): started the {which} because Start was pressed", self.cfg.name), self.id()).await;
-                }
-                Err(_) => tracing::warn!("OBS {}: could not start the {which} with Start", self.cfg.name),
-            }
+            if let Ok(()) = self.output(which, "start").await {
+                lock(&self.state).started_by_start.insert(if which == "record" { "record" } else { "stream" });
+                self.host.record("obs.start", &format!("OBS ({}): started the {which} because Start was pressed", self.cfg.name), self.id()).await;
+            } else { tracing::warn!("OBS {}: could not start the {which} with Start", self.cfg.name) }
         }
     }
 
@@ -880,10 +878,7 @@ impl Machine {
             if !self.is_connected() {
                 break;
             }
-            match self.output(which, "stop").await {
-                Ok(()) => self.host.record("obs.stop", &format!("OBS ({}): stopped the {which} because Stop was pressed", self.cfg.name), self.id()).await,
-                Err(_) => tracing::warn!("OBS {}: could not stop the {which} with Stop", self.cfg.name),
-            }
+            if let Ok(()) = self.output(which, "stop").await { self.host.record("obs.stop", &format!("OBS ({}): stopped the {which} because Stop was pressed", self.cfg.name), self.id()).await } else { tracing::warn!("OBS {}: could not stop the {which} with Stop", self.cfg.name) }
         }
         lock(&self.state).started_by_start.clear();
     }

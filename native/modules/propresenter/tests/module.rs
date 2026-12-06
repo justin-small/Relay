@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What the module offers the rest of Relay while it is on and takes back when it is off (#667): the feeds a panel can pick, what a board follows, the
 //! Service feed's extra, the tag layer; that a panel's own timer thresholds and an alert reach it as events; and its health.
 
@@ -87,7 +88,7 @@ async fn a_panels_own_thresholds_reach_its_timers_at_once() {
     }
     r.configure(json!({}));
     let panels = Arc::new(Panels { timers: Mutex::new(None) });
-    r.host.provide("core", PANELS, Arc::new(PanelsCap(panels.clone())));
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(std::sync::Arc::clone(&panels) as _)));
     r.start().await;
     let f = Arc::clone(&r.ctx().follower);
     assert!(until(6.0, || f.is_up() && f.timers().len() == 1).await, "the timer is read");

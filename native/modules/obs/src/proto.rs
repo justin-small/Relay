@@ -96,7 +96,7 @@ async fn recv_json(ws: &mut Ws) -> Result<Value, ObsError> {
             Some(Ok(Message::Text(t))) => return serde_json::from_str::<Value>(t.as_str()).ok().filter(Value::is_object).ok_or_else(bad),
             Some(Ok(Message::Binary(_))) => return Err(bad()),
             Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Err(closed()),
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(closed()),
         }
     }
 }

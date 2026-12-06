@@ -22,7 +22,7 @@ pub fn clean_settings(raw: &Value) -> Value {
         Some(Value::Number(n)) => n.as_i64().filter(|l| (1..=MAX_LANES).contains(l)).unwrap_or(0),
         _ => 0,
     };
-    let backend: String = raw.get("backend").and_then(Value::as_str).map(|b| strip(b).to_lowercase().chars().take(MAX_BACKEND).collect()).unwrap_or_default();
+    let backend: String = raw.get("backend").and_then(Value::as_str).map_or_default(|b| strip(b).to_lowercase().chars().take(MAX_BACKEND).collect());
     let language = raw.get("source_language").and_then(Value::as_str).filter(|l| languages::is_source(l)).unwrap_or("");
     json!({"lane": lane, "backend": backend, "source_language": language})
 }

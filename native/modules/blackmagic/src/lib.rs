@@ -9,7 +9,6 @@
 //! shared tally state, which the tally screens read. A module (#157): switched on and off at run time; while off it sends nothing, listens to nothing and adds
 //! no route or page.
 
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "blackmagic";
 /// The traffic class (and so the network port) every connection uses.
@@ -63,7 +62,7 @@ const PAGES: &[AdminPage] = &[AdminPage {
     id: "blackmagic",
     title: "Blackmagic",
     template: "blackmagic.html",
-    icon: r##"<rect x="2" y="4" width="12" height="8" rx="1"/><path d="M5 7h2M9 7h2M5 9.5h6"/>"##,
+    icon: r#"<rect x="2" y="4" width="12" height="8" rx="1"/><path d="M5 7h2M9 7h2M5 9.5h6"/>"#,
     permission: "",
     tab_of: "",
 }];

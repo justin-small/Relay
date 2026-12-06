@@ -135,7 +135,7 @@ impl Arbiter {
     /// Who holds a lease on the channel, longest first: `(user id, name)`.
     pub fn talkers(&self, channel_id: i64) -> Vec<(i64, String)> {
         let s = self.state();
-        let mut leases: Vec<&Lease> = s.leases.get(&channel_id).map(|m| m.values().collect()).unwrap_or_default();
+        let mut leases: Vec<&Lease> = s.leases.get(&channel_id).map_or_default(|m| m.values().collect());
         leases.sort_by(|a, b| a.granted_at.total_cmp(&b.granted_at));
         leases.iter().map(|l| (l.user_id, l.name.clone())).collect()
     }
@@ -199,7 +199,7 @@ impl Arbiter {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // a grant carries everything the lease records
+    #[allow(clippy::too_many_arguments, reason = "a grant carries everything the lease records")]
     fn grant(&self, s: &mut State, ch: i64, user_id: i64, device_id: i64, name: &str, priority: i64, latched: bool, channel: &ChannelInfo, seq: &Value, ops: &mut Ops) {
         let now = self.now();
         s.leases.entry(ch).or_default().insert(
@@ -259,7 +259,7 @@ impl Arbiter {
     }
 
     /// One channel's answer to one request: `granted`, `queued`, or a refusal reason. Pure state, no awaiting.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
     fn decide(&self, s: &mut State, user_id: i64, device_id: i64, name: &str, ch: i64, rights: Option<Rights>, channel: Option<&ChannelInfo>, latched: bool, seq: &Value, ops: &mut Ops) -> String {
         let deny = |ops: &mut Ops, reason: &str| {
             ops.send(device_id, json!({"type": "talk.denied", "channel": ch, "reason": reason, "seq": seq}));
@@ -503,7 +503,7 @@ impl Arbiter {
         let Some(user_id) = user_id else {
             {
                 let mut s = self.state();
-                let users: Vec<i64> = s.leases.get(&channel_id).map(|m| m.keys().copied().collect()).unwrap_or_default();
+                let users: Vec<i64> = s.leases.get(&channel_id).map_or_default(|m| m.keys().copied().collect());
                 for uid in users {
                     Self::end(&mut s, channel_id, uid, &mut ops, Some(json!({"type": "talk.released", "reason": "channel_removed"})));
                 }
@@ -600,7 +600,6 @@ impl Arbiter {
                     Self::end(&mut s, ch, lease.user_id, &mut ops, Some(json!({"type": "talk.released", "reason": "expired"})));
                     touched.push(ch);
                 } else if lease.latched && lease.latch_seconds > 0 {
-                    #[allow(clippy::cast_precision_loss)]
                     let left = lease.latch_seconds as f64 - (now - lease.granted_at);
                     if left <= 0.0 {
                         Self::end(&mut s, ch, lease.user_id, &mut ops, Some(json!({"type": "talk.released", "reason": "latch_limit"})));
@@ -609,7 +608,6 @@ impl Arbiter {
                         if let Some(l) = s.leases.get_mut(&ch).and_then(|m| m.get_mut(&lease.user_id)) {
                             l.warned = true;
                         }
-                        #[allow(clippy::cast_possible_truncation)]
                         let seconds_left = (left + 0.999) as i64;
                         ops.send(lease.device_id, json!({"type": "talk.warning", "channel": ch, "seconds_left": seconds_left}));
                     }

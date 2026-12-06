@@ -1,7 +1,6 @@
 //! What the admin shell reads of the machine (#767): `/api/admin/state`, `/api/admin/urls`, `/api/admin/devices`,
 //! `/api/admin/nosound` and the stream-mix report, `/api/admin/mixreport*`. Mounted with the Rust captions, which hold the status, the input and the audio bus.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::{Arc, RwLock};
 
@@ -62,7 +61,7 @@ fn zone(ts: f64) -> [u32; 6] {
 type St = State<Arc<Ctx>>;
 
 fn reached(ctx: &Ctx) -> (Vec<String>, Value) {
-    let s = ctx.serving.read().unwrap_or_else(|e| e.into_inner());
+    let s = ctx.serving.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     (s.urls.clone(), s.serving.clone())
 }
 

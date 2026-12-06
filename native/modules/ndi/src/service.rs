@@ -107,10 +107,10 @@ impl Service {
         let analysis = Arc::new(Analyzer::new(relay_core::paths::state_dir().join("ndi").join("analysis")));
         let pool = pool.unwrap_or_else(|| Pool::new(Arc::clone(&changes), Some(Arc::clone(&analysis))));
         let clean = settings::clean_settings(&settings);
-        let shared = Arc::new(Mutex::new(clean.clone()));
+        let shared = Arc::new(Mutex::new(clean));
         let limits: Arc<dyn Fn() -> Limits + Send + Sync> = Arc::new({
             let shared = Arc::clone(&shared);
-            move || Limits::from_settings(&shared.lock().map(|s| s.clone()).unwrap_or_default())
+            move || Limits::from_settings(&shared.lock().map_or_default(|s| s.clone()))
         });
         let viewers = Viewers::new(Arc::clone(&pool), Arc::clone(&limits));
         let multiviews = Multiviews::new(Env {
@@ -119,7 +119,7 @@ impl Service {
             limits,
             settings: Arc::new({
                 let shared = Arc::clone(&shared);
-                move || shared.lock().map(|s| s.clone()).unwrap_or_default()
+                move || shared.lock().map_or_default(|s| s.clone())
             }),
             clock: Arc::new({
                 let host = host.clone();
@@ -127,7 +127,7 @@ impl Service {
             }),
             cameras: Arc::new({
                 let host = host.clone();
-                move || host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map(|t| t.0.cameras()).unwrap_or_default()
+                move || host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map_or_default(|t| t.0.cameras())
             }),
             service_start: Arc::new({
                 let host = host.clone();
@@ -140,7 +140,7 @@ impl Service {
             maker: Arc::clone(&maker),
             settings: Arc::new({
                 let shared = Arc::clone(&shared);
-                move || shared.lock().map(|s| s.clone()).unwrap_or_default()
+                move || shared.lock().map_or_default(|s| s.clone())
             }),
             folder: Arc::new(|| relay_core::paths::state_dir().join("ndi")),
             clock: Arc::new({
@@ -156,7 +156,7 @@ impl Service {
             maker,
             settings: Arc::new({
                 let shared = Arc::clone(&shared);
-                move || shared.lock().map(|s| s.clone()).unwrap_or_default()
+                move || shared.lock().map_or_default(|s| s.clone())
             }),
             config: Arc::new({
                 let host = host.clone();
@@ -217,7 +217,7 @@ impl Service {
     }
 
     pub fn settings(&self) -> Value {
-        self.settings.lock().map(|s| s.clone()).unwrap_or(Value::Null)
+        self.settings.lock().map_or(Value::Null, |s| s.clone())
     }
 
     /// Write the SDK config and point the SDK at it, then load the runtime; the scan loop begins when it loaded.
@@ -237,7 +237,7 @@ impl Service {
         if let Err(why) = relay_ndi::api() {
             tracing::info!("NDI runtime load failed: {why}");
             if let Ok(mut e) = self.error.lock() {
-                *e = NO_RUNTIME.to_owned();
+                NO_RUNTIME.clone_into(&mut e);
             }
             return Err(AppError::new(ErrorCode::Unavailable).because("the NDI runtime is not installed"));
         }
@@ -356,7 +356,7 @@ impl Service {
     }
 
     pub fn close_analyses(&self) {
-        let keys: Vec<String> = self.open.lock().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let keys: Vec<String> = self.open.lock().map_or_default(|o| o.keys().cloned().collect());
         for k in keys {
             self.analysis_close(&k);
         }
@@ -375,7 +375,7 @@ impl Service {
     pub fn health_tick(&self) {
         let at = analysis::now();
         self.watch.tick(at, self);
-        let expired: Vec<String> = self.open.lock().map(|o| o.iter().filter(|(_, v)| v.expires < at).map(|(k, _)| k.clone()).collect()).unwrap_or_default();
+        let expired: Vec<String> = self.open.lock().map_or_default(|o| o.iter().filter(|(_, v)| v.expires < at).map(|(k, _)| k.clone()).collect());
         for k in expired {
             self.analysis_close(&k);
         }
@@ -395,7 +395,7 @@ impl Service {
     /// Sources the booth plainly relies on: those with a camera number and those in a multiview box.
     fn auto_names(&self) -> Vec<String> {
         let s = self.settings();
-        let mut names: Vec<String> = s["tally"].as_object().map(|t| t.keys().cloned().collect()).unwrap_or_default();
+        let mut names: Vec<String> = s["tally"].as_object().map_or_default(|t| t.keys().cloned().collect());
         for mv in s["multiviews"].as_array().into_iter().flatten() {
             for b in mv["boxes"].as_array().into_iter().flatten() {
                 if let Some(src) = b["source"].as_str().filter(|x| b["kind"] == "source" && !x.is_empty()) {
@@ -462,7 +462,7 @@ impl Service {
             .map(|s| json!({"key": format!("src:{}", s["name"].as_str().unwrap_or("")), "kind": "video", "direction": "source",
                             "gear_name": if s["source"].as_str().is_some_and(|x| !x.is_empty()) { s["source"].clone() } else { s["name"].clone() }}))
             .collect();
-        found.extend(self.tests.names().into_iter().chain(self.pages.names()).chain(self.foreign.lock().map(|f| f.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()).map(|n| json!({"key": format!("out:{n}"), "kind": "video", "direction": "destination", "gear_name": n})));
+        found.extend(self.tests.names().into_iter().chain(self.pages.names()).chain(self.foreign.lock().map_or_default(|f| f.keys().cloned().collect::<Vec<_>>())).map(|n| json!({"key": format!("out:{n}"), "kind": "video", "direction": "destination", "gear_name": n})));
         found.extend(self.settings()["router_outputs"].as_array().into_iter().flatten().map(|r| {
             json!({"key": format!("route:{}", r["id"].as_str().unwrap_or("")), "kind": "video", "direction": "destination", "gear_name": router::ndi_name(r["name"].as_str().unwrap_or(""))})
         }));
@@ -498,7 +498,7 @@ impl Service {
             }),
             running: Arc::new(move || w4.upgrade().is_some_and(|s| s.running())),
             report: Arc::new(move || {
-                let w = w5.clone();
+                let w = std::sync::Weak::clone(&w5);
                 Box::pin(async move {
                     if let Some(s) = w.upgrade() {
                         s.report_channels().await;
@@ -591,7 +591,7 @@ impl Service {
     fn senders(&self) -> Vec<String> {
         let mut v = self.pages.names();
         v.extend(self.tests.names());
-        v.extend(self.foreign.lock().map(|f| f.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
+        v.extend(self.foreign.lock().map_or_default(|f| f.keys().cloned().collect::<Vec<_>>()));
         v.sort();
         v
     }
@@ -645,7 +645,7 @@ impl Service {
     /// What the board widgets of NDI show now.
     pub fn board_data(&self, items: &[Value]) -> Value {
         let sources = if self.running() { self.sources() } else { Vec::new() };
-        let cameras = self.host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map(|t| t.0.cameras()).unwrap_or_default();
+        let cameras = self.host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map_or_default(|t| t.0.cameras());
         crate::widgets::data(items, &sources, &self.settings()["tally"], &cameras)
     }
 
@@ -742,7 +742,7 @@ impl Service {
         let s = self.settings();
         self.scanning.store(true, Ordering::SeqCst);
         self.bump();
-        let strings = |k: &str| -> Vec<String> { s[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
+        let strings = |k: &str| -> Vec<String> { s[k].as_array().map_or_default(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()) };
         let (extra, groups, servers) = (strings("extra_ips"), strings("groups"), strings("servers"));
         let mdns = s["mdns"].as_bool().unwrap_or(true);
         let mut found = if mdns { discovery::visible(discovery::scan(&self.net, 2.5, &extra).await, &groups) } else { Vec::new() };
@@ -817,13 +817,13 @@ impl Service {
 
     pub fn snapshot(&self) -> Value {
         let available = relay_ndi::api().is_ok();
-        let error = self.error.lock().map(|e| e.clone()).unwrap_or_default();
+        let error = self.error.lock().map_or_default(|e| e.clone());
         json!({"version": self.changes.version(), "available": available, "error": if error.is_empty() && !available { NO_RUNTIME.to_owned() } else { error },
-               "running": self.running(), "scanning": self.scanning.load(Ordering::SeqCst), "last_scan": self.last_scan.lock().map(|l| *l).unwrap_or(0.0),
-               "sources": self.sources(), "settings": self.settings(), "servers": self.servers.lock().map(|s| s.clone()).unwrap_or_default(),
+               "running": self.running(), "scanning": self.scanning.load(Ordering::SeqCst), "last_scan": self.last_scan.lock().map_or(0.0, |l| *l),
+               "sources": self.sources(), "settings": self.settings(), "servers": self.servers.lock().map_or_default(|s| s.clone()),
                "via_server": self.via_server.load(Ordering::SeqCst), "watch": self.watch.snapshot(&self.settings()["watch"], &self.auto_names()),
                "schedules": self.named_schedules(), "outputs": self.senders(), "pages": self.pages.status(), "tests": self.tests.status(), "pages_error": crate::render::available(),
-               "bridge": crate::bridge::view(self.settings()["bridge"].as_array().map_or(&[], Vec::as_slice), &self.bridge_status.lock().map(|b| b.clone()).unwrap_or_default()),
+               "bridge": crate::bridge::view(self.settings()["bridge"].as_array().map_or(&[], Vec::as_slice), &self.bridge_status.lock().map_or_default(|b| b.clone())),
                "restart_needed": self.restart_needed()})
     }
 
@@ -848,7 +848,7 @@ impl Service {
             return NOT_RUNNING;
         }
         let src = self.sources();
-        let down = self.servers.lock().map(|s| s.iter().any(|x| x["reachable"] == false)).unwrap_or(false);
+        let down = self.servers.lock().is_ok_and(|s| s.iter().any(|x| x["reachable"] == false));
         if down {
             return Health::new(HealthState::Warn, "A discovery server is not answering");
         }

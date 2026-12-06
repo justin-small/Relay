@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Network page, the gear registry and Connections over HTTP (#767), on a real relay.db with the app's migrations and a
 //! real config.json, through the routers the server serves. The one module is played by the test: what it reports is fixed.
 

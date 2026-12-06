@@ -94,7 +94,7 @@ impl Lockout {
     }
 
     fn locked_key(&self, key: &str, max: u32, at: Instant) -> Option<Duration> {
-        let mut fails = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fails = self.fails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let &(count, last) = fails.get(key)?;
         if count < max {
             return None;
@@ -105,7 +105,7 @@ impl Lockout {
             self.save(&fails);
             return None;
         }
-        Some(LOCKOUT - used)
+        Some(LOCKOUT.saturating_sub(used))
     }
 
     /// Count one failed attempt against an account; true when this one locked it.
@@ -116,13 +116,13 @@ impl Lockout {
     /// Who is locked now: `(key, time left)`, an address or `user:<name>`.
     pub fn active(&self) -> Vec<(String, Duration)> {
         let now = Instant::now();
-        let fails = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let fails = self.fails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out: Vec<(String, Duration)> = fails
             .iter()
             .filter_map(|(k, &(count, last))| {
                 let max = if k.starts_with("user:") { ACCOUNT_MAX_FAILS } else { MAX_FAILS };
                 let used = now.saturating_duration_since(last);
-                (count >= max && used < LOCKOUT).then(|| (k.clone(), LOCKOUT - used))
+                (count >= max && used < LOCKOUT).then(|| (k.clone(), LOCKOUT.saturating_sub(used)))
             })
             .collect();
         out.sort();
@@ -140,7 +140,7 @@ impl Lockout {
     }
 
     fn failed_key(&self, ip: &str, max: u32, at: Instant) -> bool {
-        let mut fails = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fails = self.fails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if fails.len() >= KEEP_AT_MOST {
             fails.retain(|_, (_, last)| at.saturating_duration_since(*last) < LOCKOUT);
         }
@@ -157,7 +157,7 @@ impl Lockout {
 
     /// A successful sign-in clears the address's count.
     pub fn clear(&self, ip: &str) {
-        let mut fails = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fails = self.fails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if fails.remove(ip).is_some() {
             self.save(&fails);
         }

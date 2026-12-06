@@ -28,7 +28,7 @@ struct Jitter(u64);
 
 impl Jitter {
     fn between(&mut self, lo: f64, hi: f64) -> Duration {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         let unit = ((self.0 >> 33) as f64) / f64::from(1u32 << 31);
         Duration::from_secs_f64(lo + (hi - lo) * unit)
     }

@@ -240,7 +240,7 @@ impl Follower {
         let ids: Vec<String> = stored["service_types"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let token = (s(&stored, "app_id"), s(&stored, "secret"));
         let has_token = !token.0.is_empty() && !token.1.is_empty();
-        if !(has_token && !ids.is_empty()) {
+        if !has_token || ids.is_empty() {
             {
                 let mut st = self.st();
                 st.tracks.clear();
@@ -349,7 +349,7 @@ impl Follower {
                 let name = name.as_str().unwrap_or("").to_owned();
                 let zone = Zone::for_name(&name);
                 let mut st = self.st();
-                st.zone = zone.clone();
+                st.zone.clone_from(&zone);
                 if zone.is_none() {
                     // Asked and answered, but not a zone Relay can place: say so once and carry on in Relay's own zone rather than guess silently.
                     tracing::warn!("Planning Center time zone {name:?} is not one Relay knows; using {} for now", self.fallback_zone().name);
@@ -377,9 +377,9 @@ impl Follower {
         let plans = client.call(Op::PlansFrom { st: st.to_owned(), after }).await?;
         let plans: Vec<Value> = plans.as_array().cloned().unwrap_or_default();
         self.upd(st, |t| {
-            t.plans = plans.clone();
+            t.plans.clone_from(&plans);
             t.day = Some(day);
-            t.override_plan = override_plan.clone();
+            t.override_plan.clone_from(&override_plan);
         });
         let by_id = |id: &str| plans.iter().find(|p| p["id"] == id).cloned();
         let current = self.track(st).ok_or_else(|| PcError::new(Kind::Http, "gone"))?;
@@ -400,10 +400,7 @@ impl Follower {
         };
         let chosen_id = chosen.as_ref().map(|c| s(c, "id"));
         if chosen_id != current.plan_id() {
-            match &chosen {
-                Some(c) => tracing::info!("Planning Center, service type {st}: following plan {} ({})", s(c, "id"), if s(c, "dates").is_empty() { "no date".to_owned() } else { s(c, "dates") }),
-                None => tracing::info!("Planning Center, service type {st}: following no plan today"),
-            }
+            if let Some(c) = &chosen { tracing::info!("Planning Center, service type {st}: following plan {} ({})", s(c, "id"), if s(c, "dates").is_empty() { "no date".to_owned() } else { s(c, "dates") }) } else { tracing::info!("Planning Center, service type {st}: following no plan today") }
             self.upd(st, |t| {
                 t.items.clear();
                 t.live = None;
@@ -416,7 +413,7 @@ impl Follower {
                 t.fast = false;
             });
         }
-        self.upd(st, |t| t.plan = chosen.clone());
+        self.upd(st, |t| t.plan.clone_from(&chosen));
         let catalog_due = self.track(st).map_or(0.0, |t| t.catalog_due);
         if now >= catalog_due {
             self.upd(st, |t| t.catalog_due = now + CATALOG_CHECK_S);
@@ -613,7 +610,7 @@ impl Follower {
         }
         let (rev, zone_guessed, rate) = {
             let st = self.st();
-            (st.rev, st.zone.is_none(), st.client.as_ref().map(|c| c.rate()).unwrap_or_default())
+            (st.rev, st.zone.is_none(), st.client.as_ref().map_or_default(|c| c.rate()))
         };
         json!({"rev": rev, "time_zone": self.zone().name, "time_zone_guessed": zone_guessed, "rate": rate.json(), "service_types": types})
     }

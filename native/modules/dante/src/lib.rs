@@ -9,7 +9,6 @@
 //! Renaming a device and the rest of what Dante Controller does stay there.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "dante";
 
@@ -62,7 +61,7 @@ const PAGES: &[AdminPage] = &[AdminPage {
     id: "dante",
     title: "Dante",
     template: "dante.html",
-    icon: r##"<rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/><path d="M5 5h.01M5 11h.01"/>"##,
+    icon: r#"<rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/><path d="M5 5h.01M5 11h.01"/>"#,
     permission: "",
     tab_of: "",
 }];
@@ -170,12 +169,9 @@ impl Module for Dante {
             let Some(c) = self.ctx.get() else { return Ok(()) };
             // History, stars, locks and presets live in relay.db. Without it they stay in memory (history) or are not kept, and the rest still works.
             match host.using::<SqlitePool>(relay_core::screens::DB) {
-                Some(pool) => match migrate(&pool).await {
-                    Ok(()) => c.service.monitor.use_database(Some((*pool).clone())),
-                    Err(_) => {
-                        tracing::warn!("dante: its tables could not be made, so history stays in memory");
-                        c.service.monitor.use_database(None);
-                    }
+                Some(pool) => if let Ok(()) = migrate(&pool).await { c.service.monitor.use_database(Some((*pool).clone())) } else {
+                    tracing::warn!("dante: its tables could not be made, so history stays in memory");
+                    c.service.monitor.use_database(None);
                 },
                 None => c.service.monitor.use_database(None),
             }

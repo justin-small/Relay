@@ -4,7 +4,6 @@
 //!
 
 // axum's `Response` is the error half of every helper here (the answer to send instead): that is the idiom, and each is built once.
-#![allow(clippy::result_large_err)]
 
 pub mod lanescap;
 pub mod routescap;
@@ -116,14 +115,14 @@ async fn guard(api: &Api, conn: Option<axum::Extension<Conn>>, headers: &HeaderM
 
 // ----------------------------------------------------------------------------------------------------------- channels
 async fn channels_view(api: &Api) -> Result<Value, Error> {
-    let mut chans: Vec<Value> = api.channels.listing("").await?.iter().map(|c| c.json()).collect();
+    let mut chans: Vec<Value> = api.channels.listing("").await?.iter().map(relay_audio::channels::Channel::json).collect();
     let routes = api.routing.listing("", None).await?;
     let names = |v: &Value, key: &str| -> Vec<Value> { v[key].as_array().into_iter().flatten().map(|s| s["name"].clone()).collect() };
     for c in &mut chans {
         let me = c["ref"].clone();
         let by_dest = routes.iter().find(|v| v["destination"] == me);
-        c["fed_by"] = json!(by_dest.map(|v| names(v, "sources")).unwrap_or_default());
-        c["asked"] = json!(by_dest.filter(|v| v["state"] == "differs").map(|v| names(v, "wanted")).unwrap_or_default());
+        c["fed_by"] = json!(by_dest.map_or_default(|v| names(v, "sources")));
+        c["asked"] = json!(by_dest.filter(|v| v["state"] == "differs").map_or_default(|v| names(v, "wanted")));
         c["feeds"] = json!(routes.iter().filter(|r| r["sources"].as_array().is_some_and(|s| s.iter().any(|x| x["ref"] == me))).map(|r| r["name"].clone()).collect::<Vec<_>>());
     }
     let slim = |c: &relay_audio::channels::Channel| json!({"id": c.id, "ref": c.reference(), "shown": c.shown, "kind": c.kind, "providers": c.providers});
@@ -499,14 +498,14 @@ pub async fn start(
     }
     let store = Arc::new(ConfigStore(Arc::new(relay_config::Settings::new(config_path))));
     let channels = Channels::new(pool.clone());
-    let routing = Routing::new(channels.clone(), pool);
-    let bus = AudioBus::new(relay_audio::Backing::Cpal, store.clone(), channels.clone(), routing.clone());
-    let metering = Metering::new(bus.clone(), store);
+    let routing = Routing::new(std::sync::Arc::clone(&channels), pool);
+    let bus = AudioBus::new(relay_audio::Backing::Cpal, std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&channels), std::sync::Arc::clone(&routing));
+    let metering = Metering::new(std::sync::Arc::clone(&bus), store);
     bus.start().await;
     metering.start().await;
     bus.report_input_channels().await;
     {
-        let bus = bus.clone();
+        let bus = std::sync::Arc::clone(&bus);
         tokio::spawn(async move {
             shutdown.wait().await;
             metering_stop(&bus);

@@ -1,5 +1,9 @@
 //! A deterministic backend for tests: no devices, no threads, no wall clock.
 //!
+//! A poisoned lock here is a failed test, so it panics rather than recovering.
+//!
+#![allow(clippy::unwrap_used, reason = "a poisoned lock in this test backend fails the test")]
+//!
 //! Devices are described up front (channels, nominal rate, a clock error in ppm, a block size). Time is virtual and
 //! moves only when the test calls `run_until` / `run_blocks`; each open stream's callback fires at the instant its
 //! device's own clock says a block is due, in time order. An output clock 0.3% fast is `error_ppm: 3000.0`: its
@@ -59,7 +63,7 @@ pub mod signal {
     /// A sine of `freq` Hz sampled at `rate` Hz, on every channel.
     pub fn sine(freq: f64, rate: u32, amp: f32) -> Signal {
         Box::new(move |n, f| {
-            let s = (2.0 * std::f64::consts::PI * freq * n as f64 / rate as f64).sin() as f32 * amp;
+            let s = (2.0 * std::f64::consts::PI * freq * n as f64 / f64::from(rate)).sin() as f32 * amp;
             f.fill(s);
         })
     }
@@ -197,7 +201,7 @@ impl FakeBackend {
     }
 
     fn sim(&self) -> MutexGuard<'_, Sim> {
-        self.sim.lock().unwrap_or_else(|e| e.into_inner())
+        self.sim.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn add_input(&self, name: &str, spec: DeviceSpec, signal: Signal) {
@@ -310,7 +314,7 @@ impl Stream for FakeStream {
 
 impl Drop for FakeStream {
     fn drop(&mut self) {
-        let mut sim = self.sim.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sim = self.sim.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         sim.inputs.retain(|s| s.id != self.id);
         sim.outputs.retain(|s| s.id != self.id);
     }
@@ -349,13 +353,13 @@ impl Backend for FakeBackend {
             cb: callback,
             block,
             channels: format.channels,
-            rate_actual: format.rate as f64 * (1.0 + ppm / 1e6),
+            rate_actual: f64::from(format.rate) * (1.0 + ppm / 1e6),
             t0,
             frames_done: 0,
             buf: vec![0.0; block * format.channels],
-            failure: failure.clone(),
+            failure: std::sync::Arc::clone(&failure),
         });
-        Ok(Box::new(FakeStream { sim: self.sim.clone(), id, failure }))
+        Ok(Box::new(FakeStream { sim: std::sync::Arc::clone(&self.sim), id, failure }))
     }
 
     fn output_format(&self, device: Option<&str>, channels: usize) -> Result<DeviceFormat, String> {
@@ -392,12 +396,12 @@ impl Backend for FakeBackend {
             cb: callback,
             block,
             channels: format.channels,
-            rate_actual: format.rate as f64 * (1.0 + ppm / 1e6),
+            rate_actual: f64::from(format.rate) * (1.0 + ppm / 1e6),
             t0,
             frames_done: 0,
             buf: vec![0.0; block * format.channels],
-            failure: failure.clone(),
+            failure: std::sync::Arc::clone(&failure),
         });
-        Ok(Box::new(FakeStream { sim: self.sim.clone(), id, failure }))
+        Ok(Box::new(FakeStream { sim: std::sync::Arc::clone(&self.sim), id, failure }))
     }
 }

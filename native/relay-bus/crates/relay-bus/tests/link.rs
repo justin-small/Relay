@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A link carries a lane of one engine into an input of another, without Python (#605).
 
 mod common;
@@ -14,7 +15,7 @@ const INTAKE: &str = "feed:main";
 fn pair() -> (Arc<FakeBackend>, Arc<Engine>, Arc<Engine>) {
     let fake = FakeBackend::new();
     fake.add_input("mic", DeviceSpec::new(1, 48_000, 480), signal::dc(0.25));
-    let src = Arc::new(Engine::new(fake.clone()));
+    let src = Arc::new(Engine::new(std::sync::Arc::clone(&fake) as _));
     src.apply(&Config { enabled: true, lanes: vec![device_lane(1, "mic", ChannelSel::Index(0))], ..Default::default() }).unwrap();
     let dst = Arc::new(Engine::new(FakeBackend::new()));
     dst.apply(&Config {
@@ -38,7 +39,7 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 #[test]
 fn audio_on_a_source_lane_comes_out_of_the_destination_mix() {
     let (fake, src, dst) = pair();
-    let link = Link::start(src, 1, dst.clone(), INTAKE).unwrap();
+    let link = Link::start(src, 1, std::sync::Arc::clone(&dst), INTAKE).unwrap();
     // The fake input runs on a virtual clock: feed it in 20 ms steps while the link thread carries it.
     let mut heard = Vec::new();
     let mut t = 0.0;
@@ -70,7 +71,7 @@ fn a_destination_with_no_such_input_refuses_and_the_link_counts_it() {
 #[test]
 fn stopping_a_link_releases_its_tap() {
     let (_fake, src, dst) = pair();
-    let mut link = Link::start(src.clone(), 1, dst, INTAKE).unwrap();
+    let mut link = Link::start(std::sync::Arc::clone(&src), 1, dst, INTAKE).unwrap();
     assert_eq!(src.status().taps.len(), 1);
     link.stop();
     assert_eq!(src.status().taps.len(), 0);

@@ -47,7 +47,7 @@ impl CpalBackend {
 // -- devices ----------------------------------------------------------------------------------------------------
 
 fn device_name(d: &cpal::Device) -> String {
-    d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "unknown".into())
+    d.description().map_or_else(|_| "unknown".into(), |x| x.name().to_string())
 }
 
 fn fold(s: &str) -> String {
@@ -67,7 +67,7 @@ fn find_device(device: Option<&str>, input: bool) -> Result<cpal::Device, String
     let hit = devices
         .iter()
         .filter(|d| usable(d))
-        .find(|d| device_name(d) == wanted || d.id().map(|i| i.to_string() == wanted).unwrap_or(false))
+        .find(|d| device_name(d) == wanted || d.id().is_ok_and(|i| i.to_string() == wanted))
         .or_else(|| devices.iter().filter(|d| usable(d)).find(|d| fold(&device_name(d)) == fold(wanted)));
     match hit {
         Some(d) => Ok(d.clone()),
@@ -91,8 +91,8 @@ fn format_rank(f: SampleFormat) -> u8 {
 /// `rate` is `None`, and failing that the highest rate it supports), preferring an exact channel count and f32.
 fn pick_config(dev: &cpal::Device, input: bool, channels: usize, rate: Option<u32>) -> Result<SupportedStreamConfig, String> {
     let default = if input { dev.default_input_config() } else { dev.default_output_config() }.ok();
-    let want_rate = rate.or_else(|| default.as_ref().map(|c| c.sample_rate()));
-    let ranges: Vec<_> = if input { dev.supported_input_configs().map(|i| i.collect()) } else { dev.supported_output_configs().map(|i| i.collect()) }
+    let want_rate = rate.or_else(|| default.as_ref().map(cpal::SupportedStreamConfig::sample_rate));
+    let ranges: Vec<_> = if input { dev.supported_input_configs().map(std::iter::Iterator::collect) } else { dev.supported_output_configs().map(std::iter::Iterator::collect) }
         .map_err(|e| e.to_string())?;
     let mut best: Option<(u8, usize, SupportedStreamConfig)> = None;
     for r in ranges {
@@ -127,7 +127,7 @@ struct CpalStream {
 
 impl Stream for CpalStream {
     fn error(&self) -> Option<String> {
-        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 }
 
@@ -137,7 +137,7 @@ fn error_handler(slot: Arc<Mutex<Option<String>>>, advisories: Arc<AtomicU64>) -
             advisories.fetch_add(1, Relaxed);
         }
         _ => {
-            let mut s = slot.lock().unwrap_or_else(|p| p.into_inner());
+            let mut s = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if s.is_none() {
                 *s = Some(e.to_string());
             }
@@ -222,7 +222,7 @@ impl Backend for CpalBackend {
         let sup = pick_config(&dev, true, format.channels, Some(format.rate))?;
         let cfg = StreamConfig { channels: format.channels as u16, sample_rate: format.rate, buffer_size: cpal::BufferSize::Default };
         let error = Arc::new(Mutex::new(None));
-        let err = error_handler(error.clone(), self.advisories.clone());
+        let err = error_handler(std::sync::Arc::clone(&error), std::sync::Arc::clone(&self.advisories));
         let stream = match sup.sample_format() {
             SampleFormat::F32 => build_input_f32(&dev, cfg, callback, err),
             SampleFormat::I16 => build_input::<i16>(&dev, cfg, callback, err),
@@ -246,7 +246,7 @@ impl Backend for CpalBackend {
         let cfg = StreamConfig { channels: sup.channels(), sample_rate: format.rate, buffer_size: cpal::BufferSize::Default };
         let exact = sup.channels() as usize == format.channels;
         let error = Arc::new(Mutex::new(None));
-        let err = error_handler(error.clone(), self.advisories.clone());
+        let err = error_handler(std::sync::Arc::clone(&error), std::sync::Arc::clone(&self.advisories));
         let want = format.channels;
         let stream = match sup.sample_format() {
             SampleFormat::F32 if exact => build_output_f32(&dev, cfg, callback, err),
@@ -264,7 +264,7 @@ impl Backend for CpalBackend {
 /// Every device name, sorted, and the names of the default input and output: what the polling watcher compares.
 pub(crate) fn list_names() -> (Vec<String>, Option<String>, Option<String>) {
     let host = cpal::default_host();
-    let mut names: Vec<String> = host.devices().map(|d| d.map(|d| device_name(&d)).collect()).unwrap_or_default();
+    let mut names: Vec<String> = host.devices().map_or_default(|d| d.map(|d| device_name(&d)).collect());
     names.sort();
     (names, host.default_input_device().map(|d| device_name(&d)), host.default_output_device().map(|d| device_name(&d)))
 }
@@ -291,8 +291,8 @@ pub fn list_devices() -> Vec<DeviceInfo> {
         .map(|d| {
             let name = device_name(&d);
             let max = |it: Option<Vec<cpal::SupportedStreamConfigRange>>| it.map_or(0, |v| v.iter().map(|r| r.channels() as usize).max().unwrap_or(0));
-            let inputs = if d.supports_input() { max(d.supported_input_configs().ok().map(|i| i.collect())) } else { 0 };
-            let outputs = if d.supports_output() { max(d.supported_output_configs().ok().map(|i| i.collect())) } else { 0 };
+            let inputs = if d.supports_input() { max(d.supported_input_configs().ok().map(std::iter::Iterator::collect)) } else { 0 };
+            let outputs = if d.supports_output() { max(d.supported_output_configs().ok().map(std::iter::Iterator::collect)) } else { 0 };
             let default_rate = d
                 .default_output_config()
                 .ok()

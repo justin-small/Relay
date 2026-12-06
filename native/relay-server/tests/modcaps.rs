@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The directory and the channels as a module sees them (#666): Planning Center's teams and positions read into `directory_items` (the
 //! Python migration 0007) and announced when they change, a missing or renamed one, and the audio channels (migration 0014) a rundown
 //! picks from, with a merged-away ref still working.
@@ -122,7 +123,7 @@ async fn plan_changed_makes_the_directory_read_planning_center() {
 async fn audio_channels_are_listed_and_a_merged_ref_still_works() {
     let (auth, _) = database().await;
     let channels = Channels::new(auth.pool().clone());
-    let list = ChannelList::new(channels.clone());
+    let list = ChannelList::new(std::sync::Arc::clone(&channels));
     list.refresh().await;
     assert!(list.audio().is_empty());
     channels

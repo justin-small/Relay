@@ -16,18 +16,22 @@ static LIVE: AtomicIsize = AtomicIsize::new(0);
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         LIVE.fetch_add(l.size() as isize, Relaxed);
+        // SAFETY: the caller keeps GlobalAlloc's contract for `l`, and it is passed on unchanged.
         unsafe { self.0.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         LIVE.fetch_sub(l.size() as isize, Relaxed);
+        // SAFETY: the caller keeps GlobalAlloc's contract for `p` and `l`, and they are passed on unchanged.
         unsafe { self.0.dealloc(p, l) }
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         LIVE.fetch_add(l.size() as isize, Relaxed);
+        // SAFETY: the caller keeps GlobalAlloc's contract for `l`, and it is passed on unchanged.
         unsafe { self.0.alloc_zeroed(l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         LIVE.fetch_add(n as isize - l.size() as isize, Relaxed);
+        // SAFETY: the caller keeps GlobalAlloc's contract for `p`, `l` and `n`, and they are passed on unchanged.
         unsafe { self.0.realloc(p, l, n) }
     }
 }
@@ -88,17 +92,17 @@ fn config(with_extra: bool) -> Config {
 
 #[test]
 fn heap_stays_flat_over_a_long_run_with_reconfigurations() {
-    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let fake = FakeBackend::new();
     for d in 0..4 {
         let rate = if d % 2 == 1 { 44_100 } else { 48_000 };
-        fake.add_input(&format!("in{d}"), DeviceSpec::new(8, rate, 256), signal::sine(300.0 + d as f64 * 50.0, rate, 0.03));
+        fake.add_input(&format!("in{d}"), DeviceSpec::new(8, rate, 256), signal::sine(300.0 + f64::from(d) * 50.0, rate, 0.03));
     }
     fake.add_output("spk", DeviceSpec::new(2, 48_000, 256));
     for k in 1..=3 {
         fake.add_output(&format!("o{k}"), DeviceSpec::new(8, 48_000, 256));
     }
-    let eng = Engine::new(fake.clone());
+    let eng = Engine::new(std::sync::Arc::clone(&fake) as _);
     let taps: Vec<u64> = (1..=4).map(|l| eng.open_tap(l, TapOptions { rate: Some(24_000), capacity_ms: 4000 }).unwrap()).collect();
 
     let mut t = 0.0;
@@ -141,10 +145,10 @@ fn heap_stays_flat_over_a_long_run_with_reconfigurations() {
 /// code held 96 KB per read and grew by 150 MB a minute.
 #[test]
 fn kept_tap_reads_hold_only_their_samples() {
-    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let fake = FakeBackend::new();
     fake.add_input("in0", DeviceSpec::new(1, 48_000, 256), signal::sine(300.0, 48_000, 0.03));
-    let eng = Engine::new(fake.clone());
+    let eng = Engine::new(std::sync::Arc::clone(&fake) as _);
     eng.apply(&Config {
         enabled: true,
         lanes: vec![LaneSpec { lane: 1, name: "l".into(), source: DEVICE_SOURCE.into(), device: Some("in0".into()), channel: ChannelSel::Index(0) }],

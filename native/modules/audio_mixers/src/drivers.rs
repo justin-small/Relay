@@ -264,7 +264,7 @@ impl Driver {
     }
 
     fn set_error(&self, text: &str) {
-        *lock(&self.error) = text.to_owned();
+        text.clone_into(&mut lock(&self.error));
     }
 
     pub fn connected(&self) -> bool {
@@ -656,12 +656,9 @@ impl Family for AllenHeath {
 async fn ahnet_loop(d: Arc<Driver>) {
     let mut first = true;
     while lock(&d.tx).is_some() {
-        match ahnet_session(&d, first).await {
-            Ok(()) => first = false,
-            Err(()) => {
-                *lock(&d.ahnet_state) = "unreachable".to_owned();
-                tokio::time::sleep(d.tuning.ahnet_retry).await;
-            }
+        if let Ok(()) = ahnet_session(&d, first).await { first = false } else {
+            "unreachable".clone_into(&mut lock(&d.ahnet_state));
+            tokio::time::sleep(d.tuning.ahnet_retry).await;
         }
     }
 }
@@ -688,7 +685,7 @@ async fn ahnet_session(d: &Arc<Driver>, read_scenes: bool) -> Result<(), ()> {
             }
         }
     }
-    *lock(&d.ahnet_state) = "ready".to_owned();
+    "ready".clone_into(&mut lock(&d.ahnet_state));
     for n in 1..=d.mirror.model.count("in") {
         wr.write_all(&ah::ahnet_fader_subscribe(n)).await.map_err(|_| ())?;
         if (n as usize).is_multiple_of(PACE) {
@@ -924,7 +921,7 @@ impl Family for Yamaha {
     }
 
     fn mute(&self, d: &Driver, key: &str, on: bool) -> String {
-        self.set(d, key, "Fader/On", &Val::Int(if on { 0 } else { 1 }))
+        self.set(d, key, "Fader/On", &Val::Int(i64::from(!on)))
     }
 
     fn level(&self, d: &Driver, key: &str, db: f64) -> String {
@@ -1065,7 +1062,7 @@ impl Family for X32 {
     }
 
     fn mute(&self, d: &Driver, key: &str, on: bool) -> String {
-        self.set(d, key, "on", Arg::Int(if on { 0 } else { 1 }))
+        self.set(d, key, "on", Arg::Int(i32::from(!on)))
     }
 
     fn level(&self, d: &Driver, key: &str, db: f64) -> String {
@@ -1234,7 +1231,7 @@ impl Family for Wing {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "a helper that not every test uses")]
 fn unused(_: &Heard) {
     let _ = colour_ok;
 }

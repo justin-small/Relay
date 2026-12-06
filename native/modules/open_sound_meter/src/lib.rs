@@ -7,7 +7,6 @@
 //! (`core.metering`, [`relay_core::caps::MeteringCap`]) and listens through the `open_sound_meter` traffic class's network port.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "open_sound_meter";
 

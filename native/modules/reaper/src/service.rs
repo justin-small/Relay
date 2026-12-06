@@ -53,7 +53,7 @@ impl Service {
             task: Mutex::new(None),
             handle: Mutex::new(None),
             last_presentation: Mutex::new(String::new()),
-            me: me.clone(),
+            me: std::sync::Weak::clone(me),
         })
     }
 
@@ -106,11 +106,11 @@ impl Service {
             return;
         }
         let made: Vec<Arc<Machine>> = self.settings()["machines"].as_array().into_iter().flatten().map(|cfg| Machine::new(self.host.clone(), cfg, self.timing.clone())).collect();
-        *self.machines.write().unwrap_or_else(PoisonError::into_inner) = made.clone();
+        (*self.machines.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&made);
         for m in &made {
             m.start().await;
         }
-        let me = self.me.clone();
+        let me = std::sync::Weak::clone(&self.me);
         let every = self.timing.tick;
         *lock(&self.task) = Some(tokio::spawn(async move {
             loop {

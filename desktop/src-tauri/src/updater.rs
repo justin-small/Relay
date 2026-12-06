@@ -38,7 +38,7 @@ use crate::{backend::Status, settings, tray};
 /// Stable releases only: `releases/latest` skips pre-releases, so `-rc` and `-beta` tags never reach a
 /// stable install. A pre-release install that wants them sets `update_url` to a specific tag's file.
 pub const DEFAULT_URL: &str = "https://relaychurchsystems.com/updates/latest.json";
-const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_hours(24);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
 
 /// What the tray and the panel banner show. `kind` is one of: idle, checking, uptodate, available,
@@ -99,11 +99,11 @@ pub fn resolve_url(raw: &str) -> String {
 pub fn update_url() -> String {
     let from_env = std::env::var("RELAY_UPDATE_URL").ok().filter(|v| !v.trim().is_empty());
     let chosen = from_env.or_else(|| settings::load().update_url.filter(|v| !v.trim().is_empty()));
-    chosen.map(|v| resolve_url(&v)).unwrap_or_else(|| DEFAULT_URL.to_string())
+    chosen.map_or_else(|| DEFAULT_URL.to_string(), |v| resolve_url(&v))
 }
 
 fn set(app: &AppHandle, st: State) {
-    *updates(app).state.lock().unwrap() = st.clone();
+    *updates(app).state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = st.clone();
     if let Some(t) = tray::get(app) {
         t.set_update(&st);
     }
@@ -111,7 +111,7 @@ fn set(app: &AppHandle, st: State) {
 }
 
 pub fn current(app: &AppHandle) -> State {
-    updates(app).state.lock().unwrap().clone()
+    updates(app).state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
 const BANNER_JS: &str = r##"
@@ -203,13 +203,13 @@ pub async fn check(app: &AppHandle, manual: bool) {
     match result {
         Ok(Some(update)) => {
             let mut st = State::of("available");
-            st.version = update.version.clone();
+            st.version.clone_from(&update.version);
             st.notes = update.body.clone().unwrap_or_default();
-            *u.update.lock().unwrap() = Some(update);
+            *u.update.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(update);
             set(app, st);
         }
         Ok(None) => {
-            *u.update.lock().unwrap() = None;
+            *u.update.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             set(app, State::of("uptodate"));
             if manual {
                 notify(app, "Relay is up to date", format!("You have the latest version, {}.", app.package_info().version));
@@ -221,7 +221,7 @@ pub async fn check(app: &AppHandle, manual: bool) {
                 set(app, had);
             } else {
                 let mut st = State::of("failed");
-                st.message = message.clone();
+                st.message.clone_from(&message);
                 set(app, st);
             }
             if manual {
@@ -257,7 +257,7 @@ pub async fn install(app: &AppHandle) {
     if u.busy.swap(true, Ordering::SeqCst) {
         return;
     }
-    let offered = u.update.lock().unwrap().clone();
+    let offered = u.update.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     let Some(update) = offered else {
         u.busy.store(false, Ordering::SeqCst);
         return;
@@ -279,7 +279,7 @@ pub async fn install(app: &AppHandle) {
         .download(
             |chunk, total| {
                 got += chunk as u64;
-                let pct = total.filter(|t| *t > 0).map(|t| (got * 100 / t).min(100) as u8).unwrap_or(0);
+                let pct = total.filter(|t| *t > 0).map_or(0, |t| (got * 100 / t).min(100) as u8);
                 if pct != last {
                     last = pct;
                     let mut s = st.clone();

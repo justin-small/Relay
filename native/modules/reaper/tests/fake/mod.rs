@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A fake REAPER OSC surface on 127.0.0.1 (`tests/test_reaper.py`'s `FakeReaper`): a real UDP socket that answers as REAPER's control surface does, and
 //! a rig that gives the module recording stand-ins for what core offers it (stream status, alert buttons, the audit log, the schedule and Start).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -286,12 +287,12 @@ pub async fn rig_with(timing: Timing) -> Rig {
     let relay_port = free_udp_port();
     let fake = Fake::start(relay_port).await;
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
-    host.provide("core", STREAMS, Arc::new(StreamsCap(Arc::new(Streams(board.clone())))));
-    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(board.clone())))));
-    let (b1, b2) = (board.clone(), board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
+    host.provide("core", STREAMS, Arc::new(StreamsCap(Arc::new(Streams(std::sync::Arc::clone(&board))))));
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(std::sync::Arc::clone(&board))))));
+    let (b1, b2) = (std::sync::Arc::clone(&board), std::sync::Arc::clone(&board));
     host.provide("core", SCHEDULE_OPEN, Arc::new(ScheduleOpenCap(Box::new(move || b1.window.load(Ordering::SeqCst)))));
     host.provide("core", STREAM_RUNNING, Arc::new(StreamRunningCap(Box::new(move || b2.started.load(Ordering::SeqCst)))));
     let module = Arc::new(Reaper::new().with_timing(timing));

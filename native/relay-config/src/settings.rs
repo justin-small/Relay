@@ -128,10 +128,9 @@ fn float_or(v: Option<&Value>, default: f64) -> f64 {
 /// `str(x or "")`, the way Python prints it for the types a config holds.
 fn text_of(v: Option<&Value>) -> String {
     match v {
-        None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(Value::Bool(true)) => "True".to_owned(),
-        Some(Value::Bool(false)) => String::new(),
+        None | Some(Value::Null | Value::Bool(false)) => String::new(),
         Some(Value::Number(n)) => n.to_string(),
         Some(other) => other.to_string(),
     }
@@ -142,7 +141,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 fn number(f: f64) -> Value {
-    serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+    serde_json::Number::from_f64(f).map_or(Value::Null, Value::Number)
 }
 
 /// What `config.py` `_normalise` does on its own (see the module note for what it leaves to the modules).
@@ -176,7 +175,7 @@ pub fn normalise(cfg: &Value) -> Value {
     c.insert("default_font_px".into(), json!(px));
     let lines = int_or(c.get("history_lines"), 40).clamp(1, 500);
     c.insert("history_lines".into(), json!(lines));
-    let captions = c.get("stream_captions").map(truthy).unwrap_or(true);
+    let captions = c.get("stream_captions").is_none_or(truthy);
     c.insert("stream_captions".into(), json!(captions));
     let lane = int_or(c.get("audio_lane"), 1).clamp(1, LANES);
     c.insert("audio_lane".into(), json!(lane));
@@ -202,7 +201,7 @@ pub fn normalise(cfg: &Value) -> Value {
     for gone in ["translation_mode", "translate_model", "vad_mode", "vad_eagerness", "vad_threshold", "vad_prefix_padding_ms", "vad_silence_duration_ms"] {
         rt.remove(gone);
     }
-    rt.insert("gate_silence".into(), json!(rt.get("gate_silence").map(truthy).unwrap_or(true)));
+    rt.insert("gate_silence".into(), json!(rt.get("gate_silence").is_none_or(truthy)));
     let idle = float_or(rt.get("segment_idle_s"), 1.0).clamp(0.2, 10.0);
     rt.insert("segment_idle_s".into(), number(idle));
     let max_idle = float_or(rt.get("segment_max_idle_s"), 10.0).min(60.0).max(idle);
@@ -272,7 +271,7 @@ fn mtime_of(path: &Path) -> Option<SystemTime> {
 impl Settings {
     /// `path` is config.json; the key store lives beside it.
     pub fn new(path: &Path) -> Self {
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dir = path.parent().map_or_default(Path::to_path_buf);
         Self::with_secretbox(path, SecretBox::new(&dir))
     }
 

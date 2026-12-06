@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Alerts and stage messages (the rules of `tests/test_alerts.py`), with a clock the test moves and fakes for the panels.
 
 mod common;
@@ -21,7 +22,7 @@ fn rig() -> Rig {
     let clock = Manual::new();
     let store = Arc::new(MemStore::default());
     let history = Arc::new(MemHistory::default());
-    let alerts = Alerts::new(env.clone(), store.clone(), history.clone(), clock.clone());
+    let alerts = Alerts::new(std::sync::Arc::clone(&env) as _, std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&history) as _, std::sync::Arc::clone(&clock) as _);
     for (n, name) in [(1, "Booth"), (2, "Wedge L"), (3, "Wedge R")] {
         env.names.lock().unwrap().insert(pid(n), name.into());
         env.open.lock().unwrap().push(pid(n));
@@ -202,7 +203,7 @@ fn raise_named_never_cancels() {
     let r = rig();
     r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"name": "Stage", "panels": [pid(1)], "stage": true}]})).unwrap();
     let stages = Arc::new(std::sync::Mutex::new(Vec::<(String, Option<String>)>::new()));
-    let s2 = stages.clone();
+    let s2 = std::sync::Arc::clone(&stages);
     r.alerts.set_on_stage(Some(Box::new(move |id, text| s2.lock().unwrap().push((id.to_owned(), text.map(str::to_owned))))));
     assert_eq!(r.alerts.raise_named("  stage ", "NDI").unwrap(), "Alert Stage raised.");
     r.clock.advance(5.0);
@@ -224,7 +225,7 @@ fn events_out_and_a_listener_that_is_removed() {
     let r = rig();
     r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"name": "A", "panels": [pid(1)]}]})).unwrap();
     let got = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let g = got.clone();
+    let g = std::sync::Arc::clone(&got);
     r.alerts.add_listener("t", Box::new(move |e| g.lock().unwrap().push(e.clone())));
     let id = button(&r, "A")["id"].as_str().unwrap().to_owned();
     r.alerts.press(&id, "Pat", None).unwrap();

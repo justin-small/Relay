@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The rooms service: one room per channel, who may publish in it, tokens, and muting what is open without a lease, against a stand-in LiveKit that checks
 //! every call's signed token.
 

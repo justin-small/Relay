@@ -78,7 +78,7 @@ pub fn build(app: &AppHandle, autostart_on: bool) -> tauri::Result<Tray> {
         .items(&[&status, &sep(app)?, &panel, &browser, &link, &fingerprint, &sep(app)?, &logs, &state, &sep(app)?, &restart, &updates, &autostart, &sep(app)?, &quit])
         .build()?;
 
-    let base = app.default_window_icon().cloned().map(|i| i.to_owned()).expect("app icon");
+    let base = app.default_window_icon().cloned().map(tauri::image::Image::to_owned).expect("app icon");
     let mut builder = TrayIconBuilder::with_id("relay")
         .icon(with_dot(&base, Status::Starting))
         .tooltip("Relay: starting")

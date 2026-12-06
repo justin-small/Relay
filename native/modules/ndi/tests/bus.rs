@@ -176,7 +176,7 @@ fn open_with_sound(d: &Arc<Driver>, s: &Arc<Sources>, source: &str, a: &Audio) {
 fn a_patched_ndi_source_becomes_lanes() {
     let b = bus(json!({"lanes": [{"lane": 3, "source": "ndi", "device": "MIC (Desk)"}, {"lane": 4, "source": "ndi", "device": "mic (desk)"}, {"lane": 1, "source": "portaudio", "device": "x"}], "outputs": []}));
     let s = Arc::new(Sources::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::default())), listen(&s), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     open_with_sound(&d, &s, "MIC (Desk)", &chunk(2, 4));
     assert_eq!(d.input_states().get("ndi:mic (desk)"), Some(&"open"), "two lanes of one source share one input; a sound card is not ours");
     let (id, ch, rate, data) = b.pushed.lock().expect("lock")[0].clone();
@@ -192,7 +192,7 @@ fn a_patched_ndi_source_becomes_lanes() {
 fn a_chunk_with_other_channels_keeps_the_count_the_first_one_set() {
     let b = bus(json!({"lanes": [{"lane": 1, "source": "ndi", "device": "S"}], "outputs": []}));
     let s = Arc::new(Sources::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::default())), listen(&s), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     open_with_sound(&d, &s, "S", &chunk(2, 2));
     deliver(&s, "S", &chunk(1, 2));
     deliver(&s, "S", &chunk(4, 2));
@@ -206,7 +206,7 @@ fn a_chunk_with_other_channels_keeps_the_count_the_first_one_set() {
 fn a_source_that_sends_no_sound_says_so_and_is_tried_again() {
     let b = bus(json!({"lanes": [{"lane": 1, "source": "ndi", "device": "S"}], "outputs": []}));
     let s = Arc::new(Sources::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::default())), listen(&s), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     d.reconcile();
     assert_eq!(input_state(&b, "ndi:s"), "waiting");
     let err = b.status.lock().expect("lock").as_ref().and_then(|x| x.0["ndi:s"]["error"].as_str().map(str::to_owned));
@@ -222,7 +222,7 @@ fn a_source_that_sends_no_sound_says_so_and_is_tried_again() {
 fn an_input_that_goes_quiet_is_lost_then_reconnected() {
     let b = bus(json!({"lanes": [{"lane": 1, "source": "ndi", "device": "S"}], "outputs": []}));
     let s = Arc::new(Sources::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::default())), listen(&s), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     open_with_sound(&d, &s, "S", &chunk(2, 2));
     std::thread::sleep(Duration::from_millis(200)); // allow-sleep: no sound for longer than lost_after
     d.reconcile();
@@ -238,7 +238,7 @@ fn an_input_that_goes_quiet_is_lost_then_reconnected() {
 fn an_unpatched_or_unnamed_input_is_closed_and_a_missing_ndi_says_so() {
     let b = bus(json!({"lanes": [{"lane": 1, "source": "ndi", "device": "  "}], "outputs": []}));
     let s = Arc::new(Sources::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::default())), listen(&s), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     d.reconcile();
     let err = |b: &FakeBus, id: &str| b.status.lock().expect("lock").as_ref().and_then(|x| x.0[id]["error"].as_str().map(str::to_owned));
     assert_eq!(err(&b, "ndi:").as_deref(), Some("Name the NDI source to take sound from."));
@@ -259,7 +259,7 @@ fn an_unpatched_or_unnamed_input_is_closed_and_a_missing_ndi_says_so() {
 fn a_stopped_bus_closes_everything() {
     let b = bus(json!({"lanes": [{"lane": 1, "source": "ndi", "device": "S"}], "outputs": []}));
     let s = Arc::new(Sources::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::default())), listen(&s), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     open_with_sound(&d, &s, "S", &chunk(2, 2));
     b.running.store(false, Ordering::SeqCst);
     d.reconcile();
@@ -277,7 +277,7 @@ fn lanes_routed_to_an_ndi_output_are_sent_as_sound() {
     assert_eq!(sink_name(""), "Relay - Sound");
     let b = bus(out_cfg("Spanish", 2));
     let log = Arc::new(Log::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::clone(&log))), listen(&Arc::default()), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::clone(&log))), listen(&Arc::default()), fast());
     d.reconcile();
     assert_eq!(log.names.lock().expect("lock").as_slice(), [("Relay - Spanish".to_owned(), 2, 48000)], "only the ndi output is ours, at 48 kHz");
     assert_eq!(d.output_ids(), ["o1".to_owned()]);
@@ -295,7 +295,7 @@ fn lanes_routed_to_an_ndi_output_are_sent_as_sound() {
 fn changing_an_output_restarts_it_and_removing_it_closes_it() {
     let b = bus(out_cfg("A", 2));
     let log = Arc::new(Log::default());
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::clone(&log))), listen(&Arc::default()), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::clone(&log))), listen(&Arc::default()), fast());
     d.reconcile();
     d.reconcile();
     assert_eq!(log.names.lock().expect("lock").len(), 1, "the same output keeps running");
@@ -314,7 +314,7 @@ fn an_output_ndi_will_not_create_waits_and_is_tried_again() {
     let b = bus(out_cfg("A", 2));
     let log = Arc::new(Log::default());
     log.refuse.store(true, Ordering::SeqCst);
-    let d = Driver::with_timing(b.clone(), Arc::new(M(Arc::clone(&log))), listen(&Arc::default()), fast());
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::clone(&log))), listen(&Arc::default()), fast());
     d.reconcile();
     let st = b.status.lock().expect("lock").clone().expect("status");
     assert_eq!((st.1["o1"]["state"].clone(), st.1["o1"]["error"].clone()), (json!("waiting"), json!("NDI would not create that sound output.")));

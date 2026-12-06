@@ -4,7 +4,6 @@
 //! (the list shows as pasted, with no live column) and reads other modules only through what they offer: `dante.routing`, `gear.unifi` and `patch.audio_mixers`.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
-#![allow(clippy::result_large_err)]
 
 pub const KEY: &str = "signalmap";
 

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Signage on a real SQLite file made by the module's own migrations, with a fake directory of core screens: what `tests/test_signage.py`,
 //! `test_signage_routes.py` and `test_signage_web.py` check of the Python module, minus the sources other modules provide.
 
@@ -50,7 +51,7 @@ impl ScreenDirectory for Directory {
         Box::pin(async move {
             for (_, _, k) in self.screens.lock().unwrap().iter_mut() {
                 for x in k.iter_mut().filter(|x| x.as_str() == old) {
-                    *x = new.to_owned();
+                    new.clone_into(x);
                 }
             }
             Ok(())
@@ -67,15 +68,15 @@ impl ScreenDirectory for Directory {
     fn rename<'a>(&'a self, id: i64, name: &'a str, _panel_ok: bool) -> BoxFuture<'a, ScreenResult<i64>> {
         Box::pin(async move {
             if let Some(s) = self.screens.lock().unwrap().iter_mut().find(|(i, _, _)| *i == id) {
-                s.1 = name.to_owned();
+                name.clone_into(&mut s.1);
             }
             Ok(id)
         })
     }
-    fn keys<'a>(&'a self, id: i64) -> BoxFuture<'a, ScreenResult<Vec<String>>> {
-        Box::pin(async move { Ok(self.screens.lock().unwrap().iter().find(|(i, _, _)| *i == id).map(|(_, _, k)| k.clone()).unwrap_or_default()) })
+    fn keys(&self, id: i64) -> BoxFuture<'_, ScreenResult<Vec<String>>> {
+        Box::pin(async move { Ok(self.screens.lock().unwrap().iter().find(|(i, _, _)| *i == id).map_or_default(|(_, _, k)| k.clone())) })
     }
-    fn get<'a>(&'a self, id: i64) -> BoxFuture<'a, ScreenResult<Option<Value>>> {
+    fn get(&self, id: i64) -> BoxFuture<'_, ScreenResult<Option<Value>>> {
         Box::pin(async move {
             Ok(self.screens.lock().unwrap().iter().find(|(i, _, _)| *i == id).map(|(i, n, _)| {
                 json!({"id": i, "name": n, "normal_kind": "", "normal_ref": "", "during_kind": "", "during_ref": "", "during_schedule": "", "hold_kind": "", "hold_ref": "", "last_board": ""})
@@ -151,9 +152,9 @@ async fn rig() -> Rig {
         ("timezone".to_owned(), json!("America/New_York")),
         ("schedules".to_owned(), json!([{"id": "svc1", "name": "Sunday services", "enabled": true, "windows": [{"repeat": "weekly", "days": [0], "start_time": "10:00", "stop_time": "12:00"}]}])),
     ]))));
-    let host = Host::new(Shutdown::new()).with_store(settings.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&settings) as _);
     let audit = Arc::new(Open::default());
-    host.set_authorizer(audit.clone());
+    host.set_authorizer(std::sync::Arc::clone(&audit) as _);
     let media = Media::new(&dir, &dir.join("backups"));
     let store = Store::open(pool, Arc::new(Directory::default()), Arc::new(Live::default()), host.clone(), media).await.unwrap();
     let service = Service { store, app_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app") };
@@ -578,7 +579,7 @@ async fn a_screens_address_shows_the_port_that_was_opened() {
 #[tokio::test]
 async fn while_signage_is_on_each_screen_is_offered_as_a_page_and_its_schedules_and_widgets_are() {
     let r = rig().await;
-    let host = Host::new(Shutdown::new()).with_store(r.settings.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&r.settings) as _);
     let pool = SqlitePoolOptions::new().connect_with(SqliteConnectOptions::new().filename(r.dir.join("on.db")).create_if_missing(true)).await.unwrap();
     host.provide("core", DB, Arc::new(pool));
     host.provide("core", SCREENS, Arc::new(ScreensCap(Arc::new(Directory::default()))));
@@ -592,7 +593,7 @@ async fn while_signage_is_on_each_screen_is_offered_as_a_page_and_its_schedules_
     let r2 = module.routes();
     let mut req = Request::builder().method(Method::POST).uri("/api/admin/signage/screens").header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({"name": "Lobby", "slug": "lobby"}).to_string())).unwrap();
     req.extensions_mut().insert("127.0.0.1:1".parse::<SocketAddr>().unwrap());
-    host.set_authorizer(r.audit.clone());
+    host.set_authorizer(std::sync::Arc::clone(&r.audit) as _);
     assert_eq!(r2.oneshot(req).await.unwrap().status(), StatusCode::OK);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while pages().is_empty() {

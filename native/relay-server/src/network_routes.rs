@@ -2,7 +2,6 @@
 //! `audio`), on `relay_show::gear` and `relay_show::netmap`. A module's devices, connectors and channels are asked for by name
 //! (`gear.<id>`).
 
-#![allow(clippy::result_large_err)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -180,17 +179,14 @@ impl Ctx {
             // cannot be gear leaves the group unrecorded, so what its channels already point at is kept.
             let gid = match group["key"].as_str() {
                 None => None,
-                Some(key) => match known.get(key) {
-                    Some(id) => Some(*id),
-                    None => {
-                        let mut keys = vec![key.to_owned()];
-                        keys.extend(netmap::clean_device(&group["device"]).iter().flat_map(netmap::device_keys));
-                        let text = |k: &str| group[k].as_str().unwrap_or("");
-                        match self.n.gear.adopt(&keys, text("name"), text("kind"), text("model"), true).await {
-                            Ok(g) => Some(g.id),
-                            Err(Error::Refused(_)) => continue,
-                            Err(e) => return Err(e),
-                        }
+                Some(key) => if let Some(id) = known.get(key) { Some(*id) } else {
+                    let mut keys = vec![key.to_owned()];
+                    keys.extend(netmap::clean_device(&group["device"]).iter().flat_map(netmap::device_keys));
+                    let text = |k: &str| group[k].as_str().unwrap_or("");
+                    match self.n.gear.adopt(&keys, text("name"), text("kind"), text("model"), true).await {
+                        Ok(g) => Some(g.id),
+                        Err(Error::Refused(_)) => continue,
+                        Err(e) => return Err(e),
                     }
                 },
             };
@@ -366,12 +362,9 @@ impl Ctx {
     async fn write_racks(&self, places: &[netmap::Place]) -> Result<(), Error> {
         let mut keep = Vec::new();
         for (position, p) in places.iter().enumerate() {
-            let rack = match self.n.gear.rack_by_name(&p.name).await? {
-                Some(id) => id,
-                None => {
-                    let place = self.n.places.place_add(&p.name).await?;
-                    self.n.gear.rack_add(place["id"].as_i64().unwrap_or(0), &p.name).await?
-                }
+            let rack = if let Some(id) = self.n.gear.rack_by_name(&p.name).await? { id } else {
+                let place = self.n.places.place_add(&p.name).await?;
+                self.n.gear.rack_add(place["id"].as_i64().unwrap_or(0), &p.name).await?
             };
             keep.push(rack);
             self.n.gear.rack_set_position(rack, position as i64).await?;
@@ -391,7 +384,7 @@ impl Ctx {
 
     /// Names, notes and closets saved in config before gear and ports move onto them, once.
     async fn import_legacy(&self) -> Result<(), Error> {
-        let old = self.n.settings.get().ok().map(|v| v["network_map"].clone()).unwrap_or_default();
+        let old = self.n.settings.get().ok().map_or_default(|v| v["network_map"].clone());
         let names = netmap::clean_labels(&old["names"], netmap::NAME_MAX, true);
         let notes = netmap::clean_labels(&old["notes"], netmap::NOTE_MAX, false);
         let places = netmap::clean_places(&old["places"]);
@@ -560,7 +553,7 @@ impl Ctx {
         for key in keys {
             let now = ports.iter().find(|p| p.id == key);
             let row = stored.iter().find(|r| r.key == key);
-            let mut base = now.map(|p| port_json(p, &known)).unwrap_or_else(|| json!({"id": key, "name": "", "friendly_name": row.map_or("", |r| r.gear_name.as_str()), "kind": "other", "ipv4": [], "up": null, "mac": null}));
+            let mut base = now.map_or_else(|| json!({"id": key, "name": "", "friendly_name": row.map_or("", |r| r.gear_name.as_str()), "kind": "other", "ipv4": [], "up": null, "mac": null}), |p| port_json(p, &known));
             let id = row.map_or_else(|| key.clone(), |r| gear::port_ref(r.id));
             by_key.insert(key.clone(), id.clone());
             base["id"] = json!(id);
@@ -813,7 +806,7 @@ async fn labels(State(ctx): St, conn: Peer, req: Request) -> Response {
             }
         }
         for (k, v) in notes.iter().filter(|(k, _)| netmap::valid_id(k)) {
-            let text: String = v.as_str().map(|s| s.trim().chars().take(netmap::NOTE_MAX).collect()).unwrap_or_default();
+            let text: String = v.as_str().map_or_default(|s| s.trim().chars().take(netmap::NOTE_MAX).collect());
             if k.contains('#') {
                 if let Some(p) = ctx.port_for(k).await? {
                     ctx.n.gear.port_set_note(p, &text).await?;

@@ -83,7 +83,7 @@ impl VapidKey {
     /// The Authorization value (RFC 8292): a short-lived ES256 token naming the push service.
     pub fn header(&self, endpoint: &str, now: u64) -> Option<String> {
         let u = url::Url::parse(endpoint).ok()?;
-        let aud = format!("{}://{}", u.scheme(), u.host_str()?.to_owned() + &u.port().map(|p| format!(":{p}")).unwrap_or_default());
+        let aud = format!("{}://{}", u.scheme(), u.host_str()?.to_owned() + &u.port().map_or_default(|p| format!(":{p}")));
         let head = b64e(br#"{"typ":"JWT","alg":"ES256"}"#);
         let claims = serde_json::json!({"aud": aud, "exp": now + 12 * 3600, "sub": SUBJECT});
         let body = b64e(claims.to_string().as_bytes());
@@ -202,7 +202,7 @@ async fn post(net: &Net, endpoint: &str, headers: Vec<(&'static str, String)>, b
     let stream = tls().connect(name, tcp).await.map_err(|_| "tls".to_owned())?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|_| "http".to_owned())?;
     tokio::spawn(conn);
-    let mut req = hyper::Request::post(u.path().to_owned() + &u.query().map(|q| format!("?{q}")).unwrap_or_default()).header("host", host);
+    let mut req = hyper::Request::post(u.path().to_owned() + &u.query().map_or_default(|q| format!("?{q}"))).header("host", host);
     for (k, v) in headers {
         req = req.header(k, v);
     }

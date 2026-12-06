@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What Planning Center announces and hears (#666): `plan.changed` when the followed plans change, the offered service feeds when one is
 //! followed or dropped (the panels' pickers), and a rename in the directory rewriting the names saved in the rundown.
 
@@ -32,7 +33,7 @@ impl SettingsStore for Store {
 fn rig(saved: &Value) -> (PlanningCenter, Host, Arc<Store>) {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
     store.replace("planning_center", &relay_module_planning_center::settings::clean_stored(saved)).unwrap();
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     // No client: nothing is fetched, the follower is driven by hand.
     let maker: MakeClient = Arc::new(|_| None::<Arc<dyn Services>>);
     let module = PlanningCenter::with_client(maker);
@@ -86,7 +87,7 @@ async fn a_rename_in_planning_center_rewrites_the_saved_names_while_the_module_i
     let saved = json!({"rundown": {"leader_position_ref": "position:pco:1/2", "leader_position": "Worship Leader"}});
     let (module, host, store) = rig(&saved);
     let names = Arc::new(Names(Mutex::new("Worship Leader".to_owned())));
-    host.provide("core", DIRECTORY, Arc::new(DirectoryCap(names.clone())));
+    host.provide("core", DIRECTORY, Arc::new(DirectoryCap(std::sync::Arc::clone(&names) as _)));
     let leader = || store.read("planning_center").unwrap()["rundown"]["leader_position"].as_str().unwrap().to_owned();
     module.start(host.clone(), json!({})).await.unwrap();
 

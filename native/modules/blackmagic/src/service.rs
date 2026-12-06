@@ -168,7 +168,7 @@ impl Service {
             finder: Mutex::new(None),
             book: Mutex::default(),
             book_gate: tokio::sync::Mutex::new(()),
-            me: me.clone(),
+            me: std::sync::Weak::clone(me),
         })
     }
 
@@ -200,7 +200,7 @@ impl Service {
             probe: Arc::new(move || {
                 let (net, host) = (n2.clone(), host.clone());
                 Box::pin(async move {
-                    let ports = host.using::<InterfacesCap>(INTERFACES).map(|i| (i.0)()).unwrap_or_default();
+                    let ports = host.using::<InterfacesCap>(INTERFACES).map_or_default(|i| (i.0)());
                     let targets = crate::discovery::probe_targets(&net, &ports);
                     crate::discovery::probe(&net, &targets, atem::PORT, 1.5).await
                 })
@@ -333,7 +333,7 @@ impl Service {
     /// A Videohub's presets as the page lists them.
     fn presets(&self, cfg: &Value) -> Vec<Value> {
         if let Some(book) = self.book().filter(|b| b.presets_here) {
-            return book.devices.get(cfg["id"].as_str().unwrap_or("")).map(|h| h.presets.clone()).unwrap_or_default();
+            return book.devices.get(cfg["id"].as_str().unwrap_or("")).map_or_default(|h| h.presets.clone());
         }
         cfg["presets"].as_array().into_iter().flatten().map(|p| json!({"id": p["id"], "name": p["name"]})).collect()
     }
@@ -425,12 +425,12 @@ impl Service {
         *lock(&self.running) = true;
         self.reload().await;
         if let Some(routes) = self.routes_cap() {
-            routes.register(KEY, Arc::new(HubRoutes(self.me.clone())));
+            routes.register(KEY, Arc::new(HubRoutes(std::sync::Weak::clone(&self.me))));
         }
         self.open_all();
         let mut channel_watch = lock(&self.channel_watch);
         if channel_watch.is_none() {
-            let me = self.me.clone();
+            let me = std::sync::Weak::clone(&self.me);
             let poll = self.timing.channel_poll;
             *channel_watch = Some(tokio::spawn(async move {
                 loop {
@@ -445,7 +445,7 @@ impl Service {
         drop(channel_watch);
         let mut watch = lock(&self.watch);
         if watch.is_none() {
-            let me = self.me.clone();
+            let me = std::sync::Weak::clone(&self.me);
             let poll = self.timing.refind_poll;
             *watch = Some(tokio::spawn(async move {
                 loop {
@@ -477,7 +477,7 @@ impl Service {
     }
 
     fn on_change(&self) -> OnChange {
-        let me = self.me.clone();
+        let me = std::sync::Weak::clone(&self.me);
         Arc::new(move || {
             if let Some(s) = me.upgrade() {
                 s.publish();
@@ -625,7 +625,7 @@ impl Service {
                 if let Some(hit) = hit.filter(|h| h["address"] != json!("") && h["address"] != host) {
                     let addr = hit["address"].as_str().unwrap_or("").to_owned();
                     tracing::info!("Blackmagic {} moved from {} to {addr}", item["name"], host);
-                    moved.push((id.clone(), format!("Found again at {addr} (it was at {}).", host.as_str().unwrap_or(""))));
+                    moved.push((id, format!("Found again at {addr} (it was at {}).", host.as_str().unwrap_or(""))));
                     item["host"] = json!(addr);
                     changed = true;
                 }
@@ -670,8 +670,8 @@ impl Service {
         let mut out = cfg.clone();
         out["configured"] = json!(cfg["host"] != json!(""));
         out["connected"] = json!(false);
-        out["error"] = json!(dev.as_ref().and_then(|d| d.client.as_ref()).map(Client::error).unwrap_or_default());
-        out["refound"] = json!(dev.as_ref().map(|d| lock(&d.refound).clone()).unwrap_or_default());
+        out["error"] = json!(dev.as_ref().and_then(|d| d.client.as_ref()).map_or_default(Client::error));
+        out["refound"] = json!(dev.as_ref().map_or_default(|d| lock(&d.refound).clone()));
         out["product"] = json!("");
         match kind {
             "atem" => {

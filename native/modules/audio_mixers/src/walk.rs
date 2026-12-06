@@ -79,6 +79,6 @@ pub fn steps(audio: &Value, devices: &[Value], here: &BTreeSet<String>, desks: &
 /// What `nosound.audio_mixers` runs: the walk's input, the Dante module's devices (when it is on) and this computer's addresses.
 pub fn run(host: &Host, service: &Service, audio: &Value) -> Vec<Value> {
     let Some(devices) = host.using::<DeviceList>(DANTE_ROUTING) else { return Vec::new() };
-    let here: BTreeSet<String> = host.using::<InterfacesCap>(INTERFACES).map(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect()).unwrap_or_default();
+    let here: BTreeSet<String> = host.using::<InterfacesCap>(INTERFACES).map_or_default(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect());
     steps(audio, &(devices.0)(), &here, &service.desks())
 }

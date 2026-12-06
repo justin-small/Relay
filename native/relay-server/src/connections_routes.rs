@@ -2,7 +2,6 @@
 //! sets up once; the transports are `relay_links`. An MQTT password is sealed at rest and never sent to a browser. No module
 //! opens a saved connection yet (in Python either), so a connection has no live handle and its `state` is null.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 use std::time::Duration;

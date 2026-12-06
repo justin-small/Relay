@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The audio bus, routes, channels and meter routes (#657) over HTTP, on a real database, a real config.json and the engine's fake
 //! sound card: what `tests/test_audiobus.py`, `test_routing.py`, `test_channels.py` and `test_metering.py` check of the Python routes,
 //! driven through the router the server serves.
@@ -62,11 +63,11 @@ async fn site(tag: &str) -> Site {
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));
     let store = Arc::new(ConfigStore(Arc::new(relay_config::Settings::new(&dir.join("config.json")))));
     let channels = Channels::new(pool.clone());
-    let routing = Routing::new(channels.clone(), pool);
-    let bus = AudioBus::new(Backing::fake(), store.clone(), channels.clone(), routing.clone());
-    let metering = Metering::new(bus.clone(), store);
-    let api = Arc::new(AudioApi { acc: acc.clone(), bus, routing, channels, metering });
-    let router = routes(api.clone());
+    let routing = Routing::new(std::sync::Arc::clone(&channels), pool);
+    let bus = AudioBus::new(Backing::fake(), std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&channels), std::sync::Arc::clone(&routing));
+    let metering = Metering::new(std::sync::Arc::clone(&bus), store);
+    let api = Arc::new(AudioApi { acc, bus, routing, channels, metering });
+    let router = routes(std::sync::Arc::clone(&api));
     Site { dir, auth, api, router }
 }
 
@@ -149,7 +150,7 @@ async fn every_route_needs_a_signed_in_user_with_the_permission() {
     let r = s.post("/api/admin/audiobus", &member, fake_setup()).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
     assert_eq!(r.json()["detail"], "Not allowed");
-    assert!(s.get("/api/admin/network/channels", &member).await.status == StatusCode::FORBIDDEN);
+    assert_eq!(s.get("/api/admin/network/channels", &member).await.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

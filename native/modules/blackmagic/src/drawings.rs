@@ -42,7 +42,7 @@ fn obj(v: Value) -> Map<String, Value> {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // a drawing's button, as the Python helper took them
+#[allow(clippy::too_many_arguments, reason = "a drawing's button, as the Python helper took them")]
 fn btn(id: &str, x: f64, y: f64, w: f64, h: f64, label: &str, act: Option<&str>, extra: Value) -> Value {
     merge(obj(json!({"t": "btn", "id": id, "x": x, "y": y, "w": w, "h": h, "label": label, "act": act})), extra)
 }
@@ -100,7 +100,7 @@ fn macro_extra(mac: Option<&Value>, none_text: &str) -> Value {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // where the row sits and what each button looks like
+#[allow(clippy::too_many_arguments, reason = "where the row sits and what each button looks like")]
 fn macro_buttons(items: &mut Vec<Value>, v: &View, x0: f64, y: f64, step: f64, w: f64, h: f64, count: usize) {
     for m in 0..count {
         let mac = v.macros.get(m);

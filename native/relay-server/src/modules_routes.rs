@@ -1,7 +1,6 @@
 //! The Modules page's list and switch (#767): `GET /api/admin/modules` and `POST /api/admin/modules/{mid}`. The test route is the
 //! registry's own.
 
-#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 

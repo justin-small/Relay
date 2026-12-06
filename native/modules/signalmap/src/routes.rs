@@ -51,7 +51,7 @@ impl Ctx {
 
     /// Desks whose show-file patch the sound desk module holds (empty while it is off).
     fn desks(&self) -> Vec<Value> {
-        self.host.using::<PatchList>(&format!("{PATCH_PREFIX}{AUDIO_MIXERS}")).map(|p| (p.0)()).unwrap_or_default()
+        self.host.using::<PatchList>(&format!("{PATCH_PREFIX}{AUDIO_MIXERS}")).map_or_default(|p| (p.0)())
     }
 
     fn unifi(&self) -> Option<Vec<Value>> {
@@ -71,7 +71,7 @@ impl Ctx {
         let devices = self.live();
         let unifi = self.unifi();
         let net = patch::switch_ports(devices.as_deref().unwrap_or(&[]), unifi.as_deref());
-        let local: BTreeSet<String> = self.host.using::<InterfacesCap>(INTERFACES).map(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect()).unwrap_or_default();
+        let local: BTreeSet<String> = self.host.using::<InterfacesCap>(INTERFACES).map_or_default(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect());
         let mut out = json!({
             "saved": saved.as_ref().map_or(Value::Null, |s| json!({"at": s.0, "by": s.1, "text": s.2})),
             "problems": problems,
@@ -90,7 +90,7 @@ impl Ctx {
 
     async fn store(&self, parts: &axum::http::request::Parts, raw: &str, count: usize, what: &str) -> Result<(), Response> {
         let Some(pool) = self.pool() else { return Err(Self::unavailable()) };
-        let who = self.host.caller(parts).await.map(|c| c.shown().to_owned()).unwrap_or_default();
+        let who = self.host.caller(parts).await.map_or_default(|c| c.shown().to_owned());
         let wrote = sqlx::query(
             "insert into signalmap_patch (id, saved_at, saved_by, source) values (1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?) \
              on conflict(id) do update set saved_at = excluded.saved_at, saved_by = excluded.saved_by, source = excluded.source",

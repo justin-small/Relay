@@ -156,7 +156,7 @@ impl Cache {
 
     /// The last list read for the room, without asking Planning Center.
     pub fn known(&self, location_id: &str) -> Vec<Value> {
-        self.rooms.lock().unwrap_or_else(PoisonError::into_inner).get(location_id).map(|h| h.1.clone()).unwrap_or_default()
+        self.rooms.lock().unwrap_or_else(PoisonError::into_inner).get(location_id).map_or_default(|h| h.1.clone())
     }
 }
 

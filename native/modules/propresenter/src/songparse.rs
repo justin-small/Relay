@@ -94,7 +94,7 @@ pub fn is_header(line: &str) -> String {
     }
     let t = t.trim_matches(['[', ']', '(', ')', ':']).trim().to_lowercase();
     let cut = t.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-    let (word, num) = if cut < t.len() { (t[..cut].trim().to_owned(), t[cut..].to_owned()) } else { (t.clone(), String::new()) };
+    let (word, num) = if cut < t.len() { (t[..cut].trim().to_owned(), t[cut..].to_owned()) } else { (t, String::new()) };
     if num.len() > 2 {
         return String::new();
     }
@@ -109,7 +109,7 @@ pub fn is_header(line: &str) -> String {
         "Pre-Chorus".to_owned()
     } else {
         let mut c = word.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        c.next().map_or_default(|f| f.to_uppercase().collect::<String>() + c.as_str())
     };
     if num.is_empty() {
         base
@@ -224,6 +224,7 @@ fn chunk(pairs: &[(String, String)], n: i64) -> Vec<Value> {
 /// A pasted lyric sheet as `{sections: [{name, slides: [{text, translation}]}], arrangement: [names], warnings: [...]}`. `lines` is how many lines go on a
 /// slide (0: no limit); a blank line ends a slide when `blank_splits`; a line that is just a section name starts a section when `headers`; a line starting
 /// with `/` is the translation of the line above it when `translation`; a row of chord names above a lyric line goes into the lyric as `[G]` when `chords`.
+#[allow(clippy::fn_params_excessive_bools, reason = "each flag is one switch of the lyric parser, and the routes set them by name")]
 pub fn parse_text(text: &str, lines: i64, blank_splits: bool, headers: bool, translation: bool, chords: bool) -> Result<Value, ParseError> {
     if text.trim().is_empty() {
         return err("Paste some lyrics first.");
@@ -465,7 +466,7 @@ pub fn resplit(sections: &[Value], lines: i64) -> Vec<Value> {
             }
             let text = sl["text"].as_str().unwrap_or("");
             let l: Vec<&str> = text.split('\n').collect();
-            let t: Vec<&str> = sl["translation"].as_str().filter(|t| !t.is_empty()).map(|t| t.split('\n').collect()).unwrap_or_default();
+            let t: Vec<&str> = sl["translation"].as_str().filter(|t| !t.is_empty()).map_or_default(|t| t.split('\n').collect());
             for (j, ln) in l.iter().enumerate() {
                 if !ln.trim().is_empty() || l.len() == 1 {
                     pairs.push(((*ln).to_owned(), t.get(j).copied().unwrap_or("").to_owned()));

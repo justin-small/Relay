@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Docker import (#768) on real folders: what tests/test_importdocker.py checks of the Python one.
 
 use std::path::PathBuf;

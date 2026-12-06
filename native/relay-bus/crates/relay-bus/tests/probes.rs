@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Meter probes (issue 604): the sound-level and stream-mix meters read known signals off the bus and give the values
 //! the standards give. The tests drive the fake backend on its virtual clock and call `pump` between steps, so they
 //! are exact and take no wall time; one test runs the hub's own thread.
@@ -22,7 +23,7 @@ fn sine_lr(freq: f64, left: f32, right: f32) -> Signal {
 fn rig2(signal: Signal) -> (Arc<FakeBackend>, Arc<Engine>) {
     let fake = FakeBackend::new();
     fake.add_input("mic", DeviceSpec::new(2, 48_000, 480), signal);
-    let eng = Arc::new(Engine::new(fake.clone()));
+    let eng = Arc::new(Engine::new(std::sync::Arc::clone(&fake) as _));
     eng.apply(&Config {
         enabled: true,
         lanes: vec![device_lane(1, "mic", ChannelSel::Index(0)), device_lane(2, "mic", ChannelSel::Index(1))],
@@ -46,14 +47,14 @@ fn run(fake: &FakeBackend, hub: &ProbeHub, from: f64, seconds: f64) -> f64 {
 fn spl(hub: &ProbeHub, id: u64) -> analysis::spl::SplReading {
     match hub.status(id).unwrap().reading {
         ProbeReading::Spl(r) => r,
-        other => panic!("expected an SPL reading, got {other:?}"),
+        other @ ProbeReading::Loudness(_) => panic!("expected an SPL reading, got {other:?}"),
     }
 }
 
 fn loud(hub: &ProbeHub, id: u64) -> analysis::loudness::LoudnessReading {
     match hub.status(id).unwrap().reading {
         ProbeReading::Loudness(r) => r,
-        other => panic!("expected a loudness reading, got {other:?}"),
+        other @ ProbeReading::Spl(_) => panic!("expected a loudness reading, got {other:?}"),
     }
 }
 
@@ -184,7 +185,7 @@ fn reset_starts_the_programme_over() {
 #[test]
 fn probes_close_cleanly_and_unknown_ids_are_refused() {
     let (fake, eng) = rig2(signal::sine(1000.0, 48_000, 0.5));
-    let hub = ProbeHub::manual(eng.clone());
+    let hub = ProbeHub::manual(std::sync::Arc::clone(&eng));
     let a = hub.open(ProbeSpec::Spl { lane: 1, calibration_db: 110.0 }).unwrap();
     let b = hub.open(ProbeSpec::Spl { lane: 1, calibration_db: 100.0 }).unwrap();
     assert_ne!(a, b, "two meters may read the same lane");

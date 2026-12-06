@@ -60,7 +60,7 @@ impl Http {
     pub async fn request(&self, method: &str, url: &str, headers: &[(String, String)], body: Body) -> Result<(u16, Vec<u8>), Unreachable> {
         let url = Url::parse(url).map_err(|_| Unreachable)?;
         let https = url.scheme() == "https";
-        if !https && !(self.plain && url.scheme() == "http") {
+        if !(https || self.plain && url.scheme() == "http") {
             return Err(Unreachable);
         }
         let host = url.host_str().ok_or(Unreachable)?.trim_start_matches('[').trim_end_matches(']').to_owned();
@@ -93,7 +93,7 @@ impl Http {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
 async fn exchange<S>(io: S, method: &str, authority: &str, target: &str, headers: &[(String, String)], content_type: Option<&str>, has_body: bool, body: Vec<u8>) -> Result<(u16, Vec<u8>), Unreachable>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,

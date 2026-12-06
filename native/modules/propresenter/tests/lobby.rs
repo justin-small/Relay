@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_pclobby.py` checks (#138 stage 7): the lobby rotation's timing, pausing and resuming when the operator puts something else up,
 //! stopping, view-only refusal; the slide images' proxy and cache; the overlay's timer and media-progress arithmetic; and who may see what.
 //! A fake ProPresenter over real sockets whose announcements layer moves when a trigger arrives and which pushes the change; the rotation's clock is the
@@ -69,7 +70,7 @@ impl Bench {
         let ok = until(6.0, || {
             let (on, uuid, cue) = self.r.fake.lock().world();
             f.data("status/layers")["announcements"] == json!(on)
-                && f.announcement().map(|a| a.uuid).unwrap_or_default() == uuid
+                && f.announcement().map_or_default(|a| a.uuid) == uuid
                 && f.announcement_index() == cue.map(|c| i64::try_from(c).unwrap_or(0))
         })
         .await;

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The seam a module uses to bring phones in from outside (#277): the same socket, with that module's hooks. A remote phone is let in only when they say so,
 //! is given no LiveKit token, may send longer messages and its own kinds, and every way it leaves is reported.
 

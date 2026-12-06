@@ -90,7 +90,6 @@ impl Shared {
     /// Start (or set the gain of) one saved feed in a running mixer.
     pub fn start_feed(&self, mix: &MixBus, feed: &Feed) {
         let lane = usize::try_from(feed.lane).unwrap_or(0);
-        #[allow(clippy::cast_possible_truncation)] // -60 to 12
         let added = self.main_engine().is_some_and(|engine| mix.add_feed(feed.channel, &engine, lane, feed.gain_db as f32));
         if !added {
             tracing::warn!("intercom_remote: main lane {} was not added to channel {}", feed.lane, feed.channel);

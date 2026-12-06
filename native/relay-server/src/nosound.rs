@@ -12,7 +12,7 @@ const TITLE_MAX: usize = 60;
 const PREFIX: &str = "nosound.";
 
 fn text(value: &Value, limit: usize) -> String {
-    value.as_str().map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(limit).collect()).unwrap_or_default()
+    value.as_str().map_or_default(|s| s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(limit).collect())
 }
 
 fn step(id: &str, title: &str, state: &str, checked: &str, look: &str) -> Value {
@@ -23,7 +23,7 @@ fn step(id: &str, title: &str, state: &str, checked: &str, look: &str) -> Value 
 
 /// The modules' steps, nearest to Relay first.
 pub fn module_steps(host: Option<&Host>, audio: &Value) -> Vec<Value> {
-    let mut found = host.map(|h| h.using_all::<NoSoundSteps>(PREFIX)).unwrap_or_default();
+    let mut found = host.map_or_default(|h| h.using_all::<NoSoundSteps>(PREFIX));
     found.sort_by_key(|(name, s)| (s.order, name.clone()));
     let mut out = Vec::new();
     for (name, module) in found {

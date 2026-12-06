@@ -131,7 +131,7 @@ impl Machine {
             run: Mutex::new(Run::default()),
             timing,
             task: Mutex::new(None),
-            me: me.clone(),
+            me: std::sync::Weak::clone(me),
         })
     }
 
@@ -164,7 +164,7 @@ impl Machine {
     // -- life ------------------------------------------------------------------------------------------------------------------------
     pub async fn start(&self) {
         if self.cfg().host.is_empty() {
-            lock(&self.run).error = "Set REAPER's address.".to_owned();
+            "Set REAPER's address.".clone_into(&mut lock(&self.run).error);
             return;
         }
         let Some(me) = self.me.upgrade() else { return };
@@ -173,9 +173,9 @@ impl Machine {
     }
 
     fn handler(&self) -> Handler {
-        let me = self.me.clone();
+        let me = std::sync::Weak::clone(&self.me);
         Arc::new(move |msgs: Vec<Message>| {
-            let me = me.clone();
+            let me = std::sync::Weak::clone(&me);
             Box::pin(async move {
                 if let Some(m) = me.upgrade() {
                     m.apply(&msgs, wall()).await;
@@ -364,7 +364,7 @@ impl Machine {
         }
         if st.recording && cfg.silent_s != 0.0 {
             for t in &armed {
-                let since = if t.loud_at != 0.0 { t.loud_at } else { st.record_since.unwrap_or(now) };
+                let since = if t.loud_at == 0.0 { st.record_since.unwrap_or(now) } else { t.loud_at };
                 let quiet = now - since;
                 if quiet >= cfg.silent_s {
                     let who = if t.name.is_empty() { format!("Track {}", t.n) } else { t.name.clone() };

@@ -132,23 +132,20 @@ impl Pool {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         {
             let mut entries = self.entries.lock().ok()?;
-            match entries.get(&key) {
-                Some(e) => e.listeners.lock().ok()?.push(Listener { id, video, audio }),
-                None => {
-                    let entry = Arc::new(Entry {
-                        key: key.clone(),
-                        source: source.to_owned(),
-                        low,
-                        listeners: Mutex::new(vec![Listener { id, video, audio }]),
-                        stop: AtomicBool::new(false),
-                        thread: Mutex::default(),
-                        error: Mutex::default(),
-                    });
-                    let (pool, e2) = (Arc::clone(self), Arc::clone(&entry));
-                    let handle = std::thread::Builder::new().name("relay-ndi-pool".into()).spawn(move || pool.run(&e2)).ok()?;
-                    *entry.thread.lock().ok()? = Some(handle);
-                    entries.insert(key.clone(), entry);
-                }
+            if let Some(e) = entries.get(&key) { e.listeners.lock().ok()?.push(Listener { id, video, audio }) } else {
+                let entry = Arc::new(Entry {
+                    key: key.clone(),
+                    source: source.to_owned(),
+                    low,
+                    listeners: Mutex::new(vec![Listener { id, video, audio }]),
+                    stop: AtomicBool::new(false),
+                    thread: Mutex::default(),
+                    error: Mutex::default(),
+                });
+                let (pool, e2) = (Arc::clone(self), Arc::clone(&entry));
+                let handle = std::thread::Builder::new().name("relay-ndi-pool".into()).spawn(move || pool.run(&e2)).ok()?;
+                *entry.thread.lock().ok()? = Some(handle);
+                entries.insert(key.clone(), entry);
             }
         }
         self.changes.bump();
@@ -191,7 +188,7 @@ impl Pool {
             Err(why) => {
                 tracing::info!("NDI receiver for a source stopped: {why}");
                 if let Ok(mut err) = e.error.lock() {
-                    *err = "Could not receive that source.".to_owned();
+                    "Could not receive that source.".clone_into(&mut err);
                 }
                 return;
             }
@@ -214,7 +211,7 @@ impl Pool {
                     if !e.low {
                         self.note(&e.source, Info { width: v.width, height: v.height, fps: v.fps });
                     }
-                    for cb in e.listeners.lock().map(|l| l.iter().map(|x| Arc::clone(&x.video)).collect::<Vec<_>>()).unwrap_or_default() {
+                    for cb in e.listeners.lock().map_or_default(|l| l.iter().map(|x| Arc::clone(&x.video)).collect::<Vec<_>>()) {
                         cb(&v);
                     }
                 }
@@ -222,7 +219,7 @@ impl Pool {
                     if let Some(an) = &self.analyzer {
                         an.on_audio(&e.key, &e.source, e.low, &a);
                     }
-                    for cb in e.listeners.lock().map(|l| l.iter().filter_map(|x| x.audio.clone()).collect::<Vec<_>>()).unwrap_or_default() {
+                    for cb in e.listeners.lock().map_or_default(|l| l.iter().filter_map(|x| x.audio.clone()).collect::<Vec<_>>()) {
                         cb(&a);
                     }
                 }
@@ -264,7 +261,7 @@ impl Pool {
     }
 
     pub fn close_all(&self) {
-        let all: Vec<Arc<Entry>> = self.entries.lock().map(|mut m| m.drain().map(|(_, e)| e).collect()).unwrap_or_default();
+        let all: Vec<Arc<Entry>> = self.entries.lock().map_or_default(|mut m| m.drain().map(|(_, e)| e).collect());
         for e in &all {
             e.stop.store(true, Ordering::SeqCst);
         }

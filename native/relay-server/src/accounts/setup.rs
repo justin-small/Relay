@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use relay_config::importdocker::{self, Failure};
 use relay_core::Registry;
 
-use super::request::*;
-use super::*;
+use super::request::{Who, form, field, failure, detail, see_other, home_for, set_cookie};
+use super::{json, Arc, State, Accounts, Value, Response, setupcode, Conn, Request, lockout, ConstantTimeEq, Record, MISMATCH, NewUser, Error, Map, ADMIN_COOKIE, Shared, Router, post};
 
 const BAD_TOKEN: &str = "That admin token is not right.";
 const BAD_CODE: &str = "That setup code is not right.";
@@ -104,7 +104,7 @@ impl Accounts {
             Ok(true) => return Accounts::login_page(&acc, &who, ALREADY_SET_UP, 403, "", false, None).await,
             Err(e) => return failure(e),
         }
-        let token = f.get("token").map(String::as_str).unwrap_or("").trim();
+        let token = f.get("token").map_or("", String::as_str).trim();
         let real = acc.admin_token();
         let wrong = if !real.is_empty() {
             (!bool::from(token.as_bytes().ct_eq(real.as_bytes()))).then_some((BAD_TOKEN, "admin token"))
@@ -122,8 +122,8 @@ impl Accounts {
             acc.fail(&who.ip, None).await;
             return acc.setup_page(&who, again(sentence), 401);
         }
-        let password = f.get("password").map(String::as_str).unwrap_or("");
-        if password != f.get("confirm").map(String::as_str).unwrap_or("") {
+        let password = f.get("password").map_or("", String::as_str);
+        if password != f.get("confirm").map_or("", String::as_str) {
             return acc.setup_page(&who, again(MISMATCH), 400);
         }
         let new = NewUser { username: &username, name: &name, role: "owner", password, temporary: false };
@@ -132,7 +132,7 @@ impl Accounts {
             Err(Error::Refused(r)) => return acc.setup_page(&who, again(r.message()), r.status()),
             Err(e) => return failure(e),
         };
-        let api_key: String = f.get("api_key").map(|k| k.trim().chars().take(300).collect()).unwrap_or_default();
+        let api_key: String = f.get("api_key").map_or_default(|k| k.trim().chars().take(300).collect());
         let mut changes = Map::new();
         if !api_key.is_empty() {
             changes.insert("openai_api_key".into(), json!(api_key));

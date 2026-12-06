@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The stream-mix report: the setting, the verdicts, the files and the rows a probe wrote.
 
 use quickcheck::quickcheck;

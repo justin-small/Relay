@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The event streams and websockets (#656) over real sockets: what `tests/test_stream*.py`, `test_streamstatus.py` and the alert and
 //! status checks hold of the Python server, plus 500 held-open viewers as `tools/stress.py sse` does. Each test serves the router on
 //! a loopback port and talks to it with a plain TCP client, so the bytes checked are the bytes a browser would read.
@@ -139,8 +140,8 @@ impl Client {
             let left = wait.checked_sub(started.elapsed()).unwrap_or_default();
             let mut chunk = [0u8; 8192];
             match tokio::time::timeout(left, self.sock.read(&mut chunk)).await {
-                Err(_) => panic!("no event within {wait:?}; have {:?}", String::from_utf8_lossy(&self.buf)),
-                Ok(Ok(0)) | Ok(Err(_)) => return None,
+                Err(e) => panic!("no event within {wait:?} ({e}); have {:?}", String::from_utf8_lossy(&self.buf)),
+                Ok(Ok(0) | Err(_)) => return None,
                 Ok(Ok(n)) => self.buf.extend_from_slice(&chunk[..n]),
             }
         }
@@ -177,7 +178,7 @@ async fn site(name: &str, tune: impl FnOnce(Streams) -> Streams) -> Site {
     let hub = Hub::new();
     let room = Arc::new(Room::default());
     let shutdown = Shutdown::new();
-    let streams = Arc::new(tune(Streams::new(Arc::clone(&hub), room.clone(), settings(&dir), shutdown.clone())));
+    let streams = Arc::new(tune(Streams::new(Arc::clone(&hub), std::sync::Arc::clone(&room) as _, settings(&dir), shutdown.clone())));
     let addr = serve(streams::routes(Arc::clone(&streams))).await;
     Site { addr, hub, streams, room, shutdown, _dir: dir }
 }

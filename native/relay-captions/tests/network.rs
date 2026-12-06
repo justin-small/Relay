@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The real clients against local servers: the chat request over HTTP, and the transcription socket through a WebSocket
 //! handshake with the headers and sub-protocol a gateway reads. (The TLS is rustls with bundled roots, as signage_web's.)
 
@@ -120,7 +121,6 @@ async fn an_unreachable_server_is_a_sentence_not_a_panic() {
 /// A WebSocket server that records the handshake, answers with a transcript delta and a final for the first frame it gets, and echoes
 /// the sub-protocol the client offered first.
 // The handshake callback's error type is the library's, and it is large.
-#[allow(clippy::result_large_err)]
 async fn ws_server() -> (u16, Arc<Mutex<Vec<(String, String)>>>, Arc<Mutex<Vec<Message>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -172,7 +172,7 @@ async fn a_scribe_session_talks_to_a_real_websocket() {
     assert_eq!(*finals.lock().unwrap(), ["Hello."]);
     assert_eq!(session.state(), "connected");
     let seen = headers.lock().unwrap().clone();
-    let protocol = seen.iter().find(|(k, _)| k == "sec-websocket-protocol").map(|(_, v)| v.clone()).unwrap_or_default();
+    let protocol = seen.iter().find(|(k, _)| k == "sec-websocket-protocol").map_or_default(|(_, v)| v.clone());
     assert_eq!(protocol, "ai-gateway-transcription.v1, ai-gateway-auth.sk-gw");
     let got = frames.lock().unwrap().clone();
     let start: Value = serde_json::from_str(got[0].to_text().unwrap()).unwrap();

@@ -70,13 +70,13 @@ pub fn parse_youtube(url: &str) -> Option<Youtube> {
     if !YOUTUBE_HOSTS.contains(&host.as_str()) {
         return None;
     }
-    let query = |key: &str| parts.query_pairs().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| v.into_owned()).unwrap_or_default();
+    let query = |key: &str| parts.query_pairs().find(|(k, v)| k == key && !v.is_empty()).map_or_default(|(_, v)| v.into_owned());
     let path: Vec<&str> = parts.path().split('/').filter(|p| !p.is_empty()).collect();
     let mut video = String::new();
     if host == "youtu.be" && !path.is_empty() {
-        video = path[0].to_owned();
+        path[0].clone_into(&mut video);
     } else if path.len() > 1 && matches!(path[0], "embed" | "shorts" | "live" | "v") {
-        video = path[1].to_owned();
+        path[1].clone_into(&mut video);
     } else if path.first() == Some(&"watch") {
         video = query("v");
     }
@@ -109,7 +109,7 @@ pub fn clean_link(raw: &Value, existing: &HashSet<String>) -> Result<Value, Inva
     if yt.is_none() && host_of(&url).is_some_and(|h| YOUTUBE_HOSTS.contains(&h.as_str())) {
         return Err(Invalid("That YouTube address names no video or playlist."));
     }
-    let mut id = raw.get("id").and_then(Value::as_str).filter(|i| is_id(i)).map(str::to_owned).unwrap_or_default();
+    let mut id = raw.get("id").and_then(Value::as_str).filter(|i| is_id(i)).map_or_default(str::to_owned);
     if id.is_empty() {
         id = random_id();
         while existing.contains(&id) {

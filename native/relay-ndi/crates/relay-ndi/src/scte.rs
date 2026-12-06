@@ -49,7 +49,7 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0);
     for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
-        acc = (acc << 6) | b64(c)? as u32;
+        acc = (acc << 6) | u32::from(b64(c)?);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
@@ -78,7 +78,7 @@ pub fn packets(xml: &str) -> Vec<Packet> {
         let (body, next) = if tag.ends_with('/') {
             ("", close + 1)
         } else {
-            let end = rest[close + 1..].find("</vancPacket>").map(|e| close + 1 + e).unwrap_or(rest.len());
+            let end = rest[close + 1..].find("</vancPacket>").map_or(rest.len(), |e| close + 1 + e);
             (&rest[close + 1..end], (end + 13).min(rest.len()))
         };
         if let (Some(did), Some(sdid)) = (attr(tag, "did"), attr(tag, "sdid")) {
@@ -93,7 +93,7 @@ pub fn packets(xml: &str) -> Vec<Packet> {
 
 fn be(d: &[u8], at: usize, n: usize) -> Option<u32> {
     let s = d.get(at..at + n)?;
-    Some(s.iter().fold(0u32, |a, &b| (a << 8) | b as u32))
+    Some(s.iter().fold(0u32, |a, &b| (a << 8) | u32::from(b)))
 }
 
 fn hms(h: u32, m: u32, s: u32, f: u32) -> String {
@@ -222,7 +222,7 @@ mod tests {
         let op = [2, 1, 2, 3, 4, 0, 7, 0x1F, 0x40, 0x01, 0x2C, 0, 0, 1];
         let c = decode_104(&message(&op, &[2, 10, 30, 5, 12]));
         assert_eq!(c.len(), 1);
-        assert_eq!((c[0].action, c[0].immediate, c[0].event_id, c[0].unique_program_id), ("start", true, 0x01020304, 7));
+        assert_eq!((c[0].action, c[0].immediate, c[0].event_id, c[0].unique_program_id), ("start", true, 0x0102_0304, 7));
         assert_eq!((c[0].pre_roll_ms, c[0].break_tenths, c[0].auto_return), (8000, 300, true));
         assert_eq!((c[0].time_type, c[0].time.as_str()), ("vitc", "10:30:05:12"));
         assert!(c[0].warnings.is_empty());

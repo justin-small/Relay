@@ -16,7 +16,7 @@ pub const SOURCE_LANGUAGE: &str = "source";
 
 /// Whitespace made one space, cut to `limit` characters; `""` when it is not text.
 pub fn text(value: &Value, limit: usize) -> String {
-    value.as_str().map(|s| squeeze(s).chars().take(limit).collect()).unwrap_or_default()
+    value.as_str().map_or_default(|s| squeeze(s).chars().take(limit).collect())
 }
 
 /// An OBS scene or input name as OBS spells it (spaces kept), or `""` when it is not usable.

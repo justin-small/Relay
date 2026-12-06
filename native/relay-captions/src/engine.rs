@@ -144,7 +144,7 @@ struct BackendView {
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn title(s: &str) -> String {
@@ -165,8 +165,7 @@ fn enabled_targets(cfg: &Value) -> Vec<String> {
     let mut out: Vec<String> = cfg
         .get("targets")
         .and_then(Value::as_object)
-        .map(|t| t.iter().filter(|(_, spec)| spec.get("enabled").and_then(Value::as_bool).unwrap_or(false)).map(|(n, _)| n.clone()).collect())
-        .unwrap_or_default();
+        .map_or_default(|t| t.iter().filter(|(_, spec)| spec.get("enabled").and_then(Value::as_bool).unwrap_or(false)).map(|(n, _)| n.clone()).collect());
     out.sort();
     out
 }
@@ -196,7 +195,7 @@ pub struct Captions {
 impl Captions {
     pub fn new(parts: Parts) -> Arc<Self> {
         Arc::new_cyclic(|weak| Self {
-            weak: weak.clone(),
+            weak: std::sync::Weak::clone(weak),
             hub: parts.hub,
             settings: parts.settings,
             capture: parts.capture,
@@ -238,7 +237,7 @@ impl Captions {
     }
 
     fn push_status_later(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let weak = self.weak.clone();
+        let weak = std::sync::Weak::clone(&self.weak);
         Arc::new(move || {
             if let Some(me) = weak.upgrade() {
                 me.push_status();
@@ -293,12 +292,12 @@ impl Captions {
         if !v.attached {
             return Vec::new();
         }
-        v.translator.as_ref().map(Translator::targets).unwrap_or_default()
+        v.translator.as_ref().map_or_default(Translator::targets)
     }
 
     /// The targets that are on now, as the viewers' picker lists them.
     pub fn live_targets(&self) -> Vec<Value> {
-        let state = lock(&self.view).translator.as_ref().map(Translator::state).unwrap_or("idle");
+        let state = lock(&self.view).translator.as_ref().map_or("idle", Translator::state);
         let mut out: Vec<(String, Value)> = self
             .live_names()
             .into_iter()
@@ -331,7 +330,7 @@ impl Captions {
         };
         let live: Vec<String> = self.live_names();
         let backends = lock(&self.backends);
-        let mut targets: Vec<(&String, &Value)> = cfg.get("targets").and_then(Value::as_object).map(|t| t.iter().collect()).unwrap_or_default();
+        let mut targets: Vec<(&String, &Value)> = cfg.get("targets").and_then(Value::as_object).map_or_default(|t| t.iter().collect());
         targets.sort_by(|a, b| a.0.cmp(b.0));
         json!({
             // The show is running: Start was pressed. Captions are one part of it, `captions_running`.

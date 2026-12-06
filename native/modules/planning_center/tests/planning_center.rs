@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! What `tests/test_planningcenter.py` checks of the Python module (save, test, service types, disconnect, the client's headers and rate-limit
 //! handling, that the secret never leaves config.json), against a fake Planning Center on 127.0.0.1 over real sockets, plus the plan rules.
 
@@ -207,9 +208,9 @@ struct Rig {
 async fn rig() -> Rig {
     let (base, world) = fake().await;
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
-    host.set_authorizer(gate.clone());
+    host.set_authorizer(std::sync::Arc::clone(&gate) as _);
     let maker: MakeClient = Arc::new(move |s: &Value| {
         let (id, secret) = (s["app_id"].as_str().unwrap_or(""), s["secret"].as_str().unwrap_or(""));
         (!id.is_empty() && !secret.is_empty()).then(|| Arc::new(Client::new(Net::unrouted(), id, secret).with_base(&base).with_sleeper(Arc::new(|_| Box::pin(async {})))) as Arc<dyn Services>)

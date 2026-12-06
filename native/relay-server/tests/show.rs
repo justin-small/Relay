@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Alerts, stage messages and panels over HTTP (#660), on a real database and a real config.json: what `tests/test_alerts.py` and
 //! `tests/test_panels.py` check of the Python routes, driven through the router the server serves.
 
@@ -63,8 +64,8 @@ async fn site(tag: &str) -> Site {
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));
     let shutdown = relay_core::Shutdown::new();
-    let api = start(pool, acc.clone(), &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
-    Site { dir, auth, router: routes(api.clone()).merge(relay_server::tally::routes(Default::default(), Some(api.clone()))), api, shutdown }
+    let api = start(pool, std::sync::Arc::clone(&acc), &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
+    Site { dir, auth, router: routes(std::sync::Arc::clone(&api)).merge(relay_server::tally::routes(std::sync::Arc::default(),Some(std::sync::Arc::clone(&api)))), api, shutdown }
 }
 
 impl Site {

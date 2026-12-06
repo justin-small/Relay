@@ -114,7 +114,7 @@ impl Registry {
     }
 
     pub fn running(&self, id: &str) -> bool {
-        self.running.lock().map(|r| r.contains(id)).unwrap_or(false)
+        self.running.lock().is_ok_and(|r| r.contains(id))
     }
 
     fn find(&self, id: &str) -> Option<&Arc<dyn Module>> {
@@ -179,7 +179,7 @@ impl Registry {
 
     async fn stop_one(&self, module: &Arc<dyn Module>) {
         let id = module.manifest().id;
-        let was = self.running.lock().map(|mut r| r.remove(id)).unwrap_or(false);
+        let was = self.running.lock().is_ok_and(|mut r| r.remove(id));
         if was {
             module.stop().await;
             tracing::info!(module = id, "module stopped");
@@ -400,12 +400,12 @@ impl Registry {
 
     /// `<module id>/<file>` for each script of a module that is on and has a crew tab the user may use (`crew_scripts`).
     pub fn crew_scripts(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
-        self.crew_files(can, |m| m.crew_scripts())
+        self.crew_files(can, super::module::Module::crew_scripts)
     }
 
     /// The same for stylesheets (`crew_styles`).
     pub fn crew_styles(&self, can: &dyn Fn(&str) -> bool) -> Vec<String> {
-        self.crew_files(can, |m| m.crew_styles())
+        self.crew_files(can, super::module::Module::crew_styles)
     }
 
     fn crew_files(&self, can: &dyn Fn(&str) -> bool, pick: fn(&dyn Module) -> &'static [&'static str]) -> Vec<String> {

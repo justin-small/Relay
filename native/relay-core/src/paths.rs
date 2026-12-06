@@ -52,5 +52,5 @@ pub fn config_path() -> PathBuf {
 
 /// The folder everything mutable lives in: wherever config.json is.
 pub fn state_dir() -> PathBuf {
-    config_path().parent().map(Path::to_path_buf).unwrap_or_default()
+    config_path().parent().map_or_default(Path::to_path_buf)
 }

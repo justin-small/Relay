@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The transports against devices and brokers played by the test, over real sockets (and real TLS for MQTT).
 
 use std::sync::Arc;
@@ -204,7 +205,7 @@ async fn broker<S: AsyncRead + AsyncWrite + Unpin>(mut sock: S, password: String
             mqtt::PINGREQ => mqtt::packet(mqtt::PINGRESP, 0, &[]),
             mqtt::PUBLISH => {
                 let (topic, id, payload) = mqtt::published(p.flags, &p.body).unwrap();
-                let mut out = id.map(|id| mqtt::packet(mqtt::PUBACK, 0, &id.to_be_bytes())).unwrap_or_default();
+                let mut out = id.map_or_default(|id| mqtt::packet(mqtt::PUBACK, 0, &id.to_be_bytes()));
                 out.extend(mqtt::publish_packet(&topic, &payload, 0, false, 0));
                 out
             }

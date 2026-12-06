@@ -177,7 +177,7 @@ impl Track {
     }
 
     fn stats(&self) -> Stats {
-        self.timing.lock().map(|t| t.stats(now())).unwrap_or_default()
+        self.timing.lock().map_or_default(|t| t.stats(now()))
     }
 }
 
@@ -329,7 +329,7 @@ impl Analyzer {
     }
 
     pub fn clear(&self) {
-        let keys: Vec<String> = self.tracks.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        let keys: Vec<String> = self.tracks.lock().map_or_default(|m| m.keys().cloned().collect());
         for k in keys {
             self.drop_key(&k);
         }
@@ -453,7 +453,7 @@ impl Analyzer {
     pub fn audio_alarms(&self, key: &str) -> Vec<&'static str> {
         let Some(t) = self.get(key) else { return Vec::new() };
         let snap = t.meter.lock().ok().and_then(|m| m.snapshot(now()));
-        snap.map(|s| s.alarms.iter().map(|a| a.0).collect()).unwrap_or_default()
+        snap.map_or_default(|s| s.alarms.iter().map(|a| a.0).collect())
     }
 
     pub fn health(&self, key: &str) -> (&'static str, String) {
@@ -490,7 +490,7 @@ impl Analyzer {
             }
         }
         let sync = t.sync.lock().map(|s| s.snapshot()).ok().map(|s| json!({"valid": s.valid, "synthesized": s.synthesized, "offset_ms": s.offset_ms, "state": s.state}));
-        let cues: Vec<Value> = t.cues.lock().map(|q| q.iter().rev().take(50).cloned().collect()).unwrap_or_default();
+        let cues: Vec<Value> = t.cues.lock().map_or_default(|q| q.iter().rev().take(50).cloned().collect());
         let recording = t.recording.lock().ok().and_then(|r| r.clone()).map(|r| r.status());
         let mut out = json!({"source": source, "live": true, "health": hs.name(), "why": why, "info": info, "timing": stats_json(&st), "dropped": dropped,
                              "audio": t.meter.lock().map_or(Value::Null, |m| audio_json(&m, now())), "sync": sync,

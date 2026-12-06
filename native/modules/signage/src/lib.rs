@@ -7,9 +7,7 @@
 //! The admin page and its scripts are declared here (`PAGES`, #719) and drawn by the server. What stays in the app until the modules around
 //! Other modules reach it by name only (`relay_core::caps` and `relay_core::screens`): their sources and layers, and what it offers them.
 
-// axum's `Response` is the error half of every route helper (the answer to send instead), and the store functions take the columns of one
-// row: both are the shape of the Python they port, so the size and argument-count lints are not applied here.
-#![allow(clippy::result_large_err, clippy::too_many_arguments, clippy::type_complexity)]
+#![allow(clippy::too_many_arguments, clippy::type_complexity, reason = "the store functions take the columns of one row, as the Python they port did")]
 
 pub mod content;
 pub mod live;
@@ -36,7 +34,7 @@ use crate::media::Media;
 use crate::store::Store;
 
 pub const DEFAULT_PORT: u16 = 8090;
-const PRUNE_EVERY: Duration = Duration::from_secs(6 * 3600);
+const PRUNE_EVERY: Duration = Duration::from_hours(6);
 
 pub const MANIFEST: Manifest = Manifest {
     id: "signage",
@@ -225,7 +223,7 @@ impl Module for Signage {
             if let Some(host) = self.host.get() {
                 host.withdraw_all(MANIFEST.id);
             }
-            let tasks = self.tasks.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
+            let tasks = self.tasks.lock().map_or_default(|mut t| std::mem::take(&mut *t));
             for t in tasks {
                 t.abort();
                 let _ = t.await;

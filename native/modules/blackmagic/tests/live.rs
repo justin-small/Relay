@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The Blackmagic module against fake devices on loopback (`tests/test_blackmagic.py` and `tests/test_blackmagic_text.py` ported): an ATEM client against a fake
 //! switcher on UDP (handshake, packets arriving out of order, tally, reliable sends, a switcher that goes quiet), a HyperDeck and a Videohub against fake text
 //! servers on TCP, the tally published into the shared state, the admin routes of every kind, and a device that moved. The fakes are real sockets. No real
@@ -127,7 +128,7 @@ async fn a_camera_points_at_its_inputs_channel_once_core_has_one() {
     let a = Switcher::start().await;
     let r = rig();
     let refs = std::sync::Arc::new(Refs::default());
-    r.host.provide("core", relay_core::caps::CHANNELS, std::sync::Arc::new(relay_core::caps::ChannelsCap(refs.clone())));
+    r.host.provide("core", relay_core::caps::CHANNELS, std::sync::Arc::new(relay_core::caps::ChannelsCap(std::sync::Arc::clone(&refs) as _)));
     r.configure(vec![dev("main", "atem", a.port, json!({"name": "Main", "tally_offset": 100}))]);
     r.start().await;
     assert!(until(4.0, || r.service().device_by_id("main").is_some_and(|d| d.connected())).await, "it connects");
@@ -137,7 +138,7 @@ async fn a_camera_points_at_its_inputs_channel_once_core_has_one() {
     // Core records the channels later; the tally is published again with the link, by the input's own number.
     refs.0.lock().unwrap().insert("main:in1".into(), "channel:relay:7".into());
     assert!(until(4.0, || r.tally().iter().any(|c| c["n"] == json!(101) && c["channel"] == json!("channel:relay:7"))).await, "{:?}", r.tally());
-    assert!(r.tally().iter().filter(|c| c.get("channel").is_some()).count() == 1);
+    assert_eq!(r.tally().iter().filter(|c| c.get("channel").is_some()).count(), 1);
     r.stop().await;
 }
 #[tokio::test]
@@ -412,7 +413,7 @@ async fn adding_editing_and_removing_devices() {
     assert_eq!(r.send(Method::PUT, &format!("{A}/devices/nope"), Some(json!({}))).await.0, StatusCode::NOT_FOUND, "editing one that is not there");
     let (_, body) = r.send(Method::PUT, &format!("{A}/devices/{id}"), Some(json!({"enabled": false}))).await;
     assert_eq!(dev_of(&body, id)["enabled"], json!(false), "and it says so");
-    assert!(!r.service().device_by_id(id).unwrap().client.is_some(), "switching one off drops its connection");
+    assert!(r.service().device_by_id(id).unwrap().client.is_none(), "switching one off drops its connection");
     let (st, body) = r.send(Method::DELETE, &format!("{A}/devices/{id}"), None).await;
     assert_eq!((st, body["devices"].as_array().unwrap().iter().any(|d| d["id"] == json!(id))), (StatusCode::OK, false), "removed");
     assert_eq!(r.send(Method::DELETE, &format!("{A}/devices/{id}"), None).await.0, StatusCode::NOT_FOUND, "removing one that is not there");

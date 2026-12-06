@@ -22,7 +22,7 @@ pub(crate) struct CmdTx<T>(Mutex<Producer<T>>);
 
 impl<T> CmdTx<T> {
     pub fn send(&self, cmd: T, glitches: &Glitches) -> Result<(), Error> {
-        let mut tx = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tx = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         tx.push(cmd).map_err(|_| {
             glitches.command_busy.fetch_add(1, Relaxed);
             Error::Busy

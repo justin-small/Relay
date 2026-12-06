@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The network map's pure rules: merging what the sources say, what an operator may type, and the properties of both.
 
 use relay_show::netmap::{self, Source};
@@ -58,5 +59,5 @@ quickcheck::quickcheck! {
 }
 
 fn mac_like(rows: &[(String, String, String, String, Option<u32>)]) -> String {
-    rows.first().map(|r| r.2.clone()).unwrap_or_default()
+    rows.first().map_or_default(|r| r.2.clone())
 }

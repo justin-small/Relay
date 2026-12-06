@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! A fake Dante device and a fake mDNS responder on loopback UDP sockets, and a rig that gives the module recording stand-ins for what core offers it
 //! (alert buttons, the audit log, this computer's network ports, a database).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "a helper that not every test uses")]
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -80,7 +81,7 @@ impl FakeDevice {
         };
         // The task needs the state, and the device owns the task: the state is reached through a pointer filled in once the device exists.
         let cell: Arc<Mutex<Option<std::sync::Weak<FakeDevice>>>> = Arc::new(Mutex::new(None));
-        let me = cell.clone();
+        let me = std::sync::Arc::clone(&cell);
         let task = tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
             loop {
@@ -111,7 +112,7 @@ impl FakeDevice {
     }
 
     pub fn source(&self, ch: u16) -> String {
-        self.lock().subs.get(&ch).map(|s| s.0.clone()).unwrap_or_default()
+        self.lock().subs.get(&ch).map_or_default(|s| s.0.clone())
     }
 
     fn answer(&self, data: &[u8]) -> Option<Vec<u8>> {
@@ -389,9 +390,9 @@ pub async fn rig_on(tuning: Tuning, net: relay_core::Net) -> Rig {
     let board = Arc::new(Board::default());
     *board.buttons.lock().unwrap() = vec![("dante".into(), "Dante".into()), ("other".into(), "Other".into())];
     *board.local.lock().unwrap() = vec![LocalPort { addresses: vec!["10.9.0.2".into()], mac: "00:11:22:33:44:55".into(), virtual_: false }];
-    host.set_authorizer(board.clone());
-    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(board.clone())))));
-    let b = board.clone();
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(std::sync::Arc::clone(&board))))));
+    let b = std::sync::Arc::clone(&board);
     host.provide("core", INTERFACES, Arc::new(InterfacesCap(Box::new(move || b.local.lock().unwrap().clone()))));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     let module = Arc::new(Dante::new().with_tuning(tuning));

@@ -21,3 +21,6 @@ rustfft = "6"
 # Turn the feature on for `cargo test` without asking the person running it to remember a flag.
 relay-bus = { path = ".", features = ["no-alloc-check"] }
 assert_no_alloc = "1.1"
+
+[lints]
+workspace = true

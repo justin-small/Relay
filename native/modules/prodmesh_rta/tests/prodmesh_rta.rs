@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! ProdMesh RTA (`tests/test_sound_modules.py` ported): the tolerant message parser, the settings, a real WebSocket analyser publishing into core's
 //! metering and reconnecting, and the admin routes with the module on and off. Nothing is replaced: the analyser is a real WebSocket server on loopback.
 
@@ -160,11 +161,11 @@ fn fast() -> Timing {
 
 fn rig(timing: Timing) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store.clone());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
-    host.set_authorizer(board.clone());
+    host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let meters = Arc::new(Meters::default());
-    host.provide("core", METERING, Arc::new(MeteringCap(meters.clone())));
+    host.provide("core", METERING, Arc::new(MeteringCap(std::sync::Arc::clone(&meters) as _)));
     let module = Arc::new(ProdMeshRta::new().with_timing(timing));
     module.attach(&host);
     Rig { module, host, store, meters, board }

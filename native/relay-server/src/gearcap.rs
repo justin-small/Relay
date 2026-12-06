@@ -86,12 +86,9 @@ impl Gear for CoreGear {
 
     fn set_position(&self, gear: i64, position: Option<i64>) -> BoxFuture<'_, GearResult<()>> {
         Box::pin(async move {
-            let position = match position {
-                Some(p) => p,
-                None => {
-                    let held = self.gear.by_id(gear).await.map_err(err)?.ok_or(Error::Refused("no_gear")).map_err(err)?;
-                    self.gear.next_position(held.rack_id).await.map_err(err)?
-                }
+            let position = if let Some(p) = position { p } else {
+                let held = self.gear.by_id(gear).await.map_err(err)?.ok_or(Error::Refused("no_gear")).map_err(err)?;
+                self.gear.next_position(held.rack_id).await.map_err(err)?
             };
             self.gear.set_position(gear, position).await.map_err(err)
         })

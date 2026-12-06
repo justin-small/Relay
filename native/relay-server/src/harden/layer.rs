@@ -164,39 +164,33 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
     if declared.is_some_and(|n| n > 0 && n <= HELD_MAX) && !is_upgrade(&req) {
         let (parts, body) = req.into_parts();
         // A body the guard wraps has its own silence limit; one of a request already refused is given the same.
-        let held = match tokio::time::timeout(limits.body_timeout, to_bytes(body, HELD_MAX as usize)).await {
-            Ok(Ok(bytes)) => Body::from(bytes),
-            _ => {
-                if refused.is_none() {
-                    refused = Some(match cut.load(Ordering::Relaxed) {
-                        CUT_LARGE => refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."),
-                        CUT_STALLED => refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long to arrive."),
-                        _ => refuse(StatusCode::BAD_REQUEST, "The request did not arrive whole."),
-                    });
-                }
-                Body::empty()
+        let held = if let Ok(Ok(bytes)) = tokio::time::timeout(limits.body_timeout, to_bytes(body, HELD_MAX as usize)).await { Body::from(bytes) } else {
+            if refused.is_none() {
+                refused = Some(match cut.load(Ordering::Relaxed) {
+                    CUT_LARGE => refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."),
+                    CUT_STALLED => refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long to arrive."),
+                    _ => refuse(StatusCode::BAD_REQUEST, "The request did not arrive whole."),
+                });
             }
+            Body::empty()
         };
         req = Request::from_parts(parts, held);
     }
 
     let is_read = req.method() == Method::GET || req.method() == Method::HEAD;
-    let mut resp = match refused {
-        Some(r) => r,
-        None => {
-            let resp = next.run(req).await;
-            // A body cut off mid-stream leaves the route with an error of its own (a 400). The
-            // client is told what really happened.
-            let resp = match cut.load(Ordering::Relaxed) {
-                CUT_LARGE => refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."),
-                CUT_STALLED => refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long to arrive."),
-                _ => resp,
-            };
-            if bearer && resp.status() == StatusCode::UNAUTHORIZED {
-                hard.rate.hit(Class::Token, &peer, limits.token, Instant::now());
-            }
-            resp
+    let mut resp = if let Some(r) = refused { r } else {
+        let resp = next.run(req).await;
+        // A body cut off mid-stream leaves the route with an error of its own (a 400). The
+        // client is told what really happened.
+        let resp = match cut.load(Ordering::Relaxed) {
+            CUT_LARGE => refuse(StatusCode::PAYLOAD_TOO_LARGE, "That upload is too large."),
+            CUT_STALLED => refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long to arrive."),
+            _ => resp,
+        };
+        if bearer && resp.status() == StatusCode::UNAUTHORIZED {
+            hard.rate.hit(Class::Token, &peer, limits.token, Instant::now());
         }
+        resp
     };
 
     set_if_absent(&mut resp, "x-content-type-options", "nosniff");
