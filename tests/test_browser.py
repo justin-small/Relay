@@ -281,7 +281,9 @@ try:
                   or "audio bus is on" in page.inner_text("#tbEmpty"), page.inner_text("#tbEmpty"))
             check("the transcription key line is there", page.inner_text("#tbKey").startswith("Transcription key:"))
             body = page.inner_text("#page-talkback").lower()
-            check("no local-model or saved-voice wording", "model" not in body and "voice" not in body, body[:200])
+            # Saved speakers and the opt-in voice matching arrived with #96, so only the local speech model stays out of the page.
+            check("no local-model wording", "local model" not in body and "whisper" not in body, body[:200])
+            check("the saved speakers section is there", "saved speakers" in body, body[:200])
             page.focus("#tbLanes .lrow button >> nth=0")
             check("the buttons take keyboard focus", page.evaluate("() => document.activeElement.tagName") == "BUTTON")
             eq("the page's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])

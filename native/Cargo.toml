@@ -122,6 +122,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package."*"]
 opt-level = 3
+# Talkback's voice code (#96) runs a speaker model over seconds of audio per test: its features and resampling loops need optimised code too.
+[profile.dev.package.relay-module-talkback]
+opt-level = 3
 
 # The Relay Helper is a small program installed on a show computer: built for size, and a panic ends it (the login item
 # restarts it). A workspace has one release profile, so the helper has its own:

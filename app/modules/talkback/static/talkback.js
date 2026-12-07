@@ -98,6 +98,13 @@
     c.meter.setAttribute('aria-valuemax', '0');
     c.status = el('div', 'note'); c.status.setAttribute('role', 'status'); c.partial = el('div', 'note'); c.cost = el('div', 'note');
     c.lines = el('ul');
+    // who is speaking (#96): one row for each voice the backend has told apart, made once and updated in place so typing in one is not lost
+    c.who = el('div'); c.whoNote = el('div', 'note'); c.rows = {};
+    c.whoHead = el('h5', { text: 'Speakers' });
+    c.last = el('button', { type: 'button', text: 'Name them as last time' });
+    c.last.onclick = function () { speakerAct(d.id, 'POST', '/lanes/' + encodeURIComponent(d.id) + '/apply-last-names'); };
+    c.whoBox = el('div', 'stack');
+    [c.whoHead, c.whoNote, c.who, c.last].forEach(function (x) { c.whoBox.appendChild(x); });
 
     const row = el('div', 'row');
     [['Name', name, 'name'], ['Audio bus lane', bus, 'bus'], ['Transcription backend', backend, 'backend'], ['Language spoken', language, 'language']].forEach(function (f) {
@@ -122,7 +129,7 @@
     [c.start, c.stop, c.restart, c.remove].forEach(function (b) { buttons.appendChild(b); });
     c.root = el('div', 'lrow stack');
     c.root.setAttribute('role', 'group');
-    [head, c.meter, row, c.sharedRow, c.followRow, c.when, c.alsoRow, c.sched, buttons, c.status, c.partial, c.cost, c.lines].forEach(function (x) { c.root.appendChild(x); });
+    [head, c.meter, row, c.sharedRow, c.followRow, c.when, c.alsoRow, c.sched, buttons, c.status, c.partial, c.cost, c.whoBox, c.lines].forEach(function (x) { c.root.appendChild(x); });
     return c;
   }
 
@@ -158,6 +165,117 @@
   }
 
   function edit() { editing = true; live(state); }
+
+  // ---- speakers and the saved names (#96)
+  const pct100 = function (x) { return Math.round(x * 100) + '%'; };
+  function rosterOf(name) {
+    return ((state && state.roster.people) || []).filter(function (p) { return p.name.toLowerCase() === String(name || '').toLowerCase(); })[0];
+  }
+  async function speakerAct(laneId, method, path, body, then) {
+    showError('');
+    try { await send(method, BASE + path, body); if (then) then(); await refresh(true); } catch (e) { showError(e.message); await refresh(true); }
+  }
+  function speakerRow(c, lane, sp) {
+    const id = lane.id + '/' + sp.id;
+    const r = { id: sp.id };
+    r.label = el('span', 'muted');
+    r.name = el('input', { type: 'text', maxLength: 40, id: 'tb-' + lane.id + '-sp-' + sp.id, placeholder: 'Name' });
+    r.name.setAttribute('list', 'tbNames');
+    r.nameLabel = el('label', { htmlFor: r.name.id });
+    r.name.onchange = function () { speakerAct(lane.id, 'PUT', '/lanes/' + encodeURIComponent(lane.id) + '/speakers/' + encodeURIComponent(sp.id), { name: r.name.value }); };
+    r.merge = el('select');
+    r.merge.onchange = async function () {
+      const into = r.merge.value;
+      r.merge.value = '';
+      if (!into) return;
+      const other = laneOf(lane.id).speakers.filter(function (x) { return x.id === into; })[0] || { id: into };
+      if (!(await relayUI.confirm('Merge ' + (r.shown || sp.id) + ' into ' + (other.name || into) + '? They are one person. This cannot be undone.', { danger: true }))) return;
+      speakerAct(lane.id, 'POST', '/lanes/' + encodeURIComponent(lane.id) + '/speakers/' + encodeURIComponent(sp.id) + '/merge', { into: into });
+    };
+    r.suggest = el('span', 'note'); r.yes = el('button', { type: 'button', text: 'Yes, that is them' }); r.no = el('button', { type: 'button', text: 'No' });
+    const answer = function (accept) { return function () { speakerAct(lane.id, 'POST', '/lanes/' + encodeURIComponent(lane.id) + '/speakers/' + encodeURIComponent(sp.id) + '/suggestion', { accept: accept }); }; };
+    r.yes.onclick = answer(true); r.no.onclick = answer(false);
+    r.root = el('div', 'ctl');
+    r.root.setAttribute('role', 'group');
+    [r.label, r.nameLabel, r.name, r.merge, r.suggest, r.yes, r.no].forEach(function (x) { r.root.appendChild(x); });
+    return r;
+  }
+  // the Speakers block of one lane card
+  function speakers(c, lane) {
+    const list = lane.speakers || [];
+    const control = can('talkback.control');
+    Object.keys(c.rows).forEach(function (k) {
+      if (!list.some(function (s) { return s.id === k; })) { c.rows[k].root.remove(); delete c.rows[k]; }
+    });
+    c.whoBox.hidden = !list.length && !lane.has_last;
+    c.whoNote.textContent = list.length
+      ? 'New voices appear as Speaker 1, 2, 3. Name one to save it; the name is kept for every lane and for the next session.'
+      : (lane.status.running ? 'Nobody has spoken yet, or the transcription backend does not tell voices apart.' : '');
+    list.forEach(function (sp, i) {
+      let r = c.rows[sp.id];
+      if (!r) { r = c.rows[sp.id] = speakerRow(c, lane, sp); c.who.appendChild(r.root); }
+      r.shown = sp.name || 'Speaker ' + (i + 1);
+      const person = sp.name ? rosterOf(sp.name) : null;
+      r.label.textContent = 'Speaker ' + (i + 1) + (person && person.print ? ' (voice saved)' : '');
+      r.nameLabel.textContent = 'Name of speaker ' + (i + 1);
+      if (document.activeElement !== r.name) r.name.value = sp.name || '';
+      r.name.disabled = !control;
+      const others = list.filter(function (x) { return x.id !== sp.id; });
+      r.merge.replaceChildren.apply(r.merge, [el('option', { value: '', text: 'Same person as…' })].concat(others.map(function (x) {
+        return el('option', { value: x.id, text: x.name || 'Speaker ' + (list.indexOf(x) + 1) });
+      })));
+      r.merge.setAttribute('aria-label', 'Merge ' + r.shown + ' into another speaker');
+      r.merge.disabled = !control || !others.length;
+      const sug = (lane.suggestions || []).filter(function (x) { return x.speaker === sp.id; })[0];
+      r.suggest.textContent = sug ? 'Sounds like ' + sug.name + ' (' + pct100(sug.score) + ' alike).' : '';
+      r.suggest.hidden = r.yes.hidden = r.no.hidden = !sug;
+      if (sug) {
+        r.yes.setAttribute('aria-label', 'Yes, ' + r.shown + ' is ' + sug.name);
+        r.no.setAttribute('aria-label', 'No, ' + r.shown + ' is not ' + sug.name);
+      }
+      r.yes.disabled = r.no.disabled = !control;
+    });
+    c.last.hidden = !lane.has_last;
+    c.last.disabled = !control || !list.length;
+  }
+  // the saved names, shared by every lane, and the voice matching switch
+  function roster(s) {
+    const ro = s.roster, control = can('talkback.control');
+    const names = $('tbNames');
+    if (names.dataset.sig !== JSON.stringify(ro.people)) {
+      names.dataset.sig = JSON.stringify(ro.people);
+      names.replaceChildren.apply(names, ro.people.map(function (p) { return el('option', { value: p.name }); }));
+    }
+    $('tbRosterProblem').textContent = ro.problem || '';
+    $('tbRosterProblem').hidden = $('tbRosterDismiss').hidden = !ro.problem;
+    $('tbRosterDismiss').disabled = !control;
+    $('tbRosterEmpty').hidden = !!ro.people.length;
+    $('tbRosterEmpty').textContent = 'Nobody is saved yet. Name a speaker above and they are saved here.';
+    const list = $('tbRoster');
+    list.replaceChildren.apply(list, ro.people.map(function (p) {
+      const li = el('li');
+      const forget = el('button', { type: 'button', text: 'Forget' });
+      forget.setAttribute('aria-label', 'Forget ' + p.name);
+      forget.disabled = !control;
+      forget.onclick = async function () {
+        if (!(await relayUI.confirm('Forget ' + p.name + '? Their name' + (p.print ? ' and their voice print' : '') + ' are deleted from this computer. This cannot be undone.', { danger: true }))) return;
+        speakerAct('', 'DELETE', '/roster/' + encodeURIComponent(p.name));
+      };
+      li.appendChild(el('span', { text: p.name + (p.print ? ' (voice print stored)' : ' (name only)') + ' ' }));
+      li.appendChild(forget);
+      return li;
+    }));
+    $('tbForgetAll').disabled = !control || !ro.people.length;
+    const fp = ro.fingerprint;
+    $('tbFingerprint').checked = fp.enabled;
+    $('tbFingerprint').disabled = !control;
+    const stored = ro.people.filter(function (p) { return p.print; }).map(function (p) { return p.name; });
+    $('tbFpNote').textContent = (fp.enabled
+      ? 'Voice matching is on. A voice that sounds like a saved person is suggested, and you decide. '
+      : 'Voice matching is off: only saved names are used, and stored voice prints are not matched. ')
+      + (stored.length ? 'Voice prints are stored for: ' + stored.join(', ') + '.' : 'No voice print is stored.')
+      + ' A print is made only for a person you named, from audio that stays on this computer. ' + fp.detail;
+  }
 
   // ---- what changes while it runs: state, running time, meter, text
   function live(s) {
@@ -216,6 +334,8 @@
       const shared = draft.some(function (d) { return d.id !== l.id && d.lane && d.lane === (draft.filter(function (x) { return x.id === l.id; })[0] || {}).lane; });
       c.sharedRow.hidden = !shared;
     });
+    roster(s);
+    s.talk_lanes.forEach(function (l) { if (cards[l.id]) speakers(cards[l.id], l); });
     const full = draft.length >= lim.max_lanes;
     $('tbAdd').disabled = !can('talkback.manage') || full;
     $('tbSave').disabled = !can('talkback.manage') || !editing;
@@ -244,6 +364,19 @@
       if (sig !== last) { last = sig; take(s); }
     } catch (e) { /* the page keeps what it shows */ }
   }
+
+  $('tbFingerprint').onchange = async function () {
+    const on = $('tbFingerprint').checked;
+    showError('');
+    try { await send('PUT', BASE + '/fingerprint', { enabled: on }); } catch (e) { showError(e.message); }
+    await refresh();
+  };
+  $('tbForgetAll').onclick = async function () {
+    const n = state ? state.roster.people.length : 0;
+    if (!(await relayUI.confirm('Forget all ' + n + ' saved ' + (n === 1 ? 'person' : 'people') + '? Every name and every voice print is deleted from this computer. This cannot be undone.', { danger: true }))) return;
+    speakerAct('', 'DELETE', '/roster');
+  };
+  $('tbRosterDismiss').onclick = function () { speakerAct('', 'POST', '/roster/dismiss'); };
   function got(s) { last = JSON.stringify(s); take(s); }
 
   async function act(id, what) {

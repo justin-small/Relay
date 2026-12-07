@@ -110,6 +110,7 @@ struct FakeSession {
     request_on_delta: relay_core::caps::OnText,
     request_on_final: relay_core::caps::OnText,
     request_on_turn: Option<relay_core::caps::OnTurn>,
+    request_on_audio: Option<relay_core::caps::OnAudio>,
     backend: String,
     language: String,
     audio_s: Mutex<f64>,
@@ -132,6 +133,10 @@ impl FakeSession {
     }
     fn sent(&self, seconds: f64) {
         *self.audio_s.lock().unwrap() += seconds;
+    }
+    /// The lane hears `pcm` (24 kHz mono) from `began`.
+    fn heard(&self, pcm: &[i16], began: f64) {
+        (self.request_on_audio.as_ref().expect("the lane asked for audio"))(pcm, began);
     }
 }
 
@@ -215,6 +220,7 @@ impl Transcription for Service {
                 request_on_delta: request.on_delta,
                 request_on_final: request.on_final,
                 request_on_turn: request.on_turn,
+                request_on_audio: request.on_audio,
                 backend: if request.backend.is_empty() { "scribe".to_owned() } else { request.backend },
                 language: if request.language.is_empty() { "ENGLISH".to_owned() } else { request.language },
                 audio_s: Mutex::new(0.0),
@@ -235,18 +241,30 @@ struct Rig {
     store: Arc<Store>,
     board: Arc<Board>,
     service: Arc<Service>,
+    /// Where this rig's module keeps its saved names, voice prints and model.
+    dir: std::path::PathBuf,
 }
 
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+static RIGS: AtomicUsize = AtomicUsize::new(0);
+
 fn rig() -> Rig {
+    let dir = std::env::temp_dir().join(format!("relay-talkback-{}-{}", std::process::id(), RIGS.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let service = Arc::new(Service { main: Mutex::new(json!({"running": false, "audio_s": 0.0, "cost_usd": null})), max: AtomicUsize::new(4), ..Service::default() });
     host.provide("core", TRANSCRIPTION, Arc::new(TranscriptionCap(std::sync::Arc::clone(&service) as _)));
-    let module = Arc::new(Talkback::new());
+    let module = Arc::new(Talkback::in_folder(&dir));
     module.attach(&host);
-    Rig { module, host, store, board, service }
+    Rig { module, host, store, board, service, dir }
 }
 
 impl Rig {
@@ -520,7 +538,7 @@ async fn the_admin_routes() {
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
     let keys: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "totals", "limits", "now"]);
+    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "now"]);
     assert_eq!(state["settings"], json!({"lane": 3, "backend": "tbfake", "source_language": ""}));
     assert_eq!((state["max_lane"].clone(), state["bus_running"].clone(), state["languages"].clone()), (json!(32), json!(true), json!([{"id": "ENGLISH", "label": "English"}])));
     assert_eq!(state["lanes"][0], json!({"lane": 3, "name": "Talkback"}));
@@ -1506,4 +1524,287 @@ async fn the_panel_is_told_the_next_start_and_the_lead_and_delay_are_cleaned() {
     assert_eq!((one(json!(-1), json!(241))["lead_min"].clone(), one(json!(-1), json!(241))["stop_min"].clone()), (json!(15), json!(0)), "minutes outside 0 to 240 are the defaults");
     assert_eq!((one(json!(0), json!(240))["lead_min"].clone(), one(json!(0), json!(240))["stop_min"].clone()), (json!(0), json!(240)), "0 and 240 are kept");
     assert_eq!(one(json!("5"), json!(2.5))["lead_min"], json!(15), "and only whole numbers are minutes");
+}
+
+// ------------------------------------------------------------------ the roster and voices (#96)
+fn here(p: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join(p)
+}
+
+/// A recorded clip of a real person (`tests/voices`), as the lane tap gives it: 24 kHz mono 16-bit.
+fn pcm24(name: &str) -> Vec<i16> {
+    let mut r = claxon::FlacReader::open(here(&format!("voices/{name}"))).expect("clip opens");
+    let x: Vec<f32> = r.samples().map(|s| s.expect("sample") as f32 / 32768.0).collect();
+    relay_module_talkback::voice::resample(&x, 16_000, 24_000).iter().map(|s| (s * 32767.0) as i16).collect()
+}
+
+/// Put the speaker model where an operator installs it.
+fn install_model(r: &Rig) {
+    std::fs::create_dir_all(r.dir.join("voice")).unwrap();
+    std::fs::copy(here("model/campplus_en_voxceleb_16k.onnx"), r.dir.join("voice/model.onnx")).unwrap();
+}
+
+/// The lane hears `clip` and the backend reports `speaker` spoke it. Returns when it ended.
+fn speak(s: &FakeSession, speaker: &str, clip: &str, from: f64) -> f64 {
+    let pcm = pcm24(clip);
+    for (i, chunk) in pcm.chunks(2400).enumerate() {
+        s.heard(chunk, from + i as f64 * 0.1);
+    }
+    let end = from + pcm.len() as f64 / 24_000.0;
+    s.turn(speaker, 0.9, from, end);
+    end + 0.5
+}
+
+/// Wait up to eight seconds for something a worker thread does (a voice print takes a moment).
+async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..800 {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // allow-sleep: the poll interval of a wait for a worker thread's result, which has no event to wait on
+    }
+    cond()
+}
+
+fn saved(r: &Rig, file: &str) -> String {
+    std::fs::read_to_string(r.dir.join(file)).unwrap_or_default()
+}
+
+async fn start_two(r: &Rig) {
+    r.start_module().await;
+    r.settings(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)]}));
+    r.all().start_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_is_saved_cleaned_and_shared_by_every_lane() {
+    let r = rig();
+    start_two(&r).await;
+    let now = secs();
+    r.service.on(3).turn("speaker_0", 0.9, now, now + 1.0);
+    r.service.on(4).turn("speaker_0", 0.9, now, now + 1.0);
+    let (status, body) = r.send(Method::PUT, &format!("{A}/lanes/production/speakers/speaker_0"), Some(json!({"name": "  Dana\u{7}  "}))).await;
+    assert_eq!((status, body["speakers"].clone()), (StatusCode::OK, json!([{"id": "speaker_0", "name": "Dana"}])), "cleaned: trimmed, control characters out");
+    // a person on a second lane is the same person, in the roster's spelling
+    let (_, body) = r.send(Method::PUT, &format!("{A}/lanes/audio/speakers/speaker_0"), Some(json!({"name": "dana"}))).await;
+    assert_eq!(body["speakers"], json!([{"id": "speaker_0", "name": "Dana"}]), "two names that match are one person");
+    let (_, state) = r.send(Method::GET, A, None).await;
+    assert_eq!(state["roster"]["people"], json!([{"name": "Dana", "print": false}]), "one person, and the roster shows who has a voice print");
+    // it survives a restart of the server
+    let after = relay_module_talkback::service::Service::in_folder(r.host.clone(), &r.dir);
+    assert_eq!(after.roster_view()["people"], json!([{"name": "Dana", "print": false}]));
+    // and nothing of an unnamed speaker is on disk
+    assert!(!saved(&r, "roster.json").contains("speaker_1") && saved(&r, "prints.json").contains(r#""prints":[]"#), "no print without a name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for f in ["roster.json", "prints.json"] {
+            assert_eq!(std::fs::metadata(r.dir.join(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f} is for the server's account only");
+        }
+        assert_eq!(std::fs::metadata(&r.dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    // a name that is nothing is not a person; the roster is bounded
+    r.service.on(3).turn("speaker_1", 0.9, now + 2.0, now + 3.0);
+    r.send(Method::PUT, &format!("{A}/lanes/production/speakers/speaker_1"), Some(json!({"name": " \u{7} "}))).await;
+    assert_eq!(r.all().roster_view()["people"].as_array().unwrap().len(), 1);
+    for i in 0..relay_module_talkback::roster::MAX_PEOPLE + 5 {
+        r.send(Method::PUT, &format!("{A}/lanes/production/speakers/speaker_1"), Some(json!({"name": format!("Person {i}")}))).await;
+    }
+    assert_eq!(r.all().roster_view()["people"].as_array().unwrap().len(), relay_module_talkback::roster::MAX_PEOPLE);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/lanes/production/speakers/speaker_1"), Some(json!({"name": "One too many"}))).await.0, StatusCode::CONFLICT);
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_sessions_names_are_applied_in_one_click_and_only_to_speakers_without_one() {
+    let (r, _addr) = feed_rig().await;
+    let now = secs();
+    r.service.last().turn("speaker_0", 0.9, now, now + 1.0);
+    r.service.last().turn("speaker_1", 0.9, now + 2.0, now + 3.0);
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "Dana"}))).await;
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_1"), Some(json!({"name": "Sam"}))).await;
+    r.engine().restart().await.unwrap();
+    let now = secs();
+    r.service.last().turn("speaker_0", 0.9, now, now + 1.0);
+    r.service.last().turn("speaker_1", 0.9, now + 2.0, now + 3.0);
+    assert_eq!(r.engine().speakers(), [json!({"id": "speaker_0", "name": null}), json!({"id": "speaker_1", "name": null})], "a new session starts at Speaker 1, 2, 3");
+    let (_, state) = r.send(Method::GET, A, None).await;
+    assert_eq!(state["talk_lanes"][0]["has_last"], json!(true));
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "Lee"}))).await;
+    let (status, body) = r.send(Method::POST, &format!("{A}/lanes/talkback/apply-last-names"), None).await;
+    assert_eq!((status, body["named"].clone()), (StatusCode::OK, json!(1)), "Lee is kept, Sam is applied");
+    assert_eq!(body["speakers"], json!([{"id": "speaker_0", "name": "Lee"}, {"id": "speaker_1", "name": "Sam"}]));
+    assert_eq!(r.send(Method::POST, &format!("{A}/lanes/nowhere/apply-last-names"), None).await.0, StatusCode::NOT_FOUND);
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_removes_the_name_from_the_disk_and_from_the_live_speakers() {
+    let (r, _addr) = feed_rig().await;
+    let now = secs();
+    r.service.last().turn("speaker_0", 0.9, now - 1.0, now + 5.0);
+    r.service.last().say("Standing by.");
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "Dana Fox"}))).await;
+    assert!(saved(&r, "roster.json").contains("Dana Fox"));
+    assert_eq!(r.engine().recent(1)[0]["name"], json!("Dana Fox"));
+    assert_eq!(r.send(Method::DELETE, &format!("{A}/roster/Nobody"), None).await.0, StatusCode::NOT_FOUND);
+    r.board.refuse.lock().unwrap().push("talkback.control");
+    assert_eq!(r.send(Method::DELETE, &format!("{A}/roster/Dana%20Fox"), None).await.0, StatusCode::FORBIDDEN, "forgetting needs the control permission");
+    assert_eq!(r.send(Method::DELETE, &format!("{A}/roster"), None).await.0, StatusCode::FORBIDDEN);
+    r.board.refuse.lock().unwrap().clear();
+    let (status, body) = r.send(Method::DELETE, &format!("{A}/roster/dana%20fox"), None).await;
+    assert_eq!((status, body["people"].clone()), (StatusCode::OK, json!([])));
+    assert!(!saved(&r, "roster.json").contains("Dana") && !saved(&r, "roster.json").contains("speaker_0"), "the name, and where it was used, are gone from the disk");
+    assert_eq!((r.engine().speakers(), r.engine().recent(1)[0]["name"].clone()), (vec![json!({"id": "speaker_0", "name": null})], Value::Null), "the live speaker and their line are unnamed");
+    let notes = r.board.notes.lock().unwrap().clone();
+    assert!(notes.iter().any(|(a, t)| a == "talkback.roster" && t.is_empty()), "forgetting is audited, without the name: {notes:?}");
+    assert!(notes.iter().all(|(_, t)| !t.contains("Dana")), "no audit note names the person");
+    // forget all
+    for n in ["A", "B"] {
+        r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": n}))).await;
+    }
+    let (_, body) = r.send(Method::DELETE, &format!("{A}/roster"), None).await;
+    assert_eq!(body["people"], json!([]));
+    assert_eq!(r.engine().speakers(), [json!({"id": "speaker_0", "name": null})]);
+    assert!(r.board.notes.lock().unwrap().iter().any(|(a, t)| a == "talkback.roster" && t == "2 people"));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_read_starts_an_empty_roster_and_says_so() {
+    let r = rig();
+    std::fs::create_dir_all(&r.dir).unwrap();
+    std::fs::write(r.dir.join("roster.json"), b"{ this is not json").unwrap();
+    std::fs::write(r.dir.join("prints.json"), [0xff, 0xfe, 0x00]).unwrap();
+    let svc = relay_module_talkback::service::Service::in_folder(r.host.clone(), &r.dir);
+    let view = svc.roster_view();
+    assert_eq!(view["people"], json!([]));
+    assert!(view["problem"].as_str().unwrap().contains("could not be read"), "the panel is told: {view}");
+    assert!(r.dir.join("roster.json.unreadable").exists() && r.dir.join("prints.json.unreadable").exists(), "the old files are set aside, not written over");
+    svc.clear_roster_problem();
+    assert_eq!(svc.roster_view()["problem"], Value::Null);
+    // a print that is not a print is dropped, and a roster that is valid still loads
+    std::fs::write(r.dir.join("roster.json"), br#"{"people":[{"name":"Dana"},{"name":"dana"},{"name":""}]}"#).unwrap();
+    std::fs::write(r.dir.join("prints.json"), br#"{"prints":[{"name":"Dana","n":3,"print":[1,2,3]}]}"#).unwrap();
+    let svc = relay_module_talkback::service::Service::in_folder(r.host.clone(), &r.dir);
+    assert_eq!(svc.roster_view()["people"], json!([{"name": "Dana", "print": false}]), "duplicates are one person; a print of the wrong size is nothing");
+    // a folder the server cannot write to is said, never a crash
+    let blocked = r.dir.join("blocked");
+    std::fs::write(&blocked, b"a file where a folder should be").unwrap();
+    let mut stuck = relay_module_talkback::roster::Roster::open(&blocked);
+    assert_eq!(stuck.add("Dana").as_deref(), Ok("Dana"), "the name is kept for now");
+    assert!(stuck.problem().unwrap().contains("could not be saved"), "and the operator is told it was not saved: {:?}", stuck.problem());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_matching_is_off_until_turned_on_and_makes_nothing_while_off() {
+    let (r, _addr) = feed_rig().await;
+    install_model(&r);
+    let (_, state) = r.send(Method::GET, A, None).await;
+    assert_eq!((state["roster"]["fingerprint"]["enabled"].clone(), state["roster"]["fingerprint"]["model"].clone()), (json!(false), json!("installed")));
+    let s = r.service.last();
+    let end = speak(&s, "speaker_0", "1272_0.flac", secs());
+    speak(&s, "speaker_0", "1272_1.flac", end);
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "Dana"}))).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await; // allow-sleep: shows that no print is made while matching is off
+    assert_eq!(r.all().roster_view()["prints"], json!(0), "off means the roster alone is used");
+    assert_eq!(saved(&r, "prints.json").matches("\"name\"").count(), 0);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/fingerprint"), Some(json!({"enabled": "yes"}))).await.0, StatusCode::BAD_REQUEST);
+    r.board.refuse.lock().unwrap().push("talkback.control");
+    assert_eq!(r.send(Method::PUT, &format!("{A}/fingerprint"), Some(json!({"enabled": true}))).await.0, StatusCode::FORBIDDEN);
+    r.board.refuse.lock().unwrap().clear();
+    let (status, body) = r.send(Method::PUT, &format!("{A}/fingerprint"), Some(json!({"enabled": true}))).await;
+    assert_eq!((status, body["fingerprint"]["enabled"].clone()), (StatusCode::OK, json!(true)));
+    assert!(r.all().fingerprint_enabled());
+    assert!(r.board.notes.lock().unwrap().iter().any(|(a, _)| a == "talkback.fingerprint"), "the switch is audited");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_returning_voice_is_suggested_and_named_only_when_the_operator_says_so() {
+    let r = rig();
+    install_model(&r);
+    r.start_module().await;
+    r.settings(json!({"lanes": [lane_entry("talkback", "Talkback", 3)], "fingerprint": true}));
+    r.all().bind(); // reads the switch
+    r.engine().start().await.unwrap();
+    let lane = r.engine();
+
+    // Session one: Dana (speaker 1272) and a second person (1462) who is never named.
+    let s = r.service.last();
+    let mut t = secs();
+    t = speak(&s, "speaker_0", "1272_0.flac", t);
+    t = speak(&s, "speaker_1", "1462_0.flac", t);
+    t = speak(&s, "speaker_0", "1272_1.flac", t);
+    assert!(wait_for(|| lane.suggestions().is_empty()).await);
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "Dana"}))).await;
+    assert!(wait_for(|| r.all().roster_view()["prints"] == json!(1)).await, "Dana's voice is learned once she is named");
+    speak(&s, "speaker_1", "1462_1.flac", t);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await; // allow-sleep: shows that nothing is made for a speaker who has no name
+    let prints = saved(&r, "prints.json");
+    assert_eq!(prints.matches("\"name\"").count(), 1, "one print on disk, and it is Dana's: {}", &prints[..prints.len().min(80)]);
+    assert!(!prints.contains("speaker_"), "nothing of the unnamed speaker");
+    let (_, state) = r.send(Method::GET, A, None).await;
+    assert!(!state.to_string().contains("\"print\":["), "no route ever sends a print");
+
+    // Session two: speaker ids start again. Dana comes back as speaker_1 this time.
+    lane.restart().await.unwrap();
+    let s = r.service.last();
+    let mut t = secs();
+    t = speak(&s, "speaker_0", "1462_2.flac", t);
+    t = speak(&s, "speaker_1", "1272_2.flac", t);
+    assert!(wait_for(|| !lane.suggestions().is_empty()).await, "the returning voice is suggested");
+    let said = lane.suggestions();
+    assert_eq!((said.len(), said[0]["speaker"].clone(), said[0]["name"].clone()), (1, json!("speaker_1"), json!("Dana")), "Dana, for the right speaker, and nobody for the other: {said:?}");
+    assert!(said[0]["score"].as_f64().unwrap() >= f64::from(relay_module_talkback::voice::THRESHOLD));
+    assert_eq!(lane.speakers()[1]["name"], Value::Null, "a suggestion names nobody");
+    // turned down: not suggested for that speaker again this session
+    assert_eq!(r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/speaker_0/suggestion"), Some(json!({"accept": true}))).await.0, StatusCode::NOT_FOUND, "nothing was suggested for speaker_0");
+    assert_eq!(r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/speaker_1/suggestion"), Some(json!({"accept": "yes"}))).await.0, StatusCode::BAD_REQUEST);
+    let (status, _) = r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/speaker_1/suggestion"), Some(json!({"accept": false}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(lane.suggestions().is_empty());
+    speak(&s, "speaker_1", "1272_3.flac", t);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await; // allow-sleep: shows that a name turned down is not suggested again
+    assert!(lane.suggestions().is_empty(), "a rejected match is not suggested again this session");
+    assert_eq!(lane.speakers()[1]["name"], Value::Null);
+
+    // Session three: confirmed, it names the speaker and refines Dana's print.
+    lane.restart().await.unwrap();
+    let s = r.service.last();
+    speak(&s, "speaker_0", "1272_3.flac", secs());
+    assert!(wait_for(|| !lane.suggestions().is_empty()).await);
+    let (status, body) = r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/speaker_0/suggestion"), Some(json!({"accept": true}))).await;
+    assert_eq!((status, body["speakers"].clone()), (StatusCode::OK, json!([{"id": "speaker_0", "name": "Dana"}])));
+    assert!(r.board.notes.lock().unwrap().iter().filter(|(a, _)| a == "talkback.speaker").count() >= 3, "accepting and turning down are audited");
+
+    // The switch: off stops all matching at once and keeps nothing it heard.
+    lane.restart().await.unwrap();
+    let s = r.service.last();
+    assert_eq!(r.send(Method::PUT, &format!("{A}/fingerprint"), Some(json!({"enabled": false}))).await.0, StatusCode::OK);
+    speak(&s, "speaker_0", "1272_2.flac", secs());
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await; // allow-sleep: shows that nothing is matched while matching is off
+    assert!(lane.suggestions().is_empty(), "off means existing prints are not matched");
+    assert_eq!(r.all().roster_view()["prints"], json!(1), "and they stay until forgotten");
+
+    // Forgetting Dana takes the print off the disk.
+    assert_eq!(r.send(Method::DELETE, &format!("{A}/roster/Dana"), None).await.0, StatusCode::OK);
+    assert_eq!(saved(&r, "prints.json").matches("\"name\"").count(), 0, "the print is gone");
+    assert!(!saved(&r, "prints.json").contains("Dana") && !saved(&r, "roster.json").contains("Dana"));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_who_sound_alike_in_the_roster_are_never_suggested_by_a_hair() {
+    use relay_module_talkback::voice::{best, MARGIN, THRESHOLD};
+    let mut a = vec![0.0_f32; relay_module_talkback::voice::DIM];
+    a[0] = 1.0;
+    let mut b = a.clone();
+    b[1] = 0.05;
+    let b = relay_module_talkback::voice::unit(b).unwrap();
+    let voice = a.clone();
+    assert!(best(&voice, [("A", a.as_slice()), ("B", b.as_slice())], &[]).is_none(), "two close prints: nobody is suggested");
+    assert_eq!(best(&voice, [("A", a.as_slice())], &[]).map(|m| m.0), Some("A".to_owned()));
+    assert!(best(&voice, [("A", a.as_slice())], &["a".to_owned()]).is_none(), "a rejected name is skipped, however it is spelt");
+    const { assert!(THRESHOLD > 0.0 && MARGIN > 0.0) };
 }

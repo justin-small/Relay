@@ -125,7 +125,7 @@ async fn rig(config: Value) -> Rig {
 
 fn request(lane: usize, backend: &str, language: &str, lines: &Arc<Mutex<Vec<String>>>, deltas: &Arc<Mutex<Vec<String>>>) -> SessionRequest {
     let (l, d) = (Arc::clone(lines), Arc::clone(deltas));
-    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())), on_turn: None }
+    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())), on_turn: None, on_audio: None }
 }
 
 fn refused(r: Result<impl Sized, SessionRefused>) -> (&'static str, String) {
@@ -225,6 +225,36 @@ async fn a_lane_tap_feeds_a_session_of_its_own() {
     fake.advance(0.5);
     tokio::time::sleep(Duration::from_millis(100)).await; // allow-sleep: shows that no more audio arrives
     assert_eq!(r.socket.bytes.load(Ordering::SeqCst), after, "nothing more is sent once it is stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_that_asks_hears_the_lane_too_and_only_while_the_session_runs() {
+    let r = rig(json!({"vercel_api_key": "vk_1", "audio_bus": {"lanes": [{"lane": 3, "name": "Talkback"}]}})).await;
+    r.bus.apply(&lanes_config()).await;
+    let (lines, deltas) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let heard: Arc<Mutex<Vec<(usize, f64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut asked = request(3, "", "", &lines, &deltas);
+    let sink = Arc::clone(&heard);
+    asked.on_audio = Some(Arc::new(move |pcm, began| sink.lock().unwrap().push((pcm.len(), began))));
+    let session = r.seam.open(asked).await.expect("opens");
+    let fake = std::sync::Arc::clone(r.bus.fake().expect("a fake sound card"));
+    let before = clock::wall();
+    assert!(
+        until(8.0, || {
+            fake.advance(0.1);
+            heard.lock().unwrap().iter().map(|h| h.0).sum::<usize>() > relay_core::caps::AUDIO_RATE as usize / 10
+        })
+        .await,
+        "the module is given the lane's audio"
+    );
+    assert!(r.socket.bytes.load(Ordering::SeqCst) > 0 || until(4.0, || r.socket.bytes.load(Ordering::SeqCst) > 0).await, "and the transcription still hears it too");
+    let first = heard.lock().unwrap()[0];
+    assert!(first.1 > before - 2.0 && first.1 <= clock::wall(), "a chunk says when it began, on the wall clock: {first:?}");
+    session.stop().await;
+    let after = heard.lock().unwrap().len();
+    fake.advance(0.5);
+    tokio::time::sleep(Duration::from_millis(100)).await; // allow-sleep: shows that no more audio is told once the session is stopped
+    assert_eq!(heard.lock().unwrap().len(), after, "nothing more is told once it is stopped");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1275,6 +1275,13 @@ Tests: `tests/talkback.rs` (two lanes with separate text, cost and health; a ref
 services, a manual start before and during a service, a manual stop, a service edited, moved and deleted mid-run, a refused start shown and retried, the audit entries), `tests/properties.rs` (any stored value loads to valid lanes
 and cleaning is idempotent; the schedule never starts outside `[start - lead, end + delay)` of a service, never stops inside one, and never stops a lane it does not own) and, on a real bus and a scripted socket, `relay-server/tests/transcription.rs` (`two_lanes_are_two_sessions_each_on_its_own_tap_and_socket`).
 
+**Rename, merge and saved speakers (#96).** `roster.rs` keeps `roster.json` (names, the last mapping per audio input) and `prints.json` in the module's folder, written atomically; a corrupt file is moved to `*.unreadable`, starts an
+empty roster and says so (`POST /roster/dismiss` clears the note). All of it needs `control` and is noted in the audit log without names or voice data:
+`POST /lanes/{id}/speakers/{speaker}/suggestion` (`{accept}`), `POST /lanes/{id}/apply-last-names`, `DELETE /roster/{name}`, `DELETE /roster` (forget one, forget all; never undoable), `PUT /fingerprint` (`{enabled}`).
+Naming a speaker saves the name (cleaned with `relay_core::text`, bounded to 200 people) and merging keeps every line (`speakers.rs`: a merged id never reappears). `voice.rs` computes an 80-band fbank
+(Kaldi style) and the CAM++ embedding; a name is suggested at cosine 0.6 with a 0.05 margin over the runner-up and 3 seconds of speech. `heard.rs` keeps 45 seconds of audio and per-speaker speech in memory only. Lock order: lane state, then roster.
+Tests: `tests/voice.rs` (64 tagged clips of 16 people, agreement with sherpa-onnx), `tests/talkback.rs` (rename, merge, roster, restart, forget, suggestions), `tests/properties.rs` (merge is associative and loses no line; roster and print properties) and `relay-server/tests/transcription.rs` (`on_audio` only while a session runs).
+
 **The word blocklist and Talkback (#847): never applied to Talkback lines.** Talkback is private crew talk, and the crew must see what was said (a blocked word in a camera call is still information). The blocklist is
 the captions' (`relay-captions` `redact.rs`, on the hub's channels); Talkback's text never touches the hub, and the module cannot reach the list (it depends on `relay-core` only), so nothing filters the line path: every
 consumer of a line (`recent`, the `line` event and `talkback.lines` subscribers, the admin state's `lines`, a `since` catch-up) gets the same unfiltered text. The text is only trimmed and cut at 2000 characters. The

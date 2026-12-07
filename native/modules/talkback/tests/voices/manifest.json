@@ -1,0 +1,450 @@
+[
+ {
+  "file": "84_0.flac",
+  "speaker": "84",
+  "source": "84-121550-0007.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "84_1.flac",
+  "speaker": "84",
+  "source": "84-121550-0012.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "84_2.flac",
+  "speaker": "84",
+  "source": "84-121550-0018.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "84_3.flac",
+  "speaker": "84",
+  "source": "84-121550-0025.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "174_0.flac",
+  "speaker": "174",
+  "source": "174-168635-0002.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "174_1.flac",
+  "speaker": "174",
+  "source": "174-168635-0003.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "174_2.flac",
+  "speaker": "174",
+  "source": "174-168635-0004.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "174_3.flac",
+  "speaker": "174",
+  "source": "174-168635-0007.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "251_0.flac",
+  "speaker": "251",
+  "source": "251-118436-0003.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "251_1.flac",
+  "speaker": "251",
+  "source": "251-118436-0019.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "251_2.flac",
+  "speaker": "251",
+  "source": "251-136532-0003.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "251_3.flac",
+  "speaker": "251",
+  "source": "251-136532-0008.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "777_0.flac",
+  "speaker": "777",
+  "source": "777-126732-0003.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "777_1.flac",
+  "speaker": "777",
+  "source": "777-126732-0015.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "777_2.flac",
+  "speaker": "777",
+  "source": "777-126732-0028.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "777_3.flac",
+  "speaker": "777",
+  "source": "777-126732-0045.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1272_0.flac",
+  "speaker": "1272",
+  "source": "1272-135031-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1272_1.flac",
+  "speaker": "1272",
+  "source": "1272-135031-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1272_2.flac",
+  "speaker": "1272",
+  "source": "1272-135031-0002.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1272_3.flac",
+  "speaker": "1272",
+  "source": "1272-135031-0024.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1462_0.flac",
+  "speaker": "1462",
+  "source": "1462-170142-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1462_1.flac",
+  "speaker": "1462",
+  "source": "1462-170142-0005.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1462_2.flac",
+  "speaker": "1462",
+  "source": "1462-170142-0019.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1462_3.flac",
+  "speaker": "1462",
+  "source": "1462-170145-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1988_0.flac",
+  "speaker": "1988",
+  "source": "1988-147956-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1988_1.flac",
+  "speaker": "1988",
+  "source": "1988-147956-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1988_2.flac",
+  "speaker": "1988",
+  "source": "1988-147956-0004.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "1988_3.flac",
+  "speaker": "1988",
+  "source": "1988-147956-0008.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2035_0.flac",
+  "speaker": "2035",
+  "source": "2035-147960-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2035_1.flac",
+  "speaker": "2035",
+  "source": "2035-147961-0005.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2035_2.flac",
+  "speaker": "2035",
+  "source": "2035-152373-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2035_3.flac",
+  "speaker": "2035",
+  "source": "2035-152373-0007.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2412_0.flac",
+  "speaker": "2412",
+  "source": "2412-153948-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2412_1.flac",
+  "speaker": "2412",
+  "source": "2412-153948-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2412_2.flac",
+  "speaker": "2412",
+  "source": "2412-153948-0004.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2412_3.flac",
+  "speaker": "2412",
+  "source": "2412-153948-0006.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2428_0.flac",
+  "speaker": "2428",
+  "source": "2428-83699-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2428_1.flac",
+  "speaker": "2428",
+  "source": "2428-83699-0005.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2428_2.flac",
+  "speaker": "2428",
+  "source": "2428-83699-0008.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2428_3.flac",
+  "speaker": "2428",
+  "source": "2428-83699-0017.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2803_0.flac",
+  "speaker": "2803",
+  "source": "2803-154320-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2803_1.flac",
+  "speaker": "2803",
+  "source": "2803-161169-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2803_2.flac",
+  "speaker": "2803",
+  "source": "2803-161169-0005.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "2803_3.flac",
+  "speaker": "2803",
+  "source": "2803-161169-0010.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3000_0.flac",
+  "speaker": "3000",
+  "source": "3000-15664-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3000_1.flac",
+  "speaker": "3000",
+  "source": "3000-15664-0015.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3000_2.flac",
+  "speaker": "3000",
+  "source": "3000-15664-0031.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3000_3.flac",
+  "speaker": "3000",
+  "source": "3000-15664-0037.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3536_0.flac",
+  "speaker": "3536",
+  "source": "3536-23268-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3536_1.flac",
+  "speaker": "3536",
+  "source": "3536-23268-0007.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3536_2.flac",
+  "speaker": "3536",
+  "source": "3536-23268-0016.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3536_3.flac",
+  "speaker": "3536",
+  "source": "3536-23268-0020.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3576_0.flac",
+  "speaker": "3576",
+  "source": "3576-138058-0000.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3576_1.flac",
+  "speaker": "3576",
+  "source": "3576-138058-0010.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3576_2.flac",
+  "speaker": "3576",
+  "source": "3576-138058-0019.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3576_3.flac",
+  "speaker": "3576",
+  "source": "3576-138058-0028.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3752_0.flac",
+  "speaker": "3752",
+  "source": "3752-4944-0016.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3752_1.flac",
+  "speaker": "3752",
+  "source": "3752-4944-0020.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3752_2.flac",
+  "speaker": "3752",
+  "source": "3752-4944-0022.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "3752_3.flac",
+  "speaker": "3752",
+  "source": "3752-4944-0027.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "5338_0.flac",
+  "speaker": "5338",
+  "source": "5338-24640-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "5338_1.flac",
+  "speaker": "5338",
+  "source": "5338-24640-0006.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "5338_2.flac",
+  "speaker": "5338",
+  "source": "5338-284437-0001.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ },
+ {
+  "file": "5338_3.flac",
+  "speaker": "5338",
+  "source": "5338-284437-0020.flac",
+  "offset_s": 1.5,
+  "seconds": 4
+ }
+]

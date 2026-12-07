@@ -17,3 +17,9 @@ slow-timeout = { period = "30s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'test(a_host_name_saved_while_running_is_answered_without_a_restart)'
 slow-timeout = { period = "15s", terminate-after = 3 }
+
+# Talkback's roster properties write and flush two files for every name they try (a hundred times over), and the voice tests read a 29 MB speaker model and
+# run it over real recordings: slow, not hung.
+[[profile.default.overrides]]
+filter = 'package(relay-module-talkback) & (test(/^(the_roster_is_bounded|a_print_needs_a_name)/) | test(/^(the_same_person_is_matched|a_returning_voice|voice_matching_is_off|a_name_is_saved)/))'
+slow-timeout = { period = "20s", terminate-after = 3 }
