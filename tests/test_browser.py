@@ -287,6 +287,26 @@ try:
             page.focus("#tbLanes .lrow button >> nth=0")
             check("the buttons take keyboard focus", page.evaluate("() => document.activeElement.tagName") == "BUTTON")
             eq("the page's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
+            # keyword alerts (#839): added, edited, turned off and removed from the panel alone
+            saved = lambda: relay.owner().get("/api/admin/talkback").json()["alerts"]
+            page.click("#tbAlertAdd")
+            page.fill("#tbAlerts input[type=text]", "Cue")
+            page.fill("#tbAlerts textarea", "stand by\ngo")
+            page.click("#tbAlertSave")
+            page.wait_for_function("() => document.getElementById('tbAlertSave').disabled")
+            eq("an alert is added", [(a["name"], a["phrases"], a["enabled"]) for a in saved()], [("Cue", ["stand by", "go"], True)])
+            check("every alert field has a label", page.evaluate(
+                "() => [...document.querySelectorAll('#tbAlerts input, #tbAlerts textarea')].every(c => c.labels && c.labels.length)"))
+            eq("the alert's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
+            page.fill("#tbAlerts textarea", "emergency")
+            page.uncheck("#tbAlerts .lrow input[type=checkbox] >> nth=0")
+            page.click("#tbAlertSave")
+            page.wait_for_function("() => document.getElementById('tbAlertSave').disabled")
+            eq("edited and turned off", [(a["phrases"], a["enabled"]) for a in saved()], [(["emergency"], False)])
+            page.click("#tbAlerts button:has-text('Remove alert')")
+            page.click("#tbAlertSave")
+            page.wait_for_function("() => document.getElementById('tbAlertSave').disabled")
+            eq("and removed", saved(), [])
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
@@ -296,6 +316,8 @@ try:
             said += [{"type": "line", "id": n, "seq": n, "text": f"Camera {n}, hold that shot a moment longer please.",
                       "speaker": "speaker_0" if n % 2 else None, "name": None} for n in range(1, 41)]
             said += [{"type": "speakers", "speakers": [{"id": "speaker_0", "name": "Dana"}]}]
+            # an alert's matched words, counted in characters (the emoji is one)
+            said += [{"type": "delta", "text": "\U0001F600 stand by now", "marks": [[2, 10]]}]
             body = "".join(f"data: {json.dumps(e)}\n\n" for e in said)
             for label, width, height in (("phone", 375, 812), ("tablet", 820, 1180), ("booth", 1920, 1080)):
                 tctx = browser_context(browser, viewport={"width": width, "height": height})
@@ -317,6 +339,8 @@ try:
                 eq(f"{label}: a named speaker is named", page.inner_text("#tbvLines li >> nth=0 >> .tbv-who"), "Dana:")
                 eq(f"{label}: an unplaced line has no name", page.locator("#tbvLines li >> nth=1 >> .tbv-who").text_content(), "")
                 eq(f"{label}: lines already said are not read out", page.locator("#tbvSay p").count(), 0)
+                page.wait_for_selector("#tbvPartial mark")
+                eq(f"{label}: an alert's words are marked", page.inner_text("#tbvPartial mark"), "stand by")
                 check(f"{label}: no sideways scroll", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
                 at_bottom = "() => { const s = document.getElementById('tbvScroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 40; }"
                 page.wait_for_function(at_bottom)

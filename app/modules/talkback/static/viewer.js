@@ -39,6 +39,19 @@
   $('tbvJump').onclick = function () { following = true; $('tbvJump').hidden = true; bottom(); scroll.focus(); };
   window.addEventListener('resize', function () { if (following) bottom(); });
 
+  // the words a keyword alert matched; the server counts characters, not UTF-16 units
+  function marked(host, text, marks) {
+    const chars = Array.from(text || '');
+    let at = 0;
+    host.textContent = '';
+    (marks || []).forEach(function (m) {
+      host.append(chars.slice(at, m[0]).join(''), el('mark', '', chars.slice(m[0], m[1]).join('')));
+      at = m[1];
+    });
+    host.append(chars.slice(at).join(''));
+    return host;
+  }
+
   // ---- who said it: a name when one was given, "Speaker 2" for a voice told apart but not named, nothing for a turn nobody could place
   function colour(id) {
     let n = 0;
@@ -68,7 +81,7 @@
     $('tbvJump').hidden = true;
   }
   function add(e) {
-    const li = el('li', '', el('span', 'tbv-who'), el('span', '', e.text));
+    const li = el('li', '', el('span', 'tbv-who'), marked(el('span'), e.text, e.marks));
     li.dataset.id = e.id;
     tag(li, e);
     $('tbvLines').appendChild(li);
@@ -88,7 +101,7 @@
     } else if (e.type === 'line') {
       if (!lineOf(e.id)) add(e);
     } else if (e.type === 'delta') {
-      $('tbvPartial').textContent = e.text || '';
+      marked($('tbvPartial'), e.text, e.marks);
     } else if (e.type === 'label') {
       const li = lineOf(e.id);
       if (li) tag(li, e);

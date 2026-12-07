@@ -14,6 +14,7 @@
 pub const KEY: &str = "talkback";
 
 pub mod access;
+pub mod alerts;
 pub mod feed;
 pub mod follow;
 pub mod heard;
@@ -58,7 +59,7 @@ pub const PERMISSIONS: &[Permission] = &[
     Permission { id: member::PERMISSION, label: "Read the talkback lanes they are a member of", group: "Talkback", min_role: "member" },
     Permission { id: "talkback.view", label: "See the talkback text and what it costs", group: "Talkback", min_role: "operator" },
     Permission { id: "talkback.control", label: "Start, stop and restart talkback transcription", group: "Talkback", min_role: "operator" },
-    Permission { id: "talkback.manage", label: "Choose the talkback lanes, backends, members and guest PINs", group: "Talkback", min_role: "admin" },
+    Permission { id: "talkback.manage", label: "Choose the talkback lanes, backends, members, guest PINs and keyword alerts", group: "Talkback", min_role: "admin" },
 ];
 
 const PAGES: &[AdminPage] = &[AdminPage {

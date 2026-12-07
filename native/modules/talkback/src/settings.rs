@@ -11,6 +11,7 @@ use relay_core::languages;
 use serde_json::{json, Value};
 
 use crate::access;
+use crate::alerts::{self, Alert};
 
 /// The bus has 32 lanes.
 pub const MAX_LANES: i64 = 32;
@@ -203,6 +204,13 @@ pub fn fingerprint_on(raw: &Value) -> bool {
     raw.get("fingerprint") == Some(&Value::Bool(true))
 }
 
+/// The keyword alerts (#839). None until the operator adds one.
+pub fn alerts(raw: &Value) -> Vec<Alert> {
+    let Some(saved) = raw.get("alerts") else { return Vec::new() };
+    let ids: Vec<String> = lanes(raw).into_iter().map(|l| l.id).collect();
+    alerts::clean(Some(saved), &ids)
+}
+
 pub fn clean_settings(raw: &Value) -> Value {
     let mut out = json!({"lanes": lanes(raw).iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
     let pins = lane_pins(raw);
@@ -215,6 +223,10 @@ pub fn clean_settings(raw: &Value) -> Value {
     }
     if fingerprint_on(raw) {
         out["fingerprint"] = json!(true);
+    }
+    let alerts = alerts(raw);
+    if !alerts.is_empty() {
+        out["alerts"] = json!(alerts.iter().map(Alert::to_value).collect::<Vec<_>>());
     }
     out
 }

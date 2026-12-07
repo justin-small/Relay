@@ -10,7 +10,7 @@
 //! listeners, so none of it can reach the transcription or translation feeds, a recording or an export.
 
 use std::cmp::Ordering as Cmp;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,6 +22,7 @@ use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
 use crate::access::{self, Access};
+use crate::alerts::{self, Alert, Found, Rule, Tracker, MAX_HITS};
 use crate::follow::Follower;
 use crate::heard::{Heard, Tape};
 use crate::ring::{Catchup, Ring};
@@ -86,6 +87,16 @@ impl From<SessionRefused> for Refused {
 
 type Listener = Arc<dyn Fn(&Value) + Send + Sync>;
 
+/// The text an alert fired in.
+struct Said<'a> {
+    lane_name: &'a str,
+    line: &'a str,
+    from: f64,
+    ts: f64,
+    /// Still being said.
+    partial: bool,
+}
+
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
@@ -105,6 +116,7 @@ pub(crate) struct Shared {
     listeners: Mutex<Vec<(u64, Listener)>>,
     next_listener: AtomicU64,
     next_gen: AtomicU64,
+    next_hit: AtomicU64,
     bound: AtomicBool,
     /// Every lane there is, so one can see the others (the cap on sessions, a bus lane in use) without owning them.
     peers: Mutex<Vec<Weak<Lane>>>,
@@ -221,6 +233,13 @@ struct State {
     rejected: BTreeMap<String, Vec<String>>,
     /// Named speakers whose voice has been learned this session, so refining it waits for more speech.
     learned: BTreeSet<String>,
+    /// What keyword alerts (#839) have fired in the line being said, and the newest hits, oldest first.
+    tracker: Tracker,
+    hits: VecDeque<Value>,
+    /// The hits of the line being said, to be given its finished words.
+    open_hits: Vec<u64>,
+    /// Goes up with every piece of text, so a match waiting for its last word knows whether more came.
+    tick: u64,
     /// Which session's text is kept: a restart opens the new session before closing the old one, and the old one's late words are dropped.
     gen: u64,
 }
@@ -260,6 +279,10 @@ impl State {
             suggestions: BTreeMap::new(),
             rejected: BTreeMap::new(),
             learned: BTreeSet::new(),
+            tracker: Tracker::default(),
+            hits: VecDeque::new(),
+            open_hits: Vec::new(),
+            tick: 0,
             gen: 0,
         }
     }
@@ -268,6 +291,9 @@ impl State {
     fn new_session(&mut self) {
         self.speakers = Speakers::default();
         self.forget_voices();
+        self.tracker.reset();
+        self.open_hits.clear();
+        self.tick += 1;
     }
 
     /// Drop everything kept of the sound of voices: the tape, the speech and the suggestions made from it.
@@ -278,6 +304,14 @@ impl State {
         self.rejected.clear();
         self.learned.clear();
     }
+}
+
+/// Change who said what, in the kept lines and in the alert hits taken from them. The lines that changed.
+fn amend(lines: &mut Ring, hits: &mut VecDeque<Value>, mut f: impl FnMut(&mut Value) -> bool) -> Vec<Value> {
+    for hit in hits.iter_mut() {
+        f(hit);
+    }
+    lines.amend(f)
 }
 
 /// One Talkback lane: a session, its text and its cost, apart from every other lane's.
@@ -344,41 +378,147 @@ impl Lane {
         json!({"type": kind, "lane_id": self.id, "lane_name": self.name()})
     }
 
-    fn on_delta(&self, text: &str) {
-        let partial = {
-            let mut st = self.lock();
-            st.line_from.get_or_insert_with(now);
-            let all: Vec<char> = st.partial.chars().chain(text.chars()).collect();
-            st.partial = all[all.len().saturating_sub(MAX_LINE_CHARS)..].iter().collect();
-            st.partial.clone()
-        };
+    /// The keyword alerts this lane listens for. Nothing, and no matching work, while none is set up.
+    fn rules(&self) -> Vec<Rule> {
+        let saved = self.shared.host.settings(KEY).unwrap_or_default();
+        alerts::rules(&settings::alerts(&saved), &self.id)
+    }
+
+    /// Keep a hit for each alert that fired, taken from `said`, and give the events that say so.
+    fn record(&self, st: &mut State, found: Vec<Found>, said: &Said<'_>) -> Vec<Value> {
+        let mut events = Vec::new();
+        for f in found {
+            let id = self.shared.next_hit.fetch_add(1, Ordering::SeqCst);
+            let mut hit = json!({
+                "id": id, "alert_id": f.alert_id, "alert": f.alert, "lane_id": self.id, "lane_name": said.lane_name, "matched": f.matched, "line": said.line,
+                "partial": said.partial, "at": now(), "from": said.from, "ts": said.ts, "speaker": null, "name": null, "confidence": null,
+            });
+            let who = st.speakers.who(said.from, said.ts);
+            label(&mut hit, who, &st.speakers);
+            if said.partial {
+                st.open_hits.push(id);
+            }
+            if st.hits.len() == MAX_HITS {
+                st.hits.pop_front();
+            }
+            st.hits.push_back(hit.clone());
+            hit["type"] = json!("alert");
+            events.push(hit);
+        }
+        events
+    }
+
+    /// The newest alert hits of this lane, oldest first.
+    pub fn hits(&self) -> Vec<Value> {
+        self.lock().hits.iter().cloned().collect()
+    }
+
+    fn on_delta(self: &Arc<Self>, text: &str) {
+        let rules = self.rules();
         let mut event = self.event("delta");
+        let name = event["lane_name"].as_str().unwrap_or_default().to_owned();
+        let (partial, hits, wait) = {
+            let mut st = self.lock();
+            let from = *st.line_from.get_or_insert_with(now);
+            st.tick += 1;
+            let all: Vec<char> = st.partial.chars().chain(text.chars()).collect();
+            let kept: String = all[all.len().saturating_sub(MAX_LINE_CHARS)..].iter().collect();
+            if all.len() > MAX_LINE_CHARS && !rules.is_empty() {
+                st.tracker.cut(&rules, &all.iter().collect::<String>(), &kept);
+            }
+            st.partial.clone_from(&kept);
+            let (found, waiting) = st.tracker.partial(&rules, &kept, false, now());
+            let hits = self.record(&mut st, found, &Said { lane_name: &name, line: &kept, from, ts: now(), partial: true });
+            let wait = waiting.then_some((st.gen, st.tick));
+            (kept, hits, wait)
+        };
+        let marks = alerts::marks(&rules, &partial);
+        if !marks.is_empty() {
+            event["marks"] = json!(marks);
+        }
         event["text"] = json!(partial);
         self.shared.tell(&event);
+        for hit in hits {
+            self.shared.tell(&hit);
+        }
+        if let Some((gen, tick)) = wait {
+            self.settle(gen, tick);
+        }
+    }
+
+    /// A match ends the text so far. If nothing follows it for a moment, its last word was whole: fire it.
+    fn settle(self: &Arc<Self>, gen: u64, tick: u64) {
+        let me = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new().name("talkback-alert".to_owned()).spawn(move || {
+            std::thread::sleep(alerts::SETTLE);
+            let Some(lane) = me.upgrade() else { return };
+            let (rules, name) = (lane.rules(), lane.name());
+            let hits = {
+                let mut st = lane.lock();
+                if st.gen != gen || st.tick != tick {
+                    return;
+                }
+                let (partial, from) = (st.partial.clone(), st.line_from.unwrap_or_else(now));
+                let (found, _) = st.tracker.partial(&rules, &partial, true, now());
+                lane.record(&mut st, found, &Said { lane_name: &name, line: &partial, from, ts: now(), partial: true })
+            };
+            for hit in hits {
+                lane.shared.tell(&hit);
+            }
+        });
+        if spawned.is_err() {
+            tracing::error!("talkback: an alert could not be checked");
+        }
     }
 
     fn on_final(&self, text: &str) {
         let text: String = text.trim().chars().take(MAX_LINE_CHARS).collect();
+        let rules = self.rules();
         let mut event = self.event("line");
-        let line = {
+        let name = event["lane_name"].as_str().unwrap_or_default().to_owned();
+        let (line, hits) = {
             let mut st = self.lock();
-            st.partial.clear();
+            let st = &mut *st;
+            let partial = std::mem::take(&mut st.partial);
+            st.tick += 1;
             let ts = now();
             let from = st.line_from.take().unwrap_or(ts).min(ts);
             if text.is_empty() {
+                st.tracker.reset();
+                st.open_hits.clear();
                 return;
             }
             // A turn that ended before the line did already says who spoke it; otherwise the label comes with the turn (`on_turn`).
             let mut extra = json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"], "from": from, "speaker": null, "name": null, "confidence": null});
+            let marks = alerts::marks(&rules, &text);
+            if !marks.is_empty() {
+                extra["marks"] = json!(marks);
+            }
             let who = st.speakers.who(from, ts);
             label(&mut extra, who, &st.speakers);
-            st.lines.push_with(ts, &text, &extra)
+            let line = st.lines.push_with(ts, &text, &extra);
+            // A hit that fired as the words were spoken takes the finished line, unless the engine corrected the words away: then it keeps what was heard.
+            let open = std::mem::take(&mut st.open_hits);
+            for hit in st.hits.iter_mut().filter(|h| h["id"].as_u64().is_some_and(|id| open.contains(&id))) {
+                if hit["matched"].as_str().is_some_and(|m| alerts::contains(&text, m)) {
+                    hit["line"] = json!(text);
+                    hit["from"] = json!(from);
+                    hit["ts"] = json!(ts);
+                    let who = st.speakers.who(from, ts);
+                    label(hit, who, &st.speakers);
+                }
+            }
+            let found = st.tracker.finish(&rules, &text, &partial, ts);
+            (line, self.record(st, found, &Said { lane_name: &name, line: &text, from, ts, partial: false }))
         };
         event["epoch"] = json!(self.shared.epoch);
         if let (Some(e), Some(l)) = (event.as_object_mut(), line.as_object()) {
             e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         self.shared.tell(&event);
+        for hit in hits {
+            self.shared.tell(&hit);
+        }
     }
 
     /// A speaker turn ended: remember who spoke, and label the lines said in it. Viewers saw the words first; they hear the name now (`label`).
@@ -390,7 +530,7 @@ impl Lane {
                 return;
             }
             let st = &mut *st;
-            let changed = st.lines.amend(|l| {
+            let changed = amend(&mut st.lines, &mut st.hits, |l| {
                 let (from, to) = (l["from"].as_f64().unwrap_or(0.0), l["ts"].as_f64().unwrap_or(0.0));
                 label(l, st.speakers.who(from, to), &st.speakers)
             });
@@ -538,7 +678,7 @@ impl Lane {
             };
             for id in &ids {
                 let _ = st.speakers.rename(id, "");
-                st.lines.amend(|l| {
+                amend(&mut st.lines, &mut st.hits, |l| {
                     let mine = l["speaker"] == json!(id);
                     if mine {
                         l["name"] = Value::Null;
@@ -564,7 +704,7 @@ impl Lane {
             let ids = st.speakers.called(from);
             for id in &ids {
                 if st.speakers.rename(id, to).is_ok() {
-                    st.lines.amend(|l| {
+                    amend(&mut st.lines, &mut st.hits, |l| {
                         let mine = l["speaker"] == json!(id);
                         if mine {
                             l["name"] = json!(to);
@@ -633,7 +773,7 @@ impl Lane {
                 self.shared.roster().remember(st.lane, id, &kept);
             }
             let name = if kept.is_empty() { Value::Null } else { json!(kept) };
-            st.lines.amend(|l| {
+            amend(&mut st.lines, &mut st.hits, |l| {
                 let mine = l["speaker"] == json!(id);
                 if mine {
                     l["name"] = name.clone();
@@ -664,7 +804,7 @@ impl Lane {
             st.learned.remove(from);
             let name = st.speakers.name_of(into);
             let name = if name.is_empty() { Value::Null } else { json!(name) };
-            st.lines.amend(|l| {
+            amend(&mut st.lines, &mut st.hits, |l| {
                 let mine = l["speaker"] == json!(from);
                 if mine {
                     l["speaker"] = json!(into);
@@ -884,7 +1024,9 @@ impl Lane {
             let st = self.lock();
             (st.running, st.started_at, st.last_error.clone(), st.lane, st.language.clone(), st.backend.clone(), st.session.clone(), st.partial.clone())
         };
+        let partial_marks = if partial.is_empty() { Vec::new() } else { alerts::marks(&self.rules(), &partial) };
         json!({
+            "partial_marks": partial_marks,
             "id": self.id,
             "name": mine.name,
             "running": running,
@@ -992,6 +1134,7 @@ impl Service {
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(1),
             next_gen: AtomicU64::new(1),
+            next_hit: AtomicU64::new(1),
             bound: AtomicBool::new(false),
             peers: Mutex::new(Vec::new()),
             gate: tokio::sync::Mutex::new(()),
@@ -1183,6 +1326,25 @@ impl Service {
         self.shared.bound.store(false, Ordering::SeqCst);
     }
 
+    // -- keyword alerts (#839) ------------------------------------------------------------------------------------
+    /// The alerts as saved.
+    pub fn alerts(&self) -> Vec<Alert> {
+        self.shared.host.settings(KEY).map_or_default(|s| settings::alerts(&s))
+    }
+
+    /// Save `list` (an array of alerts) as the alerts. Whether it was saved.
+    pub fn set_alerts(&self, list: &Value) -> bool {
+        self.edit(|value| value["alerts"] = list.clone())
+    }
+
+    /// The newest hits of all lanes together, newest first.
+    pub fn hits(&self) -> Vec<Value> {
+        let mut all: Vec<Value> = self.lanes().iter().flat_map(|l| l.hits()).collect();
+        all.sort_by_key(|h| std::cmp::Reverse(h["id"].as_u64()));
+        all.truncate(MAX_HITS);
+        all
+    }
+
     // -- who may read (#97, #843) ---------------------------------------------------------------------------------
     /// Change the saved settings: `change` is given them cleaned, and what it leaves is cleaned again and saved. Whether it was saved.
     fn edit(&self, change: impl FnOnce(&mut Value)) -> bool {
@@ -1343,6 +1505,10 @@ impl Service {
                         members.extend(settings::members(&before).into_iter().filter(|(id, _)| gone.contains(id)));
                         pins.extend(settings::lane_pins(&before).into_iter().filter(|(id, _)| gone.contains(id)));
                         value["lanes"] = listed(&old);
+                        // An alert that listened only to a lane the change took out was turned off with it.
+                        if !gone.is_empty() {
+                            value["alerts"] = before["alerts"].clone();
+                        }
                         value["members"] = json!(members);
                         value["lane_pins"] = json!(json!(pins).to_string());
                     });
@@ -1449,6 +1615,8 @@ impl Service {
             "totals": self.totals(),
             "limits": self.limits(),
             "pin_set": !self.lane_pins().is_empty(),
+            "alerts": self.alerts().iter().map(Alert::to_value).collect::<Vec<_>>(),
+            "hits": self.hits(),
             "now": now(),
         })
     }

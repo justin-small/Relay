@@ -43,6 +43,19 @@
   }
   function pct(db) { return Math.max(0, Math.min(100, (db + 60) / 60 * 100)); }
 
+  // the text with the words a keyword alert matched marked; the server counts characters, not UTF-16 units
+  function marked(text, marks) {
+    const chars = Array.from(text);
+    const out = [];
+    let at = 0;
+    (marks || []).forEach(function (m) {
+      out.push(chars.slice(at, m[0]).join(''), el('mark', { text: chars.slice(m[0], m[1]).join('') }));
+      at = m[1];
+    });
+    out.push(chars.slice(at).join(''));
+    return out;
+  }
+
   let state = null;     // the last answer from the server
   let draft = [];       // the lanes as the page shows them: what the server has, until the operator changes something
   let editing = false;  // the operator has changed a field that is not saved yet
@@ -354,6 +367,91 @@
       + ' A print is made only for a person you named, from audio that stays on this computer. ' + fp.detail;
   }
 
+  // ---- keyword alerts (#839): their own list and Save, apart from the lanes
+  let alertDraft = [];
+  let alertEditing = false;
+  let alertSig = '';
+  function alertEdit() { alertEditing = true; $('tbAlertSave').disabled = !can('talkback.manage'); }
+  function alertCard(a, lanes) {
+    const manage = can('talkback.manage');
+    const root = el('div', 'lrow stack');
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', 'Alert ' + (a.name || 'without a name'));
+    const name = el('input', { type: 'text', maxLength: 40, value: a.name, id: 'tb-al-' + a.id + '-name' });
+    name.oninput = function () { a.name = name.value; alertEdit(); };
+    const phrases = el('textarea', { rows: 3, value: a.phrases.join('\n'), id: 'tb-al-' + a.id + '-phrases' });
+    phrases.oninput = function () { a.phrases = phrases.value.split('\n').filter(function (p) { return p.trim(); }); alertEdit(); };
+    const wait = el('input', { type: 'number', min: 0, max: 3600, step: 1, value: a.cooldown_s, id: 'tb-al-' + a.id + '-wait' });
+    wait.oninput = function () { a.cooldown_s = wait.value === '' ? 10 : Number(wait.value); alertEdit(); };
+    const row = el('div', 'row');
+    [['Alert name', name], ['Words or phrases, one on each line', phrases], ['Seconds before it can fire again', wait]].forEach(function (f) {
+      const field = el('div', 'field');
+      field.appendChild(el('label', { text: f[0], htmlFor: f[1].id }));
+      field.appendChild(f[1]);
+      row.appendChild(field);
+    });
+    const check = function (text, on, change) {
+      const box = el('input', { type: 'checkbox', checked: on, disabled: !manage });
+      box.onchange = function () { change(box.checked); alertEdit(); };
+      const label = el('label', { text: ' ' + text });
+      label.prepend(box);
+      return label;
+    };
+    const where = el('div', 'ctl');
+    where.setAttribute('role', 'group');
+    where.setAttribute('aria-label', 'Lanes this alert listens to');
+    where.appendChild(el('span', { text: 'Only on these lanes (none ticked means every lane):' }));
+    lanes.forEach(function (l) {
+      where.appendChild(check(l.name, a.lanes.indexOf(l.id) >= 0, function (on) {
+        a.lanes = a.lanes.filter(function (x) { return x !== l.id; });
+        if (on) a.lanes.push(l.id);
+      }));
+    });
+    const remove = el('button', { type: 'button', text: 'Remove alert', disabled: !manage });
+    remove.onclick = function () { alertDraft = alertDraft.filter(function (x) { return x !== a; }); alertEdit(); drawAlerts(); };
+    name.disabled = phrases.disabled = wait.disabled = !manage;
+    [check('On', a.enabled, function (on) { a.enabled = on; }), row, where, remove].forEach(function (x) { root.appendChild(x); });
+    return root;
+  }
+  function drawAlerts() {
+    if (!state) return;
+    const lanes = state.talk_lanes.map(function (l) { return { id: l.id, name: l.name }; });
+    $('tbAlerts').replaceChildren.apply($('tbAlerts'), alertDraft.map(function (a) { return alertCard(a, lanes); }));
+    $('tbAlertEmpty').hidden = !!alertDraft.length;
+    $('tbAlertAdd').disabled = !can('talkback.manage') || alertDraft.length >= 20;
+    $('tbAlertSave').disabled = !can('talkback.manage') || !alertEditing;
+  }
+  function alerts(s) {
+    const sig = JSON.stringify([s.alerts, s.talk_lanes.map(function (l) { return [l.id, l.name]; })]);
+    if (!alertEditing && sig !== alertSig) {
+      alertSig = sig;
+      alertDraft = s.alerts.map(function (a) { return Object.assign({}, a, { phrases: a.phrases.slice(), lanes: a.lanes.slice() }); });
+      drawAlerts();
+    }
+    $('tbHitsEmpty').hidden = !!s.hits.length;
+    $('tbHits').replaceChildren.apply($('tbHits'), s.hits.map(function (h) {
+      return el('li', { text: new Date(h.at * 1000).toLocaleTimeString() + '  ' + h.alert + ' on ' + h.lane_name + (h.name ? ', ' + h.name : '')
+        + ': "' + h.matched + '" in "' + h.line + '"' + (h.partial ? ' (heard while it was being said)' : '') });
+    }));
+  }
+  $('tbAlertAdd').onclick = function () {
+    let n = 1;
+    while (alertDraft.some(function (a) { return a.id === 'alert-' + n; })) n += 1;
+    alertDraft.push({ id: 'alert-' + n, name: '', enabled: true, phrases: [], lanes: [], cooldown_s: 10 });
+    alertEdit();
+    drawAlerts();
+  };
+  $('tbAlertSave').onclick = async function () {
+    $('tbAlertErr').hidden = true;
+    try {
+      await send('PUT', BASE + '/alerts', { alerts: alertDraft });
+      alertEditing = false;
+      alertSig = '';
+      last = '';
+      await refresh();
+    } catch (e) { $('tbAlertErr').textContent = e.message; $('tbAlertErr').hidden = false; }
+  };
+
   // ---- what changes while it runs: state, running time, meter, text
   function live(s) {
     if (!s) return;
@@ -402,9 +500,11 @@
       c.sched.textContent = schedule(l.schedule, mine);
       c.sched.hidden = !c.sched.textContent;
       c.when.hidden = c.alsoRow.hidden = !(mine && mine.follow);
-      c.partial.textContent = st.partial || '';
+      c.partial.replaceChildren.apply(c.partial, marked(st.partial || '', st.partial_marks));
       c.lines.replaceChildren.apply(c.lines, l.lines.slice().reverse().map(function (x) {
-        return el('li', { text: new Date(x.ts * 1000).toLocaleTimeString() + '  ' + x.text });
+        const li = el('li', { text: new Date(x.ts * 1000).toLocaleTimeString() + '  ' });
+        li.append.apply(li, marked(x.text, x.marks));
+        return li;
       }));
       const control = can('talkback.control');
       c.start.disabled = !control || st.running; c.stop.disabled = !control || !st.running; c.restart.disabled = !control || !st.running;
@@ -412,6 +512,7 @@
       c.sharedRow.hidden = !shared;
     });
     roster(s);
+    alerts(s);
     const manage = can('talkback.manage');
     $('tbPinState').textContent = s.pin_set ? 'The guest page is on.' : 'The guest page is off. Set a PIN on a lane to turn it on.';
     $('tbPinOff').disabled = !manage || !s.pin_set;

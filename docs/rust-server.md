@@ -1288,6 +1288,22 @@ consumer of a line (`recent`, the `line` event and `talkback.lines` subscribers,
 admin page says so. The reading page (#97, below) is crew behind a PIN, so it is **not** filtered either; a surface that shows Talkback text to anyone else would need a filter at its own edge and the list from a core capability.
 `a_blocked_word_reaches_every_consumer_unchanged` in `tests/talkback.rs` holds the line path to this.
 
+**Keyword alerts (#839).** The operator lists words and phrases, and Talkback notices when one is said on a lane (`alerts.rs`). None exist until one is added, and with none no matching is done.
+
+- **Settings** are `alerts: [{"id", "name", "enabled", "phrases", "lanes", "cooldown_s"}]`, saved with `PUT /api/admin/talkback/alerts` (`{"alerts": [...]}`, the whole list, `talkback.manage`, noted in the audit log).
+  Limits: 20 alerts, 10 phrases an alert, 60 characters a phrase, 40 a name, a cooldown of 0 to 3600 seconds (default 10). A save past a limit is a 400; a hand-edited `config.json` is cleaned to them.
+  `lanes` empty means every lane. An alert whose lanes are all removed is turned off, not widened to every lane.
+- **Matching** is on whole words, ignoring case, accents (`relay_core::text::strip_accents`), punctuation and spacing. It runs on partial text and on finished lines. A match that ends the partial text waits until
+  something follows it, or 600 ms of nothing, because a backend can send a word in two pieces. What fired from partial text does not fire again when the line finishes, also when the engine commits a line short of those words.
+  The cooldown is counted for each alert on each lane.
+- **Hits** are `{"id", "alert_id", "alert", "lane_id", "lane_name", "matched", "line", "partial", "at", "from", "ts", "speaker", "name", "confidence"}`. The newest 100 are in the admin state's `hits`, newest first, in memory only;
+  each is also told to `talkback.lines` subscribers as `type: "alert"`. `partial: true` means it fired while the words were being said; it is never taken back, and when the engine corrects the words away its `line` stays as heard.
+  A speaker named, merged or forgotten changes the hits as it changes the lines.
+- **Highlighting.** `line` and `delta` events (and kept lines) carry `marks: [[from, to]]`, character offsets into `text`, when something matched; the admin page and the reading pages mark those words. Alert names and hits
+  are not sent to readers.
+
+Tests: `tests/alerts.rs` (matching, cooldown, partial and finished text, bounds, quickcheck properties) and `tests/talkback.rs` (the route and its permission, lane filter, once per saying, within a second).
+
 **The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<id>]`.** The module owns the feed name (`Module::streams`, `feed.rs`), so the server's `/stream` hands it on while the module is on; it is a stream of its
 own, not a caption channel: it never touches the hub, is not in `/api/targets` or the viewer's menu, and the caption feeds are byte for byte what they were (`caption_feeds_are_byte_for_byte_the_same_with_a_talkback_feed_beside_them`
 in `relay-server/tests/streams.rs`). One lane per stream (the first, or `lane=<id>`; 404 for one that is not there), because line ids count within a lane. Server-Sent Events, each `data: <json>`:
