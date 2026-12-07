@@ -91,6 +91,8 @@ pub struct Service {
     inner: Mutex<Inner>,
     pool: Mutex<Option<SqlitePool>>,
     wake: Notify,
+    /// Told after each client list read: the other readings have their own task, so a slow one never delays the next list.
+    listed: Notify,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -101,7 +103,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Service {
     pub fn new(host: Host, tuning: Tuning) -> Arc<Self> {
         let inner = Inner { stream: stream_off(), site: json!({}), ..Inner::default() };
-        Arc::new(Self { host, tuning, inner: Mutex::new(inner), pool: Mutex::new(None), wake: Notify::new(), tasks: Mutex::new(Vec::new()) })
+        Arc::new(Self { host, tuning, inner: Mutex::new(inner), pool: Mutex::new(None), wake: Notify::new(), listed: Notify::new(), tasks: Mutex::new(Vec::new()) })
     }
 
     /// Where the internet history is kept; without one it is not kept and the rest still works.
@@ -124,9 +126,10 @@ impl Service {
             return;
         }
         tasks.clear();
-        let (me, other) = (Arc::clone(self), Arc::clone(self));
+        let (me, other, rest) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         tasks.push(tokio::spawn(async move { me.run().await }));
         tasks.push(tokio::spawn(async move { other.events().await }));
+        tasks.push(tokio::spawn(async move { rest.follow_ups().await }));
     }
 
     pub async fn stop(&self) {
@@ -154,9 +157,17 @@ impl Service {
     async fn run(self: Arc<Self>) {
         loop {
             self.check().await;
-            self.extras(false).await;
+            self.listed.notify_one();
             let poll = self.settings()["poll_s"].as_u64().unwrap_or(30);
             let _ = tokio::time::timeout(Duration::from_secs(poll), self.wake.notified()).await;
+        }
+    }
+
+    /// The readings besides the client list. The internet probes take seconds each when nothing answers.
+    async fn follow_ups(self: Arc<Self>) {
+        loop {
+            self.listed.notified().await;
+            self.extras(false).await;
         }
     }
 

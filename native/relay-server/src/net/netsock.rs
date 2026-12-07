@@ -124,6 +124,7 @@ fn pin(sock: &Socket, r: &Resolved, port: Option<&Port>) -> Result<bool, RouteEr
         };
         // IP_UNICAST_IF takes the index in network byte order.
         let value = index.to_be();
+        // SAFETY: `sock` is open for this call, and the option is the 4 bytes of `value`, which outlives it.
         let rc = unsafe {
             setsockopt(sock.as_raw_socket() as usize, IPPROTO_IP, IP_UNICAST_IF, std::ptr::from_ref(&value).cast::<u8>(), 4)
         };
@@ -143,6 +144,7 @@ fn no_connreset(sock: &Socket) {
     use windows_sys::Win32::Networking::WinSock::{WSAIoctl, SIO_UDP_CONNRESET};
     let off: u32 = 0;
     let mut returned: u32 = 0;
+    // SAFETY: `sock` is open for this call; `off` and `returned` outlive it, and no overlapped I/O is used.
     unsafe {
         WSAIoctl(
             sock.as_raw_socket() as usize,
@@ -151,7 +153,7 @@ fn no_connreset(sock: &Socket) {
             4,
             std::ptr::null_mut(),
             0,
-            &mut returned,
+            &raw mut returned,
             std::ptr::null_mut(),
             None,
         );

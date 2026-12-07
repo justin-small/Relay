@@ -493,7 +493,8 @@ async fn the_snapshot_the_media_read_the_images_and_the_public_switch() {
     assert!(until(6.0, || f.media().is_none()).await, "layers cleared: the reading is dropped");
     r.fake.lock().song("Welcome", "Songs", vec![("Verse 1", vec!["a1", "a2", "a3"])]);
     r.fake.push(&["presentation/current", "presentation/slide_index", "status/layers"]);
-    assert!(until(6.0, || f.presentation().is_some() && f.current().text == "a1").await);
+    // The slide's place too: the clear can still be on its way in, with the old presentation and text still showing.
+    assert!(until(6.0, || f.presentation().is_some() && f.slide_index() == Some(0) && f.current().text == "a1").await);
     r.fake.lock().media = None;
     assert!(until(6.0, || f.media().is_none()).await, "a failed read is no media, not a crash");
 

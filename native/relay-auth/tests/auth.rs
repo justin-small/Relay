@@ -490,12 +490,12 @@ fn a_lockout_survives_a_restart_and_a_clean_sign_in_clears_it_from_disk() {
     assert!(again.locked("9.9.9.9").is_some(), "the earlier failure was kept: five in all");
 
     again.clear("1.2.3.4");
-    assert!(Lockout::persisted(file.clone()).locked("1.2.3.4").is_none(), "cleared on disk too");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "owner-only");
     }
+    assert!(Lockout::persisted(file).locked("1.2.3.4").is_none(), "cleared on disk too");
 }
 
 #[test]
