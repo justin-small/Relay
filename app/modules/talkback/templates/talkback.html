@@ -1,5 +1,5 @@
 {# The Talkback admin page, rendered inside admin.html only while the module is on. #}
-    <h2 class="title">Talkback <span class="sumstate" id="tbSum"></span></h2>
+    <h2 class="title">Talkback <span class="sumstate" id="tbSum" role="status"></span></h2>
     <p class="sub">Transcribe the crew's talkback mics, each lane on a session of its own: production, audio, camera. A lane
       has its own audio input, transcript and cost, and starts, stops and fails apart from the others and from the
       captions. Its text never reaches the caption feeds, recordings or exports. Silence is not sent, so a quiet
@@ -8,6 +8,7 @@
 
     <section>
       <h3>Lanes</h3>
+      <div class="note" id="tbEmpty" role="status" hidden></div>
       <div id="tbLanes"></div>
       <div class="ctl">
         <button type="button" id="tbAdd">Add a lane</button>
@@ -16,8 +17,9 @@
         <button type="button" id="tbStopAll">Stop all</button>
       </div>
       <div class="note" id="tbLimits"></div>
+      <div class="note" id="tbKey"></div>
       <div class="note" id="tbBusNote"></div>
-      <div class="note err" id="tbErr" hidden></div>
+      <div class="note err" id="tbErr" role="alert" hidden></div>
     </section>
 
     <section>

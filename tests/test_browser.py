@@ -29,7 +29,7 @@ except ImportError:
 skip_without_server()
 
 relay = Live(config={"modules": {"intercom": {"enabled": True}, "remote_access": {"enabled": True},
-                                 "intercom_remote": {"enabled": True}}})
+                                 "intercom_remote": {"enabled": True}, "talkback": {"enabled": True}}})
 relay.start()
 ROLES = ["member", "viewer", "operator", "admin", "owner"]
 # One person of each role, named after it, and what the server says each may do.
@@ -263,6 +263,28 @@ try:
             page.click("#irFeeds tbody tr button")
             page.wait_for_function("() => !document.querySelector('#irFeeds tbody tr')")
             eq("removing it clears the setting", feeds(), [])
+            eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+            octx.close()
+
+        with section("talkback: the operator panel section (#98)"):
+            octx, page, seen = owner_page()
+            page.evaluate("() => { location.hash = 'talkback' }")
+            page.wait_for_selector("#tbLanes .lrow")
+            check("a lane is listed with its meter and a Start button", page.locator("#tbLanes .lrow .meter").count() >= 1
+                  and page.locator("#tbLanes .lrow button:has-text('Start')").count() >= 1)
+            eq("the meter is a labelled meter for screen readers", page.get_attribute("#tbLanes .meter", "role"), "meter")
+            check("the meter says what it measures", (page.get_attribute("#tbLanes .meter", "aria-label") or "").startswith("Input level of "))
+            check("Start names its lane", (page.get_attribute("#tbLanes .lrow button >> nth=0", "aria-label") or "").startswith("Start "))
+            check("every field has a label", page.evaluate(
+                "() => [...document.querySelectorAll('#tbLanes input[type=text], #tbLanes select')].every(c => c.labels && c.labels.length)"))
+            check("a lane with no audio bus lane says what to do next", "audio bus lane" in page.inner_text("#tbEmpty")
+                  or "audio bus is on" in page.inner_text("#tbEmpty"), page.inner_text("#tbEmpty"))
+            check("the transcription key line is there", page.inner_text("#tbKey").startswith("Transcription key:"))
+            body = page.inner_text("#page-talkback").lower()
+            check("no local-model or saved-voice wording", "model" not in body and "voice" not in body, body[:200])
+            page.focus("#tbLanes .lrow button >> nth=0")
+            check("the buttons take keyboard focus", page.evaluate("() => document.activeElement.tagName") == "BUTTON")
+            eq("the page's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
