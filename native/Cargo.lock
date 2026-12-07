@@ -4592,14 +4592,17 @@ dependencies = [
 name = "relay-module-talkback"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "axum",
  "bytes",
  "claxon",
  "futures-util",
  "http-body-util",
  "quickcheck",
+ "rand 0.8.8",
  "relay-core",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tower",
  "tracing",

@@ -12,6 +12,9 @@ path = "src/lib.rs"
 
 [dependencies]
 relay-core = { path = "../../relay-core" }
+argon2 = "0.5"
+rand = "0.8"
+sha2 = "0.10"
 axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

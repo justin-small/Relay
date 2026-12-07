@@ -13,6 +13,8 @@
   /* Radii follow the preset's --r (Brutalist's 0 makes every one square). */
   --r-sm:max(0px,calc(var(--r) - 6px));--r-ctl:max(0px,calc(var(--r) - 2px));--r-lg:calc(var(--r) + 4px);--r-pill:999px;
   --focus-ring:0 0 0 3px color-mix(in srgb,var(--primary) 50%,transparent);
+  /* One colour per speaker on the talkback reading page (#97), for a dark background. */
+  --spk-0:#4ade80;--spk-1:#60a5fa;--spk-2:#fbbf24;--spk-3:#f472b6;--spk-4:#22d3ee;--spk-5:#c4b5fd;--spk-6:#fb923c;--spk-7:#bef264;
   --knob:#fff;--qr-bg:#fff;--video-bg:#000;--scrim:#0008;--shadow-pop:0 10px 30px #0005;--shadow-tab:0 1px 2px #0005}
 [data-theme=dark]{--ok:#4ade80;--warn:#fbbf24;--err:#f87171;--info:#60a5fa;--err-fg:#fff;--faint:#71717a;--danger:#991b1b;--danger-hover:#b91c1c;--danger-fg:#fff;color-scheme:dark}
 [data-theme=light]{--ok:#15803d;--warn:#b45309;--err:#b91c1c;--info:#1d4ed8;--err-fg:#fff;--faint:#71717a;--danger:#b91c1c;--danger-hover:#991b1b;--danger-fg:#fff;color-scheme:light}

@@ -8,6 +8,8 @@
 use relay_core::languages;
 use serde_json::{json, Value};
 
+use crate::access;
+
 /// The bus has 32 lanes.
 pub const MAX_LANES: i64 = 32;
 /// The most Talkback lanes that can be saved. How many may listen at once is the transcription seam's own cap (`Transcription::max_sessions`).
@@ -161,10 +163,9 @@ fn fresh_id(taken: &[LaneSettings], index: usize) -> String {
     }
 }
 
-/// Whether the speaker-labelled feed (`/stream?stream=talkback`) is published on the viewer port. Off unless the operator turned it on: talkback is private,
-/// and until the feed has its own PIN (#97) the viewer port has no way to ask who is reading.
-pub fn feed_on(raw: &Value) -> bool {
-    raw.get("feed") == Some(&Value::Bool(true))
+/// The hash of the reading PIN (#97), when one is set. Without it the page at `/talkback` and the stream are off. (#95's `feed` switch is gone: it is dropped.)
+pub fn pin_hash(raw: &Value) -> Option<&str> {
+    raw.get("pin_hash").and_then(Value::as_str).filter(|h| access::is_hash(h))
 }
 
 /// Whether the operator has voice matching on (#96): suggesting a saved name for a new speaker by the sound of their voice. Off unless they said so; a voice
@@ -175,8 +176,8 @@ pub fn fingerprint_on(raw: &Value) -> bool {
 
 pub fn clean_settings(raw: &Value) -> Value {
     let mut out = json!({"lanes": lanes(raw).iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
-    if feed_on(raw) {
-        out["feed"] = json!(true);
+    if let Some(hash) = pin_hash(raw) {
+        out["pin_hash"] = json!(hash);
     }
     if fingerprint_on(raw) {
         out["fingerprint"] = json!(true);

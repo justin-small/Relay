@@ -14,6 +14,7 @@ use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
+use relay_core::access::Peer;
 use relay_core::caps::{
     ScheduleWindowsCap, Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, SCHEDULE_WINDOWS, TALKBACK_LINES, TRANSCRIPTION,
 };
@@ -40,6 +41,8 @@ fn cleans_settings() {
     assert_eq!(one(json!({"lane": 9, "junk": 1})), stored(9, ""), "only what the module allows is kept");
     assert_eq!(one(json!({"backend": "x".repeat(60)}))["backend"].as_str().unwrap().len(), 40, "a backend is cut at 40");
     assert_eq!(one(json!({"source_language": "ENGLISH"}))["source_language"], json!("ENGLISH"));
+    let old = clean_settings(&json!({"feed": true, "pin_hash": "246810"}));
+    assert_eq!((old.get("feed"), old.get("pin_hash")), (None, None), "#95's switch is gone, and only a hash is kept as one");
 }
 
 /// A lane as the module saves it: the one an older config became (id and name `Talkback`'s own), on bus lane `lane`, with `backend`.
@@ -538,7 +541,7 @@ async fn the_admin_routes() {
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
     let keys: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "now"]);
+    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "pin_set", "now"]);
     assert_eq!(state["settings"], json!({"lane": 3, "backend": "tbfake", "source_language": ""}));
     assert_eq!((state["max_lane"].clone(), state["bus_running"].clone(), state["languages"].clone()), (json!(32), json!(true), json!([{"id": "ENGLISH", "label": "English"}])));
     assert_eq!(state["lanes"][0], json!({"lane": 3, "name": "Talkback"}));
@@ -823,6 +826,46 @@ async fn serve_stream(module: Arc<Talkback>) -> std::net::SocketAddr {
     addr
 }
 
+/// Where the feed is, and the cookie a reader who gave the PIN sends (`""`: none).
+#[derive(Clone, Copy)]
+struct Feed {
+    addr: std::net::SocketAddr,
+    cookie: &'static str,
+}
+
+/// A request to the module's routes from `from`, as the viewer port hands it over: the status, the headers and the body.
+async fn call(r: &Rig, method: Method, uri: &str, from: [u8; 4], headers: &[(&str, &str)], body: Option<Value>) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut req = req.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+    req.extensions_mut().insert(Peer(from.into()));
+    let res = r.module.routes().oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    (parts.status, parts.headers, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+const PIN: &str = "246810";
+const BOOTH: [u8; 4] = [10, 0, 0, 9];
+
+async fn set_pin(r: &Rig, pin: &str) -> StatusCode {
+    r.send(Method::PUT, &format!("{A}/pin"), Some(json!({"pin": pin}))).await.0
+}
+
+async fn unlock(r: &Rig, from: [u8; 4], pin: &str) -> (StatusCode, axum::http::HeaderMap, String) {
+    call(r, Method::POST, "/talkback/api/unlock", from, &[], Some(json!({"pin": pin}))).await
+}
+
+/// Enter the PIN as a reader does, and keep the cookie.
+async fn pass(r: &Rig) -> &'static str {
+    let (status, headers, _) = unlock(r, BOOTH, PIN).await;
+    assert_eq!(status, StatusCode::OK, "the right PIN");
+    let cookie = headers.get("set-cookie").expect("a cookie").to_str().unwrap().split(';').next().unwrap().to_owned();
+    Box::leak(cookie.into_boxed_str())
+}
+
 /// A reader of the feed over a real socket.
 struct Viewer {
     sock: tokio::net::TcpStream,
@@ -831,10 +874,11 @@ struct Viewer {
 }
 
 impl Viewer {
-    async fn open(addr: std::net::SocketAddr, query: &str, last_event_id: Option<&str>) -> Self {
-        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+    async fn open(feed: Feed, query: &str, last_event_id: Option<&str>) -> Self {
+        let mut sock = tokio::net::TcpStream::connect(feed.addr).await.unwrap();
         let id = last_event_id.map_or(String::new(), |i| format!("Last-Event-ID: {i}\r\n"));
-        sock.write_all(format!("GET /stream?stream=talkback{query} HTTP/1.1\r\nHost: relay.local\r\n{id}\r\n").as_bytes()).await.unwrap();
+        let cookie = if feed.cookie.is_empty() { String::new() } else { format!("Cookie: other=1; {}\r\n", feed.cookie) };
+        sock.write_all(format!("GET /stream?stream=talkback{query} HTTP/1.1\r\nHost: relay.local\r\n{id}{cookie}\r\n").as_bytes()).await.unwrap();
         let mut v = Self { sock, buf: String::new(), status: 0 };
         // the status line and the headers
         let head = v.until("\r\n\r\n").await.expect("a response");
@@ -881,13 +925,15 @@ impl Viewer {
     }
 }
 
-async fn feed_rig() -> (Rig, std::net::SocketAddr) {
+async fn feed_rig() -> (Rig, Feed) {
     let r = rig();
     r.start_module().await;
-    r.settings(json!({"lanes": [lane_entry("talkback", "Talkback", 3)], "feed": true}));
+    r.settings(json!({"lanes": [lane_entry("talkback", "Talkback", 3)]}));
+    assert_eq!(set_pin(&r, PIN).await, StatusCode::OK);
     r.engine().start().await.unwrap();
     let addr = serve_stream(Arc::clone(&r.module)).await;
-    (r, addr)
+    let cookie = pass(&r).await;
+    (r, Feed { addr, cookie })
 }
 
 fn secs() -> f64 {
@@ -1003,43 +1049,130 @@ async fn a_merge_moves_the_lines_and_viewers_are_told() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_feed_is_off_until_the_operator_turns_it_on_and_ends_when_they_turn_it_off() {
+async fn without_the_pin_neither_the_page_nor_the_stream_gives_any_text() {
     let r = rig();
     r.start_module().await;
-    r.engine(); // the lanes exist
+    r.settings(json!({"lanes": [lane_entry("talkback", "Talkback", 3)]}));
     let addr = serve_stream(Arc::clone(&r.module)).await;
-    assert_eq!(Viewer::open(addr, "", None).await.status, 403, "off by default: talkback is private");
-    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": "yes"}))).await.0, StatusCode::BAD_REQUEST);
-    r.board.refuse.lock().unwrap().push("talkback.manage");
-    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": true}))).await.0, StatusCode::FORBIDDEN, "turning it on needs the manage permission");
-    r.board.refuse.lock().unwrap().clear();
-    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": true}))).await, (StatusCode::OK, json!({"feed": true})));
-    let mut v = Viewer::open(addr, "", None).await;
-    assert_eq!(v.status, 200);
-    assert_eq!(Viewer::open(addr, "&lane=nowhere", None).await.status, 404, "a lane that is not there");
-    v.through("speakers").await;
-    drop(v);
-    r.module.stop().await;
+    let nobody = Feed { addr, cookie: "" };
 
-    // turning it off lets an open reader go, and nothing said after is sent to it
-    let (r, addr) = feed_rig().await;
-    let mut v = Viewer::open(addr, "", None).await;
-    v.through("speakers").await;
-    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": false}))).await, (StatusCode::OK, json!({"feed": false})));
-    r.service.last().say("Said after the feed was turned off.");
-    assert!(v.next().await.is_none(), "the stream ends without a word of it");
-    assert_eq!(Viewer::open(addr, "", None).await.status, 403, "and a new one is refused");
-    assert_eq!(r.all().settings()["lanes"][0]["id"], json!("talkback"), "the lanes are untouched");
+    // no PIN: the page is off, and the stream and the unlock answer as they would for a wrong one
+    assert_eq!(call(&r, Method::GET, "/talkback", BOOTH, &[], None).await.0, StatusCode::NOT_FOUND, "no PIN, no page");
+    assert_eq!(Viewer::open(nobody, "", None).await.status, 403);
+    let (status, _, unset) = unlock(&r, [10, 0, 0, 1], PIN).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    for bad in ["12345", "1234567890123", "12345a", "１２３４５６"] {
+        assert_eq!(set_pin(&r, bad).await, StatusCode::BAD_REQUEST, "{bad:?} is not a PIN");
+    }
+    r.board.refuse.lock().unwrap().push("talkback.manage");
+    assert_eq!(set_pin(&r, PIN).await, StatusCode::FORBIDDEN, "setting it needs the manage permission");
+    r.board.refuse.lock().unwrap().clear();
+    assert_eq!(set_pin(&r, PIN).await, StatusCode::OK);
+
+    let saved = r.store.read("talkback").unwrap();
+    assert!(saved["pin_hash"].as_str().unwrap().starts_with("$argon2id$"), "kept as a hash");
+    assert!(!saved.to_string().contains(PIN), "never as the PIN");
+    let state = r.send(Method::GET, A, None).await.1;
+    assert_eq!(state["pin_set"], json!(true));
+    assert!(!state.to_string().contains("argon2"), "and the hash does not leave the server");
+    assert!(r.module.secret_settings().contains(&"pin_hash"), "sealed on disk");
+
+    // something is said: nothing without the token carries it
+    let (status, _, idle) = unlock(&r, [10, 0, 0, 2], "000000").await;
+    assert_eq!((status, &idle), (StatusCode::UNAUTHORIZED, &unset), "a wrong PIN reads the same with no PIN and with nothing listening");
+    r.engine().start().await.unwrap();
+    r.service.last().say("Private crew talk.");
+    let (status, _, listening) = unlock(&r, [10, 0, 0, 3], "000000").await;
+    assert_eq!((status, &listening), (StatusCode::UNAUTHORIZED, &idle), "and the same while it listens");
+    let failed = r.board.records.lock().unwrap().iter().filter(|(a, _, _)| a == "talkback.pin_failed").map(|(_, _, t)| t.clone()).collect::<Vec<_>>();
+    assert_eq!(failed, ["10.0.0.1", "10.0.0.2", "10.0.0.3"], "each wrong PIN is in the audit log with its address");
+
+    let (status, headers, page) = call(&r, Method::GET, "/talkback", BOOTH, &[], None).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap()), (StatusCode::OK, "no-store"));
+    assert!(!page.contains("Private crew talk") && !page.contains("http://") && !page.contains("https://"), "the page holds no text and loads nothing from outside");
+    for cookie in ["", "relay_talkback=", &format!("relay_talkback={}", "0".repeat(64))] {
+        let headers: &[(&str, &str)] = &[("cookie", cookie)];
+        let (status, _, body) = call(&r, Method::GET, "/talkback/api/lanes", BOOTH, headers, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{cookie:?}");
+        assert!(!body.contains("Talkback\""), "not even the lane names");
+    }
+    for query in ["", "&lane=talkback", "&lane=nowhere"] {
+        let mut v = Viewer::open(nobody, query, None).await;
+        assert_eq!(v.status, 403, "no token, whatever lane is asked for");
+        assert!(v.until("Private").await.is_none(), "and no text");
+    }
+
+    // the right PIN
+    let (status, headers, _) = unlock(&r, BOOTH, PIN).await;
+    assert_eq!(status, StatusCode::OK);
+    let set = headers["set-cookie"].to_str().unwrap();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/") && set.contains("Max-Age=43200"), "{set}");
+    let cookie: &'static str = Box::leak(set.split(';').next().unwrap().to_owned().into_boxed_str());
+    let (status, _, body) = call(&r, Method::GET, "/talkback/api/lanes", BOOTH, &[("cookie", cookie)], None).await;
+    assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (StatusCode::OK, json!({"lanes": [{"id": "talkback", "name": "Talkback"}]})));
+    let reader = Feed { addr, cookie };
+    let mut v = Viewer::open(reader, "", None).await;
+    assert_eq!(v.status, 200);
+    assert_eq!(v.through("line").await.pop().unwrap()["text"], json!("Private crew talk."));
+    assert_eq!(Viewer::open(reader, "&lane=nowhere", None).await.status, 404, "a lane that is not there");
     r.module.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_feed_keeps_to_one_lane_and_changing_settings_keeps_the_feed_on() {
+async fn a_new_pin_or_none_drops_everyone_at_once() {
+    for next in ["135791", ""] {
+        let (r, feed) = feed_rig().await;
+        let mut v = Viewer::open(feed, "", None).await;
+        v.through("speakers").await;
+        let began = std::time::Instant::now();
+        assert_eq!(set_pin(&r, next).await, StatusCode::OK);
+        assert!(v.next().await.is_none(), "the stream ends");
+        assert!(began.elapsed() < std::time::Duration::from_secs(4), "at once, not at the next heartbeat or line");
+        r.service.last().say("Said after the PIN changed.");
+        assert_eq!(Viewer::open(feed, "", None).await.status, 403, "and the old token is no good");
+        assert_eq!(call(&r, Method::GET, "/talkback/api/lanes", BOOTH, &[("cookie", feed.cookie)], None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&r, Method::GET, "/talkback", BOOTH, &[], None).await.0, if next.is_empty() { StatusCode::NOT_FOUND } else { StatusCode::OK });
+        r.module.stop().await;
+    }
+    // switching the module off drops them too
+    let (r, feed) = feed_rig().await;
+    r.module.stop().await;
+    assert_eq!(Viewer::open(feed, "", None).await.status, 403);
+}
+
+#[tokio::test]
+async fn wrong_pins_are_limited_for_each_address_and_altogether() {
     let r = rig();
     r.start_module().await;
-    r.settings(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)], "feed": true}));
+    assert_eq!(set_pin(&r, PIN).await, StatusCode::OK);
+    for _ in 0..5 {
+        assert_eq!(unlock(&r, BOOTH, "000000").await.0, StatusCode::UNAUTHORIZED);
+    }
+    let (status, headers, _) = unlock(&r, BOOTH, PIN).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "even the right PIN waits");
+    assert!(headers["retry-after"].to_str().unwrap().parse::<u64>().unwrap() > 0);
+    assert_eq!(unlock(&r, [10, 0, 0, 10], PIN).await.0, StatusCode::OK, "another address is not held up");
+    let spoofed = call(&r, Method::POST, "/talkback/api/unlock", BOOTH, &[("x-forwarded-for", "10.9.9.9")], Some(json!({"pin": PIN}))).await;
+    assert_eq!(spoofed.0, StatusCode::TOO_MANY_REQUESTS, "a device cannot name itself another");
+    // behind a proxy on this computer, each client is counted for itself
+    for i in 0..25 {
+        let from = format!("192.168.1.{i}");
+        let status = call(&r, Method::POST, "/talkback/api/unlock", [127, 0, 0, 1], &[("x-forwarded-for", &from)], Some(json!({"pin": "000000"}))).await.0;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "try {i}");
+    }
+    assert_eq!(unlock(&r, [10, 0, 0, 11], PIN).await.0, StatusCode::TOO_MANY_REQUESTS, "thirty wrong in all, and nobody else may try");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_feed_keeps_to_one_lane_and_changing_settings_keeps_the_pin() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)]}));
+    assert_eq!(set_pin(&r, PIN).await, StatusCode::OK);
     r.all().start_all().await;
-    let addr = serve_stream(Arc::clone(&r.module)).await;
+    let addr = Feed { addr: serve_stream(Arc::clone(&r.module)).await, cookie: pass(&r).await };
     let mut audio = Viewer::open(addr, "&lane=audio", None).await;
     r.service.on(3).say("Production only.");
     r.service.on(4).say("Audio only.");
@@ -1047,7 +1180,8 @@ async fn the_feed_keeps_to_one_lane_and_changing_settings_keeps_the_feed_on() {
     assert_eq!((said.last().unwrap()["text"].clone(), said.last().unwrap()["lane_id"].clone()), (json!("Audio only."), json!("audio")), "a lane's feed has that lane's lines and no other");
     let (status, _) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)]}))).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(r.all().feed_enabled(), "saving the lanes leaves the feed switch alone");
+    assert!(r.all().pin_hash().is_some(), "saving the lanes leaves the PIN alone");
+    assert_eq!(Viewer::open(addr, "", None).await.status, 200, "and readers stay");
     r.module.stop().await;
 }
 

@@ -13,6 +13,7 @@
 
 pub const KEY: &str = "talkback";
 
+pub mod access;
 pub mod feed;
 pub mod follow;
 pub mod heard;
@@ -22,6 +23,7 @@ pub mod routes;
 pub mod service;
 pub mod settings;
 pub mod speakers;
+pub mod viewer;
 pub mod voice;
 pub mod web;
 
@@ -46,7 +48,7 @@ pub const MANIFEST: Manifest = Manifest {
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#talkback",
     uses: &[],
-    route_prefixes: &["/api/admin/talkback"],
+    route_prefixes: &["/api/admin/talkback", "/talkback"],
     renamed_from: "",
     section: "Sound",
 };
@@ -101,6 +103,10 @@ impl Module for Talkback {
         PERMISSIONS
     }
 
+    fn secret_settings(&self) -> &'static [&'static str] {
+        &["pin_hash"]
+    }
+
     fn clean(&self, raw: &Value) -> Value {
         settings::clean_settings(raw)
     }
@@ -115,7 +121,7 @@ impl Module for Talkback {
 
     fn routes(&self) -> Router {
         match self.ctx.get() {
-            Some(c) => routes::router(c.clone()),
+            Some(c) => routes::router(c.clone()).merge(viewer::router(c.clone())),
             None => Router::new(),
         }
     }
@@ -124,7 +130,7 @@ impl Module for Talkback {
         &[feed::STREAM]
     }
 
-    /// `/stream?stream=talkback[&lane=<id>]`: the lane's lines and who said them, while the operator has the feed on.
+    /// `/stream?stream=talkback[&lane=<id>]`: the lane's lines and who said them, for a reader who gave the PIN (#97).
     fn stream(&self, name: &str, query: &BTreeMap<String, String>, headers: &HeaderMap) -> Option<Response> {
         let c = self.ctx.get()?;
         (name == feed::STREAM).then(|| feed::stream(&c.service, query, headers))

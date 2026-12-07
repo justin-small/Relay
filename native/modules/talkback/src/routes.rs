@@ -15,6 +15,7 @@ use relay_core::gate::gate;
 use relay_core::Host;
 use serde_json::{json, Value};
 
+use crate::access;
 use crate::service::{ChangeRefused, Refused, Service};
 use crate::settings::{self, MAX_TALK_LANES};
 use crate::speakers;
@@ -295,21 +296,33 @@ async fn speaker_merge(State(c): State<Ctx>, Path((id, speaker)): Path<(String, 
     Json(json!({"speakers": lane.speakers()})).into_response()
 }
 
-/// Turn the speaker-labelled feed on or off (`{"enabled": true}`).
-async fn feed_switch(State(c): State<Ctx>, req: Request) -> Response {
+/// Set the PIN for the reading page (`{"pin": "…"}`, digits), or turn the page off with `{"pin": ""}`. Everyone reading is dropped.
+async fn pin_set(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let payload = match object(body).await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let Some(on) = payload.get("enabled").and_then(Value::as_bool) else {
-        return error(StatusCode::BAD_REQUEST, "enabled is true or false.", None);
+    let Some(pin) = payload.get("pin").and_then(Value::as_str) else {
+        return error(StatusCode::BAD_REQUEST, "pin is text.", None);
     };
-    if !c.service.set_feed(on) {
+    let hash = if pin.is_empty() {
+        None
+    } else if access::valid_pin(pin) {
+        let pin = pin.to_owned();
+        let Ok(Some(hash)) = tokio::task::spawn_blocking(move || access::hash_pin(&pin)).await else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "The PIN could not be saved.", None);
+        };
+        Some(hash)
+    } else {
+        return error(StatusCode::BAD_REQUEST, &format!("A PIN is {} to {} digits.", access::MIN_PIN, access::MAX_PIN), None);
+    };
+    if !c.service.set_pin_hash(hash.as_deref()) {
         return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
     }
-    c.host.note(&parts, "talkback.feed", if on { "Turned the talkback feed on" } else { "Turned the talkback feed off" }, "", None).await;
-    Json(json!({"feed": c.service.feed_enabled()})).into_response()
+    let what = if hash.is_some() { "Set the talkback reading PIN" } else { "Turned the talkback reading page off" };
+    c.host.note(&parts, "talkback.pin", what, "", None).await;
+    Json(json!({"pin_set": hash.is_some()})).into_response()
 }
 
 pub fn router(c: Ctx) -> Router {
@@ -334,6 +347,6 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/talkback/roster/dismiss", control(post(roster_dismiss)))
         .route("/api/admin/talkback/roster/{name}", control(delete(roster_forget)))
         .route("/api/admin/talkback/fingerprint", control(put(fingerprint_switch)))
-        .route("/api/admin/talkback/feed", manage(put(feed_switch)))
+        .route("/api/admin/talkback/pin", manage(put(pin_set)))
         .with_state(c)
 }
