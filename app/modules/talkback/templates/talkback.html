@@ -23,6 +23,22 @@
     </section>
 
     <section>
+      <h3>Keyword alerts</h3>
+      <p class="sub">Notice when a word or phrase is said on a lane. Whole words only; capitals, accents and punctuation do not matter.
+        A hit is noticed while the words are being said, so it can show words the transcription later corrects.</p>
+      <div class="note" id="tbAlertEmpty">No alerts yet, so nothing is matched.</div>
+      <div id="tbAlerts"></div>
+      <div class="ctl">
+        <button type="button" id="tbAlertAdd">Add an alert</button>
+        <button type="button" class="primary" id="tbAlertSave">Save alerts</button>
+      </div>
+      <div class="note err" id="tbAlertErr" role="alert" hidden></div>
+      <h4>Recent hits</h4>
+      <div class="note" id="tbHitsEmpty">Nothing yet. Hits are kept until Relay restarts.</div>
+      <ul id="tbHits"></ul>
+    </section>
+
+    <section>
       <h3>Saved speakers</h3>
       <p class="sub">A name you give a speaker is saved on this computer and shared by every lane, so the next session can use it.
         When voice matching is on, a voice that sounds like someone saved is suggested, and nothing is named until you say so.</p>

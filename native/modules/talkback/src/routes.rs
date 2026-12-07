@@ -17,6 +17,7 @@ use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::access;
+use crate::alerts::{self, Alert};
 use crate::service::{ChangeRefused, Refused, Service};
 use crate::settings::{self, MAX_TALK_LANES};
 use crate::speakers;
@@ -371,6 +372,55 @@ async fn lane_members(State(c): State<Ctx>, Path(id): Path<String>, req: Request
     Json(json!({"members": ids})).into_response()
 }
 
+/// What is wrong with a list of alerts an operator sent, if anything. A saved list is cleaned quietly; one being saved is not cut without saying so.
+fn alerts_problem(list: &[Value], lanes: &[String]) -> Option<String> {
+    if list.len() > alerts::MAX_ALERTS {
+        return Some(format!("There can be {} alerts at most.", alerts::MAX_ALERTS));
+    }
+    for entry in list {
+        let rows = |key: &str| entry.get(key).and_then(Value::as_array).into_iter().flatten();
+        let phrases: Vec<&str> = rows("phrases").filter_map(Value::as_str).filter(|p| !p.trim().is_empty()).collect();
+        if phrases.is_empty() || phrases.iter().any(|p| alerts::clean_phrase(p).is_none()) {
+            return Some("Each alert needs at least one word or phrase to listen for.".to_owned());
+        }
+        if phrases.len() > alerts::MAX_PHRASES {
+            return Some(format!("An alert can have {} phrases at most.", alerts::MAX_PHRASES));
+        }
+        if phrases.iter().any(|p| p.trim().chars().count() > alerts::MAX_PHRASE_CHARS) {
+            return Some(format!("A phrase can be {} characters at most.", alerts::MAX_PHRASE_CHARS));
+        }
+        if !entry.get("cooldown_s").is_none_or(|v| v.as_i64().is_some_and(|s| (0..=alerts::MAX_COOLDOWN_S).contains(&s))) {
+            return Some(format!("The wait before an alert may fire again is 0 to {} seconds.", alerts::MAX_COOLDOWN_S));
+        }
+        if rows("lanes").any(|l| !l.as_str().is_some_and(|l| lanes.iter().any(|have| have == l))) {
+            return Some("There is no such talkback lane.".to_owned());
+        }
+    }
+    None
+}
+
+/// Save the keyword alerts (`{"alerts": [{"id", "name", "enabled", "phrases", "lanes", "cooldown_s"}]}`, the whole list).
+async fn admin_alerts(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(list) = payload.get("alerts").and_then(Value::as_array) else {
+        return error(StatusCode::BAD_REQUEST, "alerts is a list.", None);
+    };
+    let lanes: Vec<String> = c.service.entries().into_iter().map(|l| l.id).collect();
+    if let Some(problem) = alerts_problem(list, &lanes) {
+        return error(StatusCode::BAD_REQUEST, &problem, None);
+    }
+    if !c.service.set_alerts(&Value::Array(list.clone())) {
+        return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
+    }
+    let saved = c.service.alerts();
+    c.host.note(&parts, "talkback.alerts", "Changed the talkback keyword alerts", &format!("{} alerts", saved.len()), None).await;
+    Json(json!({"alerts": saved.iter().map(Alert::to_value).collect::<Vec<_>>()})).into_response()
+}
+
 /// Rename a saved person on every lane (`{"name": "Dana R"}`).
 async fn roster_rename(State(c): State<Ctx>, Path(name): Path<String>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
@@ -416,5 +466,6 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/talkback/lanes/{id}/pin", manage(put(lane_pin)))
         .route("/api/admin/talkback/fingerprint", control(put(fingerprint_switch)))
         .route("/api/admin/talkback/pin", manage(put(pin_set)))
+        .route("/api/admin/talkback/alerts", manage(put(admin_alerts)))
         .with_state(c)
 }

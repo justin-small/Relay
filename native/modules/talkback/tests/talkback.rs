@@ -556,7 +556,7 @@ async fn the_admin_routes() {
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
     let keys: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "pin_set", "now"]);
+    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "pin_set", "alerts", "hits", "now"]);
     assert_eq!(state["settings"], json!({"lane": 3, "backend": "tbfake", "source_language": ""}));
     assert_eq!((state["max_lane"].clone(), state["bus_running"].clone(), state["languages"].clone()), (json!(32), json!(true), json!([{"id": "ENGLISH", "label": "English"}])));
     assert_eq!(state["lanes"][0], json!({"lane": 3, "name": "Talkback"}));
@@ -2204,5 +2204,119 @@ async fn renaming_a_saved_person_renames_them_on_every_lane() {
     }
     assert_eq!(r.send(Method::PUT, &format!("{A}/roster/nobody"), Some(json!({"name": "x"}))).await.0, StatusCode::NOT_FOUND);
     assert_eq!(r.send(Method::PUT, &format!("{A}/roster/Dana%20R"), Some(json!({"name": "  "}))).await.0, StatusCode::BAD_REQUEST);
+    r.module.stop().await;
+}
+
+// ------------------------------------------------------------------ keyword alerts (#839)
+async fn put_alerts(r: &Rig, list: Value) -> (StatusCode, Value) {
+    r.send(Method::PUT, &format!("{A}/alerts"), Some(json!({"alerts": list}))).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_are_added_edited_turned_off_and_removed_by_a_manager() {
+    let r = three_lanes().await;
+    assert_eq!(r.send(Method::GET, A, None).await.1["alerts"], json!([]));
+    r.board.refuse.lock().unwrap().push("talkback.manage");
+    assert_eq!(put_alerts(&r, json!([{"phrases": ["go"]}])).await.0, StatusCode::FORBIDDEN);
+    r.board.refuse.lock().unwrap().clear();
+    let (status, body) = put_alerts(&r, json!([{"id": "alert-1", "name": "Cue", "enabled": true, "phrases": ["stand by"], "lanes": ["camera"], "cooldown_s": 0}])).await;
+    assert_eq!((status, body["alerts"][0]["name"].clone()), (StatusCode::OK, json!("Cue")));
+    assert_eq!(r.send(Method::GET, A, None).await.1["alerts"], body["alerts"]);
+    for bad in [
+        json!([{"phrases": []}]),
+        json!([{"phrases": ["?!"]}]),
+        json!([{"phrases": ["x".repeat(61)]}]),
+        json!([{"phrases": (0..11).map(|i| format!("w{i}")).collect::<Vec<_>>()}]),
+        json!([{"phrases": ["x"], "cooldown_s": 3601}]),
+        json!([{"phrases": ["x"], "lanes": ["nowhere"]}]),
+        json!(vec![json!({"phrases": ["x"]}); 21]),
+    ] {
+        assert_eq!(put_alerts(&r, bad.clone()).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(r.send(Method::PUT, &format!("{A}/alerts"), Some(json!({}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(r.send(Method::GET, A, None).await.1["alerts"], body["alerts"], "a refused save changes nothing");
+
+    // taking its only lane out turns it off
+    let keep = json!({"lanes": [lane_entry("production", "Production", 3)]});
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(keep)).await.0, StatusCode::OK);
+    let left = r.send(Method::GET, A, None).await.1["alerts"][0].clone();
+    assert_eq!((left["enabled"].clone(), left["lanes"].clone()), (json!(false), json!([])));
+
+    assert_eq!(put_alerts(&r, json!([])).await.0, StatusCode::OK);
+    assert!(r.store.read("talkback").unwrap().get("alerts").is_none(), "removed");
+    assert!(r.board.notes.lock().unwrap().iter().any(|(a, t)| a == "talkback.alerts" && t == "0 alerts"));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phrase_fires_once_as_it_is_said_on_the_lanes_it_listens_to() {
+    let r = three_lanes().await;
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = Arc::clone(&heard);
+    let lines = r.host.using::<TalkbackLines>(TALKBACK_LINES).unwrap();
+    let _leave = (lines.subscribe)(Box::new(move |e| sink.lock().unwrap().push(e.clone())));
+    let told = |kind: &str| heard.lock().unwrap().iter().filter(|e| e["type"] == json!(kind)).cloned().collect::<Vec<_>>();
+    assert_eq!(put_alerts(&r, json!([{"name": "Cue", "phrases": ["Stand by"], "lanes": ["production", "camera"], "cooldown_s": 60}])).await.0, StatusCode::OK);
+
+    let now = secs();
+    let production = r.service.on(3);
+    production.turn("speaker_0", 0.9, now - 5.0, now + 5.0);
+    (production.request_on_delta)("OK, stánd");
+    assert!(r.all().hits().is_empty());
+    (production.request_on_delta)(" by, ");
+    let hit = r.all().hits().remove(0);
+    assert_eq!(
+        (hit["alert"].clone(), hit["lane_id"].clone(), hit["matched"].clone(), hit["line"].clone(), hit["partial"].clone(), hit["speaker"].clone()),
+        (json!("Cue"), json!("production"), json!("stánd by"), json!("OK, stánd by, "), json!(true), json!("speaker_0"))
+    );
+    assert_eq!(told("delta").last().unwrap()["marks"], json!([[4, 12]]));
+    assert_eq!(r.all().lane("production").unwrap().status()["partial_marks"], json!([[4, 12]]));
+    (production.request_on_final)("OK, stand by, camera two.");
+    assert_eq!((r.all().hits().len(), told("alert").len()), (1, 1), "the finished line does not fire it again");
+    assert_eq!(r.all().hits()[0]["line"], json!("OK, stand by, camera two."), "the hit has the whole line");
+    assert_eq!(r.all().hits()[0]["partial"], json!(true));
+    assert_eq!(r.all().lane("production").unwrap().recent(1)[0]["marks"], json!([[4, 12]]));
+    production.say("Stand by again.");
+    assert_eq!(r.all().hits().len(), 1, "within the cooldown");
+
+    r.service.on(5).say("Stand by.");
+    assert_eq!(r.all().hits().len(), 1, "audio is not a lane it listens to");
+    assert!(r.all().lane("audio").unwrap().recent(1)[0].get("marks").is_none());
+    r.service.on(4).say("stand by");
+    let hits = r.all().hits();
+    assert_eq!((hits.len(), hits[0]["lane_id"].clone(), hits[0]["partial"].clone()), (2, json!("camera"), json!(false)), "newest first; the cooldown is each lane's own, and a line that finished at once fires from the line");
+
+    // the speaker's name reaches the hit, and forgetting them takes it back
+    r.send(Method::PUT, &format!("{A}/lanes/production/speakers/speaker_0"), Some(json!({"name": "Dana"}))).await;
+    assert_eq!(r.all().hits()[1]["name"], json!("Dana"));
+    r.send(Method::DELETE, &format!("{A}/roster/Dana"), None).await;
+    assert_eq!(r.all().hits()[1]["name"], Value::Null);
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_words_said_fire_within_a_second_without_waiting_for_the_line_to_end() {
+    let r = three_lanes().await;
+    assert_eq!(put_alerts(&r, json!([{"phrases": ["emergency"], "cooldown_s": 0}])).await.0, StatusCode::OK);
+    let s = r.service.on(3);
+    let began = std::time::Instant::now();
+    (s.request_on_delta)("emergency");
+    assert!(wait_for(|| r.all().hits().len() == 1).await);
+    assert!(began.elapsed() < std::time::Duration::from_secs(1), "{:?}", began.elapsed());
+    (s.request_on_final)("Emergency.");
+    assert_eq!(r.all().hits().len(), 1);
+
+    // the engine corrects the words: the hit stays as it was heard
+    (s.request_on_delta)("emergency ");
+    (s.request_on_final)("Emergent.");
+    let hit = r.all().hits().remove(0);
+    assert_eq!((r.all().hits().len(), hit["line"].clone(), hit["partial"].clone()), (2, json!("emergency "), json!(true)));
+
+    // a word that only starts like the phrase fires nothing
+    assert_eq!(put_alerts(&r, json!([{"phrases": ["go"], "cooldown_s": 0}])).await.0, StatusCode::OK);
+    (s.request_on_delta)("go");
+    (s.request_on_delta)("ing");
+    tokio::time::sleep(relay_module_talkback::alerts::SETTLE * 2).await; // allow-sleep: shows that the unfinished word never fires
+    assert_eq!(r.all().hits().len(), 2);
     r.module.stop().await;
 }
