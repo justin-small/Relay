@@ -35,8 +35,25 @@ fn refused(r: &Refused, with_key: bool) -> Response {
     error(StatusCode::CONFLICT, r.sentence(), with_key.then_some(r.key))
 }
 
-async fn admin_state(State(c): State<Ctx>) -> Response {
-    Json(c.service.snapshot()).into_response()
+/// `?since=<line id>&epoch=<epoch last seen>` from a query string: ask for the lines missed instead of the newest 50. `None` when there is no `since`;
+/// a `since` that is not a number is a 400 (the caller's), and an `epoch` is only compared, so it needs no decoding.
+fn catchup_query(query: Option<&str>) -> Result<Option<(u64, Option<String>)>, ()> {
+    let (mut since, mut epoch) = (None, None);
+    for pair in query.unwrap_or("").split('&') {
+        match pair.split_once('=') {
+            Some(("since", v)) => since = Some(v.parse::<u64>().map_err(|_| ())?),
+            Some(("epoch", v)) => epoch = Some(v.to_owned()),
+            _ => {}
+        }
+    }
+    Ok(since.map(|s| (s, epoch)))
+}
+
+async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
+    match catchup_query(req.uri().query()) {
+        Ok(q) => Json(c.service.snapshot_since(q.as_ref().map(|(id, e)| (*id, e.as_deref())))).into_response(),
+        Err(()) => error(StatusCode::BAD_REQUEST, "since is the id of the last line you have: a whole number.", None),
+    }
 }
 
 async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
@@ -57,11 +74,16 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if asked && s["backend"] == json!("") {
         return error(StatusCode::BAD_REQUEST, "Pick a transcription backend from the list.", None);
     }
+    let before = c.host.settings(KEY);
     if c.host.replace_settings(KEY, &s).is_err() {
         return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
     }
     if c.service.running() {
+        // The new session opens before the old one closes. Settings that cannot run are not kept: the old ones are put back, and the old session never stopped.
         if let Err(r) = c.service.restart().await {
+            if c.host.replace_settings(KEY, &before.unwrap_or_else(|| json!({}))).is_err() {
+                tracing::error!("talkback: the settings that could not run could not be put back");
+            }
             return refused(&r, false);
         }
     }

@@ -10,6 +10,7 @@
 
 pub const KEY: &str = "talkback";
 
+pub mod ring;
 pub mod routes;
 pub mod service;
 pub mod settings;

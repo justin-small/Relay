@@ -12,9 +12,11 @@ pub fn defaults() -> Value {
     json!({"lane": 0, "backend": "", "source_language": ""})
 }
 
-/// Python's `str.strip()`: Unicode white space, and the four separators `\x1c`..`\x1f` Rust's `trim` leaves.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+/// A backend id as saved: trimmed, lower case, at most 40 characters, and trimmed again because the cut can land after a space. Cleaning what is already
+/// clean changes nothing. (Python's `strip()` also took `\x1c`..`\x1f`, which no backend id has; they are not trimmed now.)
+fn clean_backend(raw: &str) -> String {
+    let cut: String = raw.trim().to_lowercase().chars().take(MAX_BACKEND).collect();
+    cut.trim().to_owned()
 }
 
 pub fn clean_settings(raw: &Value) -> Value {
@@ -22,7 +24,7 @@ pub fn clean_settings(raw: &Value) -> Value {
         Some(Value::Number(n)) => n.as_i64().filter(|l| (1..=MAX_LANES).contains(l)).unwrap_or(0),
         _ => 0,
     };
-    let backend: String = raw.get("backend").and_then(Value::as_str).map_or_default(|b| strip(b).to_lowercase().chars().take(MAX_BACKEND).collect());
+    let backend: String = raw.get("backend").and_then(Value::as_str).map_or_default(clean_backend);
     let language = raw.get("source_language").and_then(Value::as_str).filter(|l| languages::is_source(l)).unwrap_or("");
     json!({"lane": lane, "backend": backend, "source_language": language})
 }

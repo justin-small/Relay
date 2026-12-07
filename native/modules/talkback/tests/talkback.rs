@@ -323,6 +323,70 @@ async fn talkback_text_arrives_and_is_told_to_others() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_word_reaches_every_consumer_unchanged() {
+    // The captions' word blocklist is not applied to Talkback (#847): one path, so every consumer sees the same text.
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = Arc::clone(&heard);
+    let lines = r.host.using::<TalkbackLines>(TALKBACK_LINES).unwrap();
+    let _leave = (lines.subscribe)(Box::new(move |e| sink.lock().unwrap().push(e.clone())));
+    r.engine().start().await.unwrap();
+    let said = "Damn, camera two lost the shot.";
+    r.service.last().say(said);
+
+    let text = |v: &Value| v["text"].as_str().unwrap().to_owned();
+    assert_eq!(text(&r.engine().recent(50)[0]), said, "recent");
+    assert_eq!(text(&(lines.recent)(50)[0]), said, "talkback.lines recent");
+    assert_eq!(heard.lock().unwrap().iter().filter(|e| e["type"] == "line").map(text).collect::<Vec<_>>(), [said], "the line event");
+    assert_eq!(heard.lock().unwrap().iter().filter(|e| e["type"] == "delta").map(text).collect::<Vec<_>>(), [said], "the open line");
+    let (_, state) = r.send(Method::GET, A, None).await;
+    assert_eq!(text(&state["lines"][0]), said, "the admin state");
+    let (_, state) = r.send(Method::GET, &format!("{A}?since=0"), None).await;
+    assert_eq!(text(&state["lines"][0]), said, "a catch-up");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_gets_what_it_missed() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    r.engine().start().await.unwrap();
+    let s = r.service.last();
+    for i in 1..=5 {
+        s.say(&format!("line {i}"));
+    }
+    let texts = |state: &Value| state["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    let (_, state) = r.send(Method::GET, A, None).await;
+    let epoch = state["epoch"].as_str().unwrap().to_owned();
+    assert_eq!((state["last_seq"].clone(), state["catchup"].clone()), (json!(5), Value::Null), "the page learns the newest id and the epoch");
+    assert_eq!((state["lines"][0]["id"].clone(), state["lines"][0]["ts"].as_f64().is_some()), (json!(1), true), "each line has an id and a time");
+
+    // a reconnect that saw line 3 gets lines 4 and 5, once, in order
+    let (status, state) = r.send(Method::GET, &format!("{A}?since=3&epoch={epoch}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((texts(&state), state["catchup"].clone()), (vec!["line 4".to_owned(), "line 5".to_owned()], json!({"since": 3, "lost": 0, "reset": false})));
+    let (_, state) = r.send(Method::GET, &format!("{A}?since=5&epoch={epoch}"), None).await;
+    assert_eq!(texts(&state), Vec::<String>::new(), "a client that is up to date is given nothing");
+
+    // one that is older than the ring is told how many it lost
+    for i in 6..=210 {
+        s.say(&format!("line {i}"));
+    }
+    let (_, state) = r.send(Method::GET, &format!("{A}?since=3&epoch={epoch}"), None).await;
+    assert_eq!((state["catchup"].clone(), state["lines"].as_array().unwrap().len(), state["lines"][0]["id"].clone()), (json!({"since": 3, "lost": 7, "reset": false}), 200, json!(11)), "lines 4 to 10 left the ring");
+
+    // another epoch (the server restarted), or an id ahead of anything said, starts over
+    let (_, state) = r.send(Method::GET, &format!("{A}?since=3&epoch=elsewhere"), None).await;
+    assert_eq!((state["catchup"]["reset"].clone(), state["lines"].as_array().unwrap().len()), (json!(true), 200));
+    let (_, state) = r.send(Method::GET, &format!("{A}?since=9999"), None).await;
+    assert_eq!(state["catchup"]["reset"], json!(true));
+    assert_eq!(r.send(Method::GET, &format!("{A}?since=abc"), None).await.0, StatusCode::BAD_REQUEST, "an id that is not a number is refused");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_cost_restart_and_the_captions_beside_it() {
     let r = rig();
     r.start_module().await;
@@ -411,7 +475,7 @@ async fn the_admin_routes() {
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
     let keys: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["settings", "status", "lines", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language"]);
+    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language"]);
     assert_eq!(state["settings"], json!({"lane": 3, "backend": "tbfake", "source_language": ""}));
     assert_eq!((state["max_lane"].clone(), state["bus_running"].clone(), state["languages"].clone()), (json!(32), json!(true), json!([{"id": "ENGLISH", "label": "English"}])));
     assert_eq!(state["lanes"][0], json!({"lane": 3, "name": "Talkback"}));
@@ -433,12 +497,25 @@ async fn the_admin_routes() {
     assert_eq!(r.service.sessions.lock().unwrap().len(), 2, "a running session starts again on the new lane");
     assert_eq!(r.store.read("talkback"), Some(json!({"lane": 4, "backend": "tbfake", "source_language": ""})));
 
-    // the restart can be refused
+    // a change that cannot run is refused, not saved, and leaves the running session running (#845)
+    let running = r.service.last();
     *r.service.missing_key.lock().unwrap() = Some("no_backend_key");
     assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lane": 5}))).await, (StatusCode::CONFLICT, json!({"error": "The transcription backend needs a key that is not set. Add it in the admin panel."})));
     *r.service.missing_key.lock().unwrap() = None;
-    assert_eq!(r.send(Method::GET, A, None).await.1["status"]["running"], json!(false), "a restart that is refused leaves it stopped, with the sentence");
-    assert_eq!(r.send(Method::POST, &format!("{A}/restart"), None).await.1["status"]["running"], json!(false), "and a restart does not start what is stopped");
+    let (_, state) = r.send(Method::GET, A, None).await;
+    assert_eq!((state["status"]["running"].clone(), state["status"]["lane"].clone(), state["status"]["error"].clone()), (json!(true), json!(4), Value::Null), "a plan that is refused keeps it running on its lane, with no error");
+    assert!(!running.stopped.load(Ordering::SeqCst), "the old session was never closed");
+    assert_eq!(r.store.read("talkback"), Some(json!({"lane": 4, "backend": "tbfake", "source_language": ""})), "and the settings that cannot run are not saved");
+    // the second open can be refused too
+    *r.service.no_capture.lock().unwrap() = Some("a device sentence".to_owned());
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lane": 6}))).await.0, StatusCode::CONFLICT);
+    *r.service.no_capture.lock().unwrap() = None;
+    assert_eq!(r.service.sessions.lock().unwrap().len(), 2, "no session opened");
+    assert!(!running.stopped.load(Ordering::SeqCst), "the old session still runs");
+    assert_eq!(r.store.read("talkback"), Some(json!({"lane": 4, "backend": "tbfake", "source_language": ""})), "nothing saved");
+    running.say("Still on air.");
+    assert_eq!(r.engine().recent(50).last().unwrap()["text"], json!("Still on air."), "and it still hears");
+    assert_eq!(r.send(Method::POST, &format!("{A}/restart"), None).await.1["status"]["running"], json!(true));
     r.send(Method::POST, &format!("{A}/start"), None).await;
 
     let (status, state) = r.send(Method::POST, &format!("{A}/restart"), None).await;
