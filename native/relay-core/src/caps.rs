@@ -600,6 +600,14 @@ pub trait AlertButtons: Send + Sync + 'static {
     fn cancel(&self, _id: &str) -> bool {
         false
     }
+    /// The operator's saved stage messages, `(id, text)`. The default has none.
+    fn messages(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// Show a saved stage message as `sender`; `false` when it did not go (no such message, or refused). The default does nothing.
+    fn show_message(&self, _id: &str, _sender: &str) -> bool {
+        false
+    }
 }
 
 /// `Arc<HubCap>`: the caption hub, so a module can be handed every committed line (`hub.add_line_sink`). Provided by the server while it runs captions.
@@ -923,6 +931,25 @@ pub struct TalkbackLines {
     /// "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}, "lane_id", "lane_name"}` when a speaker first speaks, is renamed or is merged.
     /// A listener that does not know a `type` ignores it. Returns the way out.
     pub subscribe: Box<dyn Fn(Ear) -> Box<dyn FnOnce() + Send> + Send + Sync>,
+}
+
+/// Host event (#840): a keyword alert the operator shares was heard on a Talkback lane. The argument is the JSON of one hit: `{"alert_id", "alert",
+/// "lane_id", "lane", "matched", "line", "speaker", "at"}` (`speaker` is the name or id of who spoke, `null` when not known; `at` is seconds since the Unix
+/// epoch; `line` is at most 500 characters and `matched` 120). It is private crew talk: a listener sends it nowhere public and only where the operator said.
+/// It is announced on a transcription thread, so a listener queues and returns.
+pub const TALKBACK_HIT: &str = "talkback.hit";
+
+/// `Arc<TalkbackHits>` provided as `talkback.hits` while Talkback is on: the shared keyword hits, each as [`TALKBACK_HIT`] carries it.
+pub const TALKBACK_HITS: &str = "talkback.hits";
+
+pub struct TalkbackHits {
+    /// The newest `limit` shared hits of all lanes, oldest first.
+    pub recent: Box<dyn Fn(usize) -> Vec<Value> + Send + Sync>,
+    /// Call `ear` with each shared hit from now on. Returns the way out.
+    pub subscribe: Box<dyn Fn(Ear) -> Box<dyn FnOnce() + Send> + Send + Sync>,
+    /// The loop guard: whoever puts words of Relay's own onto a Talkback mic or chat (speech, a posted message) says them here first, and an alert
+    /// whose phrase is among them does not fire for a short while.
+    pub own_words: Box<dyn Fn(&str) + Send + Sync>,
 }
 
 // ------------------------------------------------------------------------------------------------------------ Audio Mixers (#676)

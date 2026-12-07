@@ -15,6 +15,8 @@ use std::time::Duration;
 use relay_core::text::{squeeze, strip_accents};
 use serde_json::{json, Value};
 
+use crate::outward::Action;
+
 pub const MAX_ALERTS: usize = 20;
 pub const MAX_PHRASES: usize = 10;
 pub const MAX_PHRASE_CHARS: usize = 60;
@@ -37,11 +39,16 @@ pub struct Alert {
     pub lanes: Vec<String>,
     /// Seconds after it fires on a lane before it may fire on that lane again.
     pub cooldown_s: i64,
+    /// Its hits are told to the rest of Relay (#840). Off unless the operator turns it on: talkback is private.
+    pub share: bool,
+    /// What Relay does when it fires.
+    pub action: Option<Action>,
 }
 
 impl Alert {
     pub fn to_value(&self) -> Value {
-        json!({"id": self.id, "name": self.name, "enabled": self.enabled, "phrases": self.phrases, "lanes": self.lanes, "cooldown_s": self.cooldown_s})
+        json!({"id": self.id, "name": self.name, "enabled": self.enabled, "phrases": self.phrases, "lanes": self.lanes, "cooldown_s": self.cooldown_s,
+            "share": self.share, "action": self.action.as_ref().map(Action::to_value)})
     }
 }
 
@@ -129,7 +136,9 @@ pub fn clean(raw: Option<&Value>, lanes: &[String]) -> Vec<Alert> {
         let orphaned = !asked.is_empty() && on.is_empty();
         let enabled = !orphaned && entry.get("enabled").and_then(Value::as_bool).unwrap_or(true);
         let cooldown_s = entry.get("cooldown_s").and_then(Value::as_i64).filter(|s| (0..=MAX_COOLDOWN_S).contains(s)).unwrap_or(DEFAULT_COOLDOWN_S);
-        out.push(Alert { id, name, enabled, phrases, lanes: on, cooldown_s });
+        let share = entry.get("share").and_then(Value::as_bool).unwrap_or(false);
+        let action = entry.get("action").and_then(Action::clean);
+        out.push(Alert { id, name, enabled, phrases, lanes: on, cooldown_s, share, action });
     }
     out
 }
@@ -140,6 +149,8 @@ pub struct Rule {
     pub id: String,
     pub name: String,
     pub cooldown_s: i64,
+    pub share: bool,
+    pub action: Option<Action>,
     phrases: Vec<Vec<String>>,
 }
 
@@ -148,7 +159,7 @@ pub fn rules(alerts: &[Alert], lane: &str) -> Vec<Rule> {
     alerts
         .iter()
         .filter(|a| a.enabled && (a.lanes.is_empty() || a.lanes.iter().any(|l| l == lane)))
-        .map(|a| Rule { id: a.id.clone(), name: a.name.clone(), cooldown_s: a.cooldown_s, phrases: a.phrases.iter().map(|p| keys(p)).filter(|k| !k.is_empty()).collect() })
+        .map(|a| Rule { id: a.id.clone(), name: a.name.clone(), cooldown_s: a.cooldown_s, share: a.share, action: a.action.clone(), phrases: a.phrases.iter().map(|p| keys(p)).filter(|k| !k.is_empty()).collect() })
         .collect()
 }
 
@@ -193,6 +204,8 @@ pub struct Found {
     pub alert_id: String,
     pub alert: String,
     pub matched: String,
+    pub share: bool,
+    pub action: Option<Action>,
 }
 
 /// What one lane has fired: in the line being said, and when each alert last did.
@@ -216,7 +229,7 @@ impl Tracker {
             }
             self.last.insert(rule.id.clone(), now);
             let (from, to) = (said[i].start, said[i + n - 1].end);
-            out.push(Found { alert_id: rule.id.clone(), alert: rule.name.clone(), matched: text.chars().skip(from).take(to - from).collect() });
+            out.push(Found { alert_id: rule.id.clone(), alert: rule.name.clone(), matched: text.chars().skip(from).take(to - from).collect(), share: rule.share, action: rule.action.clone() });
         }
     }
 

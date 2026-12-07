@@ -16,7 +16,7 @@ pub mod boards_routes;
 pub mod cli;
 pub mod dbbackup;
 pub mod launch;
-mod modules;
+pub mod modules;
 pub mod upgrade;
 pub mod connections_routes;
 pub mod network_routes;

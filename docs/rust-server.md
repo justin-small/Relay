@@ -1290,7 +1290,7 @@ admin page says so. The reading page (#97, below) is crew behind a PIN, so it is
 
 **Keyword alerts (#839).** The operator lists words and phrases, and Talkback notices when one is said on a lane (`alerts.rs`). None exist until one is added, and with none no matching is done.
 
-- **Settings** are `alerts: [{"id", "name", "enabled", "phrases", "lanes", "cooldown_s"}]`, saved with `PUT /api/admin/talkback/alerts` (`{"alerts": [...]}`, the whole list, `talkback.manage`, noted in the audit log).
+- **Settings** are `alerts: [{"id", "name", "enabled", "phrases", "lanes", "cooldown_s", "share", "action"}]`, saved with `PUT /api/admin/talkback/alerts` (`{"alerts": [...]}`, the whole list, `talkback.manage`, noted in the audit log).
   Limits: 20 alerts, 10 phrases an alert, 60 characters a phrase, 40 a name, a cooldown of 0 to 3600 seconds (default 10). A save past a limit is a 400; a hand-edited `config.json` is cleaned to them.
   `lanes` empty means every lane. An alert whose lanes are all removed is turned off, not widened to every lane.
 - **Matching** is on whole words, ignoring case, accents (`relay_core::text::strip_accents`), punctuation and spacing. It runs on partial text and on finished lines. A match that ends the partial text waits until
@@ -1303,6 +1303,20 @@ admin page says so. The reading page (#97, below) is crew behind a PIN, so it is
   are not sent to readers.
 
 Tests: `tests/alerts.rs` (matching, cooldown, partial and finished text, bounds, quickcheck properties) and `tests/talkback.rs` (the route and its permission, lane filter, once per saying, within a second).
+
+**Keyword alerts used elsewhere (#840).** `outward.rs`. Talkback names no consumer: it uses core's event, capability and actions.
+
+- **Sharing** is per alert, `share`, off by default. Only a shared alert's hits leave Talkback.
+- **The event** `talkback.hit` (`caps::TALKBACK_HIT`) carries the JSON `{"alert_id", "alert", "lane_id", "lane", "matched", "line", "speaker", "at"}`. `speaker` is the name or id, or `null`. `line` is cut to 500 characters
+  around the match and `matched` to 120. At most 10 hits in any 10 seconds are told, over all alerts and lanes; Talkback still keeps the rest.
+- **The capability** `talkback.hits` (`TalkbackHits`: `recent`, `subscribe`, `own_words`) is the same hits to read or follow. An alert turned off or no longer shared takes its hits out of `recent`.
+- **An action** is `null` or `{"kind": "flash" | "message" | "run", "target", "value"}`: press an alert button (never one already flashing), show a saved stage message, or run `tag.action.<target>` (a scene, a cue,
+  Start or Stop). It needs no `share`. One alert runs it at most once in 10 seconds, whatever its cooldown. Saving one that flashes or shows a message needs `alerts.send` as well as `talkback.manage`.
+  Each run is in the audit log as `talkback.alert_action` with what it did, never the words said. The screens show only the button's or message's own text.
+- **Loop guard.** Whatever puts Relay's own words on a Talkback mic or chat (#809) calls `own_words` with them first; a phrase among them does not fire for 30 seconds, from anyone.
+- **Consumers.** Alert events sends `keyword.heard` (webhook: the whole hit; OSC `/relay/keyword/heard` alert, lane, matched) only while its own keyword box is ticked. It is not in the Companion state.
+
+Tests: `tests/talkback.rs` and `tests/alerts.rs` in the module, and `relay-server/tests/keyword_alerts.rs` (said on a lane, flashed on a panel and posted to a webhook, over real sockets).
 
 **The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<id>]`.** The module owns the feed name (`Module::streams`, `feed.rs`), so the server's `/stream` hands it on while the module is on; it is a stream of its
 own, not a caption channel: it never touches the hub, is not in `/api/targets` or the viewer's menu, and the caption feeds are byte for byte what they were (`caption_feeds_are_byte_for_byte_the_same_with_a_talkback_feed_beside_them`

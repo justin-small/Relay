@@ -20,10 +20,11 @@
     $('aeOscOn').checked = !!cfg.osc.enabled;
     $('aeOscHost').value = cfg.osc.host || '';
     $('aeOscPort').value = String(cfg.osc.port || 8000);
+    $('aeKeywords').checked = !!cfg.keywords;
     const n = (cfg.webhook.enabled ? 1 : 0) + (cfg.osc.enabled ? 1 : 0);
     $('aeSum').textContent = n ? n + (n === 1 ? ' output on' : ' outputs on') : '';
     const manage = can('alert_events.manage');
-    ['aeHookOn', 'aeHookUrl', 'aeOscOn', 'aeOscHost', 'aeOscPort', 'aeSave', 'aeTest'].forEach(function (id) {
+    ['aeHookOn', 'aeHookUrl', 'aeOscOn', 'aeOscHost', 'aeOscPort', 'aeKeywords', 'aeSave', 'aeTest'].forEach(function (id) {
       $(id).disabled = !manage;
     });
   }
@@ -36,6 +37,7 @@
     return {
       webhook: { enabled: $('aeHookOn').checked, url: $('aeHookUrl').value.trim() },
       osc: { enabled: $('aeOscOn').checked, host: $('aeOscHost').value.trim(), port: parseInt($('aeOscPort').value, 10) || 0 },
+      keywords: $('aeKeywords').checked,
     };
   }
 

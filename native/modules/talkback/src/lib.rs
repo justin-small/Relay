@@ -19,6 +19,7 @@ pub mod feed;
 pub mod follow;
 pub mod heard;
 pub mod member;
+pub mod outward;
 pub mod ring;
 pub mod roster;
 pub mod routes;
