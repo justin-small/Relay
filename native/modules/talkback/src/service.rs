@@ -10,7 +10,9 @@
 //! listeners, so none of it can reach the transcription or translation feeds, a recording or an export.
 
 use std::cmp::Ordering as Cmp;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,10 +22,21 @@ use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
 use crate::follow::Follower;
+use crate::heard::{Heard, Tape};
 use crate::ring::{Catchup, Ring};
+use crate::roster::{NotTaken, Roster};
 use crate::settings::{self, LaneSettings, FIRST_ID, MAX_TALK_LANES};
 use crate::speakers::{self, Speakers};
+use crate::voice::{self, Model};
 use crate::KEY;
+
+/// How much new speech a speaker needs before a print is made from it: to look for a match for a name not yet given, to make the first print of a speaker just
+/// named, and to refine the print of one already named (rarely, so one bad stretch cannot move it far).
+const SPEECH_TO_MATCH: f64 = 3.0;
+const SPEECH_TO_LEARN: f64 = voice::MIN_SECONDS;
+const SPEECH_TO_REFINE: f64 = 8.0;
+/// The file the operator installs for voice matching, in the module's folder.
+pub const MODEL_FILE: &str = "voice/model.onnx";
 
 pub const MAX_LINES: usize = 200;
 pub const MAX_LINE_CHARS: usize = 2000;
@@ -98,6 +111,63 @@ pub(crate) struct Shared {
     gate: tokio::sync::Mutex<()>,
     /// Seconds sent and cost of lanes taken out of the settings, so deleting a lane does not lower what the operator is billed.
     retired: Mutex<(f64, f64)>,
+    /// The saved names and voice prints (#96): one for every lane, since a person can be on several.
+    roster: Mutex<Roster>,
+    /// Whether the operator has voice matching on.
+    fingerprint: AtomicBool,
+    /// The speaker model, once it has been read.
+    model: Mutex<Slot>,
+}
+
+/// The speaker model: not read yet, read, or why it could not be.
+enum Slot {
+    Unread,
+    Ready(Arc<Model>),
+    Failed(String),
+}
+
+impl Shared {
+    fn folder(&self) -> PathBuf {
+        self.roster.lock().unwrap_or_else(PoisonError::into_inner).folder().to_path_buf()
+    }
+
+    fn roster(&self) -> MutexGuard<'_, Roster> {
+        self.roster.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn model_path(&self) -> PathBuf {
+        self.folder().join(MODEL_FILE)
+    }
+
+    /// Whether audio is to be kept and compared: the operator turned voice matching on and a model is installed.
+    fn voice_wanted(&self) -> bool {
+        self.fingerprint.load(Ordering::SeqCst) && self.model_path().is_file()
+    }
+
+    /// The model, read the first time it is asked for (this takes about a second, so only a worker thread asks).
+    fn model(&self) -> Option<Arc<Model>> {
+        let mut slot = self.model.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Slot::Unread = *slot {
+            *slot = match Model::load(&self.model_path()) {
+                Ok(m) => Slot::Ready(Arc::new(m)),
+                Err(e) => Slot::Failed(e),
+            };
+        }
+        match &*slot {
+            Slot::Ready(m) => Some(Arc::clone(m)),
+            _ => None,
+        }
+    }
+
+    /// `(state, sentence)`: `ready`, `installed` (there, not read yet), `missing` or `failed`.
+    fn model_state(&self) -> (&'static str, String) {
+        match &*self.model.lock().unwrap_or_else(PoisonError::into_inner) {
+            Slot::Ready(_) => ("ready", "The voice model is loaded.".to_owned()),
+            Slot::Failed(e) => ("failed", e.clone()),
+            Slot::Unread if self.model_path().is_file() => ("installed", "The voice model is installed.".to_owned()),
+            Slot::Unread => ("missing", format!("No voice model is installed. Put the model file at {}.", self.model_path().display())),
+        }
+    }
 }
 
 impl Shared {
@@ -141,6 +211,15 @@ struct State {
     lines: Ring,
     /// Who the session says is speaking. A new session starts with nobody: its ids mean its own voices.
     speakers: Speakers,
+    /// What the lane just heard and what each speaker has said, while voice matching is on (#96). Memory only; empty when it is off.
+    tape: Tape,
+    heard: Heard,
+    /// A saved person a new speaker sounds like, by speaker id: `(name, how alike)`. Only ever a suggestion: the operator accepts or rejects it.
+    suggestions: BTreeMap<String, (String, f32)>,
+    /// Names the operator turned down for a speaker this session; not suggested for that speaker again.
+    rejected: BTreeMap<String, Vec<String>>,
+    /// Named speakers whose voice has been learned this session, so refining it waits for more speech.
+    learned: BTreeSet<String>,
     /// Which session's text is kept: a restart opens the new session before closing the old one, and the old one's late words are dropped.
     gen: u64,
 }
@@ -175,8 +254,28 @@ impl State {
             line_from: None,
             lines: Ring::new(MAX_LINES),
             speakers: Speakers::default(),
+            tape: Tape::default(),
+            heard: Heard::default(),
+            suggestions: BTreeMap::new(),
+            rejected: BTreeMap::new(),
+            learned: BTreeSet::new(),
             gen: 0,
         }
+    }
+
+    /// A new session's speakers are its own voices: nobody, and nothing heard, carries over.
+    fn new_session(&mut self) {
+        self.speakers = Speakers::default();
+        self.forget_voices();
+    }
+
+    /// Drop everything kept of the sound of voices: the tape, the speech and the suggestions made from it.
+    fn forget_voices(&mut self) {
+        self.tape.clear();
+        self.heard.clear();
+        self.suggestions.clear();
+        self.rejected.clear();
+        self.learned.clear();
     }
 }
 
@@ -282,7 +381,7 @@ impl Lane {
     }
 
     /// A speaker turn ended: remember who spoke, and label the lines said in it. Viewers saw the words first; they hear the name now (`label`).
-    fn on_turn(&self, turn: &Turn) {
+    fn on_turn(self: &Arc<Self>, turn: &Turn) {
         let (grew, changed, roster) = {
             let mut st = self.lock();
             let before = st.speakers.len();
@@ -307,6 +406,153 @@ impl Lane {
             }
             self.shared.tell(&event);
         }
+        self.listen_to(turn);
+    }
+
+    // -- voices (#96) ---------------------------------------------------------------------------------------------
+    /// A turn ended: keep what was said in it as the speaker's speech, and make a print from it when there is enough. Does nothing while voice matching is off.
+    fn listen_to(self: &Arc<Self>, turn: &Turn) {
+        if !self.shared.voice_wanted() {
+            return;
+        }
+        let Some(id) = speakers::clean_id(&turn.speaker) else { return };
+        let job = {
+            let mut st = self.lock();
+            let id = st.speakers.resolve(&id);
+            if !st.speakers.knows(&id) {
+                return;
+            }
+            let speech = st.tape.between(turn.start, turn.end);
+            st.heard.add(&id, &speech);
+            self.next_print(&mut st, &id).map(|s| (id, s))
+        };
+        if let Some((id, speech)) = job {
+            self.make_print(id, speech);
+        }
+    }
+
+    /// The speech to make `id`'s next print from, if one is due.
+    fn next_print(&self, st: &mut State, id: &str) -> Option<Vec<f32>> {
+        let named = !st.speakers.name_of(id).is_empty();
+        let seconds = if !named {
+            if st.suggestions.contains_key(id) {
+                return None; // already has a name to offer; the operator decides
+            }
+            SPEECH_TO_MATCH
+        } else if st.learned.contains(id) {
+            SPEECH_TO_REFINE
+        } else {
+            SPEECH_TO_LEARN
+        };
+        let speech = st.heard.take(id, seconds)?;
+        if named {
+            st.learned.insert(id.to_owned());
+        }
+        Some(speech)
+    }
+
+    /// Make a print from `speech` on a thread of its own (about a quarter second of work), and act on it when it is made.
+    fn make_print(self: &Arc<Self>, id: String, speech: Vec<f32>) {
+        let me = Arc::downgrade(self);
+        let mine = id.clone();
+        let spawned = std::thread::Builder::new().name("talkback-voice".to_owned()).spawn(move || {
+            let Some(lane) = me.upgrade() else { return };
+            let voice = lane.shared.model().and_then(|m| catch_unwind(AssertUnwindSafe(|| m.embed(&speech))).ok().flatten());
+            lane.print_made(&mine, voice);
+        });
+        if spawned.is_err() {
+            self.lock().heard.done(&id);
+        }
+    }
+
+    /// A print was made for `id` (or could not be). A named speaker's refines their saved voice; an unnamed one's is looked for among the saved ones and, if
+    /// it is close to exactly one, that person is suggested. Nothing is saved for a speaker who has no name.
+    fn print_made(&self, id: &str, voice: Option<Vec<f32>>) {
+        let name = {
+            let mut st = self.lock();
+            st.heard.done(id);
+            if !self.shared.fingerprint.load(Ordering::SeqCst) || !st.speakers.knows(id) {
+                return;
+            }
+            st.speakers.name_of(id).to_owned()
+        };
+        let Some(voice) = voice else { return };
+        if !name.is_empty() {
+            self.shared.roster().learn(&name, &voice);
+            return;
+        }
+        let rejected = self.lock().rejected.get(id).cloned().unwrap_or_default();
+        let found = voice::best(&voice, self.shared.roster().voices(), &rejected);
+        if let Some((who, score)) = found {
+            let mut st = self.lock();
+            if st.speakers.knows(id) && st.speakers.name_of(id).is_empty() {
+                st.suggestions.insert(id.to_owned(), (who, score));
+            }
+        }
+    }
+
+    /// Whom each speaker sounds like, as the operator is shown it: `[{"speaker", "name", "score"}]`.
+    pub fn suggestions(&self) -> Vec<Value> {
+        self.lock().suggestions.iter().map(|(s, (n, score))| json!({"speaker": s, "name": n, "score": (f64::from(*score) * 100.0).round() / 100.0})).collect()
+    }
+
+    /// The operator took (`accept`) or turned down the name suggested for `id`. Taking it names the speaker; turning it down means it is not suggested for them
+    /// again this session. `Unknown` when nothing was suggested.
+    pub fn answer_suggestion(self: &Arc<Self>, id: &str, accept: bool) -> Result<Vec<Value>, speakers::Refused> {
+        let (name, _) = self.lock().suggestions.get(id).cloned().ok_or(speakers::Refused::Unknown)?;
+        if accept {
+            return self.rename_speaker(id, &name);
+        }
+        let mut st = self.lock();
+        st.suggestions.remove(id);
+        st.rejected.entry(id.to_owned()).or_default().push(name);
+        Ok(st.speakers.view())
+    }
+
+    /// Name the speakers who have no name the way the last session on this audio input named them (`Speaker 1` was Dana, `Speaker 2` was Sam). How many were named.
+    pub fn apply_last(self: &Arc<Self>) -> usize {
+        let input = self.lock().lane;
+        let rows = self.shared.roster().last(input);
+        let mut done = 0;
+        for (id, name) in rows {
+            let free = {
+                let st = self.lock();
+                st.speakers.knows(&id) && st.speakers.name_of(&id).is_empty()
+            };
+            if free && self.rename_speaker(&id, &name).is_ok() {
+                done += 1;
+            }
+        }
+        done
+    }
+
+    /// Take `name` off every speaker who has it (the person was forgotten): their lines are unnamed too, and viewers are told. Whether any had it.
+    fn unname(&self, name: Option<&str>) -> bool {
+        let (roster, changed) = {
+            let mut st = self.lock();
+            let st = &mut *st;
+            let ids = match name {
+                Some(n) => st.speakers.called(n),
+                None => st.speakers.named(),
+            };
+            for id in &ids {
+                let _ = st.speakers.rename(id, "");
+                st.lines.amend(|l| {
+                    let mine = l["speaker"] == json!(id);
+                    if mine {
+                        l["name"] = Value::Null;
+                    }
+                    mine
+                });
+                st.learned.remove(id);
+            }
+            st.suggestions.retain(|_, (n, _)| name.is_some_and(|f| !relay_core::text::same_name(n, f)));
+            (st.speakers.view(), !ids.is_empty())
+        };
+        if changed {
+            self.shared.tell(&self.speakers_event(roster, None));
+        }
+        changed
     }
 
     /// `{"type": "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}}`: who is speaking now and what they are called. Sent when a speaker
@@ -332,11 +578,30 @@ impl Lane {
     }
 
     /// Give speaker `id` a name (`""` takes it away). The lines already said take it too, and viewers are told.
-    pub fn rename_speaker(&self, id: &str, name: &str) -> Result<Vec<Value>, speakers::Refused> {
-        let roster = {
+    ///
+    /// The name goes in the roster, which is saved and shared by every lane: a person who is there already (the same name by `same_name`) is that person, in
+    /// the spelling the roster has. With voice matching on, the voice of a speaker just named is learned.
+    pub fn rename_speaker(self: &Arc<Self>, id: &str, name: &str) -> Result<Vec<Value>, speakers::Refused> {
+        if !self.lock().speakers.knows(id) {
+            return Err(speakers::Refused::Unknown);
+        }
+        let named = speakers::clean_name(name);
+        let named = if named.is_empty() {
+            named
+        } else {
+            self.shared.roster().add(&named).map_err(|e| match e {
+                NotTaken::Full => speakers::Refused::Full,
+                NotTaken::Empty => speakers::Refused::Unknown,
+            })?
+        };
+        let (roster, job) = {
             let mut st = self.lock();
             let st = &mut *st;
-            let kept = st.speakers.rename(id, name)?;
+            let kept = st.speakers.rename(id, &named)?;
+            st.suggestions.remove(id);
+            if !kept.is_empty() {
+                self.shared.roster().remember(st.lane, id, &kept);
+            }
             let name = if kept.is_empty() { Value::Null } else { json!(kept) };
             st.lines.amend(|l| {
                 let mine = l["speaker"] == json!(id);
@@ -345,18 +610,28 @@ impl Lane {
                 }
                 mine
             });
-            st.speakers.view()
+            let job = if kept.is_empty() { None } else { self.next_print(st, id) };
+            (st.speakers.view(), job)
         };
         self.shared.tell(&self.speakers_event(roster.clone(), None));
+        if let Some(speech) = job {
+            self.make_print(id.to_owned(), speech);
+        }
         Ok(roster)
     }
 
-    /// Fold speaker `from` into `into`: the lines `from` said become `into`'s and viewers are told.
+    /// Fold speaker `from` into `into`: the lines `from` said become `into`'s and viewers are told. What was heard of `from` counts as `into`'s.
     pub fn merge_speakers(&self, from: &str, into: &str) -> Result<Vec<Value>, speakers::Refused> {
         let roster = {
             let mut st = self.lock();
             let st = &mut *st;
             st.speakers.merge(from, into)?;
+            st.heard.merge(from, into);
+            st.suggestions.remove(from);
+            if let Some(turned) = st.rejected.remove(from) {
+                st.rejected.entry(into.to_owned()).or_default().extend(turned);
+            }
+            st.learned.remove(from);
             let name = st.speakers.name_of(into);
             let name = if name.is_empty() { Value::Null } else { json!(name) };
             st.lines.amend(|l| {
@@ -437,7 +712,7 @@ impl Lane {
                 st.partial.clear();
                 st.line_from = None;
                 // A new session's speaker ids are its own voices: nobody carries over (lines already said keep the name they had).
-                st.speakers = Speakers::default();
+                st.new_session();
             }
             Err(refused) => {
                 let mut st = self.lock();
@@ -453,7 +728,7 @@ impl Lane {
     /// Open a session on the saved settings. Its text reaches the ring only while `gen` is the current generation.
     async fn open_session(self: &Arc<Self>, cap: &TranscriptionCap, lane: usize, language: &str, gen: u64) -> Result<Arc<dyn Session>, Refused> {
         let me: Weak<Self> = Arc::downgrade(self);
-        let (d, t, f) = (Weak::clone(&me), Weak::clone(&me), me);
+        let (d, t, a, f) = (Weak::clone(&me), Weak::clone(&me), Weak::clone(&me), me);
         let request = SessionRequest {
             name: self.session_name(),
             lane,
@@ -472,6 +747,11 @@ impl Lane {
             on_turn: Some(Arc::new(move |turn| {
                 if let Some(s) = t.upgrade().filter(|s| s.lock().gen == gen) {
                     s.on_turn(&turn);
+                }
+            })),
+            on_audio: Some(Arc::new(move |pcm, began| {
+                if let Some(s) = a.upgrade().filter(|s| s.shared.voice_wanted() && s.lock().gen == gen) {
+                    s.lock().tape.push(began, pcm);
                 }
             })),
         };
@@ -521,7 +801,7 @@ impl Lane {
             st.last_error = None;
             st.partial.clear();
             st.line_from = None;
-            st.speakers = Speakers::default();
+            st.new_session();
             st.session.replace(session)
         };
         if let Some(old) = old {
@@ -593,7 +873,10 @@ impl Lane {
 
     /// What the page shows of one lane: what it is set to, its status and its newest lines.
     pub fn view(&self) -> Value {
-        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "speakers": self.speakers(), "schedule": self.shared.follower.view(&self.id)})
+        // Never the roster's lock first: a rename takes the lane's, then the roster's.
+        let input = self.lock().lane;
+        let has_last = !self.shared.roster().last(input).is_empty();
+        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "speakers": self.speakers(), "suggestions": self.suggestions(), "has_last": has_last, "schedule": self.shared.follower.view(&self.id)})
     }
 
     pub fn health(&self) -> Health {
@@ -657,7 +940,13 @@ fn by_ts(a: &Value, b: &Value) -> Cmp {
 }
 
 impl Service {
+    /// A service that keeps its names, voice prints and model in `<state folder>/talkback`.
     pub fn new(host: Host) -> Arc<Self> {
+        Self::in_folder(host, &relay_core::paths::state_dir().join("talkback"))
+    }
+
+    /// A service that keeps its names, voice prints and model in `dir`.
+    pub fn in_folder(host: Host, dir: &std::path::Path) -> Arc<Self> {
         let epoch = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()));
         let shared = Arc::new(Shared {
             host,
@@ -670,6 +959,9 @@ impl Service {
             peers: Mutex::new(Vec::new()),
             gate: tokio::sync::Mutex::new(()),
             retired: Mutex::new((0.0, 0.0)),
+            roster: Mutex::new(Roster::open(dir)),
+            fingerprint: AtomicBool::new(false),
+            model: Mutex::new(Slot::Unread),
         });
         Arc::new(Self { shared, lanes: Mutex::new(Vec::new()) })
     }
@@ -755,7 +1047,85 @@ impl Service {
 
     pub fn bind(&self) {
         self.migrate();
+        self.shared.fingerprint.store(self.fingerprint_enabled(), Ordering::SeqCst);
         self.shared.bound.store(true, Ordering::SeqCst);
+    }
+
+    // -- the roster and voices (#96) ------------------------------------------------------------------------------
+    /// Whether the operator has voice matching on. It is off until they say so.
+    pub fn fingerprint_enabled(&self) -> bool {
+        self.shared.host.settings(KEY).is_some_and(|s| settings::fingerprint_on(&s))
+    }
+
+    /// Turn voice matching on or off. Turning it off drops all audio and suggestions at once and stops every comparison; the prints already saved stay on disk
+    /// (until forgotten) but are not used. Whether it was saved.
+    pub fn set_fingerprint(&self, on: bool) -> bool {
+        let host = &self.shared.host;
+        let mut value = settings::clean_settings(&host.settings(KEY).unwrap_or_default());
+        if on {
+            value["fingerprint"] = json!(true);
+        } else if let Some(o) = value.as_object_mut() {
+            o.remove("fingerprint");
+        }
+        if host.replace_settings(KEY, &value).is_err() {
+            return false;
+        }
+        self.shared.fingerprint.store(on, Ordering::SeqCst);
+        if on {
+            // A model that failed to read may have been replaced since.
+            let mut slot = self.shared.model.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(*slot, Slot::Failed(_)) {
+                *slot = Slot::Unread;
+            }
+        } else {
+            for lane in self.lanes() {
+                lane.lock().forget_voices();
+            }
+        }
+        true
+    }
+
+    /// Take a person out of the roster: their name and their voice print leave the disk, and every speaker called that is unnamed. Whether they were there.
+    pub fn forget(&self, name: &str) -> bool {
+        let was = self.shared.roster().forget(name);
+        for lane in self.lanes() {
+            lane.unname(Some(name));
+        }
+        was
+    }
+
+    /// Take everybody out of the roster, with every voice print. How many people there were.
+    pub fn forget_all(&self) -> usize {
+        let n = {
+            let mut r = self.shared.roster();
+            let n = r.people().len();
+            r.forget_all();
+            n
+        };
+        for lane in self.lanes() {
+            lane.unname(None);
+        }
+        n
+    }
+
+    /// What the page shows of the roster: `{"people": [{"name", "print"}], "prints", "problem", "fingerprint": {"enabled", "model", "detail"}}`. Never a print.
+    pub fn roster_view(&self) -> Value {
+        let (people, prints, problem) = {
+            let r = self.shared.roster();
+            (r.people().iter().map(|(n, p)| json!({"name": n, "print": p})).collect::<Vec<_>>(), r.prints(), r.problem().map(str::to_owned))
+        };
+        let (model, detail) = self.shared.model_state();
+        json!({
+            "people": people,
+            "prints": prints,
+            "problem": problem,
+            "fingerprint": {"enabled": self.shared.fingerprint.load(Ordering::SeqCst), "model": model, "detail": detail},
+        })
+    }
+
+    /// Say the operator has seen the roster's [`problem`](Roster::problem).
+    pub fn clear_roster_problem(&self) {
+        self.shared.roster().clear_problem();
     }
 
     pub async fn shutdown(&self) {
@@ -852,6 +1222,9 @@ impl Service {
         let mut value = json!({"lanes": new.iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
         if before.as_ref().is_some_and(settings::feed_on) {
             value["feed"] = json!(true);
+        }
+        if before.as_ref().is_some_and(settings::fingerprint_on) {
+            value["fingerprint"] = json!(true);
         }
         if host.replace_settings(KEY, &value).is_err() {
             return Err(ChangeRefused::NotSaved);
@@ -960,6 +1333,7 @@ impl Service {
             "languages": languages,
             "source_language": env["source_language"],
             "talk_lanes": all.iter().map(|l| l.view()).collect::<Vec<_>>(),
+            "roster": self.roster_view(),
             "totals": self.totals(),
             "limits": self.limits(),
             "now": now(),

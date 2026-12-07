@@ -1093,6 +1093,20 @@ starts until a set number after it ends. The module reads the services through t
 the engine that overlap that range, merged where they touch), so it names no scheduler and keeps no copy of the day
 logic. See "Start and stop with the schedule" under Talkback in `docs/rust-server.md`.
 
+### Talkback voices (#96)
+
+Talkback keeps a roster of saved speaker names on disk, shared by every lane, and can suggest a name for a returning
+voice. A module that wants the audio a session hears sets `SessionRequest::on_audio` (core's `OnAudio`: mono 24 kHz
+PCM16 and the wall-clock time it began). The server hands it the same lane audio through a second tap consumer, only
+while that session runs; the audio never leaves the process. The voice print is a 512-number vector from the 3D-Speaker
+CAM++ English VoxCeleb ONNX model (29 MB, Apache-2.0), run by pure-Rust `tract-onnx`; the operator installs the file at
+`<state dir>/talkback/voice/model.onnx`, and with no file Talkback only keeps the roster. Matching is off until the
+operator turns it on (`PUT /fingerprint`). A match is only a suggestion the operator accepts or rejects, and a rejected
+name is not suggested again that session. Measured on 26 real LibriSpeech speakers (CC BY 4.0, clips in
+`native/modules/talkback/tests/voices`): 0 false matches in 6,450 comparisons at the 0.6 threshold, 2.7% false
+rejects. Prints are in `prints.json` beside `roster.json` (both 0600), never returned by any route and removed when a
+name is forgotten; the audio kept for matching is in memory only.
+
 ## Shared helpers for module scripts
 
 Core's `app/static/relay-ui.js` (#461) gives every script `window.relayUI`. The operator panel, the crew page and

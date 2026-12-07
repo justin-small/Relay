@@ -15,11 +15,14 @@ pub const KEY: &str = "talkback";
 
 pub mod feed;
 pub mod follow;
+pub mod heard;
 pub mod ring;
+pub mod roster;
 pub mod routes;
 pub mod service;
 pub mod settings;
 pub mod speakers;
+pub mod voice;
 pub mod web;
 
 use std::collections::BTreeMap;
@@ -66,11 +69,18 @@ const PAGES: &[AdminPage] = &[AdminPage {
 #[derive(Default)]
 pub struct Talkback {
     ctx: OnceLock<Ctx>,
+    /// Where the saved names, voice prints and voice model are; the server's data folder unless a test says otherwise.
+    folder: Option<std::path::PathBuf>,
 }
 
 impl Talkback {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Talkback that keeps its names, voice prints and voice model in `folder`.
+    pub fn in_folder(folder: &std::path::Path) -> Self {
+        Self { ctx: OnceLock::new(), folder: Some(folder.to_path_buf()) }
     }
 
     pub fn service(&self) -> Option<&std::sync::Arc<Service>> {
@@ -122,7 +132,11 @@ impl Module for Talkback {
 
     /// What a later screen needs to show the text: the newest lines, and a way to hear each new one.
     fn attach(&self, host: &Host) {
-        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone()) };
+        let service = match &self.folder {
+            Some(dir) => Service::in_folder(host.clone(), dir),
+            None => Service::new(host.clone()),
+        };
+        let ctx = Ctx { host: host.clone(), service };
         ctx.service.provide();
         let _ = self.ctx.set(ctx);
     }

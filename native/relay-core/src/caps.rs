@@ -835,6 +835,14 @@ pub struct Turn {
 /// Told each [`Turn`] as it ends. A backend that cannot tell voices apart never calls it.
 pub type OnTurn = Arc<dyn Fn(Turn) + Send + Sync>;
 
+/// The rate of the audio a session's [`OnAudio`] is given.
+pub const AUDIO_RATE: u32 = 24_000;
+
+/// Told each chunk of what the session hears, as it hears it: mono 16-bit samples at [`AUDIO_RATE`], and when the first of them was heard (seconds since the Unix
+/// epoch, on the same clock as [`Turn`]). Chunks of silence the tap gated out are not told, so a gap in the times is quiet. For a module that works out who
+/// is speaking (#96); it must keep nothing it was not asked to and never send the audio anywhere.
+pub type OnAudio = Arc<dyn Fn(&[i16], f64) + Send + Sync>;
+
 /// What a session is asked to listen to and where its text goes.
 pub struct SessionRequest {
     /// The session's name in the logs.
@@ -849,6 +857,9 @@ pub struct SessionRequest {
     pub on_final: OnText,
     /// Where each speaker turn goes, or `None` for a caller that does not label speakers.
     pub on_turn: Option<OnTurn>,
+    /// Where the audio the session hears goes, or `None` for a caller that does not need it (only a module that matches voices does). The session opens no
+    /// second tap for it: it is the same audio the transcription gets.
+    pub on_audio: Option<OnAudio>,
 }
 
 /// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_backend_key`, `capture`), `message` is what to

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::gate::gate;
 use relay_core::Host;
@@ -188,7 +188,79 @@ fn speaker_refused(r: speakers::Refused) -> Response {
     match r {
         speakers::Refused::Unknown => error(StatusCode::NOT_FOUND, "There is no such speaker.", None),
         speakers::Refused::Same => error(StatusCode::BAD_REQUEST, "A speaker cannot be merged into itself.", None),
+        speakers::Refused::Full => error(StatusCode::CONFLICT, "The list of saved names is full. Forget someone to make room.", None),
     }
+}
+
+/// Take or turn down the name suggested for a speaker by the sound of their voice (`{"accept": true}`). A voice is only ever suggested: nothing is named until
+/// this says so.
+async fn speaker_suggestion(State(c): State<Ctx>, Path((id, speaker)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(accept) = payload.get("accept").and_then(Value::as_bool) else {
+        return error(StatusCode::BAD_REQUEST, "accept is true or false.", None);
+    };
+    let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
+    if let Err(r) = lane.answer_suggestion(&speaker, accept) {
+        return speaker_refused(r);
+    }
+    let what = if accept { "Accepted a suggested talkback speaker name" } else { "Turned down a suggested talkback speaker name" };
+    c.host.note(&parts, "talkback.speaker", what, &lane.name(), None).await;
+    Json(json!({"speakers": lane.speakers(), "suggestions": lane.suggestions()})).into_response()
+}
+
+/// Name the speakers who have no name as the last session on this audio input named them.
+async fn lane_apply_last(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
+    let named = lane.apply_last();
+    c.host.note(&parts, "talkback.speaker", "Applied the last talkback speaker names", &lane.name(), None).await;
+    Json(json!({"named": named, "speakers": lane.speakers()})).into_response()
+}
+
+/// Forget one person: the name and the voice print are deleted from the disk and cannot be got back.
+async fn roster_forget(State(c): State<Ctx>, Path(name): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    if !c.service.forget(&name) {
+        return error(StatusCode::NOT_FOUND, "There is no such saved name.", None);
+    }
+    // The audit trail says that someone was forgotten, not who: the name goes with the person.
+    c.host.note(&parts, "talkback.roster", "Forgot a saved talkback speaker and their voice print", "", None).await;
+    Json(c.service.roster_view()).into_response()
+}
+
+/// Forget everybody: every name and every voice print is deleted from the disk and cannot be got back.
+async fn roster_forget_all(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let n = c.service.forget_all();
+    c.host.note(&parts, "talkback.roster", "Forgot every saved talkback speaker and voice print", &format!("{n} people"), None).await;
+    Json(c.service.roster_view()).into_response()
+}
+
+/// The operator has read the roster's problem (a file that could not be read).
+async fn roster_dismiss(State(c): State<Ctx>) -> Response {
+    c.service.clear_roster_problem();
+    Json(c.service.roster_view()).into_response()
+}
+
+/// Turn voice matching on or off (`{"enabled": true}`).
+async fn fingerprint_switch(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(on) = payload.get("enabled").and_then(Value::as_bool) else {
+        return error(StatusCode::BAD_REQUEST, "enabled is true or false.", None);
+    };
+    if !c.service.set_fingerprint(on) {
+        return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
+    }
+    c.host.note(&parts, "talkback.fingerprint", if on { "Turned talkback voice matching on" } else { "Turned talkback voice matching off" }, "", None).await;
+    Json(c.service.roster_view()).into_response()
 }
 
 /// Name a speaker (`{"name": "Dana"}`; an empty name takes the name away). The lines already said take it, and viewers are told.
@@ -256,6 +328,12 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/talkback/lanes/{id}/restart", control(post(lane_restart)))
         .route("/api/admin/talkback/lanes/{id}/speakers/{speaker}", control(put(speaker_rename)))
         .route("/api/admin/talkback/lanes/{id}/speakers/{speaker}/merge", control(post(speaker_merge)))
+        .route("/api/admin/talkback/lanes/{id}/speakers/{speaker}/suggestion", control(post(speaker_suggestion)))
+        .route("/api/admin/talkback/lanes/{id}/apply-last-names", control(post(lane_apply_last)))
+        .route("/api/admin/talkback/roster", control(delete(roster_forget_all)))
+        .route("/api/admin/talkback/roster/dismiss", control(post(roster_dismiss)))
+        .route("/api/admin/talkback/roster/{name}", control(delete(roster_forget)))
+        .route("/api/admin/talkback/fingerprint", control(put(fingerprint_switch)))
         .route("/api/admin/talkback/feed", manage(put(feed_switch)))
         .with_state(c)
 }

@@ -23,6 +23,22 @@
     </section>
 
     <section>
+      <h3>Saved speakers</h3>
+      <p class="sub">A name you give a speaker is saved on this computer and shared by every lane, so the next session can use it.
+        When voice matching is on, a voice that sounds like someone saved is suggested, and nothing is named until you say so.</p>
+      <div class="note err" id="tbRosterProblem" role="alert" hidden></div>
+      <button type="button" id="tbRosterDismiss" hidden>Dismiss</button>
+      <ul id="tbRoster"></ul>
+      <datalist id="tbNames"></datalist>
+      <div class="note" id="tbRosterEmpty"></div>
+      <div class="ctl">
+        <button type="button" id="tbForgetAll">Forget everyone</button>
+      </div>
+      <label><input type="checkbox" id="tbFingerprint"> Suggest saved names by the sound of a voice</label>
+      <div class="note" id="tbFpNote"></div>
+    </section>
+
+    <section>
       <h3>Cost</h3>
       <div class="note" id="tbBilled"></div>
     </section>

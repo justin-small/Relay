@@ -523,8 +523,21 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
             let session = Arc::new(relay_captions::session::Session::new(&request.name, spec, Arc::clone(&self.connect), request.on_delta, request.on_final, Arc::new(|| {})));
             let (consumer, feed) = tap.add_consumer();
             session.start(feed);
+            // The same audio a second time, for a module that tells voices apart (#96): it never leaves this process.
+            let listen = request.on_audio.map(|on_audio| {
+                let (id, mut feed) = tap.add_consumer();
+                let task = tokio::spawn(async move {
+                    while let Some(bytes) = feed.recv().await {
+                        let pcm: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                        // The pump hands a chunk over as it is made, so it ended now.
+                        let began = relay_captions::clock::wall() - pcm.len() as f64 / f64::from(relay_core::caps::AUDIO_RATE);
+                        on_audio(&pcm, began);
+                    }
+                });
+                (id, task.abort_handle())
+            });
             let view = serde_json::json!({"id": backend.id, "label": backend.label, "warning": warning, "price_per_hour": backend.price_per_hour});
-            Ok(Arc::new(TalkSession { session, tap, consumer, backend: view, language }) as Arc<dyn relay_core::caps::Session>)
+            Ok(Arc::new(TalkSession { session, tap, consumer, listen, backend: view, language }) as Arc<dyn relay_core::caps::Session>)
         })
     }
 }
@@ -533,6 +546,8 @@ struct TalkSession {
     session: Arc<relay_captions::session::Session>,
     tap: Arc<crate::captions::TapCapture>,
     consumer: u64,
+    /// The consumer and the task that hands its audio to the module, when the module asked for it.
+    listen: Option<(u64, tokio::task::AbortHandle)>,
     backend: Value,
     language: String,
 }
@@ -563,6 +578,10 @@ impl relay_core::caps::Session for TalkSession {
         Box::pin(async move {
             use relay_captions::engine::Capture;
             self.session.stop().await;
+            if let Some((id, task)) = &self.listen {
+                task.abort();
+                self.tap.remove_consumer(*id);
+            }
             self.tap.remove_consumer(self.consumer);
             self.tap.stop();
         })

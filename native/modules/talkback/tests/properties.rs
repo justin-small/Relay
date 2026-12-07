@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test panics to fail")]
 //! Properties that hold for any input: what the settings are cleaned into, and what the text ring keeps.
 
 use quickcheck::quickcheck;
@@ -334,4 +335,182 @@ fn stretches_join_names_once_and_a_service_with_no_length_is_none() {
 
 fn window(start: i64, stop: i64) -> Window {
     Window { start, stop, names: vec![format!("s{start}")], ids: vec![format!("s{start}")], tz: "America/New_York".to_owned() }
+}
+
+// ------------------------------------------------------------------ merging, the roster and voices (#96)
+use relay_module_talkback::roster::{Roster, MAX_PEOPLE};
+use relay_module_talkback::voice::{self, best, cosine, unit, Print, DIM, MAX_WEIGHT, THRESHOLD};
+
+/// Merge `from` into `into` the way a lane does: the roster, and every line `from` said.
+fn merge_lines(ring: &mut Ring, speakers: &mut Speakers, from: &str, into: &str) {
+    if speakers.merge(from, into).is_ok() {
+        ring.amend(|l| {
+            let mine = l["speaker"] == json!(from);
+            if mine {
+                l["speaker"] = json!(into);
+            }
+            mine
+        });
+    }
+}
+
+fn owners(ring: &Ring) -> Vec<(u64, Value)> {
+    ring.recent(usize::MAX).iter().map(|l| (l["id"].as_u64().unwrap(), l["speaker"].clone())).collect()
+}
+
+fn dir() -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::env::temp_dir().join(format!("relay-talkback-props-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// A vector of `DIM` numbers made from `seed`, not all zero.
+fn vector(seed: &[i8]) -> Vec<f32> {
+    (0..DIM).map(|i| f32::from(seed.get(i % seed.len().max(1)).copied().unwrap_or(1)) + (i % 7) as f32).collect()
+}
+
+quickcheck! {
+    /// Merging is associative: folding a into b and then b into c leaves every line with the same owner as folding b into c and then a into c, whatever was said.
+    fn merging_is_associative(lines: u8, turns: Vec<(u8, u8, u8)>, a: u8, b: u8, c: u8) -> bool {
+        let id = |n: u8| format!("speaker_{}", n % 6);
+        let (a, b, c) = (id(a), id(b), id(c));
+        if a == b || b == c || a == c {
+            return true;
+        }
+        let ((mut r1, mut s1), (mut r2, mut s2)) = (labelled(lines, &turns), labelled(lines, &turns));
+        if ![&a, &b, &c].iter().all(|x| s1.knows(x)) {
+            return true; // a merge of a speaker who is not there is refused, and refusals depend on order
+        }
+        merge_lines(&mut r1, &mut s1, &a, &b);
+        merge_lines(&mut r1, &mut s1, &b, &c);
+        merge_lines(&mut r2, &mut s2, &b, &c);
+        merge_lines(&mut r2, &mut s2, &a, &c);
+        owners(&r1) == owners(&r2) && s1.view().len() == s2.view().len()
+    }
+
+    /// A speaker merged away never comes back, even when the backend goes on reporting its id: its turns are heard as the speaker it went into, and no line is
+    /// given to it again.
+    fn a_merged_speaker_never_reappears(turns: Vec<(u8, u8, u8)>, from: u8, into: u8, later: Vec<(u8, u8)>) -> bool {
+        let mut s = Speakers::default();
+        for (w, a, l) in &turns {
+            s.note(&turn(*w, *a, *l));
+        }
+        let (from, into) = (format!("speaker_{}", from % 6), format!("speaker_{}", into % 6));
+        if s.merge(&from, &into).is_err() {
+            return true;
+        }
+        for (at, len) in later {
+            let mut t = turn(0, at, len);
+            t.speaker = from.clone();
+            s.note(&t);
+        }
+        !s.knows(&from) && s.resolve(&from) == into && s.view().iter().all(|v| v["id"] != json!(from)) && s.who(0.0, 300.0).is_none_or(|(id, _)| id != from)
+    }
+
+    /// Merging never loses or repeats a line, in any order, any number of times.
+    fn merging_in_any_order_keeps_every_line(lines: u8, turns: Vec<(u8, u8, u8)>, merges: Vec<(u8, u8)>) -> bool {
+        let (mut ring, mut speakers) = labelled(lines, &turns);
+        let before = ids_and_texts(&ring);
+        for (a, b) in merges {
+            merge_lines(&mut ring, &mut speakers, &format!("speaker_{}", a % 6), &format!("speaker_{}", b % 6));
+        }
+        ids_and_texts(&ring) == before
+    }
+
+    /// Any names, in any spelling: the roster holds each person once, no more than its bound, every name clean, and what is saved is what is loaded.
+    fn the_roster_is_bounded_clean_and_survives_a_restart(names: Vec<String>) -> bool {
+        let d = dir();
+        let mut r = Roster::open(&d);
+        for n in names.iter().take(8) {
+            let _ = r.add(n);
+        }
+        let people: Vec<String> = r.people().iter().map(|(n, _)| (*n).to_owned()).collect();
+        let again = Roster::open(&d);
+        let same = again.people().iter().map(|(n, _)| (*n).to_owned()).collect::<Vec<_>>() == people;
+        let distinct = people.iter().enumerate().all(|(i, n)| people[..i].iter().all(|m| !relay_core::text::same_name(m, n)));
+        let clean = people.iter().all(|n| clean_name(n) == *n && !n.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+        people.len() <= MAX_PEOPLE.min(8) && same && distinct && clean
+    }
+
+    /// A print is kept only for a person who is in the roster, and forgetting that person leaves neither their name nor anything of their voice on disk.
+    fn a_print_needs_a_name_and_forgetting_leaves_nothing(name: String, other: String, seed: Vec<i8>) -> bool {
+        let d = dir();
+        let mut r = Roster::open(&d);
+        let Ok(kept) = r.add(&name) else { return true };
+        let v = unit(vector(&seed)).unwrap();
+        let strangers = !relay_core::text::same_name(&kept, &other) && !r.learn(&other, &v);
+        let learned = r.learn(&kept, &v) && r.prints() == 1;
+        let on_disk = std::fs::read_to_string(d.join("prints.json")).unwrap_or_default().matches("\"print\"").count() == 1;
+        r.forget(&kept);
+        // The files are compared whole: a name such as "[" is in any JSON text, so searching for it says nothing.
+        let left = |f: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(d.join(f)).unwrap_or_default()).unwrap_or_default();
+        let gone = left("roster.json") == serde_json::json!({"version": 1, "people": [], "last": {}}) && left("prints.json") == serde_json::json!({"version": 1, "prints": []});
+        let _ = std::fs::remove_dir_all(&d);
+        strangers && learned && on_disk && gone && r.people().is_empty()
+    }
+
+    /// A print is always length 1 and the right size, or nothing; how alike two are is symmetric and between -1 and 1.
+    fn prints_are_unit_and_cosine_is_symmetric_and_bounded(a: Vec<i8>, b: Vec<i8>) -> bool {
+        let (Some(a), Some(b)) = (unit(vector(&a)), unit(vector(&b))) else { return false };
+        let c = cosine(&a, &b);
+        (cosine(&a, &a) - 1.0).abs() < 1e-4 && (c - cosine(&b, &a)).abs() < 1e-6 && (-1.001..=1.001).contains(&c) && a.len() == DIM
+    }
+
+    /// Anything that is not DIM finite numbers is no print.
+    fn a_print_of_the_wrong_size_or_with_junk_is_nothing(n: u16, junk: f32) -> bool {
+        let n = usize::from(n % 600);
+        let mut v = vec![0.5_f32; n];
+        if let Some(x) = v.first_mut() {
+            *x = junk;
+        }
+        match unit(v) {
+            Some(u) => n == DIM && junk.is_finite() && (cosine(&u, &u) - 1.0).abs() < 1e-3,
+            None => true,
+        }
+    }
+
+    /// Refining a print by any number of voices keeps it a print and its weight bounded, so one stretch of speech cannot take it over.
+    fn refining_keeps_a_print_a_print_and_its_weight_bounded(first: Vec<i8>, more: Vec<Vec<i8>>) -> bool {
+        let mut p = Print::new(unit(vector(&first)).unwrap());
+        for m in more.iter().take(40) {
+            p.blend(&unit(vector(m)).unwrap());
+        }
+        p.n <= MAX_WEIGHT && (cosine(&p.vec, &p.vec) - 1.0).abs() < 1e-3
+    }
+
+    /// A voice is only ever suggested as someone at or over the threshold, never as a name that was turned down, and never when two people are too close to choose.
+    fn a_suggestion_is_over_the_threshold_clear_of_the_runner_up_and_not_rejected(voice_seed: Vec<i8>, people: Vec<Vec<i8>>, rejected: Vec<u8>) -> bool {
+        let v = unit(vector(&voice_seed)).unwrap();
+        let prints: Vec<(String, Vec<f32>)> = people.iter().take(8).enumerate().map(|(i, s)| (format!("P{i}"), unit(vector(s)).unwrap())).collect();
+        let rej: Vec<String> = rejected.iter().map(|r| format!("p{}", r % 8)).collect();
+        match best(&v, prints.iter().map(|(n, p)| (n.as_str(), p.as_slice())), &rej) {
+            None => true,
+            Some((name, score)) => {
+                let mut scores: Vec<f32> = prints.iter().map(|(_, p)| cosine(&v, p)).collect();
+                scores.sort_by(|a, b| b.total_cmp(a));
+                score >= THRESHOLD && !rej.iter().any(|r| relay_core::text::same_name(r, &name)) && scores.get(1).is_none_or(|next| score - next >= voice::MARGIN)
+            }
+        }
+    }
+
+    /// Resampling any audio gives finite samples and about the right length, whatever the rates; features of any finite audio are finite.
+    fn resampling_and_features_are_finite_for_any_audio(samples: Vec<i16>, from: u16, to: u16) -> bool {
+        let x: Vec<f32> = samples.iter().map(|s| f32::from(*s) / 32768.0).collect();
+        let (from, to) = (u32::from(from % 48_000) + 8_000, u32::from(to % 48_000) + 8_000);
+        let y = voice::resample(&x, from, to);
+        let want = x.len() as f64 * f64::from(to) / f64::from(from);
+        let (f, frames) = voice::features(&y);
+        (y.len() as f64 - want).abs() <= 1.0 && y.iter().all(|v| v.is_finite()) && f.len() == frames * 80 && f.iter().all(|v| v.is_finite())
+    }
+
+    /// What the tape gives back for a span is never more than the span, whatever was pushed and in whatever order.
+    fn the_tape_never_gives_back_more_than_was_asked(chunks: Vec<(u8, u8)>, from: u8, len: u8) -> bool {
+        let mut t = relay_module_talkback::heard::Tape::default();
+        for (at, n) in chunks.iter().take(60) {
+            t.push(f64::from(*at) / 4.0, &vec![100_i16; usize::from(*n) * 24]);
+        }
+        let (from, to) = (f64::from(from) / 4.0, f64::from(from) / 4.0 + f64::from(len) / 4.0);
+        let got = t.between(from, to).len() as f64;
+        got <= (to - from) * 16_000.0 + 40.0
+    }
 }

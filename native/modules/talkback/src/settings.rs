@@ -167,10 +167,19 @@ pub fn feed_on(raw: &Value) -> bool {
     raw.get("feed") == Some(&Value::Bool(true))
 }
 
+/// Whether the operator has voice matching on (#96): suggesting a saved name for a new speaker by the sound of their voice. Off unless they said so; a voice
+/// print is biometric data.
+pub fn fingerprint_on(raw: &Value) -> bool {
+    raw.get("fingerprint") == Some(&Value::Bool(true))
+}
+
 pub fn clean_settings(raw: &Value) -> Value {
     let mut out = json!({"lanes": lanes(raw).iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
     if feed_on(raw) {
         out["feed"] = json!(true);
+    }
+    if fingerprint_on(raw) {
+        out["fingerprint"] = json!(true);
     }
     out
 }

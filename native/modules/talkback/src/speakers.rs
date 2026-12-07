@@ -26,6 +26,8 @@ pub enum Refused {
     Unknown,
     /// A speaker cannot be merged into itself.
     Same,
+    /// The roster of saved names is full, and this name is not in it.
+    Full,
 }
 
 /// The id as kept: control characters out, cut at [`MAX_ID`]. `None` for one that is nothing.
@@ -56,6 +58,9 @@ pub struct Speakers {
     /// `(id, name)` in the order they first spoke; a name of `""` is not known.
     roster: Vec<(String, String)>,
     turns: VecDeque<Turn>,
+    /// `(from, into)` of each merge, so a backend that goes on reporting a merged speaker's id is heard as the speaker it was merged into and the merged one never
+    /// comes back.
+    merged: Vec<(String, String)>,
 }
 
 impl Speakers {
@@ -76,9 +81,24 @@ impl Speakers {
         self.roster.iter().any(|(i, _)| i == id)
     }
 
-    /// Keep a turn, and the speaker if new. `false` when the turn is dropped: no usable id, a span that is not a span, or a roster that is full.
+    /// The speaker a backend's `id` means now: itself, or the one it was merged into (and that one's, if it was merged in turn).
+    pub fn resolve(&self, id: &str) -> String {
+        let mut now = id;
+        // A merge never points at a speaker already merged away, so the chain is short; the bound is for the sake of a damaged one.
+        for _ in 0..=self.merged.len() {
+            match self.merged.iter().find(|(from, _)| from == now) {
+                Some((_, into)) => now = into,
+                None => break,
+            }
+        }
+        now.to_owned()
+    }
+
+    /// Keep a turn, and the speaker if new. `false` when the turn is dropped: no usable id, a span that is not a span, or a roster that is full. A turn of a
+    /// speaker who was merged into another is that other's.
     pub fn note(&mut self, turn: &Turn) -> bool {
         let Some(id) = clean_id(&turn.speaker) else { return false };
+        let id = self.resolve(&id);
         if !(turn.start.is_finite() && turn.end.is_finite() && turn.end >= turn.start) {
             return false;
         }
@@ -117,6 +137,16 @@ impl Speakers {
         best.map(|(id, _, c)| (id, c))
     }
 
+    /// The ids of the speakers called `name` (the same name by [`relay_core::text::same_name`]).
+    pub fn called(&self, name: &str) -> Vec<String> {
+        self.roster.iter().filter(|(_, n)| relay_core::text::same_name(n, name)).map(|(i, _)| i.clone()).collect()
+    }
+
+    /// The ids of every speaker that has a name.
+    pub fn named(&self) -> Vec<String> {
+        self.roster.iter().filter(|(_, n)| !n.is_empty()).map(|(i, _)| i.clone()).collect()
+    }
+
     /// Give `id` a name (`""` takes it away). Returns the name as kept.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<String, Refused> {
         let kept = clean_name(name);
@@ -142,6 +172,15 @@ impl Speakers {
         for t in self.turns.iter_mut().filter(|t| t.speaker == from) {
             into.clone_into(&mut t.speaker);
         }
+        for m in &mut self.merged {
+            if m.1 == from {
+                into.clone_into(&mut m.1);
+            }
+        }
+        if self.merged.len() >= 4 * MAX_SPEAKERS {
+            self.merged.remove(0);
+        }
+        self.merged.push((from.to_owned(), into.to_owned()));
         Ok(())
     }
 
