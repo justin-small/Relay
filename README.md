@@ -310,6 +310,9 @@ AI models** (`aimodels.rs`): the one Vercel key by default, the OpenAI key per t
 translation engine (one `gpt-realtime-translate` session per language) was removed in #496; a `config.json` that
 still names `translation_mode: "realtime"` loads and runs as text translation.
 
+A third backend, **ElevenLabs Scribe v3 Live**, uses an ElevenLabs API key of its own (**System > Credentials**) and
+tells voices apart, which is what Talkback's speaker labels need. Pick it for a talkback lane.
+
 Sixteen targets are offered, minus the source language. Spanish comes out in a neutral Latin American register;
 there is no dialect setting, and a `variant` left in `config.json` is ignored. With every target off the source
 captions still run.

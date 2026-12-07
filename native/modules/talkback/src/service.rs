@@ -44,6 +44,9 @@ const SPEECH_TO_REFINE: f64 = 8.0;
 /// The file the operator installs for voice matching, in the module's folder.
 pub const MODEL_FILE: &str = "voice/model.onnx";
 
+/// The most a line's first words trail the speech itself, in seconds.
+const HEARD_LAG_S: f64 = 3.0;
+
 pub const MAX_LINES: usize = 200;
 pub const MAX_LINE_CHARS: usize = 2000;
 
@@ -55,6 +58,7 @@ pub fn start_message(key: &str) -> Option<&'static str> {
         "rehearsal" => "Rehearsal mode: capture is disabled so nothing is billed. The viewer pages are showing canned captions. Restart Relay without RELAY_DEMO=1 to go live.",
         "no_key" => "No OpenAI API key set. Add one in the admin panel.",
         "no_vercel_key" => "No Vercel AI Gateway API key set. Add one in the admin panel, or pick OpenAI to transcribe.",
+        "no_elevenlabs_key" => "No ElevenLabs API key set. Add one in the admin panel, or pick another way to transcribe.",
         "no_translation_key" => "Captions are running, but translating them needs a Vercel AI Gateway key or an OpenAI key. Add one in the admin panel.",
         "no_backend_key" => "The transcription backend needs a key that is not set. Add it in the admin panel.",
         "no_lane" => "Pick the audio bus lane that carries the talkback mic.",
@@ -282,6 +286,8 @@ struct State {
     partial: String,
     /// When the line being said began (its first words), so the turn it was said in can be found.
     line_from: Option<f64>,
+    /// When the last line was done.
+    last_line: Option<f64>,
     lines: Ring,
     /// Who the session says is speaking. A new session starts with nobody: its ids mean its own voices.
     speakers: Speakers,
@@ -333,6 +339,7 @@ impl State {
             past_cost: 0.0,
             partial: String::new(),
             line_from: None,
+            last_line: None,
             lines: Ring::new(MAX_LINES),
             speakers: Speakers::default(),
             tape: Tape::default(),
@@ -545,7 +552,9 @@ impl Lane {
             let partial = std::mem::take(&mut st.partial);
             st.tick += 1;
             let ts = now();
-            let from = st.line_from.take().unwrap_or(ts).min(ts);
+            let heard = st.line_from.take().unwrap_or(ts).min(ts);
+            // The words were being said before they came back, though not before the last line was done. A turn is matched to this span.
+            let from = st.last_line.replace(ts).map_or(heard, |done| (heard - HEARD_LAG_S).max(done).min(heard));
             if text.is_empty() {
                 st.tracker.reset();
                 st.open_hits.clear();
@@ -611,7 +620,17 @@ impl Lane {
         self.listen_to(turn);
     }
 
-    // -- voices (#96) ---------------------------------------------------------------------------------------------
+    /// The backend heard two speakers as one. An operator may have merged either already, so both are looked up first.
+    fn on_merge(&self, from: &str, into: &str) {
+        let (from, into) = {
+            let st = self.lock();
+            (st.speakers.resolve(from), st.speakers.resolve(into))
+        };
+        // Refused only when they are one already, or one did not fit in the roster: nothing to change either way.
+        let _ = self.merge_speakers(&from, &into);
+    }
+
+    // -- voices (#96)---------------------------------------------------------------------------------------------
     /// A turn ended: keep what was said in it as the speaker's speech, and make a print from it when there is enough. Does nothing while voice matching is off.
     fn listen_to(self: &Arc<Self>, turn: &Turn) {
         if !self.shared.voice_wanted() {
@@ -959,7 +978,7 @@ impl Lane {
     /// Open a session on the saved settings. Its text reaches the ring only while `gen` is the current generation.
     async fn open_session(self: &Arc<Self>, cap: &TranscriptionCap, lane: usize, language: &str, gen: u64) -> Result<Arc<dyn Session>, Refused> {
         let me: Weak<Self> = Arc::downgrade(self);
-        let (d, t, a, f) = (Weak::clone(&me), Weak::clone(&me), Weak::clone(&me), me);
+        let (d, t, g, a, f) = (Weak::clone(&me), Weak::clone(&me), Weak::clone(&me), Weak::clone(&me), me);
         let request = SessionRequest {
             name: self.session_name(),
             lane,
@@ -978,6 +997,11 @@ impl Lane {
             on_turn: Some(Arc::new(move |turn| {
                 if let Some(s) = t.upgrade().filter(|s| s.lock().gen == gen) {
                     s.on_turn(&turn);
+                }
+            })),
+            on_merge: Some(Arc::new(move |from, into| {
+                if let Some(s) = g.upgrade().filter(|s| s.lock().gen == gen) {
+                    s.on_merge(from, into);
                 }
             })),
             on_audio: Some(Arc::new(move |pcm, began| {

@@ -142,3 +142,80 @@ fn scribe_commits_nothing_on_its_own() {
     scribe(&mut t, json!({"type": "transcript-delta", "delta": "Hello there."}), 0.0);
     assert!(t.commit_idle(60.0).is_empty(), "the gateway commits each turn");
 }
+
+fn eleven(t: &mut Transcript, evt: serde_json::Value) -> Vec<Emit> {
+    t.handle(&evt, 0.0, 0.0).0
+}
+
+fn word(who: &str, start: f64, end: f64) -> serde_json::Value {
+    json!({"type": "word", "text": "a", "speaker_id": who, "start": start, "end": end, "logprob": 0.0})
+}
+
+fn turn(speaker: &str, start: f64, end: f64) -> Emit {
+    Emit::Turn(relay_core::caps::Turn { speaker: speaker.to_owned(), confidence: 1.0, start, end })
+}
+
+fn heard(t: &mut Transcript, words: &[serde_json::Value]) -> Vec<Emit> {
+    eleven(t, json!({"message_type": "diarized_transcript", "words": words}))
+}
+
+fn merged(t: &mut Transcript, from: &str, into: &str) -> Vec<Emit> {
+    eleven(t, json!({"message_type": "speakers_merged", "from_speaker_id": from, "to_speaker_id": into}))
+}
+
+#[test]
+fn elevenlabs_partials_grow_and_the_commit_is_the_line() {
+    let mut t = Transcript::new(Dialect::ElevenLabs, None, None);
+    assert_eq!(eleven(&mut t, json!({"message_type": "partial_transcript", "text": "Go"})), [Emit::Delta("Go".into())]);
+    assert_eq!(eleven(&mut t, json!({"message_type": "partial_transcript", "text": "Go now"})), [Emit::Delta(" now".into())]);
+    assert_eq!(eleven(&mut t, json!({"message_type": "partial_transcript", "text": ""})), [], "a keepalive says nothing");
+    assert!(t.commit_idle(1000.0).is_empty(), "only the backend commits");
+    assert_eq!(eleven(&mut t, json!({"message_type": "committed_transcript", "text": "Go now."})), [fin("Go now.")]);
+    assert_eq!(eleven(&mut t, json!({"message_type": "committed_transcript_with_timestamps", "text": "Go now."})), [], "the same line is not told twice");
+}
+
+#[test]
+fn elevenlabs_word_times_are_where_the_audio_was_heard_across_held_back_silence() {
+    let mut t = Transcript::new(Dialect::ElevenLabs, None, None);
+    t.sent(1.0, 100.0);
+    t.sent(1.0, 101.1); // jitter, not a gap
+    t.sent(2.0, 160.0);
+    let spacing = json!({"type": "spacing", "text": " ", "speaker_id": "speaker_9", "start": 1.0, "end": 1.1});
+    let untimed = json!({"type": "word", "text": "a", "speaker_id": "speaker_9"});
+    let unknown = json!({"type": "word", "text": "a", "speaker_id": null, "start": 1.0, "end": 1.1});
+    assert_eq!(heard(&mut t, &[word("speaker_0", 0.5, 1.5), spacing, untimed, unknown, word("speaker_1", 2.5, 3.0)]), [turn("speaker_0", 100.5, 101.5), turn("speaker_1", 160.5, 161.0)]);
+}
+
+#[test]
+fn elevenlabs_speakers_keep_their_own_ids_across_a_reconnect() {
+    let mut t = Transcript::new(Dialect::ElevenLabs, None, None);
+    t.sent(10.0, 0.0);
+    assert_eq!(heard(&mut t, &[word("speaker_0", 1.0, 2.0)]), [turn("speaker_0", 1.0, 2.0)]);
+    t.connected();
+    t.sent(10.0, 50.0);
+    assert_eq!(heard(&mut t, &[word("speaker_0", 1.0, 2.0)]), [turn("speaker_1", 51.0, 52.0)], "the new socket's first voice may be anyone");
+}
+
+#[test]
+fn elevenlabs_tells_a_merge_only_between_speakers_it_has_reported() {
+    let mut t = Transcript::new(Dialect::ElevenLabs, None, None);
+    heard(&mut t, &[word("a", 0.0, 1.0)]);
+    assert_eq!(merged(&mut t, "a", "b"), [], "b was never reported, so a keeps its id");
+    assert_eq!(heard(&mut t, &[word("b", 1.0, 2.0)]), [turn("speaker_0", 1.0, 2.0)]);
+    assert_eq!(merged(&mut t, "c", "a"), [], "c was never reported");
+    assert_eq!(heard(&mut t, &[word("c", 1.0, 2.0)]), [turn("speaker_0", 1.0, 2.0)]);
+    heard(&mut t, &[word("d", 2.0, 3.0)]);
+    let [Emit::Turn(d)] = &heard(&mut t, &[word("d", 2.0, 3.0)])[..] else { panic!("a turn") };
+    assert_eq!(merged(&mut t, "d", "a"), [Emit::Merged { from: d.speaker.clone(), into: "speaker_0".into() }]);
+    assert_eq!(merged(&mut t, "d", "a"), [], "already one");
+    assert_eq!(heard(&mut t, &[word("d", 1.0, 2.0)]), [turn("speaker_0", 1.0, 2.0)]);
+}
+
+#[test]
+fn elevenlabs_errors_say_whether_to_retry() {
+    let mut t = Transcript::new(Dialect::ElevenLabs, None, None);
+    let mut fault = |kind: &str, error: &str| t.handle(&json!({"message_type": kind, "error": error}), 0.0, 0.0).1.map(|f| (f.message, f.fatal));
+    assert_eq!(fault("auth_error", "Bad key"), Some(("Bad key".to_owned(), true)));
+    assert_eq!(fault("rate_limited", ""), Some(("rate_limited".to_owned(), false)));
+    assert_eq!(fault("warning", "x"), None);
+}

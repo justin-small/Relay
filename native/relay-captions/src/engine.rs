@@ -38,6 +38,7 @@ pub fn start_message(key: &str) -> Option<&'static str> {
         "rehearsal" => REHEARSAL_REFUSAL,
         "no_key" => "No OpenAI API key set. Add one in the admin panel.",
         "no_vercel_key" => "No Vercel AI Gateway API key set. Add one in the admin panel, or pick OpenAI to transcribe.",
+        "no_elevenlabs_key" => "No ElevenLabs API key set. Add one in the admin panel, or pick another way to transcribe.",
         "no_translation_key" => "Captions are running, but translating them needs a Vercel AI Gateway key or an OpenAI key. Add one in the admin panel.",
         "no_backend_key" => "The transcription backend needs a key that is not set. Add it in the admin panel.",
         _ => return None,
@@ -450,6 +451,7 @@ impl Captions {
             let refusal = match backend.key_setting.as_deref() {
                 Some("openai_api_key") => "no_key",
                 Some("vercel_api_key") => "no_vercel_key",
+                Some("elevenlabs_api_key") => "no_elevenlabs_key",
                 _ => "no_backend_key",
             };
             let message = start_message(refusal).unwrap_or_default().to_owned();

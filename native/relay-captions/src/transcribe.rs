@@ -1,9 +1,9 @@
 //! Transcription backends: who turns the room's audio into source-language text (`app/transcribe.py`).
 //!
 //! A feed names a backend in `realtime.backend`; the pipeline asks the registry for it and gets a [`SessionSpec`] back: where to
-//! connect, what to say first, how audio goes, and which line-committing dialect the events are in. Two backends are built in:
-//! **scribe** (ElevenLabs Scribe v2 Realtime through the one Vercel AI Gateway key, the default) and **openai** (`gpt-live-transcribe`,
-//! kept as a fallback). A module can add its own with [`Backends::register`]; core never names a module.
+//! connect, what to say first, how audio goes, and which line-committing dialect the events are in. Three backends are built in:
+//! **scribe** (ElevenLabs Scribe v2 Realtime through the one Vercel AI Gateway key, the default), **openai** (`gpt-live-transcribe`,
+//! kept as a fallback) and **elevenlabs** (Scribe v3 Live on ElevenLabs' own API, the one that tells voices apart, #876). A module can add its own with [`Backends::register`]; core never names a module.
 //!
 //! An unknown backend, or one whose key is not set, falls back to OpenAI with a warning the operator sees ([`Backends::resolve`]).
 
@@ -22,6 +22,11 @@ pub const GATEWAY_WS: &str = "wss://ai-gateway.vercel.sh/v4/ai/transcription-mod
 pub const SCRIBE_MODEL: &str = "elevenlabs/scribe-v2-realtime";
 /// Vercel's published price for Scribe v2 Realtime: $0.39 per hour of streamed audio.
 pub const SCRIBE_PRICE_PER_HOUR: f64 = 0.39;
+pub const ELEVENLABS_BACKEND: &str = "elevenlabs";
+pub const ELEVENLABS_WS: &str = "wss://api.elevenlabs.io/v1/speech-to-text/realtime";
+pub const ELEVENLABS_MODEL: &str = "scribe_v3_live";
+/// ElevenLabs' published price for Scribe v3 Live: $0.22 per hour of streamed audio.
+pub const ELEVENLABS_PRICE_PER_HOUR: f64 = 0.22;
 /// The gateway's frame limit for one binary audio message.
 pub const MAX_AUDIO_FRAME_BYTES: usize = 65536;
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-live-transcribe";
@@ -35,6 +40,9 @@ pub enum Audio {
     OpenAiAppend { commit_gap_s: f64, max_turn_s: f64 },
     /// Scribe: binary frames of at most [`MAX_AUDIO_FRAME_BYTES`]; the gateway commits turns itself.
     Binary,
+    /// ElevenLabs' own API: base64 in a JSON `input_audio_chunk`. It commits turns itself after a pause, and closes a socket that hears
+    /// nothing for 15 seconds, so the session makes up for the silence the capture holds back.
+    ElevenLabs,
 }
 
 /// Everything a session needs to open its socket and read its events.
@@ -45,7 +53,7 @@ pub struct SessionSpec {
     pub url: String,
     pub subprotocols: Vec<String>,
     pub headers: Vec<(String, String)>,
-    /// The first text frame, sent when the socket is open.
+    /// The first text frame, sent when the socket is open; `null` sends none.
     pub start: Value,
     pub audio: Audio,
     pub dialect: Dialect,
@@ -164,6 +172,26 @@ fn scribe_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
     }
 }
 
+/// Everything is in the URL, the key in a header, and there is no first frame.
+fn elevenlabs_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
+    SessionSpec {
+        backend: ELEVENLABS_BACKEND.to_owned(),
+        model: ELEVENLABS_MODEL.to_owned(),
+        url: format!(
+            "{ELEVENLABS_WS}?model_id={ELEVENLABS_MODEL}&audio_format=pcm_24000&language_code={}&commit_strategy=vad&vad_silence_threshold_secs=0.8&include_timestamps=true&diarize=true",
+            source_iso(source)
+        ),
+        subprotocols: Vec::new(),
+        headers: vec![("xi-api-key".to_owned(), key.to_owned())],
+        start: Value::Null,
+        audio: Audio::ElevenLabs,
+        dialect: Dialect::ElevenLabs,
+        price_per_hour: Some(ELEVENLABS_PRICE_PER_HOUR),
+        idle_s: secs(cfg, "segment_idle_s"),
+        max_idle_s: secs(cfg, "segment_max_idle_s"),
+    }
+}
+
 /// The backends a start can choose from.
 pub struct Backends {
     all: BTreeMap<String, Backend>,
@@ -176,7 +204,7 @@ impl Default for Backends {
 }
 
 impl Backends {
-    /// Scribe and OpenAI.
+    /// Scribe, OpenAI and ElevenLabs.
     pub fn builtin() -> Self {
         let mut b = Self { all: BTreeMap::new() };
         b.register(Backend {
@@ -195,6 +223,14 @@ impl Backends {
             price_per_hour: None,
             session: Arc::new(openai_session),
         });
+        b.register(Backend {
+            id: ELEVENLABS_BACKEND.into(),
+            label: "ElevenLabs Scribe v3 Live (speaker labels)".into(),
+            key_setting: Some("elevenlabs_api_key".into()),
+            key_label: "an ElevenLabs API key".into(),
+            price_per_hour: Some(ELEVENLABS_PRICE_PER_HOUR),
+            session: Arc::new(elevenlabs_session),
+        });
         b
     }
 
@@ -204,7 +240,7 @@ impl Backends {
 
     /// The built-in backends cannot be removed.
     pub fn unregister(&mut self, id: &str) -> Result<(), &'static str> {
-        if id == DEFAULT_BACKEND || id == FALLBACK_BACKEND {
+        if id == DEFAULT_BACKEND || id == FALLBACK_BACKEND || id == ELEVENLABS_BACKEND {
             return Err("the built-in backends cannot be removed");
         }
         self.all.remove(id);

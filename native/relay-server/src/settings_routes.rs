@@ -17,7 +17,7 @@ use crate::accounts::detail;
 use crate::captions::{guard, Api, Ext};
 
 /// What each field of `POST /api/admin/config` needs. A field that is not here is not applied. The order is the audit entry's.
-pub const CONFIG_PERMISSIONS: [(&str, &str); 14] = [
+pub const CONFIG_PERMISSIONS: [(&str, &str); 15] = [
     ("audio_lane", "audio.manage"),
     ("source_language", "audio.manage"),
     ("default_font_px", "settings.manage"),
@@ -29,6 +29,7 @@ pub const CONFIG_PERMISSIONS: [(&str, &str); 14] = [
     ("ai", "settings.manage"),
     ("openai_api_key", "credentials.manage"),
     ("vercel_api_key", "credentials.manage"),
+    ("elevenlabs_api_key", "credentials.manage"),
     ("backup_passphrase", "credentials.manage"),
     ("recording", "recordings.manage"),
     ("blocklist", "blocklist.manage"),
@@ -189,7 +190,7 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         }
         updates.insert("timezone".to_owned(), zone.clone());
     }
-    for field in ["openai_api_key", "vercel_api_key"] {
+    for field in ["openai_api_key", "vercel_api_key", "elevenlabs_api_key"] {
         if let Some(key) = key_of(payload.get(field)) {
             updates.insert(field.to_owned(), key);
         }
@@ -293,7 +294,7 @@ pub async fn admin_ai(State(api): State<Api>, conn: Ext, req: Request) -> Respon
     Json(json!({
         "tasks": relay_captions::aimodels::routes(&cfg),
         "transcription": transcription,
-        "keys": {"vercel": has("vercel_api_key"), "openai": has("openai_api_key")},
+        "keys": {"vercel": has("vercel_api_key"), "openai": has("openai_api_key"), "elevenlabs": has("elevenlabs_api_key")},
     }))
     .into_response()
 }

@@ -596,10 +596,10 @@ async fn the_ai_page_lists_each_task_the_backends_and_which_keys_are_saved() {
     let tasks = page["tasks"].as_array().unwrap();
     assert_eq!(tasks.iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>(), ["translation", "command_center", "summaries", "speech"]);
     assert_eq!((tasks[0]["label"].clone(), tasks[0]["kind"].clone(), tasks[0]["running_provider"].clone(), tasks[0]["has_key"].clone()), (json!("Translation"), json!("language"), json!("vercel"), json!(true)));
-    assert_eq!(page["keys"], json!({"vercel": true, "openai": false}));
+    assert_eq!(page["keys"], json!({"vercel": true, "openai": false, "elevenlabs": false}));
     let t = &page["transcription"];
     assert_eq!((t["backend"].clone(), t["running"].clone(), t["warning"].clone()), (json!("scribe"), json!("scribe"), Value::Null));
-    assert_eq!(t["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["available"].as_bool().unwrap())).collect::<Vec<_>>(), [("scribe", true), ("openai", false)]);
+    assert_eq!(t["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["available"].as_bool().unwrap())).collect::<Vec<_>>(), [("scribe", true), ("openai", false), ("elevenlabs", false)]);
     assert_eq!(t["openai_model"], relay_config::settings::defaults()["realtime"]["transcribe_model"]);
 }
 

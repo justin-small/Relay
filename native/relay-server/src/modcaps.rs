@@ -467,6 +467,7 @@ impl TranscriptionForModules {
             let refusal = match b.key_setting.as_deref() {
                 Some("openai_api_key") => "no_key",
                 Some("vercel_api_key") => "no_vercel_key",
+                Some("elevenlabs_api_key") => "no_elevenlabs_key",
                 _ => "no_backend_key",
             };
             return Err(relay_core::caps::SessionRefused { key: refusal, message: relay_captions::engine::start_message(refusal).unwrap_or_default().to_owned() });
@@ -535,7 +536,7 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
             let gate = cfg.pointer("/realtime/gate_silence").and_then(Value::as_bool).unwrap_or(true);
             tap.start(&request.lane.to_string(), gate).map_err(|m| refuse(if m.is_empty() { "The audio input could not be opened.".to_owned() } else { m }))?;
             let spec = (backend.session)(&cfg, &key, &language);
-            let session = Arc::new(relay_captions::session::Session::new(&request.name, spec, Arc::clone(&self.connect), request.on_delta, request.on_final, Arc::new(|| {})));
+            let session = Arc::new(relay_captions::session::Session::new(&request.name, spec, Arc::clone(&self.connect), request.on_delta, request.on_final, Arc::new(|| {})).speakers(request.on_turn, request.on_merge));
             let (consumer, feed) = tap.add_consumer();
             session.start(feed);
             // The same audio a second time, for a module that tells voices apart (#96): it never leaves this process.

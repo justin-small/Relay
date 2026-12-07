@@ -843,6 +843,9 @@ pub struct Turn {
 /// Told each [`Turn`] as it ends. A backend that cannot tell voices apart never calls it.
 pub type OnTurn = Arc<dyn Fn(Turn) + Send + Sync>;
 
+/// Told `(from, into)` when a backend decides that two speakers it reported turns for are one. `from` is not reported again.
+pub type OnMerge = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// The rate of the audio a session's [`OnAudio`] is given.
 pub const AUDIO_RATE: u32 = 24_000;
 
@@ -865,12 +868,14 @@ pub struct SessionRequest {
     pub on_final: OnText,
     /// Where each speaker turn goes, or `None` for a caller that does not label speakers.
     pub on_turn: Option<OnTurn>,
+    /// Where the backend's own speaker merges go, or `None`.
+    pub on_merge: Option<OnMerge>,
     /// Where the audio the session hears goes, or `None` for a caller that does not need it (only a module that matches voices does). The session opens no
     /// second tap for it: it is the same audio the transcription gets.
     pub on_audio: Option<OnAudio>,
 }
 
-/// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_backend_key`, `capture`), `message` is what to
+/// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_elevenlabs_key`, `no_backend_key`, `capture`), `message` is what to
 /// show an operator (for `capture`, the device's own sentence).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRefused {

@@ -339,3 +339,20 @@ async fn the_close_reason_replaces_a_non_fatal_error_the_api_sent_first() {
     assert!(!r.session.fatal());
     r.session.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn elevenlabs_is_sent_silence_to_end_a_turn_and_to_stay_connected() {
+    let r = rig("elevenlabs", json!({}), vec![Step::Socket(vec![], None)]);
+    until("connected", || r.session.state() == "connected").await;
+    let seconds = |v: &Value| base64::engine::general_purpose::STANDARD.decode(v["audio_base_64"].as_str().unwrap()).unwrap().len() as f64 / 48_000.0;
+    r.audio.push(vec![1; 4800]);
+    until("the turn's tail", || r.server.texts(0).len() == 2).await;
+    assert_eq!(r.server.texts(0).iter().map(seconds).collect::<Vec<_>>(), [0.1, 1.0], "no hello, the audio, then silence for the backend to hear the pause");
+    // Long past the 15 seconds the backend allows, still on the one socket.
+    tokio::time::sleep(Duration::from_secs(60)).await; // allow-sleep: shows that a quiet minute (on the paused clock) drops no socket
+    let kept: Vec<f64> = r.server.texts(0).iter().skip(2).map(seconds).collect();
+    assert!((6..=8).contains(&kept.len()) && kept.iter().all(|s| (s - 0.1).abs() < 1e-9), "{kept:?}");
+    assert_eq!(r.server.connections(), 1);
+    assert!(r.session.health()["audio_s"].as_f64().unwrap() >= 1.7, "the silence is billed, so it is counted");
+    r.session.stop().await;
+}

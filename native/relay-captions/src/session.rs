@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine as _;
+use relay_core::caps::{OnMerge, OnTurn};
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, watch, Notify};
@@ -28,6 +29,13 @@ pub const MAX_BACKOFF: f64 = 15.0;
 pub const PCM_BYTES_PER_S: f64 = 24000.0 * 2.0;
 /// How often the segmenter looks at the open line.
 const SEGMENT_TICK: Duration = Duration::from_millis(200);
+/// ElevenLabs: after this long with no audio from the capture, send [`TAIL_S`] of silence so the speaker's turn is committed.
+const TAIL_AFTER: Duration = Duration::from_millis(250);
+const TAIL_S: f64 = 1.0;
+/// ElevenLabs closes a socket after 15 seconds without audio, and a new one forgets the speakers: send [`KEEPALIVE_S`] of silence well
+/// before that.
+pub const KEEPALIVE_AFTER: Duration = Duration::from_secs(8);
+const KEEPALIVE_S: f64 = 0.1;
 
 /// Where to connect.
 #[derive(Clone, Debug)]
@@ -153,6 +161,8 @@ struct Shared {
     on_delta: OnText,
     on_final: OnText,
     on_status: OnStatus,
+    on_turn: Option<OnTurn>,
+    on_merge: Option<OnMerge>,
     state: Mutex<State>,
     dropped: Mutex<Option<Arc<Queue>>>,
 }
@@ -178,12 +188,24 @@ impl Session {
                 on_delta,
                 on_final,
                 on_status,
+                on_turn: None,
+                on_merge: None,
                 state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, reconnects: 0, audio_s: 0.0 }),
                 dropped: Mutex::new(None),
             }),
             stop,
             task: Mutex::new(None),
         }
+    }
+
+    /// Where speaker turns and merges go, for a backend that tells voices apart. Set before [`Session::start`].
+    #[must_use]
+    pub fn speakers(mut self, on_turn: Option<OnTurn>, on_merge: Option<OnMerge>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.on_turn = on_turn;
+            shared.on_merge = on_merge;
+        }
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -264,6 +286,16 @@ impl Shared {
             match e {
                 Emit::Delta(t) => (self.on_delta)(&t),
                 Emit::Final(t) => (self.on_final)(&t),
+                Emit::Turn(turn) => {
+                    if let Some(on_turn) = &self.on_turn {
+                        on_turn(turn);
+                    }
+                }
+                Emit::Merged { from, into } => {
+                    if let Some(on_merge) = &self.on_merge {
+                        on_merge(&from, &into);
+                    }
+                }
             }
         }
     }
@@ -370,7 +402,8 @@ async fn connection(
     epoch: Instant,
     connected: &mut bool,
 ) -> End {
-    if conn.out.send(Outgoing::Text(shared.spec.start.to_string())).await.is_err() {
+    transcript.connected();
+    if !shared.spec.start.is_null() && conn.out.send(Outgoing::Text(shared.spec.start.to_string())).await.is_err() {
         return End::Closed(Some("The connection closed before it was ready.".to_owned()));
     }
     *connected = true;
@@ -381,6 +414,9 @@ async fn connection(
     // OpenAI: when the current turn began, and when the last frame went, for the commit on a pause.
     let mut turn_started: Option<Instant> = None;
     let mut last_audio = Instant::now();
+    // ElevenLabs: whether silence has followed the last audio, and when anything last went.
+    let mut tailed = true;
+    let mut last_sent = Instant::now();
     loop {
         let commit_at = match (&shared.spec.audio, turn_started) {
             (Audio::OpenAiAppend { commit_gap_s, .. }, Some(_)) => Some(last_audio + Duration::from_secs_f64(*commit_gap_s)),
@@ -420,6 +456,12 @@ async fn connection(
                 lock(&shared.state).audio_s += pcm.len() as f64 / PCM_BYTES_PER_S;
                 let sent = match &shared.spec.audio {
                     Audio::Binary => send_binary(&conn.out, &pcm).await,
+                    Audio::ElevenLabs => {
+                        let seconds = pcm.len() as f64 / PCM_BYTES_PER_S;
+                        transcript.sent(seconds, clock::wall() - seconds);
+                        (last_audio, last_sent, tailed) = (Instant::now(), Instant::now(), false);
+                        send_chunk(&conn.out, &pcm).await
+                    }
                     Audio::OpenAiAppend { max_turn_s, .. } => {
                         let payload = base64::engine::general_purpose::STANDARD.encode(&pcm);
                         let ok = conn.out.send(Outgoing::Text(json!({"type": "input_audio_buffer.append", "audio": payload}).to_string())).await.is_ok();
@@ -444,6 +486,21 @@ async fn connection(
                 }
             }
             _ = tick.tick() => {
+                if shared.spec.audio == Audio::ElevenLabs {
+                    let seconds = if !tailed && last_audio.elapsed() >= TAIL_AFTER {
+                        Some(TAIL_S)
+                    } else {
+                        (last_sent.elapsed() >= KEEPALIVE_AFTER).then_some(KEEPALIVE_S)
+                    };
+                    if let Some(seconds) = seconds {
+                        (tailed, last_sent) = (true, Instant::now());
+                        lock(&shared.state).audio_s += seconds;
+                        transcript.sent(seconds, clock::wall());
+                        if !send_chunk(&conn.out, &vec![0; (seconds * PCM_BYTES_PER_S) as usize]).await {
+                            return End::Closed(Some("The connection closed while audio was being sent.".to_owned()));
+                        }
+                    }
+                }
                 shared.emit(transcript.commit_idle(epoch.elapsed().as_secs_f64()));
             }
         }
@@ -453,6 +510,18 @@ async fn connection(
 async fn send_binary(out: &mpsc::Sender<Outgoing>, pcm: &[u8]) -> bool {
     for chunk in pcm.chunks(MAX_AUDIO_FRAME_BYTES) {
         if out.send(Outgoing::Binary(chunk.to_vec())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// ElevenLabs' audio message, split so none holds more than a second.
+async fn send_chunk(out: &mpsc::Sender<Outgoing>, pcm: &[u8]) -> bool {
+    for chunk in pcm.chunks(PCM_BYTES_PER_S as usize) {
+        let payload = base64::engine::general_purpose::STANDARD.encode(chunk);
+        let message = json!({"message_type": "input_audio_chunk", "audio_base_64": payload, "commit": false, "sample_rate": 24000});
+        if out.send(Outgoing::Text(message.to_string())).await.is_err() {
             return false;
         }
     }
