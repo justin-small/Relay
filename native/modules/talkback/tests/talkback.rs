@@ -168,7 +168,7 @@ impl Session for FakeSession {
         if self.failed.load(Ordering::SeqCst) { ("error", Some("The transcription socket dropped.".to_owned())) } else { ("connected", None) }
     }
     fn audio(&self) -> Value {
-        json!({"running": !self.stopped.load(Ordering::SeqCst), "device": "Lane"})
+        json!({"running": !self.stopped.load(Ordering::SeqCst), "device": "Lane", "rms_dbfs": -20.0})
     }
     fn backend(&self) -> Value {
         json!({"id": self.backend, "label": "Fake", "warning": null, "price_per_hour": 3600.0})
@@ -777,6 +777,7 @@ async fn the_routes_run_one_lane_by_id() {
     assert_eq!((running(&state, "audio"), running(&state, "production")), (json!(true), json!(true)));
     let (_, state) = r.send(Method::POST, &format!("{A}/lanes/audio/stop"), None).await;
     assert_eq!((running(&state, "audio"), running(&state, "production")), (json!(false), json!(true)), "one lane stops alone");
+    assert_eq!(r.send(Method::GET, &format!("{A}/levels"), None).await.1, json!({"levels": {"production": -20.0}}), "the meters get the lanes that listen");
     assert_eq!(r.send(Method::POST, &format!("{A}/lanes/nowhere/start"), None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(r.send(Method::GET, &format!("{A}?lane=nowhere"), None).await.0, StatusCode::NOT_FOUND);
     r.board.refuse.lock().unwrap().push("talkback.control");

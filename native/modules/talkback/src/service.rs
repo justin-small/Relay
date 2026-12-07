@@ -1769,6 +1769,19 @@ impl Service {
     }
 
     // -- status ---------------------------------------------------------------------------------------------------
+    /// The input level of each lane that is listening, by id, in dBFS: what the page's meters ask for many times a second.
+    pub fn levels(&self) -> Value {
+        let levels: serde_json::Map<String, Value> = self
+            .lanes()
+            .iter()
+            .filter_map(|l| {
+                let session = l.lock().session.clone()?;
+                Some((l.id.clone(), session.audio().get("rms_dbfs")?.clone()))
+            })
+            .collect();
+        json!({ "levels": levels })
+    }
+
     /// The first lane's status: what a one-lane page read.
     pub fn status(&self) -> Value {
         self.first().status()

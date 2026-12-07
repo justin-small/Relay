@@ -42,6 +42,13 @@
     return 'No service is coming up in the next 12 hours.';
   }
   function pct(db) { return Math.max(0, Math.min(100, (db + 60) / 60 * 100)); }
+  // one lane's meter; db is null while it is not listening
+  function meter(c, db) {
+    const level = db == null ? -60 : Math.max(-60, Math.min(0, db));
+    c.meterBar.style.width = db == null ? '0%' : pct(level) + '%';
+    c.meter.setAttribute('aria-valuenow', String(Math.round(level)));
+    c.meter.setAttribute('aria-valuetext', db == null ? 'not listening' : Math.round(level) + ' dBFS');
+  }
 
   // the text with the words a keyword alert matched marked; the server counts characters, not UTF-16 units
   function marked(text, marks) {
@@ -221,6 +228,8 @@
     if (!state) return;
     draft.forEach(function (d) {
       const c = cards[d.id];
+      // a field in use is left alone: refilling it would drop what is being typed or picked
+      if (c.root.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
       const buses = state.lanes.map(function (l) { return [String(l.lane), 'Lane ' + l.lane + (l.name ? ': ' + l.name : '')]; });
       if (d.lane && !state.lanes.some(function (l) { return l.lane === d.lane; })) buses.push([String(d.lane), 'Lane ' + d.lane]);
       fill(c.bus, [['0', 'Choose a lane']].concat(buses), String(d.lane));
@@ -256,7 +265,14 @@
     r.name = el('input', { type: 'text', maxLength: 40, id: 'tb-' + lane.id + '-sp-' + sp.id, placeholder: 'Name' });
     r.name.setAttribute('list', 'tbNames');
     r.nameLabel = el('label', { htmlFor: r.name.id });
-    r.name.onchange = function () { speakerAct(lane.id, 'PUT', '/lanes/' + encodeURIComponent(lane.id) + '/speakers/' + encodeURIComponent(sp.id), { name: r.name.value }); };
+    // a typed name is kept in the box until it is saved, by the button or Enter
+    r.save = el('button', { type: 'button', text: 'Save name' });
+    r.save.onclick = function () {
+      speakerAct(lane.id, 'PUT', '/lanes/' + encodeURIComponent(lane.id) + '/speakers/' + encodeURIComponent(sp.id), { name: r.name.value },
+        function () { r.dirty = false; r.save.disabled = true; r.save.textContent = 'Saved'; last = ''; });
+    };
+    r.name.oninput = function () { r.dirty = true; r.save.disabled = false; r.save.textContent = 'Save name'; };
+    r.name.onkeydown = function (e) { if (e.key === 'Enter' && r.dirty) r.save.onclick(); };
     r.merge = el('select');
     r.merge.onchange = async function () {
       const into = r.merge.value;
@@ -271,7 +287,7 @@
     r.yes.onclick = answer(true); r.no.onclick = answer(false);
     r.root = el('div', 'ctl');
     r.root.setAttribute('role', 'group');
-    [r.label, r.nameLabel, r.name, r.merge, r.suggest, r.yes, r.no].forEach(function (x) { r.root.appendChild(x); });
+    [r.label, r.nameLabel, r.name, r.save, r.merge, r.suggest, r.yes, r.no].forEach(function (x) { r.root.appendChild(x); });
     return r;
   }
   // the Speakers block of one lane card
@@ -292,8 +308,10 @@
       const person = sp.name ? rosterOf(sp.name) : null;
       r.label.textContent = 'Speaker ' + (i + 1) + (person && person.print ? ' (voice saved)' : '');
       r.nameLabel.textContent = 'Name of speaker ' + (i + 1);
-      if (document.activeElement !== r.name) r.name.value = sp.name || '';
+      if (!r.dirty) r.name.value = sp.name || '';
       r.name.disabled = !control;
+      r.save.disabled = !control || !r.dirty;
+      r.save.setAttribute('aria-label', 'Save the name of speaker ' + (i + 1));
       const others = list.filter(function (x) { return x.id !== sp.id; });
       r.merge.replaceChildren.apply(r.merge, [el('option', { value: '', text: 'Same person as…' })].concat(others.map(function (x) {
         return el('option', { value: x.id, text: x.name || 'Speaker ' + (list.indexOf(x) + 1) });
@@ -509,22 +527,20 @@
     s.talk_lanes.forEach(function (l) {
       const c = cards[l.id];
       if (!c) return;
-      const st = l.status, audio = st.audio || {};
+      const st = l.status;
       const lname = (draft.filter(function (d) { return d.id === l.id; })[0] || l.settings).name;
       c.title.textContent = lname;
       c.root.setAttribute('aria-label', 'Talkback lane ' + lname);
       [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart'], ['remove', 'Remove']].forEach(function (b) { c[b[0]].setAttribute('aria-label', b[1] + ' ' + lname); });
-      const level = st.running && typeof audio.rms_dbfs === 'number' ? Math.max(-60, Math.min(0, audio.rms_dbfs)) : -60;
       c.meter.setAttribute('aria-label', 'Input level of ' + lname);
-      c.meter.setAttribute('aria-valuenow', String(Math.round(level)));
-      c.meter.setAttribute('aria-valuetext', st.running ? Math.round(level) + ' dBFS' : 'not listening');
+      // a listening lane's meter is moved by the quick poll below
+      if (!st.running || !c.meter.hasAttribute('aria-valuenow')) meter(c, st.running ? -60 : null);
       const bad = !!st.error || (st.session && st.session.state === 'error');
       c.pillText.textContent = bad ? 'problem' : (st.running ? 'listening' : 'stopped');
       c.pill.className = 'spill' + (bad ? ' err' : (st.running ? ' on' : ' idle'));
       c.dot.className = 'dot' + (bad ? ' err' : (st.running ? ' ok' : ''));
       c.time.textContent = st.running && st.started_at ? clock(Date.now() / 1000 + skew - st.started_at) : '';
       c.time.dataset.since = st.running && st.started_at ? st.started_at : '';
-      c.meterBar.style.width = st.running ? pct(typeof audio.rms_dbfs === 'number' ? audio.rms_dbfs : -60) + '%' : '0%';
       c.status.textContent = st.error || (st.running
         ? 'Listening on lane ' + st.lane + ' through ' + (st.backend ? st.backend.label : '') + '.'
           + (st.backend && st.backend.warning ? ' ' + st.backend.warning : '')
@@ -536,7 +552,10 @@
       c.when.hidden = c.alsoRow.hidden = !(mine && mine.follow);
       c.partial.replaceChildren.apply(c.partial, marked(st.partial || '', st.partial_marks));
       c.lines.replaceChildren.apply(c.lines, l.lines.slice().reverse().map(function (x) {
-        const li = el('li', { text: new Date(x.ts * 1000).toLocaleTimeString() + '  ' });
+        // who said it: the name, or the same number the Speakers block gives that voice
+        const n = (l.speakers || []).map(function (s) { return s.id; }).indexOf(x.speaker);
+        const who = x.name || (n >= 0 ? 'Speaker ' + (n + 1) : '');
+        const li = el('li', { text: new Date(x.ts * 1000).toLocaleTimeString() + '  ' + (who ? who + ': ' : '') });
         li.append.apply(li, marked(x.text, x.marks));
         return li;
       }));
@@ -564,7 +583,8 @@
     const ids = s.talk_lanes.map(function (l) { return l.id; }).join();
     if (!editing) {
       const had = draft.map(function (d) { return d.id; }).join();
-      draft = fromServer(s);
+      // each card's handlers hold its draft object, so a lane keeps that object across refreshes
+      draft = fromServer(s).map(function (n) { return Object.assign(draft.filter(function (d) { return d.id === n.id; })[0] || {}, n); });
       if (had !== ids || Object.keys(cards).length !== draft.length) { drawLanes(); return; }
       fields();
     }
@@ -642,6 +662,18 @@
     }
   }
   $('tbSave').onclick = save;
+
+  // the meters move far quicker than the rest of the page, so they ask for the levels alone, one request at a time
+  let reading = false;
+  setInterval(async function () {
+    if (reading || document.hidden || document.getElementById('page-talkback').hidden) return;
+    if (!state || !state.talk_lanes.some(function (l) { return l.status.running; })) return;
+    reading = true;
+    try {
+      const levels = (await send('GET', BASE + '/levels')).levels;
+      Object.keys(levels).forEach(function (id) { if (cards[id]) meter(cards[id], levels[id]); });
+    } catch (e) { /* the next tick tries again */ } finally { reading = false; }
+  }, 100);
 
   refresh();
   loadPeople();
