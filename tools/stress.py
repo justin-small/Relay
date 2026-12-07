@@ -16,8 +16,7 @@ While a scenario runs, a canary asks `/api/targets` ten times a second: if the c
 reached held up the server. The server's memory, CPU and thread count are sampled every two seconds, so a leak shows as a
 slope. Compare runs on the same machine. It needs `pip install httpx2`.
 
-Results print as tables and are written as JSON to `--out` (default stress-results/). `--pyspy` records a flame graph
-of the server while the load runs, if py-spy is installed (`pip install py-spy`; macOS needs sudo for it).
+Results print as tables and are written as JSON to `--out` (default stress-results/).
 
 Not covered on purpose: the remote intercom (it needs a Cloudflare tunnel). Not part of the test suite (no `test_` prefix).
 """
@@ -150,11 +149,9 @@ class Sampler(threading.Thread):
 class Server:
     """Relay on its own ports with a throwaway config and database, in rehearsal mode."""
 
-    def __init__(self, pyspy: Path | None = None) -> None:
+    def __init__(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="relay-stress-"))
-        self.pyspy = pyspy
         self.proc: subprocess.Popen | None = None
-        self.spy: subprocess.Popen | None = None
         self.sampler: Sampler | None = None
         self.cookies: dict[str, str] = {}
         self.log = self.dir / "relay.log"
@@ -190,9 +187,6 @@ class Server:
         self._sign_up()
         self.sampler = Sampler(self.proc.pid)
         self.sampler.start()
-        if self.pyspy:
-            self.spy = subprocess.Popen([str(self.pyspy), "record", "-p", str(self.proc.pid), "-o",
-                                         str(self.dir / "profile.svg"), "--duration", "86400", "--nonblocking"])
         return self
 
     def _sign_up(self) -> None:
@@ -213,10 +207,6 @@ class Server:
         return self.sampler.finish() if self.sampler else {}
 
     def __exit__(self, *exc) -> None:
-        if self.spy:
-            self.spy.send_signal(2)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.spy.wait(timeout=30)
         if self.proc:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(self.proc.pid, 15)
@@ -224,11 +214,6 @@ class Server:
                 self.proc.wait(timeout=15)
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(self.proc.pid, 9)
-        if self.spy and (self.dir / "profile.svg").exists():
-            keep = REPO / "stress-results" / "profile.svg"
-            keep.parent.mkdir(exist_ok=True)
-            shutil.copy(self.dir / "profile.svg", keep)
-            print(f"\nflame graph: {keep}")
         tail = self.log.read_text(errors="replace")
         bad = [ln for ln in tail.splitlines() if re.search(r"Traceback|ERROR|CRITICAL|Task exception", ln)]
         if bad:
@@ -657,7 +642,6 @@ def main() -> int:
                     help="with --loaded: exit 1 when any NDI sound output underruns more than this during a scenario (#780); "
                          "each of a lane's dry spells counts once")
     ap.add_argument("--quick", action="store_true", help="short runs, to check the harness works")
-    ap.add_argument("--pyspy", action="store_true", help="record a flame graph of the server (needs py-spy)")
     ap.add_argument("--out", default=str(REPO / "stress-results"))
     args = ap.parse_args()
 
@@ -670,16 +654,11 @@ def main() -> int:
     steps = [5, 20] if quick else ints(args.steps)
     ladder = [20] if quick else ints(args.viewers)
     which = ["http", "sse", "alerts", "modules"] if args.scenario == "all" else [args.scenario]
-    spy = None
-    if args.pyspy:
-        spy = shutil.which("py-spy")
-        if not spy:
-            print("py-spy is not installed (pip install py-spy); running without a flame graph")
     results: dict = {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "scenarios": {}}
     for name in which:
         print(f"\n=== {name} ===")
         t0 = time.time()
-        with Server(Path(spy) if spy else None) as server:
+        with Server() as server:
             ndi = args.ndi if args.loaded else None
             if name == "http":
                 res = asyncio.run(with_load(server, ndi, scenario_http(server, seconds, steps)))

@@ -15,7 +15,6 @@ cargo build --release --manifest-path native/Cargo.toml -p relay-server -p relay
 .venv/bin/python tools/stress.py alerts --listeners 200 --rate 30
 .venv/bin/python tools/stress.py modules --cycles 20 --viewers 50
 .venv/bin/python tools/stress.py http --loaded        # with NDI cameras, the audio bus full and 32 meters
-.venv/bin/python tools/stress.py http --pyspy         # also a flame graph (pip install py-spy; macOS needs sudo)
 ```
 
 | Scenario | Load | What it shows |
