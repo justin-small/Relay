@@ -11,6 +11,12 @@
 #include "screen.h"
 #include "sdkconfig.h"
 
+#if defined(RELAY_TOUCH_GSL3680)
+#include "esp_check.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_touch_gsl3680.h"
+#endif
+
 namespace {
 
 const char *TAG = "touch";
@@ -91,6 +97,74 @@ public:
 
 injected_touch s_injected;
 
+#elif defined(RELAY_TOUCH_GSL3680)
+
+// The Silead GSL3680, through its component (`idf_component.yml`), which loads the controller's program at
+// every boot, scales its numbers to the glass and smooths a moving finger.
+class gsl3680_touch : public touch_source {
+public:
+    esp_err_t begin()
+    {
+        i2c_master_bus_handle_t bus = board_i2c_init();
+        if (bus == nullptr) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        // 8-bit registers with no control byte, at the component's own bus speed.
+        esp_lcd_panel_io_i2c_config_t io_config = {};
+        io_config.dev_addr = ESP_LCD_TOUCH_IO_I2C_GSL3680_ADDRESS;
+        io_config.control_phase_bytes = 1;
+        io_config.lcd_cmd_bits = 8;
+        io_config.lcd_param_bits = 8;
+        io_config.flags.disable_control_phase = 1;
+        io_config.scl_speed_hz = 100000;
+        esp_lcd_panel_io_handle_t io = nullptr;
+        ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(bus, &io_config, &io), TAG, "gsl3680 io");
+
+        esp_lcd_touch_config_t config = {};
+        config.x_max = kLcdWidth;
+        config.y_max = kLcdHeight;
+        config.rst_gpio_num = static_cast<gpio_num_t>(kPinTouchReset);
+        config.int_gpio_num = static_cast<gpio_num_t>(kPinTouchInt);
+        config.flags.mirror_x = kTouchMirrorX;
+        config.flags.mirror_y = kTouchMirrorY;
+        const esp_err_t err = esp_lcd_touch_new_i2c_gsl3680(io, &config, &handle_);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "gsl3680: did not start (%s); the screen shows captions without touch", esp_err_to_name(err));
+            esp_lcd_panel_io_del(io);
+            return err;
+        }
+        ESP_LOGI(TAG, "gsl3680: loaded");
+        return ESP_OK;
+    }
+
+    esp_err_t read(touch_report *report, touch_raw *out) override
+    {
+        ESP_RETURN_ON_ERROR(esp_lcd_touch_read_data(handle_), TAG, "gsl3680 read");
+        esp_lcd_touch_point_data_t point = {};
+        uint8_t count = 0;
+        ESP_RETURN_ON_ERROR(esp_lcd_touch_get_data(handle_, &point, &count, 1), TAG, "gsl3680 points");
+        out->pressed = count > 0;
+        if (out->pressed) {
+            out->x = point.x;
+            out->y = point.y;
+            if (!down_) {
+                // Where on the glass the controller put it, for checking the board header's mirrors.
+                ESP_LOGI(TAG, "gsl3680: press at glass (%d, %d)", out->x, out->y);
+            }
+        }
+        down_ = out->pressed;
+        *report = down_ ? touch_report::pressed : touch_report::released;
+        return ESP_OK;
+    }
+
+private:
+    esp_lcd_touch_handle_t handle_ = nullptr;
+    bool down_ = false;
+};
+
+gsl3680_touch s_chip;
+constexpr const char *kChipName = "gsl3680";
+
 #else
 
 class gt911_touch : public touch_source {
@@ -166,7 +240,8 @@ private:
     i2c_master_dev_handle_t dev_ = nullptr;
 };
 
-gt911_touch s_gt911;
+gt911_touch s_chip;
+constexpr const char *kChipName = "gt911";
 
 #endif
 
@@ -179,12 +254,12 @@ esp_err_t touch_start(int rotation_deg)
     s_source = &s_injected;
     ESP_LOGI(TAG, "touch: emulator input, rotation %d", rotation_deg);
 #else
-    const esp_err_t found = s_gt911.begin();
+    const esp_err_t found = s_chip.begin();
     if (found != ESP_OK) {
         return found;
     }
-    s_source = &s_gt911;
-    ESP_LOGI(TAG, "touch: gt911 up, rotation %d", rotation_deg);
+    s_source = &s_chip;
+    ESP_LOGI(TAG, "touch: %s up, rotation %d", kChipName, rotation_deg);
 #endif
     screen_lock();
     const esp_err_t err = register_pointer();

@@ -82,7 +82,7 @@ describe("refuseImage", () => {
   });
 
   it("refuses a manifest for another board", () => {
-    const other = { ...PANEL, key: "waveshare-p4-10.1" };
+    const other = { ...PANEL, key: "guition-jc8012p4a1c" };
     assert.equal(refuseImage(other, manifestFor(PANEL, image), image, sha256(image)), "manifest-wrong");
   });
 

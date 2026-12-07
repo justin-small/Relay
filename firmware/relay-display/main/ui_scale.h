@@ -8,6 +8,9 @@
 // To change the scale: edit the number here, run `tools/gen_caption_font.sh` if that size's caption font is not in
 // `main/fonts/` yet, and make sure the Montserrat sizes `ui_fonts.h` names are on in `sdkconfig.defaults`.
 // 100 is the size the panel shipped at first (a 36 px caption font); 75 and 65 were tried on the bench.
+// A board may set its own (`boards/`); the number here is the CrowPanel's.
+#include "config.h"
+
 #ifndef RELAY_UI_SCALE_PCT
 #define RELAY_UI_SCALE_PCT 65
 #endif

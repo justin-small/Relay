@@ -24,12 +24,13 @@ pub struct Board {
     pub label: &'static str,
     pub chip: u16,
     pub chip_name: &'static str,
-    pub on_hold: bool,
+    /// Where the chip's ROM reads the bootloader from, and so where a merged image carries it.
+    pub boot_offset: usize,
 }
 
 pub const BOARDS: [Board; 2] = [
-    Board { id: "crowpanel-adv7", label: "CrowPanel Advance 7\"", chip: CHIP_ESP32_S3, chip_name: "ESP32-S3", on_hold: false },
-    Board { id: "waveshare-p4-10.1", label: "Waveshare ESP32-P4 10.1\"", chip: CHIP_ESP32_P4, chip_name: "ESP32-P4", on_hold: true },
+    Board { id: "crowpanel-adv7", label: "CrowPanel Advance 7\"", chip: CHIP_ESP32_S3, chip_name: "ESP32-S3", boot_offset: 0 },
+    Board { id: "guition-jc8012p4a1c", label: "Guition JC8012P4A1C 10.1\"", chip: CHIP_ESP32_P4, chip_name: "ESP32-P4", boot_offset: 0x2000 },
 ];
 pub const DEFAULT_BOARD: &str = "crowpanel-adv7";
 
@@ -37,22 +38,15 @@ pub fn board(id: &str) -> Option<&'static Board> {
     BOARDS.iter().find(|b| b.id == id)
 }
 
-pub fn active_boards() -> impl Iterator<Item = &'static Board> {
-    BOARDS.iter().filter(|b| !b.on_hold)
-}
-
 pub fn board_label(id: &str) -> String {
     board(id).map_or_else(|| id.to_owned(), |b| b.label.to_owned())
 }
 
 /// The board whose firmware a panel takes: the one it reports, or the CrowPanel for a panel that reports none. A board Relay does
-/// not know, or one on hold, takes none: `""`.
+/// not know takes none: `""`.
 pub fn panel_board(reported: &str) -> &'static str {
     let id = if reported.is_empty() { DEFAULT_BOARD } else { reported };
-    match board(id) {
-        Some(b) if !b.on_hold => b.id,
-        _ => "",
-    }
+    board(id).map_or("", |b| b.id)
 }
 
 const IMAGE_MAGIC: u8 = 0xE9;
@@ -155,12 +149,9 @@ pub fn inspect_board(data: &[u8], want: Option<&str>) -> Result<(String, String,
     }
     let chip = u16::from_le_bytes([data[12], data[13]]);
     let Some(found) = BOARDS.iter().find(|b| b.chip == chip) else {
-        let names: Vec<&str> = active_boards().map(|b| b.chip_name).collect();
+        let names: Vec<&str> = BOARDS.iter().map(|b| b.chip_name).collect();
         return Err(format!("That image is for another chip, not a panel's {}.", names.join(" or ")));
     };
-    if found.on_hold {
-        return Err(format!("That image is for the {}, whose panels are on hold; Relay does not keep firmware for them.", found.label));
-    }
     if let Some(want) = want {
         if found.id != want {
             return Err(format!("That image is for the {}, not the {}.", found.label, board_label(want)));
@@ -208,10 +199,14 @@ pub fn inspect_flash(data: &[u8], want: Option<&str>) -> Result<(String, String,
     if data[0] == IMAGE_MAGIC && data.len() >= HEAD_BYTES && u32_at(data, APP_DESC_OFFSET) == APP_DESC_MAGIC {
         return Err("That is the application alone (relay-display-app.bin), which updates a panel that is already running and cannot start a blank one. Upload relay-display.bin from the same release.".into());
     }
-    if data[0] != IMAGE_MAGIC || data.len() <= APP_OFFSET || data[PARTITION_TABLE_OFFSET..PARTITION_TABLE_OFFSET + 2] != PARTITION_MAGIC {
-        return Err("That file is not a panel's USB image. Upload relay-display.bin from the release.".into());
+    const NOT_USB: &str = "That file is not a panel's USB image. Upload relay-display.bin from the release.";
+    let boots_at = |at: usize| data.get(at) == Some(&IMAGE_MAGIC);
+    if !BOARDS.iter().any(|b| boots_at(b.boot_offset)) || data.len() <= APP_OFFSET || data[PARTITION_TABLE_OFFSET..PARTITION_TABLE_OFFSET + 2] != PARTITION_MAGIC {
+        return Err(NOT_USB.into());
     }
     match inspect_board(&data[APP_OFFSET..], want) {
+        // The bootloader is where this board's chip looks for it.
+        Ok((_, _, found)) if !board(found).is_some_and(|b| boots_at(b.boot_offset)) => Err(NOT_USB.into()),
         Ok((version, _, found)) => Ok((version, hex(&sha(data)), found)),
         Err(e) => Err(e.replace("relay-display-app.bin", "relay-display.bin")),
     }

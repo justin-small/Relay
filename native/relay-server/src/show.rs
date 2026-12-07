@@ -595,7 +595,8 @@ async fn admin_alerts_history(State(api): State<Api>, conn: Ext, req: Request) -
 // ------------------------------------------------------------------------------------------------------------------ panels (admin)
 fn firmware_boards(api: &Api, rows: &[Value]) -> Vec<Value> {
     let now = api.clock.epoch();
-    firmware::active_boards()
+    firmware::BOARDS
+        .iter()
         .map(|b| {
             let info = api.fw.current(b.id, Kind::App);
             let mine: Vec<&Value> = rows.iter().filter(|r| r["board"] == b.id && r["online"] == true).collect();
@@ -612,14 +613,10 @@ pub fn panels_frame(api: &Api) -> Value {
     json!({"type": "panels", "panels": rows, "limit": panels::MAX_PANELS, "offline_after_s": panels::OFFLINE_AFTER_S, "boards": boards, "firmware": default})
 }
 
-/// A board named by the admin page, or the CrowPanel when it names none. 400 for one Relay does not know or that is on hold.
+/// A board named by the admin page, or the CrowPanel when it names none. 400 for one Relay does not know.
 fn board_arg(board: &str) -> Result<&'static str, Response> {
     let board = if board.is_empty() { firmware::DEFAULT_BOARD } else { board };
-    match firmware::board(board) {
-        None => Err(detail(400, "unknown board")),
-        Some(b) if b.on_hold => Err(detail(400, &format!("the {} is on hold; Relay keeps no firmware for it", b.label))),
-        Some(b) => Ok(b.id),
-    }
+    firmware::board(board).map(|b| b.id).ok_or_else(|| detail(400, "unknown board"))
 }
 
 /// `GET /admin/flash`: write a panel's whole firmware over USB from the browser. The page holds every sentence it can show;
@@ -633,10 +630,8 @@ async fn admin_flash_page(State(api): State<Api>, req: Request) -> Response {
     let now = api.clock.epoch();
     let flash = |id: &str| api.fw.current(id, Kind::Flash).map_or(Value::Null, |i| i.public(now));
     let asked = q.get("board").unwrap_or("");
-    let Some(chosen) = firmware::active_boards().find(|b| b.id == asked).or_else(|| firmware::active_boards().next()) else {
-        return detail(404, "Relay keeps no firmware for any panel.");
-    };
-    let boards: Vec<Value> = firmware::active_boards().map(|b| json!({"id": b.id, "label": b.label, "flash": flash(b.id)})).collect();
+    let chosen = firmware::board(asked).unwrap_or(&firmware::BOARDS[0]);
+    let boards: Vec<Value> = firmware::BOARDS.iter().map(|b| json!({"id": b.id, "label": b.label, "flash": flash(b.id)})).collect();
     let context = json!({"boards": boards, "board": {"id": chosen.id, "label": chosen.label, "chip_name": chosen.chip_name},
         "flash_mb": firmware::FLASH_MB, "project": firmware::PROJECT_NAME, "flash": flash(chosen.id)});
     crate::accounts::Accounts::render_page(&api.acc, "flash.html", context, 200)
@@ -790,7 +785,7 @@ async fn admin_flash_file(State(api): State<Api>, Path(name): Path<String>, conn
         return r;
     }
     let (board, suffix) = name.rsplit_once('.').unwrap_or(("", ""));
-    let usable = firmware::board(board).is_some_and(|b| !b.on_hold);
+    let usable = firmware::board(board).is_some();
     let info = if usable { api.fw.current(board, Kind::Flash) } else { None };
     let Some(info) = info.filter(|_| suffix == "json" || suffix == "bin") else { return detail(404, "no such image") };
     if suffix == "json" {

@@ -18,6 +18,17 @@ If it fails, fix the design.
 
 The server is Rust only. There is no Python server code; Python is for the tests in `tests/` and a few tools.
 
+## Panel firmware: new work is for the JC8012P4A1C
+
+Panel firmware features are for the Guition JC8012P4A1C 10.1" ESP32-P4 (`--board guition-jc8012p4a1c`, #114). The
+CrowPanel 7" is **feature-frozen** unless the request says otherwise: keep it building and passing its checks, and
+fix its bugs only when asked.
+
+All firmware work is **compiled and tested on the desktop-3f computer** (`ssh relay-win`), in WSL `Ubuntu-24.04` as
+root. The JC8012P4A1C is built with **ESP-IDF 6.1.1** (`/root/esp/esp-idf-6.1`) and the CrowPanel with 5.4.4
+(`/root/esp/esp-idf`), so shared code has to compile with both. A change under `firmware/` is not done until it has built there, and
+a change to what runs on a panel has been tried on a board plugged into that computer; say what was not.
+
 ## Shared UI helpers come from relay-ui.js (enforced)
 
 Shared UI helpers come from `app/static/relay-ui.js` (`window.relayUI`: `can`, `api`, `client`, `el`, `say`,

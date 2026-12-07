@@ -9,6 +9,7 @@ use common::*;
 use relay_show::firmware::{self, Kind};
 use relay_show::panels::{Cfg, PanelError, Registry, Update, MAX_PANELS};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 struct MemCfg {
@@ -317,7 +318,7 @@ fn image_checks_say_what_is_wrong() {
     assert_eq!(firmware::parse_version("123456.0.0"), None);
     assert!(firmware::newer("0.10.0", "0.9.9") && !firmware::newer("0.9.9", "0.9.9") && !firmware::newer("x", "0.1.0"));
     assert_eq!(firmware::panel_board(""), "crowpanel-adv7");
-    assert_eq!(firmware::panel_board("waveshare-p4-10.1"), "", "a board on hold takes none");
+    assert_eq!(firmware::panel_board("guition-jc8012p4a1c"), "guition-jc8012p4a1c");
     assert_eq!(firmware::panel_board("mystery"), "");
     assert_eq!(firmware::inspect_board(&[], None).unwrap_err(), "The upload was empty.");
     assert!(firmware::inspect_board(&vec![0u8; 400], None).unwrap_err().starts_with("That file is not panel firmware"));
@@ -330,4 +331,39 @@ fn image_checks_say_what_is_wrong() {
     app_alone[0] = 0xE9;
     app_alone[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
     assert!(firmware::inspect_flash(&app_alone, None).unwrap_err().contains("application alone"));
+}
+
+/// A signed application for `chip`, behind a bootloader at `boot_at` and a partition table: what `build.sh` merges.
+fn merged_image(chip: u16, boot_at: usize) -> Vec<u8> {
+    let mut app = vec![0u8; 8192];
+    app[0] = 0xE9;
+    app[12..14].copy_from_slice(&chip.to_le_bytes());
+    app[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    app[48..53].copy_from_slice(b"0.2.0");
+    app[80..97].copy_from_slice(firmware::PROJECT_NAME.as_bytes());
+    let digest = Sha256::digest(&app[..4096]);
+    app[4096..4100].copy_from_slice(&[0xe7, 0x02, 0x00, 0x00]);
+    app[4100..4132].copy_from_slice(&digest);
+    let mut crc = 0xFFFF_FFFFu32;
+    for b in &app[4096..4096 + 1196] {
+        crc ^= u32::from(*b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    app[4096 + 1196..4096 + 1200].copy_from_slice(&(!crc).to_le_bytes());
+    let mut merged = vec![0xFFu8; firmware::APP_OFFSET];
+    merged[boot_at] = 0xE9;
+    merged[0x8000..0x8002].copy_from_slice(&[0xaa, 0x50]);
+    merged.extend_from_slice(&app);
+    merged
+}
+
+#[test]
+fn a_usb_image_has_its_bootloader_where_its_chip_reads_it() {
+    let board = |data: &[u8]| firmware::inspect_flash(data, None).map(|(_, _, board)| board);
+    assert_eq!(board(&merged_image(9, 0)), Ok("crowpanel-adv7"));
+    assert_eq!(board(&merged_image(18, 0x2000)), Ok("guition-jc8012p4a1c"));
+    assert!(board(&merged_image(18, 0)).is_err(), "an ESP32-P4 does not boot from 0");
+    assert!(board(&merged_image(9, 0x2000)).is_err(), "an ESP32-S3 does not boot from 0x2000");
 }

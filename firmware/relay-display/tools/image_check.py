@@ -117,6 +117,8 @@ ALLOWED_HOSTS = {
     # page a person opens while setting the board up. It names no installation: the access point
     # exists only while the board is being set up.
     "192.168.4.1": "the setup network's fixed address, ESP-IDF's default access point on every board",
+    # The ESP32-P4's 2D-DMA driver asserts on `group->hal.dev`, and the assert's text reaches the image.
+    "hal.dev": "a C member name in an ESP-IDF assert (dma2d.c), not a host",
 }
 
 ALLOWED_TOKENS = {
@@ -125,6 +127,17 @@ ALLOWED_TOKENS = {
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789": (
         "the base64 alphabet, from mbedtls"
     ),
+    # esp_hosted's names for one of its calls to the ESP32-C6 (the JC8012P4A1C's Wi-Fi). Long, and with
+    # digits in them, so they read as tokens.
+    **{
+        name: "a message name from esp_hosted's protocol, not a secret"
+        for name in (
+            "Rpc_Req_EapSetSuiteb192bitCertification",
+            "Rpc_Resp_EapSetSuiteb192bitCertification",
+            "RpcReqEapSetSuiteb192bitCertification",
+            "RpcRespEapSetSuiteb192bitCertification",
+        )
+    },
 }
 
 

@@ -80,3 +80,6 @@ ios/**/.build/
 ios/**/.swiftpm/
 ios/**/xcuserdata/
 reports/jscpd/
+
+# Vendor docs and examples for the JC8012P4A1C panel (#114)
+JC8012P4A1C_I_W_Y/

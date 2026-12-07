@@ -1065,7 +1065,9 @@ esp_err_t provision_open_setup(bool recovery)
     char passphrase[kSetupPassphraseLength + 1];
     generate_passphrase(passphrase);
     uint8_t mac[6] = {0};
-    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_STA), TAG, "MAC");
+    // The base MAC, which is the station's on a chip with a radio. The ESP32-P4 has none, so asking it for a
+    // station MAC fails.
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_BASE), TAG, "MAC");
     char ap_ssid[17];
     setup_ssid_for_mac(mac, ap_ssid);
 

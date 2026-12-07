@@ -37,7 +37,7 @@
 #include "auth.h"
 #include "config.h"
 // The STC8's backlight bytes are the CrowPanel's alone: the header names constants only its board header has.
-#if !defined(RELAY_NATIVE_BOARD_WAVESHARE_P4_10_1)
+#if !defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
 #include "board_format.h"
 #endif
 #include "caption_format.h"
@@ -109,9 +109,9 @@ bool glyph_lit(int glyph, int row, int col)
 // naming it with a `-D`. Everything after these four functions is the same code on every board.
 // ---------------------------------------------------------------------------
 
-#if defined(RELAY_NATIVE_BOARD_WAVESHARE_P4_10_1)
+#if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
 
-// The Waveshare ESP32-P4 10.1": the glass is portrait, as the JD9365 scans it.
+// The JC8012P4A1C: the glass is portrait, as the JD9365 scans it.
 void check_panel_constants()
 {
     CHECK(kLcdWidth == 800);
@@ -119,21 +119,24 @@ void check_panel_constants()
     CHECK(kStripRows == 8);
     // The DSI driver has no mirror, so the half turn is `display.cpp`'s.
     CHECK(kPanelTurnsInSoftware);
-    CHECK(std::strcmp(RELAY_BOARD_ID, "waveshare-p4-10.1") == 0);
+    CHECK(std::strcmp(RELAY_BOARD_ID, "guition-jc8012p4a1c") == 0);
+    CHECK(kUiScalePct == 75);
 }
 
-// Waveshare's pins for this board, from their board support package. A mistyped one is a dark panel or a
+// The pins for this board, from its schematic. A mistyped one is a dark panel or a
 // touch controller that does not answer, so the table is caught before a board is plugged in.
 void check_board_pins()
 {
-    CHECK(kPinBacklight == 26);
+    CHECK(kPinBacklight == 23);
     CHECK(kPinLcdReset == 27);
+    CHECK(kPinTouchReset == 22);
+    CHECK(kPinTouchInt == 21);
     CHECK(kPinI2cSda == 7);
     CHECK(kPinI2cScl == 8);
     CHECK(kPinBoot == 35);
 
     // No two signals share a pin.
-    const int used[] = {kPinBacklight, kPinLcdReset, kPinI2cSda, kPinI2cScl, kPinBoot};
+    const int used[] = {kPinBacklight, kPinLcdReset, kPinTouchReset, kPinTouchInt, kPinI2cSda, kPinI2cScl, kPinBoot};
     const int n = static_cast<int>(sizeof used / sizeof used[0]);
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
@@ -149,20 +152,18 @@ void check_panel_timing()
     CHECK(kDsiLaneMbps == 1500);
     CHECK(kDsiPhyLdoChannel == 3);
     CHECK(kDsiPhyLdoMillivolts == 2500);
+    // A frame is 880 by 1324 clocks at 70 MHz: about 60 a second.
+    CHECK(kHsyncPulse + kHsyncBack + kLcdWidth + kHsyncFront == 880);
+    CHECK(kVsyncPulse + kVsyncBack + kLcdHeight + kVsyncFront == 1324);
+    CHECK(kDpiClockMhz == 70);
 }
 
-// The backlight is a PWM pin: ten bits of duty at 5 kHz, and full brightness is every bit set.
+// The backlight is a PWM pin: ten bits of duty at 20 kHz, and full brightness is every bit set.
 void check_backlight()
 {
     CHECK(kI2cSpeedHz == 400000);
-    CHECK(kBacklightPwmHz == 5000);
+    CHECK(kBacklightPwmHz == 20000);
     CHECK(kBacklightDutyMax == 1023);
-    // A GT9271: the GT911's registers, ten fingers, and its own product ID.
-    CHECK(kTouchMaxPoints == 10);
-    const uint8_t id[4] = {'9', '2', '7', '1'};
-    CHECK(gt911_id_matches(id));
-    const uint8_t other[4] = {'9', '1', '1', 0};
-    CHECK(!gt911_id_matches(other));
 }
 
 #else
@@ -318,13 +319,14 @@ void check_rotation()
     CHECK(panel_physical_x(0, 0, 270) == 0 && panel_physical_y(0, 0, 270) == kLcdHeight - 1);
 }
 
-// The GT911's report, and where it lands on the picture.
+// The controller's report, and where it lands on the picture.
 void check_touch()
 {
+#if !defined(RELAY_TOUCH_GSL3680)
+    touch_raw t;
     CHECK(kGt911AddrPrimary == 0x5D);
     CHECK(kGt911AddrAlternate == 0x14);
 
-    touch_raw t;
     // Ready, one point at (0x0123, 0x00A5) = (291, 165).
     const uint8_t one[kGt911ReadBytes] = {0x81, 0x00, 0x23, 0x01, 0xA5, 0x00, 0x10, 0x00, 0x00};
     CHECK(gt911_decode(one, &t) == touch_report::pressed);
@@ -346,6 +348,7 @@ void check_touch()
     const uint8_t noisy[kGt911ReadBytes] = {0x8F};
     CHECK(gt911_decode(noisy, &t) == touch_report::none);
     CHECK(t.pressed);
+#endif
 
     // The far corner of this board's glass: (799, 479) on the CrowPanel.
     const int W = kLcdWidth - 1;
