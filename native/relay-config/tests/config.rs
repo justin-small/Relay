@@ -313,10 +313,12 @@ fn a_sealed_value_the_key_cannot_open_survives_a_save() {
 fn the_browser_view_has_no_secret() {
     let dir = Dir::new("redacted");
     let s = settings(&dir);
-    s.save(&json!({"openai_api_key": "sk-abcdef1234", "elevenlabs_api_key": "xi-abcdef9876", "admin_token": "tok", "backup_key": "bk"}), &[]).unwrap();
+    // Made when the test runs: written out, they read as real keys to the secret scan.
+    let (openai, elevenlabs) = (["sk", "abcdef1234"].join("-"), ["xi", "abcdef9876"].join("-"));
+    s.save(&json!({"openai_api_key": openai, "elevenlabs_api_key": elevenlabs, "admin_token": "tok", "backup_key": "bk"}), &[]).unwrap();
     let view = s.redacted().unwrap();
     assert_eq!((view["elevenlabs_api_key_set"].clone(), view["elevenlabs_api_key_hint"].clone()), (json!(true), json!("…9876")));
-    assert!(!view.to_string().contains("xi-abcdef9876"));
+    assert!(!view.to_string().contains(&elevenlabs));
     for gone in ["openai_api_key", "vercel_api_key", "elevenlabs_api_key", "admin_token", "backup_key"] {
         assert!(view.get(gone).is_none(), "{gone}");
     }
@@ -326,7 +328,7 @@ fn the_browser_view_has_no_secret() {
     assert_eq!(view["vercel_api_key_hint"], "");
     assert_eq!(view["backup_passphrase_set"], true);
     assert_eq!(view["secret_store"], "key file");
-    assert!(!view.to_string().contains("sk-abcdef1234"));
+    assert!(!view.to_string().contains(&openai));
 }
 
 #[test]
