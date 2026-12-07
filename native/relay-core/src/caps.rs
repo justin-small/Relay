@@ -59,6 +59,23 @@ pub struct PlanCap {
     pub zone: Box<dyn Fn() -> String + Send + Sync>,
 }
 
+/// `Arc<PlanItemLeftCap>` provided as `plan.item_left` while Planning Center is on: the time left of the item that is LIVE, for the
+/// panels' speaker timer (#222). The argument is the service type a panel is set to, `""` for whichever followed one has an item up.
+pub const PLAN_ITEM_LEFT: &str = "plan.item_left";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemLeft {
+    pub id: String,
+    pub title: String,
+    /// Seconds, negative once the item has run past its length.
+    pub left_s: f64,
+}
+
+pub struct PlanItemLeftCap(pub ItemLeftOf);
+
+/// The time left of one service type's LIVE item; `""` takes the first followed one that has an item running.
+pub type ItemLeftOf = Box<dyn Fn(&str) -> Option<ItemLeft> + Send + Sync>;
+
 // ------------------------------------------------------------------------------------------------------- Planning Center, for other modules
 /// `Arc<PlanApi>` provided as `plan.api` while Planning Center is on: what a module that works with the church's plans and Publishing needs of the
 /// connected account (`plan.api` in Python). Every call answers JSON shaped as Python's client returned it, or a fixed sentence for the operator.

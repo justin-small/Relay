@@ -154,7 +154,8 @@ Click a panel's name. Its settings open at the side.
 2. **Feed.** Choose **Transcription**, a language, the **Planning Center**
    service, **Alert buttons** (see [Alerts](#alerts)), or ProPresenter's
    **Lyrics** or **Timers** (see [ProPresenter](#propresenter-panels)), or
-   **Status** (see [The status view](#status-view)). Choose **Two
+   **Status** (see [The status view](#status-view)), or **Clock** (see [The
+   clock view](#clock-view)). Choose **Two
    (split)** under **Number of feeds** to show two side by side.
 3. **Screen rotation.** **0°**, **90°**, **180°** or **270°**, for a panel
    mounted upright or upside down. A change restarts the panel, which takes
@@ -240,6 +241,27 @@ If the panel stops hearing from Relay, the values turn grey.
 The same view is a web page: open `http://<Relay's address>/status` on any
 screen in the building. It needs no sign-in, so it shows no addresses, keys
 or error messages. The reasons stay on the module's admin page.
+
+## The clock view {#clock-view}
+
+The **Clock** feed is for a stage, a green room or the booth. It shows up to
+three things:
+
+- **The time of day**, in the time zone set in Relay.
+- **A speaker timer**: the time left on the Planning Center item that is live.
+  It turns amber, then red, and counts on past zero when the item runs over. It
+  appears only while the Planning Center module is on and a service is being run
+  in Services LIVE. A panel set to one service type follows that one.
+- **A countdown to the next service**, from the schedules picked to start and
+  stop captions. A schedule that follows Planning Center counts to the service
+  time itself. A service more than 10 hours off is shown as hours or days.
+
+To choose when the speaker timer turns amber and red, open the panel's settings
+and fill in **Timers**. The usual values are 2:00 and 0:30. The same two values
+also apply to ProPresenter timers on that panel.
+
+The panel counts by itself between updates. If it stops hearing from Relay, the
+time of day keeps running and the other two turn grey.
 
 ## Recovering a panel
 

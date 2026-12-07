@@ -7,7 +7,7 @@
 pub mod audio;
 pub use audio::{lanescap, routescap};
 mod web;
-pub use web::{pages, statics, status, streams, ws};
+pub use web::{clock, pages, statics, status, streams, ws};
 mod net;
 pub use net::{announce, listen, mdnsscan, netinfo, netroute, netsock, serve, tls};
 pub mod accounts;

@@ -497,6 +497,7 @@ async fn the_meter_is_the_small_slice_and_the_targets_payload_carries_what_modul
     assert_eq!(meter["sessions"][0]["name"], "transcribe");
     let t = r.cap.targets_payload();
     assert_eq!((t["type"].clone(), t["running"].clone(), t["font_px"].clone(), t["status"].clone()), (json!("targets"), json!(true), json!(48), json!(true)));
+    assert_eq!(t["clock"], json!(true), "the panels are offered the Clock view (#222)");
     assert_eq!(t["source"], json!({"lang": "ENGLISH", "label": "English", "iso": "en", "script": "latin"}));
     assert_eq!(t["pills"][0]["id"], "obs");
     assert_eq!(t["propresenter"], json!({"lyrics": true, "timers": false}), "a module's answer overrides the default");

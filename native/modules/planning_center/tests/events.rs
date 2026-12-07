@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, CUE_HEARD, DIRECTORY,DIRECTORY_CHANGED, OFFERED_CHANGED, PLAN_CHANGED};
+use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, CUE_HEARD, DIRECTORY,DIRECTORY_CHANGED, OFFERED_CHANGED, PLAN_CHANGED, PlanItemLeftCap, PLAN_ITEM_LEFT};
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_module_planning_center::client::Services;
 use relay_module_planning_center::follower::{MakeClient, Track};
@@ -127,4 +127,32 @@ async fn the_picked_cue_is_flagged_on_the_rundown_for_a_minute() {
     assert_eq!(follower.flagged(1059.0), json!({"name": "Stand by", "where": "Production", "at": 1000.0}));
     assert_eq!(follower.flagged(1060.0), Value::Null, "and it goes after a minute");
     module.stop().await;
+}
+
+/// A track whose second item has been LIVE for a minute of its five.
+fn live_track(st: &str, item: &str, title: &str) -> Track {
+    let started = relay_module_planning_center::follower::now() - 60.0;
+    let mut track = Track::new(st);
+    track.plan = Some(json!({"id": "700", "title": "Sunday", "times": []}));
+    track.items = vec![json!({"id": item, "title": title, "length": 300, "sequence": 1, "position": "during"})];
+    track.live = Some(json!({"current": {"id": "x", "item": item, "plan_time": "t", "live_start_at": started, "live_end_at": null}, "next": null, "controller": null}));
+    track
+}
+
+#[tokio::test]
+async fn the_time_left_of_the_live_item_is_offered_while_the_module_is_on() {
+    let (module, host, _store) = rig(&json!({"service_types": ["7", "8"]}));
+    module.start(host.clone(), json!({})).await.unwrap();
+    let follower = Arc::clone(&module.ctx().unwrap().follower);
+    let ask = |st: &str| host.using::<PlanItemLeftCap>(PLAN_ITEM_LEFT).and_then(|c| (c.0)(st));
+    follower.put_track(Track::new("7"));
+    assert!(ask("").is_none(), "nothing is LIVE");
+    follower.put_track(live_track("8", "i8", "Message"));
+    let found = ask("").expect("the first followed type with an item running");
+    assert_eq!((found.id.as_str(), found.title.as_str()), ("i8", "Message"));
+    assert!(found.left_s > 230.0 && found.left_s <= 240.0, "{}", found.left_s);
+    assert!(ask("7").is_none(), "a panel on the other service type is not given this one's");
+    assert_eq!(ask("8").map(|i| i.id), Some("i8".to_owned()));
+    module.stop().await;
+    assert!(ask("").is_none(), "switched off, nothing is offered");
 }

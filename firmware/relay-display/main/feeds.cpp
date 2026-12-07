@@ -40,6 +40,7 @@ feed_options s_base;
 service_offers s_offers;
 pp_offers s_pp_offers;   // ProPresenter's lyrics and timers, from the same `targets`
 bool s_status_offered = false;   // the status view (#224), from the same `targets`
+bool s_clock_offered = false;    // and the clock view (#222)
 feed_options s_combined;
 feed_options s_parsed;
 
@@ -80,6 +81,8 @@ void describe(const feed_pick &p, char *out, size_t cap)
         snprintf(out, cap, "timers");
     } else if (p.stream == kFeedStatus) {
         snprintf(out, cap, "status");
+    } else if (p.stream == kFeedClock) {
+        snprintf(out, cap, "clock");
     } else {
         snprintf(out, cap, "nothing");
     }
@@ -116,6 +119,11 @@ bool take_targets(const char *json)
     const bool status = status_offered_parse(json, strlen(json));
     if (status != s_status_offered) {
         s_status_offered = status;
+        changed = true;
+    }
+    const bool clock = clock_offered_parse(json, strlen(json));
+    if (clock != s_clock_offered) {
+        s_clock_offered = clock;
         changed = true;
     }
     return changed;
@@ -177,6 +185,7 @@ void step()
     s_combined = feed_options_with_service(s_base, s_offers, panel_link_service());
     feed_options_add_propresenter(&s_combined, s_pp_offers);
     feed_options_add_status(&s_combined, s_status_offered);
+    feed_options_add_clock(&s_combined, s_clock_offered);
     feed_options_add_alert(&s_combined);
     const feed_options &options = s_combined;
 
@@ -439,6 +448,7 @@ void feeds_report()
                       : pick.stream == kFeedLyrics      ? "lyrics"
                       : pick.stream == kFeedTimers      ? "timers"
                       : pick.stream == kFeedStatus      ? "status"
+                      : pick.stream == kFeedClock       ? "clock"
                                                         : pick.lang);
     }
     ESP_LOGI(TAG, "feeds: report: %s; pane 1 saved %s shows %s%s; pane 2 saved %s shows %s%s; options %s [%s]",
