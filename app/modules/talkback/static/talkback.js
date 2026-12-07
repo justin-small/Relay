@@ -59,18 +59,26 @@
     c.pill = el('span', 'spill'); c.pillText = el('span'); c.dot = el('i', 'dot'); c.pill.appendChild(c.dot); c.pill.appendChild(c.pillText);
     c.time = el('span', 'muted');
     c.meterBar = el('i'); c.meter = el('div', 'meter'); c.meter.appendChild(c.meterBar);
-    c.status = el('div', 'note'); c.partial = el('div', 'note'); c.cost = el('div', 'note');
+    c.meter.setAttribute('role', 'meter');
+    c.meter.setAttribute('aria-valuemin', '-60');
+    c.meter.setAttribute('aria-valuemax', '0');
+    c.status = el('div', 'note'); c.status.setAttribute('role', 'status'); c.partial = el('div', 'note'); c.cost = el('div', 'note');
     c.lines = el('ul');
 
     const row = el('div', 'row');
-    [['Name', name], ['Audio bus lane', bus], ['Transcription backend', backend], ['Language spoken', language]].forEach(function (f) {
-      const field = el('div', 'field'); field.appendChild(el('label', { text: f[0] })); field.appendChild(f[1]); row.appendChild(field);
+    [['Name', name, 'name'], ['Audio bus lane', bus, 'bus'], ['Transcription backend', backend, 'backend'], ['Language spoken', language, 'language']].forEach(function (f) {
+      const field = el('div', 'field');
+      f[1].id = 'tb-' + d.id + '-' + f[2];
+      field.appendChild(el('label', { text: f[0], htmlFor: f[1].id }));
+      field.appendChild(f[1]);
+      row.appendChild(field);
     });
     const head = el('div', 'ctl'); head.appendChild(el('h4', { text: d.name })); head.appendChild(c.pill); head.appendChild(c.time);
     c.title = head.firstChild;
     const buttons = el('div', 'ctl');
     [c.start, c.stop, c.restart, c.remove].forEach(function (b) { buttons.appendChild(b); });
     c.root = el('div', 'lrow stack');
+    c.root.setAttribute('role', 'group');
     [head, c.meter, row, c.sharedRow, buttons, c.status, c.partial, c.cost, c.lines].forEach(function (x) { c.root.appendChild(x); });
     return c;
   }
@@ -110,7 +118,15 @@
     const n = s.talk_lanes.filter(function (l) { return l.status.running; }).length;
     const failed = s.talk_lanes.some(function (l) { return l.status.error; });
     $('tbSum').textContent = failed ? 'problem' : (n ? 'listening on ' + n + ' of ' + s.talk_lanes.length : 'stopped');
+    const keyed = s.backends.some(function (b) { return b.available; });
+    $('tbKey').textContent = keyed ? 'Transcription key: set.' : 'Transcription key: not set. Add it under Credentials, then pick a backend for each lane.';
     $('tbBusNote').textContent = s.bus_running ? '' : 'The audio bus is off. Switch it on and patch the talkback mics to lanes.';
+    const unpatched = !draft.some(function (d) { return d.lane; });
+    $('tbEmpty').textContent = !draft.length ? 'No talkback lane yet. Choose Add a lane, pick the audio bus lane its mic is patched to, then Save.'
+      : (unpatched ? 'No lane has an audio bus lane yet. Pick one for each lane, then Save.'
+      : (!s.bus_running ? 'Talkback cannot listen until the audio bus is on. Switch it on under Audio.'
+      : (!keyed ? 'Talkback cannot start until a transcription key is set. Add it under Credentials.' : '')));
+    $('tbEmpty').hidden = !$('tbEmpty').textContent;
     $('tbBilled').textContent = 'Talkback has streamed ' + billed(s.totals) + ' on ' + s.totals.lanes + (s.totals.lanes === 1 ? ' lane' : ' lanes')
       + '. The caption feed has streamed ' + billed(s.talk_lanes[0].status.main_billed) + '.';
     const lim = s.limits;
@@ -120,7 +136,14 @@
       const c = cards[l.id];
       if (!c) return;
       const st = l.status, audio = st.audio || {};
-      c.title.textContent = (draft.filter(function (d) { return d.id === l.id; })[0] || l.settings).name;
+      const lname = (draft.filter(function (d) { return d.id === l.id; })[0] || l.settings).name;
+      c.title.textContent = lname;
+      c.root.setAttribute('aria-label', 'Talkback lane ' + lname);
+      [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart'], ['remove', 'Remove']].forEach(function (b) { c[b[0]].setAttribute('aria-label', b[1] + ' ' + lname); });
+      const level = st.running && typeof audio.rms_dbfs === 'number' ? Math.max(-60, Math.min(0, audio.rms_dbfs)) : -60;
+      c.meter.setAttribute('aria-label', 'Input level of ' + lname);
+      c.meter.setAttribute('aria-valuenow', String(Math.round(level)));
+      c.meter.setAttribute('aria-valuetext', st.running ? Math.round(level) + ' dBFS' : 'not listening');
       const bad = !!st.error || (st.session && st.session.state === 'error');
       c.pillText.textContent = bad ? 'problem' : (st.running ? 'listening' : 'stopped');
       c.pill.className = 'spill' + (bad ? ' err' : (st.running ? ' on' : ' idle'));
