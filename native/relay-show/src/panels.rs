@@ -36,6 +36,7 @@ pub const ALERT: &str = "alert";
 pub const LYRICS: &str = "lyrics";
 pub const TIMERS: &str = "timers";
 pub const STATUS: &str = "status";
+pub const CLOCK: &str = "clock";
 pub const MAX_FEEDS: usize = 2;
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
@@ -97,7 +98,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
                 out.push(json!({"stream": SERVICE, "service_type": st}));
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK)) => out.push(json!({"stream": s})),
             _ => return None,
         }
     }
@@ -134,7 +135,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
                 }
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK)) => out.push(json!({"stream": s})),
             _ => {}
         }
     }
@@ -453,6 +454,11 @@ impl Registry {
     /// Center control key does: it stops someone at the screen, not someone reading the network.
     pub fn policy(&self, pid: &str) -> Value {
         policy_of(self.stored().get(pid))
+    }
+
+    /// The Planning Center service type the operator set for this panel.
+    pub fn service_type(&self, pid: &str) -> Option<String> {
+        self.stored().get(pid).and_then(|s| s.get("service_type")).and_then(Value::as_str).map(str::to_owned)
     }
 
     pub fn timer_settings(&self, pid: &str) -> Option<Value> {

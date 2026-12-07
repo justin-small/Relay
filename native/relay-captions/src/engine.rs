@@ -410,6 +410,8 @@ impl Captions {
             "propresenter": {"lyrics": false, "timers": false},
             // The status feed is core, so always offered.
             "status": true,
+            // So is the clock feed (#222).
+            "clock": true,
             "running": self.running(),
             "font_px": cfg.get("default_font_px").cloned().unwrap_or(Value::Null),
             // Top bar pills the modules that are on ask for (id, text, count, href).

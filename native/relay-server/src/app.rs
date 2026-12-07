@@ -304,6 +304,23 @@ impl App {
                         crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
                         let feed = Arc::clone(&tally);
                         api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
+                        // The panels' clock view (#222): the schedules, the panel's own thresholds and the speaker timer.
+                        let (clock_scheds, clock_host, clock_show, clock_stop) = (Arc::clone(&api.scheduler), host.clone(), show_api.clone(), shutdown.clone());
+                        api.streams.provide(
+                            crate::clock::STREAM,
+                            Arc::new(move |q, _| {
+                                let panel = q.get("panel").unwrap_or("").to_owned();
+                                let (scheduler, host, show) = (Arc::clone(&clock_scheds), clock_host.clone(), clock_show.clone());
+                                let read = Arc::new(move || {
+                                    let (scheds, tz) = scheduler.setup();
+                                    let thresholds = show.as_ref().and_then(|s| s.panels.timer_settings(&panel));
+                                    let service_type = show.as_ref().and_then(|s| s.panels.service_type(&panel)).unwrap_or_default();
+                                    let speaker = host.using::<relay_core::caps::PlanItemLeftCap>(relay_core::caps::PLAN_ITEM_LEFT).and_then(|c| (c.0)(&service_type));
+                                    scheduler.with_plan(|plan| crate::clock::payload(relay_captions::clock::wall(), &scheds, &tz, plan, thresholds.as_ref(), speaker.as_ref()))
+                                });
+                                Some(crate::clock::feed(read, clock_stop.clone()))
+                            }),
+                        );
                         captions_stream = true;
                         engine_here = Some(Arc::clone(&api.captions));
                         // Booth-off and "No sound?" read the engine.

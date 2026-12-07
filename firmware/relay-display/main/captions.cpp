@@ -72,6 +72,7 @@ struct Slot {
     lyrics_state *lyrics = nullptr;   // ProPresenter's lyrics (#138)
     timers_state *timers = nullptr;   // and its timers
     status_state *status = nullptr;   // the status view (#224)
+    clock_state *clock = nullptr;     // the clock view (#222)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -138,7 +139,14 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     lyrics_state *fresh_lyrics = nullptr;
     timers_state *fresh_timers = nullptr;
     status_state *fresh_status = nullptr;
-    if (make && stream == kFeedStatus) {
+    clock_state *fresh_clock = nullptr;
+    if (make && stream == kFeedClock) {
+        void *mem = feed_alloc(sizeof(clock_state));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_clock = new (mem) clock_state();
+    } else if (make && stream == kFeedStatus) {
         void *mem = feed_alloc(sizeof(status_state));
         if (mem == nullptr) {
             return false;
@@ -185,6 +193,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.lyrics = fresh_lyrics;
     s.timers = fresh_timers;
     s.status = fresh_status;
+    clock_state *old_clock = s.clock;
+    s.clock = fresh_clock;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -201,6 +211,10 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     if (old_status != nullptr) {
         old_status->~status_state();
         feed_free(old_status);
+    }
+    if (old_clock != nullptr) {
+        old_clock->~clock_state();
+        feed_free(old_clock);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -330,6 +344,26 @@ void on_status_event(Slot &s, const caption_sse_event &event)
     }
 }
 
+// One event of the clock feed (`clock_format.h`). As the timers: every message re-anchors the counts.
+void on_clock_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    clock_change change = clock_change::ignored;
+    if (s.clock != nullptr) {
+        change = clock_apply(s.clock, event.data, event.len, static_cast<uint32_t>(esp_timer_get_time() / 1000));
+        if (change == clock_change::state) {
+            ++s.revision;
+        }
+    }
+    unlock(s);
+    if (change == clock_change::state) {
+        ESP_LOGI(TAG, "captions[%d]: clock changed", s.index);
+        notify(s);
+    } else if (change == clock_change::malformed) {
+        ESP_LOGW(TAG, "captions[%d]: unreadable clock message (%u bytes)", s.index, static_cast<unsigned>(event.len));
+    }
+}
+
 // Wait up to `ms`, or until the feed is changed.
 void rest(int ms)
 {
@@ -392,6 +426,10 @@ void on_event(void *ctx, const caption_sse_event &event)
     }
     if (c->stream == kFeedStatus) {
         on_status_event(s, event);
+        return;
+    }
+    if (c->stream == kFeedClock) {
+        on_clock_event(s, event);
         return;
     }
     lock(s);
@@ -548,9 +586,10 @@ Outcome run_connection(Slot &s, uint32_t gen, const char *url, uint8_t stream, c
     unlock(s);
 
     char request[384];
-    // The timers feed names this panel; every other feed's `lang` is what the saved choice holds.
+    // The timers and clock feeds name this panel; every other feed's `lang` is what the saved choice holds.
     const size_t request_len = caption_request(request, sizeof request, host, port, stream,
-                                               stream == kFeedTimers ? s_panel_id : lang, resume, RELAY_FW_VERSION);
+                                               stream == kFeedTimers || stream == kFeedClock ? s_panel_id : lang,
+                                               resume, RELAY_FW_VERSION);
     if (request_len == 0) {
         out.end = caption_end::bad_response;
         return out;
@@ -693,6 +732,7 @@ void slot_task(void *arg)
                          : stream == kFeedLyrics      ? "lyrics"
                          : stream == kFeedTimers      ? "timers"
                          : stream == kFeedStatus      ? "status"
+                         : stream == kFeedClock       ? "clock"
                                                       : "translation",
                          stream == kFeedTranscription ? "" : lang, url);
             }
@@ -898,6 +938,18 @@ void captions_read_status(int slot, void (*fn)(const status_state *status, capti
     Slot &s = s_slots[slot];
     lock(s);
     fn(s.status, s.state, ctx);
+    unlock(s);
+}
+
+void captions_read_clock(int slot, void (*fn)(const clock_state *clock, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.clock, s.state, ctx);
     unlock(s);
 }
 

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
-use relay_core::caps::{PlanApi, PlanCheckins, CUE_HEARD, PLAN_API,PLAN_CHECKINS, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{ItemLeft, PlanItemLeftCap, PLAN_ITEM_LEFT, PlanApi,PlanCheckins, CUE_HEARD, PLAN_API,PLAN_CHECKINS, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
@@ -217,6 +217,9 @@ impl Module for PlanningCenter {
             let Some(p) = self.parts.get() else { return Ok(()) };
             // What core and other modules ask for by name (#523), offered only while the module is on.
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
+            // The time left of what is LIVE, for the panels' speaker timer (#222).
+            let follower = Arc::clone(&p.ctx.follower);
+            host.provide(MANIFEST.id, PLAN_ITEM_LEFT, Arc::new(PlanItemLeftCap(Box::new(move |st: &str| item_left(&follower, st)))));
             // The connected account's plans and Publishing, for the YouTube module's scheduled streams (#673).
             host.provide(MANIFEST.id, PLAN_API, Arc::new(PlanApi(Arc::new(publishing::Publishing::new(host.clone(), Arc::clone(&p.ctx.make_client))))));
             // Check-Ins reads for parent paging (#681), under the same token.
@@ -346,6 +349,19 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
             zone: zone.name.clone(),
         })
         .collect()
+}
+
+/// The time left of the LIVE item of service type `st`, or with `""` of the first followed one that has an item running.
+fn item_left(f: &Follower, st: &str) -> Option<ItemLeft> {
+    let types = if st.is_empty() { f.followed() } else { vec![st.to_owned()] };
+    types.iter().find_map(|st| {
+        let state = f.state(st, None)?;
+        let timers = &state["timers"];
+        let left_s = timers["item_left_s"].as_f64()?;
+        let id = plan::s(timers, "current_item");
+        let title = state["items"].as_array().into_iter().flatten().find(|i| plan::s(i, "id") == id).map_or_default(|i| plan::s(i, "title"));
+        Some(ItemLeft { id, title, left_s })
+    })
 }
 
 fn plan_label(f: &Follower) -> String {

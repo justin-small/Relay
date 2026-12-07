@@ -482,6 +482,19 @@ change, so a still status is not redrawn.
 
 **Bench items:** how the band and rows read from across a room, and the red band on the glass.
 
+## Clock view (#222)
+
+`kFeedClock`, `{"stream":"clock"}`, offered while Relay's `targets` says `"clock": true`. It reads
+`GET /stream?stream=clock&panel=<id>` (`native/relay-server/src/web/clock.rs`): the whole state, sent on a change and
+again every 5 s. Up to three rows: the time of day (12-hour, in Relay's zone), the speaker timer (while Planning Center
+has an item LIVE; amber, red and over on the ProPresenter timers' rule, with the panel's own thresholds) and the
+countdown to the next service (words past 9:59:59). The panel counts itself from `server_time` and `left_s`; after 20 s
+with no message the time of day keeps running and the other rows go grey. The rules are in `main/clock_format.h`
+(`check_clock` in `main/test_native.cpp`), the pane in `main/clock_view.cpp`, and the digit cells it shares with the
+timers view in `main/digit_row.h`.
+
+**Bench items:** how three rows read from across a room, in one pane and split.
+
 ## Tests
 
 ```bash

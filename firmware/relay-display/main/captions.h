@@ -17,6 +17,7 @@
 
 #include "alert_format.h"
 #include "caption_format.h"
+#include "clock_format.h"
 #include "esp_err.h"
 #include "pp_format.h"
 #include "status_format.h"
@@ -62,6 +63,9 @@ void captions_read_timers(int slot, void (*fn)(const timers_state *timers, capti
 // Call `fn` with the slot's status (`status_format.h`, #224) under its lock: null unless the slot is on the Status
 // feed. Copy what you need; do not keep the pointer.
 void captions_read_status(int slot, void (*fn)(const status_state *status, caption_state state, void *ctx), void *ctx);
+
+// The same for the clock (`clock_format.h`, #222): null unless the slot is on the Clock feed.
+void captions_read_clock(int slot, void (*fn)(const clock_state *clock, caption_state state, void *ctx), void *ctx);
 
 // This panel's id, which the timers feed asks Relay for its own timers by. Call once at boot, before any feed is set.
 void captions_set_panel_id(const char *id);

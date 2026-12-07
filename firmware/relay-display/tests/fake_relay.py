@@ -102,6 +102,8 @@ class FakeRelay:
         # are unchanged; `test_status_view.py` switches it on), and the whole state, served on the same pattern as
         # the ProPresenter feeds (app/streamstatus.py repeats it every 5 s).
         self.status_offered = False
+        # The clock view (#222): the same pattern (native/relay-server/src/web/clock.rs), offered only where a test says.
+        self.clock_offered = False
         self._pp_subs: dict[str, list[queue.Queue]] = {}
         # The LIVE buttons (#80, #83): every press as (action, body), and what answers it. `on_action(action, body)`
         # returns (status, reply); the default accepts. `action_delay` holds each answer back, as a slow Planning
@@ -192,6 +194,7 @@ class FakeRelay:
             "service": list(self.service_offers),
             "propresenter": dict(self.pp_offers),
             **({"status": True} if self.status_offered else {}),
+            **({"clock": True} if self.clock_offered else {}),
         }
 
     def set_live(self, languages: list[str]) -> None:
@@ -264,6 +267,19 @@ class FakeRelay:
 
     def offer_status(self, offered: bool) -> None:
         self.status_offered = offered
+        self.targets()
+
+    def set_clock(self, state: dict) -> None:
+        """The clock feed's whole message, to every panel on it."""
+        msg = {"type": "clock", "server_time": time.time(), **state}
+        with self._lock:
+            self.pp_states["clock"] = msg
+            frame = _frame(msg)
+            for q in self._pp_subs.get("clock", []):
+                q.put(frame)
+
+    def offer_clock(self, offered: bool) -> None:
+        self.clock_offered = offered
         self.targets()
 
     def offer_propresenter(self, *, lyrics: bool, timers: bool) -> None:
@@ -405,7 +421,10 @@ class FakeRelay:
         if query.get("stream") == "status" and not self.status_offered:
             self._json(handler, 400, {"detail": "unknown stream"})   # an older Relay
             return
-        if query.get("stream") in ("lyrics", "pptimers", "status"):
+        if query.get("stream") == "clock" and not self.clock_offered:
+            self._json(handler, 400, {"detail": "unknown stream"})
+            return
+        if query.get("stream") in ("lyrics", "pptimers", "status", "clock"):
             self._serve_pp(handler, query["stream"])
             return
         stream = query.get("stream", "")
@@ -515,6 +534,9 @@ class FakeRelay:
         if stream == "status":
             empty = {"type": "status", "running": False, "input": {"state": "off", "dbfs": -60}, "languages": [],
                      "viewers": 0, "on_air": None, "streams": [], "server_time": time.time()}
+        elif stream == "clock":
+            empty = {"type": "clock", "utc_offset_s": 0, "next": None, "speaker": None, "amber_s": 120, "red_s": 30,
+                     "server_time": time.time()}
         else:
             empty = {"type": "lyrics" if stream == "lyrics" else "pptimers", "enabled": True, "live": False,
                      "timers": [], "server_time": time.time()}

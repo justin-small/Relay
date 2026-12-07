@@ -259,6 +259,19 @@ fn timers_and_the_stored_block() {
 }
 
 #[test]
+fn the_clock_view_can_be_reported_and_chosen_and_the_service_type_is_read() {
+    let r = rig();
+    r.reg.checkin(&with(body(1), "feeds", json!([{"stream": "clock", "lang": "x"}])), "p").unwrap();
+    assert_eq!(r.reg.view(&pid(1))["feeds"], json!([{"stream": "clock"}]));
+    let row = r.reg.update(&pid(1), &Update { feeds: Some(json!([{"stream": "clock"}, {"stream": "transcription"}])), ..Update::default() }).unwrap();
+    assert_eq!(row["set_feeds"], json!([{"stream": "clock"}, {"stream": "transcription"}]));
+    assert_eq!(r.reg.service_type(&pid(1)), None);
+    r.reg.update(&pid(1), &Update { service_mode: Some("show".into()), service_type: Some(json!("12")), ..Update::default() }).unwrap();
+    assert_eq!(r.reg.service_type(&pid(1)), Some("12".to_owned()));
+    assert_eq!(r.reg.service_type(&pid(9)), None);
+}
+
+#[test]
 fn firmware_offers_and_reports() {
     let r = rig();
     let store = firmware::Store::new(&r.dir);

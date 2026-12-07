@@ -49,6 +49,7 @@
 #include "panel_format.h"
 #include "panel_link_format.h"
 #include "pp_format.h"
+#include "clock_format.h"
 #include "service_format.h"
 #include "settings_format.h"
 #include "setup_format.h"
@@ -3370,7 +3371,7 @@ void check_propresenter()
 void check_status()
 {
     // ---- the feed kind ----
-    CHECK(kFeedStatus == 7 && kFeedLast == kFeedStatus);
+    CHECK(kFeedStatus == 7);
     CHECK(feed_pick_make(kFeedStatus, "x").stream == kFeedStatus && feed_pick_make(kFeedStatus, "x").lang[0] == '\0');
     {
         relay_settings_t st = example_settings();
@@ -3529,6 +3530,98 @@ void check_status()
     }
 }
 
+void check_clock()
+{
+    // ---- the feed kind ----
+    CHECK(kFeedClock == 8 && kFeedLast == kFeedClock);
+    CHECK(feed_pick_make(kFeedClock, "x").stream == kFeedClock && feed_pick_make(kFeedClock, "x").lang[0] == '\0');
+    {
+        char req[400];
+        CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedClock, "0123456789abcdef0123456789abcdef", 99,
+                              "0.7.0") > 0);
+        CHECK(strstr(req, "GET /stream?stream=clock&panel=0123456789abcdef0123456789abcdef HTTP/1.1") != nullptr);
+        CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedClock, "nope", 0, "0.7.0") > 0);
+        CHECK(strstr(req, "GET /stream?stream=clock HTTP/1.1") != nullptr);
+        char title[32];
+        caption_feed_title(kFeedClock, "", title, sizeof title);
+        CHECK(strcmp(title, "Clock") == 0);
+    }
+    {
+        const char *with = R"({"type":"targets","clock":true})";
+        const char *old = R"({"type":"targets","status":true})";
+        CHECK(clock_offered_parse(with, strlen(with)));
+        CHECK(!clock_offered_parse(old, strlen(old)));
+        static feed_options o;
+        o = feed_options();
+        feed_options_add_clock(&o, false);
+        CHECK(o.count == 0);
+        feed_options_add_clock(&o, true);
+        CHECK(o.count == 1 && o.items[0].pick.stream == kFeedClock && strcmp(o.items[0].label, "Clock") == 0);
+        static feed_options base;
+        base = feed_options();
+        base.known = true;
+        CHECK(feed_resolve(feed_pick_make(kFeedClock, ""), base, false).pick.stream == kFeedClock);
+        const char *set = R"({"type":"set_feed","rev":9,"feeds":[{"stream":"clock"}]})";
+        panel_event ev = panel_parse_event(set, strlen(set));
+        CHECK(ev.kind == panel_message::set_feed && ev.feed.count == 1 && ev.feed.feeds[0].stream == kFeedClock);
+    }
+
+    // ---- a message, and what counts as a change ----
+    static clock_state s;
+    clock_clear(&s);
+    CHECK(strcmp(clock_idle_text(s, false, false), "Connecting to Relay") == 0);
+    CHECK(strcmp(clock_idle_text(s, false, true), "Relay is not running") == 0);
+    CHECK(strstr(clock_idle_text(s, true, false), "Update Relay") != nullptr);
+    // 14:59:00 UTC, five hours behind: 9:59:00 in the morning.
+    const char *m1 = R"({"type":"clock","utc_offset_s":-18000,"next":{"name":"Sunday","starts_at":1794581999},)"
+                     R"("speaker":{"id":"12","title":"Message","left_s":121.5},"amber_s":120,"red_s":30,)"
+                     R"("server_time":1794581940.5})";
+    CHECK(clock_apply(&s, m1, strlen(m1), 5000) == clock_change::state);
+    CHECK(s.known && s.has_next && s.has_speaker && s.utc_offset_s == -18000 && s.left_ds == 1215);
+    CHECK(strcmp(s.next_name, "Sunday") == 0 && strcmp(s.title, "Message") == 0);
+    CHECK(clock_idle_text(s, false, true) == nullptr);   // once told, the panel goes on telling the time
+    CHECK(clock_apply(&s, m1, strlen(m1), 5000) == clock_change::same);
+
+    // ---- the panel counts by itself ----
+    char text[16];
+    const int64_t day = (1794581940 - 18000) % 86400;
+    char want[16];
+    snprintf(want, sizeof want, "%d:%02d:%02d", static_cast<int>(day / 3600 % 12 == 0 ? 12 : day / 3600 % 12),
+             static_cast<int>(day / 60 % 60), static_cast<int>(day % 60));
+    CHECK(clock_time_text(s, 5000, text, sizeof text) == (day >= 43200));
+    CHECK(strcmp(text, want) == 0);
+    CHECK(clock_epoch_s(s, 5500) == 1794581941);   // the half second Relay sent counts
+    CHECK(clock_countdown_s(s, 5000) == 59);
+    CHECK(clock_countdown_s(s, 999000) == 0);      // never below zero
+    CHECK(clock_speaker_s(s, 5000) == 121 && clock_speaker_level(s, 121) == pp_level::ok);
+    CHECK(clock_speaker_s(s, 6500) == 120 && clock_speaker_level(s, 120) == pp_level::amber);
+    CHECK(clock_speaker_level(s, 30) == pp_level::red && clock_speaker_level(s, -1) == pp_level::over);
+    CHECK(clock_speaker_s(s, 5000 + 125000) == -3);
+    CHECK(!clock_stale(s, 25000) && clock_stale(s, 25001));
+    {
+        char words[24];
+        clock_far_words(14 * 3600 + 5, words, sizeof words);
+        CHECK(strcmp(words, "in 14 hours") == 0);
+        clock_far_words(3 * 86400, words, sizeof words);
+        CHECK(strcmp(words, "in 3 days") == 0);
+    }
+
+    // ---- nothing to count, and messages that are not this one ----
+    const char *m2 = R"({"type":"clock","utc_offset_s":0,"next":null,"speaker":null,"amber_s":90,"red_s":600,)"
+                     R"("server_time":43200})";
+    CHECK(clock_apply(&s, m2, strlen(m2), 0) == clock_change::state);
+    CHECK(!s.has_next && !s.has_speaker && s.amber_s == 90 && s.red_s == 90);   // red is never before amber
+    CHECK(clock_time_text(s, 0, text, sizeof text) && strcmp(text, "12:00:00") == 0);
+    const char *over = R"({"type":"clock","speaker":{"left_s":-0.7},"server_time":1})";
+    CHECK(clock_apply(&s, over, strlen(over), 0) == clock_change::state);
+    CHECK(s.has_speaker && s.left_ds == -7);
+    const char *other = R"({"type":"status"})";
+    CHECK(clock_apply(&s, other, strlen(other), 0) == clock_change::ignored);
+    const char *no_clock = R"({"type":"clock"})";
+    CHECK(clock_apply(&s, no_clock, strlen(no_clock), 0) == clock_change::malformed);
+    CHECK(clock_apply(&s, "{", 1, 0) == clock_change::malformed);
+}
+
 int main()
 {
     check_panel_constants();
@@ -3587,6 +3680,7 @@ int main()
     check_alerts();
     check_propresenter();
     check_status();
+    check_clock();
     check_update();
 
     if (g_failures != 0) {

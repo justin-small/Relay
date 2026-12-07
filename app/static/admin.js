@@ -1467,6 +1467,7 @@
       if (f.stream === 'lyrics') return 'Lyrics';
       if (f.stream === 'timers') return 'Timers';
       if (f.stream === 'status') return 'Status';
+      if (f.stream === 'clock') return 'Clock';
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
       return hit ? hit.label : (f.lang || '?');
     }).join(' + ');
@@ -1516,6 +1517,10 @@
     const st = el('option', '', 'Status');
     st.value = 'status';
     sel.appendChild(st);
+    // The clock view (#222): the time, the countdown to the next service and the speaker timer.
+    const clk = el('option', '', 'Clock');
+    clk.value = 'clock';
+    sel.appendChild(clk);
     sel.value = value || '';
   }
 
@@ -1523,13 +1528,13 @@
     if (!f) return '';
     if (f.stream === 'transcription') return 'transcription';
     if (f.stream === 'service') return 'service:' + f.service_type;
-    if (['alert', 'lyrics', 'timers', 'status'].indexOf(f.stream) !== -1) return f.stream;
+    if (['alert', 'lyrics', 'timers', 'status', 'clock'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
 
   function feedFromValue(v) {
     if (v === 'transcription') return { stream: 'transcription' };
-    if (['alert', 'lyrics', 'timers', 'status'].indexOf(v) !== -1) return { stream: v };
+    if (['alert', 'lyrics', 'timers', 'status', 'clock'].indexOf(v) !== -1) return { stream: v };
     if (v.indexOf('service:') === 0) return { stream: 'service', service_type: v.slice('service:'.length) };
     return { stream: 'translation', lang: v.slice('translation:'.length) };
   }
@@ -1826,10 +1831,11 @@
     [lockBox, backBox].concat(clearPin ? [clearPin] : []).forEach(function (n) { n.addEventListener('change', lockSync); });
     lockSync();
 
-    // ProPresenter's timers (#138): this panel's own thresholds and timers, used instead of the global ones. Shown
-    // while a timers feed is chosen here (or the panel already has settings of its own).
+    // ProPresenter's timers (#138) and the clock view's speaker timer (#222): this panel's own thresholds and timers,
+    // used instead of the global ones. Shown while one of those feeds is chosen here (or the panel already has
+    // settings of its own).
     const tmBox = el('div');
-    tmBox.appendChild(el('h3', 'dhead', 'ProPresenter timers'));
+    tmBox.appendChild(el('h3', 'dhead', 'Timers'));
     const tmOwn = document.createElement('input');
     tmOwn.type = 'checkbox';
     tmOwn.checked = !!row.set_timers;
@@ -1845,15 +1851,24 @@
     tmFields.appendChild(field('Amber at', tmAmber, 'panelTmAmber-' + row.id));
     tmFields.appendChild(field('Red at', tmRed, 'panelTmRed-' + row.id));
     const tmPick = el('div', 'plist');
-    tmFields.appendChild(field('Timers to show', tmPick));
-    tmFields.appendChild(el('div', 'note', 'Time left, as minutes:seconds (2:00) or seconds (90). Tick up to four timers; '
-      + 'with none ticked the panel shows the first four ProPresenter has.'));
+    const tmPickField = field('Timers to show', tmPick);
+    tmPickField.appendChild(el('div', 'note', 'Tick up to four timers; with none ticked the panel shows the first four '
+      + 'ProPresenter has.'));
+    tmFields.appendChild(tmPickField);
+    tmFields.appendChild(el('div', 'note', 'Time left, as minutes:seconds (2:00) or seconds (90).'));
     tmBox.appendChild(tmFields);
-    const tmNote = el('div', 'note', 'Without settings of its own, this panel follows Timers on panels, on the ProPresenter page.');
+    const tmNote = el('div', 'note', 'Without settings of its own, this panel’s ProPresenter timers follow Timers on '
+      + 'panels, on the ProPresenter page, and its speaker timer turns amber at 2:00 and red at 0:30.');
     tmBox.appendChild(tmNote);
+    // Until ProPresenter's own settings are read (it may be off), the defaults.
     let tmGlobal = null;
+    const tmDefaults = row.set_timers || {};
+    tmAmber.value = clockText(tmDefaults.amber_s !== undefined ? tmDefaults.amber_s : 120);
+    tmRed.value = clockText(tmDefaults.red_s !== undefined ? tmDefaults.red_s : 30);
+    const tmShows = function (v) { return feed1.value === v || (count === 2 && feed2.value === v); };
     const tmSync = function () {
-      tmBox.hidden = !(feed1.value === 'timers' || (count === 2 && feed2.value === 'timers') || row.set_timers);
+      tmBox.hidden = !(tmShows('timers') || tmShows('clock') || row.set_timers);
+      tmPickField.hidden = !tmGlobal;
       tmFields.hidden = !tmOwn.checked;
       tmNote.hidden = tmOwn.checked;
     };
@@ -1869,6 +1884,7 @@
       tmRed.value = clockText(mine.red_s !== undefined ? mine.red_s : g.red_s);
       timerPicker(tmPick, b.state.timers || [], mine.show !== undefined ? mine.show : g.show);
       if (!editable) tmPick.querySelectorAll('input').forEach(function (n) { n.disabled = true; });
+      tmSync();
     }).catch(function () { /* the timers just are not listed */ });
 
     const pcOn = !!(window.RelayAdmin.panelHooks.serviceOn && window.RelayAdmin.panelHooks.serviceOn());
@@ -1984,8 +2000,10 @@
         if (tmOwn.checked) {
           const th = timerThresholds(tmAmber, tmRed);
           if (th.error) { alertMsg(th.error); return; }
-          const t = { amber_s: th.amber_s, red_s: th.red_s, show: timerPickerValue(tmPick) };
-          if (tmGlobal && JSON.stringify(t) !== JSON.stringify(row.set_timers || null)) out.timers = t;
+          // With no list of timers to tick, the ones the panel already has are kept.
+          const t = { amber_s: th.amber_s, red_s: th.red_s,
+            show: tmGlobal ? timerPickerValue(tmPick) : (row.set_timers || {}).show };
+          if (JSON.stringify(t) !== JSON.stringify(row.set_timers || null)) out.timers = t;
         } else if (row.set_timers) {
           out.timers = null;   // back to the global settings
         }
