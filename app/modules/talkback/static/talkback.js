@@ -22,6 +22,25 @@
     select.replaceChildren.apply(select, rows.map(function (r) { return el('option', { value: r[0], text: r[1] }); }));
     select.value = value;
   }
+  // whole minutes from 0 to 240; anything else keeps what was there
+  function minutesOf(input, was) {
+    const n = Number(input.value);
+    const ok = input.value !== '' && Number.isInteger(n) && n >= 0 && n <= 240;
+    if (!ok) input.value = was;
+    return ok ? n : was;
+  }
+  function at(s) { return new Date(s * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); }
+  // what the card says of the schedule: when it listens next, why a start was refused
+  function schedule(sc, draftLane) {
+    if (!draftLane || !draftLane.follow) return '';
+    if (!sc || !sc.follow) return 'Save to start and stop this lane with the schedule.';
+    if (sc.missing) return 'There is no schedule to follow. Pick the schedules that start the captions under Schedules.';
+    const what = function (names) { return names && names.length ? ' for ' + names.join(', ') : ''; };
+    if (sc.refused) return 'It could not start with the schedule: ' + sc.refused + ' It tries again every few seconds while the service lasts.';
+    if (sc.active) return 'A service is on' + what(sc.services) + '. ' + (sc.owned ? 'The schedule stops this lane at ' + at(sc.until) + '.' : 'This lane is yours to stop: you started it.');
+    if (sc.next_start) return 'Next start: ' + at(sc.next_start) + what(sc.next_services) + '.';
+    return 'No service is coming up in the next 12 hours.';
+  }
   function pct(db) { return Math.max(0, Math.min(100, (db + 60) / 60 * 100)); }
 
   let state = null;     // the last answer from the server
@@ -56,6 +75,21 @@
     c.shared.onchange = function () { d.shared_ok = c.shared.checked; edit(); };
     c.sharedRow = el('label', { text: ' May share its audio bus lane with another talkback lane' });
     c.sharedRow.prepend(c.shared);
+    // starts and stops with the schedule (#841)
+    c.follow = el('input', { type: 'checkbox' });
+    c.follow.onchange = function () { d.follow = c.follow.checked; edit(); };
+    c.followRow = el('label', { text: ' Start and stop with the schedule' });
+    c.followRow.prepend(c.follow);
+    c.lead = el('input', { type: 'number', min: 0, max: 240, step: 1 });
+    c.lead.onchange = function () { d.lead_min = minutesOf(c.lead, d.lead_min); edit(); };
+    c.after = el('input', { type: 'number', min: 0, max: 240, step: 1 });
+    c.after.onchange = function () { d.stop_min = minutesOf(c.after, d.stop_min); edit(); };
+    c.also = el('input', { type: 'checkbox' });
+    c.also.onchange = function () { d.also_stop = c.also.checked; edit(); };
+    c.alsoRow = el('label', { text: ' Also stop it at the end of a service if I started it by hand before' });
+    c.alsoRow.prepend(c.also);
+    c.sched = el('div', 'note');
+    c.sched.setAttribute('role', 'status');
     c.pill = el('span', 'spill'); c.pillText = el('span'); c.dot = el('i', 'dot'); c.pill.appendChild(c.dot); c.pill.appendChild(c.pillText);
     c.time = el('span', 'muted');
     c.meterBar = el('i'); c.meter = el('div', 'meter'); c.meter.appendChild(c.meterBar);
@@ -73,13 +107,22 @@
       field.appendChild(f[1]);
       row.appendChild(field);
     });
+    const when = el('div', 'row');
+    [['Start this many minutes before a service', c.lead, 'lead'], ['Stop this many minutes after it ends', c.after, 'after']].forEach(function (f) {
+      const field = el('div', 'field');
+      f[1].id = 'tb-' + d.id + '-' + f[2];
+      field.appendChild(el('label', { text: f[0], htmlFor: f[1].id }));
+      field.appendChild(f[1]);
+      when.appendChild(field);
+    });
+    c.when = when;
     const head = el('div', 'ctl'); head.appendChild(el('h4', { text: d.name })); head.appendChild(c.pill); head.appendChild(c.time);
     c.title = head.firstChild;
     const buttons = el('div', 'ctl');
     [c.start, c.stop, c.restart, c.remove].forEach(function (b) { buttons.appendChild(b); });
     c.root = el('div', 'lrow stack');
     c.root.setAttribute('role', 'group');
-    [head, c.meter, row, c.sharedRow, buttons, c.status, c.partial, c.cost, c.lines].forEach(function (x) { c.root.appendChild(x); });
+    [head, c.meter, row, c.sharedRow, c.followRow, c.when, c.alsoRow, c.sched, buttons, c.status, c.partial, c.cost, c.lines].forEach(function (x) { c.root.appendChild(x); });
     return c;
   }
 
@@ -105,8 +148,12 @@
       })), d.backend);
       fill(c.language, [['', 'Same as the captions']].concat(state.languages.map(function (l) { return [l.id, l.label]; })), d.source_language);
       c.shared.checked = !!d.shared_ok;
+      c.follow.checked = !!d.follow;
+      c.lead.value = d.lead_min;
+      c.after.value = d.stop_min;
+      c.also.checked = !!d.also_stop;
       c.name.value = d.name;
-      ['bus', 'backend', 'language', 'name', 'shared', 'remove'].forEach(function (k) { c[k].disabled = !can('talkback.manage'); });
+      ['bus', 'backend', 'language', 'name', 'shared', 'remove', 'follow', 'lead', 'after', 'also'].forEach(function (k) { c[k].disabled = !can('talkback.manage'); });
     });
   }
 
@@ -156,6 +203,10 @@
           + (st.backend && st.backend.warning ? ' ' + st.backend.warning : '')
         : 'Stopped.');
       c.cost.textContent = 'Streamed ' + billed(st.billed) + '.';
+      const mine = draft.filter(function (x) { return x.id === l.id; })[0];
+      c.sched.textContent = schedule(l.schedule, mine);
+      c.sched.hidden = !c.sched.textContent;
+      c.when.hidden = c.alsoRow.hidden = !(mine && mine.follow);
       c.partial.textContent = st.partial || '';
       c.lines.replaceChildren.apply(c.lines, l.lines.slice().reverse().map(function (x) {
         return el('li', { text: new Date(x.ts * 1000).toLocaleTimeString() + '  ' + x.text });
@@ -213,7 +264,7 @@
     const taken = draft.map(function (d) { return d.id; });
     let n = draft.length + 1;
     while (taken.indexOf('lane-' + n) >= 0) n += 1;
-    draft.push({ id: 'lane-' + n, name: 'Lane ' + (draft.length + 1), lane: 0, backend: '', source_language: '', shared_ok: false });
+    draft.push({ id: 'lane-' + n, name: 'Lane ' + (draft.length + 1), lane: 0, backend: '', source_language: '', shared_ok: false, follow: false, lead_min: 15, stop_min: 0, also_stop: false });
     editing = true;
     drawLanes();
   };

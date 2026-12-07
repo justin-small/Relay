@@ -314,7 +314,14 @@ impl App {
                         // What a module that records with the service (REAPER) follows: Start and the engine's schedule windows.
                         let (engine, scheduler) = (Arc::clone(&api.captions), Arc::clone(&api.scheduler));
                         host.provide("core", relay_core::caps::STREAM_RUNNING, Arc::new(relay_core::caps::StreamRunningCap(Box::new(move || engine.running()))));
+                        let windows = Arc::clone(&scheduler);
                         host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(move || scheduler.window_open()))));
+                        // Talkback starts and stops with the same services (#841).
+                        host.provide(
+                            "core",
+                            relay_core::caps::SCHEDULE_WINDOWS,
+                            Arc::new(relay_core::caps::ScheduleWindowsCap(Box::new(move |from, to| windows.windows_between(from, to)))),
+                        );
                         // Talkback transcribes a lane of the bus on a session of its own, through the captions' backends.
                         host.provide(
                             "core",

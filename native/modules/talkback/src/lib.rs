@@ -13,6 +13,7 @@
 
 pub const KEY: &str = "talkback";
 
+pub mod follow;
 pub mod ring;
 pub mod routes;
 pub mod service;
@@ -119,6 +120,8 @@ impl Module for Talkback {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
                 c.service.bind();
+                // Lanes that follow the schedule start and stop with its services (#841).
+                c.service.follow(std::sync::Arc::new(follow::wall));
             }
             Ok(())
         })

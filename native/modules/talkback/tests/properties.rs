@@ -1,6 +1,8 @@
 //! Properties that hold for any input: what the settings are cleaned into, and what the text ring keeps.
 
 use quickcheck::quickcheck;
+use relay_core::schedules::Window;
+use relay_module_talkback::follow::{decide, spans, Action, Memory};
 use relay_module_talkback::ring::Ring;
 use relay_module_talkback::settings::{clean_settings, is_current, lanes, shared_bus_lanes, unconfirmed_shares, MAX_TALK_LANES};
 use serde_json::{json, Value};
@@ -27,7 +29,7 @@ fn junk(kind: u8, n: i64, s: &str) -> Value {
 fn stored(parts: &[(u8, i64, String)], with_list: bool) -> Value {
     let entry = |p: &(u8, i64, String)| {
         let mut o = serde_json::Map::new();
-        for (i, key) in ["id", "name", "lane", "backend", "source_language", "shared_ok", "junk"].iter().enumerate() {
+        for (i, key) in ["id", "name", "lane", "backend", "source_language", "shared_ok", "follow", "lead_min", "stop_min", "also_stop"].iter().enumerate() {
             if (p.0 >> (i % 8)) & 1 == 1 {
                 o.insert((*key).to_owned(), junk(p.0.wrapping_add(i as u8), p.1, &p.2));
             }
@@ -45,7 +47,7 @@ fn stored(parts: &[(u8, i64, String)], with_list: bool) -> Value {
 fn the_defaults_are_what_nothing_cleans_to_and_a_stored_config_loads_unchanged() {
     assert_eq!(relay_module_talkback::settings::defaults(), clean_settings(&Value::Null));
     let old = json!({"lane": 7, "backend": "scribe", "source_language": "ENGLISH"});
-    let want = json!({"lanes": [{"id": "talkback", "name": "Talkback", "lane": 7, "backend": "scribe", "source_language": "ENGLISH", "shared_ok": false}]});
+    let want = json!({"lanes": [{"id": "talkback", "name": "Talkback", "lane": 7, "backend": "scribe", "source_language": "ENGLISH", "shared_ok": false, "follow": false, "lead_min": 15, "stop_min": 0, "also_stop": false}]});
     assert_eq!(clean_settings(&old), want, "a config saved before lanes loads as one lane named Talkback with the same values");
     assert!(!is_current(&old), "and is saved again in the new shape");
     assert!(is_current(&want), "which then is left alone");
@@ -153,7 +155,9 @@ quickcheck! {
                 && backend.chars().count() <= 40 && backend == backend.to_lowercase() && backend == backend.trim()
                 && matches!(l["source_language"].as_str(), Some("" | "ENGLISH"))
                 && l["shared_ok"].is_boolean()
-                && l.as_object().is_some_and(|o| o.len() == 6)
+                && l["follow"].is_boolean() && l["also_stop"].is_boolean()
+                && (0..=240).contains(&l["lead_min"].as_i64().unwrap_or(-1)) && (0..=240).contains(&l["stop_min"].as_i64().unwrap_or(-1))
+                && l.as_object().is_some_and(|o| o.len() == 10)
         });
         (1..=MAX_TALK_LANES).contains(&list.len()) && unique && good_ids && ranges && clean_settings(&once) == once && is_current(&once) && lanes(&once).len() == list.len()
     }
@@ -175,4 +179,68 @@ quickcheck! {
                 agreed != unconfirmed_shares(&l).iter().any(|(b, _)| b == bus)
             })
     }
+
+    /// For any services, any time, any lead and delay and anything the schedule remembers: it never starts a lane outside `[start - lead, end + delay)` of
+    /// some service, and never stops one while `now` is inside an overlapping or back-to-back pair's widened span (judged on the services themselves, not on
+    /// the merged stretches the decision is made on).
+    fn the_schedule_never_starts_outside_or_stops_inside_a_service(services: Vec<(u16, u16)>, now: u16, lead: u8, delay: u8, running: bool, also_stop: bool, memory: (Option<u16>, bool, Option<u16>, bool)) -> bool {
+        // Small numbers, so services often touch and overlap; times in seconds, the lead and delay in minutes up to the cap.
+        let windows: Vec<Window> = services.iter().map(|(s, len)| window(i64::from(*s), i64::from(*s) + i64::from(*len))).collect();
+        let (lead, delay) = (i64::from(lead) % 5, i64::from(delay) % 5);
+        let now = i64::from(now);
+        let inside = windows.iter().any(|w| w.start - lead * 60 <= now && now < w.stop + delay * 60);
+        let mut mem = Memory { owned_until: memory.0.map(i64::from), names: Vec::new(), held: memory.2.map(i64::from), was_active: memory.1, manual: memory.3 };
+        let before = mem.clone();
+        match decide(&spans(&windows, lead, delay), now, running, also_stop, &mut mem) {
+            Action::Start { until } => inside && !running && until > now,
+            Action::Stop => !inside && running && before.owned_until.is_some_and(|u| now >= u),
+            Action::Release => !inside && running && before.owned_until.is_some_and(|u| now < u),
+            Action::Nothing => true,
+        }
+    }
+
+    /// The stretches are in order, never overlap or touch, and every service sits inside one of them widened by exactly the lead and the delay.
+    fn stretches_are_ordered_apart_and_cover_every_service(services: Vec<(u16, u16)>, lead: u8, delay: u8) -> bool {
+        let windows: Vec<Window> = services.iter().map(|(s, len)| window(i64::from(*s), i64::from(*s) + i64::from(*len))).collect();
+        let (lead, delay) = (i64::from(lead) % 5, i64::from(delay) % 5);
+        let all = spans(&windows, lead, delay);
+        all.windows(2).all(|p| p[0].stop < p[1].start)
+            && all.iter().all(|s| s.start < s.stop)
+            && windows.iter().filter(|w| w.stop > w.start).all(|w| all.iter().any(|s| s.start <= w.start - lead * 60 && w.stop + delay * 60 <= s.stop))
+    }
+
+    /// A lane the schedule does not own is never stopped or released, whatever the time: only a lane the schedule started (or adopted) is.
+    fn a_lane_the_schedule_does_not_own_is_never_stopped(services: Vec<(u16, u16)>, now: u16, running: bool) -> bool {
+        let windows: Vec<Window> = services.iter().map(|(s, len)| window(i64::from(*s), i64::from(*s) + i64::from(*len))).collect();
+        // A lane that is already listening when it first sees a service is the operator's (`also_stop` is off), however long it listens.
+        let mut mem = Memory::default();
+        let all = spans(&windows, 0, 0);
+        (0..3).all(|k| !matches!(decide(&all, i64::from(now) + k * 7, running, false, &mut mem), Action::Stop | Action::Release))
+    }
+}
+
+#[test]
+fn a_stretch_that_goes_away_releases_the_lane_and_one_that_ends_stops_it() {
+    let mut mem = Memory { owned_until: Some(1000), names: vec!["Service".to_owned()], ..Memory::default() };
+    assert_eq!(decide(&[], 500, true, false, &mut mem), Action::Release, "before its end, with no service left: released, not stopped");
+    assert_eq!(mem.owned_until, None, "and the lane is the operator's now");
+    let mut mem = Memory { owned_until: Some(1000), ..Memory::default() };
+    assert_eq!(decide(&[], 1000, true, false, &mut mem), Action::Stop, "at its end: stopped");
+    let mut mem = Memory { owned_until: Some(1000), ..Memory::default() };
+    assert_eq!(decide(&[], 1000, false, false, &mut mem), Action::Nothing, "a lane that is no longer listening needs nothing");
+}
+
+#[test]
+fn stretches_join_names_once_and_a_service_with_no_length_is_none() {
+    let a = window(100, 200);
+    let mut b = window(200, 300);
+    b.names = a.names.clone();
+    let all = spans(&[a.clone(), b], 0, 0);
+    assert_eq!(all, vec![relay_module_talkback::follow::Span { start: 100, stop: 300, names: a.names }], "touching services are one stretch, each name once");
+    assert!(spans(&[window(100, 100), window(300, 200)], 5, 5).is_empty(), "a service that ends when it starts, or before, is no stretch even with a lead");
+    assert!(relay_module_talkback::follow::wall() > 1_700_000_000, "the clock reads real time");
+}
+
+fn window(start: i64, stop: i64) -> Window {
+    Window { start, stop, names: vec![format!("s{start}")], ids: vec![format!("s{start}")], tz: "America/New_York".to_owned() }
 }

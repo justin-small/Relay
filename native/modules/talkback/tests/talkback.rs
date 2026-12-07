@@ -14,8 +14,11 @@ use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use relay_core::caps::{Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, TALKBACK_LINES, TRANSCRIPTION};
+use relay_core::caps::{
+    ScheduleWindowsCap, Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, SCHEDULE_WINDOWS, TALKBACK_LINES, TRANSCRIPTION,
+};
 use relay_core::future::BoxFuture;
+use relay_core::schedules::Window;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_talkback::service::{start_message, Lane, Refused};
 use relay_module_talkback::settings::clean_settings;
@@ -40,7 +43,7 @@ fn cleans_settings() {
 
 /// A lane as the module saves it: the one an older config became (id and name `Talkback`'s own), on bus lane `lane`, with `backend`.
 fn stored(lane: i64, backend: &str) -> Value {
-    json!({"id": "talkback", "name": "Talkback", "lane": lane, "backend": backend, "source_language": "", "shared_ok": false})
+    json!({"id": "talkback", "name": "Talkback", "lane": lane, "backend": backend, "source_language": "", "shared_ok": false, "follow": false, "lead_min": 15, "stop_min": 0, "also_stop": false})
 }
 
 fn lanes_of(list: &[Value]) -> Value {
@@ -48,7 +51,7 @@ fn lanes_of(list: &[Value]) -> Value {
 }
 
 fn lane_entry(id: &str, name: &str, lane: i64) -> Value {
-    json!({"id": id, "name": name, "lane": lane, "backend": "tbfake", "source_language": "", "shared_ok": false})
+    json!({"id": id, "name": name, "lane": lane, "backend": "tbfake", "source_language": "", "shared_ok": false, "follow": false, "lead_min": 15, "stop_min": 0, "also_stop": false})
 }
 
 // ------------------------------------------------------------------ what the module is given
@@ -77,6 +80,8 @@ impl SettingsStore for Store {
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<(String, String)>>,
+    /// What the module wrote to the audit log on its own (`Host::record`): action, summary, target.
+    records: Mutex<Vec<(String, String, String)>>,
     refuse: Mutex<Vec<&'static str>>,
 }
 
@@ -94,8 +99,8 @@ impl Authorizer for Board {
     fn note<'a>(&'a self, _r: &'a Parts, action: &'a str, _s: &'a str, target: &'a str, _d: Option<Value>) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.notes.lock().unwrap_or_else(PoisonError::into_inner).push((action.to_owned(), target.to_owned())) })
     }
-    fn record<'a>(&'a self, _a: &'a str, _s: &'a str, _t: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn record<'a>(&'a self, a: &'a str, s: &'a str, t: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.records.lock().unwrap_or_else(PoisonError::into_inner).push((a.to_owned(), s.to_owned(), t.to_owned())) })
     }
 }
 
@@ -617,9 +622,10 @@ fn running(state: &Value, id: &str) -> Value {
 async fn an_old_one_lane_config_becomes_one_lane_with_the_old_keys_gone() {
     let r = rig();
     r.settings(json!({"lane": 3, "backend": "tbfake", "source_language": "ENGLISH"}));
-    assert_eq!(clean_settings(&r.store.read("talkback").unwrap()), lanes_of(&[json!({"id": "talkback", "name": "Talkback", "lane": 3, "backend": "tbfake", "source_language": "ENGLISH", "shared_ok": false})]), "it loads as one lane");
+    let one = json!({"id": "talkback", "name": "Talkback", "lane": 3, "backend": "tbfake", "source_language": "ENGLISH", "shared_ok": false, "follow": false, "lead_min": 15, "stop_min": 0, "also_stop": false});
+    assert_eq!(clean_settings(&r.store.read("talkback").unwrap()), lanes_of(std::slice::from_ref(&one)), "it loads as one lane");
     r.start_module().await;
-    assert_eq!(r.store.read("talkback"), Some(lanes_of(&[json!({"id": "talkback", "name": "Talkback", "lane": 3, "backend": "tbfake", "source_language": "ENGLISH", "shared_ok": false})])), "and is saved that way, so `lane`, `backend` and `source_language` are really removed");
+    assert_eq!(r.store.read("talkback"), Some(lanes_of(&[one])), "and is saved that way, so `lane`, `backend` and `source_language` are really removed");
     let again = r.store.read("talkback");
     r.module.stop().await;
     r.start_module().await;
@@ -843,4 +849,337 @@ async fn no_more_lanes_listen_at_once_than_the_seam_allows_and_the_page_shows_th
     r.service.max.store(0, Ordering::SeqCst);
     assert!(r.all().lane("a").unwrap().start().await.is_err(), "a cap of none allows none");
     r.module.stop().await;
+}
+
+// ------------------------------------------------------------------ starting and stopping with the schedule (#841)
+// The clock is a number the test passes to `follow_tick`; nothing sleeps. The services are a list the test edits, handed over as `core.schedule_windows`.
+const T0: i64 = 1_000_000;
+
+fn service_window(start: i64, stop: i64, name: &str) -> Window {
+    Window { start, stop, names: vec![name.to_owned()], ids: vec![name.to_owned()], tz: "America/New_York".to_owned() }
+}
+
+struct Scheduled {
+    rig: Rig,
+    services: Arc<Mutex<Vec<Window>>>,
+}
+
+/// Talkback on lane 3 that follows the schedule, `lead` minutes before and `stop` minutes after, with `also_stop` as given. The module is bound but its own
+/// ticking is not started, so the test is the only clock.
+fn scheduled(lead: i64, stop: i64, also_stop: bool) -> Scheduled {
+    let rig = rig();
+    let services = Arc::new(Mutex::new(Vec::<Window>::new()));
+    let seen = Arc::clone(&services);
+    rig.host.provide(
+        "core",
+        SCHEDULE_WINDOWS,
+        Arc::new(ScheduleWindowsCap(Box::new(move |from, to| seen.lock().unwrap().iter().filter(|w| w.stop > from && w.start < to).cloned().collect()))),
+    );
+    rig.settings(json!({"lanes": [{"id": "talkback", "name": "Talkback", "lane": 3, "backend": "tbfake", "follow": true, "lead_min": lead, "stop_min": stop, "also_stop": also_stop}]}));
+    rig.all().bind();
+    Scheduled { rig, services }
+}
+
+impl Scheduled {
+    fn set(&self, w: Vec<Window>) {
+        *self.services.lock().unwrap() = w;
+    }
+    async fn at(&self, now: i64) {
+        self.rig.all().follow_tick(now).await;
+    }
+    fn running(&self) -> bool {
+        self.rig.engine().running()
+    }
+    fn sessions(&self) -> usize {
+        self.rig.service.sessions.lock().unwrap().len()
+    }
+    fn audit(&self) -> Vec<(String, String, String)> {
+        self.rig.board.records.lock().unwrap().clone()
+    }
+    fn card(&self) -> Value {
+        self.rig.all().snapshot()["talk_lanes"][0]["schedule"].clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_starts_the_lead_before_a_service_and_stops_the_delay_after_it() {
+    let s = scheduled(15, 5, false);
+    s.set(vec![service_window(T0, T0 + 3600, "Sunday Service")]);
+    s.at(T0 - 15 * 60 - 1).await;
+    assert!(!s.running(), "one second before the lead");
+    s.at(T0 - 15 * 60).await;
+    assert!(s.running(), "the lead before the service starts, it starts");
+    assert_eq!(s.audit(), vec![("talkback.auto_start".to_owned(), "Started talkback lane Talkback for Sunday Service".to_owned(), "Talkback".to_owned())], "and the audit log names the service");
+    s.at(T0 + 3600 + 5 * 60 - 1).await;
+    assert!(s.running(), "it listens until the delay after the service has gone by");
+    s.at(T0 + 3600 + 5 * 60).await;
+    assert!(!s.running(), "then stops");
+    let log = s.audit();
+    assert_eq!((log.len(), log[1].0.as_str(), log[1].1.as_str()), (2, "talkback.auto_stop", "Stopped talkback lane Talkback after Sunday Service"));
+    s.at(T0 + 4000).await;
+    assert_eq!((s.sessions(), s.audit().len()), (1, 2), "and nothing more happens");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_and_delay_of_zero_mean_the_service_itself() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Rehearsal")]);
+    s.at(T0 - 1).await;
+    assert!(!s.running());
+    s.at(T0).await;
+    assert!(s.running());
+    s.at(T0 + 599).await;
+    assert!(s.running());
+    s.at(T0 + 600).await;
+    assert!(!s.running(), "a service's end is the first moment it is over");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn back_to_back_and_overlapping_services_keep_it_running_between_them() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "First"), service_window(T0 + 600, T0 + 1200, "Second")]);
+    for t in [T0, T0 + 599, T0 + 600, T0 + 601, T0 + 1199] {
+        s.at(t).await;
+        assert!(s.running(), "running at {t}");
+    }
+    assert_eq!(s.sessions(), 1, "one session throughout: it did not stop and start at the join");
+    s.at(T0 + 1200).await;
+    assert!(!s.running());
+    assert_eq!(s.audit().iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["talkback.auto_start", "talkback.auto_stop"], "one start and one stop for both");
+
+    // the delay and the lead together make a gap into one stretch
+    let s = scheduled(5, 5, false);
+    s.set(vec![service_window(T0, T0 + 600, "First"), service_window(T0 + 800, T0 + 1400, "Second")]);
+    for t in [T0 - 300, T0 + 600, T0 + 700, T0 + 799, T0 + 1000] {
+        s.at(t).await;
+        assert!(s.running(), "running at {t}");
+    }
+    assert_eq!(s.sessions(), 1);
+
+    // a real gap stops it, and the next service starts it again
+    let s = scheduled(1, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "First"), service_window(T0 + 1800, T0 + 2400, "Second")]);
+    for (t, want) in [(T0, true), (T0 + 600, false), (T0 + 1000, false), (T0 + 1740, true), (T0 + 2400, false)] {
+        s.at(t).await;
+        assert_eq!(s.running(), want, "at {t}");
+    }
+    assert_eq!(s.sessions(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lane_started_by_hand_before_the_service_is_not_stopped_by_it() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.rig.engine().start().await.unwrap();
+    s.at(T0 - 100).await;
+    s.at(T0).await;
+    s.at(T0 + 300).await;
+    s.at(T0 + 600).await;
+    s.at(T0 + 700).await;
+    assert!(s.running(), "the operator started it outside any service, so the schedule leaves it alone");
+    assert!(s.audit().is_empty(), "and wrote nothing");
+
+    // the operator may say the schedule stops it too
+    let s = scheduled(0, 0, true);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.rig.engine().start().await.unwrap();
+    s.at(T0 - 100).await;
+    s.at(T0 + 300).await;
+    assert!(s.running());
+    s.at(T0 + 600).await;
+    assert!(!s.running(), "with \"also stop it\" the end of the service stops it");
+    assert_eq!(s.audit()[0].0, "talkback.auto_stop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lane_started_by_hand_during_a_service_stops_when_it_ends() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    // the schedule cannot start it (no audio bus yet), so the operator fixes that and starts it by hand inside the service
+    *s.rig.service.no_capture.lock().unwrap() = Some("The audio bus is not running.".to_owned());
+    s.at(T0 + 1).await;
+    assert!(!s.running());
+    *s.rig.service.no_capture.lock().unwrap() = None;
+    s.rig.engine().start().await.unwrap();
+    s.at(T0 + 10).await;
+    s.at(T0 + 599).await;
+    assert!(s.running());
+    s.at(T0 + 600).await;
+    assert!(!s.running(), "a lane started inside a service is stopped at its end, as the captions' scheduler does");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manual_stop_wins_until_the_next_service() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "First"), service_window(T0 + 1200, T0 + 1800, "Second")]);
+    s.at(T0).await;
+    assert!(s.running());
+    s.rig.engine().stop().await;
+    s.at(T0 + 5).await;
+    s.at(T0 + 300).await;
+    assert!(!s.running(), "the operator stopped it inside the service: it is not started again");
+    assert_eq!(s.sessions(), 1);
+    s.at(T0 + 700).await;
+    s.at(T0 + 1200).await;
+    assert!(s.running(), "the next service starts it");
+
+    // starting it again by hand ends the hold
+    s.rig.engine().stop().await;
+    s.at(T0 + 1300).await;
+    assert!(!s.running());
+    s.rig.engine().start().await.unwrap();
+    s.at(T0 + 1400).await;
+    s.at(T0 + 1800).await;
+    assert!(!s.running(), "a lane started again by hand inside a service is the schedule's again, and stops at the end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_edited_moved_or_deleted_while_it_runs_never_cuts_the_lane_off_early() {
+    // extended: it keeps listening
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.at(T0).await;
+    s.set(vec![service_window(T0, T0 + 1200, "Service")]);
+    s.at(T0 + 700).await;
+    assert!(s.running(), "the service was made longer");
+    s.at(T0 + 1200).await;
+    assert!(!s.running(), "and ends at its new end");
+
+    // deleted: released to the operator
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.at(T0).await;
+    s.set(vec![]);
+    s.at(T0 + 100).await;
+    s.at(T0 + 700).await;
+    assert!(s.running(), "the service was deleted: the lane is the operator's to stop");
+    assert_eq!(s.audit().len(), 1, "no automatic stop was written");
+    s.set(vec![service_window(T0 + 3000, T0 + 3600, "Later")]);
+    s.at(T0 + 3100).await;
+    assert!(s.running(), "and a later service does not take it back");
+    s.at(T0 + 3600).await;
+    assert!(s.running());
+
+    // moved away: released too
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.at(T0).await;
+    s.set(vec![service_window(T0 + 5000, T0 + 5600, "Service")]);
+    s.at(T0 + 100).await;
+    assert!(s.running(), "the service moved to later: the lane is released, not cut off");
+
+    // waiting: a service moved while the lane waits for it
+    let s = scheduled(10, 0, false);
+    s.set(vec![service_window(T0 + 3600, T0 + 4200, "Service")]);
+    s.at(T0).await;
+    assert!(!s.running());
+    s.set(vec![service_window(T0 + 300, T0 + 900, "Service")]);
+    s.at(T0 + 10).await;
+    assert!(s.running(), "moved earlier, so it starts at once: the lead before its new start has come");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_start_is_shown_with_its_reason_and_tried_again() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    *s.rig.service.no_capture.lock().unwrap() = Some("The audio bus is not running.".to_owned());
+    s.at(T0).await;
+    s.at(T0 + 5).await;
+    assert!(!s.running());
+    let card = s.card();
+    assert_eq!((card["refused"].clone(), card["active"].clone()), (json!("The audio bus is not running."), json!(true)), "the panel says why");
+    assert_eq!(s.rig.engine().status()["error"], json!("The audio bus is not running."), "and the lane's own status does");
+    assert!(s.audit().is_empty(), "nothing was started, so nothing is written as a start");
+
+    *s.rig.service.no_capture.lock().unwrap() = None;
+    s.at(T0 + 10).await;
+    assert!(s.running(), "the next tick tries again and it starts");
+    let card = s.card();
+    assert_eq!((card["refused"].clone(), card["owned"].clone()), (Value::Null, json!(true)), "and the reason is gone");
+    assert_eq!(s.audit().len(), 1);
+
+    // no key, and a refusal that outlasts the service goes away with it
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    *s.rig.service.missing_key.lock().unwrap() = Some("no_backend_key");
+    s.at(T0).await;
+    assert_eq!(s.card()["refused"], json!(start_message("no_backend_key").unwrap()));
+    s.at(T0 + 600).await;
+    assert_eq!(s.card()["refused"], Value::Null, "after the service nothing is waiting to start");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lane_that_does_not_follow_is_never_started_or_stopped() {
+    let s = scheduled(0, 0, false);
+    s.rig.settings(json!({"lanes": [{"id": "talkback", "name": "Talkback", "lane": 3, "backend": "tbfake", "follow": false}]}));
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.at(T0 + 10).await;
+    assert!(!s.running(), "a lane the operator did not tie to the schedule stays as it is");
+    s.rig.engine().start().await.unwrap();
+    s.at(T0 + 600).await;
+    assert!(s.running());
+    assert_eq!(s.card()["follow"], json!(false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_schedule_nothing_starts_and_the_card_says_so() {
+    let r = rig();
+    r.settings(json!({"lanes": [{"id": "talkback", "name": "Talkback", "lane": 3, "backend": "tbfake", "follow": true}]}));
+    r.all().bind();
+    r.all().follow_tick(T0).await;
+    assert!(!r.engine().running());
+    assert_eq!(r.all().snapshot()["talk_lanes"][0]["schedule"]["missing"], json!(true), "the card says there is no schedule to follow");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lanes_follow_the_schedule_each_on_its_own_lead() {
+    let s = scheduled(0, 0, false);
+    s.rig.settings(json!({"lanes": [
+        {"id": "talkback", "name": "Production", "lane": 3, "backend": "tbfake", "follow": true, "lead_min": 10, "stop_min": 0},
+        {"id": "audio", "name": "Audio", "lane": 4, "backend": "tbfake", "follow": true, "lead_min": 0, "stop_min": 0},
+    ]}));
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.at(T0 - 600).await;
+    let running = |id: &str| s.rig.all().lane(id).unwrap().running();
+    assert_eq!((running("talkback"), running("audio")), (true, false), "the production lane starts ten minutes early, the audio lane does not");
+    s.at(T0).await;
+    assert_eq!((running("talkback"), running("audio")), (true, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn its_own_timer_ticks_on_the_clock_it_is_given_and_ends_with_the_module() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 600, "Service")]);
+    s.rig.all().follow(Arc::new(|| T0 + 1));
+    for _ in 0..200 {
+        if s.running() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // allow-sleep: waits for the spawned timer's first tick, which has no event to wait on
+    }
+    assert!(s.running(), "the timer reads the schedule and starts the lane without anyone calling a tick");
+    s.rig.all().shutdown().await;
+    assert!(!s.running(), "and the module stopping stops the lane");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panel_is_told_the_next_start_and_the_lead_and_delay_are_cleaned() {
+    let s = scheduled(15, 0, false);
+    s.set(vec![service_window(T0 + 3600, T0 + 7200, "Sunday Service")]);
+    s.at(T0).await;
+    let card = s.card();
+    assert_eq!((card["active"].clone(), card["next_start"].clone(), card["next_services"].clone()), (json!(false), json!(T0 + 3600 - 900), json!(["Sunday Service"])));
+    s.set(vec![service_window(T0 + 10 * 3600, T0 + 11 * 3600, "Evening"), service_window(T0 + 20 * 3600, T0 + 21 * 3600, "Tomorrow")]);
+    s.at(T0).await;
+    assert_eq!(s.card()["next_services"], json!(["Evening"]), "the next start is looked for twelve hours ahead, and not a day later");
+    s.set(vec![service_window(T0 + 20 * 3600, T0 + 21 * 3600, "Tomorrow")]);
+    s.at(T0).await;
+    assert_eq!(s.card()["next_start"], Value::Null, "a service more than twelve hours away is not shown yet");
+    s.set(vec![service_window(T0, T0 + 600, "Now")]);
+    s.at(T0 - 900).await;
+    assert_eq!((s.card()["active"].clone(), s.card()["next_start"].clone()), (json!(true), Value::Null), "a service whose lead has just begun is on, not next");
+    let one = |lead: Value, stop: Value| clean_settings(&json!({"lanes": [{"lead_min": lead, "stop_min": stop}]}))["lanes"][0].clone();
+    assert_eq!((one(json!(-1), json!(241))["lead_min"].clone(), one(json!(-1), json!(241))["stop_min"].clone()), (json!(15), json!(0)), "minutes outside 0 to 240 are the defaults");
+    assert_eq!((one(json!(0), json!(240))["lead_min"].clone(), one(json!(0), json!(240))["stop_min"].clone()), (json!(0), json!(240)), "0 and 240 are kept");
+    assert_eq!(one(json!("5"), json!(2.5))["lead_min"], json!(15), "and only whole numbers are minutes");
 }

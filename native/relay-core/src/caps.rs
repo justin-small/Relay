@@ -681,6 +681,14 @@ pub const SCHEDULE_OPEN: &str = "core.schedule_open";
 
 pub struct ScheduleOpenCap(pub Box<dyn Fn() -> bool + Send + Sync>);
 
+/// `Arc<ScheduleWindowsCap>`: the service windows of the schedules the operator picked for the engine that overlap `[from, to]` (UTC epoch seconds), merged
+/// where they touch, in the zone the operator set and with Planning Center's service times when that module is on (`relay_core::schedules::windows`).
+/// Talkback follows these to start and stop with the services (#841). The server provides it while it runs the engine's scheduler; it reads the schedules
+/// afresh on every call, so an edited, deleted or moved service shows at once.
+pub const SCHEDULE_WINDOWS: &str = "core.schedule_windows";
+
+pub struct ScheduleWindowsCap(pub Box<dyn Fn(i64, i64) -> Vec<crate::schedules::Window> + Send + Sync>);
+
 /// `Arc<StreamRunningCap>`: Relay's Start has been pressed and the stream is running (`stream.running`). The server provides it while it runs the
 /// captions engine.
 pub const STREAM_RUNNING: &str = "core.stream_running";
