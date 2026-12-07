@@ -86,7 +86,7 @@
   let settingsShown = '';
   function renderSettings() {
     const s = data.settings, sig = JSON.stringify([s.screen, s.leader_note, s.leader_position, s.leader_position_ref,
-      s.sermon_note, data.all_positions]);
+      s.sermon_note, data.all_positions, s.cue, data.cues]);
     if (sig !== settingsShown) {
       settingsShown = sig;
       $('rdScreen').checked = !!s.screen;
@@ -103,9 +103,15 @@
       $('rdLeaderPosHint').textContent = s.leader_missing ? 'Planning Center no longer lists this position. Pick another.'
         : s.leader_unmatched ? 'This name is not a position in Planning Center. Pick one from the list.'
           : 'Used when a song has no leader note.';
+      // Something a module hears (#883). Shown only when one is offered, or one is picked.
+      const cues = data.cues || [];
+      const picks = [['', 'Nothing']].concat(cues.map(function (c) { return [c.id, c.name]; }));
+      if (s.cue && !cues.some(function (c) { return c.id === s.cue; })) picks.push([s.cue, 'Not offered now']);
+      fillSelect($('rdCue'), picks, s.cue || '');
+      $('rdCueBox').hidden = !cues.length && !s.cue;
     }
     const manage = can('planning_center.manage');
-    ['rdScreen', 'rdLeaderNote', 'rdLeaderPos', 'rdSermonNote', 'rdSetSave'].forEach(function (id) { $(id).disabled = !manage; });
+    ['rdScreen', 'rdLeaderNote', 'rdLeaderPos', 'rdSermonNote', 'rdCue', 'rdSetSave'].forEach(function (id) { $(id).disabled = !manage; });
     const teams = [];
     (data.positions || []).forEach(function (p) { if (p.team && teams.indexOf(p.team) < 0) teams.push(p.team); });
     fillSelect($('rdLTeam'), [['', 'All teams']].concat(teams.map(function (t) { return [t, t]; })));
@@ -172,7 +178,7 @@
   });
   $('rdSetSave').addEventListener('click', async function () {
     try {
-      const body = { screen: $('rdScreen').checked, leader_note: $('rdLeaderNote').value, sermon_note: $('rdSermonNote').value };
+      const body = { screen: $('rdScreen').checked, leader_note: $('rdLeaderNote').value, sermon_note: $('rdSermonNote').value, cue: $('rdCue').value };
       if ($('rdLeaderPos').value !== TYPED) body.leader_position_ref = $('rdLeaderPos').value;
       const res = await post('/api/admin/planning-center/rundown/settings', body);
       data.settings = res.settings; settingsShown = '';

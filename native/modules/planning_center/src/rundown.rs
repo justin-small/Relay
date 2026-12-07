@@ -216,7 +216,7 @@ pub fn is_leader(rs: &Value, member: &Value) -> bool {
 }
 
 fn default_rundown() -> Value {
-    json!({"screen": false, "leader_note": "Leader", "leader_position": "Worship Leader", "leader_position_ref": "", "sermon_note": "Sermon Notes", "mics": [], "channels": [], "draws": {}})
+    json!({"screen": false, "leader_note": "Leader", "leader_position": "Worship Leader", "leader_position_ref": "", "sermon_note": "Sermon Notes", "cue": "", "mics": [], "channels": [], "draws": {}})
 }
 
 /// The `rundown` settings under `planning_center` in config.json.
@@ -274,6 +274,7 @@ pub fn clean_rundown(raw: &Value) -> Value {
         "leader_position": pick_text("leader_position", 80),
         "leader_position_ref": saved_ref(raw.get("leader_position_ref").unwrap_or(&Value::Null), "position"),
         "sermon_note": pick_text("sermon_note", 60),
+        "cue": pick_text("cue", 100),
         "mics": mics,
         "channels": channels,
         "draws": draws,

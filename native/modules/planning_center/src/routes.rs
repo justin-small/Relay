@@ -314,10 +314,11 @@ pub fn rundown_now(c: &Ctx, st: &str, want: &str) -> Value {
     let at = now();
     let Some(tr) = rundown_track(c, st) else {
         return json!({"type": "rundown", "service_type": if st.is_empty() { Value::Null } else { json!(st) }, "now": at, "plan": null, "items": [], "times": [],
-                      "time": null, "header": null, "people": [], "mics": [], "notes": null, "live": false, "controller": null});
+                      "time": null, "header": null, "people": [], "mics": [], "notes": null, "live": false, "controller": null, "heard": c.follower.flagged(at)});
     };
     let settings = c.follower.settings();
-    let (msg, draws) = rundown::build(&tr, &settings, at, &c.follower.zone(), want, &mut rundown::rng());
+    let (mut msg, draws) = rundown::build(&tr, &settings, at, &c.follower.zone(), want, &mut rundown::rng());
+    msg["heard"] = c.follower.flagged(at);
     if draws != settings["rundown"]["draws"] {
         let mut next = settings;
         next["rundown"]["draws"] = draws;
@@ -421,7 +422,7 @@ async fn rundown_get(State(c): State<Ctx>, RawQuery(raw): RawQuery) -> Response 
         "rundown": rundown_now(&c, &st, &want), "settings": settings_view(&c), "positions": rundown::positions(&tracks), "all_positions": all_positions,
         "type_positions": rundown::type_positions(&tracks), "catalog": catalog, "catalog_source": source,
         "service_types": followed.iter().map(|id| json!({"id": id, "name": c.follower.label(id)})).collect::<Vec<_>>(),
-        "actions": c.control.recent(),
+        "actions": c.control.recent(), "cues": relay_core::caps::Cues::all(&c.host),
     }))
     .into_response()
 }
@@ -435,7 +436,7 @@ async fn rundown_settings(State(c): State<Ctx>, req: Request) -> Response {
     };
     let mut saved = c.follower.settings();
     let mut rs = saved["rundown"].clone();
-    for k in ["leader_note", "leader_position", "sermon_note"] {
+    for k in ["leader_note", "leader_position", "sermon_note", "cue"] {
         if let Some(v) = payload.get(k) {
             let Some(t) = v.as_str() else { return error(400, &format!("{k} must be text.")) };
             rs[k] = json!(t);

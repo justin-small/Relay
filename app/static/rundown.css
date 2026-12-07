@@ -19,6 +19,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sa
 .key { display:inline-block; font-size:.8em; font-weight:600; color:var(--song); border:1px solid #5c4720; padding:0 .4em; line-height:1.3; }
 .msg { flex:1; display:grid; place-items:center; font-size:34px; color:var(--dim); text-align:center; padding:40px; }
 .fit { flex:1; min-height:0; overflow:hidden; }
+/* Something heard that the operator asked to have flagged (#883): over the top margin, so nothing under it moves. */
+.heard { position:absolute; top:0; left:0; right:0; height:40px; line-height:40px; z-index:5; background:var(--song); color:var(--ink);
+         font-size:1.375em; font-weight:700; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 /* -- the ruler ------------------------------------------------------------------------------------------------- */
 .ruler { position:relative; min-height:0; overflow:hidden; }

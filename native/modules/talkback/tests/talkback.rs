@@ -1151,7 +1151,7 @@ async fn a_new_pin_or_none_drops_everyone_at_once() {
     for next in ["135791", ""] {
         let (r, feed) = feed_rig().await;
         let mut v = Viewer::open(feed, "", None).await;
-        v.through("speakers").await;
+        v.through("state").await;
         let began = std::time::Instant::now();
         assert_eq!(set_pin(&r, next).await, StatusCode::OK);
         assert!(v.next().await.is_none(), "the stream ends");
@@ -2093,7 +2093,7 @@ async fn a_member_who_is_removed_stops_reading_at_once() {
     let open = |user, lane| async move {
         let mut v = Viewer::member(addr, user, lane).await;
         assert_eq!(v.status, 200);
-        v.through("speakers").await;
+        v.through("state").await;
         v
     };
     let began = std::time::Instant::now();
@@ -2164,8 +2164,8 @@ async fn each_lane_has_its_own_guest_pin() {
 
     // changing one lane's PIN drops that lane and no other
     let (mut production, mut camera) = (Viewer::open(both, "&lane=production", None).await, Viewer::open(both, "&lane=camera", None).await);
-    production.through("speakers").await;
-    camera.through("speakers").await;
+    production.through("state").await;
+    camera.through("state").await;
     assert_eq!(lane_pin(&r, "camera", "").await, StatusCode::OK);
     assert!(camera.next().await.is_none());
     r.service.on(3).say("Production goes on.");
@@ -2581,4 +2581,53 @@ async fn two_member_changes_made_at_once_both_stick() {
     assert_eq!(r.send(Method::PUT, &one(9999), Some(json!({"on": true}))).await.0, StatusCode::BAD_REQUEST, "a full lane takes no more");
     assert_eq!(r.send(Method::PUT, &one(1), Some(json!({"on": true}))).await.0, StatusCode::OK, "someone already on it is not one more");
     r.module.stop().await;
+}
+
+// ---------------------------------------------------------------- lane state (#881) and cues (#883)
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_is_told_when_the_lane_stops_fails_and_listens_again() {
+    let (r, addr) = feed_rig().await;
+    let mut v = Viewer::open(addr, "", None).await;
+    let listening = |events: Vec<Value>| events.last().unwrap()["listening"].clone();
+    assert_eq!(listening(v.through("state").await), json!(true), "said when the feed opens");
+    r.engine().stop().await;
+    assert_eq!(listening(v.through("state").await), json!(false));
+    r.engine().start().await.unwrap();
+    assert_eq!(listening(v.through("state").await), json!(true));
+    r.service.last().failed.store(true, Ordering::SeqCst);
+    let told = v.through("state").await.pop().unwrap();
+    assert_eq!(told, json!({"type": "state", "listening": false, "lane_id": "talkback"}), "a failed session too, with nothing about why");
+    // A reader who comes while it is down is told at once.
+    let mut late = Viewer::open(addr, "", None).await;
+    assert_eq!(listening(late.through("state").await), json!(false));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_alerts_are_offered_as_cues_and_on_a_board_without_the_words() {
+    use relay_core::caps::{BoardWidgets, Cues, BOARD_WIDGETS, CUE_HEARD};
+    let r = three_lanes().await;
+    let heard: Told = Arc::default();
+    let to = Arc::clone(&heard);
+    r.host.listen("other", CUE_HEARD, Arc::new(move |cue: &str| to.lock().unwrap().push(serde_json::from_str(cue).unwrap())));
+    let list = json!([{"id": "private", "name": "Private", "phrases": ["secret"], "cooldown_s": 0}, {"id": "cue", "name": "Cue", "phrases": ["stand by"], "cooldown_s": 0, "share": true}]);
+    assert_eq!(put_alerts(&r, list).await.0, StatusCode::OK);
+    assert_eq!(Cues::all(&r.host), [json!({"id": "talkback:cue", "name": "Talkback keyword: Cue"})]);
+
+    let board = r.host.using::<BoardWidgets>(&format!("{BOARD_WIDGETS}talkback")).unwrap();
+    assert_eq!((board.definitions)()[0]["fields"][0]["options"], json!([["cue", "Cue"]]));
+    let items = [json!({"id": "a", "type": "talkback.heard", "props": {"alert": "cue"}}), json!({"id": "b", "type": "talkback.heard", "props": {"alert": "private"}})];
+    assert_eq!((board.data)(&items), json!({"a": {"lines": ["Cue", "Not heard yet"]}, "b": {"lines": ["Pick a shared keyword alert"]}}));
+
+    r.service.on(3).say("The secret: stand by.");
+    let heard = heard.lock().unwrap().clone();
+    assert_eq!(heard.len(), 1);
+    assert_eq!((heard[0]["id"].clone(), heard[0]["name"].clone(), heard[0]["where"].clone()), (json!("talkback:cue"), json!("Cue"), json!("Production")));
+    assert!(!heard[0].to_string().contains("secret"), "no words that were said");
+    assert_eq!((board.data)(&items)["a"], json!({"lines": ["Cue", "Production · just now"]}));
+
+    r.module.stop().await;
+    r.module.detach(&r.host);
+    assert!(Cues::all(&r.host).is_empty(), "they go with the module");
 }

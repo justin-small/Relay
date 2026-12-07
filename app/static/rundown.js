@@ -368,6 +368,8 @@
   function render() {
     if (!msg) return;
     zone = msg.zone || undefined;
+    $('heard').hidden = !msg.heard;
+    $('heard').textContent = msg.heard ? msg.heard.name + (msg.heard.where ? ' · ' + msg.heard.where : '') : '';
     if (!msg.plan) { message('No plan today for the service type this screen follows.'); return; }
     message('');
     if (view !== 'side') header();

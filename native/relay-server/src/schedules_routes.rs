@@ -9,7 +9,7 @@
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use relay_core::caps::{ScheduleUsers, SCHEDULE_USERS_PREFIX};
+use relay_core::caps::{Cues, ScheduleUsers, SCHEDULE_USERS_PREFIX};
 use relay_core::schedules::{self, REF_PREFIX, US_TIMEZONES};
 use serde_json::{json, Map, Value};
 
@@ -103,7 +103,32 @@ pub async fn listing(api: &Api) -> Value {
         "timezones": US_TIMEZONES.iter().map(|(z, l)| json!({"id": z, "label": l})).collect::<Vec<_>>(),
         "plan_times": plan_on,
         "status": api.scheduler.status(),
+        "cues": api.host.as_ref().map_or_else(Vec::new, Cues::all),
+        "cue": cfg["engine_cue"].as_str().unwrap_or(""),
     })
+}
+
+/// `{"cue": "<id>"}`: what starts the stream early ([`crate::scheduler`]), `""` for nothing. Only a cue offered now can be newly picked.
+pub async fn cue(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    let who = match guard(&api, conn, req.headers(), "schedules.manage").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let payload = match body_of(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(id) = payload["cue"].as_str() else { return detail(422, "That request is not valid.") };
+    let offered = api.host.as_ref().map_or_else(Vec::new, Cues::all);
+    if !id.is_empty() && !offered.iter().any(|c| c["id"] == id) {
+        return detail(404, "That cue is not offered now.");
+    }
+    let (settings, updates) = (std::sync::Arc::clone(&api.settings), json!({"engine_cue": id}));
+    if !matches!(tokio::task::spawn_blocking(move || settings.save_checked(&updates)).await, Ok(Ok(_))) {
+        return detail(500, "The settings could not be saved.");
+    }
+    api.acc.record(&who, "schedules.change", "Changed what starts capture early", id, None).await;
+    axum::Json(listing(&api).await).into_response()
 }
 
 /// Save the list (and the engine's picks), look again, tell the admin pages, and give the list back.

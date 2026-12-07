@@ -15,6 +15,8 @@
 //! * `{"type": "label", "id", "seq", "speaker", "name", "confidence", ...}` when a turn ends and says who spoke a line already sent.
 //! * `{"type": "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}}` after the catch-up and whenever a speaker first speaks, is renamed or
 //!   is merged into another: a reader relabels the lines it holds by speaker id.
+//! * `{"type": "state", "listening", "lane_id"}` after the speakers, and within [`LOOK`] whenever the lane stops or starts listening: `false` for a lane that is
+//!   stopped or whose session failed. Why it failed is not said here.
 //! * `{"type": "heartbeat", "server_time"}` every [`HEARTBEAT`] of quiet.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -36,6 +38,8 @@ use crate::web::detail;
 pub const STREAM: &str = "talkback";
 /// How long a quiet feed waits before it says it is still there.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
+/// How often an open feed looks at whether its lane is still listening. A session that fails says so to nobody, so it is asked.
+pub const LOOK: Duration = Duration::from_secs(1);
 /// Events a reader may fall behind by. One that falls further is let go: it reconnects and is caught up.
 pub const QUEUE: usize = 256;
 /// The lines a reader that has none is given.
@@ -90,7 +94,9 @@ struct Open {
     epoch: String,
     leave: Option<Box<dyn FnOnce() + Send>>,
     reader: Reader,
-    lane_id: String,
+    lane: Arc<Lane>,
+    /// What the reader was last told about the lane listening.
+    listening: bool,
 }
 
 /// Who an open feed is for, and how it hears that they may no longer read.
@@ -121,10 +127,10 @@ impl Open {
     /// Whether the reader may still be sent this lane. `look` asks the accounts again now.
     async fn allowed(&mut self, look: bool) -> bool {
         match &mut self.reader {
-            Reader::Guest { token, .. } => self.service.access.may(token, &self.lane_id, Instant::now()),
+            Reader::Guest { token, .. } => self.service.access.may(token, self.lane.id(), Instant::now()),
             Reader::Member { user, mark, changes, looked } => {
                 let user = *user;
-                if changes.borrow().ended(user, *mark) || !self.service.members().get(&self.lane_id).is_some_and(|m| m.contains(&user)) {
+                if changes.borrow().ended(user, *mark) || !self.service.members().get(self.lane.id()).is_some_and(|m| m.contains(&user)) {
                     return false;
                 }
                 if !look && looked.elapsed() < RECHECK {
@@ -143,12 +149,12 @@ impl Open {
             Reader::Guest { revoked, .. } => tokio::select! {
                 _ = revoked.changed() => Woke::Look,
                 event = self.rx.recv() => Woke::Event(event),
-                () = tokio::time::sleep_until(until) => Woke::Quiet,
+                () = tokio::time::sleep_until(until.min(tokio::time::Instant::now() + LOOK)) => Woke::Quiet,
             },
             Reader::Member { changes, .. } => tokio::select! {
                 _ = changes.changed() => Woke::Look,
                 event = self.rx.recv() => Woke::Event(event),
-                () = tokio::time::sleep_until(until.min(tokio::time::Instant::now() + RECHECK)) => Woke::Quiet,
+                () = tokio::time::sleep_until(until.min(tokio::time::Instant::now() + LOOK)) => Woke::Quiet,
             },
         }
     }
@@ -167,6 +173,10 @@ impl Open {
             _ => Some(frame(event, None)),
         }
     }
+}
+
+fn state_event(lane: &Lane, listening: bool) -> Value {
+    json!({"type": "state", "listening": listening, "lane_id": lane.id()})
 }
 
 /// What a reader that reconnects is told first, and the lines it missed (every line the ring holds when it has none or the server restarted).
@@ -233,8 +243,10 @@ pub(crate) fn serve(service: &Arc<Service>, mine: &[Arc<Lane>], wanted: Option<&
         first.push_back(frame(&line_event(l, &epoch), Some(&event_id(&epoch, seq))));
     }
     first.push_back(frame(&lane.speakers_message(), None));
+    let listening = lane.listening();
+    first.push_back(frame(&state_event(&lane, listening), None));
 
-    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave), reader, lane_id: lane.id().to_owned() };
+    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave), reader, lane, listening };
     let body = futures_util::stream::unfold(open, |mut o| async move {
         // A reader who may no longer read is sent nothing more.
         if !o.allowed(false).await {
@@ -245,6 +257,12 @@ pub(crate) fn serve(service: &Arc<Service>, mine: &[Arc<Lane>], wanted: Option<&
         }
         let quiet = tokio::time::Instant::now() + HEARTBEAT;
         loop {
+            let listening = o.lane.listening();
+            if listening != o.listening {
+                o.listening = listening;
+                let f = frame(&state_event(&o.lane, listening), None);
+                return Some((Ok(f), o));
+            }
             let woke = o.wait(quiet).await;
             if !o.allowed(matches!(woke, Woke::Look)).await {
                 return None;
