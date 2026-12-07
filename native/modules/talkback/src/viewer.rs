@@ -1,5 +1,6 @@
-//! The reading page for the crew (#97), on the viewer port: `/talkback`, `POST /talkback/api/unlock` and `GET /talkback/api/lanes`; the text itself comes from the
-//! feed. Nothing links here, and with no PIN set the page is 404. The page holds no text: it asks for it with the token.
+//! The guests' reading page (#97, #843), on the viewer port: `/talkback`, `POST /talkback/api/unlock` and `GET /talkback/api/lanes`; the text itself comes from
+//! the feed. Nothing links here, and with no lane PIN set the page is 404. The page holds no text and no lane names: it asks with the token and is told only of
+//! the lanes the PINs it was given open.
 
 use std::net::IpAddr;
 use std::time::Instant;
@@ -37,7 +38,7 @@ fn no_store(mut r: Response) -> Response {
 }
 
 async fn page(State(c): State<Ctx>) -> Response {
-    if c.service.pin_hash().is_none() {
+    if c.service.lane_pins().is_empty() {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     }
     no_store(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE).into_response())
@@ -59,9 +60,11 @@ async fn unlock(State(c): State<Ctx>, req: Request) -> Response {
     }
     let pin = payload.get("pin").and_then(Value::as_str).unwrap_or("").to_owned();
     let generation = c.service.access.generation();
-    let stored = c.service.pin_hash();
-    let right = tokio::task::spawn_blocking(move || access::verify_pin(&pin, stored.as_deref())).await.unwrap_or(false);
-    let token = if right { c.service.access.issue(generation, Instant::now()) } else { None };
+    let pins = c.service.lane_pins();
+    let opened = tokio::task::spawn_blocking(move || access::lanes_opened(&pin, &pins)).await.unwrap_or_default();
+    let now = Instant::now();
+    let had = c.service.access.reader(&parts.headers, now);
+    let token = c.service.access.issue(generation, now, opened, had);
     let Some(token) = token else {
         tracing::warn!("talkback: a wrong reading PIN from {who}");
         c.host.record("talkback.pin_failed", "A wrong talkback PIN was entered", &who.to_string()).await;
@@ -77,12 +80,14 @@ async fn unlock(State(c): State<Ctx>, req: Request) -> Response {
     no_store(r)
 }
 
-/// The lanes to pick from, for a reader with a token.
+/// The lanes a guest's token opens.
 async fn lanes(State(c): State<Ctx>, req: Request) -> Response {
-    if c.service.access.reader(req.headers(), Instant::now()).is_none() {
+    let now = Instant::now();
+    let Some(token) = c.service.access.reader(req.headers(), now) else {
         return no_store(detail(403, LOCKED));
-    }
-    let lanes: Vec<Value> = c.service.lanes().iter().map(|l| json!({"id": l.id(), "name": l.name()})).collect();
+    };
+    let opens = c.service.access.opens(&token, now);
+    let lanes: Vec<Value> = c.service.lanes().iter().filter(|l| opens.contains(l.id())).map(|l| json!({"id": l.id(), "name": l.name()})).collect();
     no_store(Json(json!({"lanes": lanes})).into_response())
 }
 

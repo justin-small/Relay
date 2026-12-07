@@ -469,6 +469,13 @@ quickcheck! {
         }
     }
 
+    /// A number too big to square is junk too, not a print of all zeros.
+    fn a_print_too_big_to_measure_is_nothing(negative: bool) -> bool {
+        let mut v = vec![0.5_f32; DIM];
+        v[0] = if negative { f32::MIN } else { f32::MAX };
+        unit(v).is_none()
+    }
+
     /// Refining a print by any number of voices keeps it a print and its weight bounded, so one stretch of speech cannot take it over.
     fn refining_keeps_a_print_a_print_and_its_weight_bounded(first: Vec<i8>, more: Vec<Vec<i8>>) -> bool {
         let mut p = Print::new(unit(vector(&first)).unwrap());

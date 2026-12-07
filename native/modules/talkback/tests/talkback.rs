@@ -87,6 +87,8 @@ struct Board {
     /// What the module wrote to the audit log on its own (`Host::record`): action, summary, target.
     records: Mutex<Vec<(String, String, String)>>,
     refuse: Mutex<Vec<&'static str>>,
+    /// Accounts that are turned off. A request names its account in `x-user`.
+    off: Mutex<Vec<i64>>,
 }
 
 impl Authorizer for Board {
@@ -102,6 +104,19 @@ impl Authorizer for Board {
     }
     fn note<'a>(&'a self, _r: &'a Parts, action: &'a str, _s: &'a str, target: &'a str, _d: Option<Value>) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.notes.lock().unwrap_or_else(PoisonError::into_inner).push((action.to_owned(), target.to_owned())) })
+    }
+    fn caller<'a>(&'a self, r: &'a Parts) -> BoxFuture<'a, Option<relay_core::access::Caller>> {
+        Box::pin(async move {
+            let id: i64 = r.headers.get("x-user")?.to_str().ok()?.parse().ok()?;
+            let permissions = ["talkback.read".to_owned()].into();
+            (!self.off.lock().unwrap().contains(&id)).then(|| relay_core::access::Caller { id, permissions, ..Default::default() })
+        })
+    }
+    fn user_can<'a>(&'a self, id: i64, _permission: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { !self.off.lock().unwrap().contains(&id) })
+    }
+    fn people(&self) -> BoxFuture<'_, Option<Vec<Value>>> {
+        Box::pin(async { Some(vec![json!({"id": 1, "name": "Dana"}), json!({"id": 2, "name": "Sam"})]) })
     }
     fn record<'a>(&'a self, a: &'a str, s: &'a str, t: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.records.lock().unwrap_or_else(PoisonError::into_inner).push((a.to_owned(), s.to_owned(), t.to_owned())) })
@@ -875,10 +890,19 @@ struct Viewer {
 
 impl Viewer {
     async fn open(feed: Feed, query: &str, last_event_id: Option<&str>) -> Self {
-        let mut sock = tokio::net::TcpStream::connect(feed.addr).await.unwrap();
         let id = last_event_id.map_or(String::new(), |i| format!("Last-Event-ID: {i}\r\n"));
         let cookie = if feed.cookie.is_empty() { String::new() } else { format!("Cookie: other=1; {}\r\n", feed.cookie) };
-        sock.write_all(format!("GET /stream?stream=talkback{query} HTTP/1.1\r\nHost: relay.local\r\n{id}{cookie}\r\n").as_bytes()).await.unwrap();
+        Self::get(feed.addr, &format!("/stream?stream=talkback{query}"), &format!("{id}{cookie}")).await
+    }
+
+    /// Account `user`'s stream of `lane` from the members' route.
+    async fn member(addr: std::net::SocketAddr, user: i64, lane: &str) -> Self {
+        Self::get(addr, &format!("/talkback/member/stream?lane={lane}"), &format!("x-user: {user}\r\nConnection: close\r\n")).await
+    }
+
+    async fn get(addr: std::net::SocketAddr, path: &str, headers: &str) -> Self {
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: relay.local\r\n{headers}\r\n").as_bytes()).await.unwrap();
         let mut v = Self { sock, buf: String::new(), status: 0 };
         // the status line and the headers
         let head = v.until("\r\n\r\n").await.expect("a response");
@@ -1071,12 +1095,12 @@ async fn without_the_pin_neither_the_page_nor_the_stream_gives_any_text() {
     assert_eq!(set_pin(&r, PIN).await, StatusCode::OK);
 
     let saved = r.store.read("talkback").unwrap();
-    assert!(saved["pin_hash"].as_str().unwrap().starts_with("$argon2id$"), "kept as a hash");
+    assert!(saved["lane_pins"].as_str().unwrap().contains("$argon2id$"), "kept as a hash");
     assert!(!saved.to_string().contains(PIN), "never as the PIN");
     let state = r.send(Method::GET, A, None).await.1;
     assert_eq!(state["pin_set"], json!(true));
     assert!(!state.to_string().contains("argon2"), "and the hash does not leave the server");
-    assert!(r.module.secret_settings().contains(&"pin_hash"), "sealed on disk");
+    assert!(r.module.secret_settings().contains(&"lane_pins"), "sealed on disk");
 
     // something is said: nothing without the token carries it
     let (status, _, idle) = unlock(&r, [10, 0, 0, 2], "000000").await;
@@ -1180,7 +1204,7 @@ async fn the_feed_keeps_to_one_lane_and_changing_settings_keeps_the_pin() {
     assert_eq!((said.last().unwrap()["text"].clone(), said.last().unwrap()["lane_id"].clone()), (json!("Audio only."), json!("audio")), "a lane's feed has that lane's lines and no other");
     let (status, _) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)]}))).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(r.all().pin_hash().is_some(), "saving the lanes leaves the PIN alone");
+    assert!(!r.all().lane_pins().is_empty(), "saving the lanes leaves the PIN alone");
     assert_eq!(Viewer::open(addr, "", None).await.status, 200, "and readers stay");
     r.module.stop().await;
 }
@@ -1941,4 +1965,244 @@ async fn two_people_who_sound_alike_in_the_roster_are_never_suggested_by_a_hair(
     assert_eq!(best(&voice, [("A", a.as_slice())], &[]).map(|m| m.0), Some("A".to_owned()));
     assert!(best(&voice, [("A", a.as_slice())], &["a".to_owned()]).is_none(), "a rejected name is skipped, however it is spelt");
     const { assert!(THRESHOLD > 0.0 && MARGIN > 0.0) };
+}
+
+// ------------------------------------------------------------------ one person in several lanes (#843)
+const THREE: [(&str, &str, i64); 3] = [("production", "Production", 3), ("camera", "Camera", 4), ("audio", "Audio", 5)];
+
+/// Three lanes listening, on bus lanes 3, 4 and 5.
+async fn three_lanes() -> Rig {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lanes": THREE.map(|(id, name, bus)| lane_entry(id, name, bus))}));
+    r.all().start_all().await;
+    r
+}
+
+async fn put_members(r: &Rig, lane: &str, ids: &[i64]) -> StatusCode {
+    r.send(Method::PUT, &format!("{A}/lanes/{lane}/members"), Some(json!({"members": ids}))).await.0
+}
+
+async fn lane_pin(r: &Rig, lane: &str, pin: &str) -> StatusCode {
+    r.send(Method::PUT, &format!("{A}/lanes/{lane}/pin"), Some(json!({"pin": pin}))).await.0
+}
+
+/// The module's own routes over a real socket.
+async fn serve_routes(r: &Rig) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = r.module.routes();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let routes = routes.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if sock.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let mut lines = text.split("\r\n");
+                let mut req = Request::builder().uri(lines.next().unwrap_or("").split(' ').nth(1).unwrap_or(""));
+                for (k, v) in lines.filter_map(|l| l.split_once(": ")) {
+                    req = req.header(k, v);
+                }
+                let res = routes.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let _ = sock.write_all(format!("HTTP/1.1 {} X\r\nconnection: close\r\n\r\n", res.status().as_u16()).as_bytes()).await;
+                let mut body = res.into_body();
+                while let Some(Ok(frame)) = body.frame().await {
+                    if let Some(d) = frame.data_ref() {
+                        if sock.write_all(d).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+async fn as_user(r: &Rig, user: &str, uri: &str) -> (StatusCode, String) {
+    let (status, _, body) = call(r, Method::GET, uri, BOOTH, &[("x-user", user)], None).await;
+    (status, body)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_sees_their_lanes_and_learns_nothing_of_the_others() {
+    let r = three_lanes().await;
+    for (lane, ids) in [("production", vec![1]), ("camera", vec![1, 2]), ("audio", vec![2])] {
+        assert_eq!(put_members(&r, lane, &ids).await, StatusCode::OK);
+    }
+    let lanes = |body: &str| serde_json::from_str::<Value>(body).unwrap()["lanes"].clone();
+    let (status, body) = as_user(&r, "1", "/talkback/member/lanes").await;
+    assert_eq!((status, lanes(&body)), (StatusCode::OK, json!([{"id": "production", "name": "Production"}, {"id": "camera", "name": "Camera"}])));
+    assert_eq!(lanes(&as_user(&r, "3", "/talkback/member/lanes").await.1), json!([]), "a person in no lane sees nothing");
+    assert_eq!(call(&r, Method::GET, "/talkback/member/lanes", BOOTH, &[], None).await.0, StatusCode::UNAUTHORIZED);
+
+    let theirs = as_user(&r, "1", "/talkback/member/stream?lane=audio").await;
+    let nowhere = as_user(&r, "1", "/talkback/member/stream?lane=nowhere").await;
+    assert_eq!((theirs.0, &theirs), (StatusCode::NOT_FOUND, &nowhere), "a lane they are not in reads exactly as one that does not exist");
+    assert_eq!(as_user(&r, "3", "/talkback/member/stream").await, nowhere, "and no lane named gives a person in none nothing");
+
+    let addr = serve_routes(&r).await;
+    let mut camera = Viewer::member(addr, 1, "camera").await;
+    camera.through("speakers").await;
+    r.service.on(3).say("Production only.");
+    r.service.on(4).say("Camera only.");
+    assert_eq!(camera.through("line").await.pop().unwrap()["text"], json!("Camera only."), "no other lane's text");
+    assert!(r.module.panel_prefixes().contains(&"/talkback/member"), "never on the plain-HTTP viewer port");
+
+    r.board.refuse.lock().unwrap().push("talkback.manage");
+    assert_eq!(put_members(&r, "audio", &[1]).await, StatusCode::FORBIDDEN);
+    assert_eq!(r.send(Method::GET, &format!("{A}/people"), None).await.0, StatusCode::FORBIDDEN);
+    r.board.refuse.lock().unwrap().clear();
+    assert_eq!(r.send(Method::GET, &format!("{A}/people"), None).await.1["people"][0], json!({"id": 1, "name": "Dana"}));
+    assert_eq!(put_members(&r, "nowhere", &[1]).await, StatusCode::NOT_FOUND);
+    for bad in [json!({}), json!({"members": ["1"]}), json!({"members": [0]})] {
+        assert_eq!(r.send(Method::PUT, &format!("{A}/lanes/audio/members"), Some(bad)).await.0, StatusCode::BAD_REQUEST);
+    }
+    let state = r.send(Method::GET, A, None).await.1;
+    assert_eq!(state["talk_lanes"][1]["members"], json!([1, 2]));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_is_removed_stops_reading_at_once() {
+    let r = three_lanes().await;
+    for lane in ["production", "camera"] {
+        assert_eq!(put_members(&r, lane, &[1, 2]).await, StatusCode::OK);
+    }
+    let addr = serve_routes(&r).await;
+    let open = |user, lane| async move {
+        let mut v = Viewer::member(addr, user, lane).await;
+        assert_eq!(v.status, 200);
+        v.through("speakers").await;
+        v
+    };
+    let began = std::time::Instant::now();
+
+    // taken off the lane
+    let (mut off, mut stays) = (open(1, "production").await, open(2, "production").await);
+    assert_eq!(put_members(&r, "production", &[2]).await, StatusCode::OK);
+    assert!(off.next().await.is_none(), "the stream ends");
+    r.service.on(3).say("Still here.");
+    assert_eq!(stays.through("line").await.pop().unwrap()["text"], json!("Still here."), "the others stay");
+
+    // the account is removed or turned off: every sign-in ends
+    let mut gone = open(1, "camera").await;
+    r.board.off.lock().unwrap().push(1);
+    r.host.announce(relay_core::caps::USER_SIGNED_OUT, "1");
+    assert!(gone.next().await.is_none());
+    assert_eq!(Viewer::member(addr, 1, "camera").await.status, 401);
+
+    // an account that may no longer read, noticed when anything about members changes
+    let mut barred = open(2, "camera").await;
+    r.board.off.lock().unwrap().push(2);
+    assert_eq!(put_members(&r, "audio", &[3]).await, StatusCode::OK);
+    assert!(barred.next().await.is_none());
+    r.board.off.lock().unwrap().clear();
+
+    // the lane is removed, and a new lane with its id starts with nobody
+    let mut dropped = open(2, "camera").await;
+    let keep = json!({"lanes": [lane_entry("production", "Production", 3)]});
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(keep)).await.0, StatusCode::OK);
+    assert!(dropped.next().await.is_none());
+    let again = json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("camera", "Camera", 4)]});
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(again)).await.0, StatusCode::OK);
+    assert_eq!(Viewer::member(addr, 2, "camera").await.status, 404);
+    assert_eq!(r.all().members()["production"], [2].into(), "saving the lanes keeps their members");
+
+    // switching the module off
+    let mut last = open(2, "production").await;
+    r.module.stop().await;
+    assert!(last.next().await.is_none());
+    assert!(began.elapsed() < std::time::Duration::from_secs(4), "all at once, not at the next look or heartbeat");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_lane_has_its_own_guest_pin() {
+    let r = three_lanes().await;
+    assert_eq!(lane_pin(&r, "production", PIN).await, StatusCode::OK);
+    assert_eq!(lane_pin(&r, "camera", "135791").await, StatusCode::OK);
+    assert_eq!(lane_pin(&r, "nowhere", PIN).await, StatusCode::NOT_FOUND);
+    let addr = serve_stream(Arc::clone(&r.module)).await;
+    let lanes = |r_body: String| serde_json::from_str::<Value>(&r_body).unwrap()["lanes"].clone();
+
+    let first = Feed { addr, cookie: pass(&r).await };
+    let (_, _, body) = call(&r, Method::GET, "/talkback/api/lanes", BOOTH, &[("cookie", first.cookie)], None).await;
+    assert_eq!(lanes(body), json!([{"id": "production", "name": "Production"}]), "only the lane the PIN is for");
+    for lane in ["camera", "audio", "nowhere"] {
+        let mut v = Viewer::open(first, &format!("&lane={lane}"), None).await;
+        assert_eq!(v.status, 404, "{lane}");
+        assert_eq!(v.until("}").await.unwrap(), r#"{"detail":"There is no such talkback lane.""#, "{lane} says nothing of itself");
+    }
+
+    // a second PIN adds its lane
+    let (status, headers, _) = call(&r, Method::POST, "/talkback/api/unlock", BOOTH, &[("cookie", first.cookie)], Some(json!({"pin": "135791"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie: &'static str = Box::leak(headers["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned().into_boxed_str());
+    let both = Feed { addr, cookie };
+    let (_, _, body) = call(&r, Method::GET, "/talkback/api/lanes", BOOTH, &[("cookie", cookie)], None).await;
+    assert_eq!(lanes(body), json!([{"id": "production", "name": "Production"}, {"id": "camera", "name": "Camera"}]));
+
+    // changing one lane's PIN drops that lane and no other
+    let (mut production, mut camera) = (Viewer::open(both, "&lane=production", None).await, Viewer::open(both, "&lane=camera", None).await);
+    production.through("speakers").await;
+    camera.through("speakers").await;
+    assert_eq!(lane_pin(&r, "camera", "").await, StatusCode::OK);
+    assert!(camera.next().await.is_none());
+    r.service.on(3).say("Production goes on.");
+    assert_eq!(production.through("line").await.pop().unwrap()["text"], json!("Production goes on."));
+    assert_eq!(Viewer::open(both, "&lane=camera", None).await.status, 404);
+    let state = r.send(Method::GET, A, None).await.1;
+    assert_eq!((state["talk_lanes"][0]["pin_set"].clone(), state["talk_lanes"][1]["pin_set"].clone()), (json!(true), json!(false)));
+    r.module.stop().await;
+}
+
+#[tokio::test]
+async fn the_one_pin_of_before_becomes_every_lane_s_pin() {
+    let r = rig();
+    let hash = relay_module_talkback::access::hash_pin(PIN).unwrap();
+    r.settings(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("camera", "Camera", 4)], "pin_hash": hash}));
+    r.start_module().await;
+    let saved = r.store.read("talkback").unwrap();
+    assert_eq!(saved.get("pin_hash"), None, "the old key is gone");
+    assert_eq!(r.all().lane_pins(), [("camera".to_owned(), hash.clone()), ("production".to_owned(), hash)].into());
+    let (_, headers, _) = unlock(&r, BOOTH, PIN).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let (_, _, body) = call(&r, Method::GET, "/talkback/api/lanes", BOOTH, &[("cookie", cookie)], None).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["lanes"].as_array().unwrap().len(), 2, "whoever had it still reads what they read");
+
+    // a lane added later has no PIN until one is set
+    let three = json!({"lanes": THREE.map(|(id, name, bus)| lane_entry(id, name, bus))});
+    assert_eq!(r.send(Method::PUT, &format!("{A}/settings"), Some(three)).await.0, StatusCode::OK);
+    assert!(!r.all().lane_pins().contains_key("audio"));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renaming_a_saved_person_renames_them_on_every_lane() {
+    let r = three_lanes().await;
+    let now = secs();
+    for (lane, bus) in [("production", 3), ("camera", 4)] {
+        r.service.on(bus).turn("speaker_0", 0.9, now - 5.0, now + 5.0);
+        r.service.on(bus).say("Standing by.");
+        let (status, _) = r.send(Method::PUT, &format!("{A}/lanes/{lane}/speakers/speaker_0"), Some(json!({"name": "Dana"}))).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, roster) = r.send(Method::PUT, &format!("{A}/roster/dana"), Some(json!({"name": "Dana R"}))).await;
+    assert_eq!((status, roster["people"].clone()), (StatusCode::OK, json!([{"name": "Dana R", "print": false}])));
+    for lane in ["production", "camera"] {
+        let lane = r.all().lane(lane).unwrap();
+        assert_eq!(lane.speakers(), [json!({"id": "speaker_0", "name": "Dana R"})]);
+        assert_eq!(lane.recent(1)[0]["name"], json!("Dana R"), "the lines already said too");
+    }
+    assert_eq!(r.send(Method::PUT, &format!("{A}/roster/nobody"), Some(json!({"name": "x"}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/roster/Dana%20R"), Some(json!({"name": "  "}))).await.0, StatusCode::BAD_REQUEST);
+    r.module.stop().await;
 }

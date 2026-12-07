@@ -153,7 +153,7 @@ with Live() as relay:
             "open_sound_meter.view": "viewer", "open_sound_meter.manage": "admin",
             "dante.view": "viewer", "dante.control": "operator", "dante.manage": "admin",
             "signalmap.view": "viewer", "signalmap.manage": "admin",
-            "talkback.view": "operator", "talkback.control": "operator", "talkback.manage": "admin",
+            "talkback.read": "member", "talkback.view": "operator", "talkback.control": "operator", "talkback.manage": "admin",
             "prodmesh_rta.view": "viewer", "prodmesh_rta.manage": "admin",
             "parent_paging.view": "viewer", "parent_paging.control": "operator", "parent_paging.manage": "admin",
             "crew.use": "member", "crew.view": "viewer", "crew.manage": "admin", "crew.page": "operator", "crew.chat": "member", "crew.checkin": "member", "crew.checklist": "member", "crew.checklist_edit": "operator", "crew.resources": "member", "crew.resources_edit": "operator", "crew.moderate": "operator", "crew.activity": "operator", "crew.nosound": "member",

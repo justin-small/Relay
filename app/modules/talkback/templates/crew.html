@@ -1,0 +1,19 @@
+{# The Talkback tab of the crew page (#843): the lanes this member is on. Filled in by viewer.js; every word from the server is set as text. #}
+<div id="tbv" class="tbv-tab" data-lanes="/talkback/member/lanes" data-stream="/talkback/member/stream?" data-tab="talkback">
+  <p class="note" id="tbvNone" hidden>You are not on any talkback lane. Ask an admin to add you.</p>
+  <div id="tbvRead" hidden>
+    <header>
+      <select id="tbvLane" aria-label="Talkback lane" hidden></select>
+      <span class="note" id="tbvState" role="status"></span>
+      <span class="grow"></span>
+      <button type="button" id="tbvSmaller" aria-label="Smaller text">A&minus;</button>
+      <button type="button" id="tbvBigger" aria-label="Bigger text">A+</button>
+    </header>
+    <div id="tbvScroll" tabindex="0" role="region" aria-label="Talkback text">
+      <ol id="tbvLines"></ol>
+      <p id="tbvPartial" aria-hidden="true"></p>
+    </div>
+    <button type="button" class="primary" id="tbvJump" hidden>Jump to live</button>
+    <div class="tbv-hidden" id="tbvSay" role="log" aria-live="polite"></div>
+  </div>
+</div>

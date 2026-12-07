@@ -5,6 +5,8 @@
 //! named "Talkback", with the same values, and cleaning writes the list back (see `Service::migrate`) so the old keys are really gone.
 //! Cleaning what is already clean changes nothing, for any input.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use relay_core::languages;
 use serde_json::{json, Value};
 
@@ -21,6 +23,8 @@ const MAX_ID: usize = 32;
 pub const MAX_MINUTES: i64 = 240;
 /// How early a lane starts before a service when the operator has not said.
 pub const DEFAULT_LEAD_MIN: i64 = 15;
+/// The most members one lane may have.
+pub const MAX_MEMBERS: usize = 500;
 /// The id and name the single lane of an older config gets.
 pub const FIRST_ID: &str = "talkback";
 pub const FIRST_NAME: &str = "Talkback";
@@ -163,9 +167,34 @@ fn fresh_id(taken: &[LaneSettings], index: usize) -> String {
     }
 }
 
-/// The hash of the reading PIN (#97), when one is set. Without it the page at `/talkback` and the stream are off. (#95's `feed` switch is gone: it is dropped.)
-pub fn pin_hash(raw: &Value) -> Option<&str> {
+/// The one reading PIN of a config from before #843.
+fn old_pin(raw: &Value) -> Option<&str> {
     raw.get("pin_hash").and_then(Value::as_str).filter(|h| access::is_hash(h))
+}
+
+/// Each lane's guest PIN hash (#843). Saved as one string of JSON (`{"<lane id>": "<hash>"}`), so it is sealed on disk and kept from the admin browser like
+/// any secret. A config from before #843 had one PIN for everything: with no `lane_pins` it becomes the PIN of every lane it had.
+pub fn lane_pins(raw: &Value) -> BTreeMap<String, String> {
+    let ids = lanes(raw).into_iter().map(|l| l.id);
+    match raw.get("lane_pins") {
+        Some(saved) => {
+            let saved: BTreeMap<String, Value> = saved.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+            ids.filter_map(|id| saved.get(&id).and_then(Value::as_str).filter(|h| access::is_hash(h)).map(str::to_owned).map(|h| (id, h))).collect()
+        }
+        None => old_pin(raw).map_or_default(|hash| ids.map(|id| (id, hash.to_owned())).collect()),
+    }
+}
+
+/// Who is on each lane (#843): `{"<lane id>": [account id]}`. A lane that is gone is dropped with its members.
+pub fn members(raw: &Value) -> BTreeMap<String, BTreeSet<i64>> {
+    let saved = raw.get("members").and_then(Value::as_object);
+    lanes(raw)
+        .into_iter()
+        .filter_map(|l| {
+            let ids: BTreeSet<i64> = saved?.get(&l.id)?.as_array()?.iter().filter_map(Value::as_i64).filter(|id| *id > 0).take(MAX_MEMBERS).collect();
+            (!ids.is_empty()).then_some((l.id, ids))
+        })
+        .collect()
 }
 
 /// Whether the operator has voice matching on (#96): suggesting a saved name for a new speaker by the sound of their voice. Off unless they said so; a voice
@@ -176,8 +205,13 @@ pub fn fingerprint_on(raw: &Value) -> bool {
 
 pub fn clean_settings(raw: &Value) -> Value {
     let mut out = json!({"lanes": lanes(raw).iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
-    if let Some(hash) = pin_hash(raw) {
-        out["pin_hash"] = json!(hash);
+    let pins = lane_pins(raw);
+    if !pins.is_empty() {
+        out["lane_pins"] = json!(json!(pins).to_string());
+    }
+    let members = members(raw);
+    if !members.is_empty() {
+        out["members"] = json!(members);
     }
     if fingerprint_on(raw) {
         out["fingerprint"] = json!(true);

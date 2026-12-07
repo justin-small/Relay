@@ -406,6 +406,35 @@ try:
             check("Sign out signs out", page.locator("input[type=password]").count() > 0, page.url)
             octx.close()
 
+        # A server of its own: the crew module's polling on top of the walks above runs into the panel's request limit.
+        with section("talkback: a member's lanes on the crew page (#843)"), \
+                Live(config={"modules": {"talkback": {"enabled": True}, "crew": {"enabled": True}}}) as crew:
+            boss = crew.owner()
+            lane = boss.get("/api/admin/talkback").json()["talk_lanes"][0]["id"]
+            member = crew.user("member")
+            who = member.get("/api/admin/me").json()["user"]["id"]
+            tctx = browser_context(browser, viewport={"width": 375, "height": 812})
+            tctx.add_cookies([{"name": c.name, "value": c.value, "url": crew.admin_url} for c in member.cookies.jar])
+            page = tctx.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("**/talkback/member/stream*", lambda route: route.fulfill(
+                status=200, content_type="text/event-stream", body="retry: 60000\n\n" + body))
+            page.goto(crew.admin_url + "/crew#talkback", wait_until="load")
+            page.wait_for_selector("#tbvNone:not([hidden])")
+            check("someone on no lane is told so and sees no text", "Camera" not in page.inner_text("#tbv"))
+            eq("added to a lane", boss.put(f"/api/admin/talkback/lanes/{lane}/members", json={"members": [who]}).status_code, 200)
+            page.reload(wait_until="load")
+            page.wait_for_selector("#tbvLines li >> nth=39")
+            eq("their lane's text is read", page.inner_text("#tbvLines li >> nth=0 >> .tbv-who"), "Dana:")
+            check("no sideways scroll", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
+            eq("only the Talkback tab is marked current", page.evaluate(
+                "() => [...document.querySelectorAll('[role=tab][aria-selected=true]')].map(t => t.innerText.trim())"), ["Talkback"])
+            page.click("[role=tab]:not([data-tab=talkback]) >> nth=0")
+            page.wait_for_function("() => !document.querySelector('#tbvLines li')")
+            eq("no script error", errors, [])
+            tctx.close()
+
         browser.close()
 finally:
     relay.stop()

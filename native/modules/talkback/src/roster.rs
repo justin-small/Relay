@@ -200,6 +200,36 @@ impl Roster {
         self.last.get(&input.to_string()).cloned().unwrap_or_default()
     }
 
+    /// Call a saved person something else, keeping their voice print and putting the new name in every last mapping. A `to` that is somebody else already
+    /// saved makes the two one person, in that spelling, with that person's print if they have one. The name as kept, or `None` when nobody is saved as
+    /// `from` or `to` is nothing once cleaned. Saves.
+    pub fn rename(&mut self, from: &str, to: &str) -> Option<String> {
+        let to = clean_name(to);
+        let mine = self.people.iter().position(|p| same_name(&p.name, from))?;
+        if to.is_empty() {
+            return None;
+        }
+        let other = self.people.iter().position(|p| same_name(&p.name, &to)).filter(|i| *i != mine);
+        let kept = if let Some(other) = other {
+            let print = self.people[mine].print.take();
+            let there = &mut self.people[other];
+            there.print = there.print.take().or(print);
+            let kept = there.name.clone();
+            self.people.remove(mine);
+            kept
+        } else {
+            self.people[mine].name.clone_from(&to);
+            to
+        };
+        for (_, name) in self.last.values_mut().flatten() {
+            if same_name(name, from) {
+                name.clone_from(&kept);
+            }
+        }
+        self.save();
+        Some(kept)
+    }
+
     /// Take a person out: the name, the print and the name in every last mapping. Whether there was such a person. Saves.
     pub fn forget(&mut self, name: &str) -> bool {
         let before = self.people.len();

@@ -21,7 +21,7 @@ use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLin
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
-use crate::access::Access;
+use crate::access::{self, Access};
 use crate::follow::Follower;
 use crate::heard::{Heard, Tape};
 use crate::ring::{Catchup, Ring};
@@ -556,6 +556,35 @@ impl Lane {
         changed
     }
 
+    /// Everyone here called `from` is now called `to`: their lines too, and viewers are told.
+    fn recall(&self, from: &str, to: &str) {
+        let (roster, changed) = {
+            let mut st = self.lock();
+            let st = &mut *st;
+            let ids = st.speakers.called(from);
+            for id in &ids {
+                if st.speakers.rename(id, to).is_ok() {
+                    st.lines.amend(|l| {
+                        let mine = l["speaker"] == json!(id);
+                        if mine {
+                            l["name"] = json!(to);
+                        }
+                        mine
+                    });
+                }
+            }
+            for (suggested, _) in st.suggestions.values_mut() {
+                if relay_core::text::same_name(suggested, from) {
+                    to.clone_into(suggested);
+                }
+            }
+            (st.speakers.view(), !ids.is_empty())
+        };
+        if changed {
+            self.shared.tell(&self.speakers_event(roster, None));
+        }
+    }
+
     /// `{"type": "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}}`: who is speaking now and what they are called. Sent when a speaker
     /// first speaks, is renamed or is merged into another, so a viewer can relabel the lines it already has.
     fn speakers_event(&self, roster: Vec<Value>, merged: Option<(&str, &str)>) -> Value {
@@ -877,7 +906,10 @@ impl Lane {
         // Never the roster's lock first: a rename takes the lane's, then the roster's.
         let input = self.lock().lane;
         let has_last = !self.shared.roster().last(input).is_empty();
-        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "speakers": self.speakers(), "suggestions": self.suggestions(), "has_last": has_last, "schedule": self.shared.follower.view(&self.id)})
+        let saved = self.shared.host.settings(KEY).unwrap_or_default();
+        let members = settings::members(&saved).remove(&self.id).unwrap_or_default();
+        let pin_set = settings::lane_pins(&saved).contains_key(&self.id);
+        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "speakers": self.speakers(), "suggestions": self.suggestions(), "has_last": has_last, "schedule": self.shared.follower.view(&self.id), "members": members, "pin_set": pin_set})
     }
 
     pub fn health(&self) -> Health {
@@ -927,6 +959,8 @@ pub struct Service {
     pub access: Access,
     pub(crate) shared: Arc<Shared>,
     lanes: Mutex<Vec<Arc<Lane>>>,
+    /// One read and write of the settings at a time, so a change of members or PIN is never undone by another save.
+    writes: Mutex<()>,
 }
 
 fn rank(s: HealthState) -> u8 {
@@ -966,7 +1000,7 @@ impl Service {
             fingerprint: AtomicBool::new(false),
             model: Mutex::new(Slot::Unread),
         });
-        Arc::new(Self { access: Access::default(), shared, lanes: Mutex::new(Vec::new()) })
+        Arc::new(Self { access: Access::default(), shared, lanes: Mutex::new(Vec::new()), writes: Mutex::new(()) })
     }
 
     fn cap(&self) -> Option<Arc<TranscriptionCap>> {
@@ -1048,8 +1082,19 @@ impl Service {
         }
     }
 
-    pub fn bind(&self) {
+    pub fn bind(self: &Arc<Self>) {
         self.migrate();
+        // Someone signed out everywhere, was turned off or was removed: their open streams stop at once.
+        let me = Arc::downgrade(self);
+        self.shared.host.listen(
+            KEY,
+            relay_core::caps::USER_SIGNED_OUT,
+            Arc::new(move |id: &str| {
+                if let (Some(me), Ok(id)) = (me.upgrade(), id.parse::<i64>()) {
+                    me.access.signed_out(id);
+                }
+            }),
+        );
         self.shared.fingerprint.store(self.fingerprint_enabled(), Ordering::SeqCst);
         self.shared.bound.store(true, Ordering::SeqCst);
     }
@@ -1063,14 +1108,14 @@ impl Service {
     /// Turn voice matching on or off. Turning it off drops all audio and suggestions at once and stops every comparison; the prints already saved stay on disk
     /// (until forgotten) but are not used. Whether it was saved.
     pub fn set_fingerprint(&self, on: bool) -> bool {
-        let host = &self.shared.host;
-        let mut value = settings::clean_settings(&host.settings(KEY).unwrap_or_default());
-        if on {
-            value["fingerprint"] = json!(true);
-        } else if let Some(o) = value.as_object_mut() {
-            o.remove("fingerprint");
-        }
-        if host.replace_settings(KEY, &value).is_err() {
+        let saved = self.edit(|value| {
+            if on {
+                value["fingerprint"] = json!(true);
+            } else if let Some(o) = value.as_object_mut() {
+                o.remove("fingerprint");
+            }
+        });
+        if !saved {
             return false;
         }
         self.shared.fingerprint.store(on, Ordering::SeqCst);
@@ -1138,26 +1183,77 @@ impl Service {
         self.shared.bound.store(false, Ordering::SeqCst);
     }
 
-    // -- who may read (#97) ---------------------------------------------------------------------------------------
-    /// The hash of the reading PIN, while one is set.
-    pub fn pin_hash(&self) -> Option<String> {
-        self.shared.host.settings(KEY).and_then(|s| settings::pin_hash(&s).map(str::to_owned))
-    }
-
-    /// Set the reading PIN's hash, or take the PIN away with `None`. Everyone reading is dropped either way. Whether it was saved.
-    pub fn set_pin_hash(&self, hash: Option<&str>) -> bool {
+    // -- who may read (#97, #843) ---------------------------------------------------------------------------------
+    /// Change the saved settings: `change` is given them cleaned, and what it leaves is cleaned again and saved. Whether it was saved.
+    fn edit(&self, change: impl FnOnce(&mut Value)) -> bool {
+        let _one = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let host = &self.shared.host;
         let mut value = settings::clean_settings(&host.settings(KEY).unwrap_or_default());
-        if let Some(h) = hash {
-            value["pin_hash"] = json!(h);
-        } else if let Some(o) = value.as_object_mut() {
-            o.remove("pin_hash");
-        }
-        let saved = host.replace_settings(KEY, &value).is_ok();
+        change(&mut value);
+        host.replace_settings(KEY, &settings::clean_settings(&value)).is_ok()
+    }
+
+    /// Each lane's guest PIN hash.
+    pub fn lane_pins(&self) -> BTreeMap<String, String> {
+        self.shared.host.settings(KEY).map_or_default(|s| settings::lane_pins(&s))
+    }
+
+    /// The members of each lane.
+    pub fn members(&self) -> BTreeMap<String, BTreeSet<i64>> {
+        self.shared.host.settings(KEY).map_or_default(|s| settings::members(&s))
+    }
+
+    /// The lanes account `user` is a member of, in their order.
+    pub fn lanes_of(&self, user: i64) -> Vec<Arc<Lane>> {
+        let all = self.lanes();
+        let ids: Vec<String> = all.iter().map(|l| l.id.clone()).collect();
+        let mine = access::lanes_for(&self.members(), &ids, user);
+        all.into_iter().filter(|l| mine.contains(&l.id)).collect()
+    }
+
+    /// Set the guest PIN's hash for `lane` (for every lane with `None`), or take it away with a `hash` of `None`. Guests lose the lanes whose PIN changed.
+    /// Whether it was saved.
+    pub fn set_pin_hash(&self, lane: Option<&str>, hash: Option<&str>) -> bool {
+        let ids: Vec<String> = self.entries().into_iter().map(|l| l.id).filter(|id| lane.is_none_or(|only| only == id)).collect();
+        let saved = self.edit(|value| {
+            let mut pins = settings::lane_pins(value);
+            for id in &ids {
+                match hash {
+                    Some(h) => pins.insert(id.clone(), h.to_owned()),
+                    None => pins.remove(id),
+                };
+            }
+            value["lane_pins"] = json!(json!(pins).to_string());
+        });
         if saved {
-            self.access.revoke_all();
+            for id in &ids {
+                self.access.revoke_lane(id);
+            }
         }
         saved
+    }
+
+    /// Set who is on `lane`. Whoever was taken off stops being sent its text at once. Whether it was saved.
+    pub fn set_members(&self, lane: &str, ids: &BTreeSet<i64>) -> bool {
+        let saved = self.edit(|value| {
+            let mut all = settings::members(value);
+            all.insert(lane.to_owned(), ids.clone());
+            value["members"] = json!(all);
+        });
+        if saved {
+            self.access.members_changed();
+        }
+        saved
+    }
+
+    /// Rename a saved person everywhere: the roster (with their voice print) and every speaker on every lane who is called that. A new name that is already
+    /// saved means they are one person. The name as kept, or `None` when nobody is saved by the old one.
+    pub fn rename_person(&self, name: &str, to: &str) -> Option<String> {
+        let kept = self.shared.roster().rename(name, to)?;
+        for lane in self.lanes() {
+            lane.recall(name, &kept);
+        }
+        Some(kept)
     }
 
     // -- listeners ------------------------------------------------------------------------------------------------
@@ -1223,17 +1319,12 @@ impl Service {
     /// restarted (the new session opens before the old one closes); lanes that were taken out are stopped. If a lane cannot run on its new settings the old
     /// settings are put back, the lanes already restarted go back to them, and nothing that was running has stopped.
     pub async fn change_settings(self: &Arc<Self>, new: &[LaneSettings]) -> Result<(), ChangeRefused> {
-        let host = &self.shared.host;
-        let before = host.settings(KEY);
+        let before = self.shared.host.settings(KEY).unwrap_or_default();
         let old = self.shared.entries();
-        let mut value = json!({"lanes": new.iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
-        if let Some(hash) = before.as_ref().and_then(settings::pin_hash) {
-            value["pin_hash"] = json!(hash);
-        }
-        if before.as_ref().is_some_and(settings::fingerprint_on) {
-            value["fingerprint"] = json!(true);
-        }
-        if host.replace_settings(KEY, &value).is_err() {
+        let listed = |list: &[LaneSettings]| json!(list.iter().map(LaneSettings::to_value).collect::<Vec<_>>());
+        // The lanes this change takes out.
+        let gone: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
+        if !self.edit(|value| value["lanes"] = listed(new)) {
             return Err(ChangeRefused::NotSaved);
         }
         let mut restarted: Vec<Arc<Lane>> = Vec::new();
@@ -1246,7 +1337,16 @@ impl Service {
             match lane.restart().await {
                 Ok(_) => restarted.push(lane),
                 Err(refused) => {
-                    if host.replace_settings(KEY, &before.unwrap_or_else(|| json!({}))).is_err() {
+                    // The old lanes again. Members and PINs stay as they are now, and a lane the change had taken out gets its own back.
+                    let put_back = self.edit(|value| {
+                        let (mut members, mut pins) = (settings::members(value), settings::lane_pins(value));
+                        members.extend(settings::members(&before).into_iter().filter(|(id, _)| gone.contains(id)));
+                        pins.extend(settings::lane_pins(&before).into_iter().filter(|(id, _)| gone.contains(id)));
+                        value["lanes"] = listed(&old);
+                        value["members"] = json!(members);
+                        value["lane_pins"] = json!(json!(pins).to_string());
+                    });
+                    if !put_back {
                         tracing::error!("talkback: the settings that could not run could not be put back");
                     }
                     for done in restarted {
@@ -1259,6 +1359,11 @@ impl Service {
             }
         }
         self.reap().await;
+        // A lane that is gone takes its readers with it: its id may be given to another one later.
+        for id in &gone {
+            self.access.revoke_lane(id);
+        }
+        self.access.members_changed();
         Ok(())
     }
 
@@ -1343,7 +1448,7 @@ impl Service {
             "roster": self.roster_view(),
             "totals": self.totals(),
             "limits": self.limits(),
-            "pin_set": self.pin_hash().is_some(),
+            "pin_set": !self.lane_pins().is_empty(),
             "now": now(),
         })
     }
