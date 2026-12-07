@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use relay_core::{Config, Net, UdpOptions};
@@ -14,7 +15,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 fn net(network: serde_json::Value, classes: &[(&str, Policy)]) -> (Net, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("relay-netsock-{}-{}", std::process::id(), classes.len() + network.to_string().len()));
+    // a folder for each call: `cargo test` runs these on threads of one process
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("relay-netsock-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.json");
     std::fs::write(&path, json!({ "network": network }).to_string()).unwrap();
