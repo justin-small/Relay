@@ -265,7 +265,7 @@ async fn a_forwarded_address_counts_only_from_a_loopback_peer() {
             s.send(
                 Method::POST,
                 "/admin/login",
-                &[("x-forwarded-for", "7.7.7.7")],
+                &[("x-forwarded-for", "6.6.6.6, 7.7.7.7")],
                 Some(("application/x-www-form-urlencoded", format!("username=boss&password={}", secret("wrong")))),
                 peer,
             )
@@ -279,7 +279,7 @@ async fn a_forwarded_address_counts_only_from_a_loopback_peer() {
     for _ in 0..5 {
         fail("127.0.0.1:1").await; // a loopback peer (the reverse proxy) speaks for the client
     }
-    assert!(s.acc.locked("7.7.7.7").is_some());
+    assert!(s.acc.locked("7.7.7.7").is_some() && s.acc.locked("6.6.6.6").is_none(), "the proxy's address, not the one the client wrote");
 }
 
 #[tokio::test]

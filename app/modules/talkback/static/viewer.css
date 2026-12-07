@@ -18,7 +18,7 @@ body.tbv-page{margin:0;background:var(--bg);color:var(--fg);font:var(--fs-base)/
 #tbvScroll{flex:1;min-height:0;overflow-y:auto;padding:var(--sp-3) var(--sp-4)}
 #tbvLines{list-style:none;margin:0;padding:0}
 #tbvLines li,#tbvPartial{margin:0 0 var(--sp-3);font-size:var(--tbv-size);line-height:1.35;overflow-wrap:anywhere}
-#tbvPartial{color:var(--muted)}
+#tbvPartial,#tbvLines .tbv-missed{color:var(--muted)}
 .tbv-who{font-weight:700;margin-right:.4em}
 .tbv-who:empty{display:none}
 .spk-0{color:var(--spk-0)}.spk-1{color:var(--spk-1)}.spk-2{color:var(--spk-2)}.spk-3{color:var(--spk-3)}

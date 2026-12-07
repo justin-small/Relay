@@ -521,3 +521,14 @@ quickcheck! {
         got <= (to - from) * 16_000.0 + 40.0
     }
 }
+
+quickcheck! {
+    /// Whatever a client writes in `X-Forwarded-For`, the address a proxy on this computer adds after it is the one counted (#880).
+    fn what_a_client_wrote_before_the_proxys_address_never_counts(written: String, proxy_saw: std::net::IpAddr) -> bool {
+        let written: String = written.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect();
+        let mut headers = axum::http::HeaderMap::new();
+        let Ok(value) = axum::http::HeaderValue::from_str(&format!("{written}, {proxy_saw}")) else { return false };
+        headers.insert("x-forwarded-for", value);
+        relay_core::access::client_ip(std::net::IpAddr::from([127, 0, 0, 1]), &headers) == proxy_saw
+    }
+}

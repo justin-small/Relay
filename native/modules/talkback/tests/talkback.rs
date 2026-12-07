@@ -374,7 +374,8 @@ async fn talkback_text_arrives_and_is_told_to_others() {
     r.service.last().say("   ");
     assert_eq!(r.engine().recent(50).len(), 1);
     assert_eq!(r.engine().status()["partial"], json!(""));
-    assert_eq!(heard.lock().unwrap().len(), before + 1, "only the delta is told");
+    let told: Vec<Value> = heard.lock().unwrap()[before..].iter().map(|e| json!([e["type"], e["text"]])).collect();
+    assert_eq!(told, [json!(["delta", "   "]), json!(["delta", ""])], "no line is told, and readers are told to take the words down");
 
     // the open line grows, and is cut at the end
     let s = r.service.last();
@@ -1181,8 +1182,17 @@ async fn wrong_pins_are_limited_for_each_address_and_altogether() {
     assert_eq!(unlock(&r, [10, 0, 0, 10], PIN).await.0, StatusCode::OK, "another address is not held up");
     let spoofed = call(&r, Method::POST, "/talkback/api/unlock", BOOTH, &[("x-forwarded-for", "10.9.9.9")], Some(json!({"pin": PIN}))).await;
     assert_eq!(spoofed.0, StatusCode::TOO_MANY_REQUESTS, "a device cannot name itself another");
+    // through the tunnel, what a client put in the header comes before the address the tunnel adds, and does not count
+    let through = |from: String, pin: &'static str| {
+        let r = &r;
+        async move { call(r, Method::POST, "/talkback/api/unlock", [127, 0, 0, 1], &[("x-forwarded-for", &from)], Some(json!({"pin": pin}))).await.0 }
+    };
+    for i in 0..5 {
+        assert_eq!(through(format!("203.0.113.{i}, 198.51.100.7"), "000000").await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(through("203.0.113.99, 198.51.100.7".to_owned(), PIN).await, StatusCode::TOO_MANY_REQUESTS, "a client cannot name itself another through a proxy");
     // behind a proxy on this computer, each client is counted for itself
-    for i in 0..25 {
+    for i in 0..20 {
         let from = format!("192.168.1.{i}");
         let status = call(&r, Method::POST, "/talkback/api/unlock", [127, 0, 0, 1], &[("x-forwarded-for", &from)], Some(json!({"pin": "000000"}))).await.0;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "try {i}");
@@ -2518,5 +2528,57 @@ async fn a_backend_that_hears_two_speakers_as_one_merges_them() {
     merge("speaker_0", "speaker_1"); // already one: nothing changes
     merge("speaker_9", "speaker_1"); // never heard: nothing changes
     assert_eq!(r.engine().recent(50)[0]["speaker"], json!("speaker_1"));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_or_restarting_a_lane_takes_down_the_half_said_words() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = Arc::clone(&heard);
+    let lines = r.host.using::<TalkbackLines>(TALKBACK_LINES).unwrap();
+    let _leave = (lines.subscribe)(Box::new(move |e| sink.lock().unwrap().push(e.clone())));
+    let last = || heard.lock().unwrap().last().map(|e| json!([e["type"], e["text"], e["lane_id"]])).unwrap();
+    let gone = json!(["delta", "", "talkback"]);
+    r.engine().start().await.unwrap();
+
+    (r.service.last().request_on_delta)("half a ");
+    r.engine().restart().await.unwrap();
+    assert_eq!((last(), r.engine().status()["partial"].clone()), (gone.clone(), json!("")), "restart");
+
+    (r.service.last().request_on_delta)("half a ");
+    r.engine().start().await.unwrap();
+    assert_eq!((last(), r.engine().status()["partial"].clone()), (gone.clone(), json!("")), "start over a running lane");
+
+    (r.service.last().request_on_delta)("half a ");
+    r.engine().stop().await;
+    assert_eq!((last(), r.engine().status()["partial"].clone()), (gone, json!("")), "stop");
+    let told = heard.lock().unwrap().len();
+    r.engine().stop().await;
+    assert_eq!(heard.lock().unwrap().len(), told, "with nothing half said there is nothing to take down");
+    r.module.stop().await;
+}
+
+#[tokio::test]
+async fn two_member_changes_made_at_once_both_stick() {
+    let r = rig();
+    r.start_module().await;
+    let one = |user: i64| format!("{A}/lanes/talkback/members/{user}");
+    let (a, b) = (one(1), one(2));
+    let (first, second) = tokio::join!(r.send(Method::PUT, &a, Some(json!({"on": true}))), r.send(Method::PUT, &b, Some(json!({"on": true}))));
+    assert_eq!((first.0, second.0), (StatusCode::OK, StatusCode::OK));
+    let members = || r.all().members().remove("talkback").unwrap_or_default().into_iter().collect::<Vec<_>>();
+    assert_eq!(members(), [1, 2], "neither undid the other");
+    assert_eq!(r.send(Method::PUT, &a, Some(json!({"on": false}))).await, (StatusCode::OK, json!({"members": [2]})));
+    assert_eq!(members(), [2]);
+    assert_eq!(r.send(Method::PUT, &a, Some(json!({}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(r.send(Method::PUT, &one(0), Some(json!({"on": true}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/lanes/nowhere/members/1"), Some(json!({"on": true}))).await.0, StatusCode::NOT_FOUND);
+    let full: Vec<i64> = (1..=i64::try_from(relay_module_talkback::settings::MAX_MEMBERS).unwrap()).collect();
+    assert_eq!(r.send(Method::PUT, &format!("{A}/lanes/talkback/members"), Some(json!({"members": full}))).await.0, StatusCode::OK);
+    assert_eq!(r.send(Method::PUT, &one(9999), Some(json!({"on": true}))).await.0, StatusCode::BAD_REQUEST, "a full lane takes no more");
+    assert_eq!(r.send(Method::PUT, &one(1), Some(json!({"on": true}))).await.0, StatusCode::OK, "someone already on it is not one more");
     r.module.stop().await;
 }

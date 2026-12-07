@@ -318,13 +318,15 @@ async fn an_old_client_with_no_host_may_pass_but_a_browser_page_cannot_name_itse
 #[tokio::test]
 async fn a_client_behind_the_tunnel_is_counted_by_its_own_address_not_the_tunnels() {
     let r = start(Limits { default: Rate::new(2, 60), ..limits() }).await;
-    // The peer here is loopback, as `cloudflared` is: the first X-Forwarded-For address is who is asking.
+    // The peer here is loopback, as `cloudflared` is: the last X-Forwarded-For address is who is asking.
     for who in ["203.0.113.7", "203.0.113.8"] {
         for _ in 0..2 {
             assert_eq!(send(r.addr, "GET", "/hello", &[("X-Forwarded-For", who)], &[]).await.status, 200, "{who}");
         }
         assert_eq!(send(r.addr, "GET", "/hello", &[("X-Forwarded-For", who)], &[]).await.status, 429, "{who} is over its own allowance");
     }
+    // What the client wrote before the address the proxy added does not give it a new allowance.
+    assert_eq!(send(r.addr, "GET", "/hello", &[("X-Forwarded-For", "198.51.100.1, 203.0.113.7")], &[]).await.status, 429);
     // A header that is not an address is not believed: the peer itself (already spent by the lines above? no, a fresh key) is counted.
     assert_eq!(send(r.addr, "GET", "/hello", &[("X-Forwarded-For", "not an address")], &[]).await.status, 200);
 }

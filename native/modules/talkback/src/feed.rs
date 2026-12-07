@@ -11,7 +11,7 @@
 //!   lines left the ring; `reset` when the server restarted, so the reader drops the ids it holds and takes what follows as the whole story).
 //! * `{"type": "line", "id", "seq", "ts", "from", "text", "lane_id", "lane_name", "speaker", "name", "confidence", "epoch"}` for each finished line. The frame
 //!   carries `id: <epoch>-<seq>`, which a browser sends back as `Last-Event-ID`. `speaker`, `name` and `confidence` are `null` until a turn labels the line.
-//! * `{"type": "delta", "text", ...}` while a line is being said: the words come first.
+//! * `{"type": "delta", "text", ...}` while a line is being said: the words come first. An empty `text` takes them down: the line will not be finished.
 //! * `{"type": "label", "id", "seq", "speaker", "name", "confidence", ...}` when a turn ends and says who spoke a line already sent.
 //! * `{"type": "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}}` after the catch-up and whenever a speaker first speaks, is renamed or
 //!   is merged into another: a reader relabels the lines it holds by speaker id.

@@ -69,19 +69,10 @@ fn set_if_absent(resp: &mut Response, name: &'static str, value: &str) {
     }
 }
 
-/// Who is asking: the connection's peer, or, from a loopback peer (the tunnel's `cloudflared`, a reverse proxy), the first address of
-/// `X-Forwarded-For`, which is how the accounts see it too. A client reaching Relay through the tunnel is one person each, not all
-/// `127.0.0.1`.
+/// Who is asking, as the limits count them ([`relay_core::access::client_ip`], which the accounts use too). A client reaching Relay through the
+/// tunnel is one person each, not all `127.0.0.1`.
 pub fn client_ip(peer: Option<IpAddr>, headers: &axum::http::HeaderMap) -> String {
-    let Some(peer) = peer else { return "unknown".to_owned() };
-    let loopback = peer.is_loopback() || matches!(peer, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()));
-    if loopback {
-        let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).map(str::trim);
-        if let Some(ip) = forwarded.and_then(|v| v.parse::<IpAddr>().ok()) {
-            return ip.to_string();
-        }
-    }
-    peer.to_string()
+    peer.map_or_else(|| "unknown".to_owned(), |p| relay_core::access::client_ip(p, headers).to_string())
 }
 
 fn is_upgrade(req: &Request) -> bool {

@@ -373,6 +373,24 @@ async fn lane_members(State(c): State<Ctx>, Path(id): Path<String>, req: Request
     Json(json!({"members": ids})).into_response()
 }
 
+/// Put one account on a lane or take it off (`{"on": true}`). The page uses this, not the whole list, which it may hold out of date (#878).
+async fn lane_member(State(c): State<Ctx>, Path((id, user)): Path<(String, i64)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
+    let Some(on) = payload.get("on").and_then(Value::as_bool).filter(|_| user > 0) else {
+        return error(StatusCode::BAD_REQUEST, "on is true or false, for an account id.", None);
+    };
+    let Some(ids) = c.service.set_member(&id, user, on) else {
+        return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
+    };
+    c.host.note(&parts, "talkback.members", "Changed who is on a talkback lane", &lane.name(), None).await;
+    Json(json!({"members": ids})).into_response()
+}
+
 /// What is wrong with a list of alerts an operator sent, if anything. A saved list is cleaned quietly; one being saved is not cut without saying so.
 fn alerts_problem(list: &[Value], lanes: &[String]) -> Option<String> {
     if list.len() > alerts::MAX_ALERTS {
@@ -472,6 +490,7 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/talkback/roster/{name}", control(delete(roster_forget).put(roster_rename)))
         .route("/api/admin/talkback/people", manage(get(people)))
         .route("/api/admin/talkback/lanes/{id}/members", manage(put(lane_members)))
+        .route("/api/admin/talkback/lanes/{id}/members/{user}", manage(put(lane_member)))
         .route("/api/admin/talkback/lanes/{id}/pin", manage(put(lane_pin)))
         .route("/api/admin/talkback/fingerprint", control(put(fingerprint_switch)))
         .route("/api/admin/talkback/pin", manage(put(pin_set)))

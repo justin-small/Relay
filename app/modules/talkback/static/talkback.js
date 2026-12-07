@@ -175,10 +175,8 @@
   }
   async function setMember(laneId, person, on) {
     showError('');
-    // from what the server has now, so an account that is turned off (and so not listed) keeps its place
-    const ids = (laneOf(laneId).members || []).filter(function (x) { return x !== person; });
-    if (on) ids.push(person);
-    try { await send('PUT', BASE + '/lanes/' + encodeURIComponent(laneId) + '/members', { members: ids }); } catch (e) { showError(e.message); }
+    // one account at a time: a list made from the last refresh would undo a tick that has not come back yet
+    try { await send('PUT', BASE + '/lanes/' + encodeURIComponent(laneId) + '/members/' + person, { on: on }); } catch (e) { showError(e.message); }
     last = '';
     await refresh();
   }

@@ -1089,8 +1089,9 @@ server draws no such page, so the template is unchanged for it and the recorded 
   inline handler has no hash.
 - An account locks after more failures (20) than an address (5), so a stranger cannot lock someone out with a few tries; the cost is
   that a determined one still can for ten minutes. The sign-in delay (750 ms a failure) already caps a guesser per address.
-- A request from a loopback peer (the tunnel, a proxy) is counted under the first `X-Forwarded-For` address, as the accounts do, so remote
-  viewers do not share one allowance as `127.0.0.1`.
+- A request from a loopback peer (the tunnel, a proxy) is counted under the last `X-Forwarded-For` address, as the accounts do, so remote
+  viewers do not share one allowance as `127.0.0.1`. The last one is what the proxy added; those before it are the client's own words
+  (`relay_core::access::client_ip`).
 - Rate limits are by address in the tower layer. The per-account counts live in `Lockout`, where the username is known; the layer cannot
   read a form body without buffering it.
 

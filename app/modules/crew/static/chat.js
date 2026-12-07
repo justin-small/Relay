@@ -74,13 +74,22 @@
     if (e.type === 'catchup') {
       unsay();
       if (e.reset) list.textContent = '';     // the server restarted: what follows is the whole story
+      if (e.lost > 0) {                       // lines that left the server's memory while we were not connected
+        const gap = document.createElement('li');
+        gap.className = 'chat-msg muted';
+        gap.textContent = e.lost === 1 ? '1 line was missed.' : e.lost + ' lines were missed.';
+        list.appendChild(gap);
+      }
     } else if (e.type === 'line' && !heard(e.id)) {
       unsay();
       const li = bubble('chat-msg', '', e.text);
       li.dataset.id = e.id; li.dataset.ts = e.ts;
       tag(li, e);
       list.appendChild(li);
-      while (list.children.length > KEEP) list.firstChild.remove();
+      // Counted in lines, so a note of missed ones is not pushed out by the lines that follow it.
+      while (list.querySelectorAll('[data-ts]').length > KEEP) list.firstChild.remove();
+    } else if (e.type === 'delta' && !e.text) {
+      unsay();                                // the line was dropped unfinished
     } else if (e.type === 'delta') {
       if (!partial) {
         partial = bubble('chat-msg muted', 'Talkback', '');
