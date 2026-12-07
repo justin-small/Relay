@@ -128,6 +128,7 @@ struct FakeSession {
     request_on_delta: relay_core::caps::OnText,
     request_on_final: relay_core::caps::OnText,
     request_on_turn: Option<relay_core::caps::OnTurn>,
+    request_on_merge: Option<relay_core::caps::OnMerge>,
     request_on_audio: Option<relay_core::caps::OnAudio>,
     backend: String,
     language: String,
@@ -238,6 +239,7 @@ impl Transcription for Service {
                 request_on_delta: request.on_delta,
                 request_on_final: request.on_final,
                 request_on_turn: request.on_turn,
+                request_on_merge: request.on_merge,
                 request_on_audio: request.on_audio,
                 backend: if request.backend.is_empty() { "scribe".to_owned() } else { request.backend },
                 language: if request.language.is_empty() { "ENGLISH".to_owned() } else { request.language },
@@ -2479,5 +2481,42 @@ async fn an_alerts_action_runs_once_in_a_while_and_is_written_down() {
     written.sort_by(|a, b| a.2.cmp(&b.2));
     assert_eq!(written[0], ("talkback.alert_action".to_owned(), "Keyword alert Flash on Production: Raised an alert.".to_owned(), "a".to_owned()));
     assert!(written.iter().all(|(_, s, _)| !s.contains("Stand by")), "the words said are not written down");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_line_is_labelled_though_its_words_came_back_after_it_was_said() {
+    // #876: a backend times a turn by when it was spoken, and the words of a short line all come back after that.
+    let (r, _) = feed_rig().await;
+    let s = r.service.last();
+    s.say("Ready.");
+    // Spoken after the first line was done (past the shortest span a line covers), and ended before any of its words arrived.
+    let spoke = secs() + 0.02;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await; // allow-sleep: the words must come back after the speech ended
+    s.say("Go.");
+    s.turn("speaker_0", 0.9, spoke, spoke + 0.02);
+    let kept = r.engine().recent(50);
+    assert_eq!((kept[0]["speaker"].clone(), kept[1]["speaker"].clone()), (Value::Null, json!("speaker_0")), "it is the line after the speech, not the one before: {kept:?}");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_that_hears_two_speakers_as_one_merges_them() {
+    let (r, addr) = feed_rig().await;
+    let s = r.service.last();
+    let now = secs();
+    s.turn("speaker_0", 0.9, now - 5.0, now + 5.0);
+    s.say("From the first voice.");
+    s.turn("speaker_1", 0.9, now + 6.0, now + 7.0);
+    let mut v = Viewer::open(addr, "", None).await;
+    v.through("speakers").await;
+    let merge = s.request_on_merge.as_ref().expect("the lane asked for merges");
+    merge("speaker_0", "speaker_1");
+    let told = v.through("speakers").await.pop().unwrap();
+    assert_eq!(told["merged"], json!({"from": "speaker_0", "into": "speaker_1"}));
+    assert_eq!(r.engine().recent(50)[0]["speaker"], json!("speaker_1"));
+    merge("speaker_0", "speaker_1"); // already one: nothing changes
+    merge("speaker_9", "speaker_1"); // never heard: nothing changes
+    assert_eq!(r.engine().recent(50)[0]["speaker"], json!("speaker_1"));
     r.module.stop().await;
 }

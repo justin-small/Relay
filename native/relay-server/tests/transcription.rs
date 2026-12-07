@@ -34,21 +34,28 @@ struct Socket {
     opened: Arc<AtomicUsize>,
     say: Mutex<Vec<mpsc::Sender<Incoming>>>,
     urls: Mutex<Vec<String>>,
+    texts: Arc<Mutex<Vec<String>>>,
+    headers: Mutex<Vec<(String, String)>>,
 }
 
 impl Connect for Socket {
     fn open<'a>(&'a self, req: &'a WsRequest) -> BoxFuture<'a, Result<Conn, String>> {
         Box::pin(async move {
             self.opened.fetch_add(1, Ordering::SeqCst);
+            // Before the address: a test that has seen the address may read the headers.
+            self.headers.lock().unwrap().extend(req.headers.clone());
             self.urls.lock().unwrap().push(req.url.clone());
             let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(64);
             let (inc_tx, inc_rx) = mpsc::channel::<Incoming>(64);
             self.say.lock().unwrap().push(inc_tx);
-            let bytes = Arc::clone(&self.bytes);
+            let (bytes, texts) = (Arc::clone(&self.bytes), Arc::clone(&self.texts));
             tokio::spawn(async move {
                 while let Some(o) = out_rx.recv().await {
-                    if let Outgoing::Binary(b) = o {
-                        bytes.fetch_add(b.len(), Ordering::SeqCst);
+                    match o {
+                        Outgoing::Binary(b) => {
+                            bytes.fetch_add(b.len(), Ordering::SeqCst);
+                        }
+                        Outgoing::Text(t) => texts.lock().unwrap().push(t),
                     }
                 }
             });
@@ -125,7 +132,7 @@ async fn rig(config: Value) -> Rig {
 
 fn request(lane: usize, backend: &str, language: &str, lines: &Arc<Mutex<Vec<String>>>, deltas: &Arc<Mutex<Vec<String>>>) -> SessionRequest {
     let (l, d) = (Arc::clone(lines), Arc::clone(deltas));
-    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())), on_turn: None, on_audio: None }
+    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())), on_turn: None, on_merge: None, on_audio: None }
 }
 
 fn refused(r: Result<impl Sized, SessionRefused>) -> (&'static str, String) {
@@ -155,7 +162,7 @@ async fn the_page_lists_what_to_pick_from() {
     assert_eq!(env["lanes"], json!([{"lane": 3, "name": "Talkback"}, {"lane": 4, "name": "Room"}]), "the lanes, in order, with what is not a lane left out");
     assert_eq!((env["max_lane"].clone(), env["bus_running"].clone(), env["main_backend"].clone(), env["source_language"].clone()), (json!(32), json!(false), json!("scribe"), json!("ENGLISH")));
     let backends: BTreeMap<String, bool> = env["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap().to_owned(), b["available"].as_bool().unwrap())).collect();
-    assert_eq!(backends, BTreeMap::from([("openai".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved");
+    assert_eq!(backends, BTreeMap::from([("elevenlabs".to_owned(), false), ("openai".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved");
     assert_eq!(r.seam.main_billed(), json!({"running": false, "audio_s": 0.0, "cost_usd": null}), "the captions have streamed nothing");
     assert!(!r.seam.demo());
 }
@@ -301,4 +308,45 @@ async fn two_lanes_are_two_sessions_each_on_its_own_tap_and_socket() {
     assert!(until(4.0, || audio.0.lock().unwrap().len() == 2).await, "and still tells its text");
     assert_eq!(production.0.lock().unwrap().len(), 1, "nothing more reaches the lane that stopped");
     two.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_that_tells_voices_apart_reports_turns_and_merges_through_the_seam() {
+    // #876: ElevenLabs Scribe v3 Live, from the lane tap to the callbacks, with only the socket scripted.
+    let r = rig(json!({"elevenlabs_api_key": "el_1", "audio_bus": {"lanes": [{"lane": 3, "name": "Talkback"}]}})).await;
+    r.bus.apply(&lanes_config()).await;
+    let (lines, deltas) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let merges = Arc::new(Mutex::new(Vec::new()));
+    let mut asked = request(3, "elevenlabs", "", &lines, &deltas);
+    let (t, m) = (Arc::clone(&turns), Arc::clone(&merges));
+    asked.on_turn = Some(Arc::new(move |turn| t.lock().unwrap().push(turn)));
+    asked.on_merge = Some(Arc::new(move |from, into| m.lock().unwrap().push((from.to_owned(), into.to_owned()))));
+    let before = clock::wall();
+    let session = r.seam.open(asked).await.expect("opens");
+    assert_eq!(session.backend()["price_per_hour"], json!(0.22));
+    assert!(until(4.0, || !r.socket.urls.lock().unwrap().is_empty()).await, "it connects");
+    let url = r.socket.urls.lock().unwrap()[0].clone();
+    assert!(url.starts_with("wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v3_live&") && url.ends_with("&diarize=true"), "{url}");
+    assert_eq!(r.socket.headers.lock().unwrap().clone(), [("xi-api-key".to_owned(), "el_1".to_owned())], "the key goes in a header, never the address");
+
+    let fake = std::sync::Arc::clone(r.bus.fake().expect("a fake sound card"));
+    assert!(until(8.0, || { fake.advance(0.1); !r.socket.texts.lock().unwrap().is_empty() }).await, "audio goes up");
+    let first: Value = serde_json::from_str(&r.socket.texts.lock().unwrap()[0]).unwrap();
+    assert_eq!((first["message_type"].clone(), first["sample_rate"].clone(), first["commit"].clone()), (json!("input_audio_chunk"), json!(24000), json!(false)), "and there is no hello first");
+    assert!(first["audio_base_64"].as_str().is_some_and(|a| !a.is_empty()));
+
+    let say = r.socket.say.lock().unwrap().last().cloned().unwrap();
+    let send = |v: Value| say.send(Incoming::Text(v.to_string()));
+    send(json!({"message_type": "committed_transcript", "segment_index": 0, "text": "Camera two. Copy."})).await.unwrap();
+    let word = |text: &str, who: &str, start: f64| json!({"type": "word", "text": text, "speaker_id": who, "start": start, "end": start + 0.1, "logprob": 0.0});
+    send(json!({"message_type": "diarized_transcript", "segment_index": 0, "words": [word("Camera", "speaker_0", 0.0), word("two.", "speaker_0", 0.1), word("Copy.", "speaker_1", 0.2)]})).await.unwrap();
+    send(json!({"message_type": "speakers_merged", "from_speaker_id": "speaker_1", "to_speaker_id": "speaker_0"})).await.unwrap();
+    assert!(until(4.0, || !merges.lock().unwrap().is_empty()).await, "the merge is told");
+    assert_eq!(lines.lock().unwrap().clone(), ["Camera two. Copy."]);
+    let told: Vec<relay_core::caps::Turn> = turns.lock().unwrap().clone();
+    assert_eq!(told.iter().map(|t| t.speaker.as_str()).collect::<Vec<_>>(), ["speaker_0", "speaker_1"], "one turn for each run of a voice");
+    assert!(told[0].start > before - 2.0 && told[0].start <= told[0].end && told[0].end <= clock::wall() + 1.0, "on the wall clock: {told:?}");
+    assert_eq!(merges.lock().unwrap().clone(), [("speaker_1".to_owned(), "speaker_0".to_owned())]);
+    session.stop().await;
 }

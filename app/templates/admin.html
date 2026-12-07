@@ -694,6 +694,10 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <label for="vkey">Vercel AI Gateway key <span id="vkeyState" class="muted"></span></label>
       <input id="vkey" type="password" placeholder="(leave blank to keep current)" autocomplete="off">
     </div>
+    <div class="field">
+      <label for="ekey">ElevenLabs API key <span id="ekeyState" class="muted"></span></label>
+      <input id="ekey" type="password" placeholder="(leave blank to keep current)" autocomplete="off">
+    </div>
     <button class="primary" id="saveCreds">Save credentials</button>
     <div class="note">Stored server-side in <span class="mono">config.json</span> (0600), encrypted with a key kept in this computer's keychain (<span id="keyStore" class="mono"></span>). Never sent to viewer pages.</div>
     </section>
@@ -719,9 +723,9 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <section>
       <h3>Live transcription</h3>
       <div id="aiTranscription"></div>
-      <div class="note">Captions use ElevenLabs Scribe v2 Realtime until Vercel lists Scribe v3 Live; the model
-        moves to v3 Live then. Talkback speaker labels need v3 Live, so talkback has none until then. Talkback uses
-        this transcription unless its own page picks another.</div>
+      <div class="note">Captions use ElevenLabs Scribe v2 Realtime through Vercel. Talkback speaker labels need
+        Scribe v3 Live, which runs on your own ElevenLabs key: save one under Credentials and pick it for the
+        talkback lane. Talkback uses this transcription unless its own page picks another.</div>
     </section>
     <section>
       <h3>Text and speech</h3>

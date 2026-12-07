@@ -5,6 +5,9 @@
 //! is committed. Both backends carry the source language only (the realtime translation channel went in #496), so there is one
 //! buffer, not one per channel.
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use relay_core::caps::Turn;
 use serde_json::Value;
 
 /// A committed line should end where a sentence does (the CJK forms included).
@@ -52,15 +55,110 @@ pub enum Dialect {
     OpenAi,
     /// ElevenLabs Scribe through the Vercel gateway: the gateway commits each turn itself (`transcript-final`).
     Scribe,
+    /// ElevenLabs' own realtime API with `diarize=true`: events are named by `message_type`, and who spoke follows each committed
+    /// line in a `diarized_transcript` (#876).
+    ElevenLabs,
+}
+
+/// ElevenLabs' error events, and whether each is one retrying cannot fix.
+const ELEVENLABS_ERRORS: &[(&str, bool)] = &[
+    ("auth_error", true),
+    ("quota_exceeded", true),
+    ("unaccepted_terms", true),
+    ("invalid_request", true),
+    ("commit_throttled", false),
+    ("rate_limited", false),
+    ("queue_overflow", false),
+    ("resource_exhausted", false),
+    ("session_time_limit_exceeded", false),
+    ("input_error", false),
+    ("chunk_size_exceeded", false),
+    ("insufficient_audio_activity", false),
+    ("transcriber_error", false),
+    ("error", false),
+];
+
+/// How many places where the sent audio jumped in time are kept: far more than the pauses in the longest turn.
+const MAX_ANCHORS: usize = 512;
+/// Audio sent this close to where the last left off carries straight on from it.
+const ANCHOR_SLACK_S: f64 = 0.25;
+
+/// Where each second of the audio sent on this connection was heard. A backend times words from the start of what it was sent, and the
+/// capture holds silence back, so the two clocks drift apart at every pause.
+#[derive(Debug, Default)]
+struct StreamClock {
+    sent_s: f64,
+    /// `(position in the stream, wall time it was heard)` wherever the audio stopped being continuous.
+    anchors: VecDeque<(f64, f64)>,
+}
+
+impl StreamClock {
+    fn sent(&mut self, seconds: f64, began: f64) {
+        if self.anchors.is_empty() || (self.wall(self.sent_s) - began).abs() > ANCHOR_SLACK_S {
+            if self.anchors.len() == MAX_ANCHORS {
+                self.anchors.pop_front();
+            }
+            self.anchors.push_back((self.sent_s, began));
+        }
+        self.sent_s += seconds;
+    }
+
+    fn wall(&self, at: f64) -> f64 {
+        let anchor = self.anchors.iter().rev().find(|(s, _)| *s <= at).or_else(|| self.anchors.front());
+        anchor.map_or(at, |(s, w)| w + (at - s))
+    }
+}
+
+/// A backend numbers its speakers from nothing on every connection. This gives each its own id for the life of the session, so a
+/// reconnect never hands one person's name to another.
+#[derive(Debug, Default)]
+struct Voices {
+    next: usize,
+    /// The backend's id on this connection to ours.
+    ids: BTreeMap<String, String>,
+    /// The ids of ours a turn has been reported for.
+    told: BTreeSet<String>,
+}
+
+impl Voices {
+    fn id(&mut self, theirs: &str) -> String {
+        let next = &mut self.next;
+        let id = self.ids.entry(theirs.to_owned()).or_insert_with(|| {
+            let id = format!("speaker_{next}");
+            *next += 1;
+            id
+        });
+        id.clone()
+    }
+
+    /// The backend says `from` is `into`. `Some((from, into))` in our ids when both have been reported, so the caller must be told.
+    fn merge(&mut self, from: &str, into: &str) -> Option<(String, String)> {
+        let (a, b) = (self.id(from), self.id(into));
+        if a == b {
+            return None;
+        }
+        let both = self.told.contains(&a) && self.told.contains(&b);
+        // When the caller knows only the one going away, its id is the one kept.
+        let (gone, kept) = if self.told.contains(&a) && !both { (&b, &a) } else { (&a, &b) };
+        for id in self.ids.values_mut().filter(|id| *id == gone) {
+            id.clone_from(kept);
+        }
+        self.told.remove(gone);
+        both.then_some((a, b))
+    }
 }
 
 /// Something for the caller to publish.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Emit {
     /// A piece of the open line.
     Delta(String),
     /// A committed line.
     Final(String),
+    /// Who spoke a stretch of a committed line.
+    Turn(Turn),
+    /// Two speakers already reported are one.
+    Merged { from: String, into: String },
 }
 
 /// The API reported an error.
@@ -83,6 +181,8 @@ pub struct Transcript {
     // Scribe: whether this turn has put text on screen through deltas, and the cumulative text of the last partial.
     turn_text: bool,
     last_partial: String,
+    clock: StreamClock,
+    voices: Voices,
 }
 
 impl Transcript {
@@ -96,7 +196,107 @@ impl Transcript {
             last_delta_ts: None,
             turn_text: false,
             last_partial: String::new(),
+            clock: StreamClock::default(),
+            voices: Voices::default(),
         }
+    }
+
+    /// A new socket: its audio is timed from nothing and its speakers are numbered afresh.
+    pub fn connected(&mut self) {
+        self.clock = StreamClock::default();
+        self.voices.ids.clear();
+        self.voices.told.clear();
+        self.turn_text = false;
+        self.last_partial.clear();
+    }
+
+    /// `seconds` of audio went up the socket, the first of it heard at `began` (wall clock).
+    pub fn sent(&mut self, seconds: f64, began: f64) {
+        self.clock.sent(seconds, began);
+    }
+
+    /// Both Scribe dialects: a partial is the whole turn so far and the model revises it, with no deltas at all. Show the text while it
+    /// only grows; the final replaces whatever was shown.
+    fn grow(&mut self, text: &str, now: f64, wall: f64, out: &mut Vec<Emit>) {
+        if !self.turn_text && text.starts_with(&self.last_partial) && text.len() > self.last_partial.len() {
+            let grown = text[self.last_partial.len()..].to_owned();
+            self.delta(&grown, now, wall, out);
+            text.clone_into(&mut self.last_partial);
+        }
+    }
+
+    /// Both Scribe dialects: the backend committed the turn.
+    fn finish(&mut self, said: &str, wall: f64, out: &mut Vec<Emit>) {
+        let rest = self.partial.trim().to_owned();
+        self.clear();
+        self.last_partial.clear();
+        self.turn_text = false;
+        let said = said.trim();
+        let text = if said.is_empty() { rest } else { said.to_owned() };
+        if !text.is_empty() {
+            self.last_delta_ts = Some(wall);
+            out.push(Emit::Final(text));
+        }
+    }
+
+    /// The turns in a `diarized_transcript`: each run of timed words by one speaker.
+    fn turns(&mut self, evt: &Value, out: &mut Vec<Emit>) {
+        struct Run<'a> {
+            theirs: &'a str,
+            start: f64,
+            end: f64,
+            sure: f64,
+            words: u32,
+        }
+        let mut runs: Vec<Run> = Vec::new();
+        for w in evt.get("words").and_then(Value::as_array).into_iter().flatten() {
+            if w.get("type").and_then(Value::as_str).is_some_and(|t| t != "word") {
+                continue;
+            }
+            let Some(theirs) = w.get("speaker_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+            let (Some(start), Some(end)) = (w.get("start").and_then(Value::as_f64), w.get("end").and_then(Value::as_f64)) else { continue };
+            let sure = w.get("logprob").and_then(Value::as_f64).map_or(1.0, |p| p.exp().clamp(0.0, 1.0));
+            match runs.last_mut() {
+                Some(run) if run.theirs == theirs => {
+                    run.end = run.end.max(end);
+                    run.sure += sure;
+                    run.words += 1;
+                }
+                _ => runs.push(Run { theirs, start, end, sure, words: 1 }),
+            }
+        }
+        for run in runs {
+            let speaker = self.voices.id(run.theirs);
+            self.voices.told.insert(speaker.clone());
+            let start = self.clock.wall(run.start);
+            let end = self.clock.wall(run.end).max(start);
+            out.push(Emit::Turn(Turn { speaker, confidence: run.sure / f64::from(run.words), start, end }));
+        }
+    }
+
+    fn elevenlabs(&mut self, evt: &Value, now: f64, wall: f64) -> (Vec<Emit>, Option<Fault>) {
+        let mut out = Vec::new();
+        let field = |name: &str| evt.get(name).and_then(Value::as_str).unwrap_or("");
+        match field("message_type") {
+            "partial_transcript" => self.grow(field("text"), now, wall, &mut out),
+            "committed_transcript" => self.finish(field("text"), wall, &mut out),
+            "diarized_transcript" => self.turns(evt, &mut out),
+            "speakers_merged" => {
+                let (from, into) = (field("from_speaker_id"), field("to_speaker_id"));
+                if !from.is_empty() && !into.is_empty() {
+                    out.extend(self.voices.merge(from, into).map(|(from, into)| Emit::Merged { from, into }));
+                }
+            }
+            kind => {
+                if let Some((_, fatal)) = ELEVENLABS_ERRORS.iter().find(|(k, _)| *k == kind) {
+                    let said = field("error");
+                    let message = if said.is_empty() { kind.to_owned() } else { said.to_owned() };
+                    let fatal = *fatal || is_fatal(&message);
+                    return (out, Some(Fault { message, fatal }));
+                }
+            }
+        }
+        (out, None)
     }
 
     /// The open line, for a test.
@@ -137,30 +337,17 @@ impl Transcript {
     pub fn handle(&mut self, evt: &Value, now: f64, wall: f64) -> (Vec<Emit>, Option<Fault>) {
         let mut out = Vec::new();
         let etype = evt.get("type").and_then(Value::as_str).unwrap_or("");
+        if self.dialect == Dialect::ElevenLabs {
+            return self.elevenlabs(evt, now, wall);
+        }
         if self.dialect == Dialect::Scribe {
             match etype {
                 "transcript-partial" => {
-                    // Partials are the whole turn so far and the model revises them, with no deltas at all. Show the text while it
-                    // only grows; the final replaces whatever was shown.
-                    let text = evt.get("text").and_then(Value::as_str).unwrap_or("");
-                    if !self.turn_text && text.starts_with(&self.last_partial) && text.len() > self.last_partial.len() {
-                        let grown = text[self.last_partial.len()..].to_owned();
-                        self.delta(&grown, now, wall, &mut out);
-                        text.clone_into(&mut self.last_partial);
-                    }
+                    self.grow(evt.get("text").and_then(Value::as_str).unwrap_or(""), now, wall, &mut out);
                     return (out, None);
                 }
                 "transcript-final" => {
-                    let rest = self.partial.trim().to_owned();
-                    self.clear();
-                    self.last_partial.clear();
-                    self.turn_text = false;
-                    let said = evt.get("text").and_then(Value::as_str).unwrap_or("").trim();
-                    let text = if said.is_empty() { rest } else { said.to_owned() };
-                    if !text.is_empty() {
-                        self.last_delta_ts = Some(wall);
-                        out.push(Emit::Final(text));
-                    }
+                    self.finish(evt.get("text").and_then(Value::as_str).unwrap_or(""), wall, &mut out);
                     return (out, None);
                 }
                 "transcript-delta" => {
@@ -201,10 +388,10 @@ impl Transcript {
     }
 
     /// Commit the open line once its deltas go quiet. Stands in for the done event an endpoint never sends, so each utterance lands
-    /// as its own line. The gateway commits Scribe's turns itself, so Scribe commits nothing here.
+    /// as its own line. Both Scribe backends commit their turns themselves, so nothing is committed here for them.
     pub fn commit_idle(&mut self, now: f64) -> Vec<Emit> {
         let mut out = Vec::new();
-        if self.dialect == Dialect::Scribe {
+        if self.dialect != Dialect::OpenAi {
             return out;
         }
         let body = self.partial.trim().to_owned();

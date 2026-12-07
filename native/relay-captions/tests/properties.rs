@@ -201,3 +201,33 @@ fn a_transcript_never_commits_more_than_it_was_given_and_flush_empties_it() {
     }
     QuickCheck::new().tests(3000).quickcheck(prop as fn(Deltas, u8) -> bool);
 }
+
+#[test]
+fn any_speaker_events_give_turns_with_an_id_a_span_and_a_confidence_in_range() {
+    // `(kind, speaker, other, start, end, logprob)`: words, merges, reconnects and audio in any order.
+    fn prop(steps: Vec<(u8, u8, u8, i16, i16, f64)>) -> bool {
+        let mut t = Transcript::new(Dialect::ElevenLabs, None, None);
+        steps.into_iter().all(|(kind, who, other, start, end, logprob)| {
+            let (start, end) = (f64::from(start) / 10.0, f64::from(end) / 10.0);
+            let name = |n: u8| format!("s{}", n % 5);
+            let evt = match kind % 4 {
+                0 => json!({"message_type": "diarized_transcript", "words": [{"type": "word", "speaker_id": name(who), "start": start, "end": end, "logprob": logprob}, {"speaker_id": name(other), "start": end, "end": start}]}),
+                1 => json!({"message_type": "speakers_merged", "from_speaker_id": name(who), "to_speaker_id": name(other)}),
+                2 => {
+                    t.connected();
+                    return true;
+                }
+                _ => {
+                    t.sent(end.abs(), start);
+                    return true;
+                }
+            };
+            t.handle(&evt, 0.0, 0.0).0.iter().all(|e| match e {
+                Emit::Turn(turn) => !turn.speaker.is_empty() && turn.start <= turn.end && (0.0..=1.0).contains(&turn.confidence),
+                Emit::Merged { from, into } => from != into,
+                _ => false,
+            })
+        })
+    }
+    QuickCheck::new().tests(500).quickcheck(prop as fn(Vec<(u8, u8, u8, i16, i16, f64)>) -> bool);
+}
