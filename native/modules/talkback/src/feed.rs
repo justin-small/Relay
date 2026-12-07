@@ -1,7 +1,7 @@
 //! The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<lane id>]`, Server-Sent Events, one lane's lines and who said them.
 //!
-//! The feed is separate from the caption streams: they are not touched, and nothing here is listed in `/api/targets` or on the viewer's menu. It is off until the
-//! operator turns it on (`settings::feed_on`), because talkback is private and the viewer port has no sign-in; the PIN (#97) comes after this.
+//! The feed is separate from the caption streams: they are not touched, and nothing here is listed in `/api/targets` or on the viewer's menu. Talkback is private and
+//! the viewer port has no sign-in, so a reader needs the token the PIN gives (#97, [`crate::access`]); without one the answer is the same 403 whatever else is true.
 //!
 //! What a reader is sent, each as `data: <json>`:
 //!
@@ -17,15 +17,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::Response;
 use bytes::Bytes;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
+use crate::access::TokenId;
 use crate::service::{Lane, Service};
 use crate::web::detail;
 
@@ -37,6 +38,8 @@ pub const HEARTBEAT: Duration = Duration::from_secs(15);
 pub const QUEUE: usize = 256;
 /// The lines a reader that has none is given.
 pub const FIRST_LINES: usize = 50;
+/// What a request without a good token is told.
+pub const LOCKED: &str = "Enter the talkback PIN.";
 
 /// The id of a line's frame: the server's epoch and the line's id, `<epoch>-<seq>`.
 pub fn event_id(epoch: &str, seq: u64) -> String {
@@ -80,6 +83,9 @@ struct Open {
     seen: u64,
     epoch: String,
     leave: Option<Box<dyn FnOnce() + Send>>,
+    /// The reader's token, and word of tokens being dropped.
+    token: TokenId,
+    revoked: watch::Receiver<u64>,
 }
 
 impl Drop for Open {
@@ -91,6 +97,10 @@ impl Drop for Open {
 }
 
 impl Open {
+    fn allowed(&self) -> bool {
+        self.service.access.good(&self.token, Instant::now())
+    }
+
     /// The frame for a live event, or `None` for one the reader has already had.
     fn live(&mut self, event: &Value) -> Option<Bytes> {
         match event["type"].as_str()? {
@@ -121,11 +131,13 @@ fn opening(lane: &Lane, last: Option<(String, u64)>) -> (Vec<Value>, Value) {
     (lines, head)
 }
 
-/// The feed for the request, or the refusal: 403 while the operator has it off, 404 for a lane that does not exist.
+/// The feed for the request, or the refusal: 403 without a good token, then 404 for a lane that does not exist.
 pub fn stream(service: &Arc<Service>, query: &BTreeMap<String, String>, headers: &HeaderMap) -> Response {
-    if !service.feed_enabled() {
-        return detail(403, "The talkback feed is off.");
-    }
+    // Subscribed before the token is checked, so a revocation in between is not missed.
+    let revoked = service.access.watch();
+    let Some(token) = service.access.reader(headers, Instant::now()) else {
+        return detail(403, LOCKED);
+    };
     let lane = match query.get("lane").filter(|l| !l.is_empty()) {
         Some(id) => match service.lane(id) {
             Some(l) => l,
@@ -162,28 +174,33 @@ pub fn stream(service: &Arc<Service>, query: &BTreeMap<String, String>, headers:
     }
     first.push_back(frame(&lane.speakers_message(), None));
 
-    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave) };
+    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave), token, revoked };
     let body = futures_util::stream::unfold(open, |mut o| async move {
+        // A reader whose token is dropped or has run out is sent nothing more.
+        if !o.allowed() {
+            return None;
+        }
         if let Some(f) = o.first.pop_front() {
             return Some((Ok::<_, std::convert::Infallible>(f), o));
         }
         loop {
-            // Turning the feed off lets every reader go.
-            if !o.service.feed_enabled() {
+            let waited = tokio::select! {
+                // A revocation wakes the stream at once instead of at the next line or heartbeat.
+                _ = o.revoked.changed() => None,
+                event = tokio::time::timeout(HEARTBEAT, o.rx.recv()) => Some(event),
+            };
+            if !o.allowed() {
                 return None;
             }
-            match tokio::time::timeout(HEARTBEAT, o.rx.recv()).await {
-                Ok(Some(event)) => {
-                    // Turned off while this waited: nothing more is sent.
-                    if !o.service.feed_enabled() {
-                        return None;
-                    }
+            match waited {
+                Some(Ok(Some(event))) => {
                     if let Some(f) = o.live(&event) {
                         return Some((Ok(f), o));
                     }
                 }
-                Ok(None) => return None,
-                Err(_) => return Some((Ok(frame(&json!({"type": "heartbeat", "server_time": now()}), None)), o)),
+                Some(Ok(None)) => return None,
+                Some(Err(_)) => return Some((Ok(frame(&json!({"type": "heartbeat", "server_time": now()}), None)), o)),
+                None => {}
             }
         }
     });

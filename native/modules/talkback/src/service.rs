@@ -21,6 +21,7 @@ use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLin
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
+use crate::access::Access;
 use crate::follow::Follower;
 use crate::heard::{Heard, Tape};
 use crate::ring::{Catchup, Ring};
@@ -922,6 +923,8 @@ pub enum ChangeRefused {
 
 /// All the lanes.
 pub struct Service {
+    /// Who may read on the viewer port (#97).
+    pub access: Access,
     pub(crate) shared: Arc<Shared>,
     lanes: Mutex<Vec<Arc<Lane>>>,
 }
@@ -963,7 +966,7 @@ impl Service {
             fingerprint: AtomicBool::new(false),
             model: Mutex::new(Slot::Unread),
         });
-        Arc::new(Self { shared, lanes: Mutex::new(Vec::new()) })
+        Arc::new(Self { access: Access::default(), shared, lanes: Mutex::new(Vec::new()) })
     }
 
     fn cap(&self) -> Option<Arc<TranscriptionCap>> {
@@ -1129,28 +1132,32 @@ impl Service {
     }
 
     pub async fn shutdown(&self) {
+        self.access.revoke_all();
         self.shared.follower.abort();
         let _ = self.stop_all().await;
         self.shared.bound.store(false, Ordering::SeqCst);
     }
 
-    // -- the feed -------------------------------------------------------------------------------------------------
-    /// Whether the operator has the speaker-labelled feed on (`/stream?stream=talkback`). It is off until they say so.
-    pub fn feed_enabled(&self) -> bool {
-        self.shared.host.settings(KEY).is_some_and(|s| settings::feed_on(&s))
+    // -- who may read (#97) ---------------------------------------------------------------------------------------
+    /// The hash of the reading PIN, while one is set.
+    pub fn pin_hash(&self) -> Option<String> {
+        self.shared.host.settings(KEY).and_then(|s| settings::pin_hash(&s).map(str::to_owned))
     }
 
-    /// Turn the feed on or off. Turning it off ends the streams that are open (their readers are let go when they next hear a line or a heartbeat).
-    /// Whether it was saved.
-    pub fn set_feed(&self, on: bool) -> bool {
+    /// Set the reading PIN's hash, or take the PIN away with `None`. Everyone reading is dropped either way. Whether it was saved.
+    pub fn set_pin_hash(&self, hash: Option<&str>) -> bool {
         let host = &self.shared.host;
         let mut value = settings::clean_settings(&host.settings(KEY).unwrap_or_default());
-        if on {
-            value["feed"] = json!(true);
+        if let Some(h) = hash {
+            value["pin_hash"] = json!(h);
         } else if let Some(o) = value.as_object_mut() {
-            o.remove("feed");
+            o.remove("pin_hash");
         }
-        host.replace_settings(KEY, &value).is_ok()
+        let saved = host.replace_settings(KEY, &value).is_ok();
+        if saved {
+            self.access.revoke_all();
+        }
+        saved
     }
 
     // -- listeners ------------------------------------------------------------------------------------------------
@@ -1220,8 +1227,8 @@ impl Service {
         let before = host.settings(KEY);
         let old = self.shared.entries();
         let mut value = json!({"lanes": new.iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
-        if before.as_ref().is_some_and(settings::feed_on) {
-            value["feed"] = json!(true);
+        if let Some(hash) = before.as_ref().and_then(settings::pin_hash) {
+            value["pin_hash"] = json!(hash);
         }
         if before.as_ref().is_some_and(settings::fingerprint_on) {
             value["fingerprint"] = json!(true);
@@ -1336,6 +1343,7 @@ impl Service {
             "roster": self.roster_view(),
             "totals": self.totals(),
             "limits": self.limits(),
+            "pin_set": self.pin_hash().is_some(),
             "now": now(),
         })
     }

@@ -335,6 +335,10 @@
       c.sharedRow.hidden = !shared;
     });
     roster(s);
+    const manage = can('talkback.manage');
+    $('tbPinState').textContent = s.pin_set ? 'The reading page is on. The PIN is stored scrambled and cannot be shown.' : 'The reading page is off. Set a PIN to turn it on.';
+    $('tbPin').disabled = $('tbPinSave').disabled = !manage;
+    $('tbPinOff').disabled = !manage || !s.pin_set;
     s.talk_lanes.forEach(function (l) { if (cards[l.id]) speakers(cards[l.id], l); });
     const full = draft.length >= lim.max_lanes;
     $('tbAdd').disabled = !can('talkback.manage') || full;
@@ -377,6 +381,15 @@
     speakerAct('', 'DELETE', '/roster');
   };
   $('tbRosterDismiss').onclick = function () { speakerAct('', 'POST', '/roster/dismiss'); };
+  async function setPin(pin) {
+    showError('');
+    try { await send('PUT', BASE + '/pin', { pin: pin }); $('tbPin').value = ''; } catch (e) { showError(e.message); }
+    await refresh();
+  }
+  $('tbPinSave').onclick = function () { if ($('tbPin').value) setPin($('tbPin').value); };
+  $('tbPinOff').onclick = async function () {
+    if (await relayUI.confirm('Turn the reading page off? The PIN is removed and everyone reading is dropped.', { danger: true })) setPin('');
+  };
   function got(s) { last = JSON.stringify(s); take(s); }
 
   async function act(id, what) {

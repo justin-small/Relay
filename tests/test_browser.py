@@ -290,6 +290,49 @@ try:
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
+        with section("talkback: the reading page on a phone, a tablet and a booth monitor (#97)"):
+            eq("the PIN is set", relay.owner().put("/api/admin/talkback/pin", json={"pin": "246810"}).status_code, 200)
+            said = [{"type": "catchup", "epoch": "a1", "reset": False}]
+            said += [{"type": "line", "id": n, "seq": n, "text": f"Camera {n}, hold that shot a moment longer please.",
+                      "speaker": "speaker_0" if n % 2 else None, "name": None} for n in range(1, 41)]
+            said += [{"type": "speakers", "speakers": [{"id": "speaker_0", "name": "Dana"}]}]
+            body = "".join(f"data: {json.dumps(e)}\n\n" for e in said)
+            for label, width, height in (("phone", 375, 812), ("tablet", 820, 1180), ("booth", 1920, 1080)):
+                tctx = browser_context(browser, viewport={"width": width, "height": height})
+                page = tctx.new_page()
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                # No lane can listen here (no mic, no key), so the feed's words are served to the page by the browser.
+                page.route("**/stream?stream=talkback*", lambda route: route.fulfill(
+                    status=200, content_type="text/event-stream", body="retry: 60000\n\n" + body))
+                page.goto(VIEWER + "/talkback", wait_until="load")
+                page.wait_for_selector("#tbvLock:not([hidden])")
+                check(f"{label}: no text before the PIN", "Camera" not in page.inner_text("body"))
+                page.fill("#tbvPin", "000000")
+                page.click("#tbvLock button")
+                page.wait_for_function("() => document.getElementById('tbvErr').textContent")
+                page.fill("#tbvPin", "246810")
+                page.click("#tbvLock button")
+                page.wait_for_selector("#tbvLines li >> nth=39")
+                eq(f"{label}: a named speaker is named", page.inner_text("#tbvLines li >> nth=0 >> .tbv-who"), "Dana:")
+                eq(f"{label}: an unplaced line has no name", page.locator("#tbvLines li >> nth=1 >> .tbv-who").text_content(), "")
+                eq(f"{label}: lines already said are not read out", page.locator("#tbvSay p").count(), 0)
+                check(f"{label}: no sideways scroll", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
+                at_bottom = "() => { const s = document.getElementById('tbvScroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 40; }"
+                page.wait_for_function(at_bottom)
+                size = "() => parseFloat(getComputedStyle(document.querySelector('#tbvLines li')).fontSize)"
+                before = page.evaluate(size)
+                check(f"{label}: the text is large", before >= 22, before)
+                page.click("#tbvBigger")
+                check(f"{label}: and can be made larger", page.evaluate(size) > before)
+                page.evaluate("() => { document.getElementById('tbvScroll').scrollTop = 0; }")
+                page.wait_for_selector("#tbvJump:not([hidden])")
+                page.click("#tbvJump")
+                page.wait_for_function(at_bottom)
+                check(f"{label}: Jump to live goes back down and leaves", page.locator("#tbvJump").is_hidden())
+                eq(f"{label}: no script error", errors, [])
+                tctx.close()
+
         with section("shell: phone width"):
             octx, page, seen = owner_page(375, 812)
             check("phone: the sidebar starts closed", page.evaluate(

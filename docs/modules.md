@@ -831,6 +831,14 @@ routes it to output channels like any lane. Nothing under `app/` opens a sound d
 Outputs follow each lane's clock with a resampler trimmed by at most 0.5%, so two devices
 on different clocks do not click; the cost is the output's `latency_ms` (default 60) of passthrough delay.
 
+## Public pages on the viewer port
+
+A module needs nothing from core to serve a page there: a path listed in `route_prefixes` and not in `panel_prefixes`
+(or an admin or listener prefix) answers on the viewer port too, with the server's CSP and Host and Origin checks.
+The viewer port has no sign-in and is plain HTTP, and a remote access tunnel points at it, so the route carries its
+own rules. Talkback's `/talkback` (#97, `viewer.rs` and `access.rs`) is the example of one behind a PIN: the PIN is
+posted, never in a URL, and swapped for a short-lived cookie that the page's data and its `Module::stream` both check.
+
 ## Pages that need HTTPS
 
 A module whose pages need a secure context (a service worker, the microphone, web push) lists their prefixes in
@@ -1084,7 +1092,7 @@ A backend that tells voices apart reports who spoke through `SessionRequest::on_
 labels each line with a `speaker`, a `name` and a `confidence` (all `null` when nobody has). `subscribe` also gets
 `{"type": "label", ...}` when a turn labels a line already sent and `{"type": "speakers", "speakers": [...]}` when the
 speakers or their names change; a listener that only reads `delta` and `line` is unaffected. The same text is published
-as `GET /stream?stream=talkback` when the operator has the feed on (see "The speaker-labelled feed" under Talkback in
+as `GET /stream?stream=talkback` to a reader who has given the Talkback PIN (see "The reading page" under Talkback in
 `docs/rust-server.md`); it is not a caption stream and is not listed with them.
 
 A Talkback lane can start and stop with the schedule (#841): it listens from a set number of minutes before a service

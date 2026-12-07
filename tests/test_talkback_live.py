@@ -77,6 +77,37 @@ with Live(config={"modules": {"talkback": {"enabled": True}}}) as relay:
         eq("a member may not", relay.user("member").post(TB + "/lanes/lane-2/stop").status_code, 403)
         admin.put(TB + "/settings", json={"lanes": [{"id": "talkback", "lane": 3, "backend": "openai"}]})
 
+    with section("the reading page on the viewer port (#97)"):
+        reader = relay.viewer()
+        feed = "/stream?stream=talkback"
+        eq("no PIN: no page", reader.get("/talkback").status_code, 404)
+        eq("and no stream", reader.get(feed).status_code, 403)
+        eq("an operator may not set the PIN", relay.user("operator").put(TB + "/pin", json={"pin": "246810"}).status_code, 403)
+        eq("a short PIN is refused", admin.put(TB + "/pin", json={"pin": "1234"}).status_code, 400)
+        eq("the Owner sets it", admin.put(TB + "/pin", json={"pin": "246810"}).json(), {"pin_set": True})
+        page = reader.get("/talkback")
+        eq("the page is there", page.status_code, 200)
+        policy = page.headers.get("content-security-policy", "")
+        check("with a policy that runs only Relay's own scripts", "default-src 'self'" in policy and "script-src 'self';" in policy, policy)
+        for path in ("/", "/transcription"):
+            check(f"{path} does not link to it", "talkback" not in reader.get(path).text.lower())
+        check("nor is it listed with the feeds", "talkback" not in reader.get("/api/targets").text.lower())
+        saved = relay.config_path.read_text(encoding="utf-8")
+        check("the PIN is not in the config file", "246810" not in saved and "argon2" not in saved)
+        eq("still no stream without it", reader.get(feed).status_code, 403)
+        eq("a wrong PIN", reader.post("/talkback/api/unlock", json={"pin": "000000"}).status_code, 401)
+        eq("the right one", reader.post("/talkback/api/unlock", json={"pin": "246810"}).status_code, 200)
+        with reader.stream("GET", feed) as live:
+            eq("the stream opens with the cookie", live.status_code, 200)
+            lines = live.iter_lines()
+            check("and says what it is", '"type":"catchup"' in next(lines))
+            admin.put(TB + "/pin", json={"pin": "135791"})
+            rest = list(lines)   # ends because the server ends it; a stream left open would time the read out
+            check("a new PIN ends it", all('"type":"line"' not in x for x in rest), rest)
+        eq("and the old cookie is no good", reader.get(feed).status_code, 403)
+        failed = [e for e in admin.get("/api/admin/audit").json()["entries"] if e["action"] == "talkback.pin_failed"]
+        eq("the wrong PIN is in the audit log", len(failed), 1)
+
     with section("the audit trail"):
         actions = [e["action"] for e in admin.get("/api/admin/audit").json()["entries"]]
         check("each change is recorded", actions.count("talkback.settings") >= 3 and "talkback.stop" in actions and "talkback.restart" in actions, actions)

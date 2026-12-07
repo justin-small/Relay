@@ -1285,8 +1285,8 @@ Tests: `tests/voice.rs` (64 tagged clips of 16 people, agreement with sherpa-onn
 **The word blocklist and Talkback (#847): never applied to Talkback lines.** Talkback is private crew talk, and the crew must see what was said (a blocked word in a camera call is still information). The blocklist is
 the captions' (`relay-captions` `redact.rs`, on the hub's channels); Talkback's text never touches the hub, and the module cannot reach the list (it depends on `relay-core` only), so nothing filters the line path: every
 consumer of a line (`recent`, the `line` event and `talkback.lines` subscribers, the admin state's `lines`, a `since` catch-up) gets the same unfiltered text. The text is only trimmed and cut at 2000 characters. The
-admin page says so. Any surface that shows Talkback text to people outside the crew (the viewer page, #97) applies a filter **at its own edge** and has to be given the list by a core capability; that decision belongs to
-that issue, and nothing here pre-filters on its behalf. `a_blocked_word_reaches_every_consumer_unchanged` in `tests/talkback.rs` holds the line path to this.
+admin page says so. The reading page (#97, below) is crew behind a PIN, so it is **not** filtered either; a surface that shows Talkback text to anyone else would need a filter at its own edge and the list from a core capability.
+`a_blocked_word_reaches_every_consumer_unchanged` in `tests/talkback.rs` holds the line path to this.
 
 **The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<id>]`.** The module owns the feed name (`Module::streams`, `feed.rs`), so the server's `/stream` hands it on while the module is on; it is a stream of its
 own, not a caption channel: it never touches the hub, is not in `/api/targets` or the viewer's menu, and the caption feeds are byte for byte what they were (`caption_feeds_are_byte_for_byte_the_same_with_a_talkback_feed_beside_them`
@@ -1315,12 +1315,23 @@ restart begins with nobody, and lines already said keep the speaker and name the
 itself, 404 for an unknown lane or speaker). Both change the lines already said and send `speakers` to every open feed. `a_rename_or_merge_never_loses_or_duplicates_a_line` in `tests/properties.rs` holds that no line is lost or
 repeated whatever is renamed or merged.
 
-**Who may read it, until #97.** The viewer port has no sign-in, so the feed is **off until the operator turns it on**: `PUT /api/admin/talkback/feed` with `{"enabled": true}` (`talkback.manage`; the settings gain `"feed": true`, which
-saving the lanes keeps). While it is off the stream answers 403, and turning it off ends the streams that are open. This is a stand-in: #97 replaces the switch with the PIN check on the stream itself. The word blocklist is not applied
-(#847, above): the feed carries the line path's text unchanged.
+**The reading page (#97): `/talkback` on the viewer port.** The crew read comms on a phone, a tablet or the booth screen: one line per turn with the speaker's name and a colour that stays theirs, newest at the bottom, a "Jump to live"
+button after scrolling back, and a text size control. A line nobody is known to have said has no name. Nothing public links to it. Names carry the meaning, not colour alone, and only new lines are put in the screen-reader live region,
+so a relabel is not read again.
+
+- **The PIN** is 6 to 12 digits, set under "Reading page" in admin (`PUT /api/admin/talkback/pin` with `{"pin": "..."}`, `talkback.manage`; `""` turns the page off). With no PIN `/talkback` answers 404. It is stored as an argon2id
+  hash (`pin_hash`, a secret setting, so no config view or export shows it). It replaces #95's feed switch: `PUT .../feed` is gone and an old `"feed"` key is dropped on load.
+- **Getting in.** The page posts the PIN to `POST /talkback/api/unlock` (never in a URL). The answer sets the cookie `relay_talkback` (`HttpOnly`, `SameSite=Strict`, 12 hours): 32 random bytes, of which the server keeps only the
+  SHA-256, in memory. `GET /talkback/api/lanes` and the stream both need it; the stream answers 403 before it looks for the lane. A wrong PIN gets the same answer whether or not a PIN is set or Talkback is listening.
+- **Guessing.** Five tries per address and 30 altogether in five minutes, then 429 with `Retry-After`. A try counts before the PIN is checked, so tries sent together are limited too; a right PIN gives the address its tries back.
+  Wrong PINs go to the audit log (`talkback.pin_failed`, with the address). Someone guessing can use up the shared limit and keep others out for five minutes.
+- **Dropping readers.** Changing or removing the PIN, switching the module off and restarting the server end every token, and open streams close at once. There is one PIN for everyone, so removing one person means changing it.
+- **What it does not protect against.** The viewer port is plain HTTP: someone who can watch the network can read the PIN, the cookie and the text. The PIN keeps out casual viewers only. A remote access tunnel points at the viewer
+  port, so with one open the page is reachable from outside with the PIN alone.
 
 Tests: `native/modules/talkback/tests/talkback.rs` reads the feed over a real socket (text, then the label, then a relabel after a rename; a merge; `Last-Event-ID` replay with speakers, and a reset for another epoch; one lane's
-lines only; the switch), and `tests/properties.rs` holds the matching, the bounds and the rename/merge property.
+lines only; no text without the PIN, readers dropped when it changes, both rate limits), `tests/access.rs` holds the PIN, token, cookie and limit rules (with quickcheck properties), `tests/properties.rs` holds the matching, the
+bounds and the rename/merge property, and `tests/test_browser.py` checks the page at phone, tablet and booth sizes.
 
 What it needed from core, all new with this port:
 
@@ -1333,7 +1344,7 @@ refuses, a bus lane that is off) answered 409 and left Talkback stopped. Now `re
 its error state is untouched. `PUT .../settings` saves the new settings, restarts, and on a refusal puts the old ones back (they are **not saved**; the answer is the 409 with the reason), so what the page shows is what is running.
 Text from the old session after the swap is dropped (each session has a generation), so a lane is never heard twice. `POST .../restart` and any later automatic restart (the schedule, #841) take the same path through
 `Service::restart`. A *start* that is refused still leaves it stopped, as in Python. The audio bus being off is refused when the session opens (a tap on a bus that is off opens and hears nothing); the health detail for a failed session is the session's own sentence, as in Python.
-`tests/test_talkback_live.py` is the black-box half of `tests/test_talkback.py` against the Rust server (the refusals that come before a session, who may do what, the audit trail, the switch); the engine itself (text, cost,
+`tests/test_talkback_live.py` is the black-box half of `tests/test_talkback.py` against the Rust server (the refusals that come before a session, who may do what, the audit trail, the switch, the reading page's PIN); the engine itself (text, cost,
 restarts, following the captions) is `native/modules/talkback/tests/talkback.rs`, and the seam on a real lane tap of the bus and a scripted socket is `native/relay-server/tests/transcription.rs`. The in-process script stays
 until the app is removed (#665).
 
