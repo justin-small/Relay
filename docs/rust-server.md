@@ -1222,13 +1222,33 @@ refusal is `{"error": ..., "key": ...}` with a 409).
 | `routes.py` | `routes.rs`: `GET /api/admin/talkback`, `PUT .../settings`, `POST .../start`, `.../stop`, `.../restart` |
 | `modules.provide("talkback.lines", ...)` | `core.caps::TALKBACK_LINES` (`TalkbackLines`: `recent`, `subscribe`) |
 
+**Reconnect catch-up (#844).** `ring.rs` keeps the 200 newest finished lines. Each has an `id` (also sent as `seq`, its older name) that starts at 1 and only goes up, a `ts` (seconds since the epoch) and its `text`; the same
+fields are in the `line` event (which also carries `epoch`), in `recent`, and in the admin state's `lines`. Ids are **not** kept across a restart: they start at 1 again and the server names each run with an `epoch` (a string, in the
+admin state and on every `line` event). `GET /api/admin/talkback?since=<id>&epoch=<epoch>` answers with the usual state, except that `lines` are the lines after `id`, each once, oldest first, and a `catchup` block says how it went:
+`{since, lost, reset}`.
+
+- `lost` is how many lines after `since` left the ring before the client asked (so it cannot be given them). A client older than the ring gets what is left and `lost > 0`.
+- `reset: true` means the ids the client holds are not this run's: the `epoch` it sent differs (the server restarted), or `since` is ahead of the newest line. `lines` is then the whole ring and `lost` is 0; the client drops what it held.
+- Without `epoch` only the "ahead of the newest" check is made, so a client should always send the one it last saw. Without `since` the answer is the newest 50 lines and `catchup` is `null`. A `since` that is not a whole number is a 400.
+- The state always has `epoch` and `last_seq` (the newest id said so far, 0 before the first), so a page learns both on its first load. #95's `Last-Event-ID` replay uses the same ids and epoch.
+
+**The word blocklist and Talkback (#847): never applied to Talkback lines.** Talkback is private crew talk, and the crew must see what was said (a blocked word in a camera call is still information). The blocklist is
+the captions' (`relay-captions` `redact.rs`, on the hub's channels); Talkback's text never touches the hub, and the module cannot reach the list (it depends on `relay-core` only), so nothing filters the line path: every
+consumer of a line (`recent`, the `line` event and `talkback.lines` subscribers, the admin state's `lines`, a `since` catch-up) gets the same unfiltered text. The text is only trimmed and cut at 2000 characters. The
+admin page says so. Any surface that shows Talkback text to people outside the crew (the viewer page, #97) applies a filter **at its own edge** and has to be given the list by a core capability; that decision belongs to
+that issue, and nothing here pre-filters on its behalf. `a_blocked_word_reaches_every_consumer_unchanged` in `tests/talkback.rs` holds the line path to this.
+
 What it needed from core, all new with this port:
 
 - **`core.transcription`** (`TranscriptionCap`: `demo`, `environment`, `main_billed`, `plan`, `open`, and a `Session` with `health`, `state`, `audio`, `backend`, `language`, `stop`): provided by the server with its captions, from `modcaps::TranscriptionForModules`. A session opens a tap of its own on the lane (`TapCapture`), resolves the backend from the captions' registry (`Backends::resolve`, so a
   module's own backend works too, and a missing key or an unknown backend is the captions' own sentence), and connects the same `Session` the captions use. Its text goes to the callbacks only: it never reaches the hub, so it
   cannot reach the caption feeds, a recording or an export. The module is mounted only then; without it the app's own module keeps the job.
 
-Differences from Python: the audio bus being off is refused when the session opens (a tap on a bus that is off opens and hears nothing); the health detail for a failed session is the session's own sentence, as in Python.
+Differences from Python: **a refused restart no longer stops a running lane (#845).** Python (and the first port) stopped the session and then tried to start, so a setting that could not run (a language or backend the plan
+refuses, a bus lane that is off) answered 409 and left Talkback stopped. Now `restart` plans, then opens the new session *before* closing the old one; if either refuses, the old session keeps running on its old settings and
+its error state is untouched. `PUT .../settings` saves the new settings, restarts, and on a refusal puts the old ones back (they are **not saved**; the answer is the 409 with the reason), so what the page shows is what is running.
+Text from the old session after the swap is dropped (each session has a generation), so a lane is never heard twice. `POST .../restart` and any later automatic restart (the schedule, #841) take the same path through
+`Service::restart`. A *start* that is refused still leaves it stopped, as in Python. The audio bus being off is refused when the session opens (a tap on a bus that is off opens and hears nothing); the health detail for a failed session is the session's own sentence, as in Python.
 `tests/test_talkback_live.py` is the black-box half of `tests/test_talkback.py` against the Rust server (the refusals that come before a session, who may do what, the audit trail, the switch); the engine itself (text, cost,
 restarts, following the captions) is `native/modules/talkback/tests/talkback.rs`, and the seam on a real lane tap of the bus and a scripted socket is `native/relay-server/tests/transcription.rs`. The in-process script stays
 until the app is removed (#665).

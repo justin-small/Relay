@@ -4,7 +4,6 @@
 //! and restart, its own error state. It never translates and never touches the hub: the text lives here, in a short ring and a list of listeners, so none of
 //! it can reach the transcription or translation feeds, a recording or an export.
 
-use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -14,6 +13,7 @@ use relay_core::caps::{Ear, SessionRequest, SessionRefused, Session, TalkbackLin
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
+use crate::ring::{Catchup, Ring};
 use crate::settings::clean_settings;
 use crate::KEY;
 
@@ -64,7 +64,6 @@ impl From<SessionRefused> for Refused {
 
 type Listener = Arc<dyn Fn(&Value) + Send + Sync>;
 
-#[derive(Default)]
 struct State {
     running: bool,
     started_at: Option<f64>,
@@ -77,9 +76,33 @@ struct State {
     past_audio_s: f64,
     past_cost: f64,
     partial: String,
-    lines: VecDeque<Value>,
-    seq: u64,
+    lines: Ring,
+    /// Which session's text is kept: a restart opens the new session before closing the old one, and the old one's late words are dropped.
+    gen: u64,
+    /// Names this run of the server: line ids restart from 1 with it, so a client that kept ids from another epoch must start over.
+    epoch: String,
     listeners: Vec<(u64, Listener)>,
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            running: false,
+            started_at: None,
+            last_error: None,
+            session: None,
+            backend: Value::Null,
+            language: String::new(),
+            lane: 0,
+            past_audio_s: 0.0,
+            past_cost: 0.0,
+            partial: String::new(),
+            lines: Ring::new(MAX_LINES),
+            gen: 0,
+            epoch: format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())),
+            listeners: Vec::new(),
+        }
+    }
 }
 
 pub struct Service {
@@ -89,6 +112,7 @@ pub struct Service {
     op: tokio::sync::Mutex<()>,
     bound: AtomicBool,
     next_listener: AtomicU64,
+    next_gen: AtomicU64,
 }
 
 fn now() -> f64 {
@@ -102,7 +126,7 @@ fn round(x: f64, places: i32) -> f64 {
 
 impl Service {
     pub fn new(host: Host) -> Arc<Self> {
-        Arc::new(Self { host, state: Mutex::new(State::default()), op: tokio::sync::Mutex::new(()), bound: AtomicBool::new(false), next_listener: AtomicU64::new(1) })
+        Arc::new(Self { host, state: Mutex::new(State::new()), op: tokio::sync::Mutex::new(()), bound: AtomicBool::new(false), next_listener: AtomicU64::new(1), next_gen: AtomicU64::new(1) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -162,9 +186,24 @@ impl Service {
 
     /// The newest `limit` lines, oldest first.
     pub fn recent(&self, limit: usize) -> Vec<Value> {
+        self.lock().lines.recent(limit)
+    }
+
+    /// Names this run of the server; see [`Catchup`] and the contract in `docs/rust-server.md`.
+    pub fn epoch(&self) -> String {
+        self.lock().epoch.clone()
+    }
+
+    /// The id of the newest line said so far (0 before the first).
+    pub fn last_seq(&self) -> u64 {
+        self.lock().lines.last()
+    }
+
+    /// What a client missed: the lines after id `since`, each once, in order. `epoch` is the one the client last saw, if it kept it; a different one means
+    /// the server restarted and the client starts over (`reset`). `lost` counts lines that left the ring before the client asked.
+    pub fn since(&self, since: u64, epoch: Option<&str>) -> Catchup {
         let st = self.lock();
-        let n = limit.clamp(1, MAX_LINES);
-        st.lines.iter().skip(st.lines.len().saturating_sub(n)).cloned().collect()
+        st.lines.since(since, epoch.is_some_and(|e| e != st.epoch))
     }
 
     fn on_delta(&self, text: &str) {
@@ -178,22 +217,16 @@ impl Service {
     }
 
     fn on_final(&self, text: &str) {
-        let text: String = crate::settings::strip(text).chars().take(MAX_LINE_CHARS).collect();
+        let text: String = text.trim().chars().take(MAX_LINE_CHARS).collect();
         let line = {
             let mut st = self.lock();
             st.partial.clear();
             if text.is_empty() {
                 return;
             }
-            st.seq += 1;
-            let line = json!({"seq": st.seq, "ts": now(), "text": text});
-            if st.lines.len() == MAX_LINES {
-                st.lines.pop_front();
-            }
-            st.lines.push_back(line.clone());
-            line
+            st.lines.push(now(), &text)
         };
-        let mut event = json!({"type": "line"});
+        let mut event = json!({"type": "line", "epoch": self.epoch()});
         if let (Some(e), Some(l)) = (event.as_object_mut(), line.as_object()) {
             e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -233,25 +266,10 @@ impl Service {
             }
         };
         self.stop_session().await;
-        let me: Weak<Self> = Arc::downgrade(self);
-        let (d, f) = (std::sync::Weak::clone(&me), me);
-        let request = SessionRequest {
-            name: NAME.to_owned(),
-            lane,
-            backend: self.settings()["backend"].as_str().unwrap_or("").to_owned(),
-            language: language.clone(),
-            on_delta: Arc::new(move |t| {
-                if let Some(s) = d.upgrade() {
-                    s.on_delta(t);
-                }
-            }),
-            on_final: Arc::new(move |t| {
-                if let Some(s) = f.upgrade() {
-                    s.on_final(t);
-                }
-            }),
-        };
-        match cap.0.open(request).await {
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
+        // Text from here on is this session's; anything an older one still says is dropped.
+        self.lock().gen = gen;
+        match self.open_session(&cap, lane, &language, gen).await {
             Ok(session) => {
                 let mut st = self.lock();
                 st.backend = session.backend();
@@ -263,8 +281,7 @@ impl Service {
                 st.last_error = None;
                 st.partial.clear();
             }
-            Err(e) => {
-                let refused = Refused::from(e);
+            Err(refused) => {
                 let mut st = self.lock();
                 st.running = false;
                 st.started_at = None;
@@ -273,6 +290,29 @@ impl Service {
             }
         }
         Ok(self.status())
+    }
+
+    /// Open a session on the saved settings. Its text reaches the ring only while `gen` is the current generation.
+    async fn open_session(self: &Arc<Self>, cap: &TranscriptionCap, lane: usize, language: &str, gen: u64) -> Result<Arc<dyn Session>, Refused> {
+        let me: Weak<Self> = Arc::downgrade(self);
+        let (d, f) = (std::sync::Weak::clone(&me), me);
+        let request = SessionRequest {
+            name: NAME.to_owned(),
+            lane,
+            backend: self.settings()["backend"].as_str().unwrap_or("").to_owned(),
+            language: language.to_owned(),
+            on_delta: Arc::new(move |t| {
+                if let Some(s) = d.upgrade().filter(|s| s.lock().gen == gen) {
+                    s.on_delta(t);
+                }
+            }),
+            on_final: Arc::new(move |t| {
+                if let Some(s) = f.upgrade().filter(|s| s.lock().gen == gen) {
+                    s.on_final(t);
+                }
+            }),
+        };
+        cap.0.open(request).await.map_err(Refused::from)
     }
 
     pub async fn stop(&self) -> Value {
@@ -286,18 +326,52 @@ impl Service {
         self.status()
     }
 
+    /// Run on the saved settings again. The new session is opened **before** the old one is closed: if the settings cannot run (the plan refuses, or the
+    /// session does not open) the old session keeps running on what it had, and the refusal is returned without touching `last_error` or the status.
     pub async fn restart(self: &Arc<Self>) -> Result<Value, Refused> {
         if !self.lock().running {
             return Ok(self.status());
         }
-        let _ = self.stop().await;
-        self.start().await
+        let Some(cap) = self.cap().filter(|_| self.bound.load(Ordering::SeqCst)) else {
+            return Err(Refused::of("no_loop"));
+        };
+        if cap.0.demo() {
+            return Err(Refused::of("rehearsal"));
+        }
+        let _op = self.op.lock().await;
+        if !self.lock().running {
+            // Stopped while this waited its turn: restarting what is stopped does not start it.
+            return Ok(self.status());
+        }
+        let (lane, _planned, language) = self.plan(&cap)?;
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
+        let session = self.open_session(&cap, lane, &language, gen).await?;
+        let old = {
+            let mut st = self.lock();
+            st.gen = gen;
+            st.backend = session.backend();
+            st.language = session.language();
+            st.lane = i64::try_from(lane).unwrap_or(0);
+            st.started_at = Some(now());
+            st.last_error = None;
+            st.partial.clear();
+            st.session.replace(session)
+        };
+        if let Some(old) = old {
+            self.close(old).await;
+        }
+        Ok(self.status())
     }
 
     /// Close the session and keep what it was billed.
     async fn stop_session(&self) {
         let session = self.lock().session.take();
-        let Some(session) = session else { return };
+        if let Some(session) = session {
+            self.close(session).await;
+        }
+    }
+
+    async fn close(&self, session: Arc<dyn Session>) {
         session.stop().await;
         let health = session.health();
         let mut st = self.lock();
@@ -350,15 +424,31 @@ impl Service {
 
     /// What the admin page shows: the settings, the status, the newest lines, and what to pick from.
     pub fn snapshot(&self) -> Value {
+        self.snapshot_since(None)
+    }
+
+    /// [`Service::snapshot`], and with `since` (`(id, epoch the client last saw)`) its `lines` are what that client missed instead of the newest 50, with a
+    /// `catchup` block: `{since, lost, reset}`.
+    pub fn snapshot_since(&self, since: Option<(u64, Option<&str>)>) -> Value {
         let env = self.cap().map_or_else(
             || json!({"lanes": [], "max_lane": crate::settings::MAX_LANES, "bus_running": false, "backends": [], "main_backend": "scribe", "source_language": relay_core::languages::SOURCE.name}),
             |c| c.0.environment(),
         );
         let languages: Vec<Value> = relay_core::languages::SOURCES.iter().map(|n| json!({"id": n, "label": relay_core::languages::SOURCE.label})).collect();
+        let (lines, catchup) = match since {
+            Some((id, epoch)) => {
+                let c = self.since(id, epoch);
+                (c.lines, json!({"since": id, "lost": c.lost, "reset": c.reset}))
+            }
+            None => (self.recent(50), Value::Null),
+        };
         json!({
             "settings": self.settings(),
             "status": self.status(),
-            "lines": self.recent(50),
+            "lines": lines,
+            "catchup": catchup,
+            "epoch": self.epoch(),
+            "last_seq": self.last_seq(),
             "lanes": env["lanes"],
             "max_lane": env["max_lane"],
             "bus_running": env["bus_running"],
