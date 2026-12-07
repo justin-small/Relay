@@ -214,6 +214,65 @@ async fn a_caption_feed_is_an_event_stream_that_starts_with_a_snapshot() {
     assert_eq!((id(&live), data(&live)["delta"].clone()), (Some(3), json!(" amigos")));
 }
 
+/// The first events of a caption feed, as the bytes a browser reads.
+async fn caption_bytes(addr: SocketAddr, target: &str, n: usize) -> String {
+    let mut c = Client::get(addr, target, &[]).await;
+    let mut out = String::new();
+    for _ in 0..n {
+        out.push_str(&c.event().await.unwrap());
+    }
+    out
+}
+
+/// `bytes` with every `"ts":<number>` made `"ts":0`: the clock is the only thing two runs do not share.
+fn without_times(bytes: &str) -> String {
+    let mut out = String::new();
+    let mut rest = bytes;
+    while let Some(at) = rest.find("\"ts\":") {
+        let (head, tail) = rest.split_at(at + 5);
+        out.push_str(head);
+        out.push('0');
+        rest = tail.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A talkback feed on the same server (#95) changes nothing about the caption feeds: their frames are the same bytes with it there as without it, and carry
+/// none of its fields.
+#[tokio::test]
+async fn caption_feeds_are_byte_for_byte_the_same_with_a_talkback_feed_beside_them() {
+    let fill = |s: &Site| {
+        s.hub.publish_delta("transcription", "ENGLISH", "Good morning");
+        s.hub.publish_final("transcription", "ENGLISH", None);
+        s.hub.publish_delta("translation", "SPANISH", "Buenos días");
+        s.hub.publish_final("translation", "SPANISH", None);
+    };
+    let plain = site("bytes-plain", |s| s).await;
+    fill(&plain);
+    let beside = site("bytes-beside", |s| {
+        s.provide(
+            "talkback",
+            Arc::new(|_, _| Some(axum::response::Response::new(axum::body::Body::from("data: {\"type\":\"line\",\"speaker\":\"speaker_0\",\"name\":\"Dana\",\"confidence\":0.9}\n\n")))),
+        );
+        s
+    })
+    .await;
+    fill(&beside);
+    for target in ["/stream?stream=transcription", "/stream?stream=translation&lang=SPANISH", "/stream?stream=translation&lang=SPANISH&last_id=0"] {
+        let (a, b) = (without_times(&caption_bytes(plain.addr, target, 1).await), without_times(&caption_bytes(beside.addr, target, 1).await));
+        assert_eq!(a, b, "{target}");
+        assert!(a.starts_with("data: {\"type\":\"snapshot\""), "{target}: still a snapshot first: {a}");
+        assert!(["\"speaker\"", "\"name\"", "\"confidence\"", "\"lane_id\""].iter().all(|k| !a.contains(k)), "{target}: no talkback field leaks into a caption feed: {a}");
+    }
+    let snap = data(&caption_bytes(beside.addr, "/stream?stream=transcription", 1).await);
+    let keys: Vec<&String> = snap["lines"][0].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["seq", "text", "ts"], "a caption line is what it always was");
+    // the talkback feed is a stream of its own, answered beside them
+    let t = Client::get(beside.addr, "/stream?stream=talkback", &[]).await;
+    assert_eq!(t.status, 200);
+}
+
 #[tokio::test]
 async fn the_default_stream_is_translation_and_transcription_follows_the_source_language() {
     let s = site("defaults", |s| s).await;

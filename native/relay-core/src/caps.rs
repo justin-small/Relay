@@ -820,6 +820,21 @@ pub struct TranscriptionCap(pub Arc<dyn Transcription>);
 /// Text a session hands back: a partial that is still being said, or a line that is done.
 pub type OnText = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Who spoke when, as a backend that tells voices apart (Scribe v3 Live with `diarize=true`) reports it: one turn of one speaker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    /// The speaker's id, steady for the whole session (`speaker_0`, `speaker_1`, ...). Never empty.
+    pub speaker: String,
+    /// How sure the backend is, 0 to 1.
+    pub confidence: f64,
+    /// When the turn began and ended, in seconds since the Unix epoch, so it can be matched to a line by the time the line was said.
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Told each [`Turn`] as it ends. A backend that cannot tell voices apart never calls it.
+pub type OnTurn = Arc<dyn Fn(Turn) + Send + Sync>;
+
 /// What a session is asked to listen to and where its text goes.
 pub struct SessionRequest {
     /// The session's name in the logs.
@@ -832,6 +847,8 @@ pub struct SessionRequest {
     pub language: String,
     pub on_delta: OnText,
     pub on_final: OnText,
+    /// Where each speaker turn goes, or `None` for a caller that does not label speakers.
+    pub on_turn: Option<OnTurn>,
 }
 
 /// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_backend_key`, `capture`), `message` is what to
@@ -890,7 +907,10 @@ pub struct TalkbackLines {
     /// The newest `limit` lines of all lanes together, `{"seq", "ts", "text", "lane_id", "lane_name"}` each, oldest first by time.
     pub recent: Box<dyn Fn(usize) -> Vec<Value> + Send + Sync>,
     /// Call `ear` with each event: `{"type": "delta", "text", "lane_id", "lane_name"}` while a line is open, `{"type": "line", "seq", "ts", "text", "lane_id",
-    /// "lane_name"}` when it is done. Returns the way out.
+    /// "lane_name", "from", "speaker", "name", "confidence"}` when it is done (`speaker`, `name` and `confidence` are `null` until a turn says who spoke; #95),
+    /// `{"type": "label", "id", "seq", "speaker", "name", "confidence", "lane_id", "lane_name"}` when a turn later labels a line already told, and `{"type":
+    /// "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}, "lane_id", "lane_name"}` when a speaker first speaks, is renamed or is merged.
+    /// A listener that does not know a `type` ignores it. Returns the way out.
     pub subscribe: Box<dyn Fn(Ear) -> Box<dyn FnOnce() + Send> + Send + Sync>,
 }
 

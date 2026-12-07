@@ -24,6 +24,7 @@ use relay_module_talkback::service::{start_message, Lane, Refused};
 use relay_module_talkback::settings::clean_settings;
 use relay_module_talkback::Talkback;
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 const A: &str = "/api/admin/talkback";
@@ -108,6 +109,7 @@ impl Authorizer for Board {
 struct FakeSession {
     request_on_delta: relay_core::caps::OnText,
     request_on_final: relay_core::caps::OnText,
+    request_on_turn: Option<relay_core::caps::OnTurn>,
     backend: String,
     language: String,
     audio_s: Mutex<f64>,
@@ -123,6 +125,10 @@ impl FakeSession {
     fn say(&self, text: &str) {
         (self.request_on_delta)(text);
         (self.request_on_final)(text);
+    }
+    /// The backend says `speaker` spoke from `start` to `end` (seconds since the epoch).
+    fn turn(&self, speaker: &str, confidence: f64, start: f64, end: f64) {
+        (self.request_on_turn.as_ref().expect("the lane asked for turns"))(relay_core::caps::Turn { speaker: speaker.to_owned(), confidence, start, end });
     }
     fn sent(&self, seconds: f64) {
         *self.audio_s.lock().unwrap() += seconds;
@@ -208,6 +214,7 @@ impl Transcription for Service {
             let s = Arc::new(FakeSession {
                 request_on_delta: request.on_delta,
                 request_on_final: request.on_final,
+                request_on_turn: request.on_turn,
                 backend: if request.backend.is_empty() { "scribe".to_owned() } else { request.backend },
                 language: if request.language.is_empty() { "ENGLISH".to_owned() } else { request.language },
                 audio_s: Mutex::new(0.0),
@@ -748,6 +755,323 @@ async fn the_routes_run_one_lane_by_id() {
 
     let notes = r.board.notes.lock().unwrap().clone();
     assert_eq!(notes.iter().map(|(a, t)| (a.as_str(), t.as_str())).collect::<Vec<_>>(), [("talkback.start", "Audio"), ("talkback.start", "Production"), ("talkback.restart", "Audio"), ("talkback.stop", "Audio")], "each is recorded with the lane it was for");
+    r.module.stop().await;
+}
+
+// ------------------------------------------------------------------ the speaker-labelled feed (#95)
+/// Serve `module.stream` on a real socket the way the server's `/stream` does: read the request, answer with the module's response, and send each frame as it
+/// is made. Returns the address.
+async fn serve_stream(module: Arc<Talkback>) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let module = Arc::clone(&module);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if sock.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let mut lines = text.split("\r\n");
+                let target = lines.next().unwrap_or("").split(' ').nth(1).unwrap_or("").to_owned();
+                let mut headers = axum::http::HeaderMap::new();
+                for l in lines.filter_map(|l| l.split_once(": ")) {
+                    headers.insert(axum::http::HeaderName::from_bytes(l.0.to_ascii_lowercase().as_bytes()).unwrap(), l.1.parse().unwrap());
+                }
+                let query: std::collections::BTreeMap<String, String> = target.split_once('?').map_or("", |(_, q)| q).split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+                let Some(res) = module.stream(query.get("stream").map_or("", String::as_str), &query, &headers) else {
+                    let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n").await;
+                    return;
+                };
+                let status = res.status();
+                let _ = sock.write_all(format!("HTTP/1.1 {} X\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n", status.as_u16()).as_bytes()).await;
+                let mut body = res.into_body();
+                while let Some(Ok(frame)) = body.frame().await {
+                    if let Some(d) = frame.data_ref() {
+                        if sock.write_all(d).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// A reader of the feed over a real socket.
+struct Viewer {
+    sock: tokio::net::TcpStream,
+    buf: String,
+    status: u16,
+}
+
+impl Viewer {
+    async fn open(addr: std::net::SocketAddr, query: &str, last_event_id: Option<&str>) -> Self {
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let id = last_event_id.map_or(String::new(), |i| format!("Last-Event-ID: {i}\r\n"));
+        sock.write_all(format!("GET /stream?stream=talkback{query} HTTP/1.1\r\nHost: relay.local\r\n{id}\r\n").as_bytes()).await.unwrap();
+        let mut v = Self { sock, buf: String::new(), status: 0 };
+        // the status line and the headers
+        let head = v.until("\r\n\r\n").await.expect("a response");
+        v.status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        v
+    }
+
+    /// Read until `end` has arrived (or the server closes), and return what came before it.
+    async fn until(&mut self, end: &str) -> Option<String> {
+        loop {
+            if let Some(at) = self.buf.find(end) {
+                let out = self.buf[..at].to_owned();
+                self.buf.drain(..at + end.len());
+                return Some(out);
+            }
+            let mut chunk = [0u8; 4096];
+            let n = tokio::time::timeout(std::time::Duration::from_secs(5), self.sock.read(&mut chunk)).await.ok()?.ok()?;
+            if n == 0 {
+                return None;
+            }
+            self.buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
+    }
+
+    /// The next event: its JSON, and the `id:` of its frame if it had one.
+    async fn next(&mut self) -> Option<(Value, Option<String>)> {
+        let frame = self.until("\n\n").await?;
+        let id = frame.lines().find_map(|l| l.strip_prefix("id: ")).map(str::to_owned);
+        let data = frame.lines().find_map(|l| l.strip_prefix("data: "))?;
+        Some((serde_json::from_str(data).unwrap(), id))
+    }
+
+    /// Events until one of `kind` arrives; the ones before it too.
+    async fn through(&mut self, kind: &str) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            let (e, _) = self.next().await.unwrap_or_else(|| panic!("a {kind} event, after {seen:?}"));
+            let done = e["type"] == kind;
+            seen.push(e);
+            if done {
+                return seen;
+            }
+        }
+    }
+}
+
+async fn feed_rig() -> (Rig, std::net::SocketAddr) {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lanes": [lane_entry("talkback", "Talkback", 3)], "feed": true}));
+    r.engine().start().await.unwrap();
+    let addr = serve_stream(Arc::clone(&r.module)).await;
+    (r, addr)
+}
+
+fn secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_sees_the_text_then_the_speaker_then_the_new_name() {
+    let (r, addr) = feed_rig().await;
+    let mut v = Viewer::open(addr, "", None).await;
+    assert_eq!(v.status, 200);
+    let head = v.next().await.unwrap().0;
+    assert_eq!((head["type"].clone(), head["reset"].clone(), head["lane_id"].clone()), (json!("catchup"), json!(false), json!("talkback")), "the feed opens by saying what it is");
+    assert_eq!(v.next().await.unwrap().0["type"], json!("speakers"), "and who is speaking so far: nobody");
+
+    // the words come first, with no speaker yet
+    let s = r.service.last();
+    s.say("Camera two, tight on the pastor.");
+    let said = v.through("line").await;
+    let line = said.last().unwrap();
+    assert_eq!((line["text"].clone(), line["speaker"].clone(), line["name"].clone(), line["confidence"].clone()), (json!("Camera two, tight on the pastor."), Value::Null, Value::Null, Value::Null), "unlabelled when it is said");
+    assert_eq!((line["lane_id"].clone(), line["id"].clone(), line["seq"].clone()), (json!("talkback"), json!(1), json!(1)), "with its lane and id");
+    assert!(said.iter().any(|e| e["type"] == "delta"), "the words appear as they are spoken");
+
+    // the turn ends and the speaker is attached a moment later
+    let now = secs();
+    s.turn("speaker_0", 0.93, now - 5.0, now + 5.0);
+    let after = v.through("label").await;
+    let label = after.last().unwrap();
+    assert_eq!((label["id"].clone(), label["speaker"].clone(), label["name"].clone(), label["confidence"].clone()), (json!(1), json!("speaker_0"), Value::Null, json!(0.93)), "the line is given its speaker");
+    assert_eq!(after[0]["type"], json!("speakers"), "a new speaker is announced before the line is labelled");
+    assert_eq!(after[0]["speakers"], json!([{"id": "speaker_0", "name": null}]));
+
+    // the operator names them: viewers relabel every earlier line from the speakers message
+    let (status, body) = r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "  Dana\u{7}  "}))).await;
+    assert_eq!((status, body["speakers"].clone()), (StatusCode::OK, json!([{"id": "speaker_0", "name": "Dana"}])), "a name is cleaned");
+    let renamed = v.through("speakers").await.pop().unwrap();
+    assert_eq!(renamed["speakers"], json!([{"id": "speaker_0", "name": "Dana"}]), "viewers are told the name");
+    assert_eq!(r.engine().recent(50)[0]["name"], json!("Dana"), "and a viewer that comes later is given the line with it");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_with_last_event_id_replays_the_missed_lines_with_their_speakers() {
+    let (r, addr) = feed_rig().await;
+    let s = r.service.last();
+    s.say("One.");
+    let mut v = Viewer::open(addr, "", None).await;
+    let mut seen = Vec::new();
+    while let Some((e, id)) = v.next().await {
+        if e["type"] == "line" {
+            seen.push((e["text"].as_str().unwrap().to_owned(), id.unwrap()));
+        }
+        if e["type"] == "speakers" {
+            break;
+        }
+    }
+    let epoch = r.engine().epoch();
+    assert_eq!(seen, [("One.".to_owned(), format!("{epoch}-1"))], "each line's frame carries the id a browser sends back");
+    drop(v); // the viewer goes away
+
+    // while it is gone: more is said, and a turn says who
+    s.say("Two.");
+    s.say("Three.");
+    let now = secs();
+    s.turn("speaker_1", 0.8, now - 5.0, now + 5.0);
+    let mut back = Viewer::open(addr, "", Some(&format!("{epoch}-1"))).await;
+    let head = back.next().await.unwrap().0;
+    assert_eq!((head["since"].clone(), head["lost"].clone(), head["reset"].clone()), (json!(1), json!(0), json!(false)), "it is told what it asked for");
+    let mut got = Vec::new();
+    while let Some((e, id)) = back.next().await {
+        if e["type"] == "speakers" {
+            assert_eq!(e["speakers"], json!([{"id": "speaker_1", "name": null}]));
+            break;
+        }
+        got.push((e["text"].as_str().unwrap().to_owned(), e["speaker"].as_str().unwrap().to_owned(), id.unwrap()));
+    }
+    assert_eq!(got, [("Two.".to_owned(), "speaker_1".to_owned(), format!("{epoch}-2")), ("Three.".to_owned(), "speaker_1".to_owned(), format!("{epoch}-3"))], "only what it missed, once each, with their speakers");
+
+    // an id from another run of the server means start over
+    let mut stale = Viewer::open(addr, "", Some("deadbeef-2")).await;
+    let head = stale.next().await.unwrap().0;
+    assert_eq!(head["reset"], json!(true), "ids from another epoch are not trusted");
+    assert_eq!(stale.through("speakers").await.iter().filter(|e| e["type"] == "line").count(), 3, "and it is given every line the ring holds");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_moves_the_lines_and_viewers_are_told() {
+    let (r, addr) = feed_rig().await;
+    let s = r.service.last();
+    let now = secs();
+    s.turn("speaker_0", 0.9, now - 5.0, now + 5.0);
+    s.say("From the first voice.");
+    let mut v = Viewer::open(addr, "", None).await;
+    v.through("speakers").await;
+    // a second id that is really the same person
+    s.turn("speaker_1", 0.5, now + 6.0, now + 7.0);
+    v.through("speakers").await;
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_1"), Some(json!({"name": "Dana"}))).await;
+    v.through("speakers").await;
+    let (status, body) = r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/speaker_0/merge"), Some(json!({"into": "speaker_1"}))).await;
+    assert_eq!((status, body["speakers"].clone()), (StatusCode::OK, json!([{"id": "speaker_1", "name": "Dana"}])));
+    let merged = v.through("speakers").await.pop().unwrap();
+    assert_eq!(merged["merged"], json!({"from": "speaker_0", "into": "speaker_1"}), "viewers are told which went into which");
+    let kept = r.engine().recent(50);
+    assert_eq!((kept.len(), kept[0]["speaker"].clone(), kept[0]["name"].clone()), (1, json!("speaker_1"), json!("Dana")), "the line is still there, and now Dana's");
+    assert_eq!(r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/speaker_1/merge"), Some(json!({"into": "speaker_1"}))).await.0, StatusCode::BAD_REQUEST, "a speaker is not merged into itself");
+    assert_eq!(r.send(Method::POST, &format!("{A}/lanes/talkback/speakers/nobody/merge"), Some(json!({"into": "speaker_1"}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/nobody"), Some(json!({"name": "x"}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(r.send(Method::PUT, &format!("{A}/lanes/nowhere/speakers/speaker_1"), Some(json!({"name": "x"}))).await.0, StatusCode::NOT_FOUND);
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_feed_is_off_until_the_operator_turns_it_on_and_ends_when_they_turn_it_off() {
+    let r = rig();
+    r.start_module().await;
+    r.engine(); // the lanes exist
+    let addr = serve_stream(Arc::clone(&r.module)).await;
+    assert_eq!(Viewer::open(addr, "", None).await.status, 403, "off by default: talkback is private");
+    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": "yes"}))).await.0, StatusCode::BAD_REQUEST);
+    r.board.refuse.lock().unwrap().push("talkback.manage");
+    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": true}))).await.0, StatusCode::FORBIDDEN, "turning it on needs the manage permission");
+    r.board.refuse.lock().unwrap().clear();
+    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": true}))).await, (StatusCode::OK, json!({"feed": true})));
+    let mut v = Viewer::open(addr, "", None).await;
+    assert_eq!(v.status, 200);
+    assert_eq!(Viewer::open(addr, "&lane=nowhere", None).await.status, 404, "a lane that is not there");
+    v.through("speakers").await;
+    drop(v);
+    r.module.stop().await;
+
+    // turning it off lets an open reader go, and nothing said after is sent to it
+    let (r, addr) = feed_rig().await;
+    let mut v = Viewer::open(addr, "", None).await;
+    v.through("speakers").await;
+    assert_eq!(r.send(Method::PUT, &format!("{A}/feed"), Some(json!({"enabled": false}))).await, (StatusCode::OK, json!({"feed": false})));
+    r.service.last().say("Said after the feed was turned off.");
+    assert!(v.next().await.is_none(), "the stream ends without a word of it");
+    assert_eq!(Viewer::open(addr, "", None).await.status, 403, "and a new one is refused");
+    assert_eq!(r.all().settings()["lanes"][0]["id"], json!("talkback"), "the lanes are untouched");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_feed_keeps_to_one_lane_and_changing_settings_keeps_the_feed_on() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)], "feed": true}));
+    r.all().start_all().await;
+    let addr = serve_stream(Arc::clone(&r.module)).await;
+    let mut audio = Viewer::open(addr, "&lane=audio", None).await;
+    r.service.on(3).say("Production only.");
+    r.service.on(4).say("Audio only.");
+    let said = audio.through("line").await;
+    assert_eq!((said.last().unwrap()["text"].clone(), said.last().unwrap()["lane_id"].clone()), (json!("Audio only."), json!("audio")), "a lane's feed has that lane's lines and no other");
+    let (status, _) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"lanes": [lane_entry("production", "Production", 3), lane_entry("audio", "Audio", 4)]}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(r.all().feed_enabled(), "saving the lanes leaves the feed switch alone");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_starts_with_nobody_and_a_backend_that_gives_no_turns_leaves_lines_unlabelled() {
+    let (r, _addr) = feed_rig().await;
+    let lane = r.engine();
+    r.service.last().say("Nobody labels this.");
+    assert_eq!((lane.recent(1)[0]["speaker"].clone(), lane.speakers().len()), (Value::Null, 0), "no turns, no speakers");
+    let now = secs();
+    r.service.last().turn("speaker_0", 1.0, now - 5.0, now + 5.0);
+    assert_eq!(lane.speakers().len(), 1);
+    lane.restart().await.unwrap();
+    assert_eq!(lane.speakers().len(), 0, "ids belong to one session: a restart starts with nobody");
+    assert_eq!(lane.recent(1)[0]["speaker"], json!("speaker_0"), "and lines already said keep who said them");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speakers_and_names_are_bounded() {
+    let (r, _addr) = feed_rig().await;
+    let lane = r.engine();
+    let now = secs();
+    for i in 0..60 {
+        r.service.last().turn(&format!("speaker_{i}"), 0.5, now + f64::from(i), now + f64::from(i) + 0.5);
+    }
+    assert_eq!(lane.speakers().len(), relay_module_talkback::speakers::MAX_SPEAKERS, "a backend that invents voices cannot grow the roster without end");
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "é".repeat(100)}))).await;
+    assert_eq!(lane.speakers()[0]["name"].as_str().unwrap().chars().count(), relay_module_talkback::speakers::MAX_NAME, "a name is cut");
+    r.send(Method::PUT, &format!("{A}/lanes/talkback/speakers/speaker_0"), Some(json!({"name": "   "}))).await;
+    assert_eq!(lane.speakers()[0]["name"], Value::Null, "an empty name takes the name away");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_word_is_not_applied_to_the_feed() {
+    // The blocklist is the captions' (#847): talkback text reaches every consumer unchanged, and so does this feed.
+    let (r, addr) = feed_rig().await;
+    let mut v = Viewer::open(addr, "", None).await;
+    v.through("speakers").await;
+    r.service.last().say("heck");
+    assert_eq!(v.through("line").await.last().unwrap()["text"], json!("heck"));
     r.module.stop().await;
 }
 

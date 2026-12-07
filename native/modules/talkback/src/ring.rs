@@ -56,6 +56,22 @@ impl Ring {
         line
     }
 
+    /// Let `f` change each kept line in place (who said it); it answers whether it did. Returns the lines it changed, as they are now, oldest first. A line
+    /// keeps its id, place and text whatever `f` does, so a relabel never loses or repeats one.
+    pub fn amend(&mut self, mut f: impl FnMut(&mut Value) -> bool) -> Vec<Value> {
+        let mut changed = Vec::new();
+        for line in &mut self.lines {
+            let (id, seq, text) = (line["id"].clone(), line["seq"].clone(), line["text"].clone());
+            if f(line) {
+                line["id"] = id;
+                line["seq"] = seq;
+                line["text"] = text;
+                changed.push(line.clone());
+            }
+        }
+        changed
+    }
+
     /// The newest `limit` lines (at least one, at most the ring), oldest first.
     pub fn recent(&self, limit: usize) -> Vec<Value> {
         let n = limit.clamp(1, self.cap);
