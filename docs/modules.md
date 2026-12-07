@@ -1121,7 +1121,9 @@ CAM++ English VoxCeleb ONNX model (29 MB, Apache-2.0), run by pure-Rust `tract-o
 operator turns it on (`PUT /fingerprint`). A match is only a suggestion the operator accepts or rejects, and a rejected
 name is not suggested again that session. Measured on 26 real LibriSpeech speakers (CC BY 4.0, clips in
 `native/modules/talkback/tests/voices`): 0 false matches in 6,450 comparisons at the 0.6 threshold, 2.7% false
-rejects. Prints are in `prints.json` beside `roster.json` (both 0600), never returned by any route and removed when a
+rejects. That is clean audio; comms audio is not yet measured (#884). To score a recording of your own (clips named
+`<person>_<anything>.wav|flac`, at least 3 each), from `native/`:
+`cargo run --release -p relay-module-talkback --example voice_accuracy -- <model.onnx> <folder>`. Prints are in `prints.json` beside `roster.json` (both 0600), never returned by any route and removed when a
 name is forgotten; the audio kept for matching is in memory only.
 
 ## Shared helpers for module scripts
@@ -1332,6 +1334,10 @@ To hear about something instead of asking for it, `host.listen(owner, topic, fn)
 followed plans change (the crew's people matching and the ProPresenter link listen); neither depends on it.
 Talkback announces `talkback.hit` when a shared keyword alert is heard (a JSON argument, listed on `TALKBACK_HIT`;
 Alert events listens). It is private crew talk, so a listener has its own switch and sends it nowhere public.
+
+A **cue** is something heard that the rest of Relay can react to without knowing who heard it: offer
+`cues.<module id>` (`Cues`) with `{"id", "name"}` for each, and announce `cue.heard` (`CUE_HEARD`). A consumer lets the
+operator pick an id. Talkback offers its shared keyword alerts; boards, schedules and the rundown react.
 
 A provider offers only what an asker needs. Each name, who provides it and its type are documented on the name's
 constant in `relay-core` (most in `caps.rs`; also `gear.rs`, `routes.rs`, `remote.rs`, `screens.rs`, `lanes.rs`,

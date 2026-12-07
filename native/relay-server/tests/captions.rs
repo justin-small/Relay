@@ -1161,3 +1161,63 @@ async fn boards_are_built_shown_pressed_and_audited() {
         assert!(actions.iter().any(|a| a == want), "{want}: {actions:?}");
     }
 }
+
+// ---------------------------------------------------------------- a cue starts capture early (#883)
+
+#[tokio::test]
+async fn the_picked_cue_starts_capture_only_just_before_a_window_which_then_stops_it() {
+    let s = site("schedcue", config(false), vec![]).await;
+    let t = now();
+    // Opens at t + 30 min and closes at t + 150 min.
+    pick(&s, vec![open_around("sun", "Sunday service", t + 5400)]);
+    let running = || s.captions.stream_status()["running"].as_bool().unwrap();
+
+    s.scheduler.heard("heard:go", t).await;
+    assert!(!running(), "nothing is picked");
+    s.settings.save_checked(&json!({"engine_cue": "heard:go"})).unwrap();
+    s.scheduler.heard("heard:other", t).await;
+    s.scheduler.heard("heard:go", t - 3600).await;
+    assert!(!running(), "another cue, or one heard more than an hour early, starts nothing");
+
+    s.scheduler.heard("heard:go", t).await;
+    assert!(running());
+    s.scheduler.tick(t + 10).await;
+    s.scheduler.tick(t + 2400).await;
+    assert!(running(), "it runs on into the window");
+    s.scheduler.tick(t + 9100).await;
+    assert!(!running(), "and the window's end stops it");
+}
+
+#[tokio::test]
+async fn a_cue_never_lifts_a_hold_and_an_operators_stop_before_the_window_is_kept_until_it_opens() {
+    let s = site("schedcuehold", config(false), vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    let t = now();
+    let running = || s.captions.stream_status()["running"].as_bool().unwrap();
+    pick(&s, vec![open_around("sun", "Sunday service", t)]);
+    s.settings.save_checked(&json!({"engine_cue": "heard:go"})).unwrap();
+    s.scheduler.tick(t).await;
+    s.admin(Method::POST, "/api/admin/stop", &op, None).await;
+    s.scheduler.heard("heard:go", t + 10).await;
+    assert!(!running(), "the operator stopped inside this window");
+
+    pick(&s, vec![open_around("later", "Later", t + 5400)]);
+    s.scheduler.heard("heard:go", t).await;
+    s.admin(Method::POST, "/api/admin/stop", &op, None).await;
+    s.scheduler.tick(t + 10).await;
+    assert!(!running(), "stopped by hand: the tick does not start it again before its time");
+}
+
+#[tokio::test]
+async fn the_cue_is_picked_on_the_schedules_page_from_what_is_offered() {
+    let s = site("schedcuepage", config(false), vec![]).await;
+    let (viewer, admin) = (s.cookie("view1", "viewer").await, s.cookie("pat", "admin").await);
+    let list = s.admin(Method::GET, "/api/admin/schedules", &admin, None).await.json();
+    assert_eq!((list["cue"].clone(), list["cues"].clone()), (json!(""), json!([])));
+    let path = "/api/admin/schedules-cue";
+    assert_eq!(s.admin(Method::PUT, path, &viewer, Some(json!({"cue": ""}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(s.admin(Method::PUT, path, &admin, Some(json!({"cue": "heard:gone"}))).await.status, StatusCode::NOT_FOUND, "only what is offered can be picked");
+    assert_eq!(s.admin(Method::PUT, path, &admin, Some(json!({"cue": 3}))).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(s.admin(Method::PUT, path, &admin, Some(json!({"cue": ""}))).await.status, StatusCode::OK);
+    assert_eq!(saved(&s)["engine_cue"], "");
+}

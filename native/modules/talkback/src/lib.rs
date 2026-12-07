@@ -15,6 +15,7 @@ pub const KEY: &str = "talkback";
 
 pub mod access;
 pub mod alerts;
+pub mod cues;
 pub mod feed;
 pub mod follow;
 pub mod heard;

@@ -11,7 +11,7 @@
   const sel = $('chatChannel'), list = $('chatList'), note = $('chatNote'), box = $('chatText'), push = $('chatPush');
   const KEEP = 200;      // talkback lines on the page
   let me = 0, moderator = false, channels = [], current = 'team', source = null, retry = 0, timer = null;
-  let talk = null, talkTimer = null, partial = null, names = {};
+  let talk = null, talkTimer = null, partial = null, names = {}, deaf = false;
 
   // A refused read (403) means the session lost its crew access: the page reloads to say so.
   const reading = relayUI.client({ cache: 'no-store', note: note, reload: [401, 403] });
@@ -100,6 +100,8 @@
     } else if (e.type === 'label') {
       const li = heard(e.id);
       if (li) tag(li, e);
+    } else if (e.type === 'state') {
+      deaf = !e.listening;
     } else if (e.type === 'speakers') {
       names = {};
       (e.speakers || []).forEach(function (s, i) { names[s.id] = { name: s.name, number: i + 1 }; });
@@ -116,13 +118,13 @@
   function hush() {
     clearTimeout(talkTimer);
     if (!talk) return;
-    talk.close(); talk = null; partial = null; names = {}; list.textContent = '';
+    talk.close(); talk = null; partial = null; names = {}; deaf = false; list.textContent = '';
   }
   function listen() {
     hush();
     list.textContent = '';
     talk = new EventSource('/crew/api/chat/talkback?lane=' + encodeURIComponent(lane()));
-    talk.onmessage = function (m) { note.textContent = ''; take(JSON.parse(m.data)); };
+    talk.onmessage = function (m) { take(JSON.parse(m.data)); note.textContent = deaf ? 'Talkback is not listening.' : ''; };
     talk.onerror = function () {
       note.textContent = 'Reconnecting…';
       // A dropped connection retries by itself and is caught up. A refused one is closed: the lane may be gone.

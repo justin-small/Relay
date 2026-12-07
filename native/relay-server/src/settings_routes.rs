@@ -140,6 +140,7 @@ fn core_blocks(c: &mut Map<String, Value>) {
             .collect(),
     };
     c.insert("engine_schedules".into(), Value::Array(picked));
+    c.entry("engine_cue").or_insert_with(|| json!(""));
     // The pages expect a captions block; captions save nothing of their own in it.
     c.entry("captions").or_insert_with(|| json!({}));
 }

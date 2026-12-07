@@ -760,6 +760,7 @@
     const zone = (info.timezones || []).filter(function (z) { return z.id === info.timezone; })[0];
     $('schedZone').textContent = zone ? zone.label : (info.timezone || '');
     if (info.status) renderSchedStatus(info.status);
+    renderSchedCue(info.cues || [], info.cue || '');
 
     const tb = $('schedList');
     tb.innerHTML = '';
@@ -819,6 +820,23 @@
 
       tb.appendChild(tr);
     });
+  }
+
+  // What a module hears can start capture ahead of a window (#883). Shown only when something offers one, or one is picked.
+  function renderSchedCue(cues, picked) {
+    const sel = $('schedCue');
+    const opts = [{ id: '', name: 'Nothing' }].concat(cues);
+    if (picked && !cues.some(function (c) { return c.id === picked; })) opts.push({ id: picked, name: 'Not offered now' });
+    sel.textContent = '';
+    opts.forEach(function (c) { const o = document.createElement('option'); o.value = c.id; o.textContent = c.name; sel.appendChild(o); });
+    sel.value = picked;
+    sel.disabled = !can('schedules.manage');
+    $('schedCueBox').hidden = !cues.length && !picked;
+    sel.onchange = async function () {
+      try {
+        renderSchedules(await api('/api/admin/schedules-cue', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cue: sel.value }) }));
+      } catch (e) { loadSchedules(); }
+    };
   }
 
   function renderSchedStatus(sc) {

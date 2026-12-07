@@ -13,6 +13,9 @@
 //! - A start that fails (no key, no audio device) is retried on the next tick for as long as the window is open.
 //! - In rehearsal mode (`RELAY_DEMO=1`) a scheduled start is skipped: a rehearsal must never open a billed session.
 //!
+//! A cue (#883, `engine_cue`: something a module hears, [`relay_core::caps::CUE_HEARD`]) may start the stream early: only within [`EARLY_S`] before a
+//! picked window, which then stops it as usual, so a cue heard by mistake cannot leave a billed session running. It never lifts a hold.
+//!
 //! The hold is in memory only, so a restart during a held window starts the session again: the catch-up rule wins over a stop nobody can
 //! remember. The Planning Center service times a schedule may add come from the module while it is on (`plan.times`).
 
@@ -20,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use relay_captions::engine::Captions;
-use relay_core::caps::{PlanCap, PLAN};
+use relay_core::caps::{PlanCap, CUE_HEARD, PLAN};
 use relay_core::schedules::{self, PlanSource, Window};
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -28,6 +31,8 @@ use serde_json::{json, Value};
 use crate::captions::ConfigSettings;
 
 const TICK: Duration = Duration::from_secs(5);
+/// How long before a window a cue may start the stream.
+pub const EARLY_S: i64 = 3600;
 
 /// The time now, UTC epoch seconds.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -46,6 +51,8 @@ struct State {
     owned_tz: String,
     /// Start (UTC) of the window the operator stopped inside.
     held: Option<i64>,
+    /// Start (UTC) of the window a cue started the stream ahead of.
+    early: Option<i64>,
     /// Which schedule started the live session, for the panel.
     started_by: Option<String>,
     fail: Option<String>,
@@ -91,6 +98,18 @@ impl Scheduler {
 
     /// Tick until `shutdown`.
     pub fn run(self: &Arc<Self>, shutdown: relay_core::Shutdown) {
+        if let Some(host) = &self.host {
+            let (me, runtime) = (Arc::downgrade(self), tokio::runtime::Handle::current());
+            host.listen(
+                "core",
+                CUE_HEARD,
+                Arc::new(move |cue: &str| {
+                    let Some(me) = me.upgrade() else { return };
+                    let id = serde_json::from_str::<Value>(cue).ok().and_then(|c| c["id"].as_str().map(str::to_owned)).unwrap_or_default();
+                    runtime.spawn(async move { me.heard(&id, (me.clock)()).await });
+                }),
+            );
+        }
         let me = Arc::clone(self);
         tokio::spawn(async move {
             loop {
@@ -138,9 +157,20 @@ impl Scheduler {
     // ---- the decision ---------------------------------------------------------------------------------------------------------
     pub async fn tick(&self, now: i64) {
         let (scheds, tz) = self.setup();
-        let win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan));
+        let mut win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan));
         let running = self.running();
         let (mut stop, mut start) = (false, None);
+        let early = {
+            let mut st = lock(&self.state);
+            if !running || win.is_some() {
+                st.early = None;
+            }
+            st.early
+        };
+        // A stream started early is already its window's, so the window is not taken to have changed under it.
+        if let (None, Some(at)) = (&win, early) {
+            win = self.with_plan(|plan| schedules::next_window(&scheds, now, &tz, plan)).filter(|w| w.start == at);
+        }
         {
             let mut st = lock(&self.state);
             if !running {
@@ -208,6 +238,22 @@ impl Scheduler {
         tracing::info!("Scheduled start: {label}, until {}", schedules::fmt_instant(win.stop, &win.tz));
     }
 
+    // ---- cues -----------------------------------------------------------------------------------------------------------------
+    /// A module heard cue `id`. Starts the stream if it is the one picked and a picked window is open or about to open.
+    pub async fn heard(&self, id: &str, now: i64) {
+        if id.is_empty() || self.settings.get_value()["engine_cue"].as_str() != Some(id) || self.running() {
+            return;
+        }
+        let (scheds, tz) = self.setup();
+        let win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan).or_else(|| schedules::next_window(&scheds, now, &tz, plan)));
+        let Some(win) = win.filter(|w| w.start - now <= EARLY_S && lock(&self.state).held != Some(w.start)) else { return };
+        self.start(&win).await;
+        if self.running() && win.start > now {
+            lock(&self.state).early = Some(win.start);
+        }
+        self.push_if_changed(now);
+    }
+
     // ---- operator hooks -------------------------------------------------------------------------------------------------------
     /// The operator pressed Stop: hold the current window, if any.
     pub fn manual_stop(&self) {
@@ -216,6 +262,7 @@ impl Scheduler {
         let win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan));
         let mut st = lock(&self.state);
         st.held = win.map(|w| w.start);
+        st.early = None;
         st.owned_until = None;
         st.started_by = None;
     }

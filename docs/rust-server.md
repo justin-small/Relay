@@ -1317,6 +1317,14 @@ Tests: `tests/alerts.rs` (matching, cooldown, partial and finished text, bounds,
 - **Loop guard.** Whatever puts Relay's own words on a Talkback mic or chat (#809) calls `own_words` with them first; a phrase among them does not fire for 30 seconds, from anyone.
 - **Consumers.** Alert events sends `keyword.heard` (webhook: the whole hit; OSC `/relay/keyword/heard` alert, lane, matched) only while its own keyword box is ticked. It is not in the Companion state.
 
+**Cues (#883).** A shared alert is also a **cue** (`caps.rs` "Cues": the `cues.talkback` capability lists them, `cue.heard` announces one with `{"id", "name", "where", "at"}`, no spoken words), so core and other modules react
+without naming Talkback (`cues.rs`). Three do:
+
+- **Boards:** the widget `talkback.heard` shows the picked alert's name, lane and how long ago. A board may be public, so never the words.
+- **Schedules:** the picked cue (`engine_cue`, `PUT /api/admin/schedules-cue` with `{"cue": "<id>" | ""}`, `schedules.manage`) starts capture early, only when a picked window starts within an hour and nothing holds it. That window
+  then stops it. A misheard word can never start a session with no end; for an unscheduled start use the alert's own `run` action.
+- **Rundown** (Planning Center): the picked cue (the rundown setting `cue`) is shown as a banner on the rundown page for a minute.
+
 Tests: `tests/talkback.rs` and `tests/alerts.rs` in the module, and `relay-server/tests/keyword_alerts.rs` (said on a lane, flashed on a panel and posted to a webhook, over real sockets).
 
 **The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<id>]`.** The module owns the feed name (`Module::streams`, `feed.rs`), so the server's `/stream` hands it on while the module is on; it is a stream of its
@@ -1330,6 +1338,7 @@ in `relay-server/tests/streams.rs`). One lane per stream (the first, or `lane=<i
 | `delta` | while a line is said | `text`, `lane_id`, `lane_name` |
 | `label` | a turn ends and says who spoke a line already sent | `id`, `seq`, `speaker`, `name`, `confidence` |
 | `speakers` | after the catch-up, and when a speaker first speaks, is renamed or merged | `speakers: [{"id", "name"}]`, and `merged: {"from", "into"}` after a merge |
+| `state` | after `speakers`, and within a second of a change (#881) | `listening` (the lane is running and its session has not failed), `lane_id` |
 | `heartbeat` | every 15 s of quiet | `server_time` |
 
 The words come first and the name a moment later: a line is sent with `speaker`, `name` and `confidence` all `null` unless a turn that covers it has already ended, and `label` follows when one does. A viewer relabels the lines

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, DIRECTORY, DIRECTORY_CHANGED, OFFERED_CHANGED, PLAN_CHANGED};
+use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, CUE_HEARD, DIRECTORY,DIRECTORY_CHANGED, OFFERED_CHANGED, PLAN_CHANGED};
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_module_planning_center::client::Services;
 use relay_module_planning_center::follower::{MakeClient, Track};
@@ -111,4 +111,20 @@ async fn a_rename_in_planning_center_rewrites_the_saved_names_while_the_module_i
     host.announce(DIRECTORY_CHANGED, "pco");
     tokio::time::sleep(Duration::from_millis(100)).await; // allow-sleep: shows a module that is off hears nothing
     assert_eq!(leader(), "Vocal Lead", "switched off, it hears nothing");
+}
+
+#[tokio::test]
+async fn the_picked_cue_is_flagged_on_the_rundown_for_a_minute() {
+    let (module, host, _store) = rig(&json!({"rundown": {"cue": "heard:one"}}));
+    module.start(host.clone(), json!({})).await.unwrap();
+    let follower = Arc::clone(&module.ctx().unwrap().follower);
+    let say = |id: &str| host.announce(CUE_HEARD, &json!({"id": id, "name": "Stand by", "where": "Production", "at": 1000.0}).to_string());
+
+    say("heard:other");
+    assert_eq!(follower.flagged(1000.0), Value::Null, "a cue nobody picked is not shown");
+    host.announce(CUE_HEARD, "not json");
+    say("heard:one");
+    assert_eq!(follower.flagged(1059.0), json!({"name": "Stand by", "where": "Production", "at": 1000.0}));
+    assert_eq!(follower.flagged(1060.0), Value::Null, "and it goes after a minute");
+    module.stop().await;
 }

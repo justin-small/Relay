@@ -117,11 +117,32 @@ pub struct Follower {
     state: Mutex<State>,
     listeners: Mutex<Vec<Listener>>,
     gate: tokio::sync::Mutex<()>,
+    /// The picked cue as it was last heard (#883), for the rundown to flag.
+    cue: Mutex<Option<Value>>,
 }
+
+/// How long the rundown flags a cue after it was heard.
+pub const CUE_SHOWN_S: f64 = 60.0;
 
 impl Follower {
     pub fn new(host: Host, make_client: MakeClient) -> Arc<Self> {
-        Arc::new(Self { host, make_client, state: Mutex::new(State::default()), listeners: Mutex::new(Vec::new()), gate: tokio::sync::Mutex::new(()) })
+        Arc::new(Self { host, make_client, state: Mutex::new(State::default()), listeners: Mutex::new(Vec::new()), gate: tokio::sync::Mutex::new(()), cue: Mutex::new(None) })
+    }
+
+    /// A module heard a cue (`{"id", "name", "where", "at"}`): kept if it is the one picked for the rundown.
+    pub fn cue_heard(&self, cue: &Value) {
+        let picked = self.settings()["rundown"]["cue"].as_str().unwrap_or("").to_owned();
+        if !picked.is_empty() && cue["id"] == picked.as_str() {
+            *self.cue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cue.clone());
+        }
+    }
+
+    /// What the rundown flags at `now`: `{"name", "where", "at"}`, or `null` when nothing picked was heard lately.
+    pub fn flagged(&self, now: f64) -> Value {
+        let held = self.cue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let picked = self.settings()["rundown"]["cue"].clone();
+        held.filter(|c| c["id"] == picked && c["at"].as_f64().is_some_and(|at| now - at < CUE_SHOWN_S))
+            .map_or(Value::Null, |c| json!({"name": c["name"], "where": c["where"], "at": c["at"]}))
     }
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {

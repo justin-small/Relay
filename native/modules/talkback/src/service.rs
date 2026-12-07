@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use relay_core::caps::{
-    AlertButtonsCap, Ear, Session, SessionRefused, SessionRequest, TagAction, TalkbackHits, TalkbackLines, TranscriptionCap, Turn, ALERT_BUTTONS, TAG_ACTION, TALKBACK_HIT,
-    TALKBACK_HITS, TALKBACK_LINES, TRANSCRIPTION,
+    AlertButtonsCap, BoardWidgets, Cues, Ear, Session, SessionRefused, SessionRequest, TagAction, TalkbackHits, TalkbackLines, TranscriptionCap, Turn, ALERT_BUTTONS,
+    BOARD_WIDGETS, CUES, CUE_HEARD, TAG_ACTION, TALKBACK_HIT, TALKBACK_HITS, TALKBACK_LINES, TRANSCRIPTION,
 };
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
@@ -239,6 +239,10 @@ impl Shared {
                     tracing::error!("talkback: a listener for keyword hits failed");
                 }
                 call(&self.hit_listeners, &out);
+                let cue = crate::cues::heard(&out).to_string();
+                if catch_unwind(AssertUnwindSafe(|| self.host.announce(CUE_HEARD, &cue))).is_err() {
+                    tracing::error!("talkback: a listener for cues failed");
+                }
             }
             if let Some(action) = action {
                 self.act(action, &hit);
@@ -1128,6 +1132,15 @@ impl Lane {
     }
 
     // -- status ---------------------------------------------------------------------------------------------------
+    /// Whether what is said on this lane is being written down now: it is running and its session has not failed.
+    pub fn listening(&self) -> bool {
+        let (running, session) = {
+            let st = self.lock();
+            (st.running, st.session.clone())
+        };
+        running && session.is_some_and(|s| s.state().0 != "error")
+    }
+
     fn billed(&self) -> Value {
         let (session, past_audio, past_cost) = {
             let st = self.lock();
@@ -1363,6 +1376,18 @@ impl Service {
                 recent: Box::new(move |limit| recent.shared_hits(limit)),
                 subscribe: Box::new(move |ear| listen.subscribe_hits(ear)),
                 own_words: Box::new(move |text| own.shared.guard().own_words(text, now())),
+            }),
+        );
+        // What the schedules, the rundown and the boards can pick (#883): the alerts the operator shares.
+        let offer = Arc::clone(self);
+        self.shared.host.provide(KEY, &format!("{CUES}{KEY}"), Arc::new(Cues(Box::new(move || crate::cues::offered(&offer.alerts())))));
+        let (defs, data) = (Arc::clone(self), Arc::clone(self));
+        self.shared.host.provide(
+            KEY,
+            &format!("{BOARD_WIDGETS}{KEY}"),
+            Arc::new(BoardWidgets {
+                definitions: Box::new(move || crate::cues::widgets(&defs.alerts())),
+                data: Box::new(move |items: &[Value]| crate::cues::board_data(items, &data.alerts(), &data.shared_hits(MAX_LINES), now())),
             }),
         );
     }

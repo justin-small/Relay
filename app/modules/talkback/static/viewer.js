@@ -16,6 +16,9 @@
   let names = {};        // speaker id -> { name, number }
   let backlog = true;    // lines already said are not read out
   let following = true;
+  let listening = true;  // false once the lane says it is stopped or has failed
+  let offered = '';      // the lanes the picker holds
+  const LOOK = 5000;     // how often the lanes are asked for again
 
   function store(key, value) { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (e) { /* private mode */ } return null; }
 
@@ -100,6 +103,7 @@
     $('tbvLines').appendChild(el('li', 'tbv-missed', text));
     $('tbvSay').appendChild(el('p', '', text));
   }
+  function laneState() { $('tbvState').textContent = listening ? '' : 'Not listening'; }
   function take(e) {
     if (e.type === 'catchup') {
       backlog = true;
@@ -123,6 +127,9 @@
         label(li);
       });
       backlog = false;
+    } else if (e.type === 'state') {
+      listening = e.listening;
+      laneState();
     }
     if (following) bottom();
   }
@@ -133,9 +140,10 @@
   function listen() {
     close();
     clear();
+    listening = true;
     $('tbvState').textContent = 'Connecting…';
     feed = new EventSource(root.dataset.stream + 'lane=' + encodeURIComponent(lane));
-    feed.onopen = function () { $('tbvState').textContent = ''; };
+    feed.onopen = laneState;
     feed.onmessage = function (m) { take(JSON.parse(m.data)); };
     feed.onerror = function () {
       $('tbvState').textContent = 'Reconnecting…';
@@ -161,7 +169,7 @@
     stop();
     $('tbvRead').hidden = true;
     $('tbvNone').hidden = false;
-    again(10000);   // an admin may add them
+    again(LOOK);   // an admin may add them
   }
   async function open() {
     turn += 1;
@@ -178,13 +186,34 @@
     if (!lanes.length) return none();
     if (form) form.hidden = true; else $('tbvNone').hidden = true;
     $('tbvRead').hidden = false;
+    const wanted = store('tbvLane');
+    lane = lanes.some(function (l) { return l.id === wanted; }) ? wanted : lanes[0].id;
+    offered = '';
+    offer(lanes);
+    listen();
+    watch(mine);
+  }
+  // The picker is rebuilt only when the lanes changed, so an open list is not closed under the reader.
+  function offer(lanes) {
+    const now = JSON.stringify(lanes);
+    if (now === offered) return;
+    offered = now;
     const pick = $('tbvLane');
     pick.replaceChildren.apply(pick, lanes.map(function (l) { return el('option', { value: l.id, text: l.name }); }));
     pick.hidden = lanes.length < 2;
-    const wanted = store('tbvLane');
-    lane = lanes.some(function (l) { return l.id === wanted; }) ? wanted : lanes[0].id;
     pick.value = lane;
-    listen();
+  }
+  // A lane granted while the page is open appears in the picker; the one being read is left as it is (taking it away closes its stream).
+  function watch(mine) {
+    setTimeout(async function () {
+      if (mine !== turn) return;
+      try {
+        const lanes = (await relayUI.api('GET', root.dataset.lanes, null, { cache: 'no-store' })).lanes;
+        if (mine !== turn) return;
+        if (lanes.some(function (l) { return l.id === lane; })) offer(lanes);
+      } catch (e) { /* the stream says what is wrong */ }
+      watch(mine);
+    }, LOOK);
   }
   $('tbvLane').onchange = function () { lane = $('tbvLane').value; store('tbvLane', lane); listen(); };
   if (form) {

@@ -605,6 +605,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <tbody id="schedList"><tr><td colspan="4" class="muted">No schedules yet.</td></tr></tbody>
     </table>
     {% if 'schedules.manage' in perms %}<button id="schedAdd" style="margin-top:12px">Add schedule</button>{% endif %}
+    <div class="field" id="schedCueBox" hidden><label for="schedCue">Start capture early when heard</label><select id="schedCue"></select>
+      <span class="hint">Only in the hour before a schedule that starts capture; that schedule then stops it.</span></div>
     </section>
 
     {% if 'schedules.manage' in perms %}<form id="schedForm" class="formsec" hidden autocomplete="off">

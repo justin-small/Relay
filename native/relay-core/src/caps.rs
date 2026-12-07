@@ -966,6 +966,26 @@ pub struct TalkbackHits {
     pub own_words: Box<dyn Fn(&str) + Send + Sync>,
 }
 
+// ------------------------------------------------------------------------------------------------------------ Cues (#883)
+/// Host event: one of a module's cues happened (a phrase was heard, say). The argument is the JSON `{"id", "name", "where", "at"}`: `id` is one a [`Cues`]
+/// offers, `where` says where it happened and `at` is seconds since the Unix epoch. No words that were said are in it. A listener acts only on an `id` the
+/// operator picked, and queues and returns: it may be announced on a transcription thread.
+pub const CUE_HEARD: &str = "cue.heard";
+
+/// `Arc<Cues>` provided as `cues.<module id>` while the module is on: what the operator can pick, `{"id", "name"}` each, `id` starting `<module id>:`.
+pub const CUES: &str = "cues.";
+
+pub struct Cues(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
+
+impl Cues {
+    /// Every cue that can be picked now, in the order of the modules that offer them.
+    pub fn all(host: &crate::Host) -> Vec<Value> {
+        let mut offers = host.using_all::<Self>(CUES);
+        offers.sort_by(|a, b| a.0.cmp(&b.0));
+        offers.into_iter().flat_map(|(_, c)| (c.0)()).collect()
+    }
+}
+
 // ------------------------------------------------------------------------------------------------------------ Audio Mixers (#676)
 /// `Arc<GearFeed>` provided as `gear.audio_mixers` while the Audio Mixers module is on: its desks for the network map and each connected desk's inputs
 /// (audio sources) and mixes (audio destinations) as core channels on the desk's own gear (`{"devices": [...], "channels": [{"key": "mixer:<desk id>",
