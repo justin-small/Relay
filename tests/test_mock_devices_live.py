@@ -72,7 +72,8 @@ def config_for(d: dict) -> dict:
 
 
 with section("relay-mock and Relay together"):
-    mock, url = start_mock(free_port())
+    # The mock takes ports up to 65000, and the system hands out ones above that too.
+    mock, url = start_mock(next(p for p in iter(free_port, 0) if p <= 65000))
     try:
         import httpx2 as httpx
 

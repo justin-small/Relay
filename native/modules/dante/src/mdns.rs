@@ -268,6 +268,8 @@ async fn send(socks: &[tokio::net::UdpSocket], group: SocketAddr, questions: Vec
 /// Ask on every given local address (none: through the class's own port) and return what answered. An address that will not send is skipped.
 pub async fn scan(net: &Net, from: &[Ipv4Addr], services: &[&str], ask: &Ask) -> Vec<Found> {
     let mut socks = Vec::new();
+    // A responder on this computer (relay-mock): Windows will not send there from a network port's address.
+    let from = if ask.group.ip().is_loopback() { &[] } else { from };
     if from.is_empty() {
         if let Ok(s) = net.udp(CLASS_ID, &UdpOptions::default()) {
             let _ = s.set_multicast_ttl_v4(255);

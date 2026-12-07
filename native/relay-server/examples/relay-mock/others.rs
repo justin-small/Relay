@@ -510,7 +510,8 @@ fn hours_from_now(hours: i64) -> String {
 fn planning_center_answer(path: &str) -> (u16, Value) {
     let path = path.split('?').next().unwrap_or("");
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let start = hours_from_now(2);
+    // Two hours off, but still today: after 22:00 UTC that would be tomorrow, and Relay would show no plan for today.
+    let start = hours_from_now(2).min(jiff::Timestamp::now().strftime("%Y-%m-%dT23:59:00Z").to_string());
     let plan = resource("900", "Plan", json!({"title": "Mock Sunday", "series_title": "Testing", "dates": "Today", "short_dates": "Today", "sort_date": start, "service_time_count": 1}));
     let time = resource("901", "PlanTime", json!({"time_type": "service", "starts_at": start, "ends_at": hours_from_now(3), "name": "Service"}));
     let item = |id: &str, seq: u32, kind: &str, title: &str, length: u32| resource(id, "Item", json!({"title": title, "item_type": kind, "sequence": seq, "length": length, "service_position": "during", "description": ""}));

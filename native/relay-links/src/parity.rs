@@ -46,20 +46,20 @@ mod os {
         }
 
         /// Call after the library has configured the port.
-        #[allow(unsafe_code)]
+        #[allow(unsafe_code, reason = "the Win32 port settings have no safe wrapper")]
         pub fn apply(&self, port: &SerialStream, mark: bool) -> bool {
             let handle = port.as_raw_handle();
             // SAFETY: a DCB is plain numbers, so all zeroes is a valid value; `DCBlength` is then set as the API asks.
             let mut dcb: DCB = unsafe { std::mem::zeroed() };
             dcb.DCBlength = std::mem::size_of::<DCB>() as u32;
             // SAFETY: `handle` is the open port `port` owns for the length of this call, and `dcb` outlives both calls.
-            if unsafe { GetCommState(handle.cast(), &mut dcb) } == 0 {
+            if unsafe { GetCommState(handle.cast(), &raw mut dcb) } == 0 {
                 return false;
             }
             dcb.Parity = if mark { MARKPARITY } else { SPACEPARITY };
             dcb._bitfield |= 1 << 1; // fParity
             // SAFETY: as above; `dcb` is what the port just reported, with the parity changed.
-            unsafe { SetCommState(handle.cast(), &dcb) != 0 }
+            unsafe { SetCommState(handle.cast(), &raw const dcb) != 0 }
         }
     }
 }
