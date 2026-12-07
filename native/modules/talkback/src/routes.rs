@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::access;
 use crate::alerts::{self, Alert};
+use crate::outward::{Action, Kind};
 use crate::service::{ChangeRefused, Refused, Service};
 use crate::settings::{self, MAX_TALK_LANES};
 use crate::speakers;
@@ -395,11 +396,15 @@ fn alerts_problem(list: &[Value], lanes: &[String]) -> Option<String> {
         if rows("lanes").any(|l| !l.as_str().is_some_and(|l| lanes.iter().any(|have| have == l))) {
             return Some("There is no such talkback lane.".to_owned());
         }
+        if entry.get("action").is_some_and(|a| !a.is_null() && Action::clean(a).is_none()) {
+            return Some("Pick what the alert does, or choose nothing.".to_owned());
+        }
     }
     None
 }
 
-/// Save the keyword alerts (`{"alerts": [{"id", "name", "enabled", "phrases", "lanes", "cooldown_s"}]}`, the whole list).
+/// Save the keyword alerts (`{"alerts": [{"id", "name", "enabled", "phrases", "lanes", "cooldown_s", "share", "action"}]}`, the whole list).
+/// An action that raises an alert or shows a stage message also needs the permission to send alerts.
 async fn admin_alerts(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let payload = match object(body).await {
@@ -412,6 +417,10 @@ async fn admin_alerts(State(c): State<Ctx>, req: Request) -> Response {
     let lanes: Vec<String> = c.service.entries().into_iter().map(|l| l.id).collect();
     if let Some(problem) = alerts_problem(list, &lanes) {
         return error(StatusCode::BAD_REQUEST, &problem, None);
+    }
+    let sends = list.iter().filter_map(|e| e.get("action").and_then(Action::clean)).any(|a| a.kind != Kind::Run);
+    if sends && c.host.caller(&parts).await.is_some_and(|who| !who.can("alerts.send")) {
+        return error(StatusCode::FORBIDDEN, "You need the permission to send alerts to have a keyword alert raise one.", None);
     }
     if !c.service.set_alerts(&Value::Array(list.clone())) {
         return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);

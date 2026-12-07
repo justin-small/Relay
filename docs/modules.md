@@ -1075,6 +1075,9 @@ language (the source captions or one translation), finished lines only, split to
 
 ## Talkback text from another module
 
+Keyword hits (#840) are offered apart from the lines, as `talkback.hits` and the `talkback.hit` event: see "Keyword
+alerts used elsewhere" under Talkback in `docs/rust-server.md`.
+
 The Talkback module (#93) transcribes one audio bus lane on a session of its own: its own capture (the `talkback_lane`
 source), its own start, stop and restart, and a transcription backend chosen apart from the captions (blank follows
 the main feed's). Its text is kept in the module, never in `hub`, so it cannot reach the caption feeds, a recording or an
@@ -1322,6 +1325,8 @@ person) and `gear.<id>` / `routes.<id>` (below).
 To hear about something instead of asking for it, `host.listen(owner, topic, fn)`; the provider calls
 `host.announce(topic, arg)`. Planning Center announces `plan.changed` when the
 followed plans change (the crew's people matching and the ProPresenter link listen); neither depends on it.
+Talkback announces `talkback.hit` when a shared keyword alert is heard (a JSON argument, listed on `TALKBACK_HIT`;
+Alert events listens). It is private crew talk, so a listener has its own switch and sends it nowhere public.
 
 A provider offers only what an asker needs. Each name, who provides it and its type are documented on the name's
 constant in `relay-core` (most in `caps.rs`; also `gear.rs`, `routes.rs`, `remote.rs`, `screens.rs`, `lanes.rs`,

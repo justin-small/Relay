@@ -199,3 +199,64 @@ quickcheck! {
         fired + t.finish(&r, &all, &all, 1.0).len() == 1
     }
 }
+
+// ------------------------------------------------------------------ what leaves talkback (#840)
+mod outward {
+    use quickcheck::quickcheck;
+    use relay_module_talkback::outward::{excerpt, runnable, Action, Guard, Kind, ACTION_GAP_S, BURST, MAX_OWN, MAX_VALUE, OWN_WORDS_S, WINDOW_S};
+    use serde_json::json;
+
+    #[test]
+    fn an_action_is_one_of_three_kinds_with_a_target() {
+        let run = Action::clean(&json!({"kind": "run", "target": "obs", "value": format!(" Wide\n{}", "x".repeat(100))})).unwrap();
+        assert_eq!((run.kind, run.target.as_str(), run.value.chars().count()), (Kind::Run, "obs", MAX_VALUE - 1));
+        assert_eq!(Action::clean(&json!({"kind": "flash", "target": "b1", "value": "ignored"})).unwrap().value, "");
+        assert_eq!(Action::clean(&run.to_value()), Some(run));
+        assert!(Action::clean(&json!({"kind": "flash", "target": "x".repeat(64)})).is_some(), "the longest target");
+        for bad in [json!(null), json!({"kind": "message"}), json!({"kind": "message", "target": ""}), json!({"kind": "flash", "target": "x".repeat(65)}), json!({"kind": "run", "target": "Obs X"})] {
+            assert_eq!(Action::clean(&bad), None, "{bad}");
+        }
+        assert!(runnable("capture-start") && !runnable("alert") && !runnable(""));
+    }
+
+    #[test]
+    fn the_guard_counts_in_windows_and_forgets_its_own_words() {
+        let mut g = Guard::default();
+        assert!((0..BURST).all(|_| g.may_send(100.0)));
+        assert!(!g.may_send(100.0 + WINDOW_S - 0.1));
+        assert!(g.may_send(100.0 + WINDOW_S));
+        assert!(g.may_act("a", 100.0) && g.may_act("b", 100.0));
+        assert!(!g.may_act("a", 100.0 + ACTION_GAP_S - 0.1));
+        assert!(g.may_act("a", 100.0 + ACTION_GAP_S));
+        g.own_words("Camera two, STAND BY.", 100.0);
+        assert!(g.is_own("stand by", 100.0 + OWN_WORDS_S - 0.1));
+        assert!(!g.is_own("stand by", 100.0 + OWN_WORDS_S));
+        assert!(!g.is_own("go", 100.0));
+        for _ in 1..MAX_OWN {
+            g.own_words("something else", 100.0);
+        }
+        assert!(g.is_own("stand by", 100.0), "a saying is kept until as many have followed it");
+        g.own_words("something else", 100.0);
+        assert!(!g.is_own("stand by", 100.0), "only so many sayings are kept");
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_words_that_matched() {
+        assert_eq!(excerpt("short", "short", 10), "short");
+        assert_eq!(excerpt("aaaaaaaaaa go bbbbbbbbbb", "go", 6), "a go b");
+        assert_eq!(excerpt("go bbbbbbbbbb", "go", 4), "go b");
+        assert_eq!(excerpt("bbbbbbbbbb go", "go", 4), "b go");
+    }
+
+    quickcheck! {
+        fn an_excerpt_is_never_longer_than_asked(line: String, matched: String, max: u8) -> bool {
+            excerpt(&line, &matched, usize::from(max)).chars().count() <= usize::from(max)
+        }
+
+        fn any_action_read_back_is_the_same(kind: String, target: String, value: String) -> bool {
+            [kind.as_str(), "run", "flash"].iter().all(|k| {
+                Action::clean(&json!({"kind": k, "target": target, "value": value})).is_none_or(|a| Action::clean(&a.to_value()) == Some(a))
+            })
+        }
+    }
+}

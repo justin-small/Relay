@@ -8,6 +8,8 @@ pub const URL_MAX: usize = 500;
 pub const HOST_MAX: usize = 253;
 pub const DEFAULT_PORT: i64 = 8000;
 pub const EVENTS: [&str; 4] = ["alert.sent", "alert.acknowledged", "alert.ended", "message.sent"];
+/// A keyword heard on a talkback lane, sent only while the operator has it on.
+pub const KEYWORD_HEARD: &str = "keyword.heard";
 
 pub fn defaults() -> Value {
     json!({"webhook": {"enabled": false, "url": ""}, "osc": {"enabled": false, "host": "", "port": DEFAULT_PORT}})
@@ -45,10 +47,18 @@ pub fn clean_stored(raw: &Value) -> Value {
     let (hook, osc) = (&raw["webhook"], &raw["osc"]);
     let url = text(&hook["url"]);
     let host = text(&osc["host"]);
-    json!({
+    with_keywords(raw, json!({
         "webhook": {"enabled": hook["enabled"] == json!(true) && url_ok(&url), "url": cut(&url, URL_MAX)},
         "osc": {"enabled": osc["enabled"] == json!(true) && !host.is_empty(), "host": cut(&host, HOST_MAX), "port": port_ok(&osc["port"]).unwrap_or(DEFAULT_PORT)},
-    })
+    }))
+}
+
+/// `keywords: true` says to send keyword hits too (#840); it is written only when on, so a config without it is unchanged.
+fn with_keywords(raw: &Value, mut clean: Value) -> Value {
+    if raw["keywords"] == json!(true) {
+        clean["keywords"] = json!(true);
+    }
+    clean
 }
 
 /// Python's `str(value or "")` for the one place it matters: nothing is "", a string is itself, a number is its digits, anything else is refused.
@@ -91,7 +101,7 @@ pub fn validate(raw: &Value) -> Result<Value, &'static str> {
         None => DEFAULT_PORT,
         Some(p) => port_ok(p).ok_or("The OSC port must be 1 to 65535.")?,
     };
-    Ok(json!({"webhook": {"enabled": hook["enabled"] == json!(true), "url": url}, "osc": {"enabled": osc["enabled"] == json!(true), "host": host, "port": port}}))
+    Ok(with_keywords(raw, json!({"webhook": {"enabled": hook["enabled"] == json!(true), "url": url}, "osc": {"enabled": osc["enabled"] == json!(true), "host": host, "port": port}})))
 }
 
 pub fn test_event() -> Value {
@@ -174,7 +184,7 @@ fn arg(event: &Value, key: &str) -> Arg {
 }
 
 /// `/relay/alert/sent <button> <from> <level>`, `/relay/alert/acknowledged <button> <seen_on> <reply>`, `/relay/alert/ended <button> <state>`,
-/// `/relay/message/sent <text> <from> <level>`; anything else is `/relay/test <from>`.
+/// `/relay/message/sent <text> <from> <level>`, `/relay/keyword/heard <alert> <lane> <matched>`; anything else is `/relay/test <from>`.
 pub fn osc_for(event: &Value) -> Vec<u8> {
     let a = |keys: &[&str]| -> Vec<Arg> { keys.iter().map(|k| arg(event, k)).collect() };
     match event["event"].as_str().unwrap_or("") {
@@ -182,6 +192,7 @@ pub fn osc_for(event: &Value) -> Vec<u8> {
         "alert.acknowledged" => osc_message("/relay/alert/acknowledged", &a(&["button", "seen_on", "reply"])),
         "alert.ended" => osc_message("/relay/alert/ended", &a(&["button", "state"])),
         "message.sent" => osc_message("/relay/message/sent", &a(&["text", "from", "level"])),
+        KEYWORD_HEARD => osc_message("/relay/keyword/heard", &a(&["alert", "lane", "matched"])),
         _ => osc_message("/relay/test", &a(&["from"])),
     }
 }

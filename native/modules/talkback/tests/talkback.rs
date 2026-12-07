@@ -556,7 +556,7 @@ async fn the_admin_routes() {
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
     let keys: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "pin_set", "alerts", "hits", "now"]);
+    assert_eq!(keys, ["settings", "status", "lines", "catchup", "epoch", "last_seq", "lanes", "max_lane", "bus_running", "backends", "main_backend", "languages", "source_language", "talk_lanes", "roster", "totals", "limits", "pin_set", "alerts", "hits", "choices", "now"]);
     assert_eq!(state["settings"], json!({"lane": 3, "backend": "tbfake", "source_language": ""}));
     assert_eq!((state["max_lane"].clone(), state["bus_running"].clone(), state["languages"].clone()), (json!(32), json!(true), json!([{"id": "ENGLISH", "label": "English"}])));
     assert_eq!(state["lanes"][0], json!({"lane": 3, "name": "Talkback"}));
@@ -2318,5 +2318,166 @@ async fn the_last_words_said_fire_within_a_second_without_waiting_for_the_line_t
     (s.request_on_delta)("ing");
     tokio::time::sleep(relay_module_talkback::alerts::SETTLE * 2).await; // allow-sleep: shows that the unfinished word never fires
     assert_eq!(r.all().hits().len(), 2);
+    r.module.stop().await;
+}
+
+// ------------------------------------------------------------------ keyword alerts used elsewhere (#840)
+#[derive(Default)]
+struct Buttons {
+    /// Every press and message, as `(what, id, sender)`.
+    done: Mutex<Vec<(&'static str, String, String)>>,
+    on: AtomicBool,
+}
+
+impl relay_core::caps::AlertButtons for Buttons {
+    fn buttons(&self) -> Vec<(String, String)> {
+        vec![("b1".to_owned(), "Stage".to_owned())]
+    }
+    fn exists(&self, id: &str) -> bool {
+        id == "b1"
+    }
+    fn is_on(&self, _id: &str) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+    fn press(&self, id: &str, sender: &str) -> bool {
+        self.done.lock().unwrap().push(("press", id.to_owned(), sender.to_owned()));
+        id == "b1"
+    }
+    fn messages(&self) -> Vec<(String, String)> {
+        vec![("m1".to_owned(), "Wrap up".to_owned())]
+    }
+    fn show_message(&self, id: &str, sender: &str) -> bool {
+        self.done.lock().unwrap().push(("message", id.to_owned(), sender.to_owned()));
+        id == "m1"
+    }
+}
+
+/// Everything told to the rest of Relay: the Host event and the `talkback.hits` subscribers, using only relay-core.
+type Told = Arc<Mutex<Vec<Value>>>;
+
+fn listeners(host: &Host) -> (Told, Told) {
+    let (events, subscribed) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let (to_events, to_subscribed) = (Arc::clone(&events), Arc::clone(&subscribed));
+    let reading = host.clone();
+    host.listen(
+        "other",
+        relay_core::caps::TALKBACK_HIT,
+        Arc::new(move |hit: &str| {
+            // A listener may read back from inside the announce.
+            let hits = reading.using::<relay_core::caps::TalkbackHits>(relay_core::caps::TALKBACK_HITS).unwrap();
+            assert!(!(hits.recent)(1).is_empty());
+            to_events.lock().unwrap().push(serde_json::from_str(hit).unwrap());
+        }),
+    );
+    let hits = host.using::<relay_core::caps::TalkbackHits>(relay_core::caps::TALKBACK_HITS).unwrap();
+    let _stays = (hits.subscribe)(Box::new(move |hit| to_subscribed.lock().unwrap().push(hit.clone())));
+    (events, subscribed)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_shared_alert_is_told_to_the_rest_of_relay() {
+    let r = three_lanes().await;
+    let (events, subscribed) = listeners(&r.host);
+    let list = json!([{"name": "Private", "phrases": ["secret"], "cooldown_s": 0}, {"id": "cue", "name": "Cue", "phrases": ["stand by"], "cooldown_s": 0, "share": true}]);
+    assert_eq!(put_alerts(&r, list).await.0, StatusCode::OK);
+
+    r.service.on(3).say("The secret is out.");
+    assert_eq!((r.all().hits().len(), events.lock().unwrap().len(), subscribed.lock().unwrap().len()), (1, 0, 0));
+    r.service.on(3).say(&format!("{} Stand by.", "word ".repeat(200)));
+    let told = events.lock().unwrap().clone();
+    assert_eq!(told, *subscribed.lock().unwrap());
+    assert_eq!(told.len(), 1);
+    let keys: Vec<&str> = told[0].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["alert_id", "alert", "lane_id", "lane", "matched", "line", "speaker", "at"]);
+    assert_eq!((told[0]["alert"].clone(), told[0]["lane"].clone(), told[0]["matched"].clone()), (json!("Cue"), json!("Production"), json!("Stand by")));
+    let line = told[0]["line"].as_str().unwrap();
+    assert!(line.chars().count() == 500 && line.contains("Stand by"), "{line}");
+    let hits = r.host.using::<relay_core::caps::TalkbackHits>(relay_core::caps::TALKBACK_HITS).unwrap();
+    assert_eq!((hits.recent)(10), told);
+
+    // no longer shared: its hits are taken back
+    assert_eq!(put_alerts(&r, json!([{"id": "cue", "name": "Cue", "phrases": ["stand by"], "cooldown_s": 0}])).await.0, StatusCode::OK);
+    assert!((hits.recent)(10).is_empty());
+    r.service.on(3).say("Stand by.");
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    r.module.stop().await;
+    r.module.detach(&r.host);
+    assert!(r.host.using::<relay_core::caps::TalkbackHits>(relay_core::caps::TALKBACK_HITS).is_none(), "they go with the module");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chatty_phrase_is_told_only_so_often() {
+    let r = three_lanes().await;
+    let (events, _) = listeners(&r.host);
+    assert_eq!(put_alerts(&r, json!([{"phrases": ["go"], "cooldown_s": 0, "share": true}])).await.0, StatusCode::OK);
+    for _ in 0..30 {
+        r.service.on(3).say("go now");
+    }
+    assert_eq!(r.all().hits().len(), 30, "talkback keeps them all");
+    assert_eq!(events.lock().unwrap().len(), relay_module_talkback::outward::BURST);
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_relay_says_itself_do_not_set_an_alert_off() {
+    let r = three_lanes().await;
+    let (events, _) = listeners(&r.host);
+    let buttons = Arc::new(Buttons::default());
+    r.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::clone(&buttons) as _)));
+    let list = json!([{"phrases": ["stand by"], "cooldown_s": 0, "share": true, "action": {"kind": "flash", "target": "b1"}}]);
+    assert_eq!(put_alerts(&r, list).await.0, StatusCode::OK);
+    let hits = r.host.using::<relay_core::caps::TalkbackHits>(relay_core::caps::TALKBACK_HITS).unwrap();
+    (hits.own_words)("Camera two, stand by please.");
+    r.service.on(3).say("Camera two, stand by please.");
+    assert!(r.all().hits().is_empty() && events.lock().unwrap().is_empty() && buttons.done.lock().unwrap().is_empty());
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alerts_action_runs_once_in_a_while_and_is_written_down() {
+    let r = three_lanes().await;
+    let buttons = Arc::new(Buttons::default());
+    r.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::clone(&buttons) as _)));
+    let scenes = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let sink = Arc::clone(&scenes);
+    r.host.provide(
+        "other",
+        "tag.action.scene",
+        Arc::new(relay_core::caps::TagAction(Box::new(move |value| {
+            sink.lock().unwrap().push(value);
+            Box::pin(async { Ok("Switched the scene.".to_owned()) })
+        }))),
+    );
+    r.host.provide("core", "tag.action.alert", Arc::new(relay_core::caps::TagAction(Box::new(|_| Box::pin(async { Ok(String::new()) })))));
+    let choices = r.send(Method::GET, A, None).await.1["choices"].clone();
+    assert_eq!(choices, json!({"buttons": [{"id": "b1", "name": "Stage"}], "messages": [{"id": "m1", "name": "Wrap up"}], "actions": ["scene"]}));
+
+    let list = json!([
+        {"id": "a", "name": "Flash", "phrases": ["stand by"], "cooldown_s": 0, "action": {"kind": "flash", "target": "b1"}},
+        {"id": "b", "name": "Message", "phrases": ["wrap up"], "cooldown_s": 0, "action": {"kind": "message", "target": "m1"}},
+        {"id": "c", "name": "Scene", "phrases": ["roll it"], "cooldown_s": 0, "action": {"kind": "run", "target": "scene", "value": "Message"}},
+    ]);
+    assert_eq!(put_alerts(&r, list.clone()).await.0, StatusCode::OK);
+    for bad in [json!({"kind": "flash"}), json!({"kind": "shell", "target": "x"}), json!({"kind": "run", "target": "alert"})] {
+        assert_eq!(put_alerts(&r, json!([{"phrases": ["x"], "action": bad}])).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // someone who may manage talkback but not send alerts
+    let (status, _, _) = call(&r, Method::PUT, &format!("{A}/alerts"), [127, 0, 0, 1], &[("x-user", "1"), ("content-type", "application/json")], Some(json!({"alerts": list}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for _ in 0..3 {
+        r.service.on(3).say("Stand by. Wrap up. Roll it.");
+    }
+    let records = || r.board.records.lock().unwrap().iter().filter(|(a, _, _)| a == "talkback.alert_action").cloned().collect::<Vec<_>>();
+    assert!(wait_for(|| records().len() == 3).await, "{:?}", records());
+    let mut done = buttons.done.lock().unwrap().clone();
+    done.sort();
+    assert_eq!(done, [("message", "m1".to_owned(), "Talkback".to_owned()), ("press", "b1".to_owned(), "Talkback".to_owned())], "once each, however often it was said");
+    assert_eq!(*scenes.lock().unwrap(), [Some("Message".to_owned())]);
+    let mut written = records();
+    written.sort_by(|a, b| a.2.cmp(&b.2));
+    assert_eq!(written[0], ("talkback.alert_action".to_owned(), "Keyword alert Flash on Production: Raised an alert.".to_owned(), "a".to_owned()));
+    assert!(written.iter().all(|(_, s, _)| !s.contains("Stand by")), "the words said are not written down");
     r.module.stop().await;
 }

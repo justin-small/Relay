@@ -34,6 +34,14 @@
         <span class="mono">/relay/alert/ended</span> button, state (missed or cancelled) &middot;
         <span class="mono">/relay/message/sent</span> text, from, level.</div>
     </section>
+    <section>
+      <h3>Talkback keywords</h3>
+      <div class="field">
+        <label class="chk chk-inline"><input type="checkbox" id="aeKeywords"> Also send keyword alerts heard on talkback</label>
+        <div class="note">Only alerts set to be shared on the Talkback page. The webhook gets <span class="mono">keyword.heard</span> with the words
+          that were said; OSC gets <span class="mono">/relay/keyword/heard</span> alert, lane, matched. This is crew talk: send it only where it may be read.</div>
+      </div>
+    </section>
     <div class="note err" id="aeErr" hidden></div>
     <div class="ctl">
       <button type="button" class="primary" id="aeSave">Save</button>

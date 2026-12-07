@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use relay_core::caps::{AlertEventsCap, ALERT_EVENTS};
+use relay_core::caps::{AlertEventsCap, ALERT_EVENTS, TALKBACK_HIT};
 use relay_core::net::{resolve_v4, UdpOptions};
 use relay_core::Host;
 use serde_json::Value;
@@ -69,6 +69,7 @@ impl Service {
         if let Some(old) = self.task.lock().unwrap_or_else(PoisonError::into_inner).replace(worker) {
             old.abort();
         }
+        self.hear_keywords(tx.clone());
         let Some(cap) = self.host.using::<AlertEventsCap>(ALERT_EVENTS) else { return };
         let me = Arc::clone(self);
         cap.0.listen(
@@ -82,7 +83,26 @@ impl Service {
         );
     }
 
+    /// Queue each keyword hit while the operator has them on. They are not kept as `last`: Companion's readers need not be talkback's.
+    fn hear_keywords(self: &Arc<Self>, tx: mpsc::Sender<Value>) {
+        self.host.withdraw_all(KEY);
+        let me = Arc::downgrade(self);
+        self.host.listen(
+            KEY,
+            TALKBACK_HIT,
+            Arc::new(move |hit: &str| {
+                let Some(me) = me.upgrade().filter(|me| me.settings()["keywords"] == Value::Bool(true)) else { return };
+                let Ok(Value::Object(mut event)) = serde_json::from_str::<Value>(hit) else { return };
+                event.insert("event".to_owned(), Value::from(events::KEYWORD_HEARD));
+                if tx.try_send(Value::Object(event)).is_err() {
+                    "Events are arriving faster than they can be sent; one was dropped.".clone_into(&mut me.inner().last_error);
+                }
+            }),
+        );
+    }
+
     pub async fn stop(&self) {
+        self.host.withdraw_all(KEY);
         if let Some(cap) = self.host.using::<AlertEventsCap>(ALERT_EVENTS) {
             cap.0.unlisten(LISTENER);
         }

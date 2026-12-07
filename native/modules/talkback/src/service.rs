@@ -17,7 +17,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLines, TranscriptionCap, Turn, TALKBACK_LINES, TRANSCRIPTION};
+use relay_core::caps::{
+    AlertButtonsCap, Ear, Session, SessionRefused, SessionRequest, TagAction, TalkbackHits, TalkbackLines, TranscriptionCap, Turn, ALERT_BUTTONS, TAG_ACTION, TALKBACK_HIT,
+    TALKBACK_HITS, TALKBACK_LINES, TRANSCRIPTION,
+};
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
@@ -25,6 +28,7 @@ use crate::access::{self, Access};
 use crate::alerts::{self, Alert, Found, Rule, Tracker, MAX_HITS};
 use crate::follow::Follower;
 use crate::heard::{Heard, Tape};
+use crate::outward::{self, Action, Guard};
 use crate::ring::{Catchup, Ring};
 use crate::roster::{NotTaken, Roster};
 use crate::settings::{self, LaneSettings, FIRST_ID, MAX_TALK_LANES};
@@ -106,6 +110,12 @@ fn round(x: f64, places: i32) -> f64 {
     (x * k).round() / k
 }
 
+/// A hit just kept: the event that says so, and the action its alert carries.
+struct Fired {
+    hit: Value,
+    action: Option<Action>,
+}
+
 /// What every lane shares.
 pub(crate) struct Shared {
     pub(crate) host: Host,
@@ -117,6 +127,12 @@ pub(crate) struct Shared {
     next_listener: AtomicU64,
     next_gen: AtomicU64,
     next_hit: AtomicU64,
+    /// Those told each shared hit (`talkback.hits`).
+    hit_listeners: Mutex<Vec<(u64, Listener)>>,
+    /// What has gone out to the rest of Relay lately (#840).
+    guard: Mutex<Guard>,
+    /// Where an alert's action runs: text arrives on threads of its own.
+    runtime: Mutex<Option<tokio::runtime::Handle>>,
     bound: AtomicBool,
     /// Every lane there is, so one can see the others (the cap on sessions, a bus lane in use) without owning them.
     peers: Mutex<Vec<Weak<Lane>>>,
@@ -197,12 +213,57 @@ impl Shared {
     }
 
     fn tell(&self, event: &Value) {
-        let ears: Vec<Listener> = self.listeners.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, f)| Arc::clone(f)).collect();
-        for f in ears {
-            // A listener's fault never stops a session.
-            if catch_unwind(AssertUnwindSafe(|| f(event))).is_err() {
-                tracing::error!("talkback listener failed");
+        call(&self.listeners, event);
+    }
+
+    fn guard(&self) -> MutexGuard<'_, Guard> {
+        self.guard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Say that alerts fired: to Talkback's own listeners, to the rest of Relay where the alert is shared, and by running its action. No lock of Talkback's
+    /// is held here, so a listener may read from it.
+    fn publish(&self, fired: Vec<Fired>) {
+        for Fired { hit, action } in fired {
+            self.tell(&hit);
+            if !self.bound.load(Ordering::SeqCst) {
+                continue;
             }
+            if hit["shared"] == json!(true) {
+                let out = outward::payload(&hit);
+                let said = out.to_string();
+                if catch_unwind(AssertUnwindSafe(|| self.host.announce(TALKBACK_HIT, &said))).is_err() {
+                    tracing::error!("talkback: a listener for keyword hits failed");
+                }
+                call(&self.hit_listeners, &out);
+            }
+            if let Some(action) = action {
+                self.act(action, &hit);
+            }
+        }
+    }
+
+    /// Run an alert's action, once in a while at most, and write down what it did. The words that were said are not written down.
+    fn act(&self, action: Action, hit: &Value) {
+        let id = hit["alert_id"].as_str().unwrap_or_default().to_owned();
+        if !self.guard().may_act(&id, now()) {
+            return;
+        }
+        let Some(runtime) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return };
+        let host = self.host.clone();
+        let about = format!("{} on {}", hit["alert"].as_str().unwrap_or_default(), hit["lane_name"].as_str().unwrap_or_default());
+        runtime.spawn(async move {
+            let done = action.run(&host, "Talkback").await;
+            host.record("talkback.alert_action", &format!("Keyword alert {about}: {done}"), &id).await;
+        });
+    }
+}
+
+fn call(listeners: &Mutex<Vec<(u64, Listener)>>, event: &Value) {
+    let ears: Vec<Listener> = listeners.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, f)| Arc::clone(f)).collect();
+    for f in ears {
+        // A listener's fault never stops a session.
+        if catch_unwind(AssertUnwindSafe(|| f(event))).is_err() {
+            tracing::error!("talkback listener failed");
         }
     }
 }
@@ -385,13 +446,19 @@ impl Lane {
     }
 
     /// Keep a hit for each alert that fired, taken from `said`, and give the events that say so.
-    fn record(&self, st: &mut State, found: Vec<Found>, said: &Said<'_>) -> Vec<Value> {
+    fn record(&self, st: &mut State, found: Vec<Found>, said: &Said<'_>) -> Vec<Fired> {
         let mut events = Vec::new();
         for f in found {
+            // Relay's own words do not set an alert off (the loop guard).
+            if self.shared.guard().is_own(&f.matched, now()) {
+                continue;
+            }
+            let shared = f.share && self.shared.guard().may_send(now());
             let id = self.shared.next_hit.fetch_add(1, Ordering::SeqCst);
             let mut hit = json!({
                 "id": id, "alert_id": f.alert_id, "alert": f.alert, "lane_id": self.id, "lane_name": said.lane_name, "matched": f.matched, "line": said.line,
                 "partial": said.partial, "at": now(), "from": said.from, "ts": said.ts, "speaker": null, "name": null, "confidence": null,
+                "shared": shared,
             });
             let who = st.speakers.who(said.from, said.ts);
             label(&mut hit, who, &st.speakers);
@@ -403,7 +470,7 @@ impl Lane {
             }
             st.hits.push_back(hit.clone());
             hit["type"] = json!("alert");
-            events.push(hit);
+            events.push(Fired { hit, action: f.action });
         }
         events
     }
@@ -438,9 +505,7 @@ impl Lane {
         }
         event["text"] = json!(partial);
         self.shared.tell(&event);
-        for hit in hits {
-            self.shared.tell(&hit);
-        }
+        self.shared.publish(hits);
         if let Some((gen, tick)) = wait {
             self.settle(gen, tick);
         }
@@ -462,9 +527,7 @@ impl Lane {
                 let (found, _) = st.tracker.partial(&rules, &partial, true, now());
                 lane.record(&mut st, found, &Said { lane_name: &name, line: &partial, from, ts: now(), partial: true })
             };
-            for hit in hits {
-                lane.shared.tell(&hit);
-            }
+            lane.shared.publish(hits);
         });
         if spawned.is_err() {
             tracing::error!("talkback: an alert could not be checked");
@@ -516,9 +579,7 @@ impl Lane {
             e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         self.shared.tell(&event);
-        for hit in hits {
-            self.shared.tell(&hit);
-        }
+        self.shared.publish(hits);
     }
 
     /// A speaker turn ended: remember who spoke, and label the lines said in it. Viewers saw the words first; they hear the name now (`label`).
@@ -1135,6 +1196,9 @@ impl Service {
             next_listener: AtomicU64::new(1),
             next_gen: AtomicU64::new(1),
             next_hit: AtomicU64::new(1),
+            hit_listeners: Mutex::new(Vec::new()),
+            guard: Mutex::new(Guard::default()),
+            runtime: Mutex::new(None),
             bound: AtomicBool::new(false),
             peers: Mutex::new(Vec::new()),
             gate: tokio::sync::Mutex::new(()),
@@ -1213,6 +1277,48 @@ impl Service {
             TALKBACK_LINES,
             Arc::new(TalkbackLines { recent: Box::new(move |limit| recent.recent(limit)), subscribe: Box::new(move |ear| listen.subscribe(ear)) }),
         );
+        let (recent, listen, own) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        self.shared.host.provide(
+            KEY,
+            TALKBACK_HITS,
+            Arc::new(TalkbackHits {
+                recent: Box::new(move |limit| recent.shared_hits(limit)),
+                subscribe: Box::new(move |ear| listen.subscribe_hits(ear)),
+                own_words: Box::new(move |text| own.shared.guard().own_words(text, now())),
+            }),
+        );
+    }
+
+    /// The newest `limit` hits that were told to the rest of Relay, oldest first. An alert no longer shared, or off, takes its hits with it.
+    pub fn shared_hits(&self, limit: usize) -> Vec<Value> {
+        let open: BTreeSet<String> = self.alerts().into_iter().filter(|a| a.enabled && a.share).map(|a| a.id).collect();
+        let mut all: Vec<Value> = self.lanes().iter().flat_map(|l| l.hits()).filter(|h| h["shared"] == json!(true) && h["alert_id"].as_str().is_some_and(|id| open.contains(id))).collect();
+        all.sort_by_key(|h| h["id"].as_u64());
+        all.split_off(all.len().saturating_sub(limit)).iter().map(outward::payload).collect()
+    }
+
+    /// Call `ear` with each shared hit. Returns the way out.
+    pub fn subscribe_hits(self: &Arc<Self>, ear: Ear) -> Box<dyn FnOnce() + Send> {
+        let id = self.shared.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.shared.hit_listeners.lock().unwrap_or_else(PoisonError::into_inner).push((id, Arc::from(ear)));
+        let me = Arc::downgrade(&self.shared);
+        Box::new(move || {
+            if let Some(s) = me.upgrade() {
+                s.hit_listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(i, _)| *i != id);
+            }
+        })
+    }
+
+    /// What an alert's action can be, for the operator to pick: `{"buttons": [{"id", "name"}], "messages": [{"id", "name"}], "actions": [name]}`.
+    pub fn action_choices(&self) -> Value {
+        let rows = |list: Vec<(String, String)>| list.into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>();
+        let alerts = self.shared.host.using::<AlertButtonsCap>(ALERT_BUTTONS);
+        let actions: Vec<String> = self.shared.host.using_all::<TagAction>(TAG_ACTION).into_iter().map(|(name, _)| name).filter(|n| outward::runnable(n)).collect();
+        json!({
+            "buttons": rows(alerts.as_ref().map_or_else(Vec::new, |a| a.0.buttons())),
+            "messages": rows(alerts.as_ref().map_or_else(Vec::new, |a| a.0.messages())),
+            "actions": actions,
+        })
     }
 
     /// Save a config from before #842 as the lane list it is now, so its old keys are really gone. Reading it already gives the same lanes; this makes the
@@ -1239,6 +1345,7 @@ impl Service {
             }),
         );
         self.shared.fingerprint.store(self.fingerprint_enabled(), Ordering::SeqCst);
+        *self.shared.runtime.lock().unwrap_or_else(PoisonError::into_inner) = tokio::runtime::Handle::try_current().ok();
         self.shared.bound.store(true, Ordering::SeqCst);
     }
 
@@ -1617,6 +1724,7 @@ impl Service {
             "pin_set": !self.lane_pins().is_empty(),
             "alerts": self.alerts().iter().map(Alert::to_value).collect::<Vec<_>>(),
             "hits": self.hits(),
+            "choices": self.action_choices(),
             "now": now(),
         })
     }

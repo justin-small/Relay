@@ -372,6 +372,41 @@
   let alertEditing = false;
   let alertSig = '';
   function alertEdit() { alertEditing = true; $('tbAlertSave').disabled = !can('talkback.manage'); }
+  // What an alert does when it fires (#840): one of core's alert buttons or stage messages, or an action something else offers.
+  function actionRow(a, manage) {
+    const c = state.choices;
+    const options = [['', 'Nothing']]
+      .concat(c.buttons.map(function (b) { return ['flash:' + b.id, 'Raise the alert ' + b.name]; }))
+      .concat(c.messages.map(function (m) { return ['message:' + m.id, 'Show the stage message ' + m.name]; }))
+      .concat(c.actions.map(function (n) { return ['run:' + n, 'Run the ' + n + ' action']; }));
+    const chosen = a.action ? a.action.kind + ':' + a.action.target : '';
+    // One that is gone or switched off stays picked, so saving does not lose it.
+    if (!options.some(function (o) { return o[0] === chosen; })) options.push([chosen, 'Not available now: ' + a.action.target]);
+    const pick = el('select', { id: 'tb-al-' + a.id + '-do', disabled: !manage });
+    options.forEach(function (o) { pick.appendChild(el('option', { value: o[0], text: o[1] })); });
+    pick.value = chosen;
+    const value = el('input', { type: 'text', maxLength: 80, id: 'tb-al-' + a.id + '-value', value: a.action ? a.action.value : '', disabled: !manage });
+    const field = function (label, input) {
+      const box = el('div', 'field');
+      box.appendChild(el('label', { text: label, htmlFor: input.id }));
+      box.appendChild(input);
+      return box;
+    };
+    const named = field('With (a scene or cue name, if it needs one)', value);
+    const change = function () {
+      const at = pick.value.indexOf(':');
+      a.action = at < 0 ? null : { kind: pick.value.slice(0, at), target: pick.value.slice(at + 1), value: value.value };
+      named.hidden = !a.action || a.action.kind !== 'run';
+      alertEdit();
+    };
+    pick.onchange = change;
+    value.oninput = change;
+    named.hidden = !a.action || a.action.kind !== 'run';
+    const row = el('div', 'row');
+    row.appendChild(field('When it is heard', pick));
+    row.appendChild(named);
+    return row;
+  }
   function alertCard(a, lanes) {
     const manage = can('talkback.manage');
     const root = el('div', 'lrow stack');
@@ -410,7 +445,8 @@
     const remove = el('button', { type: 'button', text: 'Remove alert', disabled: !manage });
     remove.onclick = function () { alertDraft = alertDraft.filter(function (x) { return x !== a; }); alertEdit(); drawAlerts(); };
     name.disabled = phrases.disabled = wait.disabled = !manage;
-    [check('On', a.enabled, function (on) { a.enabled = on; }), row, where, remove].forEach(function (x) { root.appendChild(x); });
+    const share = check('Tell the rest of Relay (the alert and the words said)', a.share, function (on) { a.share = on; });
+    [check('On', a.enabled, function (on) { a.enabled = on; }), row, where, share, actionRow(a, manage), remove].forEach(function (x) { root.appendChild(x); });
     return root;
   }
   function drawAlerts() {
@@ -422,7 +458,7 @@
     $('tbAlertSave').disabled = !can('talkback.manage') || !alertEditing;
   }
   function alerts(s) {
-    const sig = JSON.stringify([s.alerts, s.talk_lanes.map(function (l) { return [l.id, l.name]; })]);
+    const sig = JSON.stringify([s.alerts, s.choices, s.talk_lanes.map(function (l) { return [l.id, l.name]; })]);
     if (!alertEditing && sig !== alertSig) {
       alertSig = sig;
       alertDraft = s.alerts.map(function (a) { return Object.assign({}, a, { phrases: a.phrases.slice(), lanes: a.lanes.slice() }); });
@@ -437,7 +473,7 @@
   $('tbAlertAdd').onclick = function () {
     let n = 1;
     while (alertDraft.some(function (a) { return a.id === 'alert-' + n; })) n += 1;
-    alertDraft.push({ id: 'alert-' + n, name: '', enabled: true, phrases: [], lanes: [], cooldown_s: 10 });
+    alertDraft.push({ id: 'alert-' + n, name: '', enabled: true, phrases: [], lanes: [], cooldown_s: 10, share: false, action: null });
     alertEdit();
     drawAlerts();
   };

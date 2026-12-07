@@ -337,6 +337,14 @@ impl relay_core::caps::AlertButtons for AlertButtonsForModules {
     fn cancel(&self, id: &str) -> bool {
         self.0.cancel(id).is_ok()
     }
+
+    fn messages(&self) -> Vec<(String, String)> {
+        saved_messages(&self.0)
+    }
+
+    fn show_message(&self, id: &str, sender: &str) -> bool {
+        self.0.send_message(sender, Some(&serde_json::Value::from(id)), None, None, None).is_ok()
+    }
 }
 
 /// The shared tally, for the switcher modules that publish into it.
@@ -354,6 +362,13 @@ impl relay_core::caps::TallyBoard for TallyForModules {
     fn cameras(&self) -> Vec<serde_json::Value> {
         self.0.cameras()
     }
+}
+
+/// The operator's saved stage messages, `(id, text)`, for [`AlertButtonsForModules`].
+fn saved_messages(alerts: &relay_show::alerts::Alerts) -> Vec<(String, String)> {
+    let state = alerts.message_state();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    state["presets"].as_array().into_iter().flatten().map(|p| (text(&p["id"]), text(&p["text"]))).collect()
 }
 
 /// Alert events out: the alerts' listeners and the buttons' state.
