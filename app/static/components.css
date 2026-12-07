@@ -3,6 +3,8 @@
    page and the module pages that draw controls. A module's stylesheet places these controls; it does not redraw
    them. tests/test_style_contract.py stops literal sizes and colours coming back. */
 button,input,select,textarea{font-family:inherit}
+/* Hidden means hidden: without this the display set on a button, label or row below shows it anyway. */
+[hidden]{display:none!important}
 :focus-visible{outline:none;box-shadow:var(--focus-ring)}
 ::selection{background:color-mix(in srgb,var(--primary) 30%,transparent);color:inherit}
 

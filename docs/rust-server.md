@@ -1346,8 +1346,8 @@ it holds by speaker id from each `speakers` message. **Reconnect:** the browser 
 (`reset: true`) means start over, and `lost` counts lines that left the ring of 200. A reader that falls 256 events behind is let go and reconnects the same way.
 
 **Where speakers come from.** Core's `Transcription` seam now takes an optional `SessionRequest::on_turn` (`caps.rs` `Turn`: `speaker`, `confidence`, `start`, `end` in seconds since the epoch). A backend that tells voices apart
-(Scribe v3 Live with `diarize=true`) calls it as each turn ends; **none does yet**: Scribe v2 Realtime sends text and word times only, and `diarize` is not in the code, so today every line is `speaker: null` and the roster is empty. The
-shape, the matching and the routes are in place and tested with a backend of the test's own, so turning diarization on is a change to the backend alone. A line is given to the speaker whose turns overlap it most (`speakers.rs`
+calls it as each turn ends: the `elevenlabs` backend (Scribe v3 Live with `diarize=true`, #876, `relay-captions` `transcribe.rs`; its own `elevenlabs_api_key`; **not yet run against ElevenLabs' live API**). Scribe v2 Realtime
+and OpenAI send no turns, so their lines are `speaker: null`. A line is given to the speaker whose turns overlap it most (`speakers.rs`
 `Speakers::who`; a tie goes to whoever spoke first); a line that spans two speakers is **not** cut at the boundary, because the seam carries no word times to cut at. Speaker ids are the backend's and belong to one session: a start or
 restart begins with nobody, and lines already said keep the speaker and name they had. The roster holds at most 32 speakers per lane, a name at most 40 characters (control characters out, trimmed), and 64 turns are kept for matching.
 

@@ -1279,6 +1279,131 @@ flashing alert; the chosen one is sent with `POST /api/alerts/ack` as `reply` an
 Companion's variables and feedbacks at `GET /api/admin/alert-events/state`. A sender PIN on `/alert` (#218) is not
 built; the user system (#175) is the route.
 
+## Talkback
+
+Talkback turns the crew's intercom talk into text that can be read without hearing it: by a volunteer in a loud
+booth, someone who is hard of hearing, or anyone who missed a call. It is separate from the captions. Its text never
+reaches the caption feeds, recordings or exports, and the caption word blocklist is not applied to it.
+
+### What you need
+
+- The talk on a sound input of the Relay computer (see [Wiring](#wiring)).
+- A transcription key, saved under **System > Credentials**:
+
+  | Backend | Key | Price for each hour of speech | Names who is speaking |
+  |---|---|---|---|
+  | ElevenLabs Scribe v2 Realtime | Vercel AI Gateway | $0.39 | No |
+  | ElevenLabs Scribe v3 Live | ElevenLabs | $0.22 | Yes |
+  | OpenAI | OpenAI | See OpenAI's prices | No |
+
+  Speaker labels through Scribe v3 Live were built from ElevenLabs' documentation and have not yet been tried against
+  their live service. Try them in a rehearsal before you rely on them.
+
+**Cost.** A *lane* is one stream of talk with its own audio input, such as production, audio or camera. Each lane that
+is listening is billed on its own for the speech it hears; silence is not sent. Three lanes that each carry 20 minutes
+of speech in a service cost the same as one hour: about $0.39 on Scribe v2, or $0.22 on v3 Live. You can set up eight
+lanes, and four can listen at once. The Talkback page shows the minutes streamed and their cost.
+
+### Wiring
+
+Relay needs the talk as an ordinary line-level sound input. Use whichever of these your comms system has:
+
+- **A 4-wire output** on the intercom base station, into a spare input of an audio interface. This is the cleanest.
+- **A program or stage-announce output** that carries the party line, wired the same way.
+- **A spare channel on the interface Relay already uses**, fed from the sound desk if the talk reaches the desk. Keep
+  it out of the house mix and away from the channel the captions listen to.
+
+**Do not plug a party-line XLR straight into a microphone or line input.** Many party lines carry DC power on that
+cable. Use an output meant for recording or interfacing, or a party-line adapter box.
+
+One party line is one lane. For two or more, give each its own input channel.
+
+### Set it up
+
+An Admin or Owner does steps 1 to 5. An Operator can start and stop lanes and name speakers.
+
+1. Switch **Talkback** on under **Modules**.
+2. On **Audio bus**, switch the bus on, **Add a lane**, and choose the input and channel the talk is wired to. Talk on
+   the intercom and check that the lane's meter moves.
+3. On **System > Credentials**, save the transcription key.
+4. On **Talkback**, press **Add a lane** and give it a name. Pick its audio bus lane, backend and language, then
+   **Save**.
+5. Choose [who can read](#who-can-read) it.
+6. Press **Start**. The card says *listening* and text appears as people talk. Press **Stop** afterwards.
+
+![The Talkback page with a lane listening (test data).](docs/guide/images/talkback-lane.png)
+
+### Start and stop with the schedule
+
+Tick **Start and stop with the schedule** on a lane and it follows the [schedules](#schedules) you picked to start the
+captions. It starts **15 minutes** before each service by default, so the crew's warm-up talk is caught, and stops when
+the service ends. Both times can be set from 0 to 240 minutes. The card says when it will next start.
+
+If you stop a lane the schedule started, it stays stopped until the next service. A lane you started by hand before a
+service is left running unless you tick the box that says to stop it too.
+
+### Who can read
+
+- **Crew with a Relay account.** Tick their names on the lane's card. They read it on the **Talkback** tab of the
+  crew page, or as a read-only channel in crew chat, and see only their own lanes. This needs the Crew app
+  switched on.
+- **Guests.** Set a **Guest PIN** of 6 to 12 digits on the lane. They open the address viewers use with
+  `/talkback` on the end, and type it. Nothing links to that page.
+
+![The guest reading page on a phone (test data).](docs/guide/images/talkback-phone.png)
+
+**The guest page is not secret.** It is plain HTTP, so someone watching the network can read the PIN and the text. If
+[remote access](#remote-access) is on, it can be reached from the internet with the PIN alone. For talk that matters,
+use accounts and set no PIN. To remove a guest, change the PIN; that drops everyone reading with it.
+
+Relay keeps the last 200 lines of each lane in memory only. They are gone when Relay restarts.
+
+### Naming speakers
+
+With Scribe v3 Live, new voices appear as Speaker 1, 2, 3. Type a name beside one and it is applied to the lines
+already shown and saved for next time. What to expect:
+
+- The words appear first and the name a moment later.
+- When two people talk at once, the line goes to one of them.
+- A short reply such as "copy" may have no name.
+- One person may appear twice, and similar voices may be confused. Use **Same person as…** to merge two. A merge
+  cannot be undone.
+
+![Naming the speakers on a lane (test data).](docs/guide/images/talkback-speakers.png)
+
+**Voice matching (optional, off by default)** suggests a saved name when it hears a familiar voice. Nothing is named
+until you accept. Download the
+[voice model](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx)
+(29 MB, Apache-2.0), save it as `talkback/voice/model.onnx` in the state folder (**Open state folder**
+in the Relay menu), then tick **Suggest saved names by the
+sound of a voice** under *Saved speakers*. It has been tested on clean recordings only, not on intercom sound.
+
+### Keyword alerts
+
+Relay can act when a word or phrase is said. For example, to flash a screen when anyone says "emergency":
+
+1. On **Alerts**, add an alert button named *Emergency*, add a browser screen named `booth` and tick it for that
+   button. Open `/screen?alert=booth` on the screen that should flash.
+2. On **Talkback**, under *Keyword alerts*, press **Add an alert**. Name it *Emergency* and type `emergency` under
+   *Words or phrases*.
+3. Under *When it is heard*, pick **Raise the alert Emergency**, then **Save alerts**.
+
+An alert can instead show a stage message or run an action. Leave **Tell the rest of Relay** off unless something else
+needs it: ticked, it lets a dashboard board, the schedule (to start captions early) and the rundown react to the
+alert, and lets the Alert events module send the words said to your webhook if you tick its keyword box.
+Relay matches whole words only, and may act on a word the transcription corrects a moment later.
+
+![A keyword alert (test data).](docs/guide/images/talkback-alert.png)
+
+### Privacy
+
+Intercom talk is private, and people say things on it that they would not say to the room. Tell your crew it is being
+transcribed. The audio is sent to the transcription company you picked.
+
+Saved names, and voice prints if voice matching made any, stay on the Relay computer in `talkback/` in the state
+folder. A voice print identifies a person, so ask before you save one. **Forget** beside a name deletes the name and
+print; **Forget everyone** deletes them all.
+
 ## ProPresenter
 
 Relay follows ProPresenter's current slide (`native/modules/propresenter/src/`; part of

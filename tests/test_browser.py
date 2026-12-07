@@ -287,6 +287,8 @@ try:
             page.focus("#tbLanes .lrow button >> nth=0")
             check("the buttons take keyboard focus", page.evaluate("() => document.activeElement.tagName") == "BUTTON")
             eq("the page's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
+            eq("nothing marked hidden is drawn", page.evaluate(
+                "() => [...document.querySelectorAll('#page-talkback [hidden]')].filter(e => e.getClientRects().length).map(e => e.textContent)"), [])
             # keyword alerts (#839): added, edited, turned off and removed from the panel alone
             saved = lambda: relay.owner().get("/api/admin/talkback").json()["alerts"]
             page.click("#tbAlertAdd")
