@@ -1,5 +1,5 @@
 # What the Python tests and tools need. Relay itself is the Rust server (native/, docs/rust-server.md) and needs none of
 # this; releases do not ship it.
 # The tests drive the running server over HTTP (tests/_live.py) and its websockets.
-httpx2==2.13.1
+httpx2==2.17.0
 websockets==13.1
