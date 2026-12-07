@@ -546,7 +546,7 @@ impl Lane {
         let rules = self.rules();
         let mut event = self.event("line");
         let name = event["lane_name"].as_str().unwrap_or_default().to_owned();
-        let (line, hits) = {
+        let done = {
             let mut st = self.lock();
             let st = &mut *st;
             let partial = std::mem::take(&mut st.partial);
@@ -558,36 +558,74 @@ impl Lane {
             if text.is_empty() {
                 st.tracker.reset();
                 st.open_hits.clear();
+                Err(!partial.is_empty())
+            } else {
+                // A turn that ended before the line did already says who spoke it; otherwise the label comes with the turn (`on_turn`).
+                let mut extra = json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"], "from": from, "speaker": null, "name": null, "confidence": null});
+                let marks = alerts::marks(&rules, &text);
+                if !marks.is_empty() {
+                    extra["marks"] = json!(marks);
+                }
+                let who = st.speakers.who(from, ts);
+                label(&mut extra, who, &st.speakers);
+                let line = st.lines.push_with(ts, &text, &extra);
+                // A hit that fired as the words were spoken takes the finished line, unless the engine corrected the words away: then it keeps what was heard.
+                let open = std::mem::take(&mut st.open_hits);
+                for hit in st.hits.iter_mut().filter(|h| h["id"].as_u64().is_some_and(|id| open.contains(&id))) {
+                    if hit["matched"].as_str().is_some_and(|m| alerts::contains(&text, m)) {
+                        hit["line"] = json!(text);
+                        hit["from"] = json!(from);
+                        hit["ts"] = json!(ts);
+                        let who = st.speakers.who(from, ts);
+                        label(hit, who, &st.speakers);
+                    }
+                }
+                let found = st.tracker.finish(&rules, &text, &partial, ts);
+                Ok((line, self.record(st, found, &Said { lane_name: &name, line: &text, from, ts, partial: false })))
+            }
+        };
+        let (line, hits) = match done {
+            Ok(done) => done,
+            Err(unsaid) => {
+                if unsaid {
+                    self.unsay();
+                }
                 return;
             }
-            // A turn that ended before the line did already says who spoke it; otherwise the label comes with the turn (`on_turn`).
-            let mut extra = json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"], "from": from, "speaker": null, "name": null, "confidence": null});
-            let marks = alerts::marks(&rules, &text);
-            if !marks.is_empty() {
-                extra["marks"] = json!(marks);
-            }
-            let who = st.speakers.who(from, ts);
-            label(&mut extra, who, &st.speakers);
-            let line = st.lines.push_with(ts, &text, &extra);
-            // A hit that fired as the words were spoken takes the finished line, unless the engine corrected the words away: then it keeps what was heard.
-            let open = std::mem::take(&mut st.open_hits);
-            for hit in st.hits.iter_mut().filter(|h| h["id"].as_u64().is_some_and(|id| open.contains(&id))) {
-                if hit["matched"].as_str().is_some_and(|m| alerts::contains(&text, m)) {
-                    hit["line"] = json!(text);
-                    hit["from"] = json!(from);
-                    hit["ts"] = json!(ts);
-                    let who = st.speakers.who(from, ts);
-                    label(hit, who, &st.speakers);
-                }
-            }
-            let found = st.tracker.finish(&rules, &text, &partial, ts);
-            (line, self.record(st, found, &Said { lane_name: &name, line: &text, from, ts, partial: false }))
         };
         event["epoch"] = json!(self.shared.epoch);
         if let (Some(e), Some(l)) = (event.as_object_mut(), line.as_object()) {
             e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         self.shared.tell(&event);
+        self.shared.publish(hits);
+    }
+
+    /// Tell readers to take down the words of a line that will not be finished (#877): a `delta` with no text.
+    fn unsay(&self) {
+        let mut event = self.event("delta");
+        event["text"] = json!("");
+        self.shared.tell(&event);
+    }
+
+    /// Nothing more is coming of the line being said, because its session ended. A match that was waiting for its last word fires now.
+    fn drop_partial(&self) {
+        let (rules, name) = (self.rules(), self.name());
+        let hits = {
+            let mut st = self.lock();
+            let partial = std::mem::take(&mut st.partial);
+            if partial.is_empty() {
+                return;
+            }
+            st.tick += 1;
+            let from = st.line_from.take().unwrap_or_else(now);
+            let (found, _) = st.tracker.partial(&rules, &partial, true, now());
+            let hits = self.record(&mut st, found, &Said { lane_name: &name, line: &partial, from, ts: now(), partial: true });
+            st.tracker.reset();
+            st.open_hits.clear();
+            hits
+        };
+        self.unsay();
         self.shared.publish(hits);
     }
 
@@ -946,6 +984,7 @@ impl Lane {
             }
         };
         self.stop_session().await;
+        self.drop_partial();
         let gen = self.shared.next_gen.fetch_add(1, Ordering::SeqCst);
         // Text from here on is this session's; anything an older one still says is dropped.
         self.lock().gen = gen;
@@ -959,7 +998,6 @@ impl Lane {
                 st.running = true;
                 st.started_at = Some(now());
                 st.last_error = None;
-                st.partial.clear();
                 st.line_from = None;
                 // A new session's speaker ids are its own voices: nobody carries over (lines already said keep the name they had).
                 st.new_session();
@@ -1016,6 +1054,7 @@ impl Lane {
     pub async fn stop(&self) -> Value {
         let _op = self.op.lock().await;
         self.stop_session().await;
+        self.drop_partial();
         {
             let mut st = self.lock();
             st.running = false;
@@ -1046,7 +1085,7 @@ impl Lane {
         self.guard(&cap, false)?;
         let gen = self.shared.next_gen.fetch_add(1, Ordering::SeqCst);
         let session = self.open_session(&cap, lane, &language, gen).await?;
-        let old = {
+        let (old, unsaid) = {
             let mut st = self.lock();
             st.gen = gen;
             st.backend = session.backend();
@@ -1054,11 +1093,14 @@ impl Lane {
             st.lane = i64::try_from(lane).unwrap_or(0);
             st.started_at = Some(now());
             st.last_error = None;
-            st.partial.clear();
+            let unsaid = !std::mem::take(&mut st.partial).is_empty();
             st.line_from = None;
             st.new_session();
-            st.session.replace(session)
+            (st.session.replace(session), unsaid)
         };
+        if unsaid {
+            self.unsay();
+        }
         if let Some(old) = old {
             self.close(old).await;
         }
@@ -1549,6 +1591,31 @@ impl Service {
             self.access.members_changed();
         }
         saved
+    }
+
+    /// Put one account on `lane`, or take it off, leaving the others as saved, so two changes made at once both stick (#878). The members now, or `None`
+    /// when it was not saved: the lane is full, or the settings could not be written.
+    pub fn set_member(&self, lane: &str, id: i64, on: bool) -> Option<BTreeSet<i64>> {
+        let mut now_on = None;
+        let saved = self.edit(|value| {
+            let mut all = settings::members(value);
+            let ids = all.entry(lane.to_owned()).or_default();
+            if on && !ids.contains(&id) && ids.len() >= settings::MAX_MEMBERS {
+                return;
+            }
+            if on {
+                ids.insert(id);
+            } else {
+                ids.remove(&id);
+            }
+            now_on = Some(ids.clone());
+            value["members"] = json!(all);
+        });
+        let now_on = now_on.filter(|_| saved);
+        if now_on.is_some() {
+            self.access.members_changed();
+        }
+        now_on
     }
 
     /// Rename a saved person everywhere: the roster (with their voice print) and every speaker on every lane who is called that. A new name that is already

@@ -16,6 +16,29 @@ use relay_core::{AppError, Authorizer, Config, ErrorCode, Host, Shutdown};
 use serde_json::json;
 use tower::ServiceExt;
 
+#[test]
+fn a_forwarded_address_is_the_last_one_and_only_from_this_computer() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use relay_core::access::client_ip;
+    let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+    let headers = |values: &[&str]| {
+        let mut h = HeaderMap::new();
+        for v in values {
+            h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
+        }
+        h
+    };
+    let two = headers(&["6.6.6.6, 7.7.7.7"]);
+    for peer in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+        assert_eq!(client_ip(ip(peer), &two), ip("7.7.7.7"), "{peer}");
+    }
+    assert_eq!(client_ip(ip("192.168.1.9"), &two), ip("192.168.1.9"), "a device's own header is not believed");
+    let local = ip("127.0.0.1");
+    assert_eq!(client_ip(local, &headers(&["6.6.6.6", "7.7.7.7"])), ip("7.7.7.7"), "the proxy's own header line comes last");
+    assert_eq!(client_ip(local, &headers(&["7.7.7.7, junk"])), local, "an earlier address is not fallen back on");
+    assert_eq!(client_ip(local, &headers(&[])), local);
+}
+
 /// Lets a caller through when it sends `x-role: <permission>` matching what the route needs.
 struct Header;
 

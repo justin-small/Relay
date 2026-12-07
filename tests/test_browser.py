@@ -16,7 +16,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, done, eq, section, skip  # noqa: E402
+from _harness import check, done, eq, section, skip, wait_for  # noqa: E402
 from _live import PASSWORD, Live, skip_without_server  # noqa: E402
 from _style_probe import EXEMPT, PROBE  # noqa: E402
 
@@ -322,6 +322,8 @@ try:
             said = [{"type": "catchup", "epoch": "a1", "reset": False}]
             said += [{"type": "line", "id": n, "seq": n, "ts": 1796660000 + n, "text": f"Camera {n}, hold that shot a moment longer please.",
                       "speaker": "speaker_0" if n % 2 else None, "name": None} for n in range(1, 41)]
+            # a reconnect that missed lines (#879)
+            said += [{"type": "catchup", "epoch": "a1", "reset": False, "lost": 3}]
             said += [{"type": "speakers", "speakers": [{"id": "speaker_0", "name": "Dana"}]}]
             # an alert's matched words, counted in characters (the emoji is one)
             said += [{"type": "delta", "text": "\U0001F600 stand by now", "marks": [[2, 10]]}]
@@ -345,7 +347,8 @@ try:
                 page.wait_for_selector("#tbvLines li >> nth=39")
                 eq(f"{label}: a named speaker is named", page.inner_text("#tbvLines li >> nth=0 >> .tbv-who"), "Dana:")
                 eq(f"{label}: an unplaced line has no name", page.locator("#tbvLines li >> nth=1 >> .tbv-who").text_content(), "")
-                eq(f"{label}: lines already said are not read out", page.locator("#tbvSay p").count(), 0)
+                eq(f"{label}: missed lines are said so", page.inner_text("#tbvLines .tbv-missed"), "3 lines were missed.")
+                eq(f"{label}: lines already said are not read out", page.locator("#tbvSay p").all_text_contents(), ["3 lines were missed."])
                 page.wait_for_selector("#tbvPartial mark")
                 eq(f"{label}: an alert's words are marked", page.inner_text("#tbvPartial mark"), "stand by")
                 check(f"{label}: no sideways scroll", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
@@ -458,6 +461,7 @@ try:
             page.reload(wait_until="load")
             page.wait_for_selector("#tbvLines li >> nth=39")
             eq("their lane's text is read", page.inner_text("#tbvLines li >> nth=0 >> .tbv-who"), "Dana:")
+            eq("and the missed lines are said so", page.inner_text("#tbvLines .tbv-missed"), "3 lines were missed.")
             check("no sideways scroll", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
             eq("only the Talkback tab is marked current", page.evaluate(
                 "() => [...document.querySelectorAll('[role=tab][aria-selected=true]')].map(t => t.innerText.trim())"), ["Talkback"])
@@ -471,6 +475,16 @@ try:
             page.wait_for_selector("#chatList li >> nth=39")
             check("the lane's lines are in the chat, with who said them",
                   page.inner_text("#chatList li >> nth=0 >> .chat-who").startswith("Dana · "))
+            check("missed lines are said so in the chat", "3 lines were missed." in page.inner_text("#chatList"))
+            eq("a half-said line is shown", page.locator("#chatList li[aria-hidden]").count(), 1)
+            # the same, with the line then dropped unfinished (#877)
+            page.select_option("#chatChannel", "team")
+            page.unroute("**/crew/api/chat/talkback*")
+            page.route("**/crew/api/chat/talkback*", lambda route: route.fulfill(
+                status=200, content_type="text/event-stream", body="retry: 60000\n\n" + body + 'data: {"type": "delta", "text": ""}\n\n'))
+            page.select_option("#chatChannel", f"talkback:{lane}")
+            page.wait_for_selector("#chatList li >> nth=40")
+            page.wait_for_function("() => !document.querySelector('#chatList li[aria-hidden]')")
             check("there is no box to write in", not page.is_visible("#chatForm") and not page.is_visible("#chatPush"))
             check("no sideways scroll in the chat", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
             if os.environ.get("RELAY_SHOT"):
@@ -480,6 +494,20 @@ try:
             eq("and none of it is left in the team channel", page.locator("#chatList [data-ts]").count(), 0)
             eq("no script error", errors, [])
             tctx.close()
+
+            # Two members ticked before the first has come back (#878).
+            actx = browser_context(browser)
+            actx.add_cookies([{"name": c.name, "value": c.value, "url": crew.admin_url} for c in boss.cookies.jar])
+            page = actx.new_page()
+            lane_of = lambda: boss.get("/api/admin/talkback").json()["talk_lanes"][0]
+            eq("the lane starts with nobody", boss.put(f"/api/admin/talkback/lanes/{lane}/members", json={"members": []}).status_code, 200)
+            page.goto(crew.admin_url + "/admin#talkback", wait_until="load")
+            boxes = "#tbLanes [role=group][aria-label^='Members of'] input"
+            page.wait_for_selector(f"{boxes} >> nth=1")
+            page.evaluate("s => [...document.querySelectorAll(s)].slice(0, 2).forEach(b => b.click())", boxes)
+            wait_for(lambda: len(lane_of()["members"]) == 2)
+            eq("both ticks are kept", len(lane_of()["members"]), 2)
+            actx.close()
 
         browser.close()
 finally:

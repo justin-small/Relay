@@ -94,10 +94,18 @@
       while ($('tbvSay').children.length > 5) $('tbvSay').firstChild.remove();
     }
   }
+  // lines that left the server's memory while this page was not connected
+  function missed(n) {
+    const text = n === 1 ? '1 line was missed.' : n + ' lines were missed.';
+    $('tbvLines').appendChild(el('li', 'tbv-missed', text));
+    $('tbvSay').appendChild(el('p', '', text));
+  }
   function take(e) {
     if (e.type === 'catchup') {
       backlog = true;
       if (e.reset) clear();
+      $('tbvPartial').textContent = '';   // a line that was dropped while we were away is not sent again
+      if (e.lost > 0) missed(e.lost);
     } else if (e.type === 'line') {
       if (!lineOf(e.id)) add(e);
     } else if (e.type === 'delta') {
@@ -108,7 +116,7 @@
     } else if (e.type === 'speakers') {
       names = {};
       (e.speakers || []).forEach(function (s, i) { names[s.id] = { name: s.name, number: i + 1 }; });
-      Array.prototype.forEach.call($('tbvLines').children, function (li) {
+      Array.prototype.forEach.call($('tbvLines').querySelectorAll('li[data-id]'), function (li) {
         if (e.merged && li.dataset.speaker === String(e.merged.from)) li.dataset.speaker = String(e.merged.into);
         const known = names[li.dataset.speaker];
         if (known) li.dataset.name = known.name || '';

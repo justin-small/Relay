@@ -31,15 +31,8 @@ impl Who {
     pub(super) fn of(headers: &HeaderMap, conn: Option<Conn>) -> Self {
         let peer = conn.map(|c| c.peer.ip());
         let trusted = peer.is_some_and(loopback);
-        // The first address of X-Forwarded-For, but only from a loopback peer: a direct client could invent it to dodge its own
-        // lock-out (app/main.py `_client_ip`).
-        let forwarded = trusted
-            .then(|| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()))
-            .flatten()
-            .and_then(|v| v.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let ip = forwarded.map(str::to_owned).or_else(|| peer.map(|p| p.to_string())).unwrap_or_else(|| "unknown".into());
+        // A forwarded address counts only from a loopback peer: a direct client could invent one to dodge its own lock-out.
+        let ip = peer.map_or_else(|| "unknown".into(), |p| relay_core::access::client_ip(p, headers).to_string());
         let https = conn.is_some_and(|c| c.secure)
             || (trusted && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim().eq_ignore_ascii_case("https")));
         Self { headers: headers.clone(), ip, https }

@@ -6,7 +6,10 @@
 //!
 //! Until the server hands its accounts over, a gated route refuses everything (401): a module never runs open.
 
+use std::net::IpAddr;
+
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 use axum::response::Response;
 
 use crate::future::BoxFuture;
@@ -24,6 +27,16 @@ pub struct Permission {
 /// Set on every request by the server's listener: the address it came from, for a module that limits a public route by client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer(pub std::net::IpAddr);
+
+/// Who is asking, for a limit or a log: `peer`, or, from a proxy on this computer (the remote access tunnel, a reverse proxy), the address it forwards
+/// for. That is the **last** one of `X-Forwarded-For`: a proxy adds the address it saw at the end, and anything before it is whatever the client sent.
+pub fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    if !peer.to_canonical().is_loopback() {
+        return peer;
+    }
+    let last = headers.get_all("x-forwarded-for").iter().next_back().and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next());
+    last.and_then(|v| v.trim().parse().ok()).unwrap_or(peer)
+}
 
 /// Who made a request, as a module that keeps a person's own rows needs to know them: the account and everything its role may do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

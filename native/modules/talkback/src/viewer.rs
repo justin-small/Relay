@@ -10,7 +10,7 @@ use axum::http::{header, request::Parts, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use relay_core::access::Peer;
+use relay_core::access::{client_ip, Peer};
 use serde_json::{json, Value};
 
 use crate::access::{self, COOKIE, TOKEN_LIFE};
@@ -22,14 +22,10 @@ const PAGE: &str = include_str!("../../../../app/modules/talkback/templates/view
 /// What every wrong PIN is told, whether or not a PIN is set or anything is listening.
 const WRONG: &str = "That PIN is not right.";
 
-/// Who is asking: the connection's address, or, from a proxy on this computer (a tunnel), the first address it says it forwards for.
+/// Who is asking ([`client_ip`]).
 fn client(parts: &Parts) -> IpAddr {
     let peer = parts.extensions.get::<Peer>().map_or(IpAddr::from([0, 0, 0, 0]), |p| p.0);
-    if !peer.to_canonical().is_loopback() {
-        return peer;
-    }
-    let forwarded = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next());
-    forwarded.and_then(|v| v.trim().parse().ok()).unwrap_or(peer)
+    client_ip(peer, &parts.headers)
 }
 
 fn no_store(mut r: Response) -> Response {
