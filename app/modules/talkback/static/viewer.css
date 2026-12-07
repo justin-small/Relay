@@ -1,7 +1,9 @@
-/* The crew's talkback reading page (#97): large, high-contrast lines for a phone, a tablet or a booth monitor. */
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:var(--fs-base)/1.5 var(--font)}
-[hidden]{display:none!important}
+/* Reading talkback (#97, #843): large, high-contrast lines for a phone, a tablet or a booth monitor. The guests' page and the crew page's tab share it, so
+   rules for a whole page are held to body.tbv-page. */
+.tbv-page,.tbv-page *{box-sizing:border-box}
+body.tbv-page{margin:0;background:var(--bg);color:var(--fg);font:var(--fs-base)/1.5 var(--font)}
+#tbv [hidden]{display:none!important}
+.tbv-tab #tbvRead{height:70vh;height:70dvh}
 #tbvLock{width:min(360px,100%);margin:15vh auto 0;padding:var(--sp-5)}
 #tbvLock input{margin-bottom:var(--sp-3)}
 #tbvLock button{width:100%}

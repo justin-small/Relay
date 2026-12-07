@@ -48,6 +48,7 @@
   let editing = false;  // the operator has changed a field that is not saved yet
   let skew = 0;         // the server's clock less ours, so a running time is the server's
   const cards = {};     // lane id -> the elements of its card that the live state updates
+  const renaming = {};  // saved name -> what is typed as its new one
 
   function fromServer(s) { return s.talk_lanes.map(function (l) { return Object.assign({}, l.settings); }); }
   function laneOf(id) { return state && state.talk_lanes.filter(function (l) { return l.id === id; })[0]; }
@@ -127,10 +128,72 @@
     c.title = head.firstChild;
     const buttons = el('div', 'ctl');
     [c.start, c.stop, c.restart, c.remove].forEach(function (b) { buttons.appendChild(b); });
+    // who may read this lane (#843): members and the guest PIN are saved at once, apart from the lane's other settings
+    c.members = el('div', 'ctl'); c.boxes = {};
+    c.memberNote = el('div', 'note');
+    c.pin = el('input', { type: 'password', inputMode: 'numeric', autocomplete: 'new-password', maxLength: 12, id: 'tb-' + d.id + '-pin' });
+    c.pinState = el('div', 'note');
+    c.pinState.setAttribute('role', 'status');
+    c.pinSave = el('button', { type: 'button', text: 'Set PIN' });
+    c.pinSave.onclick = function () { if (c.pin.value) setPin(d.id, c.pin.value, function () { c.pin.value = ''; }); };
+    c.pinClear = el('button', { type: 'button', text: 'Take the PIN away' });
+    c.pinClear.onclick = function () { setPin(d.id, ''); };
+    const pinRow = el('div', 'ctl');
+    [el('label', { text: 'Guest PIN (6 to 12 digits)', htmlFor: c.pin.id }), c.pin, c.pinSave, c.pinClear].forEach(function (x) { pinRow.appendChild(x); });
+    c.readers = el('div', 'stack');
+    [c.memberNote, c.members, pinRow, c.pinState].forEach(function (x) { c.readers.appendChild(x); });
+
     c.root = el('div', 'lrow stack');
     c.root.setAttribute('role', 'group');
-    [head, c.meter, row, c.sharedRow, c.followRow, c.when, c.alsoRow, c.sched, buttons, c.status, c.partial, c.cost, c.whoBox, c.lines].forEach(function (x) { c.root.appendChild(x); });
+    [head, c.meter, row, c.sharedRow, c.followRow, c.when, c.alsoRow, c.sched, buttons, c.status, c.partial, c.cost, c.readers, c.whoBox, c.lines].forEach(function (x) { c.root.appendChild(x); });
     return c;
+  }
+
+  // ---- members and guest PINs (#843)
+  let people = null;    // the accounts that can be put on a lane
+  async function loadPeople() {
+    if (!can('talkback.manage')) return;
+    try { people = (await send('GET', BASE + '/people')).people; if (state) live(state); } catch (e) { /* tried again next time the page is shown */ }
+  }
+  async function setPin(id, pin, then) {
+    showError('');
+    try { await send('PUT', BASE + (id ? '/lanes/' + encodeURIComponent(id) : '') + '/pin', { pin: pin }); if (then) then(); } catch (e) { showError(e.message); }
+    await refresh();
+  }
+  async function setMember(laneId, person, on) {
+    showError('');
+    // from what the server has now, so an account that is turned off (and so not listed) keeps its place
+    const ids = (laneOf(laneId).members || []).filter(function (x) { return x !== person; });
+    if (on) ids.push(person);
+    try { await send('PUT', BASE + '/lanes/' + encodeURIComponent(laneId) + '/members', { members: ids }); } catch (e) { showError(e.message); }
+    last = '';
+    await refresh();
+  }
+  function readers(c, lane) {
+    const manage = can('talkback.manage');
+    c.readers.hidden = !manage;
+    if (!manage) return;
+    const list = people || [];
+    const sig = JSON.stringify(list);
+    if (c.members.dataset.sig !== sig) {
+      c.members.dataset.sig = sig;
+      c.members.replaceChildren();
+      c.boxes = {};
+      list.forEach(function (p) {
+        const box = el('input', { type: 'checkbox' });
+        box.onchange = function () { setMember(lane.id, p.id, box.checked); };
+        const label = el('label', { text: ' ' + p.name });
+        label.prepend(box);
+        c.members.appendChild(label);
+        c.boxes[p.id] = box;
+      });
+    }
+    Object.keys(c.boxes).forEach(function (id) { c.boxes[id].checked = (lane.members || []).indexOf(+id) >= 0; });
+    c.memberNote.textContent = people && !people.length ? 'No account can be added yet. Add people under Users.' : 'Members, who read this lane on the crew page:';
+    c.members.setAttribute('role', 'group');
+    c.members.setAttribute('aria-label', 'Members of ' + lane.name);
+    c.pinState.textContent = lane.pin_set ? 'Guests can read this lane with its PIN. The PIN is stored scrambled and cannot be shown.' : 'No guest PIN: only members can read this lane.';
+    c.pinClear.disabled = !lane.pin_set;
   }
 
   function drawLanes() {
@@ -252,7 +315,8 @@
     $('tbRosterEmpty').hidden = !!ro.people.length;
     $('tbRosterEmpty').textContent = 'Nobody is saved yet. Name a speaker above and they are saved here.';
     const list = $('tbRoster');
-    list.replaceChildren.apply(list, ro.people.map(function (p) {
+    // Left alone while someone is typing in it.
+    if (!list.contains(document.activeElement)) list.replaceChildren.apply(list, ro.people.map(function (p) {
       const li = el('li');
       const forget = el('button', { type: 'button', text: 'Forget' });
       forget.setAttribute('aria-label', 'Forget ' + p.name);
@@ -261,7 +325,20 @@
         if (!(await relayUI.confirm('Forget ' + p.name + '? Their name' + (p.print ? ' and their voice print' : '') + ' are deleted from this computer. This cannot be undone.', { danger: true }))) return;
         speakerAct('', 'DELETE', '/roster/' + encodeURIComponent(p.name));
       };
+      const to = el('input', { type: 'text', maxLength: 40, placeholder: 'New name' });
+      to.setAttribute('aria-label', 'New name for ' + p.name);
+      to.disabled = !control;
+      to.value = renaming[p.name] || '';
+      to.oninput = function () { renaming[p.name] = to.value; };
+      const rename = el('button', { type: 'button', text: 'Rename' });
+      rename.setAttribute('aria-label', 'Rename ' + p.name + ' on every lane');
+      rename.disabled = !control;
+      rename.onclick = function () {
+        if (to.value.trim()) speakerAct('', 'PUT', '/roster/' + encodeURIComponent(p.name), { name: to.value }, function () { delete renaming[p.name]; });
+      };
       li.appendChild(el('span', { text: p.name + (p.print ? ' (voice print stored)' : ' (name only)') + ' ' }));
+      li.appendChild(to);
+      li.appendChild(rename);
       li.appendChild(forget);
       return li;
     }));
@@ -336,10 +413,9 @@
     });
     roster(s);
     const manage = can('talkback.manage');
-    $('tbPinState').textContent = s.pin_set ? 'The reading page is on. The PIN is stored scrambled and cannot be shown.' : 'The reading page is off. Set a PIN to turn it on.';
-    $('tbPin').disabled = $('tbPinSave').disabled = !manage;
+    $('tbPinState').textContent = s.pin_set ? 'The guest page is on.' : 'The guest page is off. Set a PIN on a lane to turn it on.';
     $('tbPinOff').disabled = !manage || !s.pin_set;
-    s.talk_lanes.forEach(function (l) { if (cards[l.id]) speakers(cards[l.id], l); });
+    s.talk_lanes.forEach(function (l) { if (cards[l.id]) { speakers(cards[l.id], l); readers(cards[l.id], l); } });
     const full = draft.length >= lim.max_lanes;
     $('tbAdd').disabled = !can('talkback.manage') || full;
     $('tbSave').disabled = !can('talkback.manage') || !editing;
@@ -381,14 +457,8 @@
     speakerAct('', 'DELETE', '/roster');
   };
   $('tbRosterDismiss').onclick = function () { speakerAct('', 'POST', '/roster/dismiss'); };
-  async function setPin(pin) {
-    showError('');
-    try { await send('PUT', BASE + '/pin', { pin: pin }); $('tbPin').value = ''; } catch (e) { showError(e.message); }
-    await refresh();
-  }
-  $('tbPinSave').onclick = function () { if ($('tbPin').value) setPin($('tbPin').value); };
   $('tbPinOff').onclick = async function () {
-    if (await relayUI.confirm('Turn the reading page off? The PIN is removed and everyone reading is dropped.', { danger: true })) setPin('');
+    if (await relayUI.confirm('Turn the guest page off? Every lane\'s PIN is removed and guests are dropped. Members still read.', { danger: true })) setPin('', '');
   };
   function got(s) { last = JSON.stringify(s); take(s); }
 
@@ -439,6 +509,8 @@
   $('tbSave').onclick = save;
 
   refresh();
+  loadPeople();
+  setInterval(function () { if (!document.hidden && !document.getElementById('page-talkback').hidden) loadPeople(); }, 15000);
   setInterval(function () { if (!document.hidden && !document.getElementById('page-talkback').hidden) refresh(); }, 1000);
   setInterval(function () {
     Object.keys(cards).forEach(function (id) {

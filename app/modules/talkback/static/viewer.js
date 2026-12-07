@@ -1,6 +1,12 @@
-/* The crew's talkback reading page (#97): ask for the PIN, then follow one lane's feed. Newest at the bottom; scrolling back holds the place. */
+/* Reading talkback: follow one lane's feed. Newest at the bottom; scrolling back holds the place. Two pages use it, told apart by #tbv: the guests' page
+   (#97), which asks for a PIN, and the crew page's Talkback tab (#843), for a signed-in member, which has no PIN form and listens only while it is shown. */
 (function () {
   const $ = function (id) { return document.getElementById(id); };
+  const root = $('tbv');
+  if (!root) return;
+  const form = $('tbvLock');           // only the guests' page has one
+  const tab = root.dataset.tab || '';
+  let turn = 0;          // goes up whenever what is on screen is replaced, so a slow answer is dropped
   const el = relayUI.el;
   const KEEP = 500;      // lines on the page
   const SIZES = 5;
@@ -102,36 +108,54 @@
 
   // ---- the lane and the PIN
   function close() { if (feed) feed.close(); feed = null; }
+  function again(ms) { const mine = turn; setTimeout(function () { if (mine === turn) open(); }, ms); }
   function listen() {
     close();
     clear();
     $('tbvState').textContent = 'Connecting…';
-    feed = new EventSource('/stream?stream=talkback&lane=' + encodeURIComponent(lane));
+    feed = new EventSource(root.dataset.stream + 'lane=' + encodeURIComponent(lane));
     feed.onopen = function () { $('tbvState').textContent = ''; };
     feed.onmessage = function (m) { take(JSON.parse(m.data)); };
     feed.onerror = function () {
       $('tbvState').textContent = 'Reconnecting…';
       // A dropped connection retries by itself; a refused one is closed, and we ask why.
-      if (feed && feed.readyState === EventSource.CLOSED) { close(); setTimeout(open, 2000); }
+      // The stream closes when a lane is taken away, so what it showed goes too.
+      if (feed && feed.readyState === EventSource.CLOSED) { close(); clear(); again(2000); }
     };
   }
-  function lock(message) {
+  function stop() {
+    turn += 1;
     close();
     clear();   // no talkback text stays on a screen that may no longer read it
+  }
+  function lock(more) {
+    stop();
     $('tbvRead').hidden = true;
-    $('tbvLock').hidden = false;
-    $('tbvErr').textContent = message || '';
+    form.hidden = false;
+    $('tbvBack').hidden = !more;
+    $('tbvErr').textContent = '';
     $('tbvPin').focus();
   }
+  function none() {
+    stop();
+    $('tbvRead').hidden = true;
+    $('tbvNone').hidden = false;
+    again(10000);   // an admin may add them
+  }
   async function open() {
+    turn += 1;
+    const mine = turn;
     let lanes;
-    try { lanes = (await relayUI.api('GET', '/talkback/api/lanes', null, { cache: 'no-store' })).lanes; } catch (e) {
-      if (e.status === 403) return lock();
+    try { lanes = (await relayUI.api('GET', root.dataset.lanes, null, { cache: 'no-store' })).lanes; } catch (e) {
+      if (mine !== turn) return;
+      if (form && e.status === 403) return lock();
       // Out of reach, or talkback is switched off: keep asking.
       $('tbvState').textContent = 'Reconnecting…';
-      return setTimeout(open, 3000);
+      return again(3000);
     }
-    $('tbvLock').hidden = true;
+    if (mine !== turn) return;
+    if (!lanes.length) return none();
+    if (form) form.hidden = true; else $('tbvNone').hidden = true;
     $('tbvRead').hidden = false;
     const pick = $('tbvLane');
     pick.replaceChildren.apply(pick, lanes.map(function (l) { return el('option', { value: l.id, text: l.name }); }));
@@ -142,16 +166,31 @@
     listen();
   }
   $('tbvLane').onchange = function () { lane = $('tbvLane').value; store('tbvLane', lane); listen(); };
-  $('tbvLock').onsubmit = async function (ev) {
-    ev.preventDefault();
-    $('tbvErr').textContent = '';
-    try {
-      await relayUI.api('POST', '/talkback/api/unlock', { pin: $('tbvPin').value });
-      $('tbvPin').value = '';
-      open();
-    } catch (e) { $('tbvErr').textContent = e.message; $('tbvPin').select(); }
-  };
+  if (form) {
+    $('tbvMore').onclick = function () { lock(true); };
+    $('tbvBack').onclick = function () { open(); };
+    form.onsubmit = async function (ev) {
+      ev.preventDefault();
+      $('tbvErr').textContent = '';
+      try {
+        await relayUI.api('POST', '/talkback/api/unlock', { pin: $('tbvPin').value });
+        $('tbvPin').value = '';
+        open();
+      } catch (e) { $('tbvErr').textContent = e.message; $('tbvPin').select(); }
+    };
+  }
 
   resize(size);
-  open();
+  if (!tab) {
+    open();
+  } else {
+    let shown = false;
+    const show = function (on) {
+      if (on === shown) return;
+      shown = on;
+      if (on) open(); else stop();
+    };
+    document.addEventListener('crew:tab', function (e) { show(e.detail === tab); });
+    show(!$('panel-' + tab).hidden);
+  }
 })();

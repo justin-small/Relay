@@ -1092,8 +1092,9 @@ A backend that tells voices apart reports who spoke through `SessionRequest::on_
 labels each line with a `speaker`, a `name` and a `confidence` (all `null` when nobody has). `subscribe` also gets
 `{"type": "label", ...}` when a turn labels a line already sent and `{"type": "speakers", "speakers": [...]}` when the
 speakers or their names change; a listener that only reads `delta` and `line` is unaffected. The same text is published
-as `GET /stream?stream=talkback` to a reader who has given the Talkback PIN (see "The reading page" under Talkback in
-`docs/rust-server.md`); it is not a caption stream and is not listed with them.
+as `GET /stream?stream=talkback` to a guest who has given a lane's PIN, and on the crew page to the accounts that are
+members of the lane (see "One person in several lanes" and "The reading page" under Talkback in `docs/rust-server.md`);
+it is not a caption stream and is not listed with them.
 
 A Talkback lane can start and stop with the schedule (#841): it listens from a set number of minutes before a service
 starts until a set number after it ends. The module reads the services through the core capability

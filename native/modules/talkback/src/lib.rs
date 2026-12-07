@@ -17,6 +17,7 @@ pub mod access;
 pub mod feed;
 pub mod follow;
 pub mod heard;
+pub mod member;
 pub mod ring;
 pub mod roster;
 pub mod routes;
@@ -34,7 +35,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
 use relay_core::future::BoxFuture;
-use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
+use relay_core::{AdminPage, AppError, CrewTab, Health, Host, Manifest, Module, Permission};
 use serde_json::Value;
 
 use crate::routes::Ctx;
@@ -54,9 +55,10 @@ pub const MANIFEST: Manifest = Manifest {
 };
 
 pub const PERMISSIONS: &[Permission] = &[
+    Permission { id: member::PERMISSION, label: "Read the talkback lanes they are a member of", group: "Talkback", min_role: "member" },
     Permission { id: "talkback.view", label: "See the talkback text and what it costs", group: "Talkback", min_role: "operator" },
     Permission { id: "talkback.control", label: "Start, stop and restart talkback transcription", group: "Talkback", min_role: "operator" },
-    Permission { id: "talkback.manage", label: "Choose the talkback lane, backend and language", group: "Talkback", min_role: "admin" },
+    Permission { id: "talkback.manage", label: "Choose the talkback lanes, backends, members and guest PINs", group: "Talkback", min_role: "admin" },
 ];
 
 const PAGES: &[AdminPage] = &[AdminPage {
@@ -67,6 +69,8 @@ const PAGES: &[AdminPage] = &[AdminPage {
     permission: "",
     tab_of: "",
 }];
+
+const TABS: &[CrewTab] = &[CrewTab { id: "talkback", title: "Talkback", template: "crew.html", permission: member::PERMISSION }];
 
 #[derive(Default)]
 pub struct Talkback {
@@ -104,7 +108,8 @@ impl Module for Talkback {
     }
 
     fn secret_settings(&self) -> &'static [&'static str] {
-        &["pin_hash"]
+        // `pin_hash` is the one PIN of before #843, still opened so it can move to the lanes.
+        &["lane_pins", "pin_hash"]
     }
 
     fn clean(&self, raw: &Value) -> Value {
@@ -119,9 +124,26 @@ impl Module for Talkback {
         &["talkback.js"]
     }
 
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        TABS
+    }
+
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["viewer.js"]
+    }
+
+    fn crew_styles(&self) -> &'static [&'static str] {
+        &["viewer.css"]
+    }
+
+    /// Members read over HTTPS only: never on the plain-HTTP viewer port.
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &["/talkback/member"]
+    }
+
     fn routes(&self) -> Router {
         match self.ctx.get() {
-            Some(c) => routes::router(c.clone()).merge(viewer::router(c.clone())),
+            Some(c) => routes::router(c.clone()).merge(viewer::router(c.clone())).merge(member::router(c.clone())),
             None => Router::new(),
         }
     }

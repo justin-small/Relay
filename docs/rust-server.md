@@ -1315,22 +1315,38 @@ restart begins with nobody, and lines already said keep the speaker and name the
 itself, 404 for an unknown lane or speaker). Both change the lines already said and send `speakers` to every open feed. `a_rename_or_merge_never_loses_or_duplicates_a_line` in `tests/properties.rs` holds that no line is lost or
 repeated whatever is renamed or merged.
 
-**The reading page (#97): `/talkback` on the viewer port.** The crew read comms on a phone, a tablet or the booth screen: one line per turn with the speaker's name and a colour that stays theirs, newest at the bottom, a "Jump to live"
+**One person in several lanes (#843).** Each lane has its own readers; a person may be on any number of lanes and sees those and no others (`access.rs`).
+
+- **Members** are Relay accounts, identified by account id (`Host::people` to pick from, `Host::caller` to know who asks), never by name. Ids are never reused. The settings hold `members: {"<lane id>": [account id]}`
+  (`PUT /api/admin/talkback/lanes/<lane>/members` with `{"members": [...]}`, `GET /api/admin/talkback/people`, both `talkback.manage`). Members read signed in on the crew page's Talkback tab (permission `talkback.read`, role
+  `member` up; needs the crew module on): `GET /talkback/member/lanes` and `GET /talkback/member/stream[?lane=<id>]`, which are `panel_prefixes`, so HTTPS only.
+- **Ending access.** An open member stream closes at once when they are taken off the lane, the lane is removed, the module goes off, or every sign-in of theirs ends (`users.signed_out`: account deleted or turned off, password
+  changed). A role change that takes `talkback.read` away is seen within five seconds.
+- **Nothing leaks.** A lane the reader is not on is answered exactly like one that does not exist (404), and lane lists name only their own.
+- **A removed lane** takes its members and PIN with it, so a later lane with the same id starts with nobody.
+- **A rename across lanes** is a rename of the saved person: `PUT /api/admin/talkback/roster/<name>` with `{"name": "..."}` (`talkback.control`) renames the roster entry and every speaker on every lane called that. A new name that
+  is already saved makes the two one person. Naming or merging one speaker still changes that lane only, because speaker ids are a session's own.
+- Panel push-to-talk (#827) and crew chat (#716) are not built yet and decide their own use of membership.
+
+**The reading page (#97): `/talkback` on the viewer port, for guests.** The crew read comms on a phone, a tablet or the booth screen: one line per turn with the speaker's name and a colour that stays theirs, newest at the bottom, a "Jump to live"
 button after scrolling back, and a text size control. A line nobody is known to have said has no name. Nothing public links to it. Names carry the meaning, not colour alone, and only new lines are put in the screen-reader live region,
 so a relabel is not read again.
 
-- **The PIN** is 6 to 12 digits, set under "Reading page" in admin (`PUT /api/admin/talkback/pin` with `{"pin": "..."}`, `talkback.manage`; `""` turns the page off). With no PIN `/talkback` answers 404. It is stored as an argon2id
-  hash (`pin_hash`, a secret setting, so no config view or export shows it). It replaces #95's feed switch: `PUT .../feed` is gone and an old `"feed"` key is dropped on load.
+- **A PIN per lane** (#843), 6 to 12 digits, set on the lane's card in admin (`PUT /api/admin/talkback/lanes/<lane>/pin` with `{"pin": "..."}`, `talkback.manage`; `""` takes it away; `PUT /api/admin/talkback/pin` does every lane
+  at once). With no PIN on any lane `/talkback` answers 404. The argon2id hashes are one secret setting, `lane_pins` (a string of JSON, so it is sealed like any secret and no config view or export shows it). The one `pin_hash` of
+  #97 becomes the PIN of every lane there was, and the old key is removed. #95's feed switch stays gone.
 - **Getting in.** The page posts the PIN to `POST /talkback/api/unlock` (never in a URL). The answer sets the cookie `relay_talkback` (`HttpOnly`, `SameSite=Strict`, 12 hours): 32 random bytes, of which the server keeps only the
-  SHA-256, in memory. `GET /talkback/api/lanes` and the stream both need it; the stream answers 403 before it looks for the lane. A wrong PIN gets the same answer whether or not a PIN is set or Talkback is listening.
+  SHA-256, in memory, with the lanes the PIN opens. Entering another lane's PIN ("Add a PIN") gives a new token for both. `GET /talkback/api/lanes` and the stream both need it; without one the stream answers 403 before it looks
+  for the lane. A wrong PIN gets the same answer whether or not a PIN is set or Talkback is listening.
 - **Guessing.** Five tries per address and 30 altogether in five minutes, then 429 with `Retry-After`. A try counts before the PIN is checked, so tries sent together are limited too; a right PIN gives the address its tries back.
   Wrong PINs go to the audit log (`talkback.pin_failed`, with the address). Someone guessing can use up the shared limit and keep others out for five minutes.
-- **Dropping readers.** Changing or removing the PIN, switching the module off and restarting the server end every token, and open streams close at once. There is one PIN for everyone, so removing one person means changing it.
+- **Dropping guests.** Changing or removing a lane's PIN takes that lane from every token; switching the module off and restarting the server end every token. Open streams close at once. A PIN is shared by whoever has it, so
+  removing one guest means changing it; give someone an account and membership to avoid that.
 - **What it does not protect against.** The viewer port is plain HTTP: someone who can watch the network can read the PIN, the cookie and the text. The PIN keeps out casual viewers only. A remote access tunnel points at the viewer
   port, so with one open the page is reachable from outside with the PIN alone.
 
 Tests: `native/modules/talkback/tests/talkback.rs` reads the feed over a real socket (text, then the label, then a relabel after a rename; a merge; `Last-Event-ID` replay with speakers, and a reset for another epoch; one lane's
-lines only; no text without the PIN, readers dropped when it changes, both rate limits), `tests/access.rs` holds the PIN, token, cookie and limit rules (with quickcheck properties), `tests/properties.rs` holds the matching, the
+lines only; no text without the PIN, readers dropped when it changes, both rate limits; members' and guests' lanes, removal, the old PIN's move and the rename across lanes), `tests/access.rs` holds the membership, PIN, token, cookie and limit rules (with quickcheck properties), `tests/properties.rs` holds the matching, the
 bounds and the rename/merge property, and `tests/test_browser.py` checks the page at phone, tablet and booth sizes.
 
 What it needed from core, all new with this port:

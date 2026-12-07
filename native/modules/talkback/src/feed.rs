@@ -1,7 +1,9 @@
 //! The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<lane id>]`, Server-Sent Events, one lane's lines and who said them.
 //!
-//! The feed is separate from the caption streams: they are not touched, and nothing here is listed in `/api/targets` or on the viewer's menu. Talkback is private and
-//! the viewer port has no sign-in, so a reader needs the token the PIN gives (#97, [`crate::access`]); without one the answer is the same 403 whatever else is true.
+//! The feed is separate from the caption streams: they are not touched, and nothing here is listed in `/api/targets` or on the viewer's menu. Talkback is private:
+//! a guest on the viewer port needs the token a lane's PIN gives (without one the answer is the same 403 whatever else is true), and a member reads the same
+//! feed signed in at `GET /talkback/member/stream` ([`crate::member`]). Either way a lane the reader may not read is answered exactly as one that does not
+//! exist (#843, [`crate::access`]).
 //!
 //! What a reader is sent, each as `data: <json>`:
 //!
@@ -26,7 +28,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, watch};
 
-use crate::access::TokenId;
+use crate::access::{Members, TokenId};
 use crate::service::{Lane, Service};
 use crate::web::detail;
 
@@ -40,6 +42,10 @@ pub const QUEUE: usize = 256;
 pub const FIRST_LINES: usize = 50;
 /// What a request without a good token is told.
 pub const LOCKED: &str = "Enter the talkback PIN.";
+/// What a request for a lane the reader may not read, or that does not exist, is told.
+pub const NO_LANE: &str = "There is no such talkback lane.";
+/// How often a member's stream looks again at whether their account may still read.
+const RECHECK: Duration = Duration::from_secs(5);
 
 /// The id of a line's frame: the server's epoch and the line's id, `<epoch>-<seq>`.
 pub fn event_id(epoch: &str, seq: u64) -> String {
@@ -83,9 +89,24 @@ struct Open {
     seen: u64,
     epoch: String,
     leave: Option<Box<dyn FnOnce() + Send>>,
-    /// The reader's token, and word of tokens being dropped.
-    token: TokenId,
-    revoked: watch::Receiver<u64>,
+    reader: Reader,
+    lane_id: String,
+}
+
+/// Who an open feed is for, and how it hears that they may no longer read.
+pub(crate) enum Reader {
+    /// A guest's token, and word of tokens being dropped.
+    Guest { token: TokenId, revoked: watch::Receiver<u64> },
+    /// A signed-in member: their account, what [`Members::mark`] said before they were checked, and when their account was last looked at.
+    Member { user: i64, mark: (u64, u64), changes: watch::Receiver<Members>, looked: Instant },
+}
+
+/// Why a waiting feed woke.
+enum Woke {
+    /// Something that may end the feed happened.
+    Look,
+    Event(Option<Value>),
+    Quiet,
 }
 
 impl Drop for Open {
@@ -97,8 +118,39 @@ impl Drop for Open {
 }
 
 impl Open {
-    fn allowed(&self) -> bool {
-        self.service.access.good(&self.token, Instant::now())
+    /// Whether the reader may still be sent this lane. `look` asks the accounts again now.
+    async fn allowed(&mut self, look: bool) -> bool {
+        match &mut self.reader {
+            Reader::Guest { token, .. } => self.service.access.may(token, &self.lane_id, Instant::now()),
+            Reader::Member { user, mark, changes, looked } => {
+                let user = *user;
+                if changes.borrow().ended(user, *mark) || !self.service.members().get(&self.lane_id).is_some_and(|m| m.contains(&user)) {
+                    return false;
+                }
+                if !look && looked.elapsed() < RECHECK {
+                    return true;
+                }
+                *looked = Instant::now();
+                self.service.shared.host.user_can(user, crate::member::PERMISSION).await
+            }
+        }
+    }
+
+    /// Wait for the next event, a change that may end the feed, or `until`.
+    async fn wait(&mut self, until: tokio::time::Instant) -> Woke {
+        match &mut self.reader {
+            // A revocation wakes the stream at once instead of at the next line or heartbeat.
+            Reader::Guest { revoked, .. } => tokio::select! {
+                _ = revoked.changed() => Woke::Look,
+                event = self.rx.recv() => Woke::Event(event),
+                () = tokio::time::sleep_until(until) => Woke::Quiet,
+            },
+            Reader::Member { changes, .. } => tokio::select! {
+                _ = changes.changed() => Woke::Look,
+                event = self.rx.recv() => Woke::Event(event),
+                () = tokio::time::sleep_until(until.min(tokio::time::Instant::now() + RECHECK)) => Woke::Quiet,
+            },
+        }
     }
 
     /// The frame for a live event, or `None` for one the reader has already had.
@@ -131,19 +183,27 @@ fn opening(lane: &Lane, last: Option<(String, u64)>) -> (Vec<Value>, Value) {
     (lines, head)
 }
 
-/// The feed for the request, or the refusal: 403 without a good token, then 404 for a lane that does not exist.
+/// The guest feed for the request, or the refusal: 403 without a good token, then 404 for a lane the token does not open.
 pub fn stream(service: &Arc<Service>, query: &BTreeMap<String, String>, headers: &HeaderMap) -> Response {
     // Subscribed before the token is checked, so a revocation in between is not missed.
     let revoked = service.access.watch();
-    let Some(token) = service.access.reader(headers, Instant::now()) else {
+    let now = Instant::now();
+    let Some(token) = service.access.reader(headers, now) else {
         return detail(403, LOCKED);
     };
-    let lane = match query.get("lane").filter(|l| !l.is_empty()) {
-        Some(id) => match service.lane(id) {
-            Some(l) => l,
-            None => return detail(404, "There is no such talkback lane."),
-        },
-        None => service.first(),
+    let opens = service.access.opens(&token, now);
+    let mine: Vec<Arc<Lane>> = service.lanes().into_iter().filter(|l| opens.contains(l.id())).collect();
+    serve(service, &mine, query.get("lane").map(String::as_str), headers, Reader::Guest { token, revoked })
+}
+
+/// The feed of the lane `wanted` out of `mine`, the lanes the reader may read (the first of them if none is named).
+pub(crate) fn serve(service: &Arc<Service>, mine: &[Arc<Lane>], wanted: Option<&str>, headers: &HeaderMap, reader: Reader) -> Response {
+    let found = match wanted.filter(|l| !l.is_empty()) {
+        Some(id) => mine.iter().find(|l| l.id() == id),
+        None => mine.first(),
+    };
+    let Some(lane) = found.map(Arc::clone) else {
+        return detail(404, NO_LANE);
     };
     let last = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(parse_event_id);
 
@@ -174,33 +234,30 @@ pub fn stream(service: &Arc<Service>, query: &BTreeMap<String, String>, headers:
     }
     first.push_back(frame(&lane.speakers_message(), None));
 
-    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave), token, revoked };
+    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave), reader, lane_id: lane.id().to_owned() };
     let body = futures_util::stream::unfold(open, |mut o| async move {
-        // A reader whose token is dropped or has run out is sent nothing more.
-        if !o.allowed() {
+        // A reader who may no longer read is sent nothing more.
+        if !o.allowed(false).await {
             return None;
         }
         if let Some(f) = o.first.pop_front() {
             return Some((Ok::<_, std::convert::Infallible>(f), o));
         }
+        let quiet = tokio::time::Instant::now() + HEARTBEAT;
         loop {
-            let waited = tokio::select! {
-                // A revocation wakes the stream at once instead of at the next line or heartbeat.
-                _ = o.revoked.changed() => None,
-                event = tokio::time::timeout(HEARTBEAT, o.rx.recv()) => Some(event),
-            };
-            if !o.allowed() {
+            let woke = o.wait(quiet).await;
+            if !o.allowed(matches!(woke, Woke::Look)).await {
                 return None;
             }
-            match waited {
-                Some(Ok(Some(event))) => {
+            match woke {
+                Woke::Event(Some(event)) => {
                     if let Some(f) = o.live(&event) {
                         return Some((Ok(f), o));
                     }
                 }
-                Some(Ok(None)) => return None,
-                Some(Err(_)) => return Some((Ok(frame(&json!({"type": "heartbeat", "server_time": now()}), None)), o)),
-                None => {}
+                Woke::Event(None) => return None,
+                Woke::Quiet if tokio::time::Instant::now() >= quiet => return Some((Ok(frame(&json!({"type": "heartbeat", "server_time": now()}), None)), o)),
+                Woke::Quiet | Woke::Look => {}
             }
         }
     });

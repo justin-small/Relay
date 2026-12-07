@@ -39,18 +39,14 @@
     </section>
 
     <section>
-      <h3>Reading page</h3>
-      <p class="sub">The crew can read the talkback text without hearing it at <code>/talkback</code> on the address viewers use, after
-        entering this PIN. Nothing links to the page. That address is plain HTTP, so the PIN keeps out casual viewers, not someone
-        who can watch the network. A new PIN drops everyone who is reading.</p>
+      <h3>Who can read</h3>
+      <p class="sub">The text can be read without hearing it. People you tick as members of a lane read it signed in, on the Talkback
+        tab of the crew page, and see their own lanes only. Guests without an account use <code>/talkback</code> on the address
+        viewers use, with a lane's PIN. Nothing links to that page, and the address is plain HTTP, so a PIN keeps out casual viewers,
+        not someone who can watch the network. A new PIN drops the guests reading that lane.</p>
       <div class="note" id="tbPinState" role="status"></div>
-      <div class="field">
-        <label for="tbPin">New PIN (6 to 12 digits)</label>
-        <input type="password" id="tbPin" inputmode="numeric" autocomplete="new-password" maxlength="12">
-      </div>
       <div class="ctl">
-        <button type="button" id="tbPinSave">Set PIN</button>
-        <button type="button" id="tbPinOff">Turn the page off</button>
+        <button type="button" id="tbPinOff">Turn the guest page off</button>
       </div>
     </section>
 

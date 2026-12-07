@@ -212,7 +212,8 @@ pub fn unit(mut v: Vec<f32>) -> Option<Vec<f32>> {
         return None;
     }
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm < 1e-6 {
+    // Huge finite numbers square to infinity, which would scale the print to all zeros.
+    if !norm.is_finite() || norm < 1e-6 {
         return None;
     }
     for x in &mut v {

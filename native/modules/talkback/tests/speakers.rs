@@ -98,3 +98,25 @@ fn ids_and_names_are_cleaned_and_cut() {
     assert_eq!(clean_name(" Dana\u{0}\n "), "Dana");
     assert_eq!(clean_name(&format!("{}  tail", "n".repeat(MAX_NAME - 1))).chars().count(), MAX_NAME - 1, "a cut that lands after a space is trimmed");
 }
+
+/// Renaming a saved person keeps their print and their place in the last session; renaming onto somebody else makes them one.
+#[test]
+fn a_saved_person_is_renamed_or_folded_into_another() {
+    let dir = std::env::temp_dir().join(format!("relay-talkback-rename-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut roster = relay_module_talkback::roster::Roster::open(&dir);
+    for name in ["Dana", "Sam"] {
+        assert!(roster.add(name).is_ok());
+    }
+    assert!(roster.learn("Dana", &vec![0.5; relay_module_talkback::voice::DIM]));
+    roster.remember(3, "speaker_0", "Dana");
+    assert_eq!(roster.rename("dana", "  "), None);
+    assert_eq!(roster.rename("nobody", "x"), None);
+    assert_eq!(roster.rename("dana", "DANA"), Some("DANA".to_owned()), "only the spelling");
+    assert_eq!(roster.people(), [("DANA", true), ("Sam", false)]);
+    assert_eq!(roster.rename("Dana", "sam"), Some("Sam".to_owned()), "one person, spelled as saved");
+    assert_eq!(roster.people(), [("Sam", true)], "who keeps the print");
+    assert_eq!(roster.last(3), [("speaker_0".to_owned(), "Sam".to_owned())]);
+    assert_eq!(relay_module_talkback::roster::Roster::open(&dir).people(), [("Sam", true)], "and it is saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}

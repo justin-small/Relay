@@ -4,6 +4,7 @@
 //! lane: they read and change the first lane, and start, stop and restart every lane. A page of lanes (#842) reads `talk_lanes` and `totals` from the same
 //! state, saves `{"lanes": [...]}` and runs one lane at `POST .../lanes/<id>/start`, `.../stop`, `.../restart`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
@@ -296,12 +297,20 @@ async fn speaker_merge(State(c): State<Ctx>, Path((id, speaker)): Path<(String, 
     Json(json!({"speakers": lane.speakers()})).into_response()
 }
 
-/// Set the PIN for the reading page (`{"pin": "…"}`, digits), or turn the page off with `{"pin": ""}`. Everyone reading is dropped.
-async fn pin_set(State(c): State<Ctx>, req: Request) -> Response {
+/// Set the guest PIN of one lane, or of every lane with no lane named (`{"pin": "…"}`, digits); `{"pin": ""}` takes it away. Guests lose the lanes whose PIN
+/// changed.
+async fn set_pin(c: Ctx, req: Request, lane: Option<String>) -> Response {
     let (parts, body) = req.into_parts();
     let payload = match object(body).await {
         Ok(p) => p,
         Err(r) => return r,
+    };
+    let lane = match lane {
+        Some(id) => match c.service.lane(&id) {
+            Some(l) => Some(l),
+            None => return no_such_lane(),
+        },
+        None => None,
     };
     let Some(pin) = payload.get("pin").and_then(Value::as_str) else {
         return error(StatusCode::BAD_REQUEST, "pin is text.", None);
@@ -317,12 +326,68 @@ async fn pin_set(State(c): State<Ctx>, req: Request) -> Response {
     } else {
         return error(StatusCode::BAD_REQUEST, &format!("A PIN is {} to {} digits.", access::MIN_PIN, access::MAX_PIN), None);
     };
-    if !c.service.set_pin_hash(hash.as_deref()) {
+    if !c.service.set_pin_hash(lane.as_ref().map(|l| l.id()), hash.as_deref()) {
         return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
     }
-    let what = if hash.is_some() { "Set the talkback reading PIN" } else { "Turned the talkback reading page off" };
-    c.host.note(&parts, "talkback.pin", what, "", None).await;
+    let what = if hash.is_some() { "Set a talkback guest PIN" } else { "Took a talkback guest PIN away" };
+    let target = lane.map_or_else(|| "every lane".to_owned(), |l| l.name());
+    c.host.note(&parts, "talkback.pin", what, &target, None).await;
     Json(json!({"pin_set": hash.is_some()})).into_response()
+}
+
+async fn pin_set(State(c): State<Ctx>, req: Request) -> Response {
+    set_pin(c, req, None).await
+}
+
+async fn lane_pin(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    set_pin(c, req, Some(id)).await
+}
+
+/// Who can be put on a lane: the accounts that are turned on, `{"people": [{"id", "name"}]}`.
+async fn people(State(c): State<Ctx>) -> Response {
+    Json(json!({"people": c.host.people().await.unwrap_or_default()})).into_response()
+}
+
+/// Set who is on a lane (`{"members": [account id]}`, the whole list).
+async fn lane_members(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
+    let ids = payload
+        .get("members")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() <= settings::MAX_MEMBERS)
+        .and_then(|a| a.iter().map(|v| v.as_i64().filter(|n| *n > 0)).collect::<Option<BTreeSet<i64>>>());
+    let Some(ids) = ids else {
+        return error(StatusCode::BAD_REQUEST, "members is a list of account ids.", None);
+    };
+    if !c.service.set_members(&id, &ids) {
+        return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
+    }
+    c.host.note(&parts, "talkback.members", "Changed who is on a talkback lane", &lane.name(), None).await;
+    Json(json!({"members": ids})).into_response()
+}
+
+/// Rename a saved person on every lane (`{"name": "Dana R"}`).
+async fn roster_rename(State(c): State<Ctx>, Path(name): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let to = payload.get("name").and_then(Value::as_str).unwrap_or("");
+    if speakers::clean_name(to).is_empty() {
+        return error(StatusCode::BAD_REQUEST, "name is the new name.", None);
+    }
+    if c.service.rename_person(&name, to).is_none() {
+        return error(StatusCode::NOT_FOUND, "There is no such saved name.", None);
+    }
+    // As with forgetting, the audit trail does not name the person.
+    c.host.note(&parts, "talkback.roster", "Renamed a saved talkback speaker", "", None).await;
+    Json(c.service.roster_view()).into_response()
 }
 
 pub fn router(c: Ctx) -> Router {
@@ -345,7 +410,10 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/talkback/lanes/{id}/apply-last-names", control(post(lane_apply_last)))
         .route("/api/admin/talkback/roster", control(delete(roster_forget_all)))
         .route("/api/admin/talkback/roster/dismiss", control(post(roster_dismiss)))
-        .route("/api/admin/talkback/roster/{name}", control(delete(roster_forget)))
+        .route("/api/admin/talkback/roster/{name}", control(delete(roster_forget).put(roster_rename)))
+        .route("/api/admin/talkback/people", manage(get(people)))
+        .route("/api/admin/talkback/lanes/{id}/members", manage(put(lane_members)))
+        .route("/api/admin/talkback/lanes/{id}/pin", manage(put(lane_pin)))
         .route("/api/admin/talkback/fingerprint", control(put(fingerprint_switch)))
         .route("/api/admin/talkback/pin", manage(put(pin_set)))
         .with_state(c)

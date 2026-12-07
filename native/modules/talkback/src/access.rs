@@ -1,9 +1,13 @@
-//! Who may read talkback on the viewer port (#97): one PIN, set by an admin. The PIN is kept only as an argon2id hash. A reader POSTs it once and gets a random token
-//! in an `HttpOnly` cookie, which the page's routes and the stream both check. Tokens live in memory: a new PIN, switching the module off or a restart drops them all.
+//! Who may read which talkback lane (#97, #843). There are two ways in, and each gives exactly its own lanes:
 //!
-//! The viewer port is plain HTTP, so this keeps out casual viewers, not someone who can read the network.
+//! * **Members**: Relay accounts the operator put on a lane, reading signed in on the crew page (HTTPS). What they may read is [`lanes_for`] their account id.
+//! * **Guests**: anyone with a lane's PIN, on the viewer port. A PIN is set per lane and kept only as an argon2id hash. A guest POSTs one and gets a random token
+//!   in an `HttpOnly` cookie holding the lanes that PIN opens; another PIN adds its lanes. Tokens live in memory: a new PIN drops its lane from every token,
+//!   and switching the module off or a restart drops them all.
+//!
+//! The viewer port is plain HTTP, so a PIN keeps out casual viewers, not someone who can read the network.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -63,6 +67,24 @@ pub fn verify_pin(pin: &str, stored: Option<&str>) -> bool {
     false
 }
 
+/// The lanes whose PIN `pin` is, out of `pins` (lane id to hash). Lanes that share one hash cost one check; with no PIN set it does the work of one check and
+/// finds none. Slow on purpose: call it off the async runtime.
+pub fn lanes_opened(pin: &str, pins: &BTreeMap<String, String>) -> BTreeSet<String> {
+    if pins.is_empty() {
+        let _ = verify_pin(pin, None);
+    }
+    let mut checked: HashMap<&str, bool> = HashMap::new();
+    pins.iter()
+        .filter(|(_, hash)| *checked.entry(hash.as_str()).or_insert_with(|| verify_pin(pin, Some(hash))))
+        .map(|(lane, _)| lane.clone())
+        .collect()
+}
+
+/// The lanes, out of `lanes` and in their order, that account `user` is a member of.
+pub fn lanes_for(members: &BTreeMap<String, BTreeSet<i64>>, lanes: &[String], user: i64) -> Vec<String> {
+    lanes.iter().filter(|l| members.get(*l).is_some_and(|m| m.contains(&user))).cloned().collect()
+}
+
 /// A token as sent: the SHA-256 of its bytes, which is what is held.
 pub type TokenId = [u8; 32];
 
@@ -88,21 +110,44 @@ pub fn tokens_in(headers: &HeaderMap) -> impl Iterator<Item = TokenId> + '_ {
 
 #[derive(Default)]
 struct Held {
-    tokens: HashMap<TokenId, Instant>,
+    /// Each token's end and the lanes it opens.
+    tokens: HashMap<TokenId, (Instant, BTreeSet<String>)>,
     /// Wrong PINs (and ones still being checked) in the window, oldest first. Never more than [`ALL_ADDRESSES`].
     tries: VecDeque<(Instant, IpAddr)>,
 }
 
-/// The tokens that are good now and the wrong PINs lately tried.
+/// What has happened that may end a member's stream.
+#[derive(Clone, Debug, Default)]
+pub struct Members {
+    /// Goes up when everyone is dropped (the module is switched off).
+    dropped: u64,
+    /// How many times each account has had all its sign-ins ended.
+    signed_out: HashMap<i64, u64>,
+}
+
+impl Members {
+    /// What [`Members::ended`] compares for `user`: take it before checking who they are.
+    pub fn mark(&self, user: i64) -> (u64, u64) {
+        (self.dropped, self.signed_out.get(&user).copied().unwrap_or(0))
+    }
+
+    /// Whether `user` was signed out, or everyone dropped, since `mark` was taken.
+    pub fn ended(&self, user: i64, mark: (u64, u64)) -> bool {
+        self.mark(user) != mark
+    }
+}
+
+/// The guests' tokens, the wrong PINs lately tried, and what open streams wake on.
 pub struct Access {
     held: Mutex<Held>,
     /// Counts revocations, so an open stream can wake and a PIN being checked can tell it is out of date.
     revoked: watch::Sender<u64>,
+    members: watch::Sender<Members>,
 }
 
 impl Default for Access {
     fn default() -> Self {
-        Self { held: Mutex::default(), revoked: watch::Sender::new(0) }
+        Self { held: Mutex::default(), revoked: watch::Sender::new(0), members: watch::Sender::default() }
     }
 }
 
@@ -138,45 +183,84 @@ impl Access {
         }
     }
 
-    /// Read before the PIN's hash is, and given back to [`Access::issue`].
+    /// Read before the PINs' hashes are, and given back to [`Access::issue`].
     pub fn generation(&self) -> u64 {
         *self.revoked.borrow()
     }
 
-    /// A new token, or `None` if everyone was dropped since `generation` was read (the PIN that was checked is no longer the PIN).
-    pub fn issue(&self, generation: u64, now: Instant) -> Option<String> {
+    /// A new token for `lanes`, taking over what the token `had` opens (which then stops working). `None` if there is no lane to open, or if anything was
+    /// dropped since `generation` was read (the PIN that was checked may no longer be the PIN).
+    pub fn issue(&self, generation: u64, now: Instant, mut lanes: BTreeSet<String>, had: Option<TokenId>) -> Option<String> {
+        if lanes.is_empty() {
+            return None;
+        }
         let token: String = random::<TOKEN_BYTES>().iter().map(|b| format!("{b:02x}")).collect();
         let id = token_id(&token)?;
         let mut h = self.held();
         if *self.revoked.borrow() != generation {
             return None;
         }
-        h.tokens.retain(|_, until| *until > now);
+        h.tokens.retain(|_, (until, _)| *until > now);
+        if let Some((_, old)) = had.and_then(|t| h.tokens.remove(&t)) {
+            lanes.extend(old);
+        }
         while h.tokens.len() >= MAX_TOKENS {
-            let first = h.tokens.iter().min_by_key(|(_, until)| **until).map(|(id, _)| *id)?;
+            let first = h.tokens.iter().min_by_key(|(_, (until, _))| *until).map(|(id, _)| *id)?;
             h.tokens.remove(&first);
         }
-        h.tokens.insert(id, now + TOKEN_LIFE);
+        h.tokens.insert(id, (now + TOKEN_LIFE, lanes));
         Some(token)
     }
 
-    pub fn good(&self, id: &TokenId, now: Instant) -> bool {
-        self.held().tokens.get(id).is_some_and(|until| *until > now)
+    /// The lanes a token opens now.
+    pub fn opens(&self, id: &TokenId, now: Instant) -> BTreeSet<String> {
+        self.held().tokens.get(id).filter(|(until, _)| *until > now).map_or_default(|(_, lanes)| lanes.clone())
     }
 
-    /// The first good token in the request's cookies.
+    /// Whether a token opens `lane` now.
+    pub fn may(&self, id: &TokenId, lane: &str, now: Instant) -> bool {
+        self.held().tokens.get(id).is_some_and(|(until, lanes)| *until > now && lanes.contains(lane))
+    }
+
+    /// The first token in the request's cookies that is still good.
     pub fn reader(&self, headers: &HeaderMap, now: Instant) -> Option<TokenId> {
-        tokens_in(headers).find(|id| self.good(id, now))
+        tokens_in(headers).find(|id| !self.opens(id, now).is_empty())
     }
 
-    /// Drop every token. Open streams are told at once.
+    /// Take `lane` away from every token (its PIN changed or the lane is gone). A token left with nothing is dropped. Open streams are told at once.
+    pub fn revoke_lane(&self, lane: &str) {
+        let mut h = self.held();
+        h.tokens.retain(|_, (_, lanes)| {
+            lanes.remove(lane);
+            !lanes.is_empty()
+        });
+        self.revoked.send_modify(|g| *g += 1);
+    }
+
+    /// Drop every token and every member's stream. Open streams are told at once.
     pub fn revoke_all(&self) {
         let mut h = self.held();
         h.tokens.clear();
         self.revoked.send_modify(|g| *g += 1);
+        self.members.send_modify(|m| m.dropped += 1);
     }
 
     pub fn watch(&self) -> watch::Receiver<u64> {
         self.revoked.subscribe()
+    }
+
+    /// Who is on a lane may have changed.
+    pub fn members_changed(&self) {
+        // Nothing in `Members` changes: waking the streams is the whole message, and each looks the lanes up again.
+        self.members.send_modify(|_| {});
+    }
+
+    /// Every sign-in of `user` has ended: their open streams stop.
+    pub fn signed_out(&self, user: i64) {
+        self.members.send_modify(|m| *m.signed_out.entry(user).or_default() += 1);
+    }
+
+    pub fn watch_members(&self) -> watch::Receiver<Members> {
+        self.members.subscribe()
     }
 }
