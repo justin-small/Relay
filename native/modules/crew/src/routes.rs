@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::access::{Caller, Peer};
-use relay_core::caps::{CaptureCap, DirectoryCap, LinkTrack, PagesCap, PlanLink, RundownNow, CAPTURE, DIRECTORY, PAGES, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{CaptureCap, DirectoryCap, LinkTrack, PagesCap, PlanLink, RundownNow, TalkbackLines, CAPTURE, DIRECTORY, PAGES, PLAN_LINK, RUNDOWN_NOW, TALKBACK_LINES};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -121,6 +121,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/chat/message/{message_id}", gate(&h, "crew.chat", delete(chat_delete)))
         .route("/crew/api/chat/push", gate(&h, "crew.chat", put(chat_push)))
         .route("/crew/api/chat/stream", gate(&h, "crew.chat", get(chat_stream)))
+        .route("/crew/api/chat/talkback", gate(&h, "crew.chat", get(chat_talkback)))
         .route("/crew/api/checklists", gate(&h, "crew.checklist", get(checklists_mine)))
         .route("/crew/api/checklists/item/{item_id}", gate(&h, "crew.checklist", put(checklists_tick)))
         .route(
@@ -829,11 +830,32 @@ fn query_value(query: &Option<String>, name: &str) -> Option<String> {
     query.as_deref()?.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).map(percent_decode)
 }
 
+/// The chat's channels plus a read-only one for each talkback lane this person is on (#716), while something offers them. Their text is never stored here:
+/// history, posting and notifications know nothing of these channels.
+async fn with_talkback(ctx: &Ctx, user: i64, mut channels: Vec<Value>) -> Vec<Value> {
+    if let Some(talkback) = ctx.host.using::<TalkbackLines>(TALKBACK_LINES) {
+        for lane in (talkback.lanes_of)(user).await {
+            let (id, name) = (lane["id"].as_str().unwrap_or(""), lane["name"].as_str().unwrap_or(""));
+            // A lane left with its first name is just "Talkback".
+            let title = if name == "Talkback" { name.to_owned() } else { format!("Talkback: {name}") };
+            channels.push(json!({"id": format!("talkback:{id}"), "title": title, "push": false, "lane": id}));
+        }
+    }
+    channels
+}
+
+/// One talkback lane's feed, passed on as it is: who may read it is decided by whoever offers it.
+async fn chat_talkback(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let Some(talkback) = ctx.host.using::<TalkbackLines>(TALKBACK_LINES) else { return detail(404, "There is no such talkback lane.") };
+    (talkback.follow)(c.me.id, query_value(&query, "lane").unwrap_or_default(), c.parts.headers.clone()).await
+}
+
 async fn chat_channels(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, false);
     let name = namer(&ctx).await;
     match chat::channels_for(&c.pool, &c.me, &*name).await {
-        Ok(channels) => Json(json!({"me": c.me.id, "channels": channels, "moderator": c.me.can("crew.moderate")})).into_response(),
+        Ok(channels) => Json(json!({"me": c.me.id, "channels": with_talkback(&ctx, c.me.id, channels).await, "moderator": c.me.can("crew.moderate")})).into_response(),
         Err(e) => fail(e),
     }
 }
@@ -896,7 +918,7 @@ async fn chat_push(State(ctx): State<Ctx>, req: Request) -> Response {
         return fail(e);
     }
     match chat::channels_for(&c.pool, &c.me, &*name).await {
-        Ok(channels) => Json(json!({"channels": channels})).into_response(),
+        Ok(channels) => Json(json!({"channels": with_talkback(&ctx, c.me.id, channels).await})).into_response(),
         Err(e) => fail(e),
     }
 }

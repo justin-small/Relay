@@ -1220,7 +1220,7 @@ refusal is `{"error": ..., "key": ...}` with a 409).
 | `service.py` `clean_settings` | `settings.rs` |
 | `TalkbackEngine` | `service.rs`: the ring of 200 lines, the listeners, the second stream of billed seconds kept across restarts, the same sentences, health and test |
 | `routes.py` | `routes.rs`: `GET /api/admin/talkback`, `PUT .../settings`, `POST .../start`, `.../stop`, `.../restart` |
-| `modules.provide("talkback.lines", ...)` | `core.caps::TALKBACK_LINES` (`TalkbackLines`: `recent`, `subscribe`) |
+| `modules.provide("talkback.lines", ...)` | `core.caps::TALKBACK_LINES` (`TalkbackLines`: `recent`, `subscribe`, `lanes_of`, `follow`) |
 
 **Reconnect catch-up (#844).** `ring.rs` keeps the 200 newest finished lines. Each has an `id` (also sent as `seq`, its older name) that starts at 1 and only goes up, a `ts` (seconds since the epoch) and its `text`; the same
 fields are in the `line` event (which also carries `epoch`), in `recent`, and in the admin state's `lines`. Ids are **not** kept across a restart: they start at 1 again and the server names each run with an `epoch` (a string, in the
@@ -1356,7 +1356,12 @@ repeated whatever is renamed or merged.
 - **A removed lane** takes its members and PIN with it, so a later lane with the same id starts with nobody.
 - **A rename across lanes** is a rename of the saved person: `PUT /api/admin/talkback/roster/<name>` with `{"name": "..."}` (`talkback.control`) renames the roster entry and every speaker on every lane called that. A new name that
   is already saved makes the two one person. Naming or merging one speaker still changes that lane only, because speaker ids are a session's own.
-- Panel push-to-talk (#827) and crew chat (#716) are not built yet and decide their own use of membership.
+- Panel push-to-talk (#827) is not built yet and decides its own use of membership.
+
+**In crew chat (#716).** The crew page's Chat tab has a read-only channel, "Talkback: <lane>", for each lane the person is on (needs `crew.chat` and `talkback.read`); there is none while Talkback is off, and moderators get no lane
+they are not on. The chat asks `talkback.lines` for `lanes_of(account)` and answers `GET /crew/api/chat/talkback?lane=<id>` with `follow(...)`, which is the member feed above, so membership, ending access and `Last-Event-ID`
+catch-up are decided by Talkback and are the same on both tabs. **Retention: nothing new is kept.** The chat stores no talkback text (no history, posting or notification for these channels); what a reader sees is what Talkback
+holds in memory, the same lines as the Talkback tab, gone with a server restart. Chat's 30-day history does not apply.
 
 **The reading page (#97): `/talkback` on the viewer port, for guests.** The crew read comms on a phone, a tablet or the booth screen: one line per turn with the speaker's name and a colour that stays theirs, newest at the bottom, a "Jump to live"
 button after scrolling back, and a text size control. A line nobody is known to have said has no name. Nothing public links to it. Names carry the meaning, not colour alone, and only new lines are put in the screen-reader live region,

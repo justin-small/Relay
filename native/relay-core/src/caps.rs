@@ -922,7 +922,16 @@ pub const TALKBACK_LINES: &str = "talkback.lines";
 
 pub type Ear = Box<dyn Fn(&Value) + Send + Sync>;
 
+pub type LanesOf = Box<dyn Fn(i64) -> crate::future::BoxFuture<'static, Vec<Value>> + Send + Sync>;
+pub type FollowLane = Box<dyn Fn(i64, String, axum::http::HeaderMap) -> crate::future::BoxFuture<'static, axum::response::Response> + Send + Sync>;
+
 pub struct TalkbackLines {
+    /// The lanes this account may read, `{"id", "name"}` each: none unless it may read Talkback and was put on one. Whoever shows a person the text asks this
+    /// and `follow`; `recent` and `subscribe` carry every lane and are for Relay's own use (#716).
+    pub lanes_of: LanesOf,
+    /// One of those lanes for this account, as the response to answer with: Server-Sent Events, the lines so far (only the missed ones when the request headers
+    /// carry `Last-Event-ID`) and then live, ending when the account may no longer read. Any other lane is a 404.
+    pub follow: FollowLane,
     /// The newest `limit` lines of all lanes together, `{"seq", "ts", "text", "lane_id", "lane_name"}` each, oldest first by time.
     pub recent: Box<dyn Fn(usize) -> Vec<Value> + Send + Sync>,
     /// Call `ear` with each event: `{"type": "delta", "text", "lane_id", "lane_name"}` while a line is open, `{"type": "line", "seq", "ts", "text", "lane_id",

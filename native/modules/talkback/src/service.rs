@@ -1272,10 +1272,22 @@ impl Service {
     /// Offer what a later screen needs to show the text: the newest lines, and a way to hear each new one.
     pub fn provide(self: &Arc<Self>) {
         let (recent, listen) = (Arc::clone(self), Arc::clone(self));
+        let (lanes, follow) = (Arc::clone(self), Arc::clone(self));
         self.shared.host.provide(
             KEY,
             TALKBACK_LINES,
-            Arc::new(TalkbackLines { recent: Box::new(move |limit| recent.recent(limit)), subscribe: Box::new(move |ear| listen.subscribe(ear)) }),
+            Arc::new(TalkbackLines {
+                recent: Box::new(move |limit| recent.recent(limit)),
+                subscribe: Box::new(move |ear| listen.subscribe(ear)),
+                lanes_of: Box::new(move |user| {
+                    let me = Arc::clone(&lanes);
+                    Box::pin(async move { crate::member::lanes_for(&me, user).await })
+                }),
+                follow: Box::new(move |user, lane, headers| {
+                    let me = Arc::clone(&follow);
+                    Box::pin(async move { crate::member::follow(&me, user, &lane, &headers).await })
+                }),
+            }),
         );
         let (recent, listen, own) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         self.shared.host.provide(
