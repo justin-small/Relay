@@ -289,6 +289,16 @@ try:
             eq("the page's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
             eq("nothing marked hidden is drawn", page.evaluate(
                 "() => [...document.querySelectorAll('#page-talkback [hidden]')].filter(e => e.getClientRects().length).map(e => e.textContent)"), [])
+            # a pick made after the page has refreshed itself is the one that is saved
+            lane_backend = lambda: relay.owner().get("/api/admin/talkback").json()["talk_lanes"][0]["settings"]["backend"]
+            for _ in range(2):
+                with page.expect_response(lambda r: r.url.endswith("/api/admin/talkback")):
+                    pass
+            for pick in ("elevenlabs", ""):
+                page.select_option("#tbLanes select[id$='-backend'] >> nth=0", pick)
+                page.click("#tbSave")
+                page.wait_for_function("() => document.getElementById('tbSave').disabled")
+                eq(f"a lane's backend {pick!r} is saved", lane_backend(), pick)
             # keyword alerts (#839): added, edited, turned off and removed from the panel alone
             saved = lambda: relay.owner().get("/api/admin/talkback").json()["alerts"]
             page.click("#tbAlertAdd")
@@ -440,6 +450,33 @@ try:
             page.click(".pop .mi:has-text('Sign out')")
             page.wait_for_load_state("load")
             check("Sign out signs out", page.locator("input[type=password]").count() > 0, page.url)
+            octx.close()
+
+        # A server of its own: one more panel load on the shared one runs into the request limit (#832).
+        with section("talkback: naming a speaker on the operator panel"), \
+                Live(config={"modules": {"talkback": {"enabled": True}}}) as solo:
+            boss = solo.owner()
+            octx = browser_context(browser, viewport={"width": 1280, "height": 800})
+            octx.add_cookies([{"name": c.name, "value": c.value, "url": solo.admin_url} for c in boss.cookies.jar])
+            page = octx.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            state = boss.get("/api/admin/talkback").json()
+            state["talk_lanes"][0].update(speakers=[{"id": "speaker_0", "name": ""}],
+                                          lines=[{"ts": 1, "text": "Stand by.", "speaker": "speaker_0"}])
+            sent = []
+            # no transcription backend runs here, so the page is given a voice to name
+            page.route("**/api/admin/talkback", lambda route: route.fulfill(json=state))
+            page.route("**/speakers/speaker_0", lambda route: (sent.append(route.request.post_data_json), route.fulfill(json={})))
+            page.goto(solo.admin_url + "/admin#talkback", wait_until="load")
+            page.wait_for_selector("#tbLanes li:has-text('Speaker 1: Stand by.')")
+            save = page.locator("#tbLanes button:has-text('Save name')")
+            check("there is nothing to save until a name is typed", save.is_disabled())
+            page.fill("#tbLanes input[id$='-sp-speaker_0']", "Alex")
+            save.click()
+            page.wait_for_selector("#tbLanes button:has-text('Saved')")
+            eq("the typed name is sent", sent, [{"name": "Alex"}])
+            eq("no script error on the page", errors, [])
             octx.close()
 
         # A server of its own: the crew module's polling on top of the walks above runs into the panel's request limit.

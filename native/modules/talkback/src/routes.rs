@@ -79,6 +79,10 @@ async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
     Json(c.service.snapshot_since(q.since.as_ref().map(|(id, e)| (*id, e.as_deref())), q.lane.as_deref())).into_response()
 }
 
+async fn admin_levels(State(c): State<Ctx>) -> Response {
+    Json(c.service.levels()).into_response()
+}
+
 /// Whether the body asked for a backend at all, the way Python's truthiness read it: `0`, `""`, `null`, `false` and empty lists and objects ask for none.
 fn asked(backend: Option<&Value>) -> bool {
     match backend {
@@ -474,6 +478,7 @@ pub fn router(c: Ctx) -> Router {
     let manage = |r| gate(&h, "talkback.manage", r);
     Router::new()
         .route("/api/admin/talkback", view(get(admin_state)))
+        .route("/api/admin/talkback/levels", view(get(admin_levels)))
         .route("/api/admin/talkback/settings", manage(put(admin_settings)))
         .route("/api/admin/talkback/start", control(post(admin_start)))
         .route("/api/admin/talkback/stop", control(post(admin_stop)))
