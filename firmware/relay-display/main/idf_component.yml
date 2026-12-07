@@ -13,20 +13,26 @@ dependencies:
     version: "1.0.2"
     rules:
       - if: "$CONFIG{RELAY_QEMU} == True"
-  # The Waveshare ESP32-P4 10.1" board only (`sdkconfig.board.waveshare-p4-10.1`); the CrowPanel's build fetches
+  # The JC8012P4A1C only (`sdkconfig.board.guition-jc8012p4a1c`); the CrowPanel's build fetches
   # none of the three. The JD9365 is that board's panel controller, on MIPI-DSI (`board_dsi_jd9365.cpp`).
   espressif/esp_lcd_jd9365:
     version: "2.0.2"
     rules:
       - if: "target == esp32p4"
   # The ESP32-P4 has no radio: these two reach the ESP32-C6 on the board and give `net.cpp` its `esp_wifi`
-  # calls. The versions are the newest in the ranges Waveshare name for ESP-IDF 5.x (`0.14.*` and `1.4.*`),
-  # which are the ones that speak to the firmware the C6 ships with.
+  # calls. `esp_hosted` is the version Guition's own ESP-IDF 6 examples for this board use, which speaks to the
+  # firmware the C6 ships with; `esp_wifi_remote` is newer than theirs, because 6.1's headers need it.
   espressif/esp_wifi_remote:
-    version: "0.14.5"
+    version: "1.6.5"
     rules:
       - if: "target == esp32p4"
   espressif/esp_hosted:
-    version: "1.4.7"
+    version: "2.11.7"
+    rules:
+      - if: "target == esp32p4"
+  # The touch controller. The driver is MIT; the controller program it carries has no stated licence, so it is
+  # fetched at build time and is not in this repository. It needs ESP-IDF 6.1, which this board is built with.
+  guition-jc/esp_lcd_touch_gsl3680:
+    version: "0.1.0"
     rules:
       - if: "target == esp32p4"

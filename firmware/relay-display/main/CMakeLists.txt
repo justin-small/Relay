@@ -53,10 +53,11 @@ set(_relay_requires
 # board to its chip. The emulator build is the CrowPanel's, and it compiles the driver without calling it.
 idf_build_get_property(_relay_target IDF_TARGET)
 if(_relay_target STREQUAL "esp32p4")
-    # The Waveshare ESP32-P4 10.1": a JD9365 on MIPI-DSI, a PWM backlight, and Wi-Fi from the ESP32-C6 beside
+    # The Guition JC8012P4A1C: a JD9365 on MIPI-DSI, a PWM backlight, and Wi-Fi from the ESP32-C6 beside
     # the chip (`esp_wifi_remote` over `esp_hosted`). The start-up table is a C file (it says why).
-    set(_relay_board_srcs "board_dsi_jd9365.cpp" "boards/waveshare_p4_10_1_init.c")
-    list(APPEND _relay_requires esp_driver_ledc esp_lcd_jd9365 esp_wifi_remote esp_hosted)
+    set(_relay_board_srcs "board_dsi_jd9365.cpp" "boards/jc8012p4a1c_init.c")
+    list(APPEND _relay_requires esp_driver_ledc esp_lcd_jd9365 esp_wifi_remote esp_hosted
+         esp_lcd_touch_gsl3680)
 else()
     # The CrowPanel Advance 7.0: the ESP32-S3's RGB interface, and the STC8 backlight.
     set(_relay_board_srcs "board_rgb_stc8.cpp")

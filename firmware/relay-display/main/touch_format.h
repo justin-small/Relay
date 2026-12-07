@@ -9,6 +9,26 @@
 #include "config.h"
 #include "panel_format.h"
 
+// One report from the controller, in the panel's own (unmirrored) coordinates.
+struct touch_raw {
+    bool pressed = false;
+    int x = 0;
+    int y = 0;
+};
+
+enum class touch_report : uint8_t {
+    none,      // nothing new since the last read: the previous state stands
+    released,  // a report with no points: the finger is up
+    pressed,   // a report with at least one point; `out` holds the first
+};
+
+constexpr int touch_clamp(int v, int max)
+{
+    return v < 0 ? 0 : (v > max ? max : v);
+}
+
+#if !defined(RELAY_TOUCH_GSL3680)
+
 // ---------------------------------------------------------------------------
 // The GT911
 //
@@ -46,19 +66,6 @@ constexpr bool gt911_id_matches(const uint8_t (&id)[4])
     return true;
 }
 
-// One report from the controller, in the panel's own (unmirrored) coordinates.
-struct touch_raw {
-    bool pressed = false;
-    int x = 0;
-    int y = 0;
-};
-
-enum class touch_report : uint8_t {
-    none,      // nothing new since the last read: the previous state stands
-    released,  // a report with no points: the finger is up
-    pressed,   // a report with at least one point; `out` holds the first
-};
-
 // Decode the nine bytes read from `kGt911RegStatus`. The ready bit says whether the controller has
 // a fresh report; without it the bytes are the old ones and are ignored. A point count above what
 // the chip can track is a glitch on the bus, and is also ignored rather than read as a release,
@@ -83,6 +90,8 @@ constexpr touch_report gt911_decode(const uint8_t (&buf)[kGt911ReadBytes], touch
     return touch_report::pressed;
 }
 
+#endif  // a GSL3680 board has none of this: its component decodes the controller (`touch.cpp`)
+
 // ---------------------------------------------------------------------------
 // Rotation
 // ---------------------------------------------------------------------------
@@ -91,10 +100,6 @@ constexpr touch_report gt911_decode(const uint8_t (&buf)[kGt911ReadBytes], touch
 // is turned. The touch is turned back the way the picture was turned onto the glass
 // (`panel_logical_x`, `panel_logical_y`), so it lands on what was drawn there. A report outside the panel
 // (the controller's range is its own and a worn edge can read past it) is pulled onto the edge first.
-constexpr int touch_clamp(int v, int max)
-{
-    return v < 0 ? 0 : (v > max ? max : v);
-}
 
 constexpr int touch_logical_x(int raw_x, int raw_y, int rotation_deg)
 {

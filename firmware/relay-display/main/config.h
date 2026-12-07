@@ -31,8 +31,9 @@
 //                                        the picture for 180 degrees itself, as it does for the emulator
 //   kPinBoot                             the BOOT button, active low
 //   kPinI2cSda, kPinI2cScl, kI2cSpeedHz  the board's one I2C bus (`board_i2c.cpp`)
-//   kTouchProductId, kTouchMaxPoints     what the Goodix touch controller answers with, and how many
-//                                        fingers it can report (`touch_format.h`)
+//   the touch controller (`touch_format.h`): for a Goodix, kTouchProductId and kTouchMaxPoints (what it
+//                                        answers with, and how many fingers it can report); for a Silead
+//                                        GSL3680, RELAY_TOUCH_GSL3680 with its pins and scaling
 //
 // Everything else in a board header (the panel's pins and timing, the backlight) is read only by that
 // board's driver, `board_<...>.cpp`, which implements `board_panel.h`.
@@ -42,8 +43,8 @@
 #include "sdkconfig.h"
 #endif
 
-#if defined(CONFIG_RELAY_BOARD_WAVESHARE_P4_10_1) || defined(RELAY_NATIVE_BOARD_WAVESHARE_P4_10_1)
-#include "boards/waveshare_p4_10_1.h"
+#if defined(CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C) || defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+#include "boards/jc8012p4a1c.h"
 #else
 #include "boards/crowpanel_adv7.h"
 #endif

@@ -13,14 +13,14 @@
 #include "panel_format.h"
 #include "sdkconfig.h"
 
-// The Waveshare ESP32-P4 10.1" board's panel and backlight (`board_panel.h`): a JD9365 on two-lane MIPI-DSI,
-// with its frame buffer in PSRAM, and a PWM pin for the light. The values are in `boards/waveshare_p4_10_1.h`.
+// The JC8012P4A1C's panel and backlight (`board_panel.h`): a JD9365 on two-lane MIPI-DSI, with two frame buffers
+// in PSRAM, and a PWM pin for the light. The values are in `boards/jc8012p4a1c.h`.
 //
-// **Written from Waveshare's board support package and not yet run on a board.** The order of the calls is
-// theirs (`bsp_display_new_with_handles`): power the DSI pads, make the bus, make the command channel, make the
-// panel with the vendor's start-up table, reset, init, display on. What the bench has to confirm is in README.md.
+// **Written from Guition's board support package and not yet run on a board.** The order of the calls is theirs
+// (`bsp_display_new_with_handles`): power the DSI pads, make the bus, make the command channel, make the panel
+// with the vendor's start-up table, reset, init, display on. What the bench has to confirm is in README.md.
 
-// The JD9365's start-up table for this panel (`boards/waveshare_p4_10_1_init.c`, which says why it is C).
+// The JD9365's start-up table for this panel (`boards/jc8012p4a1c_init.c`, which says why it is C).
 extern "C" {
 extern const jd9365_lcd_init_cmd_t relay_jd9365_init[];
 extern const uint16_t relay_jd9365_init_count;
@@ -68,7 +68,6 @@ esp_err_t board_backlight_init()
         channel.gpio_num = kPinBacklight;
         channel.speed_mode = kLedcMode;
         channel.channel = kLedcChannel;
-        channel.intr_type = LEDC_INTR_DISABLE;
         channel.timer_sel = kLedcTimer;
         channel.duty = 0;
         channel.hpoint = 0;
@@ -123,11 +122,22 @@ esp_err_t board_panel_init(int rotation_deg, esp_lcd_panel_handle_t *out)
     dbi.lcd_param_bits = 8;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi, &io), TAG, "DSI command channel");
 
-    // The video stream: the JD9365 driver's timing for 800 x 1280 at 60 Hz, in RGB565, which is what the strips
-    // `display.cpp` paints are. **One frame buffer, in PSRAM**, as on the CrowPanel: 800 x 1280 x 16 bits is
-    // 2,048,000 bytes of this chip's 32 MB. A redraw can tear with one; a second is the change if the bench shows it.
-    esp_lcd_dpi_panel_config_t dpi = JD9365_800_1280_PANEL_60HZ_DPI_CONFIG(LCD_COLOR_PIXEL_FORMAT_RGB565);
-    dpi.num_fbs = 1;
+    // The video stream, in RGB565, which is what the strips `display.cpp` paints are. **Two frame buffers, in
+    // PSRAM**, as on the CrowPanel, so a redraw is seen whole: 800 x 1280 x 16 bits is 2,048,000 bytes each.
+    esp_lcd_dpi_panel_config_t dpi = {};
+    dpi.virtual_channel = 0;
+    dpi.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT;
+    dpi.dpi_clock_freq_mhz = kDpiClockMhz;
+    dpi.in_color_format = LCD_COLOR_FMT_RGB565;
+    dpi.num_fbs = 2;
+    dpi.video_timing.h_size = kLcdWidth;
+    dpi.video_timing.v_size = kLcdHeight;
+    dpi.video_timing.hsync_pulse_width = kHsyncPulse;
+    dpi.video_timing.hsync_back_porch = kHsyncBack;
+    dpi.video_timing.hsync_front_porch = kHsyncFront;
+    dpi.video_timing.vsync_pulse_width = kVsyncPulse;
+    dpi.video_timing.vsync_back_porch = kVsyncBack;
+    dpi.video_timing.vsync_front_porch = kVsyncFront;
 
     jd9365_vendor_config_t vendor = {};
     vendor.init_cmds = relay_jd9365_init;
@@ -137,14 +147,14 @@ esp_err_t board_panel_init(int rotation_deg, esp_lcd_panel_handle_t *out)
     vendor.mipi_config.lane_num = kDsiLanes;
 
     esp_lcd_panel_dev_config_t dev = {};
-    dev.reset_gpio_num = kPinLcdReset;
+    dev.reset_gpio_num = static_cast<gpio_num_t>(kPinLcdReset);
     dev.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
     dev.bits_per_pixel = 16;
     dev.vendor_config = &vendor;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_jd9365(io, &dev, &s_panel), TAG, "panel create");
 
     esp_lcd_dpi_panel_event_callbacks_t cbs = {};
-    cbs.on_refresh_done = on_refresh_done;
+    cbs.on_frame_buf_complete = on_refresh_done;
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, nullptr), TAG, "frame callback");
 
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel), TAG, "panel reset");
@@ -174,7 +184,7 @@ esp_err_t board_panel_set_pclk(uint32_t)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-esp_err_t board_panel_frame_buffers(void **, void **)
+esp_err_t board_panel_frame_buffers(void **a, void **b)
 {
-    return ESP_ERR_NOT_SUPPORTED;
+    return esp_lcd_dpi_panel_get_frame_buffer(s_panel, 2, a, b);
 }

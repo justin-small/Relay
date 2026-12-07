@@ -30,8 +30,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "image_hash.h"
 #include "lwip/sockets.h"
-#include "mbedtls/sha256.h"
 #include "ota_format.h"
 #include "panel_link_format.h"
 #include "settings.h"
@@ -197,7 +197,7 @@ struct Sink {
     const esp_partition_t *target;
     uint8_t stage[update_format::kChunkBytes];
     size_t stage_len;
-    mbedtls_sha256_context sha;
+    image_hash sha;
     size_t total;
     update_error failure;
 };
@@ -213,7 +213,7 @@ bool flush(Sink &k, const uint8_t *data, size_t n)
         k.failure = update_error::install;
         return false;
     }
-    mbedtls_sha256_update(&k.sha, data, n);
+    k.sha.update(data, n);
     return true;
 }
 
@@ -247,7 +247,7 @@ bool decide_head(Sink &k)
         return false;
     }
     k.begun = true;
-    mbedtls_sha256_starts(&k.sha, 0);
+    k.sha.start();
     return flush(k, k.head, k.head_len);
 }
 
@@ -314,7 +314,6 @@ update_error download(const update_format::Order &order)
     }
     k->order = &order;
     k->target = esp_ota_get_next_update_partition(nullptr);
-    mbedtls_sha256_init(&k->sha);
     update_error result = update_error::none;
     if (k->target == nullptr || order.size > k->target->size) {
         result = k->target == nullptr ? update_error::install : update_error::download;
@@ -374,7 +373,7 @@ update_error download(const update_format::Order &order)
             }
             if (k->failure == update_error::none) {
                 uint8_t digest[32];
-                mbedtls_sha256_finish(&k->sha, digest);
+                k->sha.finish(digest);
                 char hex[65];
                 static const char kDigits[] = "0123456789abcdef";
                 for (size_t i = 0; i < sizeof digest; ++i) {
@@ -400,7 +399,7 @@ update_error download(const update_format::Order &order)
             }
         }
     }
-    mbedtls_sha256_free(&k->sha);
+    k->sha.release();
     const esp_partition_t *target = k->target;
     std::free(k);
     delete http;

@@ -341,7 +341,8 @@ async fn firmware_routes_refuse_what_is_not_an_image() {
     let fw = s.admin(Method::GET, "/api/admin/panels/firmware", &op, None).await.json();
     assert_eq!((fw["firmware"].clone(), fw["boards"][0]["board"].clone()), (Value::Null, json!("crowpanel-adv7")));
     assert_eq!(s.admin(Method::GET, "/api/admin/panels/firmware?board=nope", &op, None).await.status, StatusCode::BAD_REQUEST);
-    assert_eq!(s.admin(Method::GET, "/api/admin/panels/firmware?board=waveshare-p4-10.1", &op, None).await.status, StatusCode::BAD_REQUEST, "a board on hold");
+    assert_eq!(fw["boards"][1]["board"], "guition-jc8012p4a1c");
+    assert_eq!(s.admin(Method::GET, "/api/admin/panels/firmware?board=guition-jc8012p4a1c", &op, None).await.status, StatusCode::OK);
     let r = s.send(Method::POST, "/api/admin/panels/firmware?filename=x.bin", &op, true, Some(b"not firmware".to_vec())).await;
     assert!(r.status == StatusCode::BAD_REQUEST && r.json()["detail"].as_str().unwrap().starts_with("That file is not panel firmware"), "{}", r.body);
     assert_eq!(s.admin(Method::POST, "/api/admin/panels/firmware/update", &op, Some(json!({}))).await.status, StatusCode::CONFLICT, "none uploaded");
