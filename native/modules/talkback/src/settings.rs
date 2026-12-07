@@ -15,6 +15,10 @@ pub const MAX_TALK_LANES: usize = 8;
 const MAX_BACKEND: usize = 40;
 const MAX_NAME: usize = 40;
 const MAX_ID: usize = 32;
+/// The most minutes a lane may start before a service or stop after it.
+pub const MAX_MINUTES: i64 = 240;
+/// How early a lane starts before a service when the operator has not said.
+pub const DEFAULT_LEAD_MIN: i64 = 15;
 /// The id and name the single lane of an older config gets.
 pub const FIRST_ID: &str = "talkback";
 pub const FIRST_NAME: &str = "Talkback";
@@ -31,11 +35,38 @@ pub struct LaneSettings {
     pub source_language: String,
     /// The operator confirmed that this lane may share its bus lane with another Talkback lane.
     pub shared_ok: bool,
+    /// Start and stop with the schedule (#841): off unless the operator turns it on, because a started lane is billed.
+    pub follow: bool,
+    /// Minutes before a service starts that the lane starts (0: not before).
+    pub lead_min: i64,
+    /// Minutes after a service ends that the lane stops (0: when it ends).
+    pub stop_min: i64,
+    /// The schedule may also stop a lane the operator started by hand before the service, when the service ends.
+    pub also_stop: bool,
 }
 
 impl LaneSettings {
     pub fn to_value(&self) -> Value {
-        json!({"id": self.id, "name": self.name, "lane": self.lane, "backend": self.backend, "source_language": self.source_language, "shared_ok": self.shared_ok})
+        json!({
+            "id": self.id, "name": self.name, "lane": self.lane, "backend": self.backend, "source_language": self.source_language, "shared_ok": self.shared_ok,
+            "follow": self.follow, "lead_min": self.lead_min, "stop_min": self.stop_min, "also_stop": self.also_stop,
+        })
+    }
+
+    /// A lane with nothing chosen yet, as an older config's single lane starts out.
+    pub fn blank(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            lane: 0,
+            backend: String::new(),
+            source_language: String::new(),
+            shared_ok: false,
+            follow: false,
+            lead_min: DEFAULT_LEAD_MIN,
+            stop_min: 0,
+            also_stop: false,
+        }
     }
 
     /// What a one-lane config was: the three keys. Pages and scripts written for one lane read this.
@@ -45,7 +76,7 @@ impl LaneSettings {
 }
 
 pub fn defaults() -> Value {
-    json!({"lanes": [LaneSettings { id: FIRST_ID.to_owned(), name: FIRST_NAME.to_owned(), lane: 0, backend: String::new(), source_language: String::new(), shared_ok: false }.to_value()]})
+    json!({"lanes": [LaneSettings::blank(FIRST_ID, FIRST_NAME).to_value()]})
 }
 
 /// A backend id as saved: trimmed, lower case, at most 40 characters, and trimmed again because the cut can land after a space. Cleaning what is already
@@ -68,6 +99,14 @@ fn clean_bus_lane(raw: Option<&Value>) -> i64 {
     match raw {
         Some(Value::Number(n)) => n.as_i64().filter(|l| (1..=MAX_LANES).contains(l)).unwrap_or(0),
         _ => 0,
+    }
+}
+
+/// Whole minutes from 0 to [`MAX_MINUTES`]; anything else (not a whole number, out of range, missing) is `default`.
+fn clean_minutes(raw: Option<&Value>, default: i64) -> i64 {
+    match raw {
+        Some(Value::Number(n)) => n.as_i64().filter(|m| (0..=MAX_MINUTES).contains(m)).unwrap_or(default),
+        _ => default,
     }
 }
 
@@ -94,10 +133,14 @@ pub fn lanes(raw: &Value) -> Vec<LaneSettings> {
         let named = entry.get("name").and_then(Value::as_str).map_or_default(clean_name);
         let name = if named.is_empty() { if i == 0 { FIRST_NAME.to_owned() } else { format!("Lane {}", i + 1) } } else { named };
         let shared_ok = entry.get("shared_ok").and_then(Value::as_bool).unwrap_or(false);
-        out.push(LaneSettings { id, name, lane, backend, source_language, shared_ok });
+        let follow = entry.get("follow").and_then(Value::as_bool).unwrap_or(false);
+        let also_stop = entry.get("also_stop").and_then(Value::as_bool).unwrap_or(false);
+        let lead_min = clean_minutes(entry.get("lead_min"), DEFAULT_LEAD_MIN);
+        let stop_min = clean_minutes(entry.get("stop_min"), 0);
+        out.push(LaneSettings { id, name, lane, backend, source_language, shared_ok, follow, lead_min, stop_min, also_stop });
     }
     if out.is_empty() {
-        out.push(LaneSettings { id: FIRST_ID.to_owned(), name: FIRST_NAME.to_owned(), lane: 0, backend: String::new(), source_language: String::new(), shared_ok: false });
+        out.push(LaneSettings::blank(FIRST_ID, FIRST_NAME));
     }
     out
 }

@@ -1080,6 +1080,12 @@ session, transcript and cost. `recent` is all the lanes together, oldest first b
 lane (`lane_id`, `lane_name`), and `seq` counts within a lane. A reader written for one lane keeps working: with one lane
 there is one `lane_id`, and nothing else changed.
 
+A Talkback lane can start and stop with the schedule (#841): it listens from a set number of minutes before a service
+starts until a set number after it ends. The module reads the services through the core capability
+`core.schedule_windows` (`ScheduleWindowsCap`: `(from, to)` in UTC seconds, the windows of the schedules picked for
+the engine that overlap that range, merged where they touch), so it names no scheduler and keeps no copy of the day
+logic. See "Start and stop with the schedule" under Talkback in `docs/rust-server.md`.
+
 ## Shared helpers for module scripts
 
 Core's `app/static/relay-ui.js` (#461) gives every script `window.relayUI`. The operator panel, the crew page and

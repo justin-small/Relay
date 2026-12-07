@@ -129,6 +129,12 @@ impl Scheduler {
         self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan)).is_some()
     }
 
+    /// The windows of the schedules picked for the engine that overlap `[from, to]` (UTC epoch seconds), merged where they touch (what Talkback follows).
+    pub fn windows_between(&self, from: i64, to: i64) -> Vec<Window> {
+        let (scheds, tz) = self.setup();
+        self.with_plan(|plan| schedules::windows(&scheds, from, to, &tz, plan))
+    }
+
     // ---- the decision ---------------------------------------------------------------------------------------------------------
     pub async fn tick(&self, now: i64) {
         let (scheds, tz) = self.setup();

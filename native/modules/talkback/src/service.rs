@@ -19,6 +19,7 @@ use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLin
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
+use crate::follow::Follower;
 use crate::ring::{Catchup, Ring};
 use crate::settings::{self, LaneSettings, FIRST_ID, MAX_TALK_LANES};
 use crate::KEY;
@@ -80,8 +81,10 @@ fn round(x: f64, places: i32) -> f64 {
 }
 
 /// What every lane shares.
-struct Shared {
-    host: Host,
+pub(crate) struct Shared {
+    pub(crate) host: Host,
+    /// What starting and stopping with the schedule has done and shows (#841).
+    pub(crate) follower: Follower,
     /// Names this run of the server: line ids restart from 1 with it, so a client that kept ids from another epoch must start over.
     epoch: String,
     listeners: Mutex<Vec<(u64, Listener)>>,
@@ -176,14 +179,7 @@ impl Lane {
 
     /// The lane as saved now (a lane taken out of the settings reads as an unset one until it is removed).
     pub fn entry(&self) -> LaneSettings {
-        self.shared.entries().into_iter().find(|l| l.id == self.id).unwrap_or_else(|| LaneSettings {
-            id: self.id.clone(),
-            name: self.id.clone(),
-            lane: 0,
-            backend: String::new(),
-            source_language: String::new(),
-            shared_ok: false,
-        })
+        self.shared.entries().into_iter().find(|l| l.id == self.id).unwrap_or_else(|| LaneSettings::blank(&self.id, &self.id))
     }
 
     pub fn name(&self) -> String {
@@ -467,7 +463,7 @@ impl Lane {
 
     /// What the page shows of one lane: what it is set to, its status and its newest lines.
     pub fn view(&self) -> Value {
-        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq()})
+        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "schedule": self.shared.follower.view(&self.id)})
     }
 
     pub fn health(&self) -> Health {
@@ -513,7 +509,7 @@ pub enum ChangeRefused {
 
 /// All the lanes.
 pub struct Service {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     lanes: Mutex<Vec<Arc<Lane>>>,
 }
 
@@ -535,6 +531,7 @@ impl Service {
         let epoch = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()));
         let shared = Arc::new(Shared {
             host,
+            follower: Follower::default(),
             epoch,
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(1),
@@ -632,6 +629,7 @@ impl Service {
     }
 
     pub async fn shutdown(&self) {
+        self.shared.follower.abort();
         let _ = self.stop_all().await;
         self.shared.bound.store(false, Ordering::SeqCst);
     }

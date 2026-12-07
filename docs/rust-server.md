@@ -1236,7 +1236,7 @@ admin state and on every `line` event). `GET /api/admin/talkback?since=<id>&epoc
 and billed seconds; `Service` holds them and the few things they share (the listeners, the epoch, the retired lanes' billing, and the two rules below). Each lane starts, stops, restarts and fails on its own, and a start that
 is refused on one lane does not stop the others.
 
-- **Settings** are `{"lanes": [{"id", "name", "lane", "backend", "source_language", "shared_ok"}]}` (`settings.rs`), one to eight lanes. An older config (`lane`, `backend`, `source_language`) loads as one lane with id `talkback`
+- **Settings** are `{"lanes": [{"id", "name", "lane", "backend", "source_language", "shared_ok", "follow", "lead_min", "stop_min", "also_stop"}]}` (`settings.rs`; the last four are the schedule's, #841), one to eight lanes. An older config (`lane`, `backend`, `source_language`) loads as one lane with id `talkback`
   and name "Talkback" and the same values, and `Service::bind` saves it back with `replace` so the old keys are really removed; loading again changes nothing (`properties.rs` holds this for any stored value). `id` never
   changes, so renaming a lane keeps its transcript; a lane saved without a good id is given `lane-<n>`.
 - **Routes.** The five routes of the one-lane days answer as they did: `GET` and `PUT .../settings` read and change the **first** lane (a body with `lanes` is the whole list), and `POST .../start`, `.../stop`, `.../restart`
@@ -1251,8 +1251,29 @@ is refused on one lane does not stop the others.
 - **Changing settings while lanes listen** restarts only the lanes whose bus lane, backend or language changed (the new session opens before the old closes); if one cannot run, the old settings are put back, the lanes already
   moved go back, and nothing that was listening has stopped. A lane taken out is stopped and its billing stays in `totals`.
 
-Tests: `tests/talkback.rs` (two lanes with separate text, cost and health; a refused start; the cap; shared bus lanes; the routes; the one-lane migration), `tests/properties.rs` (any stored value loads to valid lanes and cleaning is
-idempotent) and, on a real bus and a scripted socket, `relay-server/tests/transcription.rs` (`two_lanes_are_two_sessions_each_on_its_own_tap_and_socket`).
+**Start and stop with the schedule (#841).** A lane may follow the schedule (`follow.rs`): it starts `lead_min` minutes (default 15) before a service starts and stops `stop_min` minutes (default 0) after it ends. Each lane's
+settings gain `follow` (off until the operator turns it on, because a started lane is billed), `lead_min`, `stop_min` (whole minutes, 0 to 240; anything else is the default) and `also_stop`. The services are the windows of
+the schedules the operator picked for the engine (`engine_schedules`), read through the new core capability `core.schedule_windows` (`ScheduleWindowsCap`: `(from, to)` in UTC seconds, the windows overlapping that, merged where
+they touch, in the operator's zone, with Planning Center's service times when that module is on). The server provides it beside `core.schedule_open` from `Scheduler::windows_between`, which reads the schedules afresh each call,
+so an edit shows at once. The module keeps no copy of the day logic: `relay_core::schedules::windows` does it with `relay_core::timewin`.
+
+The module ticks every 5 s on a clock it is given (`follow::Clock`; `Service::follow_tick(now)` is one tick, so tests move time and never sleep). `follow::decide` is the whole decision, a function of the stretches (services
+widened by the lead and delay, joined where they touch or overlap), the time, whether the lane listens and what it last decided:
+
+- Inside a stretch and not listening: start. Services that overlap or touch once widened are one stretch, so the lane keeps listening between them (one session, one start and one stop in the audit log).
+- **Manual wins.** The operator stops a lane the schedule started: it stays stopped until the next stretch (a manual Start clears the hold). A lane the operator started **before** a stretch is never stopped by it, unless the
+  lane's `also_stop` is on; one started by hand inside a stretch is stopped at its end, as the captions' scheduler does.
+- **A service edited, moved or deleted while its lane listens** never cuts the lane off early: a stretch that goes away before its end releases the lane to the operator (logged, no audit entry); one made longer keeps it
+  listening to the new end; one that ends normally stops it after the delay.
+- **A refused start** (bus off, key missing, rehearsal) leaves the lane's own `error` and adds `schedule.refused` (the sentence) to the lane in `talk_lanes`; it is logged once per reason and tried again every tick while the
+  stretch lasts. `schedule` also has `follow`, `missing` (no schedule capability), `active`, `owned`, `until`, `services`, `next_start`, `next_services` for the card.
+- **Audit log:** `Host::record` writes `talkback.auto_start` ("Started talkback lane X for <services>") and `talkback.auto_stop` for every automatic start and stop.
+
+This resolves the epic's (#91) open question: the schedule can start and stop Talkback, through a core capability, with Talkback owning its own timer. A lane that does not follow is never touched.
+
+Tests: `tests/talkback.rs` (two lanes with separate text, cost and health; a refused start; the cap; shared bus lanes; the routes; the one-lane migration; and for the schedule, lead and delay, back-to-back and overlapping
+services, a manual start before and during a service, a manual stop, a service edited, moved and deleted mid-run, a refused start shown and retried, the audit entries), `tests/properties.rs` (any stored value loads to valid lanes
+and cleaning is idempotent; the schedule never starts outside `[start - lead, end + delay)` of a service, never stops inside one, and never stops a lane it does not own) and, on a real bus and a scripted socket, `relay-server/tests/transcription.rs` (`two_lanes_are_two_sessions_each_on_its_own_tap_and_socket`).
 
 **The word blocklist and Talkback (#847): never applied to Talkback lines.** Talkback is private crew talk, and the crew must see what was said (a blocked word in a camera call is still information). The blocklist is
 the captions' (`relay-captions` `redact.rs`, on the hub's channels); Talkback's text never touches the hub, and the module cannot reach the list (it depends on `relay-core` only), so nothing filters the line path: every
