@@ -1091,6 +1091,11 @@ session, transcript and cost. `recent` is all the lanes together, oldest first b
 lane (`lane_id`, `lane_name`), and `seq` counts within a lane. A reader written for one lane keeps working: with one lane
 there is one `lane_id`, and nothing else changed.
 
+A module that **shows the text to a signed-in person** uses neither of those, which carry every lane. It uses
+`lanes_of(account)` (the lanes that account may read) and `follow(account, lane, headers)` (that lane's feed as the
+response to answer with), so Talkback alone decides who reads. Crew chat does this for its Talkback channels (#716) and
+stores none of it.
+
 A backend that tells voices apart reports who spoke through `SessionRequest::on_turn` (core's `Turn`), and Talkback then
 labels each line with a `speaker`, a `name` and a `confidence` (all `null` when nobody has). `subscribe` also gets
 `{"type": "label", ...}` when a turn labels a line already sent and `{"type": "speakers", "speakers": [...]}` when the

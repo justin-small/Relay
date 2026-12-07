@@ -320,7 +320,7 @@ try:
         with section("talkback: the reading page on a phone, a tablet and a booth monitor (#97)"):
             eq("the PIN is set", relay.owner().put("/api/admin/talkback/pin", json={"pin": "246810"}).status_code, 200)
             said = [{"type": "catchup", "epoch": "a1", "reset": False}]
-            said += [{"type": "line", "id": n, "seq": n, "text": f"Camera {n}, hold that shot a moment longer please.",
+            said += [{"type": "line", "id": n, "seq": n, "ts": 1796660000 + n, "text": f"Camera {n}, hold that shot a moment longer please.",
                       "speaker": "speaker_0" if n % 2 else None, "name": None} for n in range(1, 41)]
             said += [{"type": "speakers", "speakers": [{"id": "speaker_0", "name": "Dana"}]}]
             # an alert's matched words, counted in characters (the emoji is one)
@@ -463,6 +463,21 @@ try:
                 "() => [...document.querySelectorAll('[role=tab][aria-selected=true]')].map(t => t.innerText.trim())"), ["Talkback"])
             page.click("[role=tab]:not([data-tab=talkback]) >> nth=0")
             page.wait_for_function("() => !document.querySelector('#tbvLines li')")
+            # The same lane as a read-only channel of the chat (#716).
+            page.route("**/crew/api/chat/talkback*", lambda route: route.fulfill(
+                status=200, content_type="text/event-stream", body="retry: 60000\n\n" + body))
+            page.click("[role=tab][data-tab=chat]")
+            page.select_option("#chatChannel", f"talkback:{lane}")
+            page.wait_for_selector("#chatList li >> nth=39")
+            check("the lane's lines are in the chat, with who said them",
+                  page.inner_text("#chatList li >> nth=0 >> .chat-who").startswith("Dana · "))
+            check("there is no box to write in", not page.is_visible("#chatForm") and not page.is_visible("#chatPush"))
+            check("no sideways scroll in the chat", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
+            if os.environ.get("RELAY_SHOT"):
+                page.screenshot(path=os.environ["RELAY_SHOT"])
+            page.select_option("#chatChannel", "team")
+            page.wait_for_selector("#chatForm", state="visible")
+            eq("and none of it is left in the team channel", page.locator("#chatList [data-ts]").count(), 0)
             eq("no script error", errors, [])
             tctx.close()
 

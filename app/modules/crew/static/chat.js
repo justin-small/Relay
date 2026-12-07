@@ -1,27 +1,37 @@
 /* The Chat tab of the crew page (#230). The newest messages are loaded when the tab opens, then a one-way event
    stream brings new ones; the stream is closed whenever the tab or the page is hidden, which is also what lets Relay
-   send a quiet notification instead. Everything from the server is put on the page as text. */
+   send a quiet notification instead. A talkback channel (#716, one with a `lane`) is read-only: its own stream sends
+   the recent lines, catches up by itself after a drop, and nothing of it is kept. Everything from the server is put on
+   the page as text. */
 (function () {
   'use strict';
   const root = document.getElementById('chat');
   if (!root) return;
   const $ = function (id) { return document.getElementById(id); };
   const sel = $('chatChannel'), list = $('chatList'), note = $('chatNote'), box = $('chatText'), push = $('chatPush');
+  const KEEP = 200;      // talkback lines on the page
   let me = 0, moderator = false, channels = [], current = 'team', source = null, retry = 0, timer = null;
+  let talk = null, talkTimer = null, partial = null, names = {};
 
   // A refused read (403) means the session lost its crew access: the page reloads to say so.
   const reading = relayUI.client({ cache: 'no-store', note: note, reload: [401, 403] });
   const writing = relayUI.client({ cache: 'no-store', note: note, reload: [401] });
   function clock(ts) { return new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
   function atBottom() { return list.scrollHeight - list.scrollTop - list.clientHeight < 60; }
+  function picked() { return channels.find(function (c) { return c.id === current; }); }
+  function lane() { const c = picked(); return (c && c.lane) || ''; }
 
-  function draw(m) {
+  function bubble(cls, whoText, bodyText) {
     const li = document.createElement('li');
-    li.dataset.id = m.id; li.className = 'chat-msg' + (m.user_id === me ? ' mine' : '');
-    const who = document.createElement('div'); who.className = 'chat-who';
-    who.textContent = m.author + (m.role ? ' · ' + m.role : '') + ' · ' + clock(m.ts);
-    const text = document.createElement('div'); text.className = 'chat-body'; text.textContent = m.body;
+    li.className = cls;
+    const who = document.createElement('div'); who.className = 'chat-who'; who.textContent = whoText;
+    const text = document.createElement('div'); text.className = 'chat-body'; text.textContent = bodyText;
     li.appendChild(who); li.appendChild(text);
+    return li;
+  }
+  function draw(m) {
+    const li = bubble('chat-msg' + (m.user_id === me ? ' mine' : ''), m.author + (m.role ? ' · ' + m.role : '') + ' · ' + clock(m.ts), m.body);
+    li.dataset.id = m.id;
     if (m.user_id === me || moderator) {
       const del = document.createElement('button'); del.type = 'button'; del.className = 'link sm chat-del'; del.textContent = 'Delete';
       del.setAttribute('aria-label', 'Delete message from ' + m.author);
@@ -37,6 +47,7 @@
     if (stick) list.scrollTop = list.scrollHeight;
   }
   async function load() {
+    if (lane()) return;
     const d = await reading('GET', '/crew/api/chat/history?channel=' + encodeURIComponent(current));
     if (!d || d.channel !== current) return;
     list.textContent = '';
@@ -44,12 +55,88 @@
     list.scrollTop = list.scrollHeight;
     if (!d.messages.length) note.textContent = 'No messages yet.';
   }
+
+  // ---- a talkback channel. Who spoke: the name given, "Speaker 2" for a voice not yet named, else "Talkback".
+  function speaker(li) {
+    const known = names[li.dataset.speaker];
+    const who = li.dataset.name || (known && (known.name || 'Speaker ' + known.number)) || 'Talkback';
+    li.firstChild.textContent = who + ' · ' + clock(Number(li.dataset.ts));
+  }
+  function tag(li, e) {
+    li.dataset.speaker = e.speaker == null ? '' : String(e.speaker);
+    li.dataset.name = e.name || '';
+    speaker(li);
+  }
+  function heard(id) { return list.querySelector('[data-id="' + Number(id) + '"]'); }
+  function unsay() { if (partial) partial.remove(); partial = null; }
+  function take(e) {
+    const stick = atBottom();
+    if (e.type === 'catchup') {
+      unsay();
+      if (e.reset) list.textContent = '';     // the server restarted: what follows is the whole story
+    } else if (e.type === 'line' && !heard(e.id)) {
+      unsay();
+      const li = bubble('chat-msg', '', e.text);
+      li.dataset.id = e.id; li.dataset.ts = e.ts;
+      tag(li, e);
+      list.appendChild(li);
+      while (list.children.length > KEEP) list.firstChild.remove();
+    } else if (e.type === 'delta') {
+      if (!partial) {
+        partial = bubble('chat-msg muted', 'Talkback', '');
+        partial.setAttribute('aria-hidden', 'true');   // read out once, when the line is done
+        list.appendChild(partial);
+      }
+      partial.lastChild.textContent = e.text;
+    } else if (e.type === 'label') {
+      const li = heard(e.id);
+      if (li) tag(li, e);
+    } else if (e.type === 'speakers') {
+      names = {};
+      (e.speakers || []).forEach(function (s, i) { names[s.id] = { name: s.name, number: i + 1 }; });
+      Array.prototype.forEach.call(list.querySelectorAll('[data-ts]'), function (li) {
+        if (e.merged && li.dataset.speaker === String(e.merged.from)) li.dataset.speaker = String(e.merged.into);
+        const known = names[li.dataset.speaker];
+        if (known) li.dataset.name = known.name || '';
+        speaker(li);
+      });
+    }
+    if (stick) list.scrollTop = list.scrollHeight;
+  }
+  // No talkback text stays on a screen that is no longer listening.
+  function hush() {
+    clearTimeout(talkTimer);
+    if (!talk) return;
+    talk.close(); talk = null; partial = null; names = {}; list.textContent = '';
+  }
+  function listen() {
+    hush();
+    list.textContent = '';
+    talk = new EventSource('/crew/api/chat/talkback?lane=' + encodeURIComponent(lane()));
+    talk.onmessage = function (m) { note.textContent = ''; take(JSON.parse(m.data)); };
+    talk.onerror = function () {
+      note.textContent = 'Reconnecting…';
+      // A dropped connection retries by itself and is caught up. A refused one is closed: the lane may be gone.
+      if (talk && talk.readyState === EventSource.CLOSED) { hush(); talkTimer = setTimeout(wake, 3000); }
+    };
+  }
+  // Show the chosen channel: a talkback one has no history to ask for, no box to write in and no notification.
+  function view() {
+    const ro = !!lane();
+    $('chatForm').hidden = ro;
+    push.parentElement.hidden = ro;
+    note.textContent = '';
+    if (ro) { if (!talk) listen(); return; }
+    hush();
+    load();
+  }
+
   function showChannels() {
     sel.textContent = '';
     channels.forEach(function (c) { const o = document.createElement('option'); o.value = c.id; o.textContent = c.title; sel.appendChild(o); });
-    if (!channels.some(function (c) { return c.id === current; })) current = 'team';
+    if (!channels.some(function (c) { return c.id === current; })) { hush(); current = 'team'; }
     sel.value = current;
-    const c = channels.find(function (x) { return x.id === current; });
+    const c = picked();
     push.checked = !!(c && c.push);
   }
   async function loadChannels() {
@@ -64,7 +151,7 @@
     source = new EventSource('/crew/api/chat/stream');
     source.onmessage = function (e) {
       let ev; try { ev = JSON.parse(e.data); } catch (x) { return; }
-      if (ev.type === 'ready') { retry = 0; load(); }
+      if (ev.type === 'ready') { retry = 0; view(); }
       else if (ev.type === 'message') add(ev.message);
       else if (ev.type === 'delete') { const li = list.querySelector('[data-id="' + ev.id + '"]'); if (li && ev.channel === current) li.remove(); }
     };
@@ -76,11 +163,11 @@
   function close() { clearTimeout(timer); if (source) { source.close(); source = null; } }
   function active() { return relayUI.shown(root); }
   async function wake() {
-    if (!active()) { close(); return; }
+    if (!active()) { close(); hush(); return; }
     if (await loadChannels()) open();
   }
 
-  sel.addEventListener('change', function () { current = sel.value; showChannels(); note.textContent = ''; load(); });
+  sel.addEventListener('change', function () { hush(); current = sel.value; list.textContent = ''; showChannels(); view(); });
   push.addEventListener('change', async function () {
     const d = await writing('PUT', '/crew/api/chat/push', { channel: current, on: push.checked });
     if (d) { channels = d.channels; showChannels(); } else { push.checked = !push.checked; }
@@ -88,7 +175,7 @@
   $('chatForm').addEventListener('submit', async function (e) {
     e.preventDefault();
     const body = box.value.trim();
-    if (!body) return;
+    if (!body || lane()) return;
     $('chatSend').disabled = true;
     const d = await writing('POST', '/crew/api/chat/send', { channel: current, body: body });
     $('chatSend').disabled = false;
