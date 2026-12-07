@@ -61,6 +61,22 @@ with Live(config={"modules": {"talkback": {"enabled": True}}}) as relay:
         eq("and Restart, which starts nothing that is stopped", operator.post(TB + "/restart").json()["status"]["running"], False)
         eq("a member may not", relay.user("member").post(TB + "/start").status_code, 403)
 
+    with section("more than one lane (#842)"):
+        r = admin.get(TB).json()
+        eq("the old one-lane config is one lane named Talkback", [(x["id"], x["name"]) for x in r["talk_lanes"]], [("talkback", "Talkback")])
+        eq("the cap and the cost are shown", sorted(r["limits"]), ["cost_per_hour", "max_lanes", "max_sessions", "running"])
+        r = admin.put(TB + "/settings", json={"lanes": [{"name": "Production", "lane": 3, "backend": "openai"}, {"name": "Audio", "lane": 4, "backend": "openai"}]})
+        eq("two lanes are saved", (r.status_code, [(x["id"], x["settings"]["lane"]) for x in r.json()["talk_lanes"]]), (200, [("talkback", 3), ("lane-2", 4)]))
+        eq("the first is what an older page reads", r.json()["settings"]["lane"], 3)
+        r = admin.put(TB + "/settings", json={"lanes": [{"id": "a", "lane": 5, "backend": "openai"}, {"id": "b", "lane": 5, "backend": "openai"}]})
+        eq("two lanes on one bus lane need confirming", (r.status_code, r.json()["key"]), (409, "lane_shared"))
+        r = admin.post(TB + "/lanes/lane-2/start")
+        eq("a lane starts alone and says why not", (r.status_code, r.json()["key"]), (409, "no_key"))
+        eq("a lane that is not there is a 404", admin.post(TB + "/lanes/nowhere/start").status_code, 404)
+        eq("an operator may stop one", relay.user("operator").post(TB + "/lanes/lane-2/stop").status_code, 200)
+        eq("a member may not", relay.user("member").post(TB + "/lanes/lane-2/stop").status_code, 403)
+        admin.put(TB + "/settings", json={"lanes": [{"id": "talkback", "lane": 3, "backend": "openai"}]})
+
     with section("the audit trail"):
         actions = [e["action"] for e in admin.get("/api/admin/audit").json()["entries"]]
         check("each change is recorded", actions.count("talkback.settings") >= 3 and "talkback.stop" in actions and "talkback.restart" in actions, actions)

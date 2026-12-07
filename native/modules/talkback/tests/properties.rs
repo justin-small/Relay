@@ -2,18 +2,80 @@
 
 use quickcheck::quickcheck;
 use relay_module_talkback::ring::Ring;
-use relay_module_talkback::settings::clean_settings;
-use serde_json::json;
+use relay_module_talkback::settings::{clean_settings, is_current, lanes, shared_bus_lanes, unconfirmed_shares, MAX_TALK_LANES};
+use serde_json::{json, Value};
 
 fn ids(lines: &[serde_json::Value]) -> Vec<u64> {
     lines.iter().map(|l| l["id"].as_u64().expect("every line has an id")).collect()
 }
 
+/// Any JSON value a hand-edited or damaged `config.json` could hold in a field, chosen by `kind`.
+fn junk(kind: u8, n: i64, s: &str) -> Value {
+    match kind % 8 {
+        0 => Value::Null,
+        1 => json!(n),
+        2 => json!(s),
+        3 => json!(n % 2 == 0),
+        4 => json!([n, s]),
+        5 => json!({"x": s}),
+        6 => json!(n as f64 / 7.0),
+        _ => json!(s.to_uppercase()),
+    }
+}
+
+/// A stored `talkback` setting built from random parts: some keys present, each of any type, plus a `lanes` of anything.
+fn stored(parts: &[(u8, i64, String)], with_list: bool) -> Value {
+    let entry = |p: &(u8, i64, String)| {
+        let mut o = serde_json::Map::new();
+        for (i, key) in ["id", "name", "lane", "backend", "source_language", "shared_ok", "junk"].iter().enumerate() {
+            if (p.0 >> (i % 8)) & 1 == 1 {
+                o.insert((*key).to_owned(), junk(p.0.wrapping_add(i as u8), p.1, &p.2));
+            }
+        }
+        Value::Object(o)
+    };
+    if with_list {
+        json!({"lanes": parts.iter().map(entry).collect::<Vec<_>>(), "lane": 5})
+    } else {
+        parts.first().map_or(Value::Null, entry)
+    }
+}
+
 #[test]
 fn the_defaults_are_what_nothing_cleans_to_and_a_stored_config_loads_unchanged() {
-    assert_eq!(relay_module_talkback::settings::defaults(), clean_settings(&serde_json::Value::Null));
-    let stored = json!({"lane": 7, "backend": "scribe", "source_language": "ENGLISH"});
-    assert_eq!(clean_settings(&stored), stored, "a config saved before this change loads with the same values");
+    assert_eq!(relay_module_talkback::settings::defaults(), clean_settings(&Value::Null));
+    let old = json!({"lane": 7, "backend": "scribe", "source_language": "ENGLISH"});
+    let want = json!({"lanes": [{"id": "talkback", "name": "Talkback", "lane": 7, "backend": "scribe", "source_language": "ENGLISH", "shared_ok": false}]});
+    assert_eq!(clean_settings(&old), want, "a config saved before lanes loads as one lane named Talkback with the same values");
+    assert!(!is_current(&old), "and is saved again in the new shape");
+    assert!(is_current(&want), "which then is left alone");
+    assert_eq!(clean_settings(&want), want);
+}
+
+#[test]
+fn a_lane_keeps_a_good_id_and_is_given_one_when_it_has_none() {
+    let id_of = |raw: Value| lanes(&json!({"lanes": [raw]}))[0].id.clone();
+    let kept = ["a", "talk-back_2", "0", "-", "_", &"x".repeat(32)];
+    for good in kept {
+        assert_eq!(id_of(json!({"id": good})), good, "{good} is a good id");
+    }
+    for bad in ["", "A", "a b", "a.b", "é", "a/b", &"x".repeat(33)] {
+        assert_eq!(id_of(json!({"id": bad})), "talkback", "{bad:?} is not an id, so the first lane is given the first lane's");
+    }
+    let ids = |v: Value| lanes(&v).iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(json!({"lanes": [{"id": "x"}, {}, {}]})), ["x", "lane-2", "lane-3"], "a lane after the first gets lane-<its place>, never the first lane's id");
+    assert_eq!(ids(json!({"lanes": [{}, {"id": "talkback"}, {"id": "lane-3"}, {}]})), ["talkback", "lane-2", "lane-3", "lane-4"], "a taken id is skipped, so no two lanes share one");
+    assert_eq!(ids(json!({"lanes": [{"id": "lane-2"}, {}, {}]})), ["lane-2", "lane-3", "lane-4"], "an id a later lane would get is skipped too");
+}
+
+#[test]
+fn shared_bus_lanes_need_every_lane_on_them_to_agree() {
+    let mk = |id: &str, lane: i64, ok: bool| json!({"id": id, "lane": lane, "shared_ok": ok});
+    let l = lanes(&json!({"lanes": [mk("a", 3, true), mk("b", 3, false), mk("c", 4, false), mk("d", 0, false), mk("e", 0, false)]}));
+    assert_eq!(shared_bus_lanes(&l), vec![(3, vec!["a".to_owned(), "b".to_owned()])], "no lane is shared twice, and no bus lane means none");
+    assert_eq!(unconfirmed_shares(&l).len(), 1, "b has not agreed");
+    let l = lanes(&json!({"lanes": [mk("a", 3, true), mk("b", 3, true)]}));
+    assert!(unconfirmed_shares(&l).is_empty(), "both agreed");
 }
 
 quickcheck! {
@@ -54,33 +116,63 @@ quickcheck! {
         c.reset && c.lines == ring.recent(usize::MAX)
     }
 
-    /// Cleaning what was already cleaned changes nothing, for any input: a cut that lands after a space is trimmed again.
+    /// Fields that tag a line with its lane go on it, but never replace the id, time or text the ring keeps.
+    fn a_tag_never_overwrites_what_the_ring_keeps(text: String, tag: String) -> bool {
+        let mut ring = Ring::new(4);
+        let line = ring.push_with(1.0, &text, &json!({"id": tag, "seq": tag, "ts": tag, "text": tag, "lane_id": tag}));
+        line["id"] == json!(1) && line["seq"] == json!(1) && line["ts"] == json!(1.0) && line["text"] == json!(text) && line["lane_id"] == json!(tag)
+    }
+
+    /// Cleaning what was already cleaned changes nothing, for any one-lane config: a cut that lands after a space is trimmed again.
     fn cleaning_twice_is_cleaning_once(lane: i64, backend: String, language: String) -> bool {
         let once = clean_settings(&json!({"lane": lane, "backend": backend, "source_language": language}));
-        clean_settings(&once) == once
+        clean_settings(&once) == once && is_current(&once)
     }
 
     /// The same for a backend that is long and padded with spaces, which random strings seldom are: the cut at 40 can leave a space at the end.
     fn cleaning_a_padded_backend_is_idempotent(word: String, spaces: u8, tail: String) -> bool {
         let backend = format!("{word}{}{tail}", " ".repeat(usize::from(spaces) % 45));
         let once = clean_settings(&json!({"backend": backend}));
-        let b = once["backend"].as_str().unwrap_or("x");
+        let b = once["lanes"][0]["backend"].as_str().unwrap_or("x");
         clean_settings(&once) == once && b == b.trim()
     }
 
-    /// A cleaned setting is a lane from 0 to 32, a lower-case backend of at most 40 characters, and a language Relay hears or none.
-    fn a_cleaned_setting_is_in_range(lane: i64, backend: String, language: String) -> bool {
-        let s = clean_settings(&json!({"lane": lane, "backend": backend, "source_language": language}));
-        let b = s["backend"].as_str().unwrap();
-        (0..=32).contains(&s["lane"].as_i64().unwrap())
-            && b.chars().count() <= 40
-            && b == b.to_lowercase()
-            && matches!(s["source_language"].as_str().unwrap(), "" | "ENGLISH")
+    /// Any stored value at all, old or damaged (every key of any type, lanes of anything, lanes beside the old keys) loads to a valid list of lanes, and
+    /// cleaning that list again, or saving it and loading it, changes nothing: the migration can run any number of times.
+    fn any_stored_config_loads_to_valid_lanes_and_cleaning_is_idempotent(parts: Vec<(u8, i64, String)>, with_list: bool) -> bool {
+        let raw = stored(&parts, with_list);
+        let once = clean_settings(&raw);
+        let list = once["lanes"].as_array().expect("a list of lanes");
+        let ids: Vec<&str> = list.iter().map(|l| l["id"].as_str().expect("an id")).collect();
+        let unique = ids.iter().enumerate().all(|(i, id)| !ids[..i].contains(id));
+        let good_ids = ids.iter().all(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'));
+        let ranges = list.iter().all(|l| {
+            let (name, backend) = (l["name"].as_str().unwrap_or(""), l["backend"].as_str().unwrap_or("x"));
+            (0..=32).contains(&l["lane"].as_i64().unwrap_or(-1))
+                && !name.is_empty() && name.chars().count() <= 40 && name == name.trim()
+                && backend.chars().count() <= 40 && backend == backend.to_lowercase() && backend == backend.trim()
+                && matches!(l["source_language"].as_str(), Some("" | "ENGLISH"))
+                && l["shared_ok"].is_boolean()
+                && l.as_object().is_some_and(|o| o.len() == 6)
+        });
+        (1..=MAX_TALK_LANES).contains(&list.len()) && unique && good_ids && ranges && clean_settings(&once) == once && is_current(&once) && lanes(&once).len() == list.len()
     }
 
-    /// Whatever is saved, nothing but the three keys comes out.
+    /// Whatever is saved, nothing but the list of lanes comes out: the old keys are gone from what is written back.
     fn only_its_own_keys_survive(key: String, value: String) -> bool {
-        let s = clean_settings(&json!({key: value}));
-        s.as_object().unwrap().len() == 3 && s.get("lane").is_some() && s.get("backend").is_some() && s.get("source_language").is_some()
+        let s = clean_settings(&json!({key: value, "lane": 3}));
+        s.as_object().unwrap().len() == 1 && s.get("lanes").is_some()
+    }
+
+    /// A bus lane shared by lanes that all agreed is never reported as unconfirmed, and one that is not shared never is either.
+    fn unconfirmed_shares_are_shared_and_not_agreed(parts: Vec<(u8, u8, bool)>) -> bool {
+        let list: Vec<Value> = parts.iter().take(MAX_TALK_LANES).enumerate().map(|(i, (lane, _, ok))| json!({"id": format!("l{i}"), "lane": i64::from(*lane % 5), "shared_ok": ok})).collect();
+        let l = lanes(&json!({"lanes": list}));
+        let shared = shared_bus_lanes(&l);
+        unconfirmed_shares(&l).iter().all(|(bus, ids)| *bus != 0 && ids.len() > 1 && shared.iter().any(|(b, i)| b == bus && i == ids))
+            && shared.iter().all(|(bus, ids)| {
+                let agreed = ids.iter().all(|id| l.iter().any(|x| x.id == *id && x.shared_ok));
+                agreed != unconfirmed_shares(&l).iter().any(|(b, _)| b == bus)
+            })
     }
 }

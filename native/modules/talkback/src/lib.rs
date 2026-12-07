@@ -5,6 +5,9 @@
 //! [`relay_core::caps::Transcription`]), keeps the text, and tells other modules about it (`talkback.lines`). It is separate from the caption feed: it starts and
 //! stops on its own, fails on its own, and its text never reaches the transcription or translation feeds, a recording or an export. It is billed as a second
 //! stream of audio seconds, shown next to the main feed's.
+//!
+//! There can be more than one Talkback lane (#842), for example production, audio and camera party lines. Each has its own audio input, session, transcript,
+//! status and cost; they start, stop and fail on their own.
 
 // axum's `Response` is the error half of route helpers: the shape of the Python it ports.
 

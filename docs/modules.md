@@ -1071,9 +1071,14 @@ The Talkback module (#93) transcribes one audio bus lane on a session of its own
 source), its own start, stop and restart, and a transcription backend chosen apart from the captions (blank follows
 the main feed's). Its text is kept in the module, never in `hub`, so it cannot reach the caption feeds, a recording or an
 export. Another module reads it through `modules.using("talkback.lines")`, a dict of `recent(limit)` (newest lines,
-`{seq, ts, text}`) and `subscribe(fn)` (`fn({"type": "delta", "text"})` while a line is open, `fn({"type": "line", ...})`
-when it is committed; returns the way to stop listening). Talkback is a second stream of billed audio seconds: its status
-shows them beside the main feed's.
+`{seq, ts, text, lane_id, lane_name}`) and `subscribe(fn)` (`fn({"type": "delta", "text", "lane_id", "lane_name"})` while a
+line is open, `fn({"type": "line", ...})` when it is committed; returns the way to stop listening). Talkback is a second
+stream of billed audio seconds: its status shows them beside the main feed's.
+
+Talkback can run several lanes at once (#842: production, audio, camera party lines), each with its own audio input,
+session, transcript and cost. `recent` is all the lanes together, oldest first by time; every line and event names its
+lane (`lane_id`, `lane_name`), and `seq` counts within a lane. A reader written for one lane keeps working: with one lane
+there is one `lane_id`, and nothing else changed.
 
 ## Shared helpers for module scripts
 

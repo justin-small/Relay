@@ -37,8 +37,18 @@ impl Ring {
 
     /// Keep a line and give it the next id. The oldest line goes when the ring is full.
     pub fn push(&mut self, ts: f64, text: &str) -> Value {
+        self.push_with(ts, text, &Value::Null)
+    }
+
+    /// [`Ring::push`], and the fields of `extra` (an object; anything else adds nothing) go on the line too: which lane said it.
+    pub fn push_with(&mut self, ts: f64, text: &str, extra: &Value) -> Value {
         self.last += 1;
-        let line = json!({"seq": self.last, "id": self.last, "ts": ts, "text": text});
+        let mut line = json!({"seq": self.last, "id": self.last, "ts": ts, "text": text});
+        if let (Some(l), Some(x)) = (line.as_object_mut(), extra.as_object()) {
+            for (k, v) in x.iter().filter(|(k, _)| !matches!(k.as_str(), "seq" | "id" | "ts" | "text")) {
+                l.insert(k.clone(), v.clone());
+            }
+        }
         if self.lines.len() == self.cap {
             self.lines.pop_front();
         }

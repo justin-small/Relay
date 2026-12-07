@@ -1,30 +1,34 @@
-//! The talkback engine (`service.py`): the crew's talkback mic, transcribed on a session of its own.
+//! The talkback engine (`service.py`): the crew's talkback mics, each transcribed on a session of its own.
 //!
-//! It is separate from the caption feed: its own lane tap, its own transcription session (opened through core's `core.transcription`), its own start, stop
-//! and restart, its own error state. It never translates and never touches the hub: the text lives here, in a short ring and a list of listeners, so none of
-//! it can reach the transcription or translation feeds, a recording or an export.
+//! Talkback runs more than one lane (#842): a [`Service`] holds one [`Lane`] for each lane in the settings. A lane has its own bus lane tap, its own
+//! transcription session (opened through core's `core.transcription`), its own start, stop and restart, its own error state, ring of text, status and
+//! cost. They share only what must be shared: the people listening for text (`talkback.lines`), the epoch that names this run of the server, and the two
+//! rules that look across lanes: at most as many sessions at once as the transcription seam allows, and no two lanes on one bus lane unless the operator
+//! confirmed it.
+//!
+//! It is separate from the caption feed. It never translates and never touches the hub: the text lives here, in a short ring for each lane and a list of
+//! listeners, so none of it can reach the transcription or translation feeds, a recording or an export.
 
+use std::cmp::Ordering as Cmp;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use relay_core::caps::{Ear, SessionRequest, SessionRefused, Session, TalkbackLines, TranscriptionCap, TALKBACK_LINES, TRANSCRIPTION};
+use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLines, TranscriptionCap, TALKBACK_LINES, TRANSCRIPTION};
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
 use crate::ring::{Catchup, Ring};
-use crate::settings::clean_settings;
+use crate::settings::{self, LaneSettings, FIRST_ID, MAX_TALK_LANES};
 use crate::KEY;
 
 pub const MAX_LINES: usize = 200;
 pub const MAX_LINE_CHARS: usize = 2000;
-/// The session's name in the logs.
-const NAME: &str = "talkback";
 
 pub const CAPTURE_SENTENCE: &str = "The talkback lane could not be opened. Check the audio bus is on and a mic is patched to it.";
 
-/// The fixed sentence for each way a start is refused, by key (`START_MESSAGES`: the captions' own, then two of Talkback's).
+/// The fixed sentence for each way a start is refused, by key (`START_MESSAGES`: the captions' own, then Talkback's).
 pub fn start_message(key: &str) -> Option<&'static str> {
     Some(match key {
         "rehearsal" => "Rehearsal mode: capture is disabled so nothing is billed. The viewer pages are showing canned captions. Restart Relay without RELAY_DEMO=1 to go live.",
@@ -34,6 +38,8 @@ pub fn start_message(key: &str) -> Option<&'static str> {
         "no_backend_key" => "The transcription backend needs a key that is not set. Add it in the admin panel.",
         "no_lane" => "Pick the audio bus lane that carries the talkback mic.",
         "no_loop" => "Talkback is not running yet. Try again in a moment.",
+        "too_many" => "That is as many talkback lanes as may listen at once. Stop one first.",
+        "lane_taken" => "Another talkback lane is already listening to that audio bus lane. Confirm that they may share it, or pick another lane.",
         _ => return None,
     })
 }
@@ -64,6 +70,56 @@ impl From<SessionRefused> for Refused {
 
 type Listener = Arc<dyn Fn(&Value) + Send + Sync>;
 
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn round(x: f64, places: i32) -> f64 {
+    let k = 10f64.powi(places);
+    (x * k).round() / k
+}
+
+/// What every lane shares.
+struct Shared {
+    host: Host,
+    /// Names this run of the server: line ids restart from 1 with it, so a client that kept ids from another epoch must start over.
+    epoch: String,
+    listeners: Mutex<Vec<(u64, Listener)>>,
+    next_listener: AtomicU64,
+    next_gen: AtomicU64,
+    bound: AtomicBool,
+    /// Every lane there is, so one can see the others (the cap on sessions, a bus lane in use) without owning them.
+    peers: Mutex<Vec<Weak<Lane>>>,
+    /// One start or restart's checks and open at a time, so two lanes cannot both pass a check that only one of them may.
+    gate: tokio::sync::Mutex<()>,
+    /// Seconds sent and cost of lanes taken out of the settings, so deleting a lane does not lower what the operator is billed.
+    retired: Mutex<(f64, f64)>,
+}
+
+impl Shared {
+    fn cap(&self) -> Option<Arc<TranscriptionCap>> {
+        self.host.using::<TranscriptionCap>(TRANSCRIPTION)
+    }
+
+    fn entries(&self) -> Vec<LaneSettings> {
+        settings::lanes(&self.host.settings(KEY).unwrap_or_default())
+    }
+
+    fn peers(&self) -> Vec<Arc<Lane>> {
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn tell(&self, event: &Value) {
+        let ears: Vec<Listener> = self.listeners.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, f)| Arc::clone(f)).collect();
+        for f in ears {
+            // A listener's fault never stops a session.
+            if catch_unwind(AssertUnwindSafe(|| f(event))).is_err() {
+                tracing::error!("talkback listener failed");
+            }
+        }
+    }
+}
+
 struct State {
     running: bool,
     started_at: Option<f64>,
@@ -79,9 +135,6 @@ struct State {
     lines: Ring,
     /// Which session's text is kept: a restart opens the new session before closing the old one, and the old one's late words are dropped.
     gen: u64,
-    /// Names this run of the server: line ids restart from 1 with it, so a client that kept ids from another epoch must start over.
-    epoch: String,
-    listeners: Vec<(u64, Listener)>,
 }
 
 impl State {
@@ -99,99 +152,58 @@ impl State {
             partial: String::new(),
             lines: Ring::new(MAX_LINES),
             gen: 0,
-            epoch: format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())),
-            listeners: Vec::new(),
         }
     }
 }
 
-pub struct Service {
-    host: Host,
+/// One Talkback lane: a session, its text and its cost, apart from every other lane's.
+pub struct Lane {
+    id: String,
+    shared: Arc<Shared>,
     state: Mutex<State>,
-    /// One start, stop or restart at a time.
+    /// One start, stop or restart of this lane at a time.
     op: tokio::sync::Mutex<()>,
-    bound: AtomicBool,
-    next_listener: AtomicU64,
-    next_gen: AtomicU64,
 }
 
-fn now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
-}
-
-fn round(x: f64, places: i32) -> f64 {
-    let k = 10f64.powi(places);
-    (x * k).round() / k
-}
-
-impl Service {
-    pub fn new(host: Host) -> Arc<Self> {
-        Arc::new(Self { host, state: Mutex::new(State::new()), op: tokio::sync::Mutex::new(()), bound: AtomicBool::new(false), next_listener: AtomicU64::new(1), next_gen: AtomicU64::new(1) })
-    }
-
+impl Lane {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn cap(&self) -> Option<Arc<TranscriptionCap>> {
-        self.host.using::<TranscriptionCap>(TRANSCRIPTION)
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
-    pub fn settings(&self) -> Value {
-        clean_settings(&self.host.settings(KEY).unwrap_or_default())
-    }
-
-    // -- module life ----------------------------------------------------------------------------------------------
-    /// Offer what a later screen needs to show the text: the newest lines, and a way to hear each new one.
-    pub fn provide(self: &Arc<Self>) {
-        let (recent, listen) = (Arc::clone(self), Arc::clone(self));
-        self.host.provide(
-            KEY,
-            TALKBACK_LINES,
-            Arc::new(TalkbackLines { recent: Box::new(move |limit| recent.recent(limit)), subscribe: Box::new(move |ear| listen.subscribe(ear)) }),
-        );
-    }
-
-    pub fn bind(&self) {
-        self.bound.store(true, Ordering::SeqCst);
-    }
-
-    pub async fn shutdown(&self) {
-        let _ = self.stop().await;
-        self.bound.store(false, Ordering::SeqCst);
-    }
-
-    // -- listeners ------------------------------------------------------------------------------------------------
-    /// Call `ear` for every talkback event. Returns the way out.
-    pub fn subscribe(self: &Arc<Self>, ear: Ear) -> Box<dyn FnOnce() + Send> {
-        let id = self.next_listener.fetch_add(1, Ordering::SeqCst);
-        self.lock().listeners.push((id, Arc::from(ear)));
-        let me = Arc::downgrade(self);
-        Box::new(move || {
-            if let Some(s) = me.upgrade() {
-                s.lock().listeners.retain(|(i, _)| *i != id);
-            }
+    /// The lane as saved now (a lane taken out of the settings reads as an unset one until it is removed).
+    pub fn entry(&self) -> LaneSettings {
+        self.shared.entries().into_iter().find(|l| l.id == self.id).unwrap_or_else(|| LaneSettings {
+            id: self.id.clone(),
+            name: self.id.clone(),
+            lane: 0,
+            backend: String::new(),
+            source_language: String::new(),
+            shared_ok: false,
         })
     }
 
-    fn tell(&self, event: &Value) {
-        let ears: Vec<Listener> = self.lock().listeners.iter().map(|(_, f)| Arc::clone(f)).collect();
-        for f in ears {
-            // A listener's fault never stops the session.
-            if catch_unwind(AssertUnwindSafe(|| f(event))).is_err() {
-                tracing::error!("talkback listener failed");
-            }
-        }
+    pub fn name(&self) -> String {
+        self.entry().name
     }
 
+    /// The session's name in the logs: the old one-lane name for the lane an older config became.
+    fn session_name(&self) -> String {
+        if self.id == FIRST_ID { "talkback".to_owned() } else { format!("talkback-{}", self.id) }
+    }
+
+    /// The three keys a one-lane page read.
+    pub fn settings(&self) -> Value {
+        self.entry().legacy()
+    }
+
+    // -- text -----------------------------------------------------------------------------------------------------
     /// The newest `limit` lines, oldest first.
     pub fn recent(&self, limit: usize) -> Vec<Value> {
         self.lock().lines.recent(limit)
-    }
-
-    /// Names this run of the server; see [`Catchup`] and the contract in `docs/rust-server.md`.
-    pub fn epoch(&self) -> String {
-        self.lock().epoch.clone()
     }
 
     /// The id of the newest line said so far (0 before the first).
@@ -199,11 +211,20 @@ impl Service {
         self.lock().lines.last()
     }
 
+    /// Names this run of the server; see [`Catchup`] and the contract in `docs/rust-server.md`.
+    pub fn epoch(&self) -> String {
+        self.shared.epoch.clone()
+    }
+
     /// What a client missed: the lines after id `since`, each once, in order. `epoch` is the one the client last saw, if it kept it; a different one means
     /// the server restarted and the client starts over (`reset`). `lost` counts lines that left the ring before the client asked.
     pub fn since(&self, since: u64, epoch: Option<&str>) -> Catchup {
-        let st = self.lock();
-        st.lines.since(since, epoch.is_some_and(|e| e != st.epoch))
+        self.lock().lines.since(since, epoch.is_some_and(|e| e != self.shared.epoch))
+    }
+
+    /// An event of this lane's, with who said it.
+    fn event(&self, kind: &str) -> Value {
+        json!({"type": kind, "lane_id": self.id, "lane_name": self.name()})
     }
 
     fn on_delta(&self, text: &str) {
@@ -213,42 +234,59 @@ impl Service {
             st.partial = all[all.len().saturating_sub(MAX_LINE_CHARS)..].iter().collect();
             st.partial.clone()
         };
-        self.tell(&json!({"type": "delta", "text": partial}));
+        let mut event = self.event("delta");
+        event["text"] = json!(partial);
+        self.shared.tell(&event);
     }
 
     fn on_final(&self, text: &str) {
         let text: String = text.trim().chars().take(MAX_LINE_CHARS).collect();
+        let mut event = self.event("line");
         let line = {
             let mut st = self.lock();
             st.partial.clear();
             if text.is_empty() {
                 return;
             }
-            st.lines.push(now(), &text)
+            st.lines.push_with(now(), &text, &json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"]}))
         };
-        let mut event = json!({"type": "line", "epoch": self.epoch()});
+        event["epoch"] = json!(self.shared.epoch);
         if let (Some(e), Some(l)) = (event.as_object_mut(), line.as_object()) {
             e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
-        self.tell(&event);
+        self.shared.tell(&event);
     }
 
     // -- control --------------------------------------------------------------------------------------------------
     /// What a start would run on, or [`Refused`]: the lane, the sentence for the backend, the language.
     fn plan(&self, cap: &TranscriptionCap) -> Result<(usize, Value, String), Refused> {
-        let mine = self.settings();
-        let lane = mine["lane"].as_i64().unwrap_or(0);
-        if lane == 0 {
+        let mine = self.entry();
+        if mine.lane == 0 {
             return Err(Refused::of("no_lane"));
         }
-        let backend = mine["backend"].as_str().unwrap_or("");
-        let language = mine["source_language"].as_str().unwrap_or("");
-        let planned = cap.0.plan(backend, language).map_err(Refused::from)?;
-        Ok((usize::try_from(lane).unwrap_or(0), planned, language.to_owned()))
+        let planned = cap.0.plan(&mine.backend, &mine.source_language).map_err(Refused::from)?;
+        Ok((usize::try_from(mine.lane).unwrap_or(0), planned, mine.source_language))
+    }
+
+    /// The rules that look across lanes: no more sessions at once than the seam allows (a start only), and no bus lane another lane is listening to unless
+    /// both lanes say they may share it.
+    fn guard(&self, cap: &TranscriptionCap, starting: bool) -> Result<(), Refused> {
+        let mine = self.entry();
+        let others: Vec<Arc<Lane>> = self.shared.peers().into_iter().filter(|l| l.id != self.id && l.running()).collect();
+        if starting && others.len() >= cap.0.max_sessions() {
+            return Err(Refused::of("too_many"));
+        }
+        for other in others {
+            let theirs = other.entry();
+            if theirs.lane == mine.lane && !(mine.shared_ok && theirs.shared_ok) {
+                return Err(Refused::of("lane_taken"));
+            }
+        }
+        Ok(())
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<Value, Refused> {
-        let Some(cap) = self.cap().filter(|_| self.bound.load(Ordering::SeqCst)) else {
+        let Some(cap) = self.shared.cap().filter(|_| self.shared.bound.load(Ordering::SeqCst)) else {
             // Rehearsal opens no billed session, and talkback is a billed one: it refuses like the main engine, but a module with no engine behind it just is not ready.
             return Err(Refused::of("no_loop"));
         };
@@ -257,8 +295,9 @@ impl Service {
             self.lock().last_error = None;
             return Err(Refused::of("rehearsal"));
         }
+        let _gate = self.shared.gate.lock().await;
         let _op = self.op.lock().await;
-        let (lane, _planned, language) = match self.plan(&cap) {
+        let (lane, _planned, language) = match self.plan(&cap).and_then(|p| self.guard(&cap, true).map(|()| p)) {
             Ok(p) => p,
             Err(e) => {
                 self.lock().last_error = Some(e.message.clone());
@@ -266,7 +305,7 @@ impl Service {
             }
         };
         self.stop_session().await;
-        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
+        let gen = self.shared.next_gen.fetch_add(1, Ordering::SeqCst);
         // Text from here on is this session's; anything an older one still says is dropped.
         self.lock().gen = gen;
         match self.open_session(&cap, lane, &language, gen).await {
@@ -295,11 +334,11 @@ impl Service {
     /// Open a session on the saved settings. Its text reaches the ring only while `gen` is the current generation.
     async fn open_session(self: &Arc<Self>, cap: &TranscriptionCap, lane: usize, language: &str, gen: u64) -> Result<Arc<dyn Session>, Refused> {
         let me: Weak<Self> = Arc::downgrade(self);
-        let (d, f) = (std::sync::Weak::clone(&me), me);
+        let (d, f) = (Weak::clone(&me), me);
         let request = SessionRequest {
-            name: NAME.to_owned(),
+            name: self.session_name(),
             lane,
-            backend: self.settings()["backend"].as_str().unwrap_or("").to_owned(),
+            backend: self.entry().backend,
             language: language.to_owned(),
             on_delta: Arc::new(move |t| {
                 if let Some(s) = d.upgrade().filter(|s| s.lock().gen == gen) {
@@ -332,19 +371,21 @@ impl Service {
         if !self.lock().running {
             return Ok(self.status());
         }
-        let Some(cap) = self.cap().filter(|_| self.bound.load(Ordering::SeqCst)) else {
+        let Some(cap) = self.shared.cap().filter(|_| self.shared.bound.load(Ordering::SeqCst)) else {
             return Err(Refused::of("no_loop"));
         };
         if cap.0.demo() {
             return Err(Refused::of("rehearsal"));
         }
+        let _gate = self.shared.gate.lock().await;
         let _op = self.op.lock().await;
         if !self.lock().running {
             // Stopped while this waited its turn: restarting what is stopped does not start it.
             return Ok(self.status());
         }
         let (lane, _planned, language) = self.plan(&cap)?;
-        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
+        self.guard(&cap, false)?;
+        let gen = self.shared.next_gen.fetch_add(1, Ordering::SeqCst);
         let session = self.open_session(&cap, lane, &language, gen).await?;
         let old = {
             let mut st = self.lock();
@@ -398,65 +439,35 @@ impl Service {
     }
 
     fn main_billed(&self) -> Value {
-        self.cap().map_or_else(|| json!({"running": false, "audio_s": 0.0, "cost_usd": null}), |c| c.0.main_billed())
+        self.shared.cap().map_or_else(|| json!({"running": false, "audio_s": 0.0, "cost_usd": null}), |c| c.0.main_billed())
     }
 
     pub fn status(&self) -> Value {
-        let settings = self.settings();
+        let mine = self.entry();
         let (running, started_at, error, lane, language, backend, session, partial) = {
             let st = self.lock();
             (st.running, st.started_at, st.last_error.clone(), st.lane, st.language.clone(), st.backend.clone(), st.session.clone(), st.partial.clone())
         };
         json!({
+            "id": self.id,
+            "name": mine.name,
             "running": running,
             "started_at": started_at,
             "error": error,
-            "lane": if running { json!(lane) } else { settings["lane"].clone() },
+            "lane": if running { json!(lane) } else { json!(mine.lane) },
             "language": language,
             "backend": if running && !backend.is_null() { backend } else { Value::Null },
             "session": session.as_ref().map_or(Value::Null, |s| s.health()),
-            "audio": session.as_ref().map_or_else(|| self.cap().map_or_else(|| json!({}), |c| c.0.idle_audio()), |s| s.audio()),
+            "audio": session.as_ref().map_or_else(|| self.shared.cap().map_or_else(|| json!({}), |c| c.0.idle_audio()), |s| s.audio()),
             "billed": self.billed(),
             "main_billed": self.main_billed(),
             "partial": partial,
         })
     }
 
-    /// What the admin page shows: the settings, the status, the newest lines, and what to pick from.
-    pub fn snapshot(&self) -> Value {
-        self.snapshot_since(None)
-    }
-
-    /// [`Service::snapshot`], and with `since` (`(id, epoch the client last saw)`) its `lines` are what that client missed instead of the newest 50, with a
-    /// `catchup` block: `{since, lost, reset}`.
-    pub fn snapshot_since(&self, since: Option<(u64, Option<&str>)>) -> Value {
-        let env = self.cap().map_or_else(
-            || json!({"lanes": [], "max_lane": crate::settings::MAX_LANES, "bus_running": false, "backends": [], "main_backend": "scribe", "source_language": relay_core::languages::SOURCE.name}),
-            |c| c.0.environment(),
-        );
-        let languages: Vec<Value> = relay_core::languages::SOURCES.iter().map(|n| json!({"id": n, "label": relay_core::languages::SOURCE.label})).collect();
-        let (lines, catchup) = match since {
-            Some((id, epoch)) => {
-                let c = self.since(id, epoch);
-                (c.lines, json!({"since": id, "lost": c.lost, "reset": c.reset}))
-            }
-            None => (self.recent(50), Value::Null),
-        };
-        json!({
-            "settings": self.settings(),
-            "status": self.status(),
-            "lines": lines,
-            "catchup": catchup,
-            "epoch": self.epoch(),
-            "last_seq": self.last_seq(),
-            "lanes": env["lanes"],
-            "max_lane": env["max_lane"],
-            "bus_running": env["bus_running"],
-            "backends": env["backends"],
-            "main_backend": env["main_backend"],
-            "languages": languages,
-            "source_language": env["source_language"],
-        })
+    /// What the page shows of one lane: what it is set to, its status and its newest lines.
+    pub fn view(&self) -> Value {
+        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq()})
     }
 
     pub fn health(&self) -> Health {
@@ -478,9 +489,9 @@ impl Service {
         }
     }
 
-    /// The connection test (`Module.test`): ready, or why not.
+    /// The connection test for this lane: ready, or why not.
     pub fn test(&self) -> Value {
-        let Some(cap) = self.cap() else { return json!({"ok": false, "detail": start_message("no_loop").unwrap_or_default()}) };
+        let Some(cap) = self.shared.cap() else { return json!({"ok": false, "detail": start_message("no_loop").unwrap_or_default()}) };
         match self.plan(&cap) {
             Err(e) => json!({"ok": false, "detail": e.message}),
             Ok((lane, planned, _)) => {
@@ -488,5 +499,349 @@ impl Service {
                 json!({"ok": true, "detail": format!("Ready: lane {lane} through {}.{warning}", planned["label"].as_str().unwrap_or(""))})
             }
         }
+    }
+}
+
+/// Why a change of settings did not happen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChangeRefused {
+    /// The settings could not be written.
+    NotSaved,
+    /// A lane that is running could not run on its new settings: nothing was saved, and what was running still is.
+    Lane(Refused),
+}
+
+/// All the lanes.
+pub struct Service {
+    shared: Arc<Shared>,
+    lanes: Mutex<Vec<Arc<Lane>>>,
+}
+
+fn rank(s: HealthState) -> u8 {
+    match s {
+        HealthState::Error => 3,
+        HealthState::Warn => 2,
+        HealthState::Ok => 1,
+        HealthState::Idle => 0,
+    }
+}
+
+fn by_ts(a: &Value, b: &Value) -> Cmp {
+    a["ts"].as_f64().partial_cmp(&b["ts"].as_f64()).unwrap_or(Cmp::Equal)
+}
+
+impl Service {
+    pub fn new(host: Host) -> Arc<Self> {
+        let epoch = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()));
+        let shared = Arc::new(Shared {
+            host,
+            epoch,
+            listeners: Mutex::new(Vec::new()),
+            next_listener: AtomicU64::new(1),
+            next_gen: AtomicU64::new(1),
+            bound: AtomicBool::new(false),
+            peers: Mutex::new(Vec::new()),
+            gate: tokio::sync::Mutex::new(()),
+            retired: Mutex::new((0.0, 0.0)),
+        });
+        Arc::new(Self { shared, lanes: Mutex::new(Vec::new()) })
+    }
+
+    fn cap(&self) -> Option<Arc<TranscriptionCap>> {
+        self.shared.cap()
+    }
+
+    /// The settings as they are now, cleaned: `{"lanes": [...]}`.
+    pub fn settings(&self) -> Value {
+        settings::clean_settings(&self.shared.host.settings(KEY).unwrap_or_default())
+    }
+
+    /// The lanes as saved now.
+    pub fn entries(&self) -> Vec<LaneSettings> {
+        self.shared.entries()
+    }
+
+    /// Every lane in the settings, in their order, made if it is new.
+    pub fn lanes(&self) -> Vec<Arc<Lane>> {
+        let entries = self.shared.entries();
+        let mut have = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        for e in &entries {
+            if !have.iter().any(|l| l.id == e.id) {
+                let lane = Arc::new(Lane { id: e.id.clone(), shared: Arc::clone(&self.shared), state: Mutex::new(State::new()), op: tokio::sync::Mutex::new(()) });
+                self.shared.peers.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&lane));
+                have.push(lane);
+            }
+        }
+        entries.iter().filter_map(|e| have.iter().find(|l| l.id == e.id).cloned()).collect()
+    }
+
+    pub fn lane(&self, id: &str) -> Option<Arc<Lane>> {
+        self.lanes().into_iter().find(|l| l.id == id)
+    }
+
+    /// The first lane: the one an older, one-lane page and config mean.
+    pub fn first(&self) -> Arc<Lane> {
+        // `settings::lanes` never answers with none, so there is always a first.
+        self.lanes().swap_remove(0)
+    }
+
+    /// Stop and forget the lanes that are no longer in the settings, keeping what they were billed.
+    pub async fn reap(&self) {
+        let keep: Vec<String> = self.shared.entries().into_iter().map(|e| e.id).collect();
+        let gone: Vec<Arc<Lane>> = {
+            let mut have = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+            let (stay, gone): (Vec<_>, Vec<_>) = have.drain(..).partition(|l| keep.contains(&l.id));
+            *have = stay;
+            gone
+        };
+        for lane in gone {
+            lane.stop().await;
+            let billed = lane.billed();
+            let mut r = self.shared.retired.lock().unwrap_or_else(PoisonError::into_inner);
+            r.0 += billed["audio_s"].as_f64().unwrap_or(0.0);
+            r.1 += billed["cost_usd"].as_f64().unwrap_or(0.0);
+            drop(r);
+            self.shared.peers.lock().unwrap_or_else(PoisonError::into_inner).retain(|w| w.upgrade().is_some_and(|l| l.id != lane.id));
+        }
+    }
+
+    // -- module life ----------------------------------------------------------------------------------------------
+    /// Offer what a later screen needs to show the text: the newest lines, and a way to hear each new one.
+    pub fn provide(self: &Arc<Self>) {
+        let (recent, listen) = (Arc::clone(self), Arc::clone(self));
+        self.shared.host.provide(
+            KEY,
+            TALKBACK_LINES,
+            Arc::new(TalkbackLines { recent: Box::new(move |limit| recent.recent(limit)), subscribe: Box::new(move |ear| listen.subscribe(ear)) }),
+        );
+    }
+
+    /// Save a config from before #842 as the lane list it is now, so its old keys are really gone. Reading it already gives the same lanes; this makes the
+    /// file say so. A config that is already current is left alone.
+    pub fn migrate(&self) {
+        let host = &self.shared.host;
+        let Some(raw) = host.settings(KEY) else { return };
+        if !settings::is_current(&raw) && host.replace_settings(KEY, &settings::clean_settings(&raw)).is_err() {
+            tracing::error!("talkback: the settings could not be saved in their new shape");
+        }
+    }
+
+    pub fn bind(&self) {
+        self.migrate();
+        self.shared.bound.store(true, Ordering::SeqCst);
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.stop_all().await;
+        self.shared.bound.store(false, Ordering::SeqCst);
+    }
+
+    // -- listeners ------------------------------------------------------------------------------------------------
+    /// Call `ear` for every talkback event of every lane. Returns the way out.
+    pub fn subscribe(self: &Arc<Self>, ear: Ear) -> Box<dyn FnOnce() + Send> {
+        let id = self.shared.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.shared.listeners.lock().unwrap_or_else(PoisonError::into_inner).push((id, Arc::from(ear)));
+        let me = Arc::downgrade(&self.shared);
+        Box::new(move || {
+            if let Some(s) = me.upgrade() {
+                s.listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(i, _)| *i != id);
+            }
+        })
+    }
+
+    /// The newest `limit` lines of all lanes together, oldest first by the time they were said.
+    pub fn recent(&self, limit: usize) -> Vec<Value> {
+        let mut all: Vec<Value> = self.lanes().iter().flat_map(|l| l.recent(limit)).collect();
+        all.sort_by(by_ts);
+        let n = limit.max(1);
+        all.split_off(all.len().saturating_sub(n))
+    }
+
+    /// Names this run of the server; see [`Catchup`] and the contract in `docs/rust-server.md`.
+    pub fn epoch(&self) -> String {
+        self.shared.epoch.clone()
+    }
+
+    // -- control --------------------------------------------------------------------------------------------------
+    /// Whether any lane is listening.
+    pub fn running(&self) -> bool {
+        self.lanes().iter().any(|l| l.running())
+    }
+
+    /// Start every lane that is not already listening. A refusal on one lane does not stop the others; each answer is the lane's own.
+    pub async fn start_all(self: &Arc<Self>) -> Vec<(String, Result<Value, Refused>)> {
+        let mut out = Vec::new();
+        for lane in self.lanes() {
+            let done = if lane.running() { Ok(lane.status()) } else { lane.start().await };
+            out.push((lane.id.clone(), done));
+        }
+        out
+    }
+
+    pub async fn stop_all(&self) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        for lane in self.lanes() {
+            out.push((lane.id.clone(), lane.stop().await));
+        }
+        out
+    }
+
+    /// Restart every lane that is listening, each on its own: one that cannot run on its settings keeps running as it was.
+    pub async fn restart_all(self: &Arc<Self>) -> Vec<(String, Result<Value, Refused>)> {
+        let mut out = Vec::new();
+        for lane in self.lanes().into_iter().filter(|l| l.running()) {
+            out.push((lane.id.clone(), lane.restart().await));
+        }
+        out
+    }
+
+    /// Save `new` as the settings and bring what is running in line with it. A lane that is listening and whose bus lane, backend or language changed is
+    /// restarted (the new session opens before the old one closes); lanes that were taken out are stopped. If a lane cannot run on its new settings the old
+    /// settings are put back, the lanes already restarted go back to them, and nothing that was running has stopped.
+    pub async fn change_settings(self: &Arc<Self>, new: &[LaneSettings]) -> Result<(), ChangeRefused> {
+        let host = &self.shared.host;
+        let before = host.settings(KEY);
+        let old = self.shared.entries();
+        let value = json!({"lanes": new.iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
+        if host.replace_settings(KEY, &value).is_err() {
+            return Err(ChangeRefused::NotSaved);
+        }
+        let mut restarted: Vec<Arc<Lane>> = Vec::new();
+        for lane in self.lanes() {
+            let (was, is) = (old.iter().find(|o| o.id == lane.id), lane.entry());
+            let changed = was.is_some_and(|w| (w.lane, &w.backend, &w.source_language) != (is.lane, &is.backend, &is.source_language));
+            if !changed || !lane.running() {
+                continue;
+            }
+            match lane.restart().await {
+                Ok(_) => restarted.push(lane),
+                Err(refused) => {
+                    if host.replace_settings(KEY, &before.unwrap_or_else(|| json!({}))).is_err() {
+                        tracing::error!("talkback: the settings that could not run could not be put back");
+                    }
+                    for done in restarted {
+                        if done.restart().await.is_err() {
+                            tracing::error!("talkback: a lane could not go back to its old settings");
+                        }
+                    }
+                    return Err(ChangeRefused::Lane(refused));
+                }
+            }
+        }
+        self.reap().await;
+        Ok(())
+    }
+
+    // -- status ---------------------------------------------------------------------------------------------------
+    /// The first lane's status: what a one-lane page read.
+    pub fn status(&self) -> Value {
+        self.first().status()
+    }
+
+    /// All the lanes together: how many there are and how many listen, and what they have been billed, retired lanes included.
+    pub fn totals(&self) -> Value {
+        let lanes = self.lanes();
+        let (retired_audio, retired_cost) = *self.shared.retired.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut audio, mut cost, mut any_cost) = (retired_audio, retired_cost, retired_cost != 0.0);
+        for l in &lanes {
+            let b = l.billed();
+            audio += b["audio_s"].as_f64().unwrap_or(0.0);
+            if let Some(c) = b["cost_usd"].as_f64() {
+                cost += c;
+                any_cost = true;
+            }
+        }
+        json!({
+            "lanes": lanes.len(),
+            "running": lanes.iter().filter(|l| l.running()).count(),
+            "audio_s": round(audio, 1),
+            "cost_usd": if any_cost { json!(round(cost, 4)) } else { Value::Null },
+        })
+    }
+
+    /// What adding a lane would cost, shown before the operator adds one: how many may listen at once and what an hour of speech on the captions' backend
+    /// costs (`null` when it has no price or cannot run yet). Silence is not sent, so a quiet lane costs nothing.
+    pub fn limits(&self) -> Value {
+        let cap = self.cap();
+        let price = cap.as_ref().and_then(|c| c.0.plan("", "").ok()).and_then(|p| p["price_per_hour"].as_f64());
+        json!({
+            "max_lanes": MAX_TALK_LANES,
+            "max_sessions": cap.as_ref().map_or(0, |c| c.0.max_sessions()),
+            "running": self.lanes().iter().filter(|l| l.running()).count(),
+            "cost_per_hour": price,
+        })
+    }
+
+    /// What the admin page shows: the settings, the status, the newest lines, and what to pick from.
+    pub fn snapshot(&self) -> Value {
+        self.snapshot_since(None, None)
+    }
+
+    /// [`Service::snapshot`] for older, one-lane readers, and for a page of lanes (`talk_lanes`). The top level keeps the first lane's (or the lane
+    /// `lane_id` names) `settings`, `status`, `lines`, `catchup` and `last_seq`; with `since` (`(id, epoch the client last saw)`) its `lines` are what that
+    /// client missed instead of the newest 50, with a `catchup` block: `{since, lost, reset}`. Ids count within a lane.
+    pub fn snapshot_since(&self, since: Option<(u64, Option<&str>)>, lane_id: Option<&str>) -> Value {
+        let all = self.lanes();
+        let picked = lane_id.and_then(|id| all.iter().find(|l| l.id == id)).unwrap_or(&all[0]);
+        let env = self.cap().map_or_else(
+            || json!({"lanes": [], "max_lane": settings::MAX_LANES, "bus_running": false, "backends": [], "main_backend": "scribe", "source_language": relay_core::languages::SOURCE.name}),
+            |c| c.0.environment(),
+        );
+        let languages: Vec<Value> = relay_core::languages::SOURCES.iter().map(|n| json!({"id": n, "label": relay_core::languages::SOURCE.label})).collect();
+        let (lines, catchup) = match since {
+            Some((id, epoch)) => {
+                let c = picked.since(id, epoch);
+                (c.lines, json!({"since": id, "lost": c.lost, "reset": c.reset}))
+            }
+            None => (picked.recent(50), Value::Null),
+        };
+        json!({
+            "settings": picked.settings(),
+            "status": picked.status(),
+            "lines": lines,
+            "catchup": catchup,
+            "epoch": self.epoch(),
+            "last_seq": picked.last_seq(),
+            "lanes": env["lanes"],
+            "max_lane": env["max_lane"],
+            "bus_running": env["bus_running"],
+            "backends": env["backends"],
+            "main_backend": env["main_backend"],
+            "languages": languages,
+            "source_language": env["source_language"],
+            "talk_lanes": all.iter().map(|l| l.view()).collect::<Vec<_>>(),
+            "totals": self.totals(),
+            "limits": self.limits(),
+            "now": now(),
+        })
+    }
+
+    /// The worst of the lanes: a failed lane is shown even when another listens. With more than one lane the sentence names the lane it is about.
+    pub fn health(&self) -> Health {
+        let lanes = self.lanes();
+        let mut worst: Option<(String, Health)> = None;
+        for l in &lanes {
+            let h = l.health();
+            if worst.as_ref().is_none_or(|(_, w)| rank(h.state) > rank(w.state)) {
+                worst = Some((l.name(), h));
+            }
+        }
+        match worst {
+            Some((name, h)) if lanes.len() > 1 && h.state != HealthState::Idle => Health::owned(h.state, format!("{name}: {}", h.detail)),
+            Some((_, h)) => h,
+            None => Health::idle(),
+        }
+    }
+
+    /// The connection test (`Module.test`): ready, or why not, for every lane.
+    pub fn test(&self) -> Value {
+        let lanes = self.lanes();
+        if lanes.len() == 1 {
+            return lanes[0].test();
+        }
+        let tests: Vec<(String, Value)> = lanes.iter().map(|l| (l.name(), l.test())).collect();
+        let ok = tests.iter().all(|(_, t)| t["ok"].as_bool().unwrap_or(false));
+        let detail: Vec<String> = tests.iter().map(|(n, t)| format!("{n}: {}", t["detail"].as_str().unwrap_or(""))).collect();
+        json!({"ok": ok, "detail": detail.join(" ")})
     }
 }
