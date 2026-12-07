@@ -1,44 +1,26 @@
 {# The Talkback admin page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">Talkback <span class="sumstate" id="tbSum"></span></h2>
-    <p class="sub">Transcribe the crew's talkback mic on a session of its own. It starts and stops apart from the
-      captions, and its text never reaches the caption feeds, recordings or exports. Silence is not sent, so a quiet
+    <p class="sub">Transcribe the crew's talkback mics, each lane on a session of its own: production, audio, camera. A lane
+      has its own audio input, transcript and cost, and starts, stops and fails apart from the others and from the
+      captions. Its text never reaches the caption feeds, recordings or exports. Silence is not sent, so a quiet
       channel costs nothing. The caption word blocklist is not applied here: this is private crew talk, and the crew
       sees exactly what was said.</p>
 
     <section>
-      <h3>Settings</h3>
-      <div class="row">
-        <div class="field">
-          <label for="tbLane">Audio bus lane</label>
-          <select id="tbLane"></select>
-        </div>
-        <div class="field">
-          <label for="tbBackend">Transcription backend</label>
-          <select id="tbBackend"></select>
-        </div>
-        <div class="field">
-          <label for="tbLanguage">Language spoken</label>
-          <select id="tbLanguage"></select>
-        </div>
-      </div>
-      <div class="ctl"><button type="button" class="primary" id="tbSave">Save</button></div>
-      <div class="note" id="tbBusNote"></div>
-    </section>
-
-    <section>
-      <h3>Session</h3>
+      <h3>Lanes</h3>
+      <div id="tbLanes"></div>
       <div class="ctl">
-        <button type="button" class="primary" id="tbStart">Start</button>
-        <button type="button" id="tbStop">Stop</button>
-        <button type="button" id="tbRestart">Restart</button>
+        <button type="button" id="tbAdd">Add a lane</button>
+        <button type="button" class="primary" id="tbSave">Save</button>
+        <button type="button" id="tbStartAll">Start all</button>
+        <button type="button" id="tbStopAll">Stop all</button>
       </div>
-      <div class="note" id="tbStatus"></div>
-      <div class="note" id="tbBilled"></div>
+      <div class="note" id="tbLimits"></div>
+      <div class="note" id="tbBusNote"></div>
+      <div class="note err" id="tbErr" hidden></div>
     </section>
-    <div class="note err" id="tbErr" hidden></div>
 
     <section>
-      <h3>What was said</h3>
-      <div class="note" id="tbPartial"></div>
-      <ul id="tbLines"></ul>
+      <h3>Cost</h3>
+      <div class="note" id="tbBilled"></div>
     </section>

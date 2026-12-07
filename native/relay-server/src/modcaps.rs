@@ -498,7 +498,7 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
 
     fn plan(&self, backend: &str, _language: &str) -> Result<Value, relay_core::caps::SessionRefused> {
         let (_, b, warning, _) = self.checked(backend)?;
-        Ok(serde_json::json!({"label": b.label, "warning": warning}))
+        Ok(serde_json::json!({"label": b.label, "warning": warning, "price_per_hour": b.price_per_hour}))
     }
 
     fn idle_audio(&self) -> Value {

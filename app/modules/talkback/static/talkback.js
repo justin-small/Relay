@@ -1,4 +1,4 @@
-/* The Talkback admin page (#93): choose the lane, backend and language, run the session, and read what it heard.
+/* The Talkback admin page (#93, lanes in #842): each lane has its own audio input, backend and language, its own session, meter, state and transcript.
    Loaded by admin.html only while the module is on. */
 (function () {
   const R = window.RelayAdmin;
@@ -7,73 +7,223 @@
   const can = relayUI.can;
   const el = relayUI.el;
   const send = relayUI.api;
+  const BASE = '/api/admin/talkback';
   function showError(text) { $('tbErr').textContent = text || ''; $('tbErr').hidden = !text; }
 
   function minutes(s) { return (s / 60).toFixed(1) + ' min'; }
   function billed(b) { return minutes(b.audio_s) + (b.cost_usd == null ? '' : ' ($' + b.cost_usd.toFixed(2) + ')'); }
+  function clock(s) {
+    s = Math.max(0, Math.floor(s));
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+    const two = function (n) { return (n < 10 ? '0' : '') + n; };
+    return (h ? h + ':' + two(m) : m) + ':' + two(r);
+  }
   function fill(select, rows, value) {
     select.replaceChildren.apply(select, rows.map(function (r) { return el('option', { value: r[0], text: r[1] }); }));
     select.value = value;
   }
+  function pct(db) { return Math.max(0, Math.min(100, (db + 60) / 60 * 100)); }
 
-  let editing = false;
-  function draw(s) {
-    const st = s.status, me = s.settings;
-    if (!editing) {
-      const lanes = s.lanes.map(function (l) { return [String(l.lane), 'Lane ' + l.lane + (l.name ? ': ' + l.name : '')]; });
-      if (me.lane && !s.lanes.some(function (l) { return l.lane === me.lane; })) lanes.push([String(me.lane), 'Lane ' + me.lane]);
-      fill($('tbLane'), [['0', 'Choose a lane']].concat(lanes), String(me.lane));
-      fill($('tbBackend'), [['', 'Same as the captions']].concat(s.backends.map(function (b) {
+  let state = null;     // the last answer from the server
+  let draft = [];       // the lanes as the page shows them: what the server has, until the operator changes something
+  let editing = false;  // the operator has changed a field that is not saved yet
+  let skew = 0;         // the server's clock less ours, so a running time is the server's
+  const cards = {};     // lane id -> the elements of its card that the live state updates
+
+  function fromServer(s) { return s.talk_lanes.map(function (l) { return Object.assign({}, l.settings); }); }
+  function laneOf(id) { return state && state.talk_lanes.filter(function (l) { return l.id === id; })[0]; }
+
+  // ---- one lane's card: the settings are drawn once and kept while the operator edits; the live parts are updated in place
+  function card(d) {
+    const c = { id: d.id };
+    const name = el('input', { type: 'text', maxLength: 40, value: d.name });
+    name.onchange = function () { d.name = name.value.trim() || d.name; edit(); };
+    const bus = el('select'); const backend = el('select'); const language = el('select');
+    bus.onchange = function () { d.lane = +bus.value; edit(); };
+    backend.onchange = function () { d.backend = backend.value; edit(); };
+    language.onchange = function () { d.source_language = language.value; edit(); };
+    c.bus = bus; c.backend = backend; c.language = language; c.name = name;
+    const tell = function (what) { return function () { act(d.id, what); }; };
+    c.start = el('button', { type: 'button', text: 'Start' }); c.start.onclick = tell('start');
+    c.stop = el('button', { type: 'button', text: 'Stop' }); c.stop.onclick = tell('stop');
+    c.restart = el('button', { type: 'button', text: 'Restart' }); c.restart.onclick = tell('restart');
+    c.remove = el('button', { type: 'button', text: 'Remove' });
+    c.remove.onclick = async function () {
+      if (!(await relayUI.confirm('Remove the lane "' + d.name + '"? It stops listening, and its text is no longer kept.', { danger: true }))) return;
+      draft = draft.filter(function (x) { return x.id !== d.id; }); edit(); drawLanes();
+    };
+    c.shared = el('input', { type: 'checkbox' });
+    c.shared.onchange = function () { d.shared_ok = c.shared.checked; edit(); };
+    c.sharedRow = el('label', { text: ' May share its audio bus lane with another talkback lane' });
+    c.sharedRow.prepend(c.shared);
+    c.pill = el('span', 'spill'); c.pillText = el('span'); c.dot = el('i', 'dot'); c.pill.appendChild(c.dot); c.pill.appendChild(c.pillText);
+    c.time = el('span', 'muted');
+    c.meterBar = el('i'); c.meter = el('div', 'meter'); c.meter.appendChild(c.meterBar);
+    c.status = el('div', 'note'); c.partial = el('div', 'note'); c.cost = el('div', 'note');
+    c.lines = el('ul');
+
+    const row = el('div', 'row');
+    [['Name', name], ['Audio bus lane', bus], ['Transcription backend', backend], ['Language spoken', language]].forEach(function (f) {
+      const field = el('div', 'field'); field.appendChild(el('label', { text: f[0] })); field.appendChild(f[1]); row.appendChild(field);
+    });
+    const head = el('div', 'ctl'); head.appendChild(el('h4', { text: d.name })); head.appendChild(c.pill); head.appendChild(c.time);
+    c.title = head.firstChild;
+    const buttons = el('div', 'ctl');
+    [c.start, c.stop, c.restart, c.remove].forEach(function (b) { buttons.appendChild(b); });
+    c.root = el('div', 'lrow stack');
+    [head, c.meter, row, c.sharedRow, buttons, c.status, c.partial, c.cost, c.lines].forEach(function (x) { c.root.appendChild(x); });
+    return c;
+  }
+
+  function drawLanes() {
+    const host = $('tbLanes');
+    host.replaceChildren();
+    Object.keys(cards).forEach(function (k) { delete cards[k]; });
+    draft.forEach(function (d) { const c = card(d); cards[d.id] = c; host.appendChild(c.root); });
+    fields();
+    if (state) live(state);
+  }
+
+  // the options of each select and the values the operator has chosen
+  function fields() {
+    if (!state) return;
+    draft.forEach(function (d) {
+      const c = cards[d.id];
+      const buses = state.lanes.map(function (l) { return [String(l.lane), 'Lane ' + l.lane + (l.name ? ': ' + l.name : '')]; });
+      if (d.lane && !state.lanes.some(function (l) { return l.lane === d.lane; })) buses.push([String(d.lane), 'Lane ' + d.lane]);
+      fill(c.bus, [['0', 'Choose a lane']].concat(buses), String(d.lane));
+      fill(c.backend, [['', 'Same as the captions']].concat(state.backends.map(function (b) {
         return [b.id, b.label + (b.available ? '' : ' (no key set)')];
-      })), me.backend);
-      fill($('tbLanguage'), [['', 'Same as the captions']].concat(s.languages.map(function (l) { return [l.id, l.label]; })),
-        me.source_language);
+      })), d.backend);
+      fill(c.language, [['', 'Same as the captions']].concat(state.languages.map(function (l) { return [l.id, l.label]; })), d.source_language);
+      c.shared.checked = !!d.shared_ok;
+      c.name.value = d.name;
+      ['bus', 'backend', 'language', 'name', 'shared', 'remove'].forEach(function (k) { c[k].disabled = !can('talkback.manage'); });
+    });
+  }
+
+  function edit() { editing = true; live(state); }
+
+  // ---- what changes while it runs: state, running time, meter, text
+  function live(s) {
+    if (!s) return;
+    const n = s.talk_lanes.filter(function (l) { return l.status.running; }).length;
+    const failed = s.talk_lanes.some(function (l) { return l.status.error; });
+    $('tbSum').textContent = failed ? 'problem' : (n ? 'listening on ' + n + ' of ' + s.talk_lanes.length : 'stopped');
+    $('tbBusNote').textContent = s.bus_running ? '' : 'The audio bus is off. Switch it on and patch the talkback mics to lanes.';
+    $('tbBilled').textContent = 'Talkback has streamed ' + billed(s.totals) + ' on ' + s.totals.lanes + (s.totals.lanes === 1 ? ' lane' : ' lanes')
+      + '. The caption feed has streamed ' + billed(s.talk_lanes[0].status.main_billed) + '.';
+    const lim = s.limits;
+    $('tbLimits').textContent = 'Up to ' + lim.max_sessions + ' lanes may listen at once (' + lim.running + ' now). Each lane that listens is billed for the audio it hears'
+      + (lim.cost_per_hour == null ? '.' : ', about $' + lim.cost_per_hour.toFixed(2) + ' an hour of speech on the captions\' backend.');
+    s.talk_lanes.forEach(function (l) {
+      const c = cards[l.id];
+      if (!c) return;
+      const st = l.status, audio = st.audio || {};
+      c.title.textContent = (draft.filter(function (d) { return d.id === l.id; })[0] || l.settings).name;
+      const bad = !!st.error || (st.session && st.session.state === 'error');
+      c.pillText.textContent = bad ? 'problem' : (st.running ? 'listening' : 'stopped');
+      c.pill.className = 'spill' + (bad ? ' err' : (st.running ? ' on' : ' idle'));
+      c.dot.className = 'dot' + (bad ? ' err' : (st.running ? ' ok' : ''));
+      c.time.textContent = st.running && st.started_at ? clock(Date.now() / 1000 + skew - st.started_at) : '';
+      c.time.dataset.since = st.running && st.started_at ? st.started_at : '';
+      c.meterBar.style.width = st.running ? pct(typeof audio.rms_dbfs === 'number' ? audio.rms_dbfs : -60) + '%' : '0%';
+      c.status.textContent = st.error || (st.running
+        ? 'Listening on lane ' + st.lane + ' through ' + (st.backend ? st.backend.label : '') + '.'
+          + (st.backend && st.backend.warning ? ' ' + st.backend.warning : '')
+        : 'Stopped.');
+      c.cost.textContent = 'Streamed ' + billed(st.billed) + '.';
+      c.partial.textContent = st.partial || '';
+      c.lines.replaceChildren.apply(c.lines, l.lines.slice().reverse().map(function (x) {
+        return el('li', { text: new Date(x.ts * 1000).toLocaleTimeString() + '  ' + x.text });
+      }));
+      const control = can('talkback.control');
+      c.start.disabled = !control || st.running; c.stop.disabled = !control || !st.running; c.restart.disabled = !control || !st.running;
+      const shared = draft.some(function (d) { return d.id !== l.id && d.lane && d.lane === (draft.filter(function (x) { return x.id === l.id; })[0] || {}).lane; });
+      c.sharedRow.hidden = !shared;
+    });
+    const full = draft.length >= lim.max_lanes;
+    $('tbAdd').disabled = !can('talkback.manage') || full;
+    $('tbSave').disabled = !can('talkback.manage') || !editing;
+    $('tbStartAll').disabled = !can('talkback.control') || !n && !draft.length;
+    $('tbStopAll').disabled = !can('talkback.control') || !n;
+  }
+
+  function take(s) {
+    state = s;
+    skew = s.now - Date.now() / 1000;
+    const ids = s.talk_lanes.map(function (l) { return l.id; }).join();
+    if (!editing) {
+      const had = draft.map(function (d) { return d.id; }).join();
+      draft = fromServer(s);
+      if (had !== ids || Object.keys(cards).length !== draft.length) { drawLanes(); return; }
+      fields();
     }
-    $('tbSum').textContent = st.error ? 'problem' : (st.running ? 'listening' : 'stopped');
-    $('tbStatus').textContent = st.error || (st.running
-      ? 'Listening on lane ' + st.lane + ' through ' + (st.backend ? st.backend.label : '') + '.'
-        + (st.backend && st.backend.warning ? ' ' + st.backend.warning : '')
-      : 'Stopped.');
-    $('tbBusNote').textContent = s.bus_running ? '' : 'The audio bus is off. Switch it on and patch the talkback mic to a lane.';
-    $('tbBilled').textContent = 'Talkback has streamed ' + billed(st.billed) + '. The caption feed has streamed '
-      + billed(st.main_billed) + '.';
-    $('tbPartial').textContent = st.partial || '';
-    $('tbLines').replaceChildren.apply($('tbLines'), s.lines.slice().reverse().map(function (l) {
-      return el('li', { text: new Date(l.ts * 1000).toLocaleTimeString() + '  ' + l.text });
-    }));
-    $('tbStart').disabled = !can('talkback.control') || st.running;
-    $('tbStop').disabled = !can('talkback.control') || !st.running;
-    $('tbRestart').disabled = !can('talkback.control') || !st.running;
-    ['tbLane', 'tbBackend', 'tbLanguage', 'tbSave'].forEach(function (id) { $(id).disabled = !can('talkback.manage'); });
+    live(s);
   }
 
   let last = '';
   async function refresh() {
     try {
-      const s = await send('GET', '/api/admin/talkback');
+      const s = await send('GET', BASE);
       const sig = JSON.stringify(s);
-      if (sig !== last) { last = sig; draw(s); }
+      if (sig !== last) { last = sig; take(s); }
     } catch (e) { /* the page keeps what it shows */ }
   }
-  ['tbLane', 'tbBackend', 'tbLanguage'].forEach(function (id) { $(id).onchange = function () { editing = true; }; });
-  $('tbSave').onclick = async function () {
+  function got(s) { last = JSON.stringify(s); take(s); }
+
+  async function act(id, what) {
     showError('');
-    try {
-      editing = false;
-      const s = await send('PUT', '/api/admin/talkback/settings', {
-        lane: +$('tbLane').value, backend: $('tbBackend').value, source_language: $('tbLanguage').value });
-      last = JSON.stringify(s); draw(s);
-    } catch (e) { showError(e.message); }
-  };
-  ['start', 'stop', 'restart'].forEach(function (action) {
-    $('tb' + action[0].toUpperCase() + action.slice(1)).onclick = async function () {
+    try { got(await send('POST', BASE + '/lanes/' + encodeURIComponent(id) + '/' + what)); } catch (e) { showError(e.message); }
+  }
+  ['start', 'stop'].forEach(function (what) {
+    $('tb' + what[0].toUpperCase() + what.slice(1) + 'All').onclick = async function () {
       showError('');
-      try {
-        const s = await send('POST', '/api/admin/talkback/' + action);
-        last = JSON.stringify(s); draw(s);
-      } catch (e) { showError(e.message); }
+      try { got(await send('POST', BASE + '/' + what)); } catch (e) { showError(e.message); }
     };
   });
+
+  $('tbAdd').onclick = async function () {
+    const lim = state.limits;
+    const cost = lim.cost_per_hour == null ? 'Its price is not known yet.' : 'It costs about $' + lim.cost_per_hour.toFixed(2) + ' an hour of speech on the captions\' backend; silence is free.';
+    if (!(await relayUI.confirm('Add a talkback lane? Up to ' + lim.max_sessions + ' lanes may listen at once, and ' + lim.running + ' ' + (lim.running === 1 ? 'is' : 'are') + ' now. ' + cost))) return;
+    const taken = draft.map(function (d) { return d.id; });
+    let n = draft.length + 1;
+    while (taken.indexOf('lane-' + n) >= 0) n += 1;
+    draft.push({ id: 'lane-' + n, name: 'Lane ' + (draft.length + 1), lane: 0, backend: '', source_language: '', shared_ok: false });
+    editing = true;
+    drawLanes();
+  };
+
+  async function save() {
+    showError('');
+    try {
+      got(await send('PUT', BASE + '/settings', { lanes: draft }));
+      editing = false;
+      take(state);
+    } catch (e) {
+      if (e.data && e.data.key === 'lane_shared') {
+        const names = e.data.shared.map(function (x) {
+          return 'lane ' + x.lane + ' (' + x.ids.map(function (id) { return (draft.filter(function (d) { return d.id === id; })[0] || { name: id }).name; }).join(' and ') + ')';
+        }).join(', ');
+        if (await relayUI.confirm('Two talkback lanes would listen to the same audio bus lane: ' + names + '. They hear the same sound and each is billed for it. Let them share it?')) {
+          e.data.shared.forEach(function (x) { x.ids.forEach(function (id) { draft.forEach(function (d) { if (d.id === id) d.shared_ok = true; }); }); });
+          fields();
+          return save();
+        }
+        return;
+      }
+      showError(e.message);
+    }
+  }
+  $('tbSave').onclick = save;
+
   refresh();
-  setInterval(function () { if (!document.hidden && !document.getElementById('page-talkback').hidden) refresh(); }, 2000);
+  setInterval(function () { if (!document.hidden && !document.getElementById('page-talkback').hidden) refresh(); }, 1000);
+  setInterval(function () {
+    Object.keys(cards).forEach(function (id) {
+      const t = cards[id].time;
+      if (t.dataset.since) t.textContent = clock(Date.now() / 1000 + skew - +t.dataset.since);
+    });
+  }, 1000);
 })();

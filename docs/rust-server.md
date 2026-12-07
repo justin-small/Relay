@@ -1232,6 +1232,28 @@ admin state and on every `line` event). `GET /api/admin/talkback?since=<id>&epoc
 - Without `epoch` only the "ahead of the newest" check is made, so a client should always send the one it last saw. Without `since` the answer is the newest 50 lines and `catchup` is `null`. A `since` that is not a whole number is a 400.
 - The state always has `epoch` and `last_seq` (the newest id said so far, 0 before the first), so a page learns both on its first load. #95's `Last-Event-ID` replay uses the same ids and epoch.
 
+**More than one lane (#842).** Talkback runs a list of lanes, for example production, audio and camera party lines. Each lane (`service.rs` `Lane`) has its own bus lane tap, transcription session, ring of text, status, health
+and billed seconds; `Service` holds them and the few things they share (the listeners, the epoch, the retired lanes' billing, and the two rules below). Each lane starts, stops, restarts and fails on its own, and a start that
+is refused on one lane does not stop the others.
+
+- **Settings** are `{"lanes": [{"id", "name", "lane", "backend", "source_language", "shared_ok"}]}` (`settings.rs`), one to eight lanes. An older config (`lane`, `backend`, `source_language`) loads as one lane with id `talkback`
+  and name "Talkback" and the same values, and `Service::bind` saves it back with `replace` so the old keys are really removed; loading again changes nothing (`properties.rs` holds this for any stored value). `id` never
+  changes, so renaming a lane keeps its transcript; a lane saved without a good id is given `lane-<n>`.
+- **Routes.** The five routes of the one-lane days answer as they did: `GET` and `PUT .../settings` read and change the **first** lane (a body with `lanes` is the whole list), and `POST .../start`, `.../stop`, `.../restart`
+  act on every lane (a refusal is the answer only when no lane could be started). `POST .../lanes/<id>/start|stop|restart` runs one lane (404 for an id that is not there); the same three permissions apply. The state keeps
+  `settings`, `status`, `lines`, `catchup` and `last_seq` for the first lane (or `?lane=<id>`, which also scopes `?since=`: ids count within a lane) and adds `talk_lanes` (each lane's `settings`, `status`, newest `lines` and
+  `last_seq`), `totals` (lanes, how many listen, combined seconds and cost) and `limits`. Old `lanes` in the state is still the bus's lanes to pick from.
+- **Lines and events** carry `lane_id` and `lane_name`; `talkback.lines` `recent` is all lanes by time (see `docs/modules.md`).
+- **Two lanes, one bus lane.** A settings change that puts two lanes on one bus lane is a 409 with `key: "lane_shared"` and the lanes involved unless every lane on it has `shared_ok: true` (the page asks the operator and sends it
+  again). A start is refused (`lane_taken`) when another lane that is listening has that bus lane and they have not both agreed, which also holds for a hand-edited `config.json`.
+- **The cap.** `Transcription::max_sessions` (core, default 4; the captions' own sessions are not counted) is how many Talkback sessions may listen at once. A start past it is refused (`too_many`); the state's `limits` has
+  `max_sessions`, how many listen now and `cost_per_hour` (the captions' backend, from `plan`'s `price_per_hour`), and the page shows them in the confirm before a lane is added. A restart is not a new session.
+- **Changing settings while lanes listen** restarts only the lanes whose bus lane, backend or language changed (the new session opens before the old closes); if one cannot run, the old settings are put back, the lanes already
+  moved go back, and nothing that was listening has stopped. A lane taken out is stopped and its billing stays in `totals`.
+
+Tests: `tests/talkback.rs` (two lanes with separate text, cost and health; a refused start; the cap; shared bus lanes; the routes; the one-lane migration), `tests/properties.rs` (any stored value loads to valid lanes and cleaning is
+idempotent) and, on a real bus and a scripted socket, `relay-server/tests/transcription.rs` (`two_lanes_are_two_sessions_each_on_its_own_tap_and_socket`).
+
 **The word blocklist and Talkback (#847): never applied to Talkback lines.** Talkback is private crew talk, and the crew must see what was said (a blocked word in a camera call is still information). The blocklist is
 the captions' (`relay-captions` `redact.rs`, on the hub's channels); Talkback's text never touches the hub, and the module cannot reach the list (it depends on `relay-core` only), so nothing filters the line path: every
 consumer of a line (`recent`, the `line` event and `talkback.lines` subscribers, the admin state's `lines`, a `since` catch-up) gets the same unfiltered text. The text is only trimmed and cut at 2000 characters. The

@@ -32,7 +32,7 @@ static N: AtomicUsize = AtomicUsize::new(0);
 struct Socket {
     bytes: Arc<AtomicUsize>,
     opened: Arc<AtomicUsize>,
-    say: Mutex<Option<mpsc::Sender<Incoming>>>,
+    say: Mutex<Vec<mpsc::Sender<Incoming>>>,
     urls: Mutex<Vec<String>>,
 }
 
@@ -43,7 +43,7 @@ impl Connect for Socket {
             self.urls.lock().unwrap().push(req.url.clone());
             let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(64);
             let (inc_tx, inc_rx) = mpsc::channel::<Incoming>(64);
-            *self.say.lock().unwrap() = Some(inc_tx);
+            self.say.lock().unwrap().push(inc_tx);
             let bytes = Arc::clone(&self.bytes);
             tokio::spawn(async move {
                 while let Some(o) = out_rx.recv().await {
@@ -213,7 +213,7 @@ async fn a_lane_tap_feeds_a_session_of_its_own() {
     assert!(session.health()["cost_usd"].as_f64().is_some(), "with a price, the cost");
 
     // what the service says arrives at the callbacks and nowhere else
-    let say = r.socket.say.lock().unwrap().clone().unwrap();
+    let say = r.socket.say.lock().unwrap().last().cloned().unwrap();
     say.send(Incoming::Text(json!({"type": "transcript-final", "text": "Camera two, tight on the pastor."}).to_string())).await.unwrap();
     assert!(until(4.0, || !lines.lock().unwrap().is_empty()).await, "a line is told");
     assert_eq!(lines.lock().unwrap().clone(), ["Camera two, tight on the pastor."]);
@@ -237,4 +237,38 @@ async fn a_backend_and_language_of_its_own_win() {
     assert!(until(4.0, || !r.socket.urls.lock().unwrap().is_empty()).await, "it connects");
     assert!(r.socket.urls.lock().unwrap()[0].starts_with("wss://api.openai.com/"), "{:?}", r.socket.urls.lock().unwrap());
     session.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_lanes_are_two_sessions_each_on_its_own_tap_and_socket() {
+    // Two Talkback lanes (#842) on two bus lanes: each opens a tap, a connection and a session of its own, hears only its own lane, and stopping one leaves the other.
+    let r = rig(json!({"vercel_api_key": "vk_1", "audio_bus": {"lanes": [{"lane": 3, "name": "Talkback"}, {"lane": 4, "name": "Room"}]}})).await;
+    r.bus.apply(&lanes_config()).await;
+    let (production, audio) = ((Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new()))), (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new()))));
+    let one = r.seam.open(request(3, "", "", &production.0, &production.1)).await.expect("the first lane opens");
+    assert!(until(4.0, || r.socket.say.lock().unwrap().len() == 1).await, "the first session connects");
+    let two = r.seam.open(request(4, "", "", &audio.0, &audio.1)).await.expect("the second lane opens on its own tap");
+    assert!(until(4.0, || r.socket.say.lock().unwrap().len() == 2).await, "each session connects: {:?}", r.socket.urls.lock().unwrap());
+    assert!(one.audio()["running"].as_bool().unwrap() && two.audio()["running"].as_bool().unwrap(), "two taps are running");
+
+    let fake = std::sync::Arc::clone(r.bus.fake().expect("a fake sound card"));
+    assert!(until(8.0, || { fake.advance(0.1); one.health()["audio_s"].as_f64().unwrap_or(0.0) > 0.0 && two.health()["audio_s"].as_f64().unwrap_or(0.0) > 0.0 }).await, "audio of both lanes is counted, each for its own session");
+
+    // what one socket says reaches only the lane it belongs to
+    let says = r.socket.say.lock().unwrap().clone();
+    says[0].send(Incoming::Text(json!({"type": "transcript-final", "text": "Camera two, tight."}).to_string())).await.unwrap();
+    says[1].send(Incoming::Text(json!({"type": "transcript-final", "text": "Mic five is hot."}).to_string())).await.unwrap();
+    assert!(until(4.0, || !production.0.lock().unwrap().is_empty() && !audio.0.lock().unwrap().is_empty()).await, "both lanes tell their line");
+    assert_eq!((production.0.lock().unwrap().clone(), audio.0.lock().unwrap().clone()), (vec!["Camera two, tight.".to_owned()], vec!["Mic five is hot.".to_owned()]), "each transcript is its own");
+
+    // stopping one closes its tap and leaves the other listening
+    one.stop().await;
+    assert!(!one.audio()["running"].as_bool().unwrap(), "the first tap is closed");
+    assert!(two.audio()["running"].as_bool().unwrap(), "the second is still open");
+    let before = two.health()["audio_s"].as_f64().unwrap();
+    assert!(until(8.0, || { fake.advance(0.1); two.health()["audio_s"].as_f64().unwrap() > before }).await, "and still hears");
+    says[1].send(Incoming::Text(json!({"type": "transcript-final", "text": "Still here."}).to_string())).await.unwrap();
+    assert!(until(4.0, || audio.0.lock().unwrap().len() == 2).await, "and still tells its text");
+    assert_eq!(production.0.lock().unwrap().len(), 1, "nothing more reaches the lane that stopped");
+    two.stop().await;
 }

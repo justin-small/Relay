@@ -844,7 +844,13 @@ pub trait Transcription: Send + Sync + 'static {
     fn main_billed(&self) -> Value;
     /// What a lane tap reports before one is opened: the keys of `Session::audio`, all at rest.
     fn idle_audio(&self) -> Value;
-    /// What a session would run on, `{"label", "warning"}` (`warning` is `null` when it is the backend that was chosen), or why it could not: no key saved.
+    /// How many sessions a module may have open at once (#842): each is a billed stream of audio, so the module refuses a start past this and shows the number
+    /// before an operator adds one. The captions' own sessions are not counted.
+    fn max_sessions(&self) -> usize {
+        4
+    }
+    /// What a session would run on, `{"label", "warning", "price_per_hour"}` (`warning` is `null` when it is the backend that was chosen; `price_per_hour` is
+    /// `null` when the backend has no price), or why it could not: no key saved.
     fn plan(&self, backend: &str, language: &str) -> Result<Value, SessionRefused>;
     /// Open the lane, connect a session and start it, or say why not. A session opens its own tap on the lane, so the captions' capture is untouched.
     fn open(&self, request: SessionRequest) -> BoxFuture<'_, Result<Arc<dyn Session>, SessionRefused>>;
@@ -867,14 +873,16 @@ pub trait Session: Send + Sync + 'static {
 }
 
 /// `Arc<TalkbackLines>` provided as `talkback.lines` while Talkback is on: its newest lines and a way to hear each new one (`modules.using("talkback.lines")`).
+/// Talkback can run several lanes (#842): every line and event says which one it came from (`lane_id`, `lane_name`), and ids (`seq`) count within a lane.
 pub const TALKBACK_LINES: &str = "talkback.lines";
 
 pub type Ear = Box<dyn Fn(&Value) + Send + Sync>;
 
 pub struct TalkbackLines {
-    /// The newest `limit` lines, `{"seq", "ts", "text"}` each, oldest first.
+    /// The newest `limit` lines of all lanes together, `{"seq", "ts", "text", "lane_id", "lane_name"}` each, oldest first by time.
     pub recent: Box<dyn Fn(usize) -> Vec<Value> + Send + Sync>,
-    /// Call `ear` with each event: `{"type": "delta", "text"}` while a line is open, `{"type": "line", "seq", "ts", "text"}` when it is done. Returns the way out.
+    /// Call `ear` with each event: `{"type": "delta", "text", "lane_id", "lane_name"}` while a line is open, `{"type": "line", "seq", "ts", "text", "lane_id",
+    /// "lane_name"}` when it is done. Returns the way out.
     pub subscribe: Box<dyn Fn(Ear) -> Box<dyn FnOnce() + Send> + Send + Sync>,
 }
 
