@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::service::{ChangeRefused, Refused, Service};
 use crate::settings::{self, MAX_TALK_LANES};
+use crate::speakers;
 use crate::web::object;
 
 #[derive(Clone)]
@@ -182,6 +183,63 @@ async fn lane_restart(State(c): State<Ctx>, Path(id): Path<String>, req: Request
     run(c, req, Some(id), "restart", "Restarted a talkback lane").await
 }
 
+/// What a speaker route that did not work answers: 404 for a lane or speaker that is not there, 400 for a merge of a speaker into itself.
+fn speaker_refused(r: speakers::Refused) -> Response {
+    match r {
+        speakers::Refused::Unknown => error(StatusCode::NOT_FOUND, "There is no such speaker.", None),
+        speakers::Refused::Same => error(StatusCode::BAD_REQUEST, "A speaker cannot be merged into itself.", None),
+    }
+}
+
+/// Name a speaker (`{"name": "Dana"}`; an empty name takes the name away). The lines already said take it, and viewers are told.
+async fn speaker_rename(State(c): State<Ctx>, Path((id, speaker)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+    if let Err(r) = lane.rename_speaker(&speaker, name) {
+        return speaker_refused(r);
+    }
+    c.host.note(&parts, "talkback.speaker", "Named a talkback speaker", &lane.name(), None).await;
+    Json(json!({"speakers": lane.speakers()})).into_response()
+}
+
+/// Merge speaker `speaker` into `{"into": "<speaker id>"}`: the backend heard one person as two.
+async fn speaker_merge(State(c): State<Ctx>, Path((id, speaker)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
+    let into = payload.get("into").and_then(Value::as_str).unwrap_or("");
+    if let Err(r) = lane.merge_speakers(&speaker, into) {
+        return speaker_refused(r);
+    }
+    c.host.note(&parts, "talkback.speaker", "Merged two talkback speakers", &lane.name(), None).await;
+    Json(json!({"speakers": lane.speakers()})).into_response()
+}
+
+/// Turn the speaker-labelled feed on or off (`{"enabled": true}`).
+async fn feed_switch(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(on) = payload.get("enabled").and_then(Value::as_bool) else {
+        return error(StatusCode::BAD_REQUEST, "enabled is true or false.", None);
+    };
+    if !c.service.set_feed(on) {
+        return error(StatusCode::BAD_REQUEST, "The settings could not be saved.", None);
+    }
+    c.host.note(&parts, "talkback.feed", if on { "Turned the talkback feed on" } else { "Turned the talkback feed off" }, "", None).await;
+    Json(json!({"feed": c.service.feed_enabled()})).into_response()
+}
+
 pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "talkback.view", r);
@@ -196,5 +254,8 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/talkback/lanes/{id}/start", control(post(lane_start)))
         .route("/api/admin/talkback/lanes/{id}/stop", control(post(lane_stop)))
         .route("/api/admin/talkback/lanes/{id}/restart", control(post(lane_restart)))
+        .route("/api/admin/talkback/lanes/{id}/speakers/{speaker}", control(put(speaker_rename)))
+        .route("/api/admin/talkback/lanes/{id}/speakers/{speaker}/merge", control(post(speaker_merge)))
+        .route("/api/admin/talkback/feed", manage(put(feed_switch)))
         .with_state(c)
 }

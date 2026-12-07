@@ -13,15 +13,20 @@
 
 pub const KEY: &str = "talkback";
 
+pub mod feed;
 pub mod follow;
 pub mod ring;
 pub mod routes;
 pub mod service;
 pub mod settings;
+pub mod speakers;
 pub mod web;
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::Router;
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
@@ -103,6 +108,16 @@ impl Module for Talkback {
             Some(c) => routes::router(c.clone()),
             None => Router::new(),
         }
+    }
+
+    fn streams(&self) -> &'static [&'static str] {
+        &[feed::STREAM]
+    }
+
+    /// `/stream?stream=talkback[&lane=<id>]`: the lane's lines and who said them, while the operator has the feed on.
+    fn stream(&self, name: &str, query: &BTreeMap<String, String>, headers: &HeaderMap) -> Option<Response> {
+        let c = self.ctx.get()?;
+        (name == feed::STREAM).then(|| feed::stream(&c.service, query, headers))
     }
 
     /// What a later screen needs to show the text: the newest lines, and a way to hear each new one.

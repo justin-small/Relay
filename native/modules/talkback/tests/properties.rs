@@ -1,9 +1,11 @@
 //! Properties that hold for any input: what the settings are cleaned into, and what the text ring keeps.
 
 use quickcheck::quickcheck;
+use relay_core::caps::Turn;
 use relay_core::schedules::Window;
 use relay_module_talkback::follow::{decide, spans, Action, Memory};
 use relay_module_talkback::ring::Ring;
+use relay_module_talkback::speakers::{clean_name, Speakers, MAX_NAME, MAX_SPEAKERS};
 use relay_module_talkback::settings::{clean_settings, is_current, lanes, shared_bus_lanes, unconfirmed_shares, MAX_TALK_LANES};
 use serde_json::{json, Value};
 
@@ -216,6 +218,95 @@ quickcheck! {
         let mut mem = Memory::default();
         let all = spans(&windows, 0, 0);
         (0..3).all(|k| !matches!(decide(&all, i64::from(now) + k * 7, running, false, &mut mem), Action::Stop | Action::Release))
+    }
+}
+
+/// A turn of speaker `who % 6`, `len` seconds long starting `at` seconds in (small numbers, so turns often touch and overlap).
+fn turn(who: u8, at: u8, len: u8) -> Turn {
+    Turn { speaker: format!("speaker_{}", who % 6), confidence: f64::from(who) / 255.0, start: f64::from(at), end: f64::from(at) + f64::from(len % 20) }
+}
+
+/// A ring of `lines` lines, each labelled from `turns`, as the lane labels them, and the roster that did it.
+fn labelled(lines: u8, turns: &[(u8, u8, u8)]) -> (Ring, Speakers) {
+    let mut speakers = Speakers::default();
+    for (w, a, l) in turns {
+        speakers.note(&turn(*w, *a, *l));
+    }
+    let mut ring = Ring::new(usize::from(lines).max(1));
+    for i in 0..lines {
+        let (from, to) = (f64::from(i), f64::from(i) + 1.5);
+        let who = speakers.who(from, to);
+        ring.push_with(to, "x", &json!({"from": from, "speaker": who.as_ref().map(|w| w.0.clone()), "name": null}));
+    }
+    (ring, speakers)
+}
+
+fn ids_and_texts(ring: &Ring) -> Vec<(u64, String)> {
+    ring.recent(usize::MAX).iter().map(|l| (l["id"].as_u64().expect("an id"), l["text"].as_str().expect("text").to_owned())).collect()
+}
+
+quickcheck! {
+    /// Renaming or merging speakers, in any order, changes who a line is said by and never which lines there are: none is lost, none repeated, and the ids and
+    /// text stay in the order they were said.
+    fn a_rename_or_merge_never_loses_or_duplicates_a_line(lines: u8, turns: Vec<(u8, u8, u8)>, actions: Vec<(bool, u8, u8, String)>) -> bool {
+        let (mut ring, mut speakers) = labelled(lines, &turns);
+        let before = ids_and_texts(&ring);
+        for (merge, a, b, name) in actions {
+            let (a, b) = (format!("speaker_{}", a % 6), format!("speaker_{}", b % 6));
+            if merge {
+                if speakers.merge(&a, &b).is_ok() {
+                    let to = speakers.name_of(&b).to_owned();
+                    ring.amend(|l| { let mine = l["speaker"] == json!(a); if mine { l["speaker"] = json!(b); l["name"] = json!(to); } mine });
+                }
+            } else if let Ok(kept) = speakers.rename(&a, &name) {
+                ring.amend(|l| { let mine = l["speaker"] == json!(a); if mine { l["name"] = json!(kept); } mine });
+            }
+        }
+        ids_and_texts(&ring) == before
+    }
+
+    /// A line is labelled only by a speaker who is on the roster, and after a merge nobody the roster dropped is named on any line it was merged out of.
+    fn lines_are_only_ever_given_to_a_known_speaker(lines: u8, turns: Vec<(u8, u8, u8)>, from: u8, into: u8) -> bool {
+        let (mut ring, mut speakers) = labelled(lines, &turns);
+        let (from, into) = (format!("speaker_{}", from % 6), format!("speaker_{}", into % 6));
+        if speakers.merge(&from, &into).is_ok() {
+            ring.amend(|l| { let mine = l["speaker"] == json!(from); if mine { l["speaker"] = json!(into); } mine });
+            return !speakers.knows(&from) && ring.recent(usize::MAX).iter().all(|l| l["speaker"] != json!(from));
+        }
+        true
+    }
+
+    /// However many voices a backend reports, the roster and the turns it keeps stay within their bounds.
+    fn the_roster_and_turns_are_bounded(turns: Vec<(u8, u8, u8)>, many: u8) -> bool {
+        let mut s = Speakers::default();
+        for (i, (w, a, l)) in turns.iter().enumerate() {
+            let mut t = turn(*w, *a, *l);
+            t.speaker = format!("v{}", usize::from(*w) + i * usize::from(many));
+            s.note(&t);
+        }
+        s.len() <= MAX_SPEAKERS && s.view().len() == s.len()
+    }
+
+    /// A name is at most `MAX_NAME` characters with nothing to trim and no control characters, and cleaning it again changes nothing.
+    fn a_name_is_bounded_and_cleaning_it_twice_changes_nothing(raw: String) -> bool {
+        let once = clean_name(&raw);
+        once.chars().count() <= MAX_NAME && once == once.trim() && !once.chars().any(char::is_control) && clean_name(&once) == once
+    }
+
+    /// The speaker a line is given is the one whose turns overlap it most, and a line no turn touches is given to nobody.
+    fn a_line_goes_to_the_speaker_with_the_most_overlap(a: u8, b: u8, from: u8, len: u8) -> bool {
+        let (mut s, from, to) = (Speakers::default(), f64::from(from), f64::from(from) + f64::from(len % 30) + 1.0);
+        let (x, y) = (Turn { speaker: "x".into(), confidence: 0.5, start: f64::from(a % 60), end: f64::from(a % 60) + 10.0 }, Turn { speaker: "y".into(), confidence: 0.5, start: f64::from(b % 60), end: f64::from(b % 60) + 10.0 });
+        s.note(&x);
+        s.note(&y);
+        let share = |t: &Turn| (to.min(t.end) - from.max(t.start)).max(0.0);
+        match s.who(from, to) {
+            None => share(&x) <= 0.0 && share(&y) <= 0.0,
+            Some((id, _)) => {
+                let (mine, other) = if id == "x" { (share(&x), share(&y)) } else { (share(&y), share(&x)) };
+                mine > 0.0 && mine >= other
+            }
+        }
     }
 }
 

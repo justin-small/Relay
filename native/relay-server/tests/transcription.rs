@@ -125,7 +125,7 @@ async fn rig(config: Value) -> Rig {
 
 fn request(lane: usize, backend: &str, language: &str, lines: &Arc<Mutex<Vec<String>>>, deltas: &Arc<Mutex<Vec<String>>>) -> SessionRequest {
     let (l, d) = (Arc::clone(lines), Arc::clone(deltas));
-    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())) }
+    SessionRequest { name: "talkback".to_owned(), lane, backend: backend.to_owned(), language: language.to_owned(), on_delta: Arc::new(move |t| d.lock().unwrap().push(t.to_owned())), on_final: Arc::new(move |t| l.lock().unwrap().push(t.to_owned())), on_turn: None }
 }
 
 fn refused(r: Result<impl Sized, SessionRefused>) -> (&'static str, String) {

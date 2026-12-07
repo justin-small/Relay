@@ -15,13 +15,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLines, TranscriptionCap, TALKBACK_LINES, TRANSCRIPTION};
+use relay_core::caps::{Ear, Session, SessionRefused, SessionRequest, TalkbackLines, TranscriptionCap, Turn, TALKBACK_LINES, TRANSCRIPTION};
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
 use crate::follow::Follower;
 use crate::ring::{Catchup, Ring};
 use crate::settings::{self, LaneSettings, FIRST_ID, MAX_TALK_LANES};
+use crate::speakers::{self, Speakers};
 use crate::KEY;
 
 pub const MAX_LINES: usize = 200;
@@ -135,9 +136,27 @@ struct State {
     past_audio_s: f64,
     past_cost: f64,
     partial: String,
+    /// When the line being said began (its first words), so the turn it was said in can be found.
+    line_from: Option<f64>,
     lines: Ring,
+    /// Who the session says is speaking. A new session starts with nobody: its ids mean its own voices.
+    speakers: Speakers,
     /// Which session's text is kept: a restart opens the new session before closing the old one, and the old one's late words are dropped.
     gen: u64,
+}
+
+/// Put who said a line on it: `speaker`, `name` (`null` when none was given) and `confidence`. Whether anything changed.
+fn label(line: &mut Value, who: Option<(String, f64)>, speakers: &Speakers) -> bool {
+    let Some((id, confidence)) = who else { return false };
+    let name = speakers.name_of(&id);
+    let name = if name.is_empty() { Value::Null } else { json!(name) };
+    if line["speaker"] == json!(id) && line["name"] == name && line["confidence"] == json!(confidence) {
+        return false;
+    }
+    line["speaker"] = json!(id);
+    line["name"] = name;
+    line["confidence"] = json!(confidence);
+    true
 }
 
 impl State {
@@ -153,7 +172,9 @@ impl State {
             past_audio_s: 0.0,
             past_cost: 0.0,
             partial: String::new(),
+            line_from: None,
             lines: Ring::new(MAX_LINES),
+            speakers: Speakers::default(),
             gen: 0,
         }
     }
@@ -226,6 +247,7 @@ impl Lane {
     fn on_delta(&self, text: &str) {
         let partial = {
             let mut st = self.lock();
+            st.line_from.get_or_insert_with(now);
             let all: Vec<char> = st.partial.chars().chain(text.chars()).collect();
             st.partial = all[all.len().saturating_sub(MAX_LINE_CHARS)..].iter().collect();
             st.partial.clone()
@@ -241,16 +263,114 @@ impl Lane {
         let line = {
             let mut st = self.lock();
             st.partial.clear();
+            let ts = now();
+            let from = st.line_from.take().unwrap_or(ts).min(ts);
             if text.is_empty() {
                 return;
             }
-            st.lines.push_with(now(), &text, &json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"]}))
+            // A turn that ended before the line did already says who spoke it; otherwise the label comes with the turn (`on_turn`).
+            let mut extra = json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"], "from": from, "speaker": null, "name": null, "confidence": null});
+            let who = st.speakers.who(from, ts);
+            label(&mut extra, who, &st.speakers);
+            st.lines.push_with(ts, &text, &extra)
         };
         event["epoch"] = json!(self.shared.epoch);
         if let (Some(e), Some(l)) = (event.as_object_mut(), line.as_object()) {
             e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         self.shared.tell(&event);
+    }
+
+    /// A speaker turn ended: remember who spoke, and label the lines said in it. Viewers saw the words first; they hear the name now (`label`).
+    fn on_turn(&self, turn: &Turn) {
+        let (grew, changed, roster) = {
+            let mut st = self.lock();
+            let before = st.speakers.len();
+            if !st.speakers.note(turn) {
+                return;
+            }
+            let st = &mut *st;
+            let changed = st.lines.amend(|l| {
+                let (from, to) = (l["from"].as_f64().unwrap_or(0.0), l["ts"].as_f64().unwrap_or(0.0));
+                label(l, st.speakers.who(from, to), &st.speakers)
+            });
+            (st.speakers.len() != before, changed, st.speakers.view())
+        };
+        if grew {
+            self.shared.tell(&self.speakers_event(roster, None));
+        }
+        for l in changed {
+            let mut event = self.event("label");
+            event["epoch"] = json!(self.shared.epoch);
+            for k in ["id", "seq", "speaker", "name", "confidence"] {
+                event[k] = l[k].clone();
+            }
+            self.shared.tell(&event);
+        }
+    }
+
+    /// `{"type": "speakers", "speakers": [{"id", "name"}], "merged"?: {"from", "into"}}`: who is speaking now and what they are called. Sent when a speaker
+    /// first speaks, is renamed or is merged into another, so a viewer can relabel the lines it already has.
+    fn speakers_event(&self, roster: Vec<Value>, merged: Option<(&str, &str)>) -> Value {
+        let mut event = self.event("speakers");
+        event["epoch"] = json!(self.shared.epoch);
+        event["speakers"] = json!(roster);
+        if let Some((from, into)) = merged {
+            event["merged"] = json!({"from": from, "into": into});
+        }
+        event
+    }
+
+    /// Who is speaking on this lane and what they are called (`[{"id", "name"}]`).
+    pub fn speakers(&self) -> Vec<Value> {
+        self.lock().speakers.view()
+    }
+
+    /// The `speakers` message a viewer is given on connecting.
+    pub fn speakers_message(&self) -> Value {
+        self.speakers_event(self.speakers(), None)
+    }
+
+    /// Give speaker `id` a name (`""` takes it away). The lines already said take it too, and viewers are told.
+    pub fn rename_speaker(&self, id: &str, name: &str) -> Result<Vec<Value>, speakers::Refused> {
+        let roster = {
+            let mut st = self.lock();
+            let st = &mut *st;
+            let kept = st.speakers.rename(id, name)?;
+            let name = if kept.is_empty() { Value::Null } else { json!(kept) };
+            st.lines.amend(|l| {
+                let mine = l["speaker"] == json!(id);
+                if mine {
+                    l["name"] = name.clone();
+                }
+                mine
+            });
+            st.speakers.view()
+        };
+        self.shared.tell(&self.speakers_event(roster.clone(), None));
+        Ok(roster)
+    }
+
+    /// Fold speaker `from` into `into`: the lines `from` said become `into`'s and viewers are told.
+    pub fn merge_speakers(&self, from: &str, into: &str) -> Result<Vec<Value>, speakers::Refused> {
+        let roster = {
+            let mut st = self.lock();
+            let st = &mut *st;
+            st.speakers.merge(from, into)?;
+            let name = st.speakers.name_of(into);
+            let name = if name.is_empty() { Value::Null } else { json!(name) };
+            st.lines.amend(|l| {
+                let mine = l["speaker"] == json!(from);
+                if mine {
+                    l["speaker"] = json!(into);
+                    l["name"] = name.clone();
+                }
+                mine
+            });
+            st.speakers.view()
+        };
+        self.shared.tell(&self.speakers_event(roster.clone(), Some((from, into))));
+        Ok(roster)
     }
 
     // -- control --------------------------------------------------------------------------------------------------
@@ -315,6 +435,9 @@ impl Lane {
                 st.started_at = Some(now());
                 st.last_error = None;
                 st.partial.clear();
+                st.line_from = None;
+                // A new session's speaker ids are its own voices: nobody carries over (lines already said keep the name they had).
+                st.speakers = Speakers::default();
             }
             Err(refused) => {
                 let mut st = self.lock();
@@ -330,7 +453,7 @@ impl Lane {
     /// Open a session on the saved settings. Its text reaches the ring only while `gen` is the current generation.
     async fn open_session(self: &Arc<Self>, cap: &TranscriptionCap, lane: usize, language: &str, gen: u64) -> Result<Arc<dyn Session>, Refused> {
         let me: Weak<Self> = Arc::downgrade(self);
-        let (d, f) = (Weak::clone(&me), me);
+        let (d, t, f) = (Weak::clone(&me), Weak::clone(&me), me);
         let request = SessionRequest {
             name: self.session_name(),
             lane,
@@ -346,6 +469,11 @@ impl Lane {
                     s.on_final(t);
                 }
             }),
+            on_turn: Some(Arc::new(move |turn| {
+                if let Some(s) = t.upgrade().filter(|s| s.lock().gen == gen) {
+                    s.on_turn(&turn);
+                }
+            })),
         };
         cap.0.open(request).await.map_err(Refused::from)
     }
@@ -392,6 +520,8 @@ impl Lane {
             st.started_at = Some(now());
             st.last_error = None;
             st.partial.clear();
+            st.line_from = None;
+            st.speakers = Speakers::default();
             st.session.replace(session)
         };
         if let Some(old) = old {
@@ -463,7 +593,7 @@ impl Lane {
 
     /// What the page shows of one lane: what it is set to, its status and its newest lines.
     pub fn view(&self) -> Value {
-        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "schedule": self.shared.follower.view(&self.id)})
+        json!({"id": self.id, "name": self.name(), "settings": self.entry().to_value(), "status": self.status(), "lines": self.recent(50), "last_seq": self.last_seq(), "speakers": self.speakers(), "schedule": self.shared.follower.view(&self.id)})
     }
 
     pub fn health(&self) -> Health {
@@ -634,6 +764,25 @@ impl Service {
         self.shared.bound.store(false, Ordering::SeqCst);
     }
 
+    // -- the feed -------------------------------------------------------------------------------------------------
+    /// Whether the operator has the speaker-labelled feed on (`/stream?stream=talkback`). It is off until they say so.
+    pub fn feed_enabled(&self) -> bool {
+        self.shared.host.settings(KEY).is_some_and(|s| settings::feed_on(&s))
+    }
+
+    /// Turn the feed on or off. Turning it off ends the streams that are open (their readers are let go when they next hear a line or a heartbeat).
+    /// Whether it was saved.
+    pub fn set_feed(&self, on: bool) -> bool {
+        let host = &self.shared.host;
+        let mut value = settings::clean_settings(&host.settings(KEY).unwrap_or_default());
+        if on {
+            value["feed"] = json!(true);
+        } else if let Some(o) = value.as_object_mut() {
+            o.remove("feed");
+        }
+        host.replace_settings(KEY, &value).is_ok()
+    }
+
     // -- listeners ------------------------------------------------------------------------------------------------
     /// Call `ear` for every talkback event of every lane. Returns the way out.
     pub fn subscribe(self: &Arc<Self>, ear: Ear) -> Box<dyn FnOnce() + Send> {
@@ -700,7 +849,10 @@ impl Service {
         let host = &self.shared.host;
         let before = host.settings(KEY);
         let old = self.shared.entries();
-        let value = json!({"lanes": new.iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
+        let mut value = json!({"lanes": new.iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
+        if before.as_ref().is_some_and(settings::feed_on) {
+            value["feed"] = json!(true);
+        }
         if host.replace_settings(KEY, &value).is_err() {
             return Err(ChangeRefused::NotSaved);
         }

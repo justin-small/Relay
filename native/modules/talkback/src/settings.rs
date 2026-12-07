@@ -161,8 +161,18 @@ fn fresh_id(taken: &[LaneSettings], index: usize) -> String {
     }
 }
 
+/// Whether the speaker-labelled feed (`/stream?stream=talkback`) is published on the viewer port. Off unless the operator turned it on: talkback is private,
+/// and until the feed has its own PIN (#97) the viewer port has no way to ask who is reading.
+pub fn feed_on(raw: &Value) -> bool {
+    raw.get("feed") == Some(&Value::Bool(true))
+}
+
 pub fn clean_settings(raw: &Value) -> Value {
-    json!({"lanes": lanes(raw).iter().map(LaneSettings::to_value).collect::<Vec<_>>()})
+    let mut out = json!({"lanes": lanes(raw).iter().map(LaneSettings::to_value).collect::<Vec<_>>()});
+    if feed_on(raw) {
+        out["feed"] = json!(true);
+    }
+    out
 }
 
 /// Whether the stored value is the shape this module writes: a `lanes` list and nothing from the one-lane days. When it is not, the module saves the cleaned

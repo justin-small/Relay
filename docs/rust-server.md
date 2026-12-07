@@ -1281,6 +1281,40 @@ consumer of a line (`recent`, the `line` event and `talkback.lines` subscribers,
 admin page says so. Any surface that shows Talkback text to people outside the crew (the viewer page, #97) applies a filter **at its own edge** and has to be given the list by a core capability; that decision belongs to
 that issue, and nothing here pre-filters on its behalf. `a_blocked_word_reaches_every_consumer_unchanged` in `tests/talkback.rs` holds the line path to this.
 
+**The speaker-labelled feed (#95): `GET /stream?stream=talkback[&lane=<id>]`.** The module owns the feed name (`Module::streams`, `feed.rs`), so the server's `/stream` hands it on while the module is on; it is a stream of its
+own, not a caption channel: it never touches the hub, is not in `/api/targets` or the viewer's menu, and the caption feeds are byte for byte what they were (`caption_feeds_are_byte_for_byte_the_same_with_a_talkback_feed_beside_them`
+in `relay-server/tests/streams.rs`). One lane per stream (the first, or `lane=<id>`; 404 for one that is not there), because line ids count within a lane. Server-Sent Events, each `data: <json>`:
+
+| `type` | When | Fields |
+|---|---|---|
+| `catchup` | first | `epoch`, `lane_id`, `lane_name`, `since` (the id asked for, or `null`), `lost`, `reset` |
+| `line` | a line is done | `id`, `seq`, `ts`, `from`, `text`, `lane_id`, `lane_name`, `speaker`, `name`, `confidence`, `epoch`; the frame carries `id: <epoch>-<seq>` |
+| `delta` | while a line is said | `text`, `lane_id`, `lane_name` |
+| `label` | a turn ends and says who spoke a line already sent | `id`, `seq`, `speaker`, `name`, `confidence` |
+| `speakers` | after the catch-up, and when a speaker first speaks, is renamed or merged | `speakers: [{"id", "name"}]`, and `merged: {"from", "into"}` after a merge |
+| `heartbeat` | every 15 s of quiet | `server_time` |
+
+The words come first and the name a moment later: a line is sent with `speaker`, `name` and `confidence` all `null` unless a turn that covers it has already ended, and `label` follows when one does. A viewer relabels the lines
+it holds by speaker id from each `speakers` message. **Reconnect:** the browser sends `Last-Event-ID: <epoch>-<seq>`; the stream replays the lines after it, once each, **with the speakers they have now**; an epoch from another run of the server
+(`reset: true`) means start over, and `lost` counts lines that left the ring of 200. A reader that falls 256 events behind is let go and reconnects the same way.
+
+**Where speakers come from.** Core's `Transcription` seam now takes an optional `SessionRequest::on_turn` (`caps.rs` `Turn`: `speaker`, `confidence`, `start`, `end` in seconds since the epoch). A backend that tells voices apart
+(Scribe v3 Live with `diarize=true`) calls it as each turn ends; **none does yet**: Scribe v2 Realtime sends text and word times only, and `diarize` is not in the code, so today every line is `speaker: null` and the roster is empty. The
+shape, the matching and the routes are in place and tested with a backend of the test's own, so turning diarization on is a change to the backend alone. A line is given to the speaker whose turns overlap it most (`speakers.rs`
+`Speakers::who`; a tie goes to whoever spoke first); a line that spans two speakers is **not** cut at the boundary, because the seam carries no word times to cut at. Speaker ids are the backend's and belong to one session: a start or
+restart begins with nobody, and lines already said keep the speaker and name they had. The roster holds at most 32 speakers per lane, a name at most 40 characters (control characters out, trimmed), and 64 turns are kept for matching.
+
+**Naming and merging** (`talkback.control`): `PUT /api/admin/talkback/lanes/<lane>/speakers/<speaker>` with `{"name": "Dana"}` (empty takes the name away) and `POST .../speakers/<speaker>/merge` with `{"into": "<speaker>"}` (400 for
+itself, 404 for an unknown lane or speaker). Both change the lines already said and send `speakers` to every open feed. `a_rename_or_merge_never_loses_or_duplicates_a_line` in `tests/properties.rs` holds that no line is lost or
+repeated whatever is renamed or merged.
+
+**Who may read it, until #97.** The viewer port has no sign-in, so the feed is **off until the operator turns it on**: `PUT /api/admin/talkback/feed` with `{"enabled": true}` (`talkback.manage`; the settings gain `"feed": true`, which
+saving the lanes keeps). While it is off the stream answers 403, and turning it off ends the streams that are open. This is a stand-in: #97 replaces the switch with the PIN check on the stream itself. The word blocklist is not applied
+(#847, above): the feed carries the line path's text unchanged.
+
+Tests: `native/modules/talkback/tests/talkback.rs` reads the feed over a real socket (text, then the label, then a relabel after a rename; a merge; `Last-Event-ID` replay with speakers, and a reset for another epoch; one lane's
+lines only; the switch), and `tests/properties.rs` holds the matching, the bounds and the rename/merge property.
+
 What it needed from core, all new with this port:
 
 - **`core.transcription`** (`TranscriptionCap`: `demo`, `environment`, `main_billed`, `plan`, `open`, and a `Session` with `health`, `state`, `audio`, `backend`, `language`, `stop`): provided by the server with its captions, from `modcaps::TranscriptionForModules`. A session opens a tap of its own on the lane (`TapCapture`), resolves the backend from the captions' registry (`Backends::resolve`, so a

@@ -4349,6 +4349,8 @@ name = "relay-module-talkback"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
+ "futures-util",
  "http-body-util",
  "quickcheck",
  "relay-core",

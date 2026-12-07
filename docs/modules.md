@@ -1080,6 +1080,13 @@ session, transcript and cost. `recent` is all the lanes together, oldest first b
 lane (`lane_id`, `lane_name`), and `seq` counts within a lane. A reader written for one lane keeps working: with one lane
 there is one `lane_id`, and nothing else changed.
 
+A backend that tells voices apart reports who spoke through `SessionRequest::on_turn` (core's `Turn`), and Talkback then
+labels each line with a `speaker`, a `name` and a `confidence` (all `null` when nobody has). `subscribe` also gets
+`{"type": "label", ...}` when a turn labels a line already sent and `{"type": "speakers", "speakers": [...]}` when the
+speakers or their names change; a listener that only reads `delta` and `line` is unaffected. The same text is published
+as `GET /stream?stream=talkback` when the operator has the feed on (see "The speaker-labelled feed" under Talkback in
+`docs/rust-server.md`); it is not a caption stream and is not listed with them.
+
 A Talkback lane can start and stop with the schedule (#841): it listens from a set number of minutes before a service
 starts until a set number after it ends. The module reads the services through the core capability
 `core.schedule_windows` (`ScheduleWindowsCap`: `(from, to)` in UTC seconds, the windows of the schedules picked for
