@@ -578,3 +578,107 @@ fn a_message_name_is_quoted_and_a_token_is_set_in_place() {
     assert!(pager::with_token(&msg, "nope", "").is_err());
     assert!(pager::with_token(&json!({"tokens": [{"name": "code"}]}), "code", "").is_err(), "a token with no text is not a text token");
 }
+
+// ------------------------------------------------------------------------------------------------------------- a room's panel (#313)
+struct OnePanel;
+
+impl relay_core::caps::PanelDirectory for OnePanel {
+    fn known(&self, id: &str) -> bool {
+        id == "1".repeat(32)
+    }
+    fn control_key(&self, _id: &str) -> Option<String> {
+        None
+    }
+    fn service(&self, _id: &str) -> Value {
+        Value::Null
+    }
+    fn display_name(&self, _id: &str) -> String {
+        "Room 3 panel".to_owned()
+    }
+}
+
+#[test]
+fn the_pairing_code_is_the_one_the_firmware_makes() {
+    // `check_paging` in firmware/relay-display/main/test_native.cpp has the same vector.
+    let fingerprint = vec!["AA"; 32].join(":");
+    assert_eq!(relay_module_parent_paging::panels::pairing_code(&fingerprint, &"b".repeat(32)), "A146 AAA4 616B B2F6");
+}
+
+#[tokio::test]
+async fn a_panel_is_paired_by_its_code_then_pages_its_own_room() {
+    use relay_core::caps::{PanelCert, PanelsCap, PANELS, PANEL_CERT};
+    let r = rig();
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(OnePanel))));
+    r.host.provide("core", PANEL_CERT, Arc::new(PanelCert { fingerprint: Box::new(|| vec!["AA"; 32].join(":")), port: Box::new(|| 8443) }));
+    let (room, _) = r.add_room().await;
+    let rid = room["id"].as_str().unwrap().to_owned();
+    let (panel, key) = ("1".repeat(32), "b".repeat(32));
+    let ask = |extra: Value| {
+        let mut body = json!({"panel": panel, "key": key});
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            body[k] = v.clone();
+        }
+        body
+    };
+
+    // Not paired: told to pair, given no names, and unable to page.
+    assert_eq!(r.post("/paging/_panel/state", ask(json!({}))).await, (StatusCode::OK, json!({"state": "pair"})));
+    assert_eq!(r.post("/paging/_panel/page", ask(json!({"kid": "1"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.post("/paging/_panel/state", json!({"panel": "2".repeat(32), "key": key})).await.0, StatusCode::NOT_FOUND, "a panel nobody has heard of");
+    for h in ["cf-ray", "cf-connecting-ip"] {
+        let (s, _, _) = r.send(Method::POST, "/paging/_panel/state", Some(ask(json!({}))), &[(h, "1")]).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "never through the remote access tunnel ({h})");
+    }
+
+    let admin = r.get(A).await.1;
+    assert_eq!(admin["panels"][0]["code"], json!("A146 AAA4 616B B2F6"), "the admin page shows the code to compare");
+    let pair = format!("{A}/panels/{panel}/pair");
+    assert_eq!(r.post(&pair, json!({"room": rid, "code": "0000 0000 0000 0000"})).await.0, StatusCode::CONFLICT);
+    assert_eq!(r.post(&pair, json!({"room": "nope", "code": "A146 AAA4 616B B2F6"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(r.post(&pair, json!({"room": rid, "code": "A146 AAA4 616B B2F6"})).await.0, StatusCode::OK);
+    assert!(!r.get(A).await.1.to_string().contains("key_sha"), "the admin page never sees the key's hash");
+
+    let (_, st) = r.post("/paging/_panel/state", ask(json!({}))).await;
+    assert_eq!((st["state"].clone(), st["room"].clone(), st["kids"][0]["name"].clone()), (json!("ok"), json!("Room 3"), json!("Emma S.")));
+    assert_eq!(r.post("/paging/_panel/state", json!({"panel": panel, "key": "c".repeat(32)})).await.1, json!({"state": "pair"}), "another key is not the panel");
+    assert!(r.get(A).await.1["panels"][0]["code"].is_string(), "a paired panel asking with a new key shows its new code");
+    r.post("/paging/_panel/state", ask(json!({}))).await;
+    assert_eq!(r.get(A).await.1["panels"][0]["code"], Value::Null, "a paired panel has no code to compare");
+
+    assert_eq!(r.post("/paging/_panel/page", ask(json!({"kid": "99"}))).await.0, StatusCode::NOT_FOUND, "only a child on the room's list");
+    assert_eq!(r.post("/paging/_panel/page", ask(json!({"kid": "1"}))).await.0, StatusCode::OK);
+    let (_, st) = r.post("/paging/_panel/state", ask(json!({}))).await;
+    assert_eq!((st["pages"][0]["code"].clone(), st["pages"][0]["status"].clone()), (json!("X7K"), json!("waiting")));
+    let page = st["pages"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(r.post("/paging/_panel/arrived", ask(json!({"page": page}))).await.0, StatusCode::OK);
+    assert_eq!(r.post("/paging/_panel/state", ask(json!({}))).await.1["pages"], json!([]));
+
+    // Unpairing the only panel is kept.
+    let (s, st, _) = r.send(Method::DELETE, &format!("{A}/panels/{panel}"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(st["panels"].as_array().unwrap().iter().all(|p| p["paired"] == json!(false)), "{st}");
+    assert_eq!(r.post("/paging/_panel/page", ask(json!({"kid": "1"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(r.post("/paging/_panel/state", ask(json!({}))).await.1, json!({"state": "pair"}));
+}
+
+#[test]
+fn the_panels_waiting_to_pair_are_kept_a_limited_number_at_a_time() {
+    use relay_module_parent_paging::panels::{is_key, Pending, PENDING_MAX};
+
+    assert!(is_key(&"a1".repeat(16)));
+    for bad in ["a".repeat(31), "a".repeat(33), "g".repeat(32), "A".repeat(32), "z".to_owned()] {
+        assert!(!is_key(&bad), "{bad}");
+    }
+    let waiting = Pending::default();
+    for n in 0..PENDING_MAX {
+        waiting.ask(&format!("{n:03}"), "first");
+    }
+    waiting.ask("one too many", "first");
+    assert_eq!((waiting.ids().len(), waiting.key("one too many")), (PENDING_MAX, None));
+    waiting.ask("000", "second");
+    assert_eq!(waiting.key("000").as_deref(), Some("second"), "a panel already waiting is heard again");
+    waiting.forget("000");
+    assert_eq!((waiting.key("000"), waiting.ids().len()), (None, PENDING_MAX - 1));
+    waiting.clear();
+    assert!(waiting.ids().is_empty());
+}

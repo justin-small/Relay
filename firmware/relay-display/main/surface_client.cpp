@@ -23,6 +23,7 @@ const char *TAG = "buttons";
 
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 char s_press[kSurfaceIdBytes] = {};   // the button tapped, until its answer is in
+char s_page[17] = {};                 // and the page it is on
 surface_client_state s_state;
 TaskHandle_t s_task = nullptr;
 char s_id[33] = {};
@@ -45,7 +46,7 @@ void on_body(void *, const char *p, size_t n)
 }
 
 // One POST. Returns Relay's status (0: no answer) with the start of the body in `s_body`.
-int send_press(const char *button, const char *key)
+int send_press(const char *button, const char *page, const char *key)
 {
     char url[sizeof(relay_settings_t::relay_addr)];
     char host[sizeof(relay_settings_t::relay_addr)];
@@ -55,7 +56,7 @@ int send_press(const char *button, const char *key)
         return 0;
     }
     const size_t n = surface_press_request(s_request, sizeof s_request, host, port, s_id, button, key,
-                                           RELAY_FW_VERSION);
+                                           RELAY_FW_VERSION, page);
     if (n == 0) {
         return 0;
     }
@@ -96,8 +97,10 @@ void task(void *)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         char button[kSurfaceIdBytes];
+        char page[sizeof s_page];
         taskENTER_CRITICAL(&s_mux);
         memcpy(button, s_press, sizeof button);
+        memcpy(page, s_page, sizeof page);
         taskEXIT_CRITICAL(&s_mux);
         if (button[0] == '\0') {
             continue;
@@ -107,7 +110,7 @@ void task(void *)
         s_body[0] = '\0';
         int status = 403;
         if (svc.button_key[0] != '\0') {
-            status = send_press(button, svc.button_key);
+            status = send_press(button, page, svc.button_key);
         }
         const surface_result r = surface_result_from(status, s_body, s_body_len);
         ESP_LOGI(TAG, "buttons: %s: %d, %s", button, status, surface_result_words(r));
@@ -136,9 +139,10 @@ esp_err_t surface_client_start(const relay_settings_t &settings)
     return ESP_OK;
 }
 
-bool surface_client_press(const char *button)
+bool surface_client_press(const char *button, const char *page)
 {
-    if (s_task == nullptr || button == nullptr || !surface_id_ok(button)) {
+    if (s_task == nullptr || button == nullptr || !surface_id_ok(button) || page == nullptr ||
+        (page[0] != '\0' && !feed_page_ok(page))) {
         return false;
     }
     taskENTER_CRITICAL(&s_mux);
@@ -146,6 +150,7 @@ bool surface_client_press(const char *button)
     const bool free = s_press[0] == '\0';
     if (free) {
         memcpy(s_press, button, strlen(button) + 1);   // `surface_id_ok` bounds it
+        memcpy(s_page, page, strlen(page) + 1);        // and `feed_page_ok` this
         s_state.result = surface_result::sending;
         s_state.at_ms = now_ms();
     }

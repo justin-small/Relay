@@ -48,6 +48,9 @@ void feeds_use_relay(const char *url);
 // The Relay address the panel uses now (typed, or found), copied into `out`. False when it has none.
 bool feeds_relay_url(char *out, size_t cap);
 
+// The HTTPS port Relay offers parent paging on (#313), or 0 while it does not.
+uint16_t feeds_paging_port();
+
 // The operator's setting, from Relay: one or two feeds, as one change. `count` 1 is one feed full screen with `picks[0]`;
 // 2 is two side by side. Saved and shown at once, and the newest change wins, as with a choice at the screen.
 void feeds_apply(const feed_pick *picks, int count);

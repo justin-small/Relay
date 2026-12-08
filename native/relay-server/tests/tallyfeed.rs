@@ -97,6 +97,21 @@ async fn the_tally_feed_needs_no_switch() {
     channels.rename(id(&atem), "Wide").await.unwrap();
     until_named(&mut stream, &mut seen, "Wide").await;
 
+    // A panel's tally view (#246) asks for one camera.
+    let mut one = TcpStream::connect(("127.0.0.1", app.viewer_port())).await.unwrap();
+    let request = format!("GET /stream?stream=tally&camera=3 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", app.viewer_port());
+    one.write_all(request.as_bytes()).await.unwrap();
+    let mut got = String::new();
+    let camera = |name: &str, program: bool, preview: bool, known: bool| {
+        json!({"type": "tally", "camera": 3, "name": name, "program": program, "preview": preview, "active": true, "known": known})
+    };
+    assert_eq!(next_frame(&mut one, &mut got).await, camera("Wide", true, false, true));
+    tally.0.publish("switcher", vec![json!({"n": 3, "name": "Choir", "program": false, "preview": true})]);
+    assert_eq!(next_frame(&mut one, &mut got).await, camera("Choir", false, true, true));
+    tally.0.publish("switcher", vec![json!({"n": 4, "name": "Other", "program": true, "preview": false})]);
+    assert_eq!(next_frame(&mut one, &mut got).await, camera("Camera 3", false, false, false));
+
+    drop(one);
     drop(stream);
     shutdown.trigger();
     let _ = tokio::time::timeout(Duration::from_secs(5), run).await;

@@ -155,7 +155,9 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
     for (int i = 0; ok && i < st.feed_count && i < kPanelFeedsMax; ++i) {
         const feed_pick &f = st.feeds[i];
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
-            f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock && f.stream != kFeedButtons && !(f.stream == kFeedService && f.lang[0] != '\0')) {
+            f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock &&
+            f.stream != kFeedButtons && f.stream != kFeedPaging && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
+            !(f.stream == kFeedService && f.lang[0] != '\0')) {
             continue;
         }
         ok = raw(any ? "," : "");
@@ -174,8 +176,14 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"status\"}");
         } else if (f.stream == kFeedClock) {
             ok = ok && raw("{\"stream\":\"clock\"}");
+        } else if (f.stream == kFeedButtons && f.lang[0] != '\0') {
+            ok = ok && raw("{\"stream\":\"buttons\",\"page\":\"") && val(f.lang) && raw("\"}");
         } else if (f.stream == kFeedButtons) {
             ok = ok && raw("{\"stream\":\"buttons\"}");
+        } else if (f.stream == kFeedTally) {
+            ok = ok && raw("{\"stream\":\"tally\",\"camera\":") && raw(f.lang) && raw("}");
+        } else if (f.stream == kFeedPaging) {
+            ok = ok && raw("{\"stream\":\"paging\"}");
         } else {
             ok = ok && raw("{\"stream\":\"translation\",\"lang\":\"") && val(f.lang) && raw("\"}");
         }
@@ -376,7 +384,23 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
         } else if (strcmp(stream, "clock") == 0) {
             pick = feed_pick_make(kFeedClock, nullptr);
         } else if (strcmp(stream, "buttons") == 0) {
-            pick = feed_pick_make(kFeedButtons, nullptr);
+            // A page that is not one is refused, not read as the operator's own buttons.
+            const char *g = caption_json::get(item, e, "page");
+            char page[24] = {};
+            if (g != nullptr && (!caption_json::read_string(g, e, page, sizeof page, &n) || !feed_page_ok(page))) {
+                return false;
+            }
+            pick = feed_pick_make(kFeedButtons, page);
+        } else if (strcmp(stream, "tally") == 0) {
+            uint64_t camera = 0;
+            const char *c = caption_json::get(item, e, "camera");
+            if (c == nullptr || !caption_json::read_uint(c, e, &camera) || camera < 1 || camera > 999) {
+                return false;
+            }
+            snprintf(lang, sizeof lang, "%u", static_cast<unsigned>(camera));
+            pick = feed_pick_make(kFeedTally, lang);
+        } else if (strcmp(stream, "paging") == 0) {
+            pick = feed_pick_make(kFeedPaging, nullptr);
         } else {
             return false;
         }

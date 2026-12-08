@@ -10,7 +10,9 @@
 //
 //   POST /api/panels/<panel id>/buttons/<button id>   {"key":"<the panel's button key>"}
 //
-// answered with {"ok":true} or {"ok":false,"error":"<code>"}. The key is the `button_key` of the panel's `service`
+// A pick with a page (#380) asks for `&page=<16 hex>`, whose message also has "title", "more" (buttons that did not
+// fit) and each button's "on" where it is known, and presses `/api/panels/<panel id>/pages/<page>/<button id>`.
+// Either way a press is answered with {"ok":true} or {"ok":false,"error":"<code>"}. The key is the `button_key` of the panel's `service`
 // object, given only while the operator lets this panel press.
 //
 // No LVGL or ESP-IDF here, so `test_native.cpp` checks it on a laptop.
@@ -21,7 +23,7 @@
 
 #include "caption_format.h"
 
-constexpr int kSurfaceButtonsMax = 12;
+constexpr int kSurfaceButtonsMax = 24;
 constexpr size_t kSurfaceIdBytes = 17;
 constexpr size_t kSurfaceLabelBytes = 52;
 
@@ -31,11 +33,14 @@ struct surface_button {
     char id[kSurfaceIdBytes] = {};
     char label[kSurfaceLabelBytes] = {};
     surface_colour colour = surface_colour::plain;
+    bool on = false;   // what it turns on is on now; false also where Relay does not know
 };
 
 struct surface_state {
     bool known = false;
     int count = 0;
+    char title[kSurfaceLabelBytes] = {};   // the page's name; empty for the operator's own buttons
+    int more = 0;                          // buttons on the page that were not sent
     surface_button items[kSurfaceButtonsMax];
     uint32_t changes = 0;   // counts every message that changed the buttons
 };
@@ -115,15 +120,32 @@ inline surface_change surface_apply(surface_state *s, const char *json, size_t l
         if (v != nullptr && caption_json::read_string(v, e, colour, sizeof colour, &n)) {
             b.colour = surface_colour_of(colour);
         }
+        v = caption_json::get(item, e, "on");
+        bool on = false;
+        b.on = v != nullptr && caption_json::read_bool(v, e, &on) && on;
         surface_button &old = s->items[count];
         if (count >= s->count || strcmp(old.id, b.id) != 0 || strcmp(old.label, b.label) != 0 ||
-            old.colour != b.colour) {
+            old.colour != b.colour || old.on != b.on) {
             old = b;
             changed = true;
         }
         ++count;
     }
     changed = changed || count != s->count;
+    char title[kSurfaceLabelBytes] = {};
+    char raw_title[128] = {};
+    const char *v = caption_json::get(p, e, "title");
+    if (v != nullptr && caption_json::read_string(v, e, raw_title, sizeof raw_title, &n)) {
+        caption_fold(raw_title, strnlen(raw_title, sizeof raw_title), title, sizeof title);
+    }
+    uint64_t more = 0;
+    v = caption_json::get(p, e, "more");
+    if (v == nullptr || !caption_json::read_uint(v, e, &more) || more > 999) {
+        more = 0;
+    }
+    changed = changed || strcmp(title, s->title) != 0 || static_cast<int>(more) != s->more;
+    memcpy(s->title, title, sizeof s->title);
+    s->more = static_cast<int>(more);
     s->count = count;
     s->known = true;
     if (changed) {
@@ -144,17 +166,25 @@ inline bool surface_hex32(const char *s)
     return n == 32;
 }
 
-// The press, or 0 for an id or key that is not one, or a buffer too small.
+// The press, or 0 for an id, key or page that is not one, or a buffer too small. `page` is empty or null for the
+// operator's own buttons.
 inline size_t surface_press_request(char *out, size_t cap, const char *host, uint16_t port, const char *panel_id,
-                                    const char *button, const char *key, const char *version)
+                                    const char *button, const char *key, const char *version,
+                                    const char *page = nullptr)
 {
     if (!surface_id_ok(button) || !surface_hex32(panel_id) || !surface_hex32(key)) {
         return 0;
     }
+    const bool paged = page != nullptr && page[0] != '\0';
+    if (paged && !feed_page_ok(page)) {
+        return 0;
+    }
+    char where[40];
+    snprintf(where, sizeof where, paged ? "pages/%s" : "buttons", page);
     char body[48];
     const int blen = snprintf(body, sizeof body, "{\"key\":\"%s\"}", key);
     const int n = snprintf(out, cap,
-                           "POST /api/panels/%s/buttons/%s HTTP/1.1\r\n"
+                           "POST /api/panels/%s/%s/%s HTTP/1.1\r\n"
                            "Host: %s:%u\r\n"
                            "Content-Type: application/json\r\n"
                            "Content-Length: %d\r\n"
@@ -162,7 +192,7 @@ inline size_t surface_press_request(char *out, size_t cap, const char *host, uin
                            "Connection: close\r\n"
                            "\r\n"
                            "%s",
-                           panel_id, button, host, static_cast<unsigned>(port), blen, version, body);
+                           panel_id, where, button, host,static_cast<unsigned>(port), blen, version, body);
     return n > 0 && static_cast<size_t>(n) < cap ? static_cast<size_t>(n) : 0;
 }
 
@@ -227,9 +257,9 @@ inline const char *surface_idle_text(const surface_state &s, bool refused, bool 
 // How many columns `count` buttons are drawn in, in a pane `w` x `h`.
 inline int surface_columns(int count, int w, int h)
 {
-    const int wide = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : 4;
+    const int wide = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : count <= 16 ? 4 : 6;
     if (w >= h) {
         return wide;
     }
-    return count <= 3 ? 1 : count <= 8 ? 2 : 3;
+    return count <= 3 ? 1 : count <= 8 ? 2 : count <= 18 ? 3 : 4;
 }

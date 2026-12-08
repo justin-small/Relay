@@ -23,6 +23,7 @@
 #include "status_format.h"
 #include "service_format.h"
 #include "surface_format.h"
+#include "tally_format.h"
 
 constexpr int kCaptionSlots = 2;
 
@@ -71,6 +72,9 @@ void captions_read_clock(int slot, void (*fn)(const clock_state *clock, caption_
 // The same for the operator's buttons (`surface_format.h`, #223): null unless the slot is on the Buttons feed.
 void captions_read_surface(int slot, void (*fn)(const surface_state *surface, caption_state state, void *ctx),
                            void *ctx);
+
+// The same for one camera's tally (`tally_format.h`, #246): null unless the slot is on the Tally feed.
+void captions_read_tally(int slot, void (*fn)(const tally_state *tally, caption_state state, void *ctx), void *ctx);
 
 // This panel's id, which the timers feed asks Relay for its own timers by. Call once at boot, before any feed is set.
 void captions_set_panel_id(const char *id);

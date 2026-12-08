@@ -3,6 +3,7 @@
 use quickcheck::{quickcheck, TestResult};
 use relay_module_parent_paging::checkins::{clean_code, short_name};
 use relay_module_parent_paging::pager::quote;
+use relay_module_parent_paging::panels::pairing_code;
 use relay_module_parent_paging::settings::{clean_stored, is_secret, MAX_ROOMS, MODES};
 use serde_json::{json, Value};
 
@@ -44,6 +45,15 @@ quickcheck! {
         let n = short_name(&first, &last);
         // A space, a dot, and an initial that is up to three characters in upper case ("ŉ" is "ʼN").
         n.chars().count() <= 40 + 5 &&n.matches(' ').count() <= first.split_whitespace().count().max(1) + 1
+    }
+
+    /// A pairing code is four groups of four, and the same however the fingerprint is written.
+    fn a_pairing_code_is_four_groups(fingerprint: String, key: String) -> bool {
+        let code = pairing_code(&fingerprint, &key);
+        let spaced: String = fingerprint.chars().filter(char::is_ascii_hexdigit).map(|c| format!("{}:", c.to_ascii_uppercase())).collect();
+        code.len() == 19
+            && code.split(' ').all(|g| g.len() == 4 && g.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)))
+            && pairing_code(&spaced, &key) == code
     }
 
     /// An encoded message name is only what a path allows, so it cannot change the address.

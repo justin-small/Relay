@@ -2,6 +2,7 @@
 
 #include "surface_view.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "caption_view_format.h"
@@ -23,6 +24,7 @@ constexpr int kPad = kCaptionPadX;
 constexpr int kGap = ui_px(10);
 constexpr int kNoteH = ui_px(30);
 constexpr uint32_t kResultMs = 4000;   // how long a press's result stays on the glass
+constexpr size_t kFeedLangDrawn = sizeof(relay_settings_t::feed_lang);
 
 struct SPane {
     bool built = false;
@@ -35,6 +37,8 @@ struct SPane {
     char ids[kSurfaceButtonsMax][kSurfaceIdBytes] = {};   // what each button's tap is handed
     int count = 0;
     uint32_t drawn_changes = 0xFFFFFFFF;
+    char page[kFeedLangDrawn] = {};   // the page drawn, which a tap is sent for
+    bool live = false;                // drawn while connected: only then is "on" shown
 };
 
 SPane s_p[2];
@@ -65,7 +69,12 @@ uint32_t colour_hex(surface_colour c)
 
 void on_tap(lv_event_t *e)
 {
-    surface_client_press(static_cast<const char *>(lv_event_get_user_data(e)));
+    const char *id = static_cast<const char *>(lv_event_get_user_data(e));
+    for (const SPane &p : s_p) {
+        if (p.built && id >= p.ids[0] && id <= p.ids[kSurfaceButtonsMax - 1]) {
+            surface_client_press(id, p.page);
+        }
+    }
 }
 
 void build_buttons(SPane &p)
@@ -91,6 +100,10 @@ void build_buttons(SPane &p)
         lv_obj_set_style_bg_color(b, ppv::hex(0x6A6A6A), LV_STATE_PRESSED);
         lv_obj_set_style_radius(b, ui_px(8), 0);
         lv_obj_set_style_shadow_width(b, 0, 0);
+        if (item.on && p.live) {
+            lv_obj_set_style_border_color(b, ppv::hex(0xFFFFFF), 0);
+            lv_obj_set_style_border_width(b, ui_px(8), 0);
+        }
         lv_obj_add_event_cb(b, on_tap, LV_EVENT_CLICKED, p.ids[i]);
         lv_obj_t *label = ppv::text(b, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
         lv_obj_set_width(label, bw - 2 * kGap);
@@ -156,8 +169,13 @@ void surface_view_tick(int pane, uint32_t now_ms)
         ppv::set_shown(p.idle, true);
     } else {
         ppv::set_shown(p.idle, false);
-        if (p.count == 0 || s_snap.changes != p.drawn_changes) {
+        char page[kFeedLangDrawn] = {};
+        captions_feed_choice(p.slot, page, sizeof page);
+        const bool live = s_snap_state == caption_state::connected;
+        if (p.count == 0 || s_snap.changes != p.drawn_changes || live != p.live || strcmp(page, p.page) != 0) {
             p.drawn_changes = s_snap.changes;
+            p.live = live;
+            memcpy(p.page, page, sizeof p.page);
             build_buttons(p);
         }
     }
@@ -171,7 +189,14 @@ void surface_view_tick(int pane, uint32_t now_ms)
     }
     const bool show = press.result != surface_result::none &&
                       (press.result == surface_result::sending || now_ms - seen_ms[pane] < kResultMs);
-    ppv::set_text(p.note, show ? surface_result_words(press.result) : "");
+    // Between presses the line names the page.
+    char page_line[kSurfaceLabelBytes + 32] = {};
+    if (s_snap.more > 0) {
+        snprintf(page_line, sizeof page_line, "%s (%d more not shown)", s_snap.title, s_snap.more);
+    } else {
+        snprintf(page_line, sizeof page_line, "%s", s_snap.title);
+    }
+    ppv::set_text(p.note, show ? surface_result_words(press.result) : page_line);
 }
 
 void surface_view_teardown()

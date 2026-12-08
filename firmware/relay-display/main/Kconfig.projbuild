@@ -120,6 +120,15 @@ config RELAY_ROTATION_DEG
     default 180 if RELAY_ROTATION_180
     default 0
 
+config RELAY_PAGING
+    bool "Parent paging from a kids room panel"
+    default y if RELAY_BOARD_GUITION_JC8012P4A1C
+    default y if RELAY_QEMU
+    default n
+    help
+        The Parent paging view (#313), and the TLS client it needs. The 7" panel is frozen and does not have
+        it. `sdkconfig.board.guition-jc8012p4a1c` and `sdkconfig.qemu` turn on the TLS options it uses.
+
 config RELAY_CAPTION_SILENCE_S
     int "Seconds of silence before a caption stream is reopened"
     range 3 600

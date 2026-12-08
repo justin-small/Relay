@@ -12,6 +12,7 @@ use axum::Router;
 use relay_core::caps::ChannelCatalog;
 use relay_core::Shutdown;
 use relay_show::tally::{Tally, STREAM, TICK_S};
+use serde_json::{json, Value};
 
 use crate::modcaps::ChannelList;
 use crate::show;
@@ -55,6 +56,51 @@ pub fn feed(tally: Arc<Tally>) -> Response {
     })
 }
 
+/// What a panel's tally view (#246) draws: one camera. `active` says a switcher is publishing at all.
+pub fn camera_payload(tally: &Tally, n: i64) -> Value {
+    let all = tally.payload(0.0);
+    let found = all["cameras"].as_array().into_iter().flatten().find(|c| c["n"] == json!(n));
+    let flag = |k: &str| found.is_some_and(|c| c[k] == json!(true));
+    json!({
+        "type": "tally",
+        "camera": n,
+        "name": found.map_or_else(|| format!("Camera {n}"), |c| c["name"].as_str().unwrap_or("").to_owned()),
+        "program": flag("program"),
+        "preview": flag("preview"),
+        "active": all["active"],
+        "known": found.is_some(),
+    })
+}
+
+/// `/stream?stream=tally&camera=<n>`: that camera now, again on each change, and every few seconds.
+fn camera_feed(tally: Arc<Tally>, n: i64) -> Response {
+    event_stream(move |tx| async move {
+        let (mut last, mut sent) = (None, tokio::time::Instant::now());
+        loop {
+            let msg = camera_payload(&tally, n);
+            if last.as_ref() != Some(&msg) || sent.elapsed().as_secs_f64() >= TICK_S {
+                sent = tokio::time::Instant::now();
+                if tx.send(Bytes::from(format!("data: {msg}\n\n"))).await.is_err() {
+                    break;
+                }
+                last = Some(msg);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                () = tx.closed() => break,
+            }
+        }
+    })
+}
+
+/// The tally feed a query asks for: one camera with `camera=<n>`, else the whole state.
+pub fn feed_for(tally: Arc<Tally>, query: &Query) -> Response {
+    match query.get("camera").and_then(|c| c.parse().ok()).filter(|n| (1..=999).contains(n)) {
+        Some(n) => camera_feed(tally, n),
+        None => feed(tally),
+    }
+}
+
 #[derive(Clone)]
 struct Feeds {
     tally: Arc<Tally>,
@@ -69,7 +115,7 @@ pub fn routes(tally: Arc<Tally>, alerts: Option<show::Api>) -> Router {
 async fn stream(State(feeds): State<Feeds>, req: Request) -> Response {
     let q = Query::parse(req.uri().query());
     match (q.get("stream"), &feeds.alerts) {
-        (Some(STREAM), _) => feed(Arc::clone(&feeds.tally)),
+        (Some(STREAM), _) => feed_for(Arc::clone(&feeds.tally), &q),
         (Some("alert"), Some(api)) => show::sender_stream(api),
         _ => crate::serve::nothing_here(),
     }

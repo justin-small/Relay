@@ -70,3 +70,8 @@ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 # with nothing on it and waits for the panel to notice; the shipped wait would make that test three-quarters
 # of a minute long. The fake Relay pings every second, so a live stream is never silent this long.
 CONFIG_RELAY_CAPTION_SILENCE_S=4
+
+# Parent paging (#313), so the emulator suite covers it: see `sdkconfig.board.guition-jc8012p4a1c`.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
+CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y

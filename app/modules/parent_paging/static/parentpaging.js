@@ -111,6 +111,69 @@
     return d;
   }
 
+  function roomSelect(rooms, chosen) {
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', 'Room');
+    const first = document.createElement('option');
+    first.value = ''; first.textContent = 'Choose a room…';
+    sel.appendChild(first);
+    rooms.forEach(function (r) {
+      const o = document.createElement('option');
+      o.value = r.id; o.textContent = r.name;
+      sel.appendChild(o);
+    });
+    sel.value = chosen || '';
+    return sel;
+  }
+
+  function panelRow(p, rooms, manage) {
+    const d = document.createElement('div');
+    d.className = 'lrow';
+    const info = document.createElement('div');
+    info.className = 'grow';
+    const name = document.createElement('div');
+    name.textContent = p.name; name.className = 'strong';
+    const meta = document.createElement('div');
+    meta.className = 'note';
+    const room = rooms.find(function (r) { return r.id === p.room; });
+    meta.textContent = p.code ? 'Waiting to be paired. Its screen must show ' + p.code
+      : room ? 'Paired with ' + room.name : 'Paired; its room was removed';
+    info.append(name, meta);
+    d.appendChild(info);
+    if (!manage) return d;
+    const sel = roomSelect(rooms, p.room);
+    d.appendChild(sel);
+    const base = BASE + '/panels/' + p.id;
+    if (p.code) {
+      d.appendChild(button('Pair', 'primary', async function () {
+        render(await post(base + '/pair', { room: sel.value, code: p.code }));
+      }));
+    } else {
+      sel.onchange = async function () {
+        showError('');
+        try { render(await send('PUT', base, { room: sel.value })); } catch (e) { showError(e.message); }
+      };
+    }
+    if (p.paired) {
+      d.appendChild(button('Unpair', 'forget', async function () {
+        if (!(await relayUI.confirm('Unpair ' + p.name + '? It stops showing the room\'s children at once.'))) return;
+        render(await send('DELETE', base));
+      }));
+    }
+    return d;
+  }
+
+  let drawnPanels = '';
+  function renderPanels(data, manage) {
+    const sig = JSON.stringify([manage, data.settings.rooms, data.panels]);
+    $('ppgNoPanels').hidden = data.panels.length > 0;
+    if (sig === drawnPanels) return;
+    drawnPanels = sig;
+    const list = $('ppgPanels');
+    list.textContent = '';
+    data.panels.forEach(function (p) { list.appendChild(panelRow(p, data.settings.rooms, manage)); });
+  }
+
   function render(data) {
     const s = data.settings, control = can('parent_paging.control'), manage = can('parent_paging.manage');
     $('ppgNeeds').hidden = !data.needs.length;
@@ -157,6 +220,7 @@
       drawn = sig;
     }
     $('ppgNoRooms').hidden = s.rooms.length > 0;
+    renderPanels(data, manage);
   }
 
   let audio = null, primed = false;

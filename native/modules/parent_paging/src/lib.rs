@@ -12,6 +12,7 @@ pub const KEY: &str = "parent_paging";
 
 pub mod checkins;
 pub mod pager;
+pub mod panels;
 pub mod routes;
 pub mod settings;
 pub mod web;
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
+use relay_core::caps::{PanelPaging, PANEL_PAGING};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -138,16 +140,19 @@ impl Module for ParentPaging {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pager: Arc::new(Pager::new(host.clone())), cache: Arc::new(Cache::new(checkins::KIDS_CACHE)) });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pager: Arc::new(Pager::new(host.clone())), cache: Arc::new(Cache::new(checkins::KIDS_CACHE)), pending: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {
         host.withdraw_all(MANIFEST.id);
     }
 
-    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return Ok(()) };
+            // A kids room's panel may offer this once there is a room (#313).
+            let rooms = Arc::clone(&c.pager);
+            host.provide(MANIFEST.id, PANEL_PAGING, Arc::new(PanelPaging(Box::new(move || rooms.settings()["rooms"].as_array().is_some_and(|r| !r.is_empty())))));
             let pager = Arc::clone(&c.pager);
             let worker = tokio::spawn(async move {
                 loop {
@@ -171,8 +176,10 @@ impl Module for ParentPaging {
                 let _ = t.await;
             }
             if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(MANIFEST.id);
                 c.pager.reset();
                 c.cache.clear();
+                c.pending.clear();
             }
         })
     }

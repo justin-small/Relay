@@ -107,6 +107,10 @@ class FakeRelay:
         # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
         self.buttons_offered = False
         self.presses: list[tuple[str, dict]] = []
+        # Button pages (#380), tallies (#246) and paging (#313) as `targets` offers them, and each press on a page as
+        # (page, button id, body).
+        self.room_offers: dict = {}
+        self.page_presses: list[tuple[str, str, dict]] = []
         self._pp_subs: dict[str, list[queue.Queue]] = {}
         # The LIVE buttons (#80, #83): every press as (action, body), and what answers it. `on_action(action, body)`
         # returns (status, reply); the default accepts. `action_delay` holds each answer back, as a slow Planning
@@ -199,7 +203,26 @@ class FakeRelay:
             **({"status": True} if self.status_offered else {}),
             **({"clock": True} if self.clock_offered else {}),
             **({"buttons": True} if self.buttons_offered else {}),
+            **self.room_offers,
         }
+
+    def offer_room(self, **offers: object) -> None:
+        self.room_offers = dict(offers)
+        self.targets()
+
+    def _set_whole(self, key: str, msg: dict) -> None:
+        with self._lock:
+            self.pp_states[key] = msg
+            frame = _frame(msg)
+            for q in self._pp_subs.get(key, []):
+                q.put(frame)
+
+    def set_page(self, state: dict) -> None:
+        """A page of buttons (the one page a test has): the whole message, to every panel on it."""
+        self._set_whole("page", {"type": "buttons", **state})
+
+    def set_tally(self, state: dict) -> None:
+        self._set_whole("tally", {"type": "tally", **state})
 
     def set_live(self, languages: list[str]) -> None:
         """A change to the live languages, to every viewer of every feed (`Hub.broadcast_viewers`)."""
@@ -449,7 +472,12 @@ class FakeRelay:
         if query.get("stream") == "clock" and not self.clock_offered:
             self._json(handler, 400, {"detail": "unknown stream"})
             return
-        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "buttons"):
+        if query.get("stream") == "tally":
+            self.door.wait()
+        if query.get("stream") == "buttons" and "page" in query:
+            self._serve_pp(handler, "page")
+            return
+        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "buttons", "tally"):
             self._serve_pp(handler, query["stream"])
             return
         stream = query.get("stream", "")
@@ -562,8 +590,10 @@ class FakeRelay:
         elif stream == "clock":
             empty = {"type": "clock", "utc_offset_s": 0, "next": None, "speaker": None, "amber_s": 120, "red_s": 30,
                      "server_time": time.time()}
-        elif stream == "buttons":
+        elif stream in ("buttons", "page"):
             empty = {"type": "buttons", "buttons": []}
+        elif stream == "tally":
+            empty = {"type": "tally", "active": False}
         else:
             empty = {"type": "lyrics" if stream == "lyrics" else "pptimers", "enabled": True, "live": False,
                      "timers": [], "server_time": time.time()}
@@ -653,6 +683,17 @@ class FakeRelay:
                 return
             status, reply = self.on_action(action, body)
             self._json(handler, status, reply)
+            return
+        if path.startswith("/api/panels/") and "/pages/" in path:
+            size = int(handler.headers.get("Content-Length") or 0)
+            body = json.loads(handler.rfile.read(size) or b"{}")
+            _, page, button = path.rsplit("/", 2)
+            with self._lock:
+                self.page_presses.append((page, button, body))
+            if body.get("key") != self.service_mode.get("button_key"):
+                self._json(handler, 403, {"ok": False, "error": "not_allowed"})
+                return
+            self._json(handler, 200, {"ok": True})
             return
         if path.startswith("/api/panels/") and "/buttons/" in path:
             size = int(handler.headers.get("Content-Length") or 0)

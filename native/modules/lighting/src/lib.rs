@@ -26,13 +26,13 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, BoardPress, BoardWidgets, Pressing, BOARD_PRESS, TagAction, BOARD_WIDGETS, TAG_ACTION};
+use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES, ScreenPage,SCREEN_PAGE_PREFIX, BoardPress, BoardWidgets, Pressing, BOARD_PRESS, TagAction, BOARD_WIDGETS, TAG_ACTION};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
 use crate::backend::Timing;
-use crate::routes::{fire, Ctx, Guard};
+use crate::routes::{do_cue, fire, Ctx, Guard};
 use crate::service::Service;
 use crate::settings::CUE_STYLE;
 
@@ -121,6 +121,83 @@ fn board_data(service: &Service, items: &[Value]) -> Value {
     Value::Object(items.iter().map(|i| (i["id"].as_str().unwrap_or("").to_owned(), json!({"lit": i["props"]["cue"].as_str().is_some_and(|c| lit.get(c) == Some(&true))}))).collect())
 }
 
+/// The cue page a panel's page id names.
+fn panel_page(service: &Service, page: &str) -> Option<Value> {
+    service.settings()["pages"].as_array()?.iter().find(|p| page_ref(MANIFEST.id, p["id"].as_str().unwrap_or("")) == page).cloned()
+}
+
+/// The panel's colour for a cue's: the nearest of the five it draws.
+fn panel_colour(bg: &str) -> &'static str {
+    let channel = |at: usize| bg.get(at..at + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
+    let (r, g, b) = (channel(1), channel(3), channel(5));
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    if high - low < 48 {
+        ""
+    } else if b == high {
+        "blue"
+    } else if r == high && g > r / 2 {
+        "amber"
+    } else if r == high {
+        "red"
+    } else {
+        "green"
+    }
+}
+
+/// A cue page's buttons for a panel (#380), in reading order, with what the programs last said is on.
+async fn panel_buttons(service: &Service, page: &str) -> Option<Vec<Value>> {
+    let found = panel_page(service, page)?;
+    let lit = service.states().await;
+    let mut cues: Vec<&Value> = found["cues"].as_array().into_iter().flatten().collect();
+    cues.sort_by_key(|c| (c["y"].as_i64(), c["x"].as_i64()));
+    Some(
+        cues.iter()
+            .map(|c| {
+                let id = c["id"].as_str().unwrap_or("");
+                let label = c["style"]["label"].as_str().filter(|l| !l.is_empty()).or_else(|| c["name"].as_str()).unwrap_or("");
+                let mut button = json!({"id": page_ref(MANIFEST.id, id), "label": label, "colour": panel_colour(c["style"]["bg"].as_str().unwrap_or(""))});
+                if let Some(on) = lit.get(id) {
+                    button["on"] = json!(on);
+                }
+                button
+            })
+            .collect(),
+    )
+}
+
+/// A panel's press: only a cue on the page it names, once.
+async fn panel_press(c: &Ctx, page: &str, button: &str, panel: &str) -> Result<(), &'static str> {
+    let found = panel_page(&c.service, page).ok_or("unknown_button")?;
+    let cue = found["cues"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()).find(|id| page_ref(MANIFEST.id, id) == button).ok_or("unknown_button")?;
+    match do_cue(c, "press", &json!(cue), None, true, None, false, &format!("the panel {panel}")).await {
+        Ok(()) => Ok(()),
+        Err((status, _)) if status < 500 => Err("refused"),
+        Err(_) => Err("unreachable"),
+    }
+}
+
+fn panel_pages(c: &Ctx) -> PanelPages {
+    let (list, read, press) = (Arc::clone(&c.service), Arc::clone(&c.service), c.clone());
+    PanelPages {
+        list: Box::new(move || {
+            list.settings()["pages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| (page_ref(MANIFEST.id, p["id"].as_str().unwrap_or("")), format!("Lighting: {}", p["name"].as_str().unwrap_or(""))))
+                .collect()
+        }),
+        read: Box::new(move |page| {
+            let service = Arc::clone(&read);
+            Box::pin(async move { panel_buttons(&service, &page).await })
+        }),
+        press: Box::new(move |page, button, panel| {
+            let c = press.clone();
+            Box::pin(async move { panel_press(&c, &page, &button, &panel).await })
+        }),
+    }
+}
+
 /// A press on a board's cue button (core checks `lighting.control` before it asks).
 pub async fn board_press(c: &Ctx, item: &Value, request: Option<&axum::http::request::Parts>) -> Value {
     let Some(cue) = item["props"]["cue"].as_str().filter(|c| !c.is_empty()) else { return json!({"ok": false, "error": "Choose the cue for this button."}) };
@@ -193,6 +270,7 @@ impl Module for Lighting {
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return Ok(()) };
+            host.provide(MANIFEST.id, &format!("{PANEL_PAGES}{}", MANIFEST.id), Arc::new(panel_pages(c)));
             let press = c.clone();
             host.provide(MANIFEST.id, &format!("{BOARD_PRESS}{}", MANIFEST.id), Arc::new(BoardPress(Box::new(move |p: Pressing| {
                 let c = press.clone();

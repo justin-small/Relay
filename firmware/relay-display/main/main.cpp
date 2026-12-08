@@ -29,6 +29,8 @@
 #include "provision.h"
 #include "screen.h"
 #include "settings.h"
+#include "paging_client.h"
+#include "sdkconfig.h"
 #include "surface_client.h"
 #include "touch.h"
 
@@ -213,6 +215,12 @@ extern "C" void app_main(void)
             if (surface_client_start(settings) != ESP_OK) {
                 ESP_LOGE(TAG, "boot: button presses not started");
             }
+#if CONFIG_RELAY_PAGING
+            // Parent paging (#313): talks to Relay only while its pane is on the glass.
+            if (paging_client_start(settings) != ESP_OK) {
+                ESP_LOGE(TAG, "boot: parent paging not started");
+            }
+#endif
         }
     }
     start_heap_log();

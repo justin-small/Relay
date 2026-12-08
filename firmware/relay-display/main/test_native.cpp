@@ -49,6 +49,8 @@
 #include "panel_format.h"
 #include "panel_link_format.h"
 #include "surface_format.h"
+#include "paging_format.h"
+#include "tally_format.h"
 #include "pp_format.h"
 #include "clock_format.h"
 #include "service_format.h"
@@ -3626,7 +3628,7 @@ void check_clock()
 void check_surface()
 {
     // ---- the feed kind ----
-    CHECK(kFeedButtons == 9 && kFeedLast == kFeedButtons);
+    CHECK(kFeedButtons == 9 && kFeedLast >= kFeedButtons);
     CHECK(feed_pick_make(kFeedButtons, "x").stream == kFeedButtons && feed_pick_make(kFeedButtons, "x").lang[0] == '\0');
     {
         char req[400];
@@ -3708,6 +3710,148 @@ void check_surface()
     CHECK(surface_result_from(502, quiet, strlen(quiet)) == surface_result::no_answer);
     CHECK(surface_result_from(502, "{}", 2) == surface_result::refused);
     CHECK(surface_columns(1, 800, 400) == 1 && surface_columns(12, 800, 400) == 4 && surface_columns(8, 300, 600) == 2);
+    CHECK(surface_columns(24, 800, 400) == 6 && surface_columns(24, 300, 600) == 4);
+}
+
+// A page of buttons (#380): the pick, the request, the message and the press.
+void check_button_pages()
+{
+    const char *page = "0123456789abcdef";
+    CHECK(feed_page_ok(page) && !feed_page_ok("0123456789ABCDEF") && !feed_page_ok("0123456789abcde") &&
+          !feed_page_ok("0123456789abcdef0") && !feed_page_ok("") && !feed_page_ok(nullptr));
+    const feed_pick pick = feed_pick_make(kFeedButtons, page);
+    CHECK(pick.stream == kFeedButtons && strcmp(pick.lang, page) == 0);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedButtons, page, 99, "0.8.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=buttons&page=0123456789abcdef HTTP/1.1") != nullptr);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedButtons, "a&b=1", 0, "0.8.0") == 0);
+
+    const char *set = R"({"type":"set_feed","rev":2,"feeds":[{"stream":"buttons","page":"0123456789abcdef"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.count == 1 && strcmp(ev.feed.feeds[0].lang, page) == 0);
+    const char *bad = R"({"type":"set_feed","rev":2,"feeds":[{"stream":"buttons","page":"../x"}]})";
+    CHECK(panel_parse_event(bad, strlen(bad)).kind != panel_message::set_feed);
+
+    static surface_state s;
+    surface_clear(&s);
+    const char *m = R"({"type":"buttons","title":"Lighting: Worship","more":3,"buttons":[)"
+                    R"({"id":"00000000000000aa","label":"Verse","colour":"blue","on":true},)"
+                    R"({"id":"00000000000000bb","label":"Chorus","colour":""}]})";
+    CHECK(surface_apply(&s, m, strlen(m)) == surface_change::state && s.count == 2 && s.more == 3);
+    CHECK(strcmp(s.title, "Lighting: Worship") == 0 && s.items[0].on && !s.items[1].on);
+    const char *off = R"({"type":"buttons","title":"Lighting: Worship","more":3,"buttons":[)"
+                      R"({"id":"00000000000000aa","label":"Verse","colour":"blue","on":false},)"
+                      R"({"id":"00000000000000bb","label":"Chorus","colour":""}]})";
+    CHECK(surface_apply(&s, off, strlen(off)) == surface_change::state && !s.items[0].on);
+
+    const char *panel = "0123456789abcdef0123456789abcdef";
+    const char *key = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    CHECK(surface_press_request(req, sizeof req, "relay.local", 8000, panel, "00000000000000aa", key, "0.8.0", page) > 0);
+    CHECK(strstr(req, "POST /api/panels/0123456789abcdef0123456789abcdef/pages/0123456789abcdef/00000000000000aa HTTP/1.1") !=
+          nullptr);
+    CHECK(surface_press_request(req, sizeof req, "relay.local", 8000, panel, "b1", key, "0.8.0", "../x") == 0);
+}
+
+// One camera's tally (#246).
+void check_tally()
+{
+    CHECK(kFeedTally == 10);
+    CHECK(feed_camera_ok("1") && feed_camera_ok("999") && !feed_camera_ok("0") && !feed_camera_ok("01") &&
+          !feed_camera_ok("1000") && !feed_camera_ok("1&x") && !feed_camera_ok("") && !feed_camera_ok(nullptr));
+    CHECK(feed_pick_make(kFeedTally, "3").stream == kFeedTally && feed_pick_make(kFeedTally, "x").stream == kFeedNone);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedTally, "3", 99, "0.8.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=tally&camera=3 HTTP/1.1") != nullptr && strstr(req, "last_id") == nullptr);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedTally, "", 0, "0.8.0") == 0);
+    const char *set = R"({"type":"set_feed","rev":2,"feeds":[{"stream":"tally","camera":3}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedTally &&
+          strcmp(ev.feed.feeds[0].lang, "3") == 0);
+    const char *bad = R"({"type":"set_feed","rev":2,"feeds":[{"stream":"tally"}]})";
+    CHECK(panel_parse_event(bad, strlen(bad)).kind != panel_message::set_feed);
+
+    tally_state t;
+    CHECK(tally_show(t, true) == tally_shows::offline);
+    const char *air = R"({"type":"tally","camera":3,"name":"Wide","program":true,"preview":true,"active":true,"known":true})";
+    CHECK(tally_apply(&t, air, strlen(air)) == tally_change::state && strcmp(t.name, "Wide") == 0);
+    CHECK(tally_apply(&t, air, strlen(air)) == tally_change::same);
+    CHECK(tally_show(t, true) == tally_shows::program);
+    CHECK(tally_show(t, false) == tally_shows::offline);   // never a stale red
+    t.program = false;
+    CHECK(tally_show(t, true) == tally_shows::preview);
+    t.preview = false;
+    CHECK(tally_show(t, true) == tally_shows::idle);
+    t.camera = false;
+    CHECK(tally_show(t, true) == tally_shows::no_camera);
+    const char *off = R"({"type":"tally","camera":3,"program":true,"active":false,"known":true})";
+    CHECK(tally_apply(&t, off, strlen(off)) == tally_change::state && tally_show(t, true) == tally_shows::no_switcher);
+    CHECK(tally_apply(&t, "{", 1) == tally_change::malformed);
+    CHECK(tally_apply(&t, R"({"type":"clock"})", 16) == tally_change::ignored);
+}
+
+// Pages, cameras and paging in the menu.
+void check_room_offers()
+{
+    static room_offers o;
+    const char *json = R"({"type":"targets","button_pages":[{"page":"0123456789abcdef","name":"Lighting: Worship"},)"
+                       R"({"page":"nope","name":"x"}],"tally":[{"n":1,"name":"Wide"},{"n":0},{"n":2,"name":""}],)"
+                       R"("paging":{"port":8443}})";
+    room_offers_parse(json, strlen(json), &o);
+    CHECK(o.page_count == 1 && o.camera_count == 2 && o.paging_port == 8443);
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_room(&menu, o, true);
+    CHECK(menu.count == 4 && menu.items[0].pick.stream == kFeedButtons &&
+          strcmp(menu.items[1].label, "Tally: Wide") == 0 && strcmp(menu.items[2].label, "Tally: 2") == 0 &&
+          menu.items[3].pick.stream == kFeedPaging);
+    menu = feed_options();
+    feed_options_add_room(&menu, o, false);
+    CHECK(menu.count == 3);
+    room_offers_parse("{}", 2, &o);
+    CHECK(o.page_count == 0 && o.camera_count == 0 && o.paging_port == 0);
+}
+
+// Parent paging (#313): the answers, the requests and the pairing code.
+void check_paging()
+{
+    CHECK(kFeedPaging == 11 && kFeedLast == kFeedPaging);
+    const char *set = R"({"type":"set_feed","rev":2,"feeds":[{"stream":"paging"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedPaging);
+
+    static paging_state s;
+    const char *ok = R"({"state":"ok","room":"Room 3","mode":"queue","note":"","more":2,)"
+                     R"("kids":[{"id":"101","name":"Emma S.","code":"X7K","page":"0a1b2c3d"},)"
+                     R"({"id":"a/b","name":"Bad","code":"1"},{"id":"102","name":"Liam","code":"B2M","page":""}],)"
+                     R"("pages":[{"id":"0a1b2c3d","code":"X7K","status":"shown","age_s":4}]})";
+    CHECK(paging_apply(&s, ok, strlen(ok)) && s.phase == paging_phase::ok && strcmp(s.room, "Room 3") == 0);
+    CHECK(s.kid_count == 2 && s.more == 2 && s.kids[0].paged && !s.kids[1].paged &&
+          strcmp(s.kids[0].name, "Emma S.") == 0);
+    CHECK(s.page_count == 1 && s.pages[0].status == paging_status::shown && paging_idle_text(s.phase) == nullptr);
+    CHECK(paging_apply(&s, R"({"state":"pair"})", 16) && s.phase == paging_phase::pair && s.kid_count == 0);
+    CHECK(paging_apply(&s, R"({"state":"no_room"})", 19) && s.phase == paging_phase::no_room);
+    CHECK(!paging_apply(&s, R"({"state":"?"})", 13) && !paging_apply(&s, "{", 1) && s.kid_count == 0);
+
+    const char *panel = "0123456789abcdef0123456789abcdef";
+    const char *key = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    char req[512];
+    CHECK(paging_request(req, sizeof req, "relay.local", 8443, "state", panel, key, nullptr, nullptr, "0.8.0") > 0);
+    CHECK(strstr(req, "POST /paging/_panel/state HTTP/1.1") != nullptr && strstr(req, "Host: relay.local:8443") != nullptr);
+    CHECK(paging_request(req, sizeof req, "relay.local", 8443, "page", panel, key, "kid", "101", "0.8.0") > 0);
+    CHECK(strstr(req, "\"kid\":\"101\"}") != nullptr);
+    CHECK(paging_request(req, sizeof req, "relay.local", 8443, "page", panel, key, "kid", "1\"}", "0.8.0") == 0);
+    CHECK(paging_request(req, sizeof req, "relay.local", 8443, "state", panel, "", nullptr, nullptr, "0.8.0") == 0);
+
+    // The same vector as Rust's `panels::pairing_code` test.
+    uint8_t fingerprint[32];
+    memset(fingerprint, 0xAA, sizeof fingerprint);
+    char input[100];
+    paging_pair_input(fingerprint, key, input, sizeof input);
+    CHECK(strlen(input) == 97 && strncmp(input, "aaaaaaaa", 8) == 0 && input[64] == ':' && strcmp(input + 65, key) == 0);
+    const uint8_t digest[32] = {0xa1, 0x46, 0xaa, 0xa4, 0x61, 0x6b, 0xb2, 0xf6};
+    char code[kPagingPairCodeBytes];
+    paging_pair_code(digest, code);
+    CHECK(strcmp(code, "A146 AAA4 616B B2F6") == 0);
 }
 
 int main()
@@ -3770,6 +3914,10 @@ int main()
     check_status();
     check_clock();
     check_surface();
+    check_button_pages();
+    check_tally();
+    check_room_offers();
+    check_paging();
     check_update();
 
     if (g_failures != 0) {

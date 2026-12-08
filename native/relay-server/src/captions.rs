@@ -264,6 +264,36 @@ impl ServerOutside {
     }
 }
 
+/// The most of each a panel's menu is offered: its `targets` buffer is 4 KB.
+const PANEL_PAGES_MAX: usize = 8;
+const PANEL_CAMERAS_MAX: usize = 12;
+
+/// What else a panel's menu may pick: modules' button pages (#380), the cameras with a tally (#246) and a private pane (#313).
+fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
+    use relay_core::caps;
+    let pages: Vec<Value> = host
+        .using_all::<caps::PanelPages>(caps::PANEL_PAGES)
+        .iter()
+        .flat_map(|(_, p)| (p.list)())
+        .take(PANEL_PAGES_MAX)
+        .map(|(page, name)| json!({"page": page, "name": name}))
+        .collect();
+    if !pages.is_empty() {
+        out.insert("button_pages".to_owned(), Value::Array(pages));
+    }
+    if let Some(tally) = host.using::<caps::TallyCap>(caps::TALLY) {
+        let cameras: Vec<Value> = tally.0.cameras().iter().take(PANEL_CAMERAS_MAX).map(|c| json!({"n": c["n"], "name": c["name"]})).collect();
+        if !cameras.is_empty() {
+            out.insert("tally".to_owned(), Value::Array(cameras));
+        }
+    }
+    if host.using::<caps::PanelPaging>(caps::PANEL_PAGING).is_some_and(|p| (p.0)()) {
+        if let Some(cert) = host.using::<caps::PanelCert>(caps::PANEL_CERT) {
+            out.insert("paging".to_owned(), json!({"port": (cert.port)()}));
+        }
+    }
+}
+
 impl Outside for ServerOutside {
     fn schedule_status(&self) -> Value {
         self.scheduler.get().map_or_else(|| json!({}), |s| s.status())
@@ -301,6 +331,9 @@ impl Outside for ServerOutside {
         // The Buttons view (#223), while a module has buttons for it.
         if self.host.as_ref().and_then(|h| h.using::<relay_core::caps::PanelButtons>(relay_core::caps::PANEL_BUTTONS)).is_some_and(|b| !(b.0)().is_empty()) {
             out.insert("buttons".to_owned(), Value::Bool(true));
+        }
+        if let Some(host) = &self.host {
+            panel_offers(host, &mut out);
         }
         out
     }

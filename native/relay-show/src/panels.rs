@@ -38,6 +38,8 @@ pub const TIMERS: &str = "timers";
 pub const STATUS: &str = "status";
 pub const CLOCK: &str = "clock";
 pub const BUTTONS: &str = "buttons";
+pub const TALLY: &str = "tally";
+pub const PAGING: &str = "paging";
 pub const MAX_FEEDS: usize = 2;
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
@@ -78,6 +80,19 @@ fn script_ok(s: &str) -> bool {
     (2..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
 }
 
+/// A Buttons feed: the operator's own buttons, or with `page` (16 hex digits) a page a module offers. `None` for a page that is not one.
+fn buttons_feed(item: &Map<String, Value>) -> Option<Value> {
+    match item.get("page") {
+        None | Some(Value::Null) => Some(json!({"stream": BUTTONS})),
+        Some(p) => p.as_str().filter(|p| p.len() == 16 && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(|p| json!({"stream": BUTTONS, "page": p})),
+    }
+}
+
+/// A tally feed for camera 1 to 999.
+fn tally_feed(item: &Map<String, Value>) -> Option<Value> {
+    item.get("camera").and_then(Value::as_i64).filter(|n| (1..=999).contains(n)).map(|n| json!({"stream": TALLY, "camera": n}))
+}
+
 /// One or two feed choices, or `None` if `raw` is not a valid list of them.
 pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
     let arr = raw.as_array().filter(|a| (1..=MAX_FEEDS).contains(&a.len()))?;
@@ -99,7 +114,9 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
                 out.push(json!({"stream": SERVICE, "service_type": st}));
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | BUTTONS)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING)) => out.push(json!({"stream": s})),
+            Some(BUTTONS) => out.push(buttons_feed(item)?),
+            Some(TALLY) => out.push(tally_feed(item)?),
             _ => return None,
         }
     }
@@ -136,7 +153,9 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
                 }
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | BUTTONS)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING)) => out.push(json!({"stream": s})),
+            Some(BUTTONS) => out.extend(buttons_feed(item)),
+            Some(TALLY) => out.extend(tally_feed(item)),
             _ => {}
         }
     }

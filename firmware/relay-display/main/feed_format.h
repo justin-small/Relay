@@ -46,8 +46,14 @@ inline feed_pick feed_pick_make(uint8_t stream, const char *lang)
         return p;
     }
     p.stream = stream;
-    if ((stream == kFeedTranslation || stream == kFeedService) && lang != nullptr) {
+    if ((stream == kFeedTranslation || stream == kFeedService || (stream == kFeedButtons && feed_page_ok(lang)) ||
+         (stream == kFeedTally && feed_camera_ok(lang))) &&
+        lang != nullptr) {
         settings_set_text(p.lang, sizeof p.lang, lang);
+    }
+    // A tally with no camera is no feed: there is nothing to ask Relay for.
+    if (stream == kFeedTally && p.lang[0] == '\0') {
+        p.stream = kFeedNone;
     }
     return p;
 }
@@ -285,6 +291,110 @@ inline void feed_options_add_buttons(feed_options *out, bool offered)
     }
 }
 
+// Pages of buttons (#380), cameras' tallies (#246) and parent paging (#313), as Relay's `targets` offers them:
+//
+//   "button_pages":[{"page":"<16 hex>","name":".."}], "tally":[{"n":1,"name":".."}], "paging":{"port":8443}
+constexpr int kFeedPagesMax = 8;
+constexpr int kFeedCamerasMax = 12;
+
+struct room_offers {
+    int page_count = 0;
+    struct {
+        char page[17];
+        char name[kFeedLabelBytes];
+    } pages[kFeedPagesMax] = {};
+    int camera_count = 0;
+    struct {
+        char number[4];
+        char name[kFeedLabelBytes];
+    } cameras[kFeedCamerasMax] = {};
+    uint16_t paging_port = 0;   // Relay's HTTPS port for paging; 0 while paging is not offered
+};
+
+// Into `*out`, which the feeds task keeps in a static: it is too big to pass around its stack.
+inline void room_offers_parse(const char *json, size_t len, room_offers *out)
+{
+    // Bytes, padding too: the feeds task compares two of these with memcmp.
+    memset(static_cast<void *>(out), 0, sizeof *out);
+    const char *e = json + len;
+    caption_json::array_iter it;
+    size_t n = 0;
+    const char *arr = caption_json::get(json, e, "button_pages");
+    if (arr != nullptr && caption_json::array_begin(arr, e, &it)) {
+        while (out->page_count < kFeedPagesMax) {
+            const char *item = caption_json::array_next(&it);
+            if (item == nullptr) {
+                break;
+            }
+            char page[24] = {};
+            const char *v = caption_json::get(item, e, "page");
+            if (v == nullptr || !caption_json::read_string(v, e, page, sizeof page, &n) || !feed_page_ok(page)) {
+                continue;
+            }
+            auto &slot = out->pages[out->page_count++];
+            settings_set_text(slot.page, sizeof slot.page, page);
+            char name[96] = {};
+            v = caption_json::get(item, e, "name");
+            if (v != nullptr && caption_json::read_string(v, e, name, sizeof name, &n)) {
+                caption_fold(name, strnlen(name, sizeof name), slot.name, sizeof slot.name);
+            }
+        }
+    }
+    arr = caption_json::get(json, e, "tally");
+    if (arr != nullptr && caption_json::array_begin(arr, e, &it)) {
+        while (out->camera_count < kFeedCamerasMax) {
+            const char *item = caption_json::array_next(&it);
+            if (item == nullptr) {
+                break;
+            }
+            uint64_t number = 0;
+            const char *v = caption_json::get(item, e, "n");
+            if (v == nullptr || !caption_json::read_uint(v, e, &number) || number < 1 || number > 999) {
+                continue;
+            }
+            auto &slot = out->cameras[out->camera_count++];
+            snprintf(slot.number, sizeof slot.number, "%u", static_cast<unsigned>(number));
+            char name[96] = {};
+            v = caption_json::get(item, e, "name");
+            if (v != nullptr && caption_json::read_string(v, e, name, sizeof name, &n)) {
+                caption_fold(name, strnlen(name, sizeof name), slot.name, sizeof slot.name);
+            }
+        }
+    }
+    const char *paging = caption_json::get(json, e, "paging");
+    if (paging != nullptr) {
+        uint64_t port = 0;
+        const char *v = caption_json::get(paging, e, "port");
+        if (v != nullptr && caption_json::read_uint(v, e, &port) && port >= 1 && port <= 65535) {
+            out->paging_port = static_cast<uint16_t>(port);
+        }
+    }
+}
+
+// `paging` is false in a build that has no paging view (the 7" panel).
+inline void feed_options_add_room(feed_options *out, const room_offers &offers, bool paging)
+{
+    auto add = [out](uint8_t stream, const char *lang, const char *label) {
+        if (out->count < kFeedOptionsMax) {
+            feed_option &t = out->items[out->count++];
+            t.pick = feed_pick_make(stream, lang);
+            settings_set_text(t.label, sizeof t.label, label);
+        }
+    };
+    char label[kFeedLabelBytes + 16];
+    for (int i = 0; i < offers.page_count; ++i) {
+        add(kFeedButtons, offers.pages[i].page, offers.pages[i].name[0] != '\0' ? offers.pages[i].name : "Buttons page");
+    }
+    for (int i = 0; i < offers.camera_count; ++i) {
+        snprintf(label, sizeof label, "Tally: %s", offers.cameras[i].name[0] != '\0' ? offers.cameras[i].name
+                                                                                  : offers.cameras[i].number);
+        add(kFeedTally, offers.cameras[i].number, label);
+    }
+    if (paging && offers.paging_port != 0) {
+        add(kFeedPaging, "", "Parent paging");
+    }
+}
+
 // The menu with the alert buttons (#121) last. Always offered: the pane says itself when Relay has no buttons.
 inline void feed_options_add_alert(feed_options *out)
 {
@@ -346,7 +456,7 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
     }
     if (want.stream == kFeedService || want.stream == kFeedAlert || want.stream == kFeedLyrics ||
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
-        want.stream == kFeedButtons) {
+        want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.

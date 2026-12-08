@@ -14,7 +14,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use relay_auth::{Auth, Cost};
 use relay_core::access::Authorizer;
-use relay_core::caps::{PanelButtons, PanelsCap, PANELS, PANEL_BUTTONS};
+use relay_core::caps::{page_ref, PanelButtons, PanelPages, PanelsCap, PANELS, PANEL_BUTTONS, PANEL_PAGES};
 use relay_core::future::BoxFuture;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_server::accounts::Accounts;
@@ -159,6 +159,46 @@ async fn a_panel_with_the_key_presses_companion_and_a_webhook() {
 
     module.stop().await;
     assert!(host.using::<PanelButtons>(PANEL_BUTTONS).is_none(), "nothing is offered once it stops");
+
+    // A page a module offers (#380): core checks the key and the pace, the module does the press.
+    let page = page_ref("fake", "worship");
+    let pressed: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let (id, said) = (page.clone(), Arc::clone(&pressed));
+    host.provide(
+        "fake",
+        &format!("{PANEL_PAGES}fake"),
+        Arc::new(PanelPages {
+            list: Box::new(move || vec![(id.clone(), "Worship".to_owned())]),
+            read: Box::new(|_| Box::pin(async { Some((0..26).map(|n| json!({"id": format!("c{n}"), "label": "Verse", "colour": "blue"})).collect()) })),
+            press: Box::new(move |page, button, panel| {
+                said.lock().unwrap().push((page, button.clone(), panel));
+                Box::pin(async move {
+                    match button.as_str() {
+                        "c0" => Ok(()),
+                        "gone" => Err("unknown_button"),
+                        _ => Err("unreachable"),
+                    }
+                })
+            }),
+        }),
+    );
+    let message = relay_server::buttons::reader(host.clone(), Some(page.clone()))().await;
+    assert_eq!((message["title"].clone(), message["more"].clone(), message["buttons"].as_array().unwrap().len()), (json!("Worship"), json!(2), 24));
+    let unknown = relay_server::buttons::reader(host.clone(), Some("0".repeat(16)))().await;
+    assert_eq!(unknown, json!({"type": "buttons", "buttons": []}));
+
+    let pages = relay_server::buttons::routes(host.clone());
+    let path = |n: u8, page: &str, button: &str| format!("/api/panels/{}/pages/{page}/{button}", panel(n));
+    assert_eq!(post(&pages, &path(9, &page, "c0"), &json!({})).await, (404, json!({"ok": false, "error": "unknown_panel"})));
+    assert_eq!(post(&pages, &path(4, &page, "c0"), &json!({"key": four})).await, (403, json!({"ok": false, "error": "not_allowed"})));
+    assert_eq!(post(&pages, &path(1, &page, "c0"), &json!({"key": two})).await, (403, json!({"ok": false, "error": "bad_key"})));
+    assert_eq!(post(&pages, &path(1, &page, "c0"), &json!({"key": "a".repeat(600)})).await.0, 413);
+    assert!(pressed.lock().unwrap().is_empty(), "nothing reaches the module without the key");
+    assert_eq!(post(&pages, &path(1, &page, "c0"), &json!({"key": one})).await, (200, json!({"ok": true})));
+    assert_eq!(post(&pages, &path(1, &page, "c0"), &json!({"key": one})).await, (429, json!({"ok": false, "error": "too_fast"})));
+    assert_eq!(post(&pages, &path(2, &page, "gone"), &json!({"key": two})).await, (404, json!({"ok": false, "error": "unknown_button"})));
+    assert_eq!(post(&pages, &path(3, &page, "c1"), &json!({"key": three})).await, (502, json!({"ok": false, "error": "unreachable"})));
+    assert_eq!(pressed.lock().unwrap()[0], (page.clone(), "c0".to_owned(), "Booth 1".to_owned()));
     shutdown.trigger();
     let _ = std::fs::remove_dir_all(&dir);
 }

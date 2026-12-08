@@ -17,7 +17,9 @@
 #include "clock_view.h"
 #include "lyrics_view.h"
 #include "status_view.h"
+#include "paging_view.h"
 #include "surface_view.h"
+#include "tally_view.h"
 #include "timers_view.h"
 #include "service_view.h"
 
@@ -50,6 +52,8 @@ struct Pane {
     bool status = false;    // the status view (`status_view.cpp`, #224)
     bool clock = false;     // the clock view (`clock_view.cpp`, #222)
     bool buttons = false;   // the operator's buttons (`surface_view.cpp`, #223)
+    bool tally = false;     // one camera's tally (`tally_view.cpp`, #246)
+    bool paging = false;    // parent paging (`paging_view.cpp`, #313)
     int slot = 0;
     int x = 0;
     int y = 0;
@@ -473,6 +477,20 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, "Buttons");
         return;
     }
+    if (p.tally) {
+        p.state = captions_state(p.slot);
+        tally_view_tick(p.slot);
+        refresh_pp_header(p, "Tally");
+        return;
+    }
+    if (p.paging) {
+        paging_view_tick(p.slot, now);
+        // Its connection is not a caption feed's: the pane says itself what is wrong.
+        set_text(p.title, "Parent paging");
+        set_text(p.state_label, "");
+        set_bg(p.dot, tone_colour(caption_tone::idle));
+        return;
+    }
     const uint32_t rev = captions_revision(p.slot);
     if (!p.synced || rev != p.revision) {
         p.revision = rev;
@@ -666,6 +684,20 @@ void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
     p.buttons = s_fv.shown[index].pick.stream == kFeedButtons;
     if (p.buttons) {
         surface_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.tally = s_fv.shown[index].pick.stream == kFeedTally;
+    if (p.tally) {
+        tally_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.paging = s_fv.shown[index].pick.stream == kFeedPaging;
+    if (p.paging) {
+        paging_view_build(index, p.box, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1138,7 +1170,9 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedTimers) != s_v.pane[i].timers ||
                        (s_fv.shown[i].pick.stream == kFeedStatus) != s_v.pane[i].status ||
                        (s_fv.shown[i].pick.stream == kFeedClock) != s_v.pane[i].clock ||
-                       (s_fv.shown[i].pick.stream == kFeedButtons) != s_v.pane[i].buttons;
+                       (s_fv.shown[i].pick.stream == kFeedButtons) != s_v.pane[i].buttons ||
+                       (s_fv.shown[i].pick.stream == kFeedTally) != s_v.pane[i].tally ||
+                       (s_fv.shown[i].pick.stream == kFeedPaging) != s_v.pane[i].paging;
     }
     if (s_fv.split != s_v.split || kind_changed) {
         if (!s_v.rebuild_requested) {
@@ -1242,6 +1276,8 @@ void caption_view_teardown()
     status_view_teardown();
     clock_view_teardown();
     surface_view_teardown();
+    tally_view_teardown();
+    paging_view_teardown();
     if (s_v.timer != nullptr) {
         lv_timer_delete(s_v.timer);
         s_v.timer = nullptr;
@@ -1263,8 +1299,8 @@ void caption_view_report()
     } else {
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
-            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons) {
-                continue;   // service_view_report, alert_view_report and the ProPresenter views', below
+            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging) {
+                continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
             ESP_LOGI(TAG, "%s: %s, %d lines, %d px below, jump button %s", i == 0 ? "view" : "view: split, pane 2",
                      p.follow.following() ? "following live" : "paused", p.shown_count, px_below(p),
@@ -1277,6 +1313,8 @@ void caption_view_report()
         status_view_report();
         clock_view_report();
         surface_view_report();
+        tally_view_report();
+        paging_view_report();
         ESP_LOGI(TAG, "view: menu %s, %s", s_v.menu.open ? "open" : "closed",
                  s_v.split ? "two feeds" : "one feed");
     }
