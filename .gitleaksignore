@@ -26,3 +26,8 @@ cfebae7e51cf9632b6d7bfcb00e0eac9cc71238e:native/relay-server/tests/hardening.rs:
 # The squashed commit on main, and the same line on the branch it came from.
 ee55b62f8f554c819df3339e3b2e727c89675a4c:tests/js/flash_steps.test.mjs:generic-api-key:85
 3236d21b41975ed65ae5d470981136c0f9f3e2a2:tests/js/flash_steps.test.mjs:generic-api-key:85
+
+# A made-up panel id (the hex digits repeated) beside a variable called `key`, in the parent paging test: not a credential.
+# The squashed commit on main, and the same line on the branch it came from.
+3dbbc9d2d47d9120074aed43fec0e062913911c1:tests/test_parent_paging_live.py:generic-api-key:74
+156d31688edaed6eca83db0bd3c42ea8f83bcbad:tests/test_parent_paging_live.py:generic-api-key:74
