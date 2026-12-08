@@ -8,3 +8,5 @@ build-qemu/
 dependencies.lock
 build-qemu-update/
 build-dev/
+# Another board's build directories (`build-<board>/`, `build-<board>-dev/`).
+build-*/

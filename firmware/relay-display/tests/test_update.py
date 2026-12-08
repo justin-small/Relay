@@ -1,7 +1,7 @@
 """The firmware update from Relay, under the emulator.
 
-Three boots, each a panel from the `nvs-update` seed pointed at a fake Relay on the address the seed holds (the emulator's
-host, port 8100), so the address survives the restarts an update makes. What is asserted is what a person at the
+Three boots, each a panel from its own `nvs-update*` seed pointed at a fake Relay on the address the seed holds (the
+emulator's host, a port per boot), so the address survives the restarts an update makes. What is asserted is what a person at the
 panel and at Relay's admin page could each see: the serial log the firmware writes, and the reports and requests the
 fake Relay answered.
 
@@ -16,7 +16,7 @@ fake Relay answered.
   tells Relay `rolled_back`, and does not fetch the refused version a second time.
 
 The images are the ones `build_update.py` makes. The run needs them, the emulator image and QEMU, and is skipped
-without them as the rest of the suite is. Every boot is minutes; the fixtures are class-scoped, so each board and its fake Relay (which holds the seed's port) are gone before the next.
+without them as the rest of the suite is. Every boot is minutes; the fixtures are class-scoped and each has its own port, so the three classes can run on three workers (`--dist loadscope`).
 """
 
 from __future__ import annotations
@@ -40,13 +40,12 @@ from conftest import (
 from fake_relay import FakeRelay
 from qemu import Board
 from seeds import UPDATE_PANEL_ID as PANEL_ID
+from seeds import UPDATE_PORTS
 
 UPDATE_VERSION = "0.2.0"
 UPDATE_DIR = PROJECT / "build-qemu-update"
 GOOD = UPDATE_DIR / "relay-display-app.bin"
 WRONG_KEY = UPDATE_DIR / "relay-display-app-wrongkey.bin"
-# The `nvs-update` seed's Relay address: the emulator's host, port 8100, so no other board in the suite reaches this fake.
-RELAY_PORT = 8100
 # `sdkconfig.qemu`: the proof window of a new image, and the quiet moment a verified image waits for.
 CONFIRM_SECONDS = 60
 QUIET_SECONDS = 6
@@ -71,8 +70,8 @@ def _update_present(request: pytest.FixtureRequest) -> None:
     pytest.skip(reason, allow_module_level=True)
 
 
-def started(workdir: Path) -> tuple[Board, FakeRelay]:
-    """A panel from the `nvs` seed and a fake Relay on the address it holds.
+def started(workdir: Path, seed: str) -> tuple[Board, FakeRelay]:
+    """A panel from `seed` and a fake Relay on the address it holds.
 
     **One TCG thread.** `esp_ota_end` maps the slot it has just written through the flash MMU, and in a
     multi-threaded QEMU a memory region changing under one vCPU while the other executes aborts the emulator in
@@ -81,9 +80,9 @@ def started(workdir: Path) -> tuple[Board, FakeRelay]:
     import os
 
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-    relay = FakeRelay(port=RELAY_PORT)
+    relay = FakeRelay(port=UPDATE_PORTS[seed])
     flash = workdir / "flash.bin"
-    flash_with_seed(flash, "nvs-update")
+    flash_with_seed(flash, seed)
     board = Board(merged_image(), workdir=workdir, flash=flash, display=DISPLAY_BACKEND, single_thread=True).start()
     wait_ready(board)
     return board, relay
@@ -109,7 +108,7 @@ class Run:
 @pytest.fixture(scope="class")
 def installed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
     workdir = tmp_path_factory.mktemp("update-good")
-    board, relay = started(workdir)
+    board, relay = started(workdir, "nvs-update")
     run = Run(board, relay)
     try:
         relay.wait_checkins(1)
@@ -132,7 +131,7 @@ def installed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
 @pytest.fixture(scope="class")
 def refused(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
     workdir = tmp_path_factory.mktemp("update-wrongkey")
-    board, relay = started(workdir)
+    board, relay = started(workdir, "nvs-update-refused")
     run = Run(board, relay)
     try:
         relay.wait_checkins(1)
@@ -155,7 +154,7 @@ def refused(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
 @pytest.fixture(scope="class")
 def rolled_back(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
     workdir = tmp_path_factory.mktemp("update-rollback")
-    board, relay = started(workdir)
+    board, relay = started(workdir, "nvs-update-rollback")
     run = Run(board, relay)
     try:
         relay.wait_checkins(1)

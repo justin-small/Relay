@@ -88,6 +88,12 @@ desktop-3f (`AGENTS.md`). A release image is unsigned and stops at start-up if f
 firmware/relay-display/build.sh --board guition-jc8012p4a1c --dev
 ```
 
+From the Mac, one command builds it on desktop-3f with the 6.1 installed there and flashes the board plugged into it:
+
+```bash
+python3 firmware/relay-display/tools/build_windows.py flash --dev --board guition-jc8012p4a1c
+```
+
 To confirm on the first board:
 
 - [ ] The chip's silicon revision. The build is for revision 3.x; an older one needs
@@ -153,12 +159,12 @@ docker run --rm -v "$PWD":/p -w /p/firmware/relay-display \
   bash -c '. $IDF_PATH/export.sh && ./build.sh'
 ```
 
-or on the Windows build PC over SSH (WSL2 and Docker running the same pinned container; esptool on Windows for
-the USB port), from this checkout with its uncommitted changes. The images come back into the same build directory:
+or on the Windows build PC over SSH (WSL2 and Docker running the same pinned container, or WSL's own ESP-IDF 6.1 for
+the JC8012P4A1C; esptool on Windows for the USB port), from this checkout with its uncommitted changes. The images come back into the same build directory:
 
 ```bash
 python3 firmware/relay-display/tools/build_windows.py build [--dev | --qemu | --board <name>]
-python3 firmware/relay-display/tools/build_windows.py test            # the emulator suite, 8 at once (--workers N)
+python3 firmware/relay-display/tools/build_windows.py test            # the emulator suite, 12 at once (--workers N; -k <name> for some)
 python3 firmware/relay-display/tools/build_windows.py flash --dev     # build, then flash the panel on the PC's USB
 python3 firmware/relay-display/tools/build_windows.py monitor         # its serial console
 ```

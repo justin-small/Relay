@@ -5,12 +5,14 @@
     python3 firmware/relay-display/tools/build_windows.py test             # --qemu build, update images, emulator suite
     python3 firmware/relay-display/tools/build_windows.py flash            # flash build/relay-display.bin over USB
     python3 firmware/relay-display/tools/build_windows.py flash --dev --port COM7
+    python3 firmware/relay-display/tools/build_windows.py flash --dev --board guition-jc8012p4a1c
     python3 firmware/relay-display/tools/build_windows.py monitor          # the panel's serial console (Ctrl+] quits)
     python3 firmware/relay-display/tools/build_windows.py ports            # the USB serial ports the PC sees
 
 **Where it runs.** The PC reaches over SSH (alias `relay-win`, or $RELAY_WIN_HOST) builds in WSL2 (Ubuntu-24.04),
 with Docker Engine running the same digest-pinned `espressif/idf` container CI uses, read from
-`.github/workflows/firmware.yml`. So `build.sh` runs unchanged, as it does in CI. Flashing runs on Windows itself,
+`.github/workflows/firmware.yml`. So `build.sh` runs unchanged, as it does in CI. A board that needs a newer ESP-IDF
+than that container (`NATIVE_IDF`) is built with the one installed in WSL instead. Flashing runs on Windows itself,
 with esptool on the panel's COM port, so no USB passthrough into WSL is needed.
 
 **What is sent.** The files git knows about under `firmware/relay-display/` and the workflow file
@@ -41,6 +43,8 @@ WSL_PROJECT = f"{WSL_ROOT}/firmware/relay-display"
 WIN_BASE = r"%USERPROFILE%\relay-fw"
 ESPTOOL = "esptool==5.1.0"
 PYTEST = "pytest==9.2.0 pytest-xdist==3.8.0"
+# Boards the pinned container's ESP-IDF cannot build, and where the one that can is installed in WSL (AGENTS.md).
+NATIVE_IDF = {"guition-jc8012p4a1c": "/root/esp/esp-idf-6.1"}
 # Kept on the PC between syncs: what the builds make, and the components the registry gave them.
 KEEP = ("build", "build-*", "managed_components", "dependencies.lock", ".pytest_cache")
 
@@ -95,9 +99,13 @@ def sync(host: str) -> None:
         raise SystemExit("sending the files failed")
 
 
+def board_of(build_args: list[str]) -> str:
+    return build_args[build_args.index("--board") + 1] if "--board" in build_args[:-1] else "crowpanel-adv7"
+
+
 def out_dir(build_args: list[str]) -> str:
     """The build directory build.sh writes for these arguments (its own rules, repeated)."""
-    board = build_args[build_args.index("--board") + 1] if "--board" in build_args else "crowpanel-adv7"
+    board = board_of(build_args)
     base = "build" if board == "crowpanel-adv7" else f"build-{board}"
     if "--qemu" in build_args:
         return base + "-qemu"
@@ -130,7 +138,12 @@ def cmd_build(host: str, args: list[str]) -> int:
     if "--sign" in args:
         raise SystemExit("--sign is not sent to the PC: the release key stays where it is. Build without it.")
     sync(host)
-    code = in_container(host, f"./build.sh {shlex.join(args)}")
+    command = f"./build.sh {shlex.join(args)}"
+    idf = NATIVE_IDF.get(board_of(args))
+    if idf:
+        code = wsl(host, f"cd {WSL_PROJECT} && . {idf}/export.sh >/dev/null && {command}")
+    else:
+        code = in_container(host, command)
     if code == 0:
         rel = out_dir(args)
         print(f"==> copying the images back into {rel}/")
@@ -172,9 +185,10 @@ fi""")
     if code:
         return code
     quoted = shlex.join(rest)
-    # One emulator per worker, whole files per worker (`loadfile`): a file's tests share its module fixtures, and
-    # test_update.py's fake Relay is on a fixed port (8100) that only one worker may hold. The others use port 0.
-    workers = f"-n {args.workers} --dist loadfile" if args.workers > 1 else ""
+    # One emulator per worker. `loadscope` keeps a file's tests together, so they share its module fixtures, and gives
+    # each class its own turn: test_update.py's three boots are classes, each with a port of its own. The order is
+    # conftest.py's, longest first.
+    workers = f"-n {args.workers} --dist loadscope --no-loadscope-reorder" if args.workers > 1 else ""
     return in_container(host, f"pip install -q --root-user-action=ignore {PYTEST} && "
                               "RELAY_QEMU=$(which qemu-system-xtensa) "
                               f"python -m pytest tests --firmware {workers} --durations=15 {quoted}")
@@ -198,9 +212,10 @@ function Pick-Port($want) {{
 
 
 def cmd_flash(host: str, args: argparse.Namespace) -> int:
-    rel = out_dir(["--dev"] if args.dev else ([] if not args.board else ["--board", args.board]))
+    build_args = (["--dev"] if args.dev else []) + (["--board", args.board] if args.board else [])
+    rel = out_dir(build_args)
     if not args.no_build:
-        code = cmd_build(host, (["--dev"] if args.dev else []) + (["--board", args.board] if args.board else []))
+        code = cmd_build(host, build_args)
         if code:
             return code
     # The image goes from WSL to Windows through /mnt/c, so esptool reads a plain Windows file.
@@ -238,7 +253,8 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("build", help="build.sh in the pinned container; arguments after it go to build.sh")
     te = sub.add_parser("test", help="the emulator suite; other arguments go to pytest")
-    te.add_argument("--workers", type=int, default=8, help="emulators at once (default 8; 1 runs serially)")
+    # 12 is the PC's thread count, and each emulator keeps about one busy: 3.7 minutes there against 5.8 with 6.
+    te.add_argument("--workers", type=int, default=12, help="emulators at once (default 12; 1 runs serially)")
     fl = sub.add_parser("flash", help="build, then flash the merged image over USB")
     fl.add_argument("--dev", action="store_true", help="the bench image (build-dev/)")
     fl.add_argument("--board", help="another board (build.sh --board)")

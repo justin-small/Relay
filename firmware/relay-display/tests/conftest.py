@@ -99,6 +99,23 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         )
 
 
+# The longest files, longest first. A parallel run hands work out in collection order (`--no-loadscope-reorder`), so
+# these start at once and the short ones fill in behind them.
+SLOW_FILES = (
+    "test_update",
+    "test_service_view",
+    "test_panel_link",
+    "test_caption_view",
+    "test_service_buttons",
+    "test_feed_picker",
+)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    rank = {name: i for i, name in enumerate(SLOW_FILES)}
+    items.sort(key=lambda item: rank.get(item.path.stem, len(rank)))
+
+
 def build_dir() -> Path:
     """Where `build.sh --qemu` left its output. `RELAY_FW_BUILD` overrides it."""
     override = os.environ.get("RELAY_FW_BUILD")
