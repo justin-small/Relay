@@ -732,6 +732,20 @@ pub const DANTE_ROUTING: &str = "dante.routing";
 
 pub struct DeviceList(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
 
+/// `Arc<TraceSource>` provided as `trace.<module>`: the hops of the signal path only that module knows (#821). Core joins them to its own
+/// cables and routes, and shows them to a caller who has `permission`.
+pub const TRACE_PREFIX: &str = "trace.";
+
+/// Each hop is `{"from": point, "to": point, "by": "...", "state": "ok"|"differs"|"unknown", "why": "..."}`, in the direction the signal
+/// goes. A point names a core channel (`{"end": [provider, key]}`), a core connector (`{"port": [gear key, port key]}`) or, when it is
+/// neither or core has not recorded it yet, itself (`{"id", "name", "device"}`, which may sit beside `end` or `port`).
+pub struct TraceSource {
+    pub permission: &'static str,
+    pub hops: Box<TraceFn>,
+}
+
+pub type TraceFn = dyn Fn() -> BoxFuture<'static, Vec<Value>> + Send + Sync;
+
 // ---------------------------------------------------------------------------------------------------------------- schedules (#723)
 /// `schedules.used.<module>`: where a module picks a named schedule, for the Schedules page's "used by" and to keep a schedule in use from
 /// being deleted. Called with the ref (`schedule:relay:<id>`), it gives `[{"where": "Signage", "what": "Slot on all screens"}]`.

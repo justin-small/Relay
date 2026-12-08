@@ -14,6 +14,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
+use relay_core::caps::{TraceSource, TRACE_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -135,12 +136,23 @@ impl Module for SignalMap {
                     self.use_database(Some((*pool).clone()));
                 }
             }
+            if let Some(ctx) = self.ctx.get().cloned() {
+                let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
+                    let ctx = ctx.clone();
+                    Box::pin(async move { ctx.hops().await })
+                });
+                host.provide(MANIFEST.id, &format!("{TRACE_PREFIX}{KEY}"), Arc::new(TraceSource { permission: "signalmap.view", hops }));
+            }
             Ok(())
         })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {})
+        Box::pin(async move {
+            if let Some(ctx) = self.ctx.get() {
+                ctx.host.withdraw_all(MANIFEST.id);
+            }
+        })
     }
 
     fn health(&self) -> Health {

@@ -85,6 +85,7 @@ struct Site {
     router: Router,
     renamed: Arc<Mutex<Vec<(String, String)>>>,
     sync: Arc<network_routes::Ctx>,
+    host: Host,
 }
 
 async fn site(tag: &str) -> Site {
@@ -118,6 +119,7 @@ async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
     registry.register(Arc::new(Fake)).unwrap();
     let registry = Arc::new(registry);
     let settings = Arc::new(relay_config::Settings::new(&config));
+    let core = channels.then(|| relay_audio::Channels::new(pool.clone()));
     let (network, sync) = network_routes::routes(Network {
         acc: Arc::clone(&acc),
         host: host.clone(),
@@ -125,12 +127,13 @@ async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
         gear: Arc::new(relay_show::gear::Registry::new(pool.clone())),
         places: relay_show::screens::Screens::new(pool.clone()),
         settings: Arc::clone(&settings),
-        channels: channels.then(|| relay_audio::Channels::new(pool.clone())),
+        channels: core.clone(),
+        routing: core.map(|c| relay_audio::routing::Routing::new(c, pool.clone())),
         discovery: false,
         serving: Arc::default(),
     });
     let connections = connections_routes::routes(Connections { acc, pool, net: host.net().clone(), modules: registry, settings });
-    Site { dir: Dir(dir), auth, router: network.merge(connections), renamed, sync }
+    Site { dir: Dir(dir), auth, router: network.merge(connections), renamed, sync, host }
 }
 
 impl Site {
@@ -184,7 +187,7 @@ fn named<'a>(list: &'a Value, key: &str, value: &str) -> &'a Value {
 async fn every_route_asks_for_its_permission() {
     let s = site("perms").await;
     let viewer = s.cookie("view1", "viewer").await;
-    let gets = ["/api/admin/network", "/api/admin/network/map", "/api/admin/network/cables", "/api/admin/connections"];
+    let gets = ["/api/admin/network", "/api/admin/network/map", "/api/admin/network/cables", "/api/admin/network/trace", "/api/admin/connections"];
     let posts = [
         "/api/admin/network/map/labels",
         "/api/admin/network/map/places",
@@ -209,6 +212,53 @@ async fn every_route_asks_for_its_permission() {
         assert_eq!(s.send(Method::DELETE, uri, &viewer, None).await.0, StatusCode::FORBIDDEN, "{uri}");
     }
     assert!(!s.audited().await.iter().any(|a| a.starts_with("network.") || a.starts_with("connection.")));
+}
+
+#[tokio::test]
+async fn the_signal_path_joins_cables_and_a_modules_hops() {
+    let feed = json!({
+        "ports": [
+            {"key": "blackmagic:cam", "items": [{"key": "out1", "kind": "sdi", "direction": "out", "gear_name": "SDI out"}]},
+            {"key": "blackmagic:hub", "items": [{"key": "in1", "kind": "sdi", "direction": "in", "gear_name": "Input 1"},
+                                              {"key": "eth", "kind": "eth", "direction": "both", "gear_name": "ETH"}]},
+        ],
+        "channels": [{"within": "hub:", "items": [{"key": "hub:vin0", "kind": "video", "direction": "source", "gear_name": "Camera 1"}]}],
+    });
+    let s = site_with("trace", Arc::new(Mutex::new(feed)), true).await;
+    let admin = s.cookie("pat", "admin").await;
+    let points = s.get("/api/admin/network/trace", &admin).await["points"].clone();
+    assert!(!points.as_array().unwrap().iter().any(|p| p["name"] == "ETH"), "network connectors are not signal: {points}");
+    let id = |name: &str| named(&points, "name", name)["id"].as_str().unwrap().to_owned();
+    let (cam, input, signal) = (id("SDI out"), id("Input 1"), id("Camera 1"));
+
+    // With no cable the input is a gap, said and not guessed.
+    let walk = s.get(&format!("/api/admin/network/trace?from={input}"), &admin).await;
+    assert_eq!(walk["upstream"]["end"], "gap", "{walk}");
+    assert_eq!(walk["upstream"]["note"], "No cable is recorded into this connector.");
+
+    assert_eq!(s.post("/api/admin/network/cables", &admin, json!({"a": input, "b": cam})).await.0, StatusCode::OK);
+    s.host.provide("fakegear", "trace.fakegear", Arc::new(relay_core::caps::TraceSource {
+        permission: "network.view",
+        hops: Box::new(|| Box::pin(async {
+            vec![json!({"from": {"port": ["blackmagic:hub", "in1"]}, "to": {"end": ["fakegear", "hub:vin0"]}, "by": "reported by fake", "state": "ok", "why": ""}),
+                 json!({"from": {"end": ["fakegear", "hub:vin0"]}, "to": {"id": "wall", "name": "Lobby wall", "device": "Lobby"}, "by": "reported by fake", "state": "differs", "why": "It is dark."})]
+        })),
+    }));
+    // The id may arrive escaped, as a browser sends it.
+    let walk = s.get(&format!("/api/admin/network/trace?from={}", signal.replace(':', "%3A")), &admin).await;
+    let up = &walk["upstream"]["links"][0];
+    assert_eq!(up["node"]["id"], input.as_str(), "{walk}");
+    assert_eq!(up["node"]["links"][0]["node"]["id"], cam.as_str(), "the cable is followed against the signal, whichever end was typed first");
+    assert_eq!(up["node"]["links"][0]["by"], "cable recorded by operator");
+    let down = &walk["downstream"]["links"][0];
+    assert_eq!((down["node"]["name"].as_str(), down["state"].as_str(), down["why"].as_str()), (Some("Lobby wall"), Some("differs"), Some("It is dark.")));
+
+    // A module that is off takes only its own hops with it.
+    s.host.withdraw_all("fakegear");
+    let walk = s.get(&format!("/api/admin/network/trace?from={cam}"), &admin).await;
+    assert_eq!(walk["downstream"]["links"][0]["node"]["id"], input.as_str(), "{walk}");
+    assert_eq!(walk["downstream"]["links"][0]["node"]["links"], json!([]));
+    assert_eq!(s.send(Method::GET, "/api/admin/network/trace?from=nothing", &admin, None).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

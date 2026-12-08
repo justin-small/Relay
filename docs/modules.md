@@ -576,6 +576,16 @@ creates (`router_outputs`), the Videohub only its connection, and the audio bus'
 **Keep no list of routes.** `tests/test_shared_concepts.py` counts a module table named `*routes`, `*salvos`, `*matrix` or
 `*crosspoints` and a module default `"routes": []`, `"salvos": []` or `"matrix": []`, with a shrink-only baseline.
 
+## Signal path
+
+The Network page traces a signal from any connector or channel, upstream and downstream (#821,
+`native/relay-show/src/trace.rs`). Core joins its own cables (not network or power ones) and routes. A module that knows a
+step core cannot see provides `trace.<module id>` (`relay_core::caps::TraceSource`) in `start` and withdraws it in `stop`,
+so turning it off removes only its hops. A hop runs the way the signal goes and says where the knowledge came from and
+whether anything disagrees; its ends name a core channel (`end`), a core connector (`port`) or a point of the module's own
+(`id`, `name`, `device`). Blackmagic joins each connector to the signal on it; the Signal map adds the patch list and
+Dante's subscriptions. Do not guess a step: where nothing is known, the page says so.
+
 ## Phones and computers
 
 A phone or computer a person carries is one core **device** (`app/devices.py`, tables in `app/migrations/0009_devices.sql`,

@@ -237,6 +237,55 @@ pub fn join(rows: &[Value], devices: Option<&[Value]>, net: &BTreeMap<String, Va
     json!({"rows": out, "unpatched": unpatched, "counts": counts})
 }
 
+/// The point for the transmit channel `source` (`channel@device`): core's channel when Dante has it, else itself by name.
+fn transmit_point(devices: &[Value], source: &str) -> Value {
+    for d in devices {
+        for c in list(d, "transmit").filter_map(Value::as_str) {
+            if same_name(&format!("{c}@{}", text_of(d, "name")), source) {
+                let key = format!("{}:tx:{c}", text_of(d, "key"));
+                return json!({"end": ["dante", key], "id": format!("signalmap:tx:{key}"), "name": c, "device": d["name"]});
+            }
+        }
+    }
+    json!({"id": format!("signalmap:tx:{source}"), "name": source, "device": ""})
+}
+
+fn hop(from: &Value, to: &Value, by: &str, state: &str, why: &str) -> Value {
+    json!({"from": from, "to": to, "by": by, "state": state, "why": why})
+}
+
+/// The signal path's hops (`trace.signalmap`, #821): each patch row to its Dante channel, each Dante subscription, and from a receiver on this
+/// computer to Relay's input. `joined` is the rows [`join`] answered.
+pub fn hops(joined: &[Value], devices: &[Value], local: &BTreeSet<String>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (i, r) in joined.iter().enumerate() {
+        let at = [text_of(r, "upstream"), text_of(r, "port"), text_of(r, "socket")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" / ");
+        let row = json!({"id": format!("signalmap:row:{i}"), "name": r["name"], "device": if at.is_empty() { "Patch list".to_owned() } else { at }});
+        let live = &r["live"];
+        let why = text_of(live, "why");
+        let (to, state) = match text_of(live, "state") {
+            "unknown" => (json!({"id": format!("signalmap:desk:{i}"), "name": format!("CH {}", text_of(r, "ch")), "device": "Desk"}), "unknown"),
+            "missing" => (json!({"id": format!("signalmap:missing:{i}"), "name": "Not on Dante", "device": ""}), "differs"),
+            state => (transmit_point(devices, text_of(live, "source")), if matches!(state, "offline" | "unsubscribed") { "differs" } else { "ok" }),
+        };
+        out.push(hop(&row, &to, "patch list", state, if state == "ok" { "" } else { why }));
+    }
+    let relay = json!({"id": "signalmap:relay", "name": "Relay's input", "device": "This computer"});
+    for d in devices {
+        let here = list(d, "ips").filter_map(Value::as_str).any(|ip| local.contains(ip));
+        for s in list(d, "subscriptions").filter(|s| text_of(s, "status") != "none" && !text_of(s, "source").is_empty()) {
+            let channel = display(s.get("channel"));
+            let to = json!({"id": format!("signalmap:rx:{}:{channel}", text_of(d, "key")), "name": channel, "device": d["name"]});
+            let (state, why) = if s["status"] == "unresolved" { ("differs", "It is set to this channel but cannot find it.") } else { ("ok", "") };
+            out.push(hop(&transmit_point(devices, text_of(s, "source")), &to, "reported by Dante", state, why));
+            if here {
+                out.push(hop(&to, &relay, "this computer's Dante receiver", "ok", ""));
+            }
+        }
+    }
+    out
+}
+
 fn with_live(row: &Value, live: Value) -> Value {
     let mut r = row.clone();
     r["live"] = live;

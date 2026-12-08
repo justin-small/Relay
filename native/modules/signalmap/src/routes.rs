@@ -1,6 +1,6 @@
 //! The admin routes (`routes.py`). Mounted by the registry, so each answers 404 while the module is off.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Request, State};
@@ -44,7 +44,7 @@ impl Ctx {
         let read = self.host.using::<DeviceList>(DANTE_ROUTING)?;
         let devices: Vec<Value> = (read.0)()
             .iter()
-            .map(|d| json!({"name": d["name"], "ips": if d["ips"].is_null() { json!([]) } else { d["ips"].clone() }, "reachable": d.get("reachable").cloned().unwrap_or(Value::Null), "transmit": d["transmit"], "subscriptions": d.get("subscriptions").cloned().unwrap_or(Value::Null)}))
+            .map(|d| json!({"key": d["key"], "name": d["name"], "ips": if d["ips"].is_null() { json!([]) } else { d["ips"].clone() }, "reachable": d.get("reachable").cloned().unwrap_or(Value::Null), "transmit": d["transmit"], "subscriptions": d.get("subscriptions").cloned().unwrap_or(Value::Null)}))
             .collect();
         (!devices.is_empty()).then_some(devices)
     }
@@ -62,6 +62,20 @@ impl Ctx {
         })
     }
 
+    /// The addresses of this computer, which mark the receiver that is Relay's input.
+    fn local(&self) -> BTreeSet<String> {
+        self.host.using::<InterfacesCap>(INTERFACES).map_or_default(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect())
+    }
+
+    /// What the signal path asks for (`trace.signalmap`). Without the database there is no patch list, and Dante's hops stand.
+    pub async fn hops(&self) -> Vec<Value> {
+        let rows = self.saved().await.ok().flatten().map_or_default(|s| patch::parse(&s.2).0);
+        let devices = self.live();
+        let local = self.local();
+        let joined = patch::join(&rows, devices.as_deref(), &BTreeMap::new(), &local);
+        patch::hops(joined["rows"].as_array().map_or(&[], Vec::as_slice), devices.as_deref().unwrap_or(&[]), &local)
+    }
+
     async fn state(&self) -> Response {
         let saved = match self.saved().await {
             Ok(s) => s,
@@ -71,7 +85,7 @@ impl Ctx {
         let devices = self.live();
         let unifi = self.unifi();
         let net = patch::switch_ports(devices.as_deref().unwrap_or(&[]), unifi.as_deref());
-        let local: BTreeSet<String> = self.host.using::<InterfacesCap>(INTERFACES).map_or_default(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect());
+        let local = self.local();
         let mut out = json!({
             "saved": saved.as_ref().map_or(Value::Null, |s| json!({"at": s.0, "by": s.1, "text": s.2})),
             "problems": problems,

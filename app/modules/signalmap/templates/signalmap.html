@@ -15,7 +15,11 @@
         <select id="smDesk"></select>
         <button type="button" id="smUse">Use this patch</button>
       </div>
-      <textarea id="smText" rows="8" spellcheck="false"></textarea>
+      <div class="ctl">
+        <label for="smFile">Or open a file</label>
+        <input type="file" id="smFile" accept=".csv,.tsv,.txt,text/csv,text/plain">
+      </div>
+      <textarea id="smText" rows="8" spellcheck="false" aria-label="Patch list"></textarea>
       <div class="ctl">
         <button type="button" class="primary" id="smSave">Save patch list</button>
         <button type="button" class="danger" id="smClear">Remove</button>

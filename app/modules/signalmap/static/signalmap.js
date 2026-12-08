@@ -16,6 +16,7 @@
   };
 
   let view = 'table';
+  let opened = false;  // a file is in the box and not saved yet
   const EDGE = { ok: 'ok', unsubscribed: 'warn', broken: 'err', offline: 'err', missing: 'err', unknown: '' };
 
   function node(cls, title, sub) { return el('div', 'smnode ' + cls, el('b', '', title), sub ? el('small', '', sub) : ''); }
@@ -56,7 +57,8 @@
     const bad = (s.rows || []).filter(function (r) { return r.live.state !== 'ok' && r.live.state !== 'unknown'; }).length;
     $('smSum').textContent = !s.saved ? 'no list' : s.dante ? (bad ? bad + ' to look at' : 'all received') : 'Dante off';
     const box = $('smText');
-    if (document.activeElement !== box && s.saved) box.value = s.saved.text;
+    if (document.activeElement !== box && s.saved && !opened) box.value = s.saved.text;
+    $('smFile').disabled = !can('signalmap.manage');
     $('smSaved').textContent = (s.saved ? 'Saved ' + s.saved.at.replace('T', ' ').replace('Z', ' UTC') + (s.saved.by ? ' by ' + s.saved.by : '') + '. ' : '')
       + (s.problems || []).join(' ');
     $('smStatus').textContent = !s.saved ? 'Paste a patch list above.'
@@ -102,18 +104,32 @@
   const use = button('Use this patch', async function () {
     if (!(await relayUI.confirm('Replace the patch list with the one read from this desk\'s show file?'))) return;
     $('smText').value = '';
+    opened = false;
     draw(await send('POST', '/api/admin/signalmap/import', { desk: $('smDesk').value }));
   });
   use.id = 'smUse';
   $('smUse').replaceWith(use);
   const save = button('Save patch list', async function () {
-    draw(await send('PUT', '/api/admin/signalmap/patch', { text: $('smText').value }));
+    const saved = await send('PUT', '/api/admin/signalmap/patch', { text: $('smText').value });
+    opened = false;
+    draw(saved);
   }, 'primary');
+  // The file is only read into the box: Save patch list is what keeps it.
+  $('smFile').addEventListener('change', async function () {
+    const file = this.files[0];
+    if (!file) return;
+    if (file.size > 100000) { showError('That file is too large for a patch list.'); return; }
+    $('smText').value = await file.text();
+    opened = true;
+    this.value = '';
+    showError('');
+  });
   save.id = 'smSave';
   $('smSave').replaceWith(save);
   const clear = button('Remove', async function () {
     if (!(await relayUI.confirm('Remove the patch list?'))) return;
     $('smText').value = '';
+    opened = false;
     draw(await send('DELETE', '/api/admin/signalmap/patch'));
   }, 'danger');
   clear.id = 'smClear';

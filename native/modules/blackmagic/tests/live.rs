@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use fake::*;
-use relay_core::caps::{GearFeed, GearRename, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX};
+use relay_core::caps::{GearFeed, GearRename, TraceSource, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX};
 use relay_core::net::Net;
 use relay_core::{HealthState, Module};
 use relay_module_blackmagic::atem::{self as p, AtemClient};
@@ -141,6 +141,23 @@ async fn a_camera_points_at_its_inputs_channel_once_core_has_one() {
     assert_eq!(r.tally().iter().filter(|c| c.get("channel").is_some()).count(), 1);
     r.stop().await;
 }
+#[tokio::test]
+async fn the_signal_path_crosses_from_a_connector_to_its_input_only_while_on_and_connected() {
+    let a = Switcher::start().await;
+    let r = rig();
+    r.configure(vec![dev("main", "atem", a.port, json!({"name": "Main"}))]);
+    r.start().await;
+    assert!(until(4.0, || r.service().device_by_id("main").is_some_and(|d| d.connected())).await, "it connects");
+    a.dump();
+    assert!(until(4.0, || !r.service().trace_hops().is_empty()).await, "its inputs arrive");
+    let source = r.host.using::<TraceSource>("trace.blackmagic").unwrap();
+    assert_eq!(source.permission, "blackmagic.view");
+    let hops = (source.hops)().await;
+    assert_eq!((&hops[0]["from"], &hops[0]["to"]), (&json!({"port": ["blackmagic:main", "in1"]}), &json!({"end": ["blackmagic", "main:in1"]})));
+    r.stop().await;
+    assert!(r.host.using::<TraceSource>("trace.blackmagic").is_none(), "off: its hops are gone");
+}
+
 #[tokio::test]
 async fn each_switcher_publishes_its_tally_on_its_own_numbers() {
     let (a, b) = (Switcher::start().await, Switcher::start().await);

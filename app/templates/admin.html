@@ -879,6 +879,16 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </div>
         <div class="err" id="nmCableErr" hidden></div>
       </section>
+      <section id="nmTrace">
+        <h3>Signal path</h3>
+        <p class="note">Pick any connector or channel to see where its signal comes from and where it goes, along cables, routes and what the modules know. Each step says who said so; where Relay does not know, it says that instead of guessing.</p>
+        <div class="nmtoolbar">
+          <select id="nmTraceFrom" aria-label="Trace from"></select>
+          <button type="button" id="nmTraceRead">Read again</button>
+        </div>
+        <div id="nmTraceOut"></div>
+        <div class="err" id="nmTraceErr" hidden></div>
+      </section>
       <section id="nmChannels">
         <h3>Channels</h3>
         <p class="note">A channel is one audio, video or talk signal, such as &ldquo;Camera 2&rdquo;. Each module reports its own: NDI a source, Blackmagic a switcher input, the audio bus a lane. Relay never joins two by itself; where two look like one it suggests the join and you decide. A name you type here shows on every page that uses the channel.</p>
@@ -1226,6 +1236,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 <script src="{{ static('network.js') }}"></script>
 <script src="{{ static('network_map.js') }}"></script>
 <script src="{{ static('network_channels.js') }}"></script>
+<script src="{{ static('signal_trace.js') }}"></script>
 <script src="{{ static('audiobus.js') }}"></script>
 <script src="{{ static('aimodels.js') }}"></script>
 <script src="{{ static('overlay-builder.js') }}"></script>

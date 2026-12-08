@@ -12,13 +12,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use relay_audio::routing::Routing;
 use relay_audio::Channels;
-use relay_core::caps::{GearFeed, GearRename, GEAR_RENAME_PREFIX};
+use relay_core::caps::{GearFeed, GearRename, TraceSource, GEAR_RENAME_PREFIX, TRACE_PREFIX};
 use relay_core::module::Host;
 use relay_core::Registry as Modules;
 use relay_show::gear::{self, Registry};
 use relay_show::netmap::{self, Source};
 use relay_show::screens::{Error, Screens};
+use relay_show::trace::{Edge, Graph, Node, Side};
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Accounts, Caller};
@@ -44,6 +46,8 @@ pub struct Network {
     pub places: Screens,
     pub settings: Arc<relay_config::Settings>,
     pub channels: Option<Arc<Channels>>,
+    /// Core's routes, for the signal path; they come with the audio bus.
+    pub routing: Option<Arc<Routing>>,
     /// Whether to listen for NDI and Dante announcements (the tests have no network to ask).
     pub discovery: bool,
     /// Where the server's listeners answer now and what its modules were told.
@@ -527,6 +531,101 @@ impl Ctx {
         Ok(map)
     }
 
+    // -- the signal path (#821) -------------------------------------------------------------------------------
+    /// Core's connectors, cables, channels and routes, and the hops of each module that is on and the caller may see, as one graph.
+    async fn signal_graph(&self, who: &Caller) -> Result<Graph, Error> {
+        /// Cables of these kinds carry the network or power, not one signal: what runs over a network is a route or a module's hop.
+        const NOT_SIGNAL: [&str; 4] = ["eth", "sfp", "iec", "dc"];
+        let mut graph = Graph::default();
+        let listing = self.n.gear.listing().await?;
+        let names: HashMap<i64, String> = listing.iter().map(|(g, _)| (g.id, g.name.clone())).collect();
+        let by_key: HashMap<&str, i64> = listing.iter().flat_map(|(g, keys)| keys.iter().map(move |k| (k.as_str(), g.id))).collect();
+        let on = |gear: i64| names.get(&gear).cloned().unwrap_or_default();
+
+        let mut connectors: HashMap<(i64, String), String> = HashMap::new();
+        // This computer's own ports are network adapters (`remember_ports`), whatever kind each says.
+        let this_computer = self.relay_gear().await?;
+        for (gear, ports) in self.n.gear.all_ports().await?.into_iter().filter(|(g, _)| *g != this_computer) {
+            for p in ports.iter().filter(|p| !NOT_SIGNAL.contains(&p.kind.as_str())) {
+                let id = gear::port_ref(p.id);
+                let side = match p.direction.as_str() {
+                    "in" => Side::Takes,
+                    "out" => Side::Gives,
+                    _ => Side::Unknown,
+                };
+                graph.node(&id, Node { name: p.shown().to_owned(), device: on(gear), side, connector: true });
+                connectors.insert((gear, p.key.clone()), id);
+            }
+        }
+        let cables = self.n.gear.cables().await?;
+        let cables: Vec<_> = cables.iter().filter(|c| !self.n.modules.ids().contains(&c.by.as_str()) || self.n.modules.enabled(&c.by)).collect();
+        for c in &cables {
+            let (a, b) = (&c.a, &c.b);
+            let forward = a.direction == "out" || b.direction == "in";
+            let back = b.direction == "out" || a.direction == "in";
+            let (from, to) = if back && !forward { (b, a) } else { (a, b) };
+            // A cable somebody typed and one the gear reports, into the same input, cannot both be right.
+            let clash = to.direction == "in" && cables.iter().any(|o| o.id != c.id && o.reported() != c.reported() && (o.a.id == to.id || o.b.id == to.id));
+            let by = if c.reported() { format!("cable reported by {}", c.by) } else { "cable recorded by operator".to_owned() };
+            let (state, why) = if c.missing {
+                ("differs", "The gear no longer reports this cable.")
+            } else if clash {
+                ("differs", "The operator and the gear name different cables into this input.")
+            } else {
+                ("ok", "")
+            };
+            graph.edge(Edge { from: gear::port_ref(from.id), to: gear::port_ref(to.id), by, state: state.to_owned(), why: why.to_owned(), either: forward == back });
+        }
+
+        let mut ends: HashMap<(String, String), String> = HashMap::new();
+        if let Some(channels) = &self.n.channels {
+            // Without its table the list is what is left out, not the whole path.
+            for c in channels.listing("").await.unwrap_or_default().into_iter().filter(|c| c.kind != "talk") {
+                let id = c.reference();
+                let device = c.ends.iter().find_map(|e| e.gear).map_or_else(|| c.providers.join(", "), on);
+                let side = match c.direction.as_str() {
+                    "destination" => Side::Takes,
+                    "source" => Side::Gives,
+                    _ => Side::Unknown,
+                };
+                graph.node(&id, Node { name: c.shown.clone(), device, side, connector: false });
+                ends.extend(c.ends.iter().map(|e| ((e.provider.clone(), e.key.clone()), id.clone())));
+            }
+        }
+        if let Some(routing) = &self.n.routing {
+            for view in routing.listing("", None).await.unwrap_or_default() {
+                route_edges(&mut graph, &view);
+            }
+        }
+
+        for (_, source) in self.n.host.using_all::<TraceSource>(TRACE_PREFIX) {
+            if !who.user.can(source.permission) {
+                continue;
+            }
+            for hop in (source.hops)().await {
+                let mut point = |p: &Value| -> Option<String> {
+                    let pair = |k: &str| Some((p[k][0].as_str()?, p[k][1].as_str()?));
+                    if let Some(id) = pair("end").and_then(|(provider, key)| ends.get(&(provider.to_owned(), key.to_owned()))) {
+                        return Some(id.clone());
+                    }
+                    if let Some(id) = pair("port").and_then(|(gear, key)| connectors.get(&(*by_key.get(gear)?, key.to_owned()))) {
+                        return Some(id.clone());
+                    }
+                    let id = format!("x:{}", p["id"].as_str()?);
+                    let text = |k: &str| p[k].as_str().unwrap_or("").to_owned();
+                    graph.node(&id, Node { name: text("name"), device: text("device"), ..Node::default() });
+                    Some(id)
+                };
+                let (from, to) = (point(&hop["from"]), point(&hop["to"]));
+                let text = |k: &str| hop[k].as_str().unwrap_or("").to_owned();
+                if let (Some(from), Some(to)) = (from, to) {
+                    graph.edge(Edge { from, to, by: text("by"), state: text("state"), why: text("why"), either: false });
+                }
+            }
+        }
+        Ok(graph)
+    }
+
     // -- the traffic routes -----------------------------------------------------------------------------------
     /// Everything the Network page shows: every port seen, every class of core and of the modules that are on with its route,
     /// policy and status, and warnings.
@@ -778,6 +877,62 @@ async fn map(State(ctx): St, conn: Peer, RawQuery(query): RawQuery, req: Request
         Ok(v) => Json(v).into_response(),
         Err(e) => failed(e, 400, "the network map cannot be read"),
     }
+}
+
+/// A route as hops from each source to its destination, saying whether the gear agrees with what was asked for.
+fn route_edges(graph: &mut Graph, view: &Value) {
+    let Some(to) = view["destination"].as_str() else { return };
+    let refs = |k: &str| -> Vec<String> { view[k].as_array().into_iter().flatten().filter_map(|s| s["ref"].as_str().map(str::to_owned)).collect() };
+    let (wanted, actual) = (refs("wanted"), refs("actual"));
+    let state = view["state"].as_str().unwrap_or("");
+    let mut add = |from: &str, by: &str, state: &str, why: &str| {
+        graph.edge(Edge { from: from.to_owned(), to: to.to_owned(), by: by.to_owned(), state: state.to_owned(), why: why.to_owned(), either: false });
+    };
+    match state {
+        "wanted" => wanted.iter().for_each(|s| add(s, "route set in Relay", "unknown", "Nothing can ask the gear whether it is so.")),
+        "differs" => {
+            for s in &actual {
+                let why = if wanted.contains(s) { "" } else { "Relay did not ask for this." };
+                add(s, "route reported by gear", if why.is_empty() { "ok" } else { "differs" }, why);
+            }
+            for s in wanted.iter().filter(|s| !actual.contains(s)) {
+                add(s, "route set in Relay", "differs", "Relay asked for this and the gear is not doing it.");
+            }
+        }
+        _ => actual.iter().for_each(|s| add(s, "route reported by gear", "ok", "")),
+    }
+}
+
+/// `?from=<id>` walks both ways from that point; without it, the points there are to pick.
+async fn trace(State(ctx): St, conn: Peer, RawQuery(query): RawQuery, req: Request) -> Response {
+    let who = match guard(&ctx, conn, req.headers(), "network.view").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let from = query.as_deref().unwrap_or("").split('&').find_map(|p| p.strip_prefix("from=")).map(percent_decoded);
+    ctx.sync_gear().await;
+    let graph = match ctx.signal_graph(&who).await {
+        Ok(g) => g,
+        Err(e) => return failed(e, 400, "the signal path cannot be read"),
+    };
+    let Some(from) = from else { return Json(json!({"points": graph.points()})).into_response() };
+    match (graph.walk(&from, true), graph.walk(&from, false)) {
+        (Some(upstream), Some(downstream)) => Json(json!({"upstream": upstream, "downstream": downstream})).into_response(),
+        _ => said(404, "That point is no longer there. Pick it again."),
+    }
+}
+
+/// `%XX` escapes as the bytes they stand for; anything else is kept as written.
+fn percent_decoded(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%').then(|| raw.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(escaped.unwrap_or(bytes[i]));
+        i += if escaped.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 async fn labels(State(ctx): St, conn: Peer, req: Request) -> Response {
@@ -1040,6 +1195,7 @@ pub fn routes(n: Network) -> (Router, Arc<Ctx>) {
         .route("/api/admin/network/map", get(map))
         .route("/api/admin/network/map/labels", post(labels))
         .route("/api/admin/network/map/places", post(places))
+        .route("/api/admin/network/trace", get(trace))
         .route("/api/admin/network/cables", get(cables).post(cable_add))
         .route("/api/admin/network/cables/{cid}/note", post(cable_note))
         .route("/api/admin/network/cables/{cid}", delete(cable_remove))
