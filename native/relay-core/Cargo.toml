@@ -11,6 +11,7 @@ unicode-normalization = "0.1"
 axum = { version = "0.8", default-features = false, features = ["json", "ws"] }
 bytes = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
+socket2 = { version = "0.5", features = ["all"] }
 tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net"] }
 tracing = "0.1"
 

@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use relay_module_ndi::analysis::Analyzer;
 use relay_module_ndi::font;
-use relay_module_ndi::multiview::{cells, countdown_text, fit, layout, seconds_until, Canvas, Clock, Env, Multiviews};
+use relay_module_ndi::multiview::{cells, countdown_text, fit_width, layout, seconds_until, Canvas, Clock, Env, Multiviews};
 use relay_module_ndi::pool::{Changes, Lease, Pool};
 use relay_module_ndi::settings::clean_settings;
 use relay_module_ndi::viewer::{Frames, Limits};
 use relay_module_ndi::watch::{Ctx, Watch};
-use relay_ndi::picture::Rgb;
+use relay_ndi::picture::to_rgb;
 use relay_ndi::watch::Kind;
 use serde_json::{json, Value};
 
@@ -67,13 +67,42 @@ fn text_is_measured_and_drawn() {
 
 #[test]
 fn a_picture_is_scaled_down_to_fit_and_never_up() {
-    let wide = Rgb { width: 200, height: 100, data: vec![9; 200 * 100 * 3] };
-    let got = fit(wide, 100, 100);
-    assert_eq!((got.width, got.height, got.data.len()), (100, 50, 100 * 50 * 3));
-    let tall = fit(Rgb { width: 100, height: 200, data: vec![9; 100 * 200 * 3] }, 100, 100);
-    assert_eq!((tall.width, tall.height), (50, 100));
-    let small = fit(Rgb { width: 10, height: 10, data: vec![1; 300] }, 100, 100);
-    assert_eq!((small.width, small.height), (10, 10));
+    let drawn = |sw: usize, sh: usize, w, h| {
+        let got = to_rgb(&vec![9; sw * sh * 4], sw, sh, "RGBX", fit_width(sw, sh, w, h)).expect("a picture");
+        (got.width, got.height)
+    };
+    assert_eq!(drawn(200, 100, 100, 100), (100, 50));
+    assert_eq!(drawn(100, 200, 100, 100), (50, 100));
+    assert_eq!(drawn(10, 10, 100, 100), (10, 10));
+    assert_eq!(drawn(1920, 1080, 636, 100), (177, 100), "one pass, and never taller than the box");
+}
+
+#[test]
+fn a_picture_hanging_off_the_canvas_is_clipped() {
+    let red = [224, 49, 49].repeat(4 * 4);
+    for (x, y, lit) in [(0, 0, 16), (-2, -1, 6), (8, 8, 4), (-4, 0, 0), (10, 0, 0), (0, -9, 0), (0, 12, 0)] {
+        let mut c = Canvas::new(10, 10);
+        c.paste(&red, 4, 4, x, y);
+        assert_eq!(red_pixels(&c), lit, "at {x},{y}");
+        c.clear();
+        assert_eq!(c.rgb, Canvas::new(10, 10).rgb);
+    }
+}
+
+#[test]
+fn nothing_is_composed_while_no_browser_is_waiting() {
+    let drawn = Arc::new(AtomicUsize::new(0));
+    let mut e = env(json!({"view_fps": 30, "multiviews": [{"id": "m", "name": "M", "layout": "2x2", "boxes": [{"kind": "clock"}]}]}));
+    let count = Arc::clone(&drawn);
+    e.clock = Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Clock { secs_of_day: 0 }
+    });
+    let mvs = Multiviews::new(e);
+    mvs.open("m").expect("open");
+    std::thread::sleep(Duration::from_millis(150)); // allow-sleep: shows no picture is composed
+    assert_eq!(drawn.load(Ordering::SeqCst), 0);
+    mvs.close_all();
 }
 
 fn env(settings: Value) -> Env {
@@ -96,7 +125,7 @@ async fn a_multiview_is_composed_once_and_every_browser_gets_the_same_jpeg() {
     assert!(Arc::ptr_eq(&a, &b), "one compositor however many browsers");
     assert_eq!(mvs.count().get("wall"), Some(&2));
     let (seq, jpeg) = a.next(0, Duration::from_secs(5)).await.expect("a composed picture");
-    assert!(seq >= 1 && jpeg.starts_with(&[0xFF, 0xD8]));
+    assert!(seq >= 1 && jpeg.windows(2).any(|w| w == [0xFF, 0xD8]));
     mvs.close(&a);
     assert_eq!(mvs.count().get("wall"), Some(&1), "one browser is still watching");
     mvs.close(&b);

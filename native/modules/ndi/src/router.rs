@@ -12,13 +12,14 @@
 //! has done it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use relay_core::future::BoxFuture;
 use relay_core::routes::{ReadSource, RouteError, RouteProvider, Routes, WantedSource};
 use serde_json::{json, Value};
 
 use crate::settings::{same_name, squeeze};
+use crate::sync::Mutex;
 
 pub const MAX_OUTPUTS: usize = 16;
 pub const MAX_SALVOS: usize = 24;

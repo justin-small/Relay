@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::analysis::Analyzer;
 use crate::font;
 use crate::pool::{Lease, Pool};
+use crate::sync::Mutex;
 use crate::viewer::{Feed, Limits};
 
 pub const SIGNAL_LOST: Duration = Duration::from_secs(3);
@@ -110,6 +111,11 @@ impl Canvas {
         Canvas { w, h, rgb: BG.iter().copied().cycle().take(w * h * 3).collect() }
     }
 
+    /// Back to the empty background, for the next picture.
+    pub fn clear(&mut self) {
+        self.rgb.as_chunks_mut::<3>().0.fill(BG);
+    }
+
     fn put(&mut self, x: i64, y: i64, c: [u8; 3]) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
             let i = (y as usize * self.w + x as usize) * 3;
@@ -158,50 +164,59 @@ impl Canvas {
 
     /// Paste `rgb` (a `w` by `h` picture) at (x, y).
     pub fn paste(&mut self, rgb: &[u8], w: usize, h: usize, x: i64, y: i64) {
-        for row in 0..h {
-            let yy = y + row as i64;
-            if yy < 0 || yy as usize >= self.h {
-                continue;
-            }
-            for col in 0..w {
-                let xx = x + col as i64;
-                if xx >= 0 && (xx as usize) < self.w {
-                    let (s, d) = ((row * w + col) * 3, (yy as usize * self.w + xx as usize) * 3);
-                    self.rgb[d..d + 3].copy_from_slice(&rgb[s..s + 3]);
-                }
+        // The part of the picture that lands on the canvas, clipped once.
+        let left = usize::try_from(-x).unwrap_or(0).min(w);
+        let top = usize::try_from(-y).unwrap_or(0).min(h);
+        let right = usize::try_from(self.w as i64 - x).unwrap_or(0).min(w);
+        let bottom = usize::try_from(self.h as i64 - y).unwrap_or(0).min(h);
+        if left >= right {
+            return;
+        }
+        let len = (right - left) * 3;
+        for row in top..bottom {
+            let s = (row * w + left) * 3;
+            let d = ((y + row as i64) as usize * self.w + (x + left as i64) as usize) * 3;
+            if let (Some(to), Some(from)) = (self.rgb.get_mut(d..d + len), rgb.get(s..s + len)) {
+                to.copy_from_slice(from);
             }
         }
     }
 
     pub fn jpeg(&self, quality: u8) -> Option<Vec<u8>> {
-        let rgbx: Vec<u8> = self.rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-        picture::jpeg(&rgbx, self.w, self.h, "RGBX", self.w, quality)
+        picture::jpeg_rgb(&self.rgb, self.w, self.h, quality)
     }
 }
 
-/// `rgb` scaled down (never up) to fit inside `w` by `h`, keeping its shape.
-pub fn fit(rgb: picture::Rgb, w: usize, h: usize) -> picture::Rgb {
-    if rgb.width <= w && rgb.height <= h || rgb.width == 0 || rgb.height == 0 || w == 0 || h == 0 {
-        return rgb;
-    }
-    let k = (w as f64 / rgb.width as f64).min(h as f64 / rgb.height as f64);
-    let (nw, nh) = (((rgb.width as f64 * k) as usize).max(1), ((rgb.height as f64 * k) as usize).max(1));
-    let mut out = vec![0u8; nw * nh * 3];
-    for y in 0..nh {
-        let sy = (y * rgb.height / nh).min(rgb.height - 1);
-        for x in 0..nw {
-            let sx = (x * rgb.width / nw).min(rgb.width - 1);
-            let (s, d) = ((sy * rgb.width + sx) * 3, (y * nw + x) * 3);
-            out[d..d + 3].copy_from_slice(&rgb.data[s..s + 3]);
-        }
-    }
-    picture::Rgb { width: nw, height: nh, data: out }
+/// The widest a `width` by `height` source may be drawn and still fit a `w` by `h` box, keeping its shape.
+pub fn fit_width(width: usize, height: usize, w: usize, h: usize) -> usize {
+    w.min(h.saturating_mul(width) / height.max(1))
 }
 
 // ------------------------------------------------------------------------------------------------- one multiview being watched
 struct Tile {
-    rgb: picture::Rgb,
+    rgb: Arc<picture::Rgb>,
     at: Instant,
+}
+
+/// The tally as read for one picture: the camera number of each source, and the cameras' state.
+struct Tally {
+    numbers: Value,
+    cameras: Vec<Value>,
+}
+
+impl Tally {
+    /// Red when the source's camera is on program, green on preview, else none.
+    fn colour(&self, source: &str) -> Option<[u8; 3]> {
+        let n = self.numbers[source].as_i64().filter(|n| *n > 0)?;
+        let cam = self.cameras.iter().find(|c| c["n"].as_i64() == Some(n))?;
+        if cam["program"] == true {
+            Some([224, 49, 49])
+        } else if cam["preview"] == true {
+            Some([47, 158, 68])
+        } else {
+            None
+        }
+    }
 }
 
 pub struct Compositor {
@@ -294,9 +309,10 @@ impl Compositor {
                     }
                     *l = Some(now);
                 }
-                if let Some(rgb) = picture::to_rgb(&v.data, v.width as usize, v.height as usize, v.fourcc, w) {
+                let (width, height) = (v.width as usize, v.height as usize);
+                if let Some(rgb) = picture::to_rgb(&v.data, width, height, v.fourcc, fit_width(width, height, w, h)) {
                     if let Ok(mut t) = tiles.lock() {
-                        t.insert(i, Tile { rgb: fit(rgb, w, h), at: now });
+                        t.insert(i, Tile { rgb: Arc::new(rgb), at: now });
                     }
                 }
             });
@@ -308,11 +324,16 @@ impl Compositor {
         }
         let (me, env) = (Arc::clone(self), Arc::clone(env));
         let handle = std::thread::Builder::new().name("relay-ndi-multiview".into()).spawn(move || {
+            let mut canvas = Canvas::new(me.width, me.height);
             while !me.stop.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
                 let limits = (env.limits)();
-                if let Some(jpeg) = me.compose(&env).jpeg(limits.quality) {
-                    me.feed.publish(jpeg);
+                // Nothing is drawn while no browser is waiting for a picture.
+                if me.feed.watched() {
+                    me.compose_into(&mut canvas, &env);
+                    if let Some(jpeg) = canvas.jpeg(limits.quality) {
+                        me.feed.publish(jpeg);
+                    }
                 }
                 let every = Duration::from_secs_f64(1.0 / f64::from(limits.fps));
                 std::thread::sleep(every.saturating_sub(t0.elapsed()).max(Duration::from_millis(10)));
@@ -340,6 +361,14 @@ impl Compositor {
     /// One picture of the whole multiview.
     pub fn compose(&self, env: &Env) -> Canvas {
         let mut c = Canvas::new(self.width, self.height);
+        self.compose_into(&mut c, env);
+        c
+    }
+
+    /// Draw the picture over `c`, which is the multiview's size.
+    fn compose_into(&self, c: &mut Canvas, env: &Env) {
+        c.clear();
+        let mut tally = None;
         let (big, small) = ((self.height / 14).max(14) / font::GLYPH_H, (self.height / 40).max(11) / font::GLYPH_H);
         let (big, small) = (big.max(1), small.max(1));
         let clock = (env.clock)();
@@ -350,7 +379,11 @@ impl Compositor {
             c.outline(x, y, w, h, OUTLINE);
             let label = b["label"].as_str().unwrap_or("");
             match b["kind"].as_str().unwrap_or("") {
-                "source" => self.source(&mut c, b, i, rect, small, env),
+                "source" => {
+                    // Read once a picture, however many boxes ask.
+                    let tally = tally.get_or_insert_with(|| Tally { numbers: (env.settings)()["tally"].take(), cameras: (env.cameras)() });
+                    self.source(c, b, i, rect, small, env, tally);
+                }
                 "clock" => {
                     c.centre(&clock.text(), rect, big);
                     c.label(if label.is_empty() { "Clock" } else { label }, rect, small);
@@ -369,37 +402,22 @@ impl Compositor {
                 _ => {}
             }
         }
-        c
     }
 
-    /// Red when the source's camera is on program, green on preview, else none.
-    fn mv_camera(&self, source: &str, env: &Env) -> Option<[u8; 3]> {
-        let n = (env.settings)()["tally"][source].as_i64().filter(|n| *n > 0)?;
-        let cams = (env.cameras)();
-        let cam = cams.iter().find(|c| c["n"].as_i64() == Some(n))?;
-        if cam["program"] == true {
-            Some([224, 49, 49])
-        } else if cam["preview"] == true {
-            Some([47, 158, 68])
-        } else {
-            None
-        }
-    }
-
-    fn source(&self, c: &mut Canvas, b: &Value, i: usize, rect: (i64, i64, i64, i64), small: usize, env: &Env) {
+    #[allow(clippy::too_many_arguments, reason = "one box of the picture being drawn")]
+    fn source(&self, c: &mut Canvas, b: &Value, i: usize, rect: (i64, i64, i64, i64), small: usize, env: &Env, tally: &Tally) {
         let (x, y, w, h) = rect;
         let source = b["source"].as_str().unwrap_or("");
         let shown = self.tiles.lock().ok().and_then(|t| {
-            t.get(&i).filter(|t| t.at.elapsed() < SIGNAL_LOST).map(|t| (t.rgb.data.clone(), t.rgb.width, t.rgb.height))
+            t.get(&i).filter(|t| t.at.elapsed() < SIGNAL_LOST).map(|t| Arc::clone(&t.rgb))
         });
         match shown {
-            Some((data, tw, th)) => c.paste(&data, tw, th, x + (w - tw as i64) / 2, y + (h - th as i64) / 2),
+            Some(t) => c.paste(&t.data, t.width, t.height, x + (w - t.width as i64) / 2, y + (h - t.height as i64) / 2),
             None => c.centre(if source.is_empty() { "No source" } else { "No signal" }, rect, small),
         }
         let label = b["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(source);
         c.label(label, rect, small);
-        let camera = self.mv_camera(source, env);
-        if let Some(colour) = camera {
+        if let Some(colour) = tally.colour(source) {
             for k in 0..6 {
                 c.outline(x + k, y + k, w - 2 * k, h - 2 * k, colour);
             }

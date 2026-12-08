@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::future::BoxFuture;
@@ -166,8 +167,16 @@ impl Router for Unrouted {
             Some(group) if !cfg!(windows) => SocketAddr::new(IpAddr::V4(group), o.port),
             _ => SocketAddr::new(local, o.port),
         };
-        let std = std::net::UdpSocket::bind(addr)
-            .map_err(|_| RouteError::new(format!("UDP port {} is already in use or cannot be opened.", o.port)))?;
+        let in_use = || RouteError::new(format!("UDP port {} is already in use or cannot be opened.", o.port));
+        let sock = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP)).map_err(|_| in_use())?;
+        // As the server's router does, so a listener can be opened again before its old socket has closed.
+        if o.reuse {
+            let _ = sock.set_reuse_address(true);
+            #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+            let _ = sock.set_reuse_port(true);
+        }
+        sock.bind(&addr.into()).map_err(|_| in_use())?;
+        let std = std::net::UdpSocket::from(sock);
         if o.broadcast {
             let _ = std.set_broadcast(true);
         }

@@ -10,7 +10,7 @@ fn video(w: u32, h: u32, fps: f64) -> Video {
 }
 
 fn audio(channels: usize, samples: usize, level: f32) -> Audio {
-    Audio { rate: 48000, channels, samples, data: vec![level; channels * samples], peak_db: -6.0, levels: vec![(-6.0, -9.0); channels], timecode: i64::MAX, timestamp: 0 }
+    Audio { rate: 48000, channels, samples, data: vec![level; channels * samples].into(), peak_db: -6.0, levels: vec![(-6.0, -9.0); channels].into(), timecode: i64::MAX, timestamp: 0 }
 }
 
 fn analyzer() -> (Analyzer, std::path::PathBuf) {
@@ -67,6 +67,8 @@ fn the_snapshot_has_the_shape_the_page_reads() {
 fn scopes_are_computed_only_while_watched() {
     let (a, _) = analyzer();
     a.watch("CAM", true);
+    feed_steady(&a, "CAM", 5, 30.0);
+    assert!(a.snapshot("CAM", "CAM", &Value::Null, true)["picture"].is_null(), "no frame was copied before anyone asked for scopes");
     feed_steady(&a, "CAM", 5, 30.0);
     let s = a.snapshot("CAM", "CAM", &Value::Null, true);
     assert!(s["picture"]["waveform"]["b64"].is_string(), "watched: scopes drawn");

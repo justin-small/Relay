@@ -34,9 +34,14 @@ pub fn strip(text: &str) -> &str {
 }
 
 /// `_text`: the words of a string joined by single spaces and cut to `limit` characters; `""` for anything that is not a string.
+/// A cut that lands after a space drops it, so cleaning twice is cleaning once.
 pub fn text(value: Option<&Value>, limit: usize) -> String {
     match value.and_then(Value::as_str) {
-        Some(s) => s.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(limit).collect(),
+        Some(s) => {
+            let mut out: String = s.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(limit).collect();
+            out.truncate(out.trim_end_matches(is_space).len());
+            out
+        }
         None => String::new(),
     }
 }

@@ -21,18 +21,23 @@ const CAPTURE_MS: u32 = 100;
 const SPARE_BUFFERS: usize = 4;
 pub const LEVEL_FLOOR: f64 = -120.0;
 
-/// A receiver's spare picture buffers. A 1080p picture is about 4 MB, so allocating one per frame was about 1 GB/s with
-/// six cameras (issue 783).
-#[derive(Default)]
-struct Buffers(Mutex<Vec<Vec<u8>>>);
+/// A receiver's spare buffers of one kind. A 1080p picture is about 4 MB, so allocating one per frame was about 1 GB/s
+/// with six cameras (issue 783).
+struct Spares<T>(Mutex<Vec<Vec<T>>>);
 
-impl Buffers {
+impl<T> Default for Spares<T> {
+    fn default() -> Self {
+        Spares(Mutex::new(Vec::new()))
+    }
+}
+
+impl<T> Spares<T> {
     /// An empty buffer, with a spare's room when there is one.
-    fn take(&self) -> Vec<u8> {
+    fn take(&self) -> Vec<T> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop().unwrap_or_default()
     }
 
-    fn put(&self, mut buf: Vec<u8>) {
+    fn put(&self, mut buf: Vec<T>) {
         let mut spare = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if spare.len() < SPARE_BUFFERS {
             buf.clear();
@@ -41,28 +46,44 @@ impl Buffers {
     }
 }
 
-/// A picture's bytes. Dropping them gives the buffer back to the receiver that filled it, if it is still open.
+/// The spares one receiver's capture thread fills.
 #[derive(Default)]
-pub struct Pixels {
-    buf: Vec<u8>,
-    home: Weak<Buffers>,
+struct Buffers {
+    pixels: Arc<Spares<u8>>,
+    samples: Arc<Spares<f32>>,
+    levels: Arc<Spares<(f64, f64)>>,
 }
 
-impl From<Vec<u8>> for Pixels {
-    /// Bytes no receiver owns.
-    fn from(buf: Vec<u8>) -> Pixels {
-        Pixels { buf, home: Weak::new() }
+/// Part of a frame. Dropping it gives the buffer back to the receiver that filled it, if it is still open.
+pub struct Pooled<T> {
+    buf: Vec<T>,
+    home: Weak<Spares<T>>,
+}
+
+/// A picture's bytes.
+pub type Pixels = Pooled<u8>;
+
+impl<T> Default for Pooled<T> {
+    fn default() -> Self {
+        Vec::new().into()
     }
 }
 
-impl Deref for Pixels {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
+impl<T> From<Vec<T>> for Pooled<T> {
+    /// A buffer no receiver owns.
+    fn from(buf: Vec<T>) -> Pooled<T> {
+        Pooled { buf, home: Weak::new() }
+    }
+}
+
+impl<T> Deref for Pooled<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
         &self.buf
     }
 }
 
-impl Drop for Pixels {
+impl<T> Drop for Pooled<T> {
     fn drop(&mut self) {
         if let Some(home) = self.home.upgrade() {
             home.put(std::mem::take(&mut self.buf));
@@ -90,11 +111,11 @@ pub struct Audio {
     pub channels: usize,
     pub samples: usize,
     /// Planar: channel 0's samples, then channel 1's, and so on.
-    pub data: Vec<f32>,
+    pub data: Pooled<f32>,
     /// The loudest sample of the chunk in dBFS, -120 for silence.
     pub peak_db: f64,
     /// Each channel's `(peak, rms)` over this chunk in dBFS, -120 for silence.
-    pub levels: Vec<(f64, f64)>,
+    pub levels: Pooled<(f64, f64)>,
     pub timecode: i64,
     pub timestamp: i64,
 }
@@ -247,8 +268,13 @@ fn push(shared: &Shared, ev: Event) {
         Event::Meta(_) => 2,
     };
     let k = kind(&ev);
-    if cap != usize::MAX && q.iter().filter(|e| kind(e) == k).count() >= cap {
-        if let Some(i) = q.iter().position(|e| kind(e) == k) {
+    if cap != usize::MAX {
+        let (mut oldest, mut waiting) = (None, 0);
+        for (i, _) in q.iter().enumerate().filter(|(_, e)| kind(e) == k) {
+            oldest.get_or_insert(i);
+            waiting += 1;
+        }
+        if let Some(i) = oldest.filter(|_| waiting >= cap) {
             q.remove(i);
             if is_video {
                 shared.overflow.fetch_add(1, Relaxed);
@@ -260,7 +286,7 @@ fn push(shared: &Shared, ev: Event) {
 }
 
 fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
-    let buffers = Arc::new(Buffers::default());
+    let buffers = Buffers::default();
     while !shared.stop.load(Relaxed) {
         // SAFETY: all-zero is a valid empty frame for these plain C structs.
         let mut v: VideoFrame = unsafe { std::mem::zeroed() };
@@ -280,7 +306,7 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
                 unsafe { (api.recv_free_video)(h, &raw const v) };
             }
             ffi::FRAME_AUDIO => {
-                if let Some(audio) = copy_audio(&a) {
+                if let Some(audio) = copy_audio(&a, &buffers) {
                     push(&shared, Event::Audio(audio));
                 }
                 // SAFETY: `a` was filled by this capture and is freed once.
@@ -300,7 +326,7 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
     }
 }
 
-fn copy_video(v: &VideoFrame, buffers: &Arc<Buffers>) -> Option<Video> {
+fn copy_video(v: &VideoFrame, buffers: &Buffers) -> Option<Video> {
     let name = fourcc_name(v.fourcc)?;
     let (w, h) = (v.xres.max(0) as usize, v.yres.max(0) as usize);
     let bpp = if name == "UYVY" { 2 } else { 4 };
@@ -311,7 +337,7 @@ fn copy_video(v: &VideoFrame, buffers: &Arc<Buffers>) -> Option<Video> {
     let stride = v.stride as usize;
     // SAFETY: NDI guarantees `stride * yres` readable bytes at `data` until the frame is freed.
     let src = unsafe { std::slice::from_raw_parts(v.data, stride * h) };
-    let mut data = buffers.take();
+    let mut data = buffers.pixels.take();
     data.reserve_exact(row * h);
     if stride == row {
         data.extend_from_slice(src);
@@ -320,17 +346,17 @@ fn copy_video(v: &VideoFrame, buffers: &Arc<Buffers>) -> Option<Video> {
             data.extend_from_slice(&src[y * stride..y * stride + row]);
         }
     }
-    let data = Pixels { buf: data, home: Arc::downgrade(buffers) };
+    let data = Pooled { buf: data, home: Arc::downgrade(&buffers.pixels) };
     let fps = if v.frame_rate_d > 0 { f64::from(v.frame_rate_n) / f64::from(v.frame_rate_d) } else { 0.0 };
     // SAFETY: the library gave a NUL-terminated string, or null, valid until the frame is freed.
     let metadata = unsafe { ffi::text(v.metadata) };
     Some(Video { width: w as u32, height: h as u32, fps, fourcc: name, data, timecode: v.timecode, timestamp: v.timestamp, metadata })
 }
 
-/// The loudest sample of the chunk, and each channel's `(peak, rms)` in dBFS, from planar samples.
-pub fn channel_levels(planar: &[f32], ch: usize, n: usize) -> (f32, Vec<(f64, f64)>) {
+/// The loudest sample of the chunk, from planar samples; each channel's `(peak, rms)` in dBFS is added to `out`.
+pub fn channel_levels(planar: &[f32], ch: usize, n: usize, out: &mut Vec<(f64, f64)>) -> f32 {
     let mut all = 0f32;
-    let mut out = Vec::with_capacity(ch);
+    out.reserve(ch);
     for c in 0..ch {
         let row = &planar[c * n..(c + 1) * n];
         let (mut peak, mut sum) = (0f32, 0f64);
@@ -341,10 +367,10 @@ pub fn channel_levels(planar: &[f32], ch: usize, n: usize) -> (f32, Vec<(f64, f6
         all = all.max(peak);
         out.push((db(peak), db(((sum / n.max(1) as f64).sqrt()) as f32)));
     }
-    (all, out)
+    all
 }
 
-fn copy_audio(a: &AudioFrame) -> Option<Audio> {
+fn copy_audio(a: &AudioFrame, buffers: &Buffers) -> Option<Audio> {
     let (ch, n) = (a.channels.max(0) as usize, a.samples.max(0) as usize);
     if ch == 0 || n == 0 || a.data.is_null() || a.fourcc != ffi::FOURCC_FLTP || a.sample_rate <= 0 {
         return None;
@@ -353,14 +379,18 @@ fn copy_audio(a: &AudioFrame) -> Option<Audio> {
     if stride < n * 4 || !stride.is_multiple_of(4) {
         return None;
     }
-    let mut data = Vec::with_capacity(ch * n);
+    let mut data = buffers.samples.take();
+    data.reserve(ch * n);
     for c in 0..ch {
         // SAFETY: planar float audio: channel `c` starts `c * stride` bytes in and holds `n` aligned f32 samples.
         #[allow(clippy::cast_ptr_alignment, reason = "the library's planar float audio is 4-byte aligned, and the stride was checked to be a multiple of 4")]
         let row = unsafe { std::slice::from_raw_parts(a.data.wrapping_add(c * stride).cast::<f32>(), n) };
         data.extend_from_slice(row);
     }
-    let (peak, levels) = channel_levels(&data, ch, n);
+    let mut levels = buffers.levels.take();
+    let peak = channel_levels(&data, ch, n, &mut levels);
+    let data = Pooled { buf: data, home: Arc::downgrade(&buffers.samples) };
+    let levels = Pooled { buf: levels, home: Arc::downgrade(&buffers.levels) };
     Some(Audio { rate: a.sample_rate as u32, channels: ch, samples: n, data, peak_db: db(peak), levels, timecode: a.timecode, timestamp: a.timestamp })
 }
 
@@ -372,7 +402,8 @@ mod tests {
     fn each_channel_has_its_own_peak_and_rms() {
         let mut planar = vec![0.0f32; 8];
         planar[..4].copy_from_slice(&[0.5, -0.5, 0.5, -0.5]); // channel 0: a square wave at -6 dBFS
-        let (all, lv) = channel_levels(&planar, 2, 4);
+        let mut lv = Vec::new();
+        let all = channel_levels(&planar, 2, 4, &mut lv);
         assert_eq!(all, 0.5);
         assert_eq!(lv[0], (-6.0, -6.0));
         assert_eq!(lv[1], (LEVEL_FLOOR, LEVEL_FLOOR));
@@ -395,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_dropped_picture_s_buffer_holds_the_next_one() {
-        let buffers = Arc::new(Buffers::default());
+        let buffers = Buffers::default();
         let mut padded = [1u8, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0];
         let first = copy_video(&frame(&mut padded, 6), &buffers).unwrap();
         assert_eq!(&first.data[..], [1, 2, 3, 4, 5, 6, 7, 8], "the padding is left out");
@@ -412,19 +443,19 @@ mod tests {
 
     #[test]
     fn only_a_few_buffers_are_kept_and_a_picture_may_outlive_its_receiver() {
-        let buffers = Arc::new(Buffers::default());
+        let buffers = Buffers::default();
         let mut bytes = [7u8; 8];
         let mut held: Vec<Video> = (0..SPARE_BUFFERS + 3).map(|_| copy_video(&frame(&mut bytes, 4), &buffers).unwrap()).collect();
         let last = held.pop().unwrap();
         drop(held);
-        assert_eq!(buffers.0.lock().unwrap().len(), SPARE_BUFFERS);
+        assert_eq!(buffers.pixels.0.lock().unwrap().len(), SPARE_BUFFERS);
         drop(buffers);
         assert_eq!(&last.data[..], [7; 8]);
     }
 
     #[test]
     fn a_picture_has_four_bytes_a_pixel_unless_it_is_uyvy_and_its_rate_is_a_fraction() {
-        let buffers = Arc::new(Buffers::default());
+        let buffers = Buffers::default();
         let mut bytes = [3u8; 24];
         let mut v = frame(&mut bytes, 12);
         (v.xres, v.fourcc, v.frame_rate_n, v.frame_rate_d) = (3, ffi::FOURCC_BGRA, 30000, 1001);
@@ -438,7 +469,7 @@ mod tests {
 
     #[test]
     fn a_frame_that_cannot_be_a_whole_picture_is_refused() {
-        let buffers = Arc::new(Buffers::default());
+        let buffers = Buffers::default();
         let mut bytes = [0u8; 8];
         let good = frame(&mut bytes, 4);
         let spoiled: [fn(&mut VideoFrame); 5] =

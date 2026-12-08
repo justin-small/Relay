@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use relay_ndi::audio::AudioMeter;
@@ -18,6 +18,8 @@ use relay_ndi::health::{self, Stats, SyncMeter, Timing};
 use relay_ndi::recv::{Audio, Video};
 use relay_ndi::scopes::{self, Frame, Grid, Pack};
 use serde_json::{json, Value};
+
+use crate::sync::Mutex;
 
 pub const MAX_CUES: usize = 100;
 /// An audio level older than this is "no audio".
@@ -29,6 +31,8 @@ pub const AUDIO_ONLY_AFTER_S: f64 = 3.0;
 pub const MAX_RECORD_S: i64 = 3600;
 /// Copy a frame for the scopes at most this often: they are drawn a few times a second.
 const SCOPE_COPY_EVERY_S: f64 = 0.1;
+/// Frames are copied for the scopes this long after a page last asked for them.
+const SCOPES_HOLD_S: f64 = 10.0;
 
 /// Seconds on one monotonic clock for the whole process (the same clock `Timing` expects). An instant before the clock's first reading
 /// (a frame that arrived while it waited in the queue) is a smaller number, not the same one.
@@ -149,6 +153,10 @@ pub struct Track {
     cue_total: AtomicU64,
     latest: Mutex<Option<(Latest, f64)>>,
     pub watch: AtomicBool,
+    /// When a page last asked for the scopes.
+    scopes_asked: Mutex<Option<f64>>,
+    /// The analyzer has let this track go: whoever kept a handle looks the key up again.
+    gone: AtomicBool,
     prev_grid: Mutex<Option<Grid>>,
     meta: Mutex<serde_json::Map<String, Value>>,
     dropped: AtomicU64,
@@ -167,6 +175,8 @@ impl Track {
             cue_total: AtomicU64::new(0),
             latest: Mutex::new(None),
             watch: AtomicBool::new(false),
+            scopes_asked: Mutex::new(None),
+            gone: AtomicBool::new(false),
             prev_grid: Mutex::new(None),
             meta: Mutex::default(),
             dropped: AtomicU64::new(0),
@@ -323,6 +333,9 @@ impl Analyzer {
     /// The source's receiver is gone: its numbers are no longer live.
     pub fn drop_key(&self, key: &str) {
         let t = self.tracks.lock().ok().and_then(|mut m| m.remove(key));
+        if let Some(t) = &t {
+            t.gone.store(true, Ordering::SeqCst);
+        }
         if let Some(rec) = t.and_then(|t| t.recording.lock().ok().and_then(|mut r| r.take())) {
             rec.stop();
         }
@@ -339,8 +352,19 @@ impl Analyzer {
     }
 
     // ---- the receiver's thread
+    /// The key's track, from `kept` unless the analyzer has let that one go.
+    pub(crate) fn live<'a>(&self, kept: &'a mut Option<Arc<Track>>, key: &str) -> &'a Arc<Track> {
+        if kept.as_ref().is_some_and(|t| t.gone.load(Ordering::SeqCst)) {
+            *kept = None;
+        }
+        kept.get_or_insert_with(|| self.track(key))
+    }
+
     pub fn on_video(&self, key: &str, source: &str, low: bool, v: &Video, arrived: Instant) {
-        let t = self.track(key);
+        self.video(&self.track(key), source, low, v, arrived);
+    }
+
+    pub(crate) fn video(&self, t: &Track, source: &str, low: bool, v: &Video, arrived: Instant) {
         let at = mono(arrived);
         let (nbytes, size) = (v.data.len(), (v.width, v.height));
         let flag = t.timing.lock().map_or("", |mut tm| tm.record(at, nbytes as u64, v.fps).name());
@@ -374,7 +398,7 @@ impl Analyzer {
                 t.cue_total.fetch_add(1, Ordering::Relaxed);
             }
         }
-        if t.watch.load(Ordering::Relaxed) {
+        if t.watch.load(Ordering::Relaxed) && t.scopes_asked.lock().is_ok_and(|a| a.is_some_and(|a| at - a < SCOPES_HOLD_S)) {
             if let Ok(mut l) = t.latest.lock() {
                 if l.as_ref().is_none_or(|(_, when)| at - when >= SCOPE_COPY_EVERY_S) {
                     *l = Some((Latest { data: v.data.to_vec(), width: v.width as usize, height: v.height as usize, fourcc: v.fourcc }, at));
@@ -386,14 +410,21 @@ impl Analyzer {
         }
         if !low {
             if let Ok(mut m) = self.video_at.lock() {
-                m.insert(source.to_owned(), at);
+                if let Some(when) = m.get_mut(source) {
+                    *when = at;
+                } else {
+                    m.insert(source.to_owned(), at);
+                }
             }
         }
     }
 
     pub fn on_audio(&self, key: &str, source: &str, low: bool, a: &Audio) {
+        self.audio(&self.track(key), source, low, a);
+    }
+
+    pub(crate) fn audio(&self, t: &Track, source: &str, low: bool, a: &Audio) {
         let at = now();
-        let t = self.track(key);
         if a.timecode != i64::MAX || a.timestamp != 0 {
             if let Ok(mut s) = t.sync.lock() {
                 s.audio(a.timecode, a.timestamp);
@@ -408,7 +439,13 @@ impl Analyzer {
             return;
         }
         if let Ok(mut l) = self.levels.lock() {
-            l.insert(source.to_owned(), Level { channels: a.levels.clone(), peak: a.peak_db, at });
+            if let Some(got) = l.get_mut(source) {
+                got.channels.clear();
+                got.channels.extend_from_slice(&a.levels);
+                (got.peak, got.at) = (a.peak_db, at);
+            } else {
+                l.insert(source.to_owned(), Level { channels: a.levels.to_vec(), peak: a.peak_db, at });
+            }
         }
         if let Ok(mut m) = self.loud.lock() {
             if let Some((meter, asked)) = m.get_mut(source) {
@@ -420,7 +457,9 @@ impl Analyzer {
             }
         }
         if let Ok(mut f) = self.first_audio.lock() {
-            f.entry(source.to_owned()).or_insert(at);
+            if !f.contains_key(source) {
+                f.insert(source.to_owned(), at);
+            }
         }
     }
 
@@ -440,6 +479,9 @@ impl Analyzer {
         let t = self.track(key);
         t.watch.store(on, Ordering::Relaxed);
         if !on {
+            if let Ok(mut a) = t.scopes_asked.lock() {
+                *a = None;
+            }
             if let Ok(mut l) = t.latest.lock() {
                 *l = None;
             }
@@ -496,6 +538,9 @@ impl Analyzer {
                              "audio": t.meter.lock().map_or(Value::Null, |m| audio_json(&m, now())), "sync": sync,
                              "scte": {"total": t.cue_total.load(Ordering::Relaxed), "cues": cues}, "recording": recording});
         if want_scopes {
+            if let Ok(mut a) = t.scopes_asked.lock() {
+                *a = Some(now());
+            }
             let frame = t.latest.lock().ok().and_then(|l| l.as_ref().map(|(f, _)| Latest { data: f.data.clone(), width: f.width, height: f.height, fourcc: f.fourcc }));
             if let Some(f) = frame {
                 let prev = t.prev_grid.lock().ok().and_then(|g| g.clone());
@@ -561,7 +606,7 @@ impl Analyzer {
         let at = now();
         let snap = {
             let Ok(mut m) = self.loud.lock() else { return json!({"channels": [], "momentary": null, "short": null, "audio_only": false}) };
-            let e = m.entry(source.to_owned()).or_insert_with(|| (AudioMeter::new(), at));
+            let e = m.entry(source.to_owned()).or_insert_with(|| (AudioMeter::loudness_only(), at));
             e.1 = at;
             e.0.snapshot(at)
         };

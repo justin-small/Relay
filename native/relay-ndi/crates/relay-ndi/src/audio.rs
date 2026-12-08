@@ -145,6 +145,8 @@ pub struct Snapshot {
 }
 
 pub struct AudioMeter {
+    /// Measures everything, not only loudness.
+    full: bool,
     taps: [[f64; TP_TAPS]; 4],
     hann: Vec<f64>,
     rate: u32,
@@ -183,6 +185,7 @@ impl Default for AudioMeter {
 impl AudioMeter {
     pub fn new() -> AudioMeter {
         AudioMeter {
+            full: true,
             taps: true_peak_taps(),
             hann: (0..1024).map(|k| 0.5 - 0.5 * (2.0 * PI * f64::from(k) / 1024.0).cos()).collect(),
             rate: 0,
@@ -213,6 +216,12 @@ impl AudioMeter {
         }
     }
 
+    /// A meter for the loudness numbers alone: a snapshot's `momentary`, `short`, `integrated` and `lra`. It leaves out the levels, the
+    /// true peak, the spectrum and the alarms, which are most of the work.
+    pub fn loudness_only() -> AudioMeter {
+        AudioMeter { full: false, ..AudioMeter::new() }
+    }
+
     pub fn rate(&self) -> u32 {
         self.rate
     }
@@ -223,7 +232,7 @@ impl AudioMeter {
 
     /// Forget everything, as if no audio had been seen.
     pub fn reset(&mut self) {
-        *self = AudioMeter::new();
+        *self = AudioMeter { full: self.full, ..AudioMeter::new() };
     }
 
     fn setup(&mut self, ch: usize, rate: u32) {
@@ -256,6 +265,16 @@ impl AudioMeter {
         if ch != self.ch || rate != self.rate {
             self.setup(ch, rate);
         }
+        if self.full {
+            self.measure(samples, n, ch, now);
+        }
+        self.loudness(samples, n, ch);
+        self.last = Some(now);
+    }
+
+    /// Everything but loudness: levels, clips, true peak, silence, phase and spectrum.
+    fn measure(&mut self, samples: &[f32], n: usize, ch: usize, now: f64) {
+        let rate = self.rate;
         let row = |i: usize| &samples[i * n..(i + 1) * n];
         let win_n = ((f64::from(rate) * 0.05) as usize).max(1).min(n);
         for i in 0..ch {
@@ -328,8 +347,6 @@ impl AudioMeter {
                 })
                 .collect();
         }
-        self.loudness(samples, n, ch);
-        self.last = Some(now);
     }
 
     fn loudness(&mut self, samples: &[f32], n: usize, ch: usize) {
@@ -487,6 +504,22 @@ mod tests {
         }
         assert!(m.snapshot(2.95).unwrap().alarms.contains(&("SILENCE", "warn")));
         assert!(m.snapshot(10.0).is_none());
+    }
+
+    #[test]
+    fn a_loudness_only_meter_reads_the_same_loudness_and_measures_nothing_else() {
+        let (mut full, mut light) = (AudioMeter::new(), AudioMeter::loudness_only());
+        light.reset();
+        let x = tone(1000.0, 0.1, 48000, 0.1, 2);
+        for k in 0..40 {
+            full.feed(&x, 2, 4800, 48000, f64::from(k) * 0.1);
+            light.feed(&x, 2, 4800, 48000, f64::from(k) * 0.1);
+        }
+        let (f, l) = (full.snapshot(4.0).unwrap(), light.snapshot(4.0).unwrap());
+        assert_eq!((l.momentary, l.short, l.integrated), (f.momentary, f.short, f.integrated));
+        assert!(l.momentary.is_some() && l.short.is_some());
+        assert!(l.spectrum.is_empty() && !f.spectrum.is_empty());
+        assert_eq!(l.channels[0].true_peak, LEVEL_FLOOR);
     }
 
     #[test]
