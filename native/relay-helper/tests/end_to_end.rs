@@ -15,7 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use relay_helper::capability::Registry;
 use relay_helper::client;
 use relay_helper::config::{Config, ProPresenterConfig};
-use relay_helper::propresenter::{check_api_path, safe_name, Opener, ProPresenter};
+use relay_helper::propresenter::{check_api_path, safe_name, start_line, Opener, ProPresenter};
 use relay_helper::protocol::{FromHelper, ToHelper};
 use relay_helper::{autostart, tls};
 use serde_json::{json, Value};
@@ -153,7 +153,8 @@ async fn hello_calls_and_results() {
     assert_eq!(hello["token"], "tok");
     assert_eq!(hello["name"], "FOH Mac");
     assert_eq!(hello["capabilities"][0]["id"], "propresenter");
-    assert_eq!(hello["capabilities"][0]["ops"], json!(["status", "open_files", "api"]));
+    let ops = if cfg!(windows) { json!(["status", "open_files", "api", "quit"]) } else { json!(["status", "open_files", "api"]) };
+    assert_eq!(hello["capabilities"][0]["ops"], ops);
 
     let ask = |id: u64, op: &str, args: Value| serde_json::to_string(&ToHelper::Call { id, cap: "propresenter".into(), op: op.into(), args }).unwrap();
 
@@ -224,9 +225,11 @@ fn file_names_and_api_paths() {
     for ok in ["Song.pro", "Amazing Grace (G).PRO", "é.pro"] {
         assert!(safe_name(ok).is_ok(), "{ok}");
     }
-    for bad in ["", ".hidden.pro", "a/b.pro", "a\\b.pro", "C:evil.pro", "song.exe", "song", "a\0.pro", &"x".repeat(250)] {
+    for bad in ["", ".hidden.pro", "a/b.pro", "a\\b.pro", "C:evil.pro", "song.exe", "song", "a\0.pro", "a\".pro", "%PATH%.pro", &"x".repeat(250)] {
         assert!(safe_name(bad).is_err(), "{bad:?}");
     }
+    // Windows: a name with `&` and no space must still reach `start` inside quotes.
+    assert_eq!(start_line(std::path::Path::new("Rock&Roll.pro")), "/C start \"\" \"Rock&Roll.pro\"");
     for ok in ["/v1/looks", "/v1/look/ABC-123/trigger", "/v1/presentation/active?x=1"] {
         assert!(check_api_path(ok).is_ok(), "{ok}");
     }
