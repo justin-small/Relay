@@ -489,14 +489,14 @@ pub fn routes(api: Api) -> Router {
 pub async fn start(
     pool: relay_audio::Pool,
     acc: Shared,
-    config_path: &std::path::Path,
+    settings: Arc<relay_config::Settings>,
     shutdown: relay_core::Shutdown,
 ) -> Option<Api> {
     if let Err(why) = relay_audio::check_tables(&pool).await {
         tracing::error!("the audio bus cannot be served: {why}");
         return None;
     }
-    let store = Arc::new(ConfigStore(Arc::new(relay_config::Settings::new(config_path))));
+    let store = Arc::new(ConfigStore(settings));
     let channels = Channels::new(pool.clone());
     let routing = Routing::new(std::sync::Arc::clone(&channels), pool);
     let bus = AudioBus::new(relay_audio::Backing::Cpal, std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&channels), std::sync::Arc::clone(&routing));

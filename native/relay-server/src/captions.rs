@@ -79,7 +79,7 @@ fn env_path(name: &str) -> Option<String> {
 
 impl Settings for ConfigSettings {
     fn get(&self) -> Value {
-        self.config.get().unwrap_or(Value::Null)
+        self.config.get().map_or(Value::Null, |c| Value::clone(&c))
     }
 
     fn save(&self, patch: &Value) {
@@ -102,13 +102,18 @@ impl Settings for ConfigSettings {
 
 impl ConfigSettings {
     /// The settings as they are now.
-    pub fn get_value(&self) -> Value {
-        Settings::get(self)
+    pub fn get_value(&self) -> Arc<Value> {
+        self.config.get().unwrap_or_default()
     }
 
     /// As [`Settings::save`], saying whether it was saved, and what the settings are now.
-    pub fn save_checked(&self, patch: &Value) -> Result<Value, relay_core::AppError> {
+    pub fn save_checked(&self, patch: &Value) -> Result<Arc<Value>, relay_core::AppError> {
         self.config.save(patch, &[]).inspect_err(|e| tracing::error!("the settings were not saved: {e:?}"))
+    }
+
+    /// [`relay_config::Settings::update`]: read, change and save as one step.
+    pub fn update<T, E>(&self, change: impl FnOnce(&mut Value) -> Result<T, E>) -> Result<Result<(T, Arc<Value>), E>, relay_core::AppError> {
+        self.config.update(change).inspect_err(|e| tracing::error!("the settings were not saved: {e:?}"))
     }
 
     pub fn blocklist_path_for(&self, cfg: &Value) -> PathBuf {
@@ -754,4 +759,17 @@ async fn admin_recording_delete(State(api): State<Api>, Path(run_id): Path<Strin
     }
     api.acc.record(&who, "recordings.delete", "Deleted a recording", "", None).await;
     Json(json!({"deleted": run_id, "runs": runs})).into_response()
+}
+
+/// Change the saved settings off the async threads ([`relay_config::Settings::update`]): what `change` returned and the settings
+/// after it, or the answer to send instead (`change`'s own, or that nothing could be saved).
+pub(crate) async fn change_settings<T: Send + 'static>(
+    settings: &Arc<ConfigSettings>,
+    change: impl FnOnce(&mut Value) -> Result<T, Response> + Send + 'static,
+) -> Result<(T, Arc<Value>), Response> {
+    let settings = Arc::clone(settings);
+    match tokio::task::spawn_blocking(move || settings.update(change)).await {
+        Ok(Ok(done)) => done,
+        _ => Err(crate::accounts::detail(500, "The settings could not be saved.")),
+    }
 }

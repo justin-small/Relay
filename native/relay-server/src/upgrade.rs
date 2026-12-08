@@ -44,5 +44,5 @@ pub fn config(config: &Path) -> Result<(), String> {
         return Ok(());
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    relay_config::private::write_private(config, &config.with_extension("json.tmp"), &text).map_err(|e| format!("config.json could not be rewritten: {e}"))
+    relay_config::private::write_private(config, &relay_core::config::temp_path(config), &text).map_err(|e| format!("config.json could not be rewritten: {e}"))
 }

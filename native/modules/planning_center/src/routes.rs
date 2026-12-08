@@ -93,8 +93,16 @@ fn body_of(c: &Ctx) -> Value {
     json!({"planning_center": public(&c.follower.settings())})
 }
 
-fn store(c: &Ctx, settings: &Value) -> Result<(), Response> {
-    c.host.replace_settings(KEY, settings).map_err(|_| error(503, "The settings could not be saved right now. Try again in a moment."))
+/// Change the settings as they are saved now (cleaned), as one step. `with` must not read settings: see `Host::update_settings`.
+fn change<T>(c: &Ctx, with: impl FnOnce(&mut Value) -> Result<T, Response>) -> Result<T, Response> {
+    c.host
+        .update_settings(KEY, |raw| {
+            let mut saved = crate::settings::clean_stored(raw);
+            let out = with(&mut saved)?;
+            *raw = saved;
+            Ok(out)
+        })
+        .unwrap_or_else(|_| Err(error(503, "The settings could not be saved right now. Try again in a moment.")))
 }
 
 /// Bring the directory and the channels up to date before a handler reads them (`with_cx` is plain code, so it cannot wait).
@@ -114,12 +122,14 @@ pub async fn directory_changed(c: &Ctx, provider: &str) {
         return;
     }
     refresh_caps(&c.host).await;
-    let saved = c.follower.settings();
-    let mut rs = saved["rundown"].clone();
+    // Looked at first, so nothing is written when nothing was renamed.
+    let mut rs = c.follower.settings()["rundown"].clone();
     if with_cx(&c.host, |cx| rundown::refresh_saved(&mut rs, cx)) {
-        let mut next = saved;
-        next["rundown"] = rs;
-        if c.host.replace_settings(KEY, &next).is_err() {
+        let renamed = change(c, |saved| {
+            with_cx(&c.host, |cx| rundown::refresh_saved(&mut saved["rundown"], cx));
+            Ok(())
+        });
+        if renamed.is_err() {
             tracing::warn!("Planning Center: could not save the renamed positions");
         }
     }
@@ -138,22 +148,25 @@ async fn save_token(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut saved = c.follower.settings();
-    let pick = |key: &str| Some(s(&payload, key).trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| s(&saved, key));
-    let (app_id, secret) = (pick("app_id"), pick("secret"));
-    if app_id.is_empty() || secret.is_empty() {
-        return error(400, "Enter both the application ID and the secret.");
-    }
-    let changed = (&app_id, &secret) != (&s(&saved, "app_id"), &s(&saved, "secret"));
-    saved["app_id"] = json!(app_id);
-    saved["secret"] = json!(secret);
-    if changed {
-        saved["service_types"] = json!([]);
-        saved["plan_overrides"] = json!({});
-    }
-    if let Err(r) = store(&c, &saved) {
-        return r;
-    }
+    let done = change(&c, |saved| {
+        let pick = |key: &str| Some(s(&payload, key).trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| s(saved, key));
+        let (app_id, secret) = (pick("app_id"), pick("secret"));
+        if app_id.is_empty() || secret.is_empty() {
+            return Err(error(400, "Enter both the application ID and the secret."));
+        }
+        let changed = (&app_id, &secret) != (&s(saved, "app_id"), &s(saved, "secret"));
+        saved["app_id"] = json!(app_id);
+        saved["secret"] = json!(secret);
+        if changed {
+            saved["service_types"] = json!([]);
+            saved["plan_overrides"] = json!({});
+        }
+        Ok(changed)
+    });
+    let changed = match done {
+        Ok(changed) => changed,
+        Err(r) => return r,
+    };
     tracing::info!("Planning Center token {}", if changed { "saved" } else { "unchanged" });
     audit(&c, &parts).await;
     c.follower.poke().await;
@@ -196,15 +209,17 @@ async fn service_types(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut saved = c.follower.settings();
-    if s(&saved, "app_id").is_empty() || s(&saved, "secret").is_empty() {
-        return error(400, "Connect to Planning Center first.");
-    }
-    let Some(ids) = payload["ids"].as_array() else { return error(400, "ids must be a list.") };
-    saved["service_types"] = Value::Array(ids.clone());
-    // Cleaned on the way back in: only numeric ids, once each.
-    let cleaned = crate::settings::clean_stored(&saved);
-    if let Err(r) = store(&c, &cleaned) {
+    let done = change(&c, |saved| {
+        if s(saved, "app_id").is_empty() || s(saved, "secret").is_empty() {
+            return Err(error(400, "Connect to Planning Center first."));
+        }
+        let Some(ids) = payload["ids"].as_array() else { return Err(error(400, "ids must be a list.")) };
+        saved["service_types"] = Value::Array(ids.clone());
+        // Cleaned on the way back in: only numeric ids, once each.
+        *saved = crate::settings::clean_stored(saved);
+        Ok(())
+    });
+    if let Err(r) = done {
         return r;
     }
     audit(&c, &parts).await;
@@ -219,9 +234,11 @@ async fn notes(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     let Some(show) = payload["show"].as_bool() else { return error(400, "show must be true or false.") };
-    let mut saved = c.follower.settings();
-    saved["show_notes"] = json!(show);
-    if let Err(r) = store(&c, &saved) {
+    let done = change(&c, |saved| {
+        saved["show_notes"] = json!(show);
+        Ok(())
+    });
+    if let Err(r) = done {
         return r;
     }
     tracing::info!("Planning Center item notes on panels: {}", if show { "shown" } else { "hidden" });
@@ -232,7 +249,11 @@ async fn notes(State(c): State<Ctx>, req: Request) -> Response {
 
 async fn disconnect(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    if let Err(r) = store(&c, &crate::settings::clean_stored(&json!({}))) {
+    let done = change(&c, |saved| {
+        *saved = crate::settings::clean_stored(&json!({}));
+        Ok(())
+    });
+    if let Err(r) = done {
         return r;
     }
     tracing::info!("Planning Center disconnected");
@@ -254,23 +275,26 @@ async fn pick_plan(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut saved = c.follower.settings();
     let st = s(&payload, "service_type");
-    if !saved["service_types"].as_array().is_some_and(|a| a.iter().any(|v| v == st.as_str())) {
-        return error(400, "Relay is not following that service type.");
-    }
     let plan_id = s(&payload, "plan").trim().to_owned();
-    if !plan_id.is_empty() && !plan_id.bytes().all(|b| b.is_ascii_digit()) {
-        return error(400, "plan must be a Planning Center plan id.");
-    }
-    if let Some(o) = saved["plan_overrides"].as_object_mut() {
-        o.remove(&st);
-    }
-    if !plan_id.is_empty() {
-        let day = c.follower.track(&st).and_then(|t| t.day).unwrap_or_else(|| c.follower.zone().day_of(now()));
-        saved["plan_overrides"][st.as_str()] = json!({"plan": plan_id, "day": plan::iso_day(day)});
-    }
-    if let Err(r) = store(&c, &saved) {
+    // Read before the change below, which may not read settings.
+    let day = c.follower.track(&st).and_then(|t| t.day).unwrap_or_else(|| c.follower.zone().day_of(now()));
+    let done = change(&c, |saved| {
+        if !saved["service_types"].as_array().is_some_and(|a| a.iter().any(|v| v == st.as_str())) {
+            return Err(error(400, "Relay is not following that service type."));
+        }
+        if !plan_id.is_empty() && !plan_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(error(400, "plan must be a Planning Center plan id."));
+        }
+        if let Some(o) = saved["plan_overrides"].as_object_mut() {
+            o.remove(&st);
+        }
+        if !plan_id.is_empty() {
+            saved["plan_overrides"][st.as_str()] = json!({"plan": plan_id, "day": plan::iso_day(day)});
+        }
+        Ok(())
+    });
+    if let Err(r) = done {
         return r;
     }
     tracing::info!("Planning Center, service type {st}: operator {}", if plan_id.is_empty() { "cleared the plan pick".to_owned() } else { format!("picked plan {plan_id} for today") });
@@ -316,14 +340,18 @@ pub fn rundown_now(c: &Ctx, st: &str, want: &str) -> Value {
         return json!({"type": "rundown", "service_type": if st.is_empty() { Value::Null } else { json!(st) }, "now": at, "plan": null, "items": [], "times": [],
                       "time": null, "header": null, "people": [], "mics": [], "notes": null, "live": false, "controller": null, "heard": c.follower.flagged(at)});
     };
-    let settings = c.follower.settings();
-    let (mut msg, draws) = rundown::build(&tr, &settings, at, &c.follower.zone(), want, &mut rundown::rng());
-    msg["heard"] = c.follower.flagged(at);
+    let (settings, zone) = (c.follower.settings(), c.follower.zone());
+    let (mut msg, draws) = rundown::build(&tr, &settings, at, &zone, want, &mut rundown::rng());
     if draws != settings["rundown"]["draws"] {
-        let mut next = settings;
-        next["rundown"]["draws"] = draws;
-        let _ = c.host.replace_settings(KEY, &next);
+        // Drawn again from what is saved now, so only the draws are written and the answer matches them.
+        let _ = change(c, |saved| {
+            let (again, draws) = rundown::build(&tr, saved, at, &zone, want, &mut rundown::rng());
+            msg = again;
+            saved["rundown"]["draws"] = draws;
+            Ok(())
+        });
     }
+    msg["heard"] = c.follower.flagged(at);
     msg
 }
 
@@ -434,52 +462,55 @@ async fn rundown_settings(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut saved = c.follower.settings();
-    let mut rs = saved["rundown"].clone();
-    for k in ["leader_note", "leader_position", "sermon_note", "cue"] {
-        if let Some(v) = payload.get(k) {
-            let Some(t) = v.as_str() else { return error(400, &format!("{k} must be text.")) };
-            rs[k] = json!(t);
+    let done = change(&c, |saved| {
+        let mut rs = saved["rundown"].clone();
+        for k in ["leader_note", "leader_position", "sermon_note", "cue"] {
+            if let Some(v) = payload.get(k) {
+                let Some(t) = v.as_str() else { return Err(error(400, &format!("{k} must be text."))) };
+                rs[k] = json!(t);
+            }
         }
-    }
-    if let Some(v) = payload.get("screen") {
-        let Some(b) = v.as_bool() else { return error(400, "screen must be true or false.") };
-        rs["screen"] = json!(b);
-    }
-    if let Some(v) = payload.get("leader_position_ref") {
-        // Picked from the list (#521): "" picks none. A ref is kept only when the directory lists it.
-        let r = v.as_str().unwrap_or("");
-        let listed = with_cx(&c.host, |cx| cx.directory.is_some_and(|d| d.knows(r)));
-        let kind_ok = relay_core::caps::parse_item(r).is_some_and(|(k, p, _)| k == "position" && p == relay_core::caps::PCO);
-        if !(r.is_empty() || listed && kind_ok) {
-            return error(400, "Pick a position Planning Center lists.");
+        if let Some(v) = payload.get("screen") {
+            let Some(b) = v.as_bool() else { return Err(error(400, "screen must be true or false.")) };
+            rs["screen"] = json!(b);
         }
-        rs["leader_position_ref"] = json!(r);
-        rs["leader_position"] = json!(if r.is_empty() { String::new() } else { with_cx(&c.host, |cx| rundown::describe(cx, r, "").name) });
-    } else if payload.get("leader_position").is_some() {
-        rs["leader_position_ref"] = json!(""); // a typed name is matched to a position on the next refresh
-    }
-    if let Some(v) = payload.get("mics") {
-        if !v.is_array() {
-            return error(400, "mics must be a list.");
+        if let Some(v) = payload.get("leader_position_ref") {
+            // Picked from the list (#521): "" picks none. A ref is kept only when the directory lists it.
+            let r = v.as_str().unwrap_or("");
+            let listed = with_cx(&c.host, |cx| cx.directory.is_some_and(|d| d.knows(r)));
+            let kind_ok = relay_core::caps::parse_item(r).is_some_and(|(k, p, _)| k == "position" && p == relay_core::caps::PCO);
+            if !(r.is_empty() || listed && kind_ok) {
+                return Err(error(400, "Pick a position Planning Center lists."));
+            }
+            rs["leader_position_ref"] = json!(r);
+            rs["leader_position"] = json!(if r.is_empty() { String::new() } else { with_cx(&c.host, |cx| rundown::describe(cx, r, "").name) });
+        } else if payload.get("leader_position").is_some() {
+            rs["leader_position_ref"] = json!(""); // a typed name is matched to a position on the next refresh
         }
-        rs["mics"] = v.clone();
-    }
-    if let Some(v) = payload.get("channels") {
-        if !v.is_array() {
-            return error(400, "channels must be a list.");
+        if let Some(v) = payload.get("mics") {
+            if !v.is_array() {
+                return Err(error(400, "mics must be a list."));
+            }
+            rs["mics"] = v.clone();
         }
-        rs["channels"] = rundown::clean_channels(v);
-    }
-    let cleaned = rundown::clean_rundown(&rs);
-    rs["mics"] = cleaned["mics"].clone();
-    rs["channels"] = cleaned["channels"].clone();
-    with_cx(&c.host, |cx| rundown::refresh_saved(&mut rs, cx));
-    saved["rundown"] = rs.clone();
-    if let Err(r) = store(&c, &saved) {
-        return r;
-    }
-    let screen = if rs["screen"] == Value::Bool(true) { "on" } else { "off" };
+        if let Some(v) = payload.get("channels") {
+            if !v.is_array() {
+                return Err(error(400, "channels must be a list."));
+            }
+            rs["channels"] = rundown::clean_channels(v);
+        }
+        let cleaned = rundown::clean_rundown(&rs);
+        rs["mics"] = cleaned["mics"].clone();
+        rs["channels"] = cleaned["channels"].clone();
+        with_cx(&c.host, |cx| rundown::refresh_saved(&mut rs, cx));
+        let screen = rs["screen"] == Value::Bool(true);
+        saved["rundown"] = rs;
+        Ok(screen)
+    });
+    let screen = match done {
+        Ok(on) => if on { "on" } else { "off" },
+        Err(r) => return r,
+    };
     tracing::info!("Planning Center rundown settings saved (screen {screen})");
     audit(&c, &parts).await;
     Json(json!({"settings": settings_view(&c)})).into_response()
@@ -498,14 +529,16 @@ async fn rundown_redraw(State(c): State<Ctx>, req: Request) -> Response {
     if msg["plan"].is_null() || msg["time"].is_null() {
         return error(409, "There is no plan and service time to draw for.");
     }
-    let mut saved = c.follower.settings();
     let (team, position) = (s(&payload, "team"), s(&payload, "position"));
     let prefix = format!("{}:{}:", s(&msg["plan"], "id"), s(&msg["time"], "id"));
     let only = format!("{prefix}{team}|{position}");
-    if let Some(d) = saved["rundown"]["draws"].as_object_mut() {
-        d.retain(|k, _| !(k.starts_with(&prefix) && (position.is_empty() || *k == only)));
-    }
-    if let Err(r) = store(&c, &saved) {
+    let done = change(&c, |saved| {
+        if let Some(d) = saved["rundown"]["draws"].as_object_mut() {
+            d.retain(|k, _| !(k.starts_with(&prefix) && (position.is_empty() || *k == only)));
+        }
+        Ok(())
+    });
+    if let Err(r) = done {
         return r;
     }
     tracing::info!("Planning Center mics redrawn for {}", if position.is_empty() { "every position" } else { &position });
@@ -534,11 +567,13 @@ async fn signage_settings(State(c): State<Ctx>, req: Request) -> Response {
     if !problem.is_empty() {
         return error(400, problem);
     }
-    let mut saved = c.follower.settings();
-    for (k, v) in fields {
-        saved["signage"][k.as_str()] = v;
-    }
-    if let Err(r) = store(&c, &saved) {
+    let done = change(&c, |saved| {
+        for (k, v) in fields {
+            saved["signage"][k.as_str()] = v;
+        }
+        Ok(())
+    });
+    if let Err(r) = done {
         return r;
     }
     audit(&c, &parts).await;

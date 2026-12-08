@@ -1,0 +1,80 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "docs/mockups/overlay-builder.html"
+        ],
+        "createdAt": "2026-11-12T16:07:24.416Z",
+        "reason": "Claude: the radial gradients draw a stand-in speaker silhouette inside the fake program-video preview, not a decorative glow"
+      },
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "docs/mockups/admin-shell/index.html"
+        ],
+        "createdAt": "2026-11-16T20:07:08.370Z",
+        "reason": "assistant: dot is the LIVE stream indicator, pulses only while streaming and stops (.dot.off) when stopped; domain-appropriate, not decorative"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "app/static/components.css"
+        ],
+        "createdAt": "2026-11-17T23:43:10.343Z",
+        "reason": "Claude: the only match is the details.sect summary disclosure triangle (zero-size CSS border triangle moved unchanged from admin.css), not a card accent"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/mockups/network/c-health.html"
+        ],
+        "createdAt": "2026-11-18T21:37:13.949Z",
+        "reason": "Claude: option C was not chosen (user picked B); it uses the same token type scale as the shipped Blackmagic and Planning Center mockups"
+      },
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "site/mockups/one-view/a-building.html"
+        ],
+        "createdAt": "2026-11-19T19:14:42.947Z",
+        "reason": "user confirmed: asked to keep all the live site's animations, including the scrolling systems and languages strips"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "site/mockups/one-view/a-building.html"
+        ],
+        "createdAt": "2026-11-19T19:14:42.962Z",
+        "reason": "assistant judgment: caption screens run text to a masked top edge by design, matching the live site's caption feeds"
+      },
+      {
+        "rule": "tight-leading",
+        "value": "*",
+        "files": [
+          "site/mockups/one-view/a-building.html"
+        ],
+        "createdAt": "2026-11-19T19:14:42.977Z",
+        "reason": "assistant judgment: 1.1-1.16 leading is only on large display type (signage, headlines), not body text"
+      },
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "site/mockups/one-view/index.html"
+        ],
+        "createdAt": "2026-11-19T19:27:25.751Z",
+        "reason": "assistant judgment: index.html has no marquee; the rule matched the shared base.css it loads, whose scrolling strips the user asked to keep"
+      }
+    ]
+  }
+}

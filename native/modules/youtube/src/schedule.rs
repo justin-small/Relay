@@ -321,10 +321,25 @@ impl Planner {
         self.service.account.granted().iter().any(|s| s == CLOUD_SCOPE || s == DEVICE_SCOPE)
     }
 
-    fn save(&self, changes: &Value) {
-        if self.host.save_settings(KEY, changes).is_err() {
+    /// Change what is saved now: the calls to YouTube and Planning Center take seconds, and the page saves meanwhile.
+    fn change(&self, with: impl FnOnce(&mut Value)) {
+        let done = self.host.update_settings(KEY, |raw| {
+            with(raw);
+            Ok::<(), ()>(())
+        });
+        if done.is_err() {
             tracing::warn!("youtube: the schedule could not be saved");
         }
+    }
+
+    /// Add this run's broadcasts to the saved ones, and drop those long past.
+    fn keep_created(&self, made: &Map<String, Value>, at: f64) {
+        self.change(|raw| {
+            let mut created = clean_created(&raw["created"]).as_object().cloned().unwrap_or_default();
+            created.extend(made.iter().map(|(k, v)| (k.clone(), v.clone())));
+            created.retain(|_, v| f(v, "at").is_some_and(|x| x > at - 2.0 * 86400.0));
+            raw["created"] = Value::Object(created);
+        });
     }
 
     // ------------------------------------------------------------ YouTube calls
@@ -519,13 +534,13 @@ impl Planner {
                     h
                 };
                 created.insert(svc.key.clone(), json!({"id": have.id, "at": svc.start, "made": made}));
-                self.save(&json!({"created": created}));
+                self.keep_created(&created, at);
             }
         } else if sched["on"] == json!(true) {
             "Press Connect again and allow Relay to schedule live streams.".clone_into(&mut lock(&self.state).problem);
         }
         if created != st.created {
-            self.save(&json!({"created": created}));
+            self.keep_created(&created, at);
         }
         Ok(())
     }
@@ -554,7 +569,7 @@ impl Planner {
 
     /// Write the link's broadcast into its episode. Not forced, only when it changed since the last push.
     pub async fn push(&self, link_id: &str, force: bool) -> Value {
-        let mut links = self.stored().links;
+        let links = self.stored().links;
         let Some(link) = links.iter().find(|x| s(x, "id") == link_id).cloned() else { return json!({"ok": false, "error": GONE}) };
         let fail = |msg: &str| {
             lock(&self.state).link_errors.insert(link_id.to_owned(), msg.to_owned());
@@ -569,13 +584,17 @@ impl Planner {
             return fail(&msg);
         }
         lock(&self.state).link_errors.remove(link_id);
-        for x in &mut links {
-            if s(x, "id") == link_id {
-                x["pushed"] = json!(b.id);
-                x["pushed_at"] = json!(now());
+        self.change(|raw| {
+            let mut links = clean_links(&raw["links"]);
+            // A link pointed elsewhere while this was being sent has not been sent.
+            for x in links.as_array_mut().into_iter().flatten() {
+                if s(x, "id") == link_id && ["episode_id", "match", "video"].iter().all(|k| x[*k] == link[*k]) {
+                    x["pushed"] = json!(b.id);
+                    x["pushed_at"] = json!(now());
+                }
             }
-        }
-        self.save(&json!({"links": links}));
+            raw["links"] = links;
+        });
         tracing::info!("youtube: sent {} to Planning Center episode {}", b.id, s(&link, "episode_id"));
         json!({"ok": true, "video": b.id, "title": b.title})
     }

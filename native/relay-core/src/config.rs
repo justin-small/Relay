@@ -11,12 +11,50 @@
 //! * `modules.<id>.enabled` is the on/off switch. A module with no switch is off here; both servers write every missing
 //!   switch at startup (`Registry::write_missing_switches`, docs/modules.md "Upgrades").
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
 
 use crate::error::{AppError, ErrorCode};
+
+/// What every writer of one config file in this process shares, whichever store it writes through: the lock held from reading the
+/// file to replacing it, and a count of the replacements, so a store sees another's write without looking at the disk.
+#[derive(Default)]
+pub struct FileGuard {
+    lock: Mutex<()>,
+    writes: AtomicU64,
+}
+
+impl FileGuard {
+    /// The guard of the file at `path`.
+    pub fn of(path: &Path) -> Arc<Self> {
+        static ALL: LazyLock<Mutex<HashMap<PathBuf, Arc<FileGuard>>>> = LazyLock::new(Mutex::default);
+        Arc::clone(ALL.lock().unwrap_or_else(PoisonError::into_inner).entry(path.to_path_buf()).or_default())
+    }
+
+    /// Not reentrant: take it once around the whole read and replace.
+    pub fn lock(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn writes(&self) -> u64 {
+        self.writes.load(Ordering::Acquire)
+    }
+
+    /// The file was replaced. Call with the lock held.
+    pub fn wrote(&self) {
+        self.writes.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// A temp file name beside `path` that no other write is using, in this process or another.
+pub fn temp_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    path.with_extension(format!("json.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
 
 pub struct Config {
     path: PathBuf,
@@ -87,18 +125,29 @@ impl Config {
 
     /// Change the top-level object and save it. The change is kept in memory only if the save worked.
     pub fn update(&self, change: impl FnOnce(&mut Map<String, Value>)) -> Result<(), AppError> {
+        self.update_if(|root| {
+            change(root);
+            true
+        })
+    }
+
+    /// As [`Config::update`], saving only when `change` says to.
+    pub fn update_if(&self, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), AppError> {
         let mut data = self.data.lock().map_err(|_| AppError::new(ErrorCode::Internal).because("config lock poisoned"))?;
         // Start from the file as it is now, not from what was read at start-up: `relay-config`'s `Settings` (#656) saves this same
         // file, and a change made from a stale copy would undo whatever it saved since.
+        let guard = FileGuard::of(&self.path);
+        let _held = guard.lock();
         let mut next = std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .filter(Value::is_object)
             .unwrap_or_else(|| data.clone());
-        if let Some(root) = next.as_object_mut() {
-            change(root);
+        if !next.as_object_mut().is_some_and(change) {
+            return Ok(());
         }
         write_atomic(&self.path, &next)?;
+        guard.wrote();
         *data = next;
         Ok(())
     }
@@ -110,12 +159,18 @@ fn write_atomic(path: &Path, value: &Value) -> Result<(), AppError> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| fail("make the folder", e))?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| fail("write", e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| fail("restrict", e))?;
+    let tmp = temp_path(path);
+    let replaced = (|| {
+        std::fs::write(&tmp, text).map_err(|e| fail("write", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| fail("restrict", e))?;
+        }
+        std::fs::rename(&tmp, path).map_err(|e| fail("replace", e))
+    })();
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path).map_err(|e| fail("replace", e))
+    replaced
 }

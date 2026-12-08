@@ -59,8 +59,16 @@ impl Ctx {
         self.pager.settings()
     }
 
-    fn save(&self, s: &Value) -> bool {
-        self.host.replace_settings(KEY, s).is_ok()
+    /// Change the settings as they are saved now (cleaned), as one step.
+    fn change<T>(&self, with: impl FnOnce(&mut Value) -> Result<T, Response>) -> Result<T, Response> {
+        self.host
+            .update_settings(KEY, |raw| {
+                let mut s = settings::clean_stored(raw);
+                let out = with(&mut s)?;
+                *raw = s;
+                Ok(out)
+            })
+            .unwrap_or_else(|_| Err(detail(500, "The settings could not be saved.")))
     }
 
     /// The Check-Ins reads, or the sentence for why there are none.
@@ -241,8 +249,12 @@ async fn admin_panel_pair(State(c): State<Ctx>, Path(panel): Path<String>, req: 
     let Some(room) = room_with_id(&c, &rid) else { return error("Choose a room.", 400) };
     let key = c.pending.key(&panel).filter(|k| panels::code_for(&c.host, k).is_some_and(|code| code == text_of(&payload["code"])));
     let Some(key) = key else { return error("That panel is not showing that code any more. Check its screen and try again.", 409) };
-    if !c.save(&panels::with_pairing(&c.settings(), &panel, &rid, &panels::sha256_hex(&key))) {
-        return detail(500, "The settings could not be saved.");
+    let paired = c.change(|s| {
+        *s = panels::with_pairing(s, &panel, &rid, &panels::sha256_hex(&key));
+        Ok(())
+    });
+    if let Err(r) = paired {
+        return r;
     }
     c.pending.forget(&panel);
     c.host.note(&parts, "parent_paging.panel_pair", "Paired a panel with a parent paging room", room["name"].as_str().unwrap_or(""), None).await;
@@ -256,25 +268,26 @@ async fn admin_panel_room(State(c): State<Ctx>, Path(panel): Path<String>, req: 
         Ok(p) => p,
         Err(r) => return r,
     };
-    let s = c.settings();
-    let Some(sha) = s["panels"].get(&panel).and_then(|p| p["key_sha"].as_str()) else { return not_found() };
     let rid = text_of(&payload["room"]);
-    let Some(room) = room_with_id(&c, &rid) else { return error("Choose a room.", 400) };
-    if !c.save(&panels::with_pairing(&s, &panel, &rid, sha)) {
-        return detail(500, "The settings could not be saved.");
-    }
+    let moved = c.change(|s| {
+        let Some(sha) = s["panels"].get(&panel).and_then(|p| p["key_sha"].as_str()).map(str::to_owned) else { return Err(not_found()) };
+        let Some(room) = settings::room_by_id(s["rooms"].as_array().map_or(&[][..], Vec::as_slice), &rid).cloned() else { return Err(error("Choose a room.", 400)) };
+        *s = panels::with_pairing(s, &panel, &rid, &sha);
+        Ok(room)
+    });
+    let room = match moved {
+        Ok(room) => room,
+        Err(r) => return r,
+    };
     c.host.note(&parts, "parent_paging.panel_room", "Moved a parent paging panel to another room", room["name"].as_str().unwrap_or(""), None).await;
     Json(c.status()).into_response()
 }
 
 async fn admin_panel_unpair(State(c): State<Ctx>, Path(panel): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    let mut s = c.settings();
-    if s["panels"].as_object_mut().and_then(|p| p.remove(&panel)).is_none() {
-        return not_found();
-    }
-    if !c.save(&s) {
-        return detail(500, "The settings could not be saved.");
+    let unpaired = c.change(|s| s["panels"].as_object_mut().and_then(|p| p.remove(&panel)).map(drop).ok_or_else(not_found));
+    if let Err(r) = unpaired {
+        return r;
     }
     c.host.note(&parts, "parent_paging.panel_unpair", "Unpaired a parent paging panel", &panel, None).await;
     Json(c.status()).into_response()
@@ -338,17 +351,20 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let s = c.settings();
-    let mut merged = s.clone();
-    for k in ["mode", "message", "token", "timeout_min"] {
-        if let Some(v) = payload.get(k) {
-            merged[k] = v.clone();
+    let changed = c.change(|saved| {
+        let was = saved.clone();
+        for k in ["mode", "message", "token", "timeout_min"] {
+            if let Some(v) = payload.get(k) {
+                saved[k] = v.clone();
+            }
         }
-    }
-    let merged = settings::clean_stored(&merged);
-    if !c.save(&merged) {
-        return detail(500, "The settings could not be saved.");
-    }
+        *saved = settings::clean_stored(saved);
+        Ok((was, saved.clone()))
+    });
+    let (s, merged) = match changed {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
     c.host.note(&parts, "parent_paging.settings", "Changed the parent paging setup", "", None).await;
     if merged["mode"] != s["mode"] || merged["message"] != s["message"] || merged["token"] != s["token"] {
         c.pager.force_if_sent(); // A different message or way: write it again.
@@ -382,21 +398,23 @@ async fn admin_add_room(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let s = c.settings();
-    let rooms = s["rooms"].as_array().cloned().unwrap_or_default();
-    if rooms.len() >= MAX_ROOMS {
-        return error(&format!("At most {MAX_ROOMS} rooms can be set up."), 400);
-    }
-    let loc = text_of(&payload["location_id"]);
-    if !settings::is_location(&loc) {
-        return error("Choose a Check-Ins room.", 400);
-    }
-    let room = settings::new_room(&rooms, &text_of(&payload["name"]), &loc, &text_of(&payload["event"]));
-    let mut next = s.clone();
-    next["rooms"] = Value::Array(rooms.into_iter().chain([room.clone()]).collect());
-    if !c.save(&next) {
-        return detail(500, "The settings could not be saved.");
-    }
+    let added = c.change(|s| {
+        let rooms = s["rooms"].as_array().cloned().unwrap_or_default();
+        if rooms.len() >= MAX_ROOMS {
+            return Err(error(&format!("At most {MAX_ROOMS} rooms can be set up."), 400));
+        }
+        let loc = text_of(&payload["location_id"]);
+        if !settings::is_location(&loc) {
+            return Err(error("Choose a Check-Ins room.", 400));
+        }
+        let room = settings::new_room(&rooms, &text_of(&payload["name"]), &loc, &text_of(&payload["event"]));
+        s["rooms"] = Value::Array(rooms.into_iter().chain([room.clone()]).collect());
+        Ok(room)
+    });
+    let room = match added {
+        Ok(room) => room,
+        Err(r) => return r,
+    };
     c.host.note(&parts, "parent_paging.room_add", "Added a parent paging room", room["name"].as_str().unwrap_or(""), None).await;
     let mut out = c.status();
     out["room"] = settings::public_room(&room);
@@ -405,17 +423,13 @@ async fn admin_add_room(State(c): State<Ctx>, req: Request) -> Response {
 
 /// Save the rooms with room `rid` changed (`Some`) or removed (`None`); the room as it was, or `None` when there is no such room.
 fn save_room(c: &Ctx, rid: &str, change: impl FnOnce(&Value) -> Option<Value>) -> Result<Value, Response> {
-    let s = c.settings();
-    let rooms = s["rooms"].as_array().cloned().unwrap_or_default();
-    let Some(old) = settings::room_by_id(&rooms, rid).cloned() else { return Err(not_found()) };
-    let new = change(&old);
-    let rooms: Vec<Value> = rooms.into_iter().filter_map(|r| if r["id"] == rid { new.clone() } else { Some(r) }).collect();
-    let mut next = s;
-    next["rooms"] = Value::Array(rooms);
-    if !c.save(&next) {
-        return Err(detail(500, "The settings could not be saved."));
-    }
-    Ok(old)
+    c.change(|s| {
+        let rooms = s["rooms"].as_array().cloned().unwrap_or_default();
+        let Some(old) = settings::room_by_id(&rooms, rid).cloned() else { return Err(not_found()) };
+        let new = change(&old);
+        s["rooms"] = Value::Array(rooms.into_iter().filter_map(|r| if r["id"] == rid { new.clone() } else { Some(r) }).collect());
+        Ok(old)
+    })
 }
 
 fn link_of(c: &Ctx, rid: &str, headers: &HeaderMap) -> Response {

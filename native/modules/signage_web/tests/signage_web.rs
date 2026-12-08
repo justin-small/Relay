@@ -343,6 +343,42 @@ async fn the_admin_routes_add_change_check_and_remove_links() {
     assert_eq!(r.host.settings("signage_web").unwrap()["links"].as_array().unwrap().len(), 1, "the links are saved in the module's settings");
 }
 
+/// A fetcher that, while a check is under way, renames the first link as another request would.
+struct RenamesMidCheck(Arc<Mutex<Option<Host>>>);
+
+impl Fetch for RenamesMidCheck {
+    fn get<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Result<Reply, FetchError>> {
+        Box::pin(async move {
+            if let Some(host) = self.0.lock().unwrap().take() {
+                let renamed: Result<Result<(), ()>, _> = host.update_settings("signage_web", |s| {
+                    s["links"][0]["name"] = json!("Renamed meanwhile");
+                    Ok(())
+                });
+                renamed.unwrap().unwrap();
+            }
+            reply(200, &[], "")
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_check_does_not_undo_a_save_made_while_it_ran() {
+    let meanwhile = Arc::new(Mutex::new(None));
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(Settings(Mutex::new(HashMap::new()))));
+    let gate = Arc::new(Gate::default());
+    host.set_authorizer(std::sync::Arc::clone(&gate) as _);
+    let module = SignageWeb::with_fetcher(Arc::new(RenamesMidCheck(std::sync::Arc::clone(&meanwhile))));
+    module.attach(&host);
+    let router = module.routes();
+    let r = Rig { module, host, answers: Arc::new(Answers::default()), gate, router };
+    let (_, link) = send(&r, Method::POST, "/api/admin/signage-web/links", Some(json!({"url": "https://example.org/menu"}))).await;
+    let id = link["id"].as_str().unwrap();
+    *meanwhile.lock().unwrap() = Some(r.host.clone());
+    let (st, _) = send(&r, Method::POST, &format!("/api/admin/signage-web/links/{id}/check"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r.host.settings("signage_web").unwrap()["links"][0]["name"], "Renamed meanwhile");
+}
+
 #[tokio::test]
 async fn the_list_is_limited() {
     let r = rig();

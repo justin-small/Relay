@@ -308,6 +308,23 @@ impl Host {
         }
     }
 
+    /// Read, change and save this module's settings as one step, so a change made meanwhile is not undone: `change` is given
+    /// what is saved now (`{}` when nothing is). Its `Err` saves nothing and comes back inside the `Ok`. It must not read or save
+    /// settings itself, and cannot wait: do the slow part first, then apply its result to what `change` is given.
+    pub fn update_settings<T, E>(&self, settings_key: &str, change: impl FnOnce(&mut Value) -> Result<T, E>) -> Result<Result<T, E>, AppError> {
+        let internal = |why: &str| AppError::new(crate::error::ErrorCode::Internal).because(why.to_owned());
+        let store = self.store.get().ok_or_else(|| internal("no settings store"))?;
+        let (mut change, mut out) = (Some(change), None);
+        store.update(settings_key, &mut |value| {
+            let Some(change) = change.take() else { return false };
+            let done = change(value);
+            let save = done.is_ok();
+            out = Some(done);
+            save
+        })?;
+        out.ok_or_else(|| internal("the settings store did not run the change"))
+    }
+
     pub(crate) fn add_secret(&self, settings_key: &str, field: &str) {
         if let Some(store) = self.store.get() {
             store.add_secret(settings_key, field);

@@ -8,7 +8,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use relay_core::gate::gate;
 use relay_core::Host;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::schedule::{Planner, NO_PC};
 use crate::service::Service;
@@ -54,6 +54,11 @@ async fn account_disconnect(State(c): State<Ctx>, req: Request) -> Response {
     Json(merged(json!({"ok": true}), done.status)).into_response()
 }
 
+/// Change the settings as they are saved now, as one step.
+fn change<T>(host: &Host, with: impl FnOnce(&mut Value) -> Result<T, Response>) -> Result<T, Response> {
+    host.update_settings(KEY, with).unwrap_or_else(|_| Err(error(500, "The settings could not be saved.")))
+}
+
 /// `a | b`: the keys of `a`, then those of `b` (which win).
 fn merged(mut a: Value, b: Value) -> Value {
     if let (Some(a), Some(b)) = (a.as_object_mut(), b.as_object()) {
@@ -77,32 +82,38 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let cur = c.service.settings();
-    let mut new = cur.clone();
-    for k in ["live_s", "idle_s"] {
-        if let Some(v) = payload.get(k) {
-            new[k] = v.clone();
+    let saved = change(&c.host, |raw| {
+        let cur = clean_settings(raw);
+        let mut new = cur.clone();
+        for k in ["live_s", "idle_s"] {
+            if let Some(v) = payload.get(k) {
+                new[k] = v.clone();
+            }
         }
-    }
-    if payload["clear_client"] == json!(true) {
-        new["client_id"] = json!("");
-        new["client_secret"] = json!("");
-    } else {
-        if let Some(id) = payload["client_id"].as_str() {
-            new["client_id"] = json!(id);
+        if payload["clear_client"] == json!(true) {
+            new["client_id"] = json!("");
+            new["client_secret"] = json!("");
+        } else {
+            if let Some(id) = payload["client_id"].as_str() {
+                new["client_id"] = json!(id);
+            }
+            if let Some(secret) = payload["client_secret"].as_str().filter(|s| !s.trim().is_empty()) {
+                new["client_secret"] = json!(secret);
+            }
         }
-        if let Some(secret) = payload["client_secret"].as_str().filter(|s| !s.trim().is_empty()) {
-            new["client_secret"] = json!(secret);
+        let new = clean_settings(&new);
+        if new["client_id"].as_str().is_some_and(|id| !id.is_empty() && !id.ends_with(".apps.googleusercontent.com")) {
+            return Err(error(400, "That is not a Google client ID: it ends in .apps.googleusercontent.com."));
         }
-    }
-    let new = clean_settings(&new);
-    if new["client_id"].as_str().is_some_and(|id| !id.is_empty() && !id.ends_with(".apps.googleusercontent.com")) {
-        return error(400, "That is not a Google client ID: it ends in .apps.googleusercontent.com.");
-    }
-    let changes: Map<String, Value> = ["client_id", "client_secret", "live_s", "idle_s"].iter().map(|k| ((*k).to_owned(), new[*k].clone())).collect();
-    if c.host.save_settings(KEY, &Value::Object(changes)).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
+        for k in ["client_id", "client_secret", "live_s", "idle_s"] {
+            raw[k] = new[k].clone();
+        }
+        Ok((cur, new))
+    });
+    let (cur, new) = match saved {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
     if (&new["client_id"], &new["client_secret"]) != (&cur["client_id"], &cur["client_secret"]) {
         let own = new["client_id"].as_str().is_some_and(|id| !id.is_empty());
         c.host.note(&parts, "youtube.client", "Changed the Google app YouTube signs in with", "", Some(json!({"own_app": own}))).await;
@@ -129,18 +140,23 @@ async fn schedule_save(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let cur = c.planner.stored().schedule;
-    // days_from stays the stored one: the page always sends days counted from Sunday.
-    let mut merged_in = cur.clone();
-    for (k, v) in payload.as_object().into_iter().flatten() {
-        if k != "days_from" && cur.get(k).is_some() {
-            merged_in[k] = v.clone();
+    let saved = change(&c.host, |raw| {
+        let cur = clean_schedule(&raw["schedule"]);
+        // days_from stays the stored one: the page always sends days counted from Sunday.
+        let mut merged_in = cur.clone();
+        for (k, v) in payload.as_object().into_iter().flatten() {
+            if k != "days_from" && cur.get(k).is_some() {
+                merged_in[k] = v.clone();
+            }
         }
-    }
-    let new = clean_schedule(&merged_in);
-    if c.host.save_settings(KEY, &json!({"schedule": new})).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
+        let new = clean_schedule(&merged_in);
+        raw["schedule"] = new.clone();
+        Ok((cur, new))
+    });
+    let (cur, new) = match saved {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
     if new["on"] != cur["on"] {
         let word = if new["on"] == json!(true) { "on" } else { "off" };
         c.host.note(&parts, "youtube.schedule", &format!("Turned scheduled YouTube streams {word}"), "", None).await;
@@ -198,22 +214,27 @@ async fn links_save(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let old = c.planner.stored().links;
-    let mut raw: Vec<Value> = payload["links"].as_array().cloned().unwrap_or_default();
-    for r in &mut raw {
-        let Some(obj) = r.as_object_mut() else { continue };
-        let prev = obj.get("id").and_then(Value::as_str).and_then(|id| old.iter().find(|x| x["id"] == id));
-        let (pushed, at) = match prev {
-            Some(p) if obj.get("episode_id") == Some(&p["episode_id"]) && obj.get("match") == Some(&p["match"]) && obj.get("video") == Some(&p["video"]) => (p["pushed"].clone(), p["pushed_at"].clone()),
-            _ => (json!(""), json!(0.0)),
-        };
-        obj.insert("pushed".into(), pushed);
-        obj.insert("pushed_at".into(), at);
-    }
-    let links = clean_links(&Value::Array(raw));
-    if c.host.save_settings(KEY, &json!({"links": links})).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
+    let saved = change(&c.host, |stored| {
+        let old = clean_links(&stored["links"]);
+        let mut raw: Vec<Value> = payload["links"].as_array().cloned().unwrap_or_default();
+        for r in &mut raw {
+            let Some(obj) = r.as_object_mut() else { continue };
+            let prev = obj.get("id").and_then(Value::as_str).and_then(|id| old.as_array().into_iter().flatten().find(|x| x["id"] == id));
+            let (pushed, at) = match prev {
+                Some(p) if obj.get("episode_id") == Some(&p["episode_id"]) && obj.get("match") == Some(&p["match"]) && obj.get("video") == Some(&p["video"]) => (p["pushed"].clone(), p["pushed_at"].clone()),
+                _ => (json!(""), json!(0.0)),
+            };
+            obj.insert("pushed".into(), pushed);
+            obj.insert("pushed_at".into(), at);
+        }
+        let links = clean_links(&Value::Array(raw));
+        stored["links"] = links.clone();
+        Ok(links)
+    });
+    let links = match saved {
+        Ok(links) => links,
+        Err(r) => return r,
+    };
     let episodes: Vec<Value> = links.as_array().into_iter().flatten().map(|x| x["episode"].clone()).collect();
     c.host.note(&parts, "youtube.links", "Changed which Planning Center episodes get the YouTube link", "", Some(json!({"episodes": episodes}))).await;
     c.planner.poke();

@@ -96,7 +96,7 @@ async fn a_panel_with_the_key_presses_companion_and_a_webhook() {
     let pool = auth.pool().clone();
     let accounts = Accounts::new(auth, Pages::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app")), dir.join("config.json"));
     let shutdown = Shutdown::new();
-    let api = relay_server::show::start(pool, accounts, &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
+    let api = relay_server::show::start(pool, accounts, Arc::new(relay_config::Settings::new(&dir.join("config.json"))), shutdown.clone()).await.expect("the tables are there");
     for n in 1..=4 {
         api.panels.checkin(&json!({"id": panel(n), "name": format!("Booth {n}"), "version": "0.8.0", "feeds": [{"stream": "buttons"}]}), "10.0.0.9").unwrap();
     }

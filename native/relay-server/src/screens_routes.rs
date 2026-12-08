@@ -16,7 +16,7 @@ use relay_show::screens::{self, Error};
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Caller};
-use crate::captions::{guard, Api, Ext};
+use crate::captions::{change_settings, guard, Api, Ext};
 use crate::schedules_routes::body_of;
 
 pub struct Ctx {
@@ -245,21 +245,21 @@ async fn place_create(State(ctx): St, conn: Ext, req: Request) -> Response {
 /// A board keeps its place's name as it was saved: carry a change over. `name` is `None` when the place is gone.
 async fn carry_to_boards(ctx: &Ctx, pid: i64, name: Option<&str>) {
     let place = screens::place_ref(pid);
-    let was: Vec<Value> = ctx.api.settings.get_value()["boards"].as_array().cloned().unwrap_or_default();
-    let mut kept = was.clone();
-    for b in &mut kept {
-        if b["place_ref"] == place.as_str() {
-            b["place"] = json!(name.unwrap_or(""));
-            if name.is_none() {
-                b["place_ref"] = json!("");
+    let name = name.map(str::to_owned);
+    let done = change_settings(&ctx.api.settings, move |cfg| {
+        for b in cfg["boards"].as_array_mut().into_iter().flatten() {
+            if b["place_ref"] == place.as_str() {
+                b["place"] = json!(name.as_deref().unwrap_or(""));
+                if name.is_none() {
+                    b["place_ref"] = json!("");
+                }
             }
         }
-    }
-    if kept != was {
-        let settings = Arc::clone(&ctx.api.settings);
-        if !matches!(tokio::task::spawn_blocking(move || settings.save_checked(&json!({ "boards": kept }))).await, Ok(Ok(_))) {
-            tracing::error!("the boards in a changed place were not saved");
-        }
+        Ok(())
+    })
+    .await;
+    if done.is_err() {
+        tracing::error!("the boards in a changed place were not saved");
     }
 }
 

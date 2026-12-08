@@ -17,7 +17,7 @@ use relay_core::schedules::US_TIMEZONES;
 use serde_json::{json, Value};
 
 use crate::accounts::detail;
-use crate::captions::{guard, Api, Ext};
+use crate::captions::{change_settings, guard, Api, Ext};
 use crate::schedules_routes::body_of;
 
 const RESCAN_LIVE_NOTE: &str = "Capture is running, so the audio backend was left alone \u{2014} anything plugged in since start-up will not appear. Stop capture and rescan for a full list.";
@@ -138,17 +138,21 @@ async fn mix_save(State(ctx): St, conn: Ext, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut merged = ctx.api.settings.get_value()["mixreport"].as_object().cloned().unwrap_or_default();
-    merged.extend(payload.as_object().cloned().unwrap_or_default());
-    let body = mixreport::normalize(&Value::Object(merged));
-    let (api, recorder, patch) = (Arc::clone(&ctx.api), Arc::clone(&ctx.mix), json!({"mixreport": body}));
-    let saved = tokio::task::spawn_blocking(move || {
-        let cfg = api.settings.save_checked(&patch).ok()?["mixreport"].clone();
-        recorder.apply(&cfg);
-        Some(cfg)
+    let saved = change_settings(&ctx.api.settings, move |cfg| {
+        let mut merged = cfg["mixreport"].as_object().cloned().unwrap_or_default();
+        merged.extend(payload.as_object().cloned().unwrap_or_default());
+        cfg["mixreport"] = mixreport::normalize(&Value::Object(merged));
+        Ok(())
     })
     .await;
-    let Ok(Some(cfg)) = saved else { return detail(500, "The settings could not be saved.") };
+    let cfg = match saved {
+        Ok(((), all)) => all["mixreport"].clone(),
+        Err(r) => return r,
+    };
+    let (recorder, applied) = (Arc::clone(&ctx.mix), cfg.clone());
+    if tokio::task::spawn_blocking(move || recorder.apply(&applied)).await.is_err() {
+        return detail(500, "The settings could not be saved.");
+    }
     let noted = json!({"enabled": cfg["enabled"], "left": cfg["left"], "right": cfg["right"], "rehearsal": cfg["rehearsal"]});
     ctx.api.acc.record(&who, "audio.mixreport", "Changed the stream-mix report", "", Some(noted)).await;
     Json(json!({"config": cfg, "status": ctx.mix.status()})).into_response()

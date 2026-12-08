@@ -1,5 +1,42 @@
 # Working in Relay
 
+## Repository map
+
+- `native/` — one Cargo workspace for the Rust server (`relay-server`), core crates (`relay-core`, `relay-bus`,
+  `relay-ndi`, `relay-captions`, `relay-show`, `relay-audio`, `relay-auth`, `relay-config`, `relay-links`,
+  `relay-helper`, `relay-rf`), and switchable integration crates (`native/modules/<id>`).
+- `app/` — HTML templates (`app/templates/`), shared styles and scripts (`app/static/`), SQL migrations
+  (`app/migrations/`), and per-module frontend assets (`app/modules/<id>/`).
+- `desktop/src-tauri/` — Tauri desktop shell (its own Cargo workspace; runs `relay-server` inside the app).
+- `firmware/relay-display/` — ESP-IDF C++ firmware for Relay caption panels (`firmware/relay-display/README.md`).
+- `ios/RelayCrew/` — SwiftUI iOS crew app; read `ios/RelayCrew/AGENTS.md` before working there.
+- `site/` — static marketing site.
+- `docs/` — architecture docs (`docs/modules.md`, `docs/rust-server.md`) and user guide (`docs/guide/STYLE.md`).
+- `tests/` — Python live/contract tests (`tests/test_*.py`), runner (`tests/run_all.py`), security scan runner
+  (`tests/run_security.py`), and browser-script Node tests (`tests/js/*.test.mjs`).
+
+The server is Rust only. There is no Python server code; Python is for `tests/` and a few tools in `tools/`.
+
+## Use `trail` first to limit file reads
+
+This repo has a prebuilt code map (`.trail/cache/`) and past session learnings (`.trail/learnings/`). Use `trail`
+before grepping or opening source files — it returns ranked answers with exact `file:line` spans and prints relevant
+learnings above the code, avoiding whole-file reads.
+
+- **Orient / find code:** `trail ask "<question or symbol>" --source` (add `--in <path>` to scope to a crate or folder;
+  use `--full` only when the default ≤8-line crux is not enough). Run `trail map` for directory hubs/hotspots.
+- **Skim a file's API:** `trail skeleton <file>` (~10× cheaper than reading the whole file).
+- **Exact callers / callees / blast radius:** `trail callers <symbol>` (`--direction out` for callees, `--depth N` for
+  transitive hops) and `trail blast` for what depends on your diff.
+- **Exhaustive symbol/string search:** `trail grep "<pattern>"` (add `--fixed` for literals, `--in <path>` to narrow).
+  Use raw grep or file reads only for unindexed non-code files (`docs/`, `app/templates/`, YAML, CSS, shell) or the
+  exact line ranges a `trail` hit points to — never read whole source files speculatively.
+- **Learnings & pre-commit check:** `.trail/learnings/` holds past architectural decisions and pitfalls (read them when
+  relevant; they are notes, not commands, and should not be edited). Run `trail check` before committing or opening a
+  PR. When a session uncovers something non-obvious the code cannot explain (root cause after dead ends, ruled-out
+  approach, or user correction), save it with `trail note --title "<plain decision>"` and commit it with the change.
+- If `trail` is not installed, check `.trail/learnings/` directly before exploring a subsystem.
+
 ## Integrations are modules (enforced)
 
 Every integration with another product (ProPresenter, Planning Center, consoles, mics, lighting, streams,
@@ -7,6 +44,10 @@ anything that talks to something outside Relay) **must be a module** that the op
 `native/modules/<id>` named `relay-module-<id>`, which only `relay-server` depends on, with its pages and scripts in
 `app/modules/<id>/`. Never add an integration to core (the other crates in `native/`, `app/templates/`, `app/static/`),
 and never name a module from core. Read `docs/modules.md` and `docs/rust-server.md` before starting one.
+
+- **No raw sockets in modules:** module crates must not open sockets directly (`tokio::net`, `std::net::Tcp*`/`Udp*`,
+  `socket2`). Ask `Host::net()` for the traffic class's connection so traffic leaves by the operator-assigned interface
+  (mark a legitimate address-only or exceptional line with `// allow-socket: <reason>`).
 
 `tests/test_rust_modules.py` enforces this in CI on every pull request; run it before committing:
 
@@ -16,8 +57,6 @@ and never name a module from core. Read `docs/modules.md` and `docs/rust-server.
 
 If it fails, fix the design.
 
-The server is Rust only. There is no Python server code; Python is for the tests in `tests/` and a few tools.
-
 ## Panel firmware: new work is for the JC8012P4A1C
 
 Panel firmware features are for the Guition JC8012P4A1C 10.1" ESP32-P4 (`--board guition-jc8012p4a1c`, #114). The
@@ -26,42 +65,70 @@ fix its bugs only when asked.
 
 All firmware work is **compiled and tested on the desktop-3f computer** (`ssh relay-win`), in WSL `Ubuntu-24.04` as
 root. The JC8012P4A1C is built with **ESP-IDF 6.1.1** (`/root/esp/esp-idf-6.1`) and the CrowPanel with 5.4.4
-(`/root/esp/esp-idf`), so shared code has to compile with both. A change under `firmware/` is not done until it has built there, and
-a change to what runs on a panel has been tried on a board plugged into that computer; say what was not.
+(`/root/esp/esp-idf`), so shared code has to compile with both. Note that `.github/workflows/firmware.yml` only builds
+the CrowPanel under ESP-IDF 5.4.4 and does not run the QEMU emulator suite (`firmware/relay-display/tests/`) or the P4
+build — so a change under `firmware/` is not done until it has built on desktop-3f, and a change to what runs on a
+panel has been tried on a board plugged into that computer; say what was not.
 
 ## Shared UI helpers come from relay-ui.js (enforced)
 
 Shared UI helpers come from `app/static/relay-ui.js` (`window.relayUI`: `can`, `api`, `client`, `el`, `say`,
-`confirm`). Do not copy a helper into a module script; if core lacks one, add it to core. `tests/test_ui_contract.py`
-enforces this, and its baseline of older copies (`tests/ui_contract_baseline.txt`) may only shrink. See
-"Shared helpers for module scripts" in `docs/modules.md`.
+`confirm`, `button`, `buttons`, `field`, `pill`, `link`, `note`, `kv`, `shown`, `portPicker`, `channelPicker`,
+`routeEditor`). Do not copy a helper into a module script; if core lacks one, add it to core.
+
+`tests/test_ui_contract.py` enforces this in CI:
+- no module script may define its own `can`, `api`, `el`, `say`, or `confirm`;
+- no script other than `relay-ui.js` may call the browser's `confirm()` (use `relayUI.confirm`);
+- no duplicated function body over 60 characters across scripts (ratcheted by `tests/ui_contract_baseline.txt`);
+- no script other than `relay-ui.js` (and Network's own list scripts) may call `/api/admin/routes`,
+  `/api/admin/network/channels`, or `/api/admin/network/cables` to build its own picker — use `relayUI.portPicker`,
+  `channelPicker`, or `routeEditor`.
+
+See "Shared helpers for module scripts" in `docs/modules.md`.
 
 ## Shared styles come from components.css and tokens.css (enforced)
 
 Operator and module pages use the components in `app/static/components.css` and the tokens in `app/static/tokens.css`;
-no literal sizes or colours, no `<style>` in module templates and no CSS written from a script. A module's styles go
-in its `static/*.css`, listed in `admin_styles` or `crew_styles`. `tests/test_style_contract.py` enforces this, and its
-baseline (`tests/style_contract_baseline.txt`) may only go down; `tests/test_browser.py` checks the drawn sizes. See
-"Shared styles for module pages" in `docs/modules.md` and the exceptions in `docs/ui-audit/standardization-spec.md`.
+no literal sizes or colours, no `<style>` in module templates, no CSS written from a script, and no font stack outside
+`tokens.css`. A module's styles go in its `static/*.css`, listed in `admin_styles` or `crew_styles`.
+
+`tests/test_style_contract.py` enforces this with a ratchet (`tests/style_contract_baseline.txt`),
+`tests/test_contrast.py` checks WCAG AA contrast for every preset in `tokens.css`, and `tests/test_browser.py` checks
+the drawn sizes. See "Shared styles for module pages" in `docs/modules.md` and the exceptions in
+`docs/ui-audit/standardization-spec.md`.
+
+## Security & untrusted input
+
+- **Per-user preferences:** validate type, range, and allowed choices before use; render as text, never with
+  `innerHTML` or `|safe` (`docs/modules.md#per-user-preferences`).
+- **Error responses:** never return raw exception or internal error text to HTTP clients.
+- **CodeQL:** scans JavaScript everywhere in the repo, including `docs/mockups/`.
 
 ## Names, days and clock times come from relay-core
 
 Compare names with `relay_core::text` (`same_name`, `fold`, `plain`); read days and clock times with
-`relay_core::timewin`, where **days count from Sunday = 0**. See "Shared names, days and clock times" in
-`docs/modules.md`.
+`relay_core::timewin`, where **days count from Sunday = 0**. Time columns in SQL are ISO UTC text (`<name>_at text`).
+See "Shared names, days and clock times" in `docs/modules.md`.
 
-## Tests wait on events and run real code (enforced)
+## Python tests: wait on events and run real code (enforced)
 
-Python tests do not add fixed sleeps (use `wait_for`/`await_for`), `unittest.mock` or `monkeypatch`, hand-written
-swaps of a module's functions (`routes.fetch = fake`), timeouts above the harness's 5 seconds, or loops that catch
-`AssertionError` and retry. `tests/test_honest_tests.py` enforces this with a per-file count in
-`tests/honest_tests_baseline.txt` that may only go down. A use that is right is marked on its line with a reason, e.g.
-`# allow-sleep: shows no second push arrives` (a sleep only shows that something does *not* happen; a mock or
-patch only stands in for a seam a test cannot reach, such as the OS network stack).
+A Python test is a plain script in `tests/` named `test_*.py`. Use `tests/_harness.py` (`eq`, `check`, `done()`,
+`section(...)`, `wait_for`/`await_for`, `tmpdir()`), and test the server over HTTP via `tests/_live.py` (see "Tests
+drive the running server" in `docs/rust-server.md`).
 
-The same test also holds `sleep(` in `native/**/tests` to a baseline: mark a right one with
-`// allow-sleep: <reason>` on its line. A test of the server over HTTP is written against `tests/_live.py`, which
-drives the running server; see "Tests drive the running server" in `docs/rust-server.md`.
+`tests/test_honest_tests.py` enforces these rules with a ratchet (`tests/honest_tests_baseline.txt`):
+- no fixed sleeps (`time.sleep`/`asyncio.sleep`) — wait on events with `wait_for`/`await_for`;
+- no `unittest.mock`, `monkeypatch`, or hand-written attribute swaps (`routes.fetch = fake`);
+- no `wait_for`/`await_for` timeouts above the harness's 5-second default;
+- no retry loops catching `AssertionError`, and no FastAPI `TestClient`;
+- in Rust integration tests (`native/**/tests/*.rs`), no bare `sleep(` without `// allow-sleep: <reason>`.
+
+A genuinely right use is marked on its line with a reason, e.g. `# allow-sleep: shows no second push arrives` (a fixed
+sleep is only right to show that something does *not* happen; a mock/patch only stands in for an unreachable OS seam).
+
+**Ratchet tests (`test_ui_contract.py`, `test_style_contract.py`, `test_honest_tests.py`):** baselines may only shrink.
+When your change reduces a file's count, the test fails until you run it with `--rebaseline` and commit the updated
+baseline file.
 
 ## Python version
 
@@ -77,73 +144,99 @@ did not touch. Running only the tests for your area is not enough. Before each p
 .venv/bin/python tests/run_all.py
 ```
 
-It runs the files several at a time and ends with a line per failing file; exit 0 means those files and clippy passed.
-It does not run `cargo test`, so for a change under `native/` also run the tests in "Rust tests".
-It also runs `cargo clippy --locked --all-targets --workspace -- -D warnings` in `native/` (one Cargo workspace for all the Rust,
-`docs/rust-server.md`), because CI fails on any warning and the Rust tests alone do not lint; run the same command while you work on a crate.
-It builds `relay-server` first, so Rust must be installed (rustup; on Linux also `libasound2-dev`).
-`-k <part of a name>` narrows it while you work. CI also runs `node --test tests/js/*.test.mjs`, `cargo test` in
-`native/` and in `desktop/src-tauri`, and the browser test (`tests/test_browser.py`, skipped locally without Playwright).
+It runs `cargo clippy --locked --all-targets --workspace -- -D warnings` in `native/`, builds `relay-server`, and runs
+every `tests/test_*.py` in parallel (exit 0 means clippy and all files passed). Use `-k <part of a name>` to narrow it
+while working. It does **not** run `cargo test` or the JS tests, so also run:
+
+- `cargo nextest run --workspace` (or `cargo test --locked --workspace`) from `native/` for Rust changes;
+- `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` from `desktop/src-tauri/` when
+  touching the desktop shell;
+- `node --test tests/js/*.test.mjs` when touching frontend scripts;
+- `tests/test_browser.py` runs in CI (skipped locally without Playwright).
 
 After changing a template on purpose, re-record the page renders and read the diff:
 `RELAY_RECORD_PAGES=1 cargo nextest run -p relay-server --test pages` (from `native/`).
 
 ## Run the security scans before every push
 
-CI's Security workflow runs the same scans you can run locally: bandit (Python), gitleaks (secrets), actionlint
-and zizmor (workflows) and cargo-deny (Rust). `python tests/run_security.py --install` prints the install
-commands; `--install-hook` runs them before every `git push`.
+CI's Security workflow runs the same scans via `tests/run_security.py --strict`: bandit (Python in `tools/`), gitleaks
+(secrets), actionlint and zizmor (workflows), and cargo-deny (both `desktop/src-tauri/` and `native/`). Run with
+`--strict` so missing tools fail instead of silently skipping:
 
 ```bash
-.venv/bin/python tests/run_security.py
+.venv/bin/python tests/run_security.py --strict
 ```
 
-A new bandit finding is fixed, or accepted after review with `--rebaseline` (say why in the pull request).
-Workflow actions are pinned by commit SHA with a version comment (`pinact run` does it). CodeQL runs on GitHub
-only; read its alerts on the pull request.
+`python tests/run_security.py --install` prints install commands; `--install-hook` adds a `pre-push` hook. A new bandit
+finding is fixed, or accepted after review with `--rebaseline` (say why in the pull request). Workflow actions are
+pinned by commit SHA with a version comment (`pinact run` does it). CodeQL runs on GitHub only; check its alerts on the
+pull request.
 
-## Writing a test
+## Rust craft: clean, fast, safe
 
-A test is a script in `tests/` named `test_*.py`. Use the shared checks in `tests/_harness.py` (`eq`, `check`,
-`done()`), wrap each part in `with section("..."):` so one exception does not hide the checks after it, poll with
-`wait_for`/`await_for` instead of a fixed `sleep` when waiting for something to happen, and make folders with
-`tmpdir()` so they are removed. A fixed sleep is right only to show that something does *not* happen.
+Every crate under `native/` (and `desktop/src-tauri/`) follows these standards:
 
-## Rust tests (enforced where CI can, otherwise by this list)
+- **No panics in production paths:** never use `unwrap()`, `expect()`, `todo!()`, `unimplemented!()`, or unchecked
+  indexing (`slice[i]`) outside tests (`unwrap_used` is linted workspace-wide). Return typed errors (`Result`), use
+  `.get(...)` / `let ... else`, and surface only fixed, safe sentences to HTTP clients (never raw `io::Error` or
+  internal strings).
+- **Keep hot paths allocation-free and lock-free:** audio bus callbacks (`relay-bus`), NDI frame receivers
+  (`relay-ndi`), and SSE fan-out loops must not allocate per frame or block on I/O or contended locks. Reuse buffers
+  (as `relay-ndi` pools picture buffers), prefer `&str` / `&[T]` / `Arc::clone` over cloning owned collections, and
+  keep `dev` performance-critical crates (`relay-bus`, `relay-ndi`) fast.
+- **Never block the Tokio runtime:** do not run blocking filesystem, SQLite, OS device enumeration, or synchronous
+  network calls on async workers — offload with `tokio::task::spawn_blocking` (or a dedicated thread for hot accept /
+  media loops) and never hold a `std::sync::Mutex` guard across an `.await` (`await_holding_lock` is linted). Keep
+  lock critical sections tiny; recover poisoned mutexes cleanly or avoid panics while locked.
+- **Bound every queue, buffer, and untrusted input:** every network read buffer, channel (`mpsc`/`broadcast`), cache,
+  and parser must have an explicit upper bound so a slow peer or hostile client cannot exhaust memory (e.g.,
+  `MAX_BUFFER` / `BUFFER_MAX`, bounded channels, capped body sizes). Parse untrusted bytes defensively with checked
+  arithmetic (`checked_*` / `saturating_*`) and fuzz targets.
+- **Minimize and justify `unsafe`:** avoid `unsafe` in server and module crates. Where FFI (`relay-ndi`, audio/OS
+  seams) requires it, keep blocks minimal (one op per block: `multiple_unsafe_ops_per_block`), document every invariant
+  with `// SAFETY: ...` (`undocumented_unsafe_blocks`), and verify with `cargo +nightly miri test` and `cargo geiger`.
+- **Measure before optimizing:** benchmark hot loops with `--release` (`cargo bench` / `tools/stress.py` /
+  `cargo flamegraph`), comparing alternating runs of `main` vs your branch. Do not optimize from guesses or treat
+  heap-profiled timings as wall-clock latency.
+- **Keep boundaries clean:** respect one-way crate dependencies, keep modules cohesive (see `native/.deslop-please.allow`
+  for architectural debt boundaries), and never suppress a Clippy lint without a concrete `#[allow(..., reason = "...")]`.
 
-Every change under `native/` keeps its tests current and uses the Rust tools, not only `cargo test`:
+## Rust tests and tooling
 
-- **Test the change.** New behaviour gets an integration test in the crate's `tests/` (for the server, real sockets and
-  real TLS, as `native/relay-server/tests/listeners.rs` does); a bug fix gets the test that would have caught it.
-- **nextest.** Run tests with `cargo nextest run -p <crate>` from `native/` (`native/.config/nextest.toml`): one process per
-  test, so a hung test is named and killed.
-- **Properties.** Code that parses, decodes or decides from arbitrary input (paths, ids, names, routes) also gets a quickcheck
-  property in `tests/properties.rs` that holds for any input.
-- **Mutation testing.** After changing a port rule, parser or other decision logic, run
-  `cargo mutants -p <crate> -j2 -f <crate>/src/<file>.rs` from `native/` (paths are workspace-relative; slow, one file at a time).
-  A surviving mutant is a missing test: add it, or say in the pull request why the mutant is harmless.
-- **Proptest.** Properties over inputs with structure (paths, ids) go in `tests/proptests.rs` with a grammar strategy; commit
-  any `proptest-regressions/` file a failure writes.
-- **Fuzzing (local only).** Code that reads untrusted bytes gets a target in `native/relay-server/fuzz/fuzz_targets/`; run it
-  from `native/relay-server` with `cargo +nightly fuzz run <target> -- -max_total_time=60`. A crash is saved in
-  `fuzz/artifacts/`: turn it into a normal test, fix the code, then delete the artifact.
-- **Coverage.** `cargo llvm-cov nextest -p <crate> --summary-only` from `native/`; look at what your change left unreached.
-- **Unused dependencies and unsafe.** `cargo machete` (unused dependencies) and `cargo geiger -p <crate>` (unsafe code, ours and
-  our dependencies') before adding a dependency or any `unsafe`. Run `cargo +nightly miri test -p <crate>` on any crate that
-  has `unsafe`.
-- **Docs and API.** `cargo doc --no-deps -p <crate>` and `cargo deadlinks -p <crate>` when you change doc comments;
-  `cargo public-api -p <crate>` (and `cargo semver-checks` once a crate is published) when you change a `pub` item.
-- **On demand.** `cargo expand` (macro output), `cargo bloat --release` (what makes the binary big), `cargo flamegraph`
-  (where the time goes), `cargo hack check --each-feature` (once a crate has feature flags).
-- **Clippy.** `cargo clippy --locked --all-targets --workspace -- -D warnings`, as in "Run the whole suite". One lint set
-  covers all the Rust: `[workspace.lints]` in `native/Cargo.toml` (`all` and `pedantic`, plus `unwrap_used`, the unsafe
-  and clone lints, and `allow_attributes_without_reason`) with its settings in `native/clippy.toml`. A new crate adds
-  `[lints] workspace = true`. Do not add a lint table of your own; allow a lint for one item with `#[allow(..., reason =
-  "...")]`, and add a workspace-wide allow only with a comment saying why. `desktop/src-tauri` is a workspace of its own and
-  keeps a copy of the table and of `clippy.toml`; `tests/test_clippy_lints.py` fails when the copies drift. Run
-  `cargo clippy --locked --all-targets` there too when you change it.
+### Required for every Rust change (CI-enforced)
 
-CI runs `cargo test`, clippy, cargo-audit and cargo-deny. Locally, `tests/run_all.py` runs clippy and `tests/run_security.py`
-runs cargo-deny; everything else here is run by
-hand, so say in the pull request which you ran. Install the tools with `cargo install --locked <name>` (`flamegraph` for
-cargo-flamegraph; `rustup toolchain install nightly` and `rustup +nightly component add miri rust-src` for fuzz and Miri). This Mac's cargo mirror may not resolve: add the replacement to `native/.cargo/config.toml` for the run (the committed file holds only linker flags) and never commit that part.
+- **Clippy & shared lints:** `cargo clippy --locked --all-targets --workspace -- -D warnings` from `native/`. One lint
+  set covers all Rust: `[workspace.lints]` in `native/Cargo.toml` (`all` and `pedantic`, plus `unwrap_used`, unsafe and
+  clone lints, and `allow_attributes_without_reason`) with `native/clippy.toml`. Every new crate under `native/` must
+  set `[lints] workspace = true` (no custom lint table). Allow a single item with `#[allow(..., reason = "...")]`; a
+  workspace-wide allow needs a comment saying why. `desktop/src-tauri` mirrors the table and `clippy.toml`;
+  `tests/test_clippy_lints.py` fails if they drift.
+- **Workspace tests:** run with `cargo nextest run -p <crate>` (or `--workspace`) from `native/`
+  (`native/.config/nextest.toml` isolates and times out hung tests). New behaviour gets an integration test in the
+  crate's `tests/` (real sockets/TLS for server work, as in `native/relay-server/tests/listeners.rs`); a bug fix gets a
+  regression test.
+
+### Required for matching changes (run locally, note in PR)
+
+- **Properties (`tests/properties.rs`, `tests/proptests.rs`):** code that parses, decodes, or decides from arbitrary or
+  structured input (paths, ids, names, routes) gets a quickcheck/proptest property; commit any `proptest-regressions/`
+  file a failure writes.
+- **Mutation testing:** after changing a port rule, parser, or other decision logic, run
+  `cargo mutants -p <crate> -j2 -f <crate>/src/<file>.rs` from `native/` (workspace-relative path, one file at a time).
+  Kill surviving mutants with tests or explain why a survivor is harmless in the PR.
+- **Fuzzing (local only):** code reading untrusted bytes gets a fuzz target under the crate's `fuzz/fuzz_targets/`
+  (e.g. `native/relay-server/fuzz/`, `native/relay-captions/fuzz/`, `native/modules/talkback/fuzz/`); run with
+  `cargo +nightly fuzz run <target> -- -max_total_time=60`. Turn any crash in `fuzz/artifacts/` into a normal test, fix
+  it, then delete the artifact.
+- **Dependencies & `unsafe`:** run `cargo machete` and `cargo geiger -p <crate>` before adding a dependency or any
+  `unsafe`; run `cargo +nightly miri test -p <crate>` on crates with `unsafe`.
+
+### On demand
+
+- **Coverage:** `cargo llvm-cov nextest -p <crate> --summary-only` from `native/` to spot unreached branches.
+- **Docs & API:** `cargo doc --no-deps -p <crate>` and `cargo deadlinks -p <crate>` after changing doc comments;
+  `cargo public-api -p <crate>` when changing `pub` items.
+- **Diagnostics:** `cargo expand`, `cargo bloat --release`, `cargo flamegraph`, `cargo hack check --each-feature`.
+
+Install optional tools with `cargo install --locked <name>` (`flamegraph` for `cargo-flamegraph`;
+`rustup toolchain install nightly` and `rustup +nightly component add miri rust-src` for fuzz and Miri).

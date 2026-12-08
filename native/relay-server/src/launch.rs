@@ -56,10 +56,11 @@ impl Running {
 
 /// The state folder and config.json from the packaged example, and on a new install the packaged blocklist beside it. An
 /// existing file is only made owner-only.
-fn first_run_files(config: &Path, app_dir: &Path) -> Result<(), String> {
+fn first_run_files(settings: &relay_config::Settings, app_dir: &Path) -> Result<(), String> {
     let root = app_dir.parent().unwrap_or_else(|| Path::new(""));
+    let config = settings.path();
     let new_install = !config.exists();
-    relay_config::Settings::new(config).ensure_file(Some(&root.join("config.example.json"))).map_err(|e| e.cause().unwrap_or("config.json could not be made").to_owned())?;
+    settings.ensure_file(Some(&root.join("config.example.json"))).map_err(|e| e.cause().unwrap_or("config.json could not be made").to_owned())?;
     if new_install {
         let blocklist = config.with_file_name("blocklist.txt");
         if !blocklist.exists() {
@@ -75,18 +76,18 @@ fn first_run_files(config: &Path, app_dir: &Path) -> Result<(), String> {
 pub async fn start(launch: Launch) -> Result<Running, String> {
     let path = launch.config_path;
     tracing::info!(config = %path.display(), "reading config");
-    first_run_files(&path, &launch.app_dir)?;
+    let sealed = Arc::new(relay_config::Settings::new(&path));
+    first_run_files(&sealed, &launch.app_dir)?;
     crate::upgrade::config(&path)?;
     let config = Arc::new(Config::load(&path).map_err(|e| e.to_string())?);
     let shutdown = Shutdown::new();
-    let sealed = Arc::new(relay_config::Settings::new(&path));
     let viewer_port = relay_core::ViewerPort::default();
     let router = Arc::new(crate::netsock::RoutedNet::new(Arc::clone(&config), std::collections::BTreeMap::new()));
     let host = Host::new(shutdown.clone())
         .with_viewer_port(viewer_port.clone())
         .with_store(Arc::new(crate::modulehost::SealedStore(Arc::clone(&sealed))))
         .with_net(relay_core::Net::new(std::sync::Arc::clone(&router) as _));
-    host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(crate::modulehost::SealedSecrets(sealed)))));
+    host.provide("core", relay_core::caps::SECRETS, Arc::new(relay_core::caps::SecretsCap(Arc::new(crate::modulehost::SealedSecrets(Arc::clone(&sealed))))));
     let mut registry = Registry::new(Arc::clone(&config), host.clone());
     modules::register_all(&mut registry).map_err(|e| e.to_string())?;
     registry.write_missing_switches().map_err(|e| e.to_string())?;
@@ -95,6 +96,7 @@ pub async fn start(launch: Launch) -> Result<Running, String> {
 
     let options = Options {
         config_path: path,
+        settings: sealed,
         app_dir: launch.app_dir,
         version: launch.version,
         install_name: announce::install_name(),

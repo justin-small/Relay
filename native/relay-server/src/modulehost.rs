@@ -28,6 +28,21 @@ impl SettingsStore for SealedStore {
         self.0.save(&json!({ settings_key: value }), &[settings_key]).map(|_| ())
     }
 
+    fn update(&self, settings_key: &str, change: &mut dyn FnMut(&mut Value) -> bool) -> Result<(), AppError> {
+        self.0
+            .update(|cfg| {
+                let mut value = cfg.get(settings_key).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+                if !change(&mut value) {
+                    return Err(());
+                }
+                if let Some(root) = cfg.as_object_mut() {
+                    root.insert(settings_key.to_owned(), value);
+                }
+                Ok(())
+            })
+            .map(drop)
+    }
+
     fn add_secret(&self, settings_key: &str, field: &str) {
         self.0.add_secret(settings_key, field);
     }

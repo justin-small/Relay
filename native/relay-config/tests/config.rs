@@ -254,6 +254,90 @@ fn an_edit_on_disk_takes_effect_without_a_restart() {
     assert_eq!(s.get().unwrap()["history_lines"], 70);
 }
 
+// ---- one file, many writers (#909) ------------------------------------------------------------------------------------------
+
+#[test]
+fn writers_in_several_stores_lose_nothing() {
+    let dir = Dir::new("race");
+    let stores = [settings(&dir), settings(&dir)];
+    stores[0].ensure_file(None).unwrap();
+    let plain = relay_core::Config::load(&dir.config()).unwrap();
+    std::thread::scope(|scope| {
+        for (n, store) in stores.iter().enumerate() {
+            scope.spawn(move || {
+                for i in 0..20 {
+                    let done: Result<_, ()> = store
+                        .update(|all| {
+                            all["counted"][format!("{n}-{i}")] = json!(i);
+                            Ok(())
+                        })
+                        .unwrap();
+                    done.unwrap();
+                }
+            });
+        }
+        scope.spawn(|| {
+            for i in 0..20 {
+                plain
+                    .update(|all| {
+                        all.insert(format!("plain_{i}"), json!(i));
+                    })
+                    .unwrap();
+            }
+        });
+    });
+    let on_disk = read(&dir);
+    assert_eq!(on_disk["counted"].as_object().unwrap().len(), 40);
+    assert!((0..20).all(|i| on_disk[format!("plain_{i}")] == i), "{on_disk}");
+}
+
+#[test]
+fn an_update_that_refuses_saves_nothing() {
+    let dir = Dir::new("refuse");
+    let s = settings(&dir);
+    s.save(&json!({"history_lines": 60}), &[]).unwrap();
+    let before = std::fs::read_to_string(dir.config()).unwrap();
+    let refused: Result<((), _), &str> = s
+        .update(|all| {
+            all["history_lines"] = json!(99);
+            Err("no")
+        })
+        .unwrap();
+    assert_eq!(refused.unwrap_err(), "no");
+    assert_eq!(std::fs::read_to_string(dir.config()).unwrap(), before);
+    assert_eq!(s.get().unwrap()["history_lines"], 60);
+}
+
+#[test]
+fn another_store_sees_a_write_at_once() {
+    let dir = Dir::new("seen");
+    let (a, b) = (settings(&dir), settings(&dir));
+    a.save(&json!({"history_lines": 60}), &[]).unwrap();
+    assert_eq!(b.get().unwrap()["history_lines"], 60);
+    a.save(&json!({"history_lines": 61}), &[]).unwrap();
+    assert_eq!(b.get().unwrap()["history_lines"], 61);
+}
+
+#[test]
+fn reads_of_an_unchanged_file_share_one_copy() {
+    let dir = Dir::new("shared");
+    let s = settings(&dir);
+    s.save(&json!({"history_lines": 60}), &[]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.get().unwrap(), &s.get().unwrap()));
+}
+
+#[test]
+fn a_secret_named_after_the_first_read_is_opened() {
+    let dir = Dir::new("late-secret");
+    let writer = settings(&dir);
+    writer.add_secret("youtube", "token");
+    writer.save(&json!({"youtube": {"token": "shh"}}), &[]).unwrap();
+    let reader = settings(&dir);
+    assert!(is_sealed(reader.get().unwrap()["youtube"]["token"].as_str().unwrap()));
+    reader.add_secret("youtube", "token");
+    assert_eq!(reader.get().unwrap()["youtube"]["token"], "shh");
+}
+
 // ---- secrets in config.json -------------------------------------------------------------------------------------------------
 
 #[test]
