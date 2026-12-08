@@ -1,6 +1,6 @@
 # Secrets and generated state — the OpenAI API key, the admin token, and the
 # operator panel's TLS key. Never commit.
-config.json
+/config.json
 # Recorded runs: every word spoken at an event. Never commit.
 recordings/
 
@@ -15,11 +15,17 @@ venv/
 .DS_Store
 Thumbs.db
 
-# Local agent / editor tooling — kept on disk, not shared.
-.claude/
-.codex/
-.agents/
-.mcp.json
+# Local agent / editor tooling — keep personal settings & caches out of git, while
+# allowing shared repo hooks (`.claude/settings.json`, `ios/RelayCrew/.claude/`, `ios/RelayCrew/.mcp.json`).
+/.claude/*
+!/.claude/settings.json
+/.claude/settings.local.json
+/.claude/worktrees/
+/.codex/
+/.agents/
+/.mcp.json
+/.impeccable/hook.cache.json
+site/.impeccable/hook.cache.json
 .ignore
 /graft/
 

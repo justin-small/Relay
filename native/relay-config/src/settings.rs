@@ -12,9 +12,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
+use relay_core::config::{temp_path, FileGuard};
 use relay_core::languages;
 use relay_core::{AppError, ErrorCode};
 use serde_json::{json, Map, Value};
@@ -26,6 +27,9 @@ use crate::secretbox::{self, SecretBox};
 pub const SECRET_KEYS: [&str; 5] = ["openai_api_key", "vercel_api_key", "elevenlabs_api_key","admin_token", "backup_key"];
 
 pub const LANES: i64 = 32;
+
+/// How often [`Settings::get`] looks at the file for an edit made outside this process.
+pub const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 type Object = Map<String, Value>;
 
@@ -247,8 +251,11 @@ pub fn normalise(cfg: &Value) -> Value {
 }
 
 struct State {
-    data: Value,
+    data: Arc<Value>,
     mtime: Option<SystemTime>,
+    /// [`FileGuard::writes`] when `data` was read or written.
+    seen: u64,
+    looked: Instant,
     /// Purpose -> the sealed text this computer could not open.
     unopened: HashMap<String, String>,
     loaded: bool,
@@ -259,6 +266,7 @@ pub struct Settings {
     secrets: SecretBox,
     extra: Mutex<Vec<(String, String)>>,
     state: Mutex<State>,
+    file: Arc<FileGuard>,
 }
 
 fn internal(why: impl Into<String>) -> AppError {
@@ -281,7 +289,8 @@ impl Settings {
             path: path.to_path_buf(),
             secrets,
             extra: Mutex::new(Vec::new()),
-            state: Mutex::new(State { data: Value::Null, mtime: None, unopened: HashMap::new(), loaded: false }),
+            state: Mutex::new(State { data: Arc::default(), mtime: None, seen: 0, looked: Instant::now(), unopened: HashMap::new(), loaded: false }),
+            file: FileGuard::of(path),
         }
     }
 
@@ -296,10 +305,18 @@ impl Settings {
     /// A module's secret (`Module.secret_settings`): `field` inside the object at `settings_key`, sealed as
     /// `config:<settings_key>.<field>`.
     pub fn add_secret(&self, settings_key: &str, field: &str) {
-        if let Ok(mut extra) = self.extra.lock() {
+        let added = self.extra.lock().is_ok_and(|mut extra| {
             let pair = (settings_key.to_owned(), field.to_owned());
-            if !extra.contains(&pair) {
+            let new = !extra.contains(&pair);
+            if new {
                 extra.push(pair);
+            }
+            new
+        });
+        // What was already read still holds the sealed text: read it again.
+        if added {
+            if let Ok(mut state) = self.state.lock() {
+                state.loaded = false;
             }
         }
     }
@@ -369,20 +386,22 @@ impl Settings {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| fail("make the folder", e))?;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        private::write_private(&self.path, &tmp, &text).map_err(|e| fail("write", e))?;
+        private::write_private(&self.path, &temp_path(&self.path), &text).map_err(|e| fail("write", e))?;
+        self.file.wrote();
         Ok(mtime_of(&self.path))
     }
 
     /// Read config.json, open its secrets and normalise it. A missing file is the defaults; a file that is not a JSON object stops
     /// the server (the Python server exits) rather than being overwritten.
-    pub fn load(&self) -> Result<Value, AppError> {
+    pub fn load(&self) -> Result<Arc<Value>, AppError> {
         let mut state = self.state.lock().map_err(|_| internal("config lock poisoned"))?;
+        let _held = self.file.lock();
         self.load_locked(&mut state)
     }
 
-    fn load_locked(&self, state: &mut State) -> Result<Value, AppError> {
-        let mtime = mtime_of(&self.path);
+    /// The caller holds the file's lock.
+    fn load_locked(&self, state: &mut State) -> Result<Arc<Value>, AppError> {
+        let (mtime, seen) = (mtime_of(&self.path), self.file.writes());
         let mut raw = match std::fs::read_to_string(&self.path) {
             Ok(text) => match serde_json::from_str::<Value>(&text) {
                 Ok(Value::Object(o)) => o,
@@ -394,44 +413,91 @@ impl Settings {
         };
         let mut unopened = HashMap::new();
         let plain = self.open_secrets(&mut raw, &mut unopened);
-        let data = normalise(&Value::Object(raw));
+        let data = Arc::new(normalise(&Value::Object(raw)));
         state.unopened = unopened;
         state.mtime = mtime;
+        state.seen = seen;
+        state.looked = Instant::now();
         if plain {
             // A secret typed into config.json by hand (the first admin token) works, and is sealed straight away.
             match self.write(&data, &state.unopened) {
-                Ok(m) => state.mtime = m,
+                Ok(m) => (state.mtime, state.seen) = (m, self.file.writes()),
                 Err(e) => tracing::warn!("could not seal the secrets in config.json: {}", e.cause().unwrap_or("")),
             }
         }
-        state.data = data.clone();
+        state.data = Arc::clone(&data);
         state.loaded = true;
         Ok(data)
     }
 
-    /// Live config. Reads the file again when it changed on disk: hand-editing config.json is the documented way to set the
-    /// first admin token, and that edit has to take effect without a restart.
-    pub fn get(&self) -> Result<Value, AppError> {
+    /// Whether `state` is behind the file. A write from this process shows at once; the disk is only looked at when `look`.
+    fn stale(&self, state: &mut State, look: bool) -> bool {
+        if !state.loaded || state.seen != self.file.writes() {
+            return true;
+        }
+        if !look {
+            return false;
+        }
+        state.looked = Instant::now();
+        mtime_of(&self.path) != state.mtime
+    }
+
+    /// Live config, shared rather than copied. Reads the file again when it changed on disk: hand-editing config.json is the
+    /// documented way to set the first admin token, and that edit has to take effect without a restart (within [`LOOK_EVERY`]).
+    pub fn get(&self) -> Result<Arc<Value>, AppError> {
         let mut state = self.state.lock().map_err(|_| internal("config lock poisoned"))?;
-        if !state.loaded || mtime_of(&self.path) != state.mtime {
+        let look = state.looked.elapsed() >= LOOK_EVERY;
+        if self.stale(&mut state, look) {
+            let _held = self.file.lock();
             return self.load_locked(&mut state);
         }
-        Ok(state.data.clone())
+        Ok(Arc::clone(&state.data))
     }
 
     /// Merge `updates` into the live config and save it atomically. A key named in `replace` overwrites instead of merging, for
     /// an object whose entries have to be removable (the panel list).
-    pub fn save(&self, updates: &Value, replace: &[&str]) -> Result<Value, AppError> {
+    pub fn save(&self, updates: &Value, replace: &[&str]) -> Result<Arc<Value>, AppError> {
         let mut state = self.state.lock().map_err(|_| internal("config lock poisoned"))?;
-        let mut base = if !state.loaded || mtime_of(&self.path) != state.mtime { self.load_locked(&mut state)? } else { state.data.clone() };
+        let _held = self.file.lock();
+        let base = if self.stale(&mut state, true) { self.load_locked(&mut state)? } else { Arc::clone(&state.data) };
+        self.commit(&mut state, &base, updates, replace)
+    }
+
+    /// Read, change and save as one step, so nothing saved meanwhile is undone. `change` is given the whole config as it is
+    /// now; each top-level key it leaves different replaces the saved one. Its `Err` saves nothing and comes back inside the
+    /// `Ok`. It must not call this store: it is locked while `change` runs.
+    pub fn update<T, E>(&self, change: impl FnOnce(&mut Value) -> Result<T, E>) -> Result<Result<(T, Arc<Value>), E>, AppError> {
+        let mut state = self.state.lock().map_err(|_| internal("config lock poisoned"))?;
+        let _held = self.file.lock();
+        let base = if self.stale(&mut state, true) { self.load_locked(&mut state)? } else { Arc::clone(&state.data) };
+        let mut next = Value::clone(&base);
+        let out = match change(&mut next) {
+            Ok(out) => out,
+            Err(e) => return Ok(Err(e)),
+        };
+        let changed: Object = next.as_object().into_iter().flatten().filter(|(k, v)| base.get(k.as_str()) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if changed.is_empty() {
+            return Ok(Ok((out, base)));
+        }
+        let keys: Vec<&str> = changed.keys().map(String::as_str).collect();
+        let saved = self.commit(&mut state, &base, &Value::Object(changed.clone()), &keys)?;
+        Ok(Ok((out, saved)))
+    }
+
+    /// The caller holds both locks and `base` is the config as the file has it.
+    fn commit(&self, state: &mut State, base: &Value, updates: &Value, replace: &[&str]) -> Result<Arc<Value>, AppError> {
+        let mut base = base.clone();
         if let Some(b) = base.as_object_mut() {
             for key in replace {
                 if updates.get(key).is_some() {
-                    b.remove(*key);
+                    // Emptied in place to keep the file's key order: `merge` overwrites anything that is not an object.
+                    if let Some(old) = b.get_mut(*key) {
+                        *old = Value::Null;
+                    }
                 }
             }
         }
-        let merged = normalise(&merge(&base, updates));
+        let merged = Arc::new(normalise(&merge(&base, updates)));
         let mut unopened = state.unopened.clone();
         if let Some(u) = updates.as_object() {
             let mut u = u.clone();
@@ -444,7 +510,8 @@ impl Settings {
         let mtime = self.write(&merged, &unopened)?;
         state.unopened = unopened;
         state.mtime = mtime;
-        state.data = merged.clone();
+        state.seen = self.file.writes();
+        state.data = Arc::clone(&merged);
         Ok(merged)
     }
 
@@ -460,7 +527,7 @@ impl Settings {
     /// Config safe to hand to the admin browser: no key, no token, only whether each is set and its last four characters.
     /// A module's own `public()` view is applied by the module registry once modules are ported (#661).
     pub fn redacted(&self) -> Result<Value, AppError> {
-        let mut cfg = self.get()?;
+        let mut cfg = Value::clone(&*self.get()?);
         let Some(c) = cfg.as_object_mut() else { return Ok(cfg) };
         let take = |c: &mut Object, key: &str| c.remove(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let key = take(c, "openai_api_key");
@@ -513,9 +580,8 @@ fn tighten(path: &Path) -> Result<(), AppError> {
             return Ok(());
         }
         let bytes = std::fs::read(path).map_err(|e| internal(format!("config.json: read: {e}")))?;
-        let tmp = path.with_extension("json.tmp");
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        private::write_private(path, &tmp, &text).map_err(|e| internal(format!("config.json: make private: {e}")))
+        private::write_private(path, &temp_path(path), &text).map_err(|e| internal(format!("config.json: make private: {e}")))
     }
     #[cfg(not(unix))]
     {

@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::accounts::{detail, Accounts, Caller};
-use crate::captions::{guard, Api, Ext};
+use crate::captions::{change_settings, guard, Api, Ext};
 use crate::schedules_routes::body_of;
 
 /// At most this many presses from one address in [`PRESS_WINDOW`].
@@ -64,8 +64,6 @@ struct Ctx {
     b: Boards,
     live: Mutex<HashMap<String, Live>>,
     presses: Mutex<HashMap<String, Vec<Instant>>>,
-    /// One change to the saved boards at a time.
-    write: tokio::sync::Mutex<()>,
 }
 
 type St = State<Arc<Ctx>>;
@@ -94,12 +92,16 @@ fn stored(ctx: &Ctx) -> Vec<Value> {
     ctx.b.api.settings.get_value()["boards"].as_array().cloned().unwrap_or_default()
 }
 
-async fn save(ctx: &Ctx, items: Vec<Value>) -> Result<(), Response> {
-    let settings = Arc::clone(&ctx.b.api.settings);
-    match tokio::task::spawn_blocking(move || settings.save_checked(&json!({ "boards": items }))).await {
-        Ok(Ok(_)) => Ok(()),
-        _ => Err(detail(500, "The settings could not be saved.")),
-    }
+/// Change the boards as they are saved now, as one step.
+async fn change<T: Send + 'static>(ctx: &Ctx, with: impl FnOnce(&mut Vec<Value>) -> Result<T, Response> + Send + 'static) -> Result<T, Response> {
+    change_settings(&ctx.b.api.settings, move |cfg| {
+        let mut items = cfg["boards"].as_array().cloned().unwrap_or_default();
+        let out = with(&mut items)?;
+        cfg["boards"] = Value::Array(items);
+        Ok(out)
+    })
+    .await
+    .map(|(out, _)| out)
 }
 
 // ------------------------------------------------------------------------------------------------------------------ widgets
@@ -236,30 +238,35 @@ async fn live_view(ctx: &Ctx) -> Value {
 
 // ------------------------------------------------------------------------------------------------------------------ the admin page
 /// Each board's `place` text is a core place: make it when it is new, and keep its ref and current name on the board.
-async fn link_places(ctx: &Ctx, items: &mut [Value]) -> bool {
-    let mut changed = false;
-    for b in items {
-        let place = b["place"].as_str().unwrap_or("").to_owned();
-        if place.is_empty() || b["place_ref"].as_str().is_some_and(|r| !r.is_empty()) {
-            continue;
-        }
-        if let Ok(found) = ctx.b.show.screens.place_add(&place).await {
-            b["place"] = found["name"].clone();
-            b["place_ref"] = found["ref"].clone();
-            changed = true;
+async fn link_places(ctx: &Ctx) {
+    let unlinked = |b: &Value| b["place"].as_str().is_some_and(|p| !p.is_empty()) && b["place_ref"].as_str().is_none_or(str::is_empty);
+    let mut found = Vec::new();
+    for b in stored(ctx).iter().filter(|b| unlinked(b)) {
+        if let Ok(place) = ctx.b.show.screens.place_add(b["place"].as_str().unwrap_or("")).await {
+            found.push((b["id"].clone(), b["place"].clone(), place));
         }
     }
-    changed
+    if found.is_empty() {
+        return;
+    }
+    let saved = change(ctx, move |items| {
+        for (id, was, place) in found {
+            // A board changed since it was read keeps what it has now.
+            for b in items.iter_mut().filter(|b| b["id"] == id && b["place"] == was && unlinked(b)) {
+                b["place"] = place["name"].clone();
+                b["place_ref"] = place["ref"].clone();
+            }
+        }
+        Ok(())
+    })
+    .await;
+    if saved.is_err() {
+        tracing::error!("the boards' places were not saved");
+    }
 }
 
 async fn frame(ctx: &Ctx) -> Value {
-    {
-        let _one = ctx.write.lock().await;
-        let mut items = stored(ctx);
-        if link_places(ctx, &mut items).await && save(ctx, items).await.is_err() {
-            tracing::error!("the boards' places were not saved");
-        }
-    }
+    link_places(ctx).await;
     let cat = catalogue(ctx).await;
     let cfg = ctx.b.api.settings.get_value();
     let named: Vec<Value> = cfg["schedules"].as_array().into_iter().flatten().map(|s| json!({"ref": format!("{}{}", schedules::REF_PREFIX, s["id"].as_str().unwrap_or("")), "name": s["name"]})).collect();
@@ -310,32 +317,28 @@ enum Make {
 /// Add one board: a new one, a copy or an imported file.
 async fn add(ctx: &Ctx, who: Caller, make: Make) -> Response {
     let cat = catalogue(ctx).await;
-    let id = {
-        let _one = ctx.write.lock().await;
-        let mut items = stored(ctx);
+    let done = change(ctx, move |items| {
         let (made, action, what) = match &make {
-            Make::New(p) => (boards::create(&items, p, &cat), "boards.create", "Added a board"),
-            Make::Import(p) => (boards::import_board(&items, p, &cat), "boards.import", "Imported a board"),
+            Make::New(p) => (boards::create(items, p, &cat), "boards.create", "Added a board"),
+            Make::Import(p) => (boards::import_board(items, p, &cat), "boards.import", "Imported a board"),
             Make::Copy(bid) => {
-                let Some(board) = boards::find(&items, bid) else { return detail(404, "unknown board") };
+                let Some(board) = boards::find(items, bid) else { return Err(detail(404, "unknown board")) };
                 let mut copy = board.clone();
                 copy["name"] = json!(format!("{} copy", board["name"].as_str().unwrap_or("")).chars().take(boards::NAME_MAX).collect::<String>());
-                (boards::create(&items, &copy, &cat), "boards.duplicate", "Copied a board")
+                (boards::create(items, &copy, &cat), "boards.duplicate", "Copied a board")
             }
         };
-        let new = match made {
-            Ok(b) => b,
-            Err(e) => return said(StatusCode::BAD_REQUEST, &e.0),
-        };
+        let new = made.map_err(|e| said(StatusCode::BAD_REQUEST, &e.0))?;
         let id = new["id"].as_str().unwrap_or("").to_owned();
         items.push(new);
-        link_places(ctx, &mut items).await;
-        if let Err(r) = save(ctx, items).await {
-            return r;
-        }
-        audited(ctx, &who, action, what, &id).await;
-        id
+        Ok((id, action, what))
+    })
+    .await;
+    let (id, action, what) = match done {
+        Ok(d) => d,
+        Err(r) => return r,
     };
+    audited(ctx, &who, action, what, &id).await;
     let mut out = frame(ctx).await;
     out["saved"] = json!(id);
     Json(out).into_response()
@@ -380,23 +383,20 @@ async fn update(State(ctx): St, Path(bid): Path<String>, conn: Ext, req: Request
         Err(r) => return r,
     };
     let cat = catalogue(&ctx).await;
-    {
-        let _one = ctx.write.lock().await;
-        let mut items = stored(&ctx);
-        let Some(at) = items.iter().position(|b| b["id"] == bid.as_str()) else { return detail(404, "unknown board") };
-        items[at] = match boards::update(&items[at], &payload, &cat) {
-            Ok(b) => b,
-            Err(e) => return said(StatusCode::BAD_REQUEST, &e.0),
-        };
+    let target = bid.clone();
+    let done = change(&ctx, move |items| {
+        let Some(at) = items.iter().position(|b| b["id"] == target.as_str()) else { return Err(detail(404, "unknown board")) };
+        items[at] = boards::update(&items[at], &payload, &cat).map_err(|e| said(StatusCode::BAD_REQUEST, &e.0))?;
         if payload.get("place").is_some() {
-            items[at]["place_ref"] = json!(""); // a new place text is looked up again below
+            items[at]["place_ref"] = json!(""); // a new place text is looked up again by `frame`
         }
-        link_places(&ctx, &mut items).await;
-        if let Err(r) = save(&ctx, items).await {
-            return r;
-        }
-        audited(&ctx, &who, "boards.change", "Changed a board", &bid).await;
+        Ok(())
+    })
+    .await;
+    if let Err(r) = done {
+        return r;
     }
+    audited(&ctx, &who, "boards.change", "Changed a board", &bid).await;
     let mut out = frame(&ctx).await;
     out["board"] = boards::find(&stored(&ctx), &bid).cloned().unwrap_or(Value::Null);
     out["saved"] = json!(bid);
@@ -408,16 +408,18 @@ async fn remove(State(ctx): St, Path(bid): Path<String>, conn: Ext, headers: Hea
         Ok(w) => w,
         Err(r) => return r,
     };
-    {
-        let _one = ctx.write.lock().await;
-        let items = stored(&ctx);
-        let kept: Vec<Value> = items.iter().filter(|b| b["id"] != bid.as_str()).cloned().collect();
-        if kept.len() == items.len() {
-            return detail(404, "unknown board");
+    let target = bid.clone();
+    let done = change(&ctx, move |items| {
+        let before = items.len();
+        items.retain(|b| b["id"] != target.as_str());
+        if items.len() == before {
+            return Err(detail(404, "unknown board"));
         }
-        if let Err(r) = save(&ctx, kept).await {
-            return r;
-        }
+        Ok(())
+    })
+    .await;
+    if let Err(r) = done {
+        return r;
     }
     lock(&ctx.live).remove(&bid);
     if let Err(Error::Unavailable(why)) = ctx.b.show.screens.forget_board(&bid).await {
@@ -789,5 +791,5 @@ pub fn routes(b: Boards) -> Router {
         .route("/api/admin/boards/{bid}/page", post(page))
         .route("/api/admin/boards/{bid}/duplicate", post(duplicate))
         .route("/api/admin/boards/{bid}/export", get(export))
-        .with_state(Arc::new(Ctx { b, live: Mutex::new(HashMap::new()), presses: Mutex::new(HashMap::new()), write: tokio::sync::Mutex::new(()) }))
+        .with_state(Arc::new(Ctx { b, live: Mutex::new(HashMap::new()), presses: Mutex::new(HashMap::new()) }))
 }

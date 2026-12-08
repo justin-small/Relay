@@ -19,7 +19,7 @@ use relay_show::overlays;
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Accounts};
-use crate::captions::{guard, Api, Ext};
+use crate::captions::{change_settings, guard, Api, Ext};
 use crate::schedules_routes::body_of;
 
 /// The feeds a module offers that a page here shows in place of, or beside, the captions.
@@ -282,12 +282,19 @@ fn frame(v: &Viewer) -> Value {
     })
 }
 
-/// Save the list and answer with the page's data, `saved` naming the one just written.
-async fn store(v: &Viewer, items: Vec<Value>, id: Option<Value>) -> Response {
-    let settings = Arc::clone(&v.api.settings);
-    if !matches!(tokio::task::spawn_blocking(move || settings.save_checked(&json!({"overlays": items}))).await, Ok(Ok(_))) {
-        return detail(500, "The settings could not be saved.");
-    }
+/// Change the saved list and answer with the page's data, `saved` naming the one just written (`change` gives its id).
+async fn store(v: &Viewer, change: impl FnOnce(&mut Vec<Value>) -> Result<Option<Value>, Response> + Send + 'static) -> Response {
+    let done = change_settings(&v.api.settings, move |cfg| {
+        let mut items = overlays::clean_list(&cfg["overlays"]);
+        let id = change(&mut items)?;
+        cfg["overlays"] = Value::Array(items);
+        Ok(id)
+    })
+    .await;
+    let id = match done {
+        Ok((id, _)) => id,
+        Err(r) => return r,
+    };
     let mut out = frame(v);
     if let Some(id) = id {
         out["saved"] = id;
@@ -319,14 +326,13 @@ async fn create(State(v): State<Ctx>, conn: Ext, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut items = saved(&v.api);
-    let new = match overlays::validate(payload.as_object().unwrap_or(&Map::new()), &ids_but(&items, ""), None) {
-        Ok(o) => o,
-        Err(key) => return refused(key),
-    };
-    let id = new["id"].clone();
-    items.push(new);
-    let answer = store(&v, items, Some(id)).await;
+    let answer = store(&v, move |items| {
+        let new = overlays::validate(payload.as_object().unwrap_or(&Map::new()), &ids_but(items, ""), None).map_err(refused)?;
+        let id = new["id"].clone();
+        items.push(new);
+        Ok(Some(id))
+    })
+    .await;
     if answer.status().is_success() {
         v.api.acc.record(&who, "overlays.create", "Added an overlay", "", None).await;
     }
@@ -342,14 +348,13 @@ async fn update(State(v): State<Ctx>, Path(oid): Path<String>, conn: Ext, req: R
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut items = saved(&v.api);
-    let Some(at) = items.iter().position(|o| o["id"] == oid.as_str()) else { return detail(404, "unknown overlay") };
-    items[at] = match overlays::validate(payload.as_object().unwrap_or(&Map::new()), &ids_but(&items, &oid), Some(&oid)) {
-        Ok(o) => o,
-        Err(key) => return refused(key),
-    };
-    let id = items[at]["id"].clone();
-    let answer = store(&v, items, Some(id)).await;
+    let target = oid.clone();
+    let answer = store(&v, move |items| {
+        let Some(at) = items.iter().position(|o| o["id"] == target.as_str()) else { return Err(detail(404, "unknown overlay")) };
+        items[at] = overlays::validate(payload.as_object().unwrap_or(&Map::new()), &ids_but(items, &target), Some(&target)).map_err(refused)?;
+        Ok(Some(items[at]["id"].clone()))
+    })
+    .await;
     if answer.status().is_success() {
         v.api.acc.record(&who, "overlays.change", "Changed an overlay", &oid, None).await;
     }
@@ -361,12 +366,16 @@ async fn remove(State(v): State<Ctx>, Path(oid): Path<String>, conn: Ext, header
         Ok(w) => w,
         Err(r) => return r,
     };
-    let items = saved(&v.api);
-    let kept: Vec<Value> = items.iter().filter(|o| o["id"] != oid.as_str()).cloned().collect();
-    if kept.len() == items.len() {
-        return detail(404, "unknown overlay");
-    }
-    let answer = store(&v, kept, None).await;
+    let target = oid.clone();
+    let answer = store(&v, move |items| {
+        let before = items.len();
+        items.retain(|o| o["id"] != target.as_str());
+        if items.len() == before {
+            return Err(detail(404, "unknown overlay"));
+        }
+        Ok(None)
+    })
+    .await;
     if answer.status().is_success() {
         v.api.acc.record(&who, "overlays.delete", "Deleted an overlay", &oid, None).await;
     }

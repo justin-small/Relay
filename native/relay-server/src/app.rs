@@ -25,6 +25,8 @@ pub const TICK: Duration = Duration::from_secs(5);
 
 pub struct Options {
     pub config_path: PathBuf,
+    /// The one store of `config_path`, shared with the modules' `Host`: one cache and one lock.
+    pub settings: Arc<relay_config::Settings>,
     /// The folder holding `static/`, `templates/` and `modules/<id>/{static,templates}/` (`app/`), #654.
     pub app_dir: PathBuf,
     pub version: String,
@@ -213,13 +215,12 @@ impl App {
                     Box::pin(async move { sessions.is_operator(&headers).await })
                 }));
                 accounts.set_host(host.clone());
-                let settings_store = relay_config::Settings::new(&opts.config_path);
+                let settings_store = Arc::clone(&opts.settings);
                 for module in registry.modules() {
                     for field in module.secret_settings() {
                         settings_store.add_secret(module.manifest().settings_key, field);
                     }
                 }
-                let settings_store = Arc::new(settings_store);
                 accounts.set_settings(Arc::clone(&settings_store));
                 // The database is kept: the audit log pruned and a backup each day (#664).
                 let state_dir = opts.config_path.parent().map_or_default(std::path::Path::to_path_buf);
@@ -235,7 +236,7 @@ impl App {
                 host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
                 let mut audio_api = None;
                 if opts.audio {
-                    if let Some(api) = crate::audio::start(auth_pool, Arc::clone(&accounts), &opts.config_path, shutdown.clone()).await {
+                    if let Some(api) = crate::audio::start(auth_pool, Arc::clone(&accounts), Arc::clone(&settings_store), shutdown.clone()).await {
                         host.provide("core", relay_core::lanes::LANES, Arc::new(relay_core::lanes::LanesCap(Arc::new(crate::lanescap::CoreLanes::new(Arc::clone(&api.bus))))));
                         host.provide(
                             "core",
@@ -248,7 +249,7 @@ impl App {
                     }
                 }
                 let mut show_api = None;
-                if let Some(api) = crate::show::start(auth_pool_show, Arc::clone(&accounts), &opts.config_path, shutdown.clone()).await {
+                if let Some(api) = crate::show::start(auth_pool_show, Arc::clone(&accounts), Arc::clone(&settings_store), shutdown.clone()).await {
                         let alerts = Arc::clone(&api.alerts);
                         host.provide(
                             "core",
@@ -305,7 +306,7 @@ impl App {
                         let api = crate::captions::start(crate::captions::Start {
                             acc: Arc::clone(&accounts),
                             bus: Arc::clone(&audio.bus),
-                            config: Arc::new(relay_config::Settings::new(&opts.config_path)),
+                            config: Arc::clone(&settings_store),
                             state_dir: opts.config_path.parent().map_or_default(std::path::Path::to_path_buf),
                             show: show_api.clone(),
                             sound: Some(Arc::clone(&audio.metering)),
@@ -383,12 +384,12 @@ impl App {
                 }
                 // The helpers' sockets, the Modules, Connections and Network pages.
                 {
-                    let hub = Arc::new(crate::helperhub::Hub::new(settings_store, opts.version.clone()));
+                    let hub = Arc::new(crate::helperhub::Hub::new(Arc::clone(&settings_store), opts.version.clone()));
                     host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(std::sync::Arc::clone(&hub) as _)));
                     routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
                     match crate::connections_routes::check_tables(&core_pool).await {
-                        Ok(()) => routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::new(relay_config::Settings::new(&opts.config_path)) })),
+                        Ok(()) => routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::clone(&settings_store) })),
                         Err(e) => tracing::error!("connections cannot be set up: {e}"),
                     }
                     match relay_show::gear::check_tables(&core_pool).await {
@@ -399,7 +400,7 @@ impl App {
                                 modules: Arc::clone(&registry),
                                 gear: Arc::clone(&gear_registry),
                                 places: relay_show::screens::Screens::new(core_pool),
-                                settings: Arc::new(relay_config::Settings::new(&opts.config_path)),
+                                settings: Arc::clone(&settings_store),
                                 channels,
                                 routing,
                                 discovery: true,

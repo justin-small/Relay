@@ -465,6 +465,23 @@ impl Account {
         self.load();
     }
 
+    /// [`Self::store`], only while the saved account is still `had`: one disconnected or replaced during a refresh stays so.
+    fn store_over(&self, had: Option<&str>, record: &Map<String, Value>) {
+        let raw = serde_json::to_string(record).unwrap_or_default();
+        let done = self.host.update_settings(KEY, |saved| {
+            if saved["account"].as_str() != had {
+                return Err(());
+            }
+            saved["account"] = json!(raw);
+            Ok(())
+        });
+        if done.is_err() {
+            tracing::warn!("oauth: the youtube account could not be saved");
+        }
+        lock(&self.inner).raw = None;
+        self.load();
+    }
+
     pub fn connected(&self) -> bool {
         self.load();
         lock(&self.inner).tokens.is_some()
@@ -631,9 +648,9 @@ impl Account {
     pub async fn token(&self) -> Result<String, Fail> {
         let _held = self.guard.lock().await;
         self.load();
-        let (t, needs, via) = {
+        let (t, needs, via, had) = {
             let i = lock(&self.inner);
-            (i.tokens.clone(), i.needs_sign_in, i.record.get("via").and_then(Value::as_str).unwrap_or("").to_owned())
+            (i.tokens.clone(), i.needs_sign_in, i.record.get("via").and_then(Value::as_str).unwrap_or("").to_owned(), i.raw.clone())
         };
         let Some(t) = t else { return Err(Fail::NeedsSignIn(format!("{NAME} is not connected."))) };
         if needs {
@@ -668,7 +685,7 @@ impl Account {
             // A rotated refresh token must be kept.
             let mut rec = lock(&self.inner).record.clone();
             rec.insert("tokens".into(), new.to_json());
-            self.store(&rec);
+            self.store_over(had.as_deref(), &rec);
         }
         lock(&self.inner).tokens = Some(new.clone());
         Ok(new.access_token)

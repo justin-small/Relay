@@ -184,7 +184,7 @@ pub fn import_from(source: &str, config_path: &Path, packaged_blocklist: &Path) 
         if current.as_ref().is_some_and(has_own_settings) {
             return Err(Failure::Refused(HAS_OWN));
         }
-        private::write_private(config_path, &config_path.with_extension("json.tmp"), &wanted)?;
+        private::write_private(config_path, &relay_core::config::temp_path(config_path), &wanted)?;
         report.copied.push("config.json".into());
     }
 

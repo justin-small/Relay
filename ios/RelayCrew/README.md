@@ -18,4 +18,4 @@ Each run creates a timestamped report in `ui-test-results/`: the Xcode test log,
 
 The Xcode project was scaffolded from [`konotori/iOSAppTemplate`](https://github.com/konotori/iOSAppTemplate), under its MIT license, and renamed for Relay. Its development guidance is kept in `AGENTS.md` and `docs/`. Relay's existing mark is included as an asset from `app/static/brand/relay-mark.svg`.
 
-The starter project includes RESTKit, NaviStack, and LogPipe. This visual prototype does not use them; review the starter dependencies before adding app behavior. Keep the template's dependency rule, SwiftLint/SwiftFormat conventions, and no-new-dependencies-without-approval guardrail in mind.
+The starter project includes RESTKit, NaviStack, and LogPipe. This visual prototype uses LogPipe for demo logging (`DemoStore.swift`) and does not yet use RESTKit or NaviStack; review the starter dependencies before adding app behavior. Keep the template's dependency rule, SwiftLint/SwiftFormat conventions, and no-new-dependencies-without-approval guardrail in mind.

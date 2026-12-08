@@ -86,8 +86,19 @@ fn saved(host: &Host) -> Vec<Value> {
     links::clean_stored(&raw)["links"].as_array().cloned().unwrap_or_default()
 }
 
-fn store(host: &Host, items: &[Value]) -> Result<(), Response> {
-    host.save_settings(KEY, &json!({"links": items})).map_err(|_| error(503, "The settings could not be saved right now. Try again in a moment."))
+/// Change the links as they are saved now, as one step: a check can take seconds, and other changes are saved meanwhile.
+fn change<T>(host: &Host, with: impl FnOnce(&mut Vec<Value>) -> Result<T, Response>) -> Result<T, Response> {
+    host.update_settings(KEY, |raw| {
+        let mut items = links::clean_stored(raw)["links"].as_array().cloned().unwrap_or_default();
+        let out = with(&mut items)?;
+        raw["links"] = Value::Array(items);
+        Ok(out)
+    })
+    .unwrap_or_else(|_| Err(error(503, "The settings could not be saved right now. Try again in a moment.")))
+}
+
+fn full() -> Response {
+    error(400, &format!("At most {} links can be saved.", links::MAX_LINKS))
 }
 
 fn error(status: u16, text: &str) -> Response {
@@ -149,7 +160,7 @@ async fn admin_add(State(c): State<Ctx>, req: Request) -> Response {
     };
     let items = saved(&c.host);
     if items.len() >= links::MAX_LINKS {
-        return error(400, &format!("At most {} links can be saved.", links::MAX_LINKS));
+        return full();
     }
     let taken = items.iter().filter_map(|l| l["id"].as_str().map(str::to_owned)).collect();
     let link = match links::clean_link(&json!({"url": payload.get("url"), "name": payload.get("name")}), &taken) {
@@ -158,9 +169,14 @@ async fn admin_add(State(c): State<Ctx>, req: Request) -> Response {
     };
     let mut link = checked(&c, link).await;
     name_or_url(&mut link);
-    let mut all = items;
-    all.push(link.clone());
-    if let Err(r) = store(&c.host, &all) {
+    let added = change(&c.host, |items| {
+        if items.len() >= links::MAX_LINKS {
+            return Err(full());
+        }
+        items.push(link.clone());
+        Ok(())
+    });
+    if let Err(r) = added {
         return r;
     }
     c.host.note(&parts, "signage_web.add", "Added a signage web page or YouTube link", link["name"].as_str().unwrap_or(""), Some(json!({"kind": link["kind"]}))).await;
@@ -188,8 +204,12 @@ async fn admin_edit(State(c): State<Ctx>, Path(lid): Path<String>, req: Request)
         link = checked(&c, link).await;
     }
     name_or_url(&mut link);
-    let all: Vec<Value> = saved(&c.host).into_iter().map(|l| if l["id"] == lid.as_str() { link.clone() } else { l }).collect();
-    if let Err(r) = store(&c.host, &all) {
+    let edited = change(&c.host, |items| {
+        let Some(slot) = items.iter_mut().find(|l| l["id"] == lid.as_str()) else { return Err(detail(404, "Not Found")) };
+        *slot = link.clone();
+        Ok(())
+    });
+    if let Err(r) = edited {
         return r;
     }
     c.host.note(&parts, "signage_web.edit", "Changed a signage web page or YouTube link", link["name"].as_str().unwrap_or(""), None).await;
@@ -198,15 +218,15 @@ async fn admin_edit(State(c): State<Ctx>, Path(lid): Path<String>, req: Request)
 
 async fn admin_delete(State(c): State<Ctx>, Path(lid): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    let items = saved(&c.host);
-    let old = match find(&items, &lid) {
+    let removed = change(&c.host, |items| {
+        let old = find(items, &lid)?;
+        items.retain(|l| l["id"] != lid.as_str());
+        Ok(old)
+    });
+    let old = match removed {
         Ok(o) => o,
         Err(r) => return r,
     };
-    let kept: Vec<Value> = items.into_iter().filter(|l| l["id"] != lid.as_str()).collect();
-    if let Err(r) = store(&c.host, &kept) {
-        return r;
-    }
     c.host.note(&parts, "signage_web.delete", "Removed a signage web page or YouTube link", old["name"].as_str().unwrap_or(""), None).await;
     Json(json!({"ok": true})).into_response()
 }
@@ -217,11 +237,22 @@ async fn admin_check(State(c): State<Ctx>, Path(lid): Path<String>, req: Request
         Ok(o) => o,
         Err(r) => return r,
     };
-    let link = checked(&c, old).await;
-    let all: Vec<Value> = saved(&c.host).into_iter().map(|l| if l["id"] == lid.as_str() { link.clone() } else { l }).collect();
-    if let Err(r) = store(&c.host, &all) {
-        return r;
-    }
+    let link = checked(&c, old.clone()).await;
+    let kept = change(&c.host, |items| {
+        let Some(slot) = items.iter_mut().find(|l| l["id"] == lid.as_str()) else { return Err(detail(404, "Not Found")) };
+        // Edited while it was being checked: the answer is about the old address, so what is saved now is kept.
+        if slot["url"] == old["url"] {
+            slot["check"] = link["check"].clone();
+            if slot["name"] == old["name"] {
+                slot["name"] = link["name"].clone();
+            }
+        }
+        Ok(slot.clone())
+    });
+    let link = match kept {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
     c.host.note(&parts, "signage_web.check", "Re-checked a signage web page or YouTube link", link["name"].as_str().unwrap_or(""), Some(json!({"result": link["check"]["state"]}))).await;
     Json(link).into_response()
 }

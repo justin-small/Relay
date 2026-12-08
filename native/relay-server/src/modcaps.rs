@@ -444,7 +444,7 @@ impl TranscriptionForModules {
 
     /// The settings with the session's own backend in place of the captions', the backend that runs, and the sentence for why it is not the one chosen.
     fn resolve(&self, backend: &str) -> (Value, relay_captions::transcribe::Backend, Option<String>) {
-        let mut cfg = self.settings.get_value();
+        let mut cfg = Value::clone(&self.settings.get_value());
         if !backend.is_empty() {
             if !cfg.get("realtime").is_some_and(Value::is_object) {
                 cfg["realtime"] = serde_json::json!({});

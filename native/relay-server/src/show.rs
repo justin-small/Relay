@@ -65,7 +65,7 @@ impl Cfg for ConfigStore {
         }
     }
     fn config(&self) -> Value {
-        self.0.get().unwrap_or(Value::Null)
+        self.0.get().map_or(Value::Null, |c| Value::clone(&c))
     }
 }
 
@@ -148,17 +148,16 @@ fn lock<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 
 /// Start alerts and panels on `relay.db` and `config.json`. `None` (and the reason in the log) when the database does not have the
 /// screens and history tables.
-pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path, shutdown: relay_core::Shutdown) -> Option<Api> {
+pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Settings>, shutdown: relay_core::Shutdown) -> Option<Api> {
     if let Err(why) = screens::check_tables(&pool).await {
         tracing::error!("alerts and panels cannot be served: {why}");
         return None;
     }
-    let settings = Arc::new(relay_config::Settings::new(config_path));
+    let state_dir = settings.path().parent().map_or_default(std::path::Path::to_path_buf);
     let store = Arc::new(ConfigStore(settings));
     let clock = relay_show::SystemClock::shared();
     let link = Arc::new(Link { panels: std::sync::OnceLock::new(), places: RwLock::default() });
     let screens = Arc::new(Screens::new(pool.clone()));
-    let state_dir = config_path.parent().map_or_default(std::path::Path::to_path_buf);
     let fw = Arc::new(firmware::Store::new(&state_dir));
     let registry = Registry::new(std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&fw), std::sync::Arc::clone(&clock));
     let _ = link.panels.set(std::sync::Arc::clone(&registry));

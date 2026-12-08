@@ -14,7 +14,7 @@ use relay_core::schedules::{self, REF_PREFIX, US_TIMEZONES};
 use serde_json::{json, Map, Value};
 
 use crate::accounts::detail;
-use crate::captions::{guard, Api, Ext};
+use crate::captions::{change_settings, guard, Api, Ext};
 
 fn now() -> i64 {
     relay_captions::clock::wall() as i64
@@ -24,8 +24,12 @@ fn refusal(key: &str) -> Response {
     (StatusCode::BAD_REQUEST, axum::Json(json!({"error": schedules::message(key)}))).into_response()
 }
 
-/// Everything that picks schedule `sid`: `[{"where": "Signage", "what": "Lobby slot"}]`, each once.
-pub async fn used_by(api: &Api, cfg: &Value, sid: &str) -> Vec<Value> {
+fn in_use(users: &[Value]) -> Response {
+    (StatusCode::CONFLICT, axum::Json(json!({"error": schedules::message("in_use"), "used_by": users}))).into_response()
+}
+
+/// What picks schedule `sid` in core's own settings: the engine and the boards.
+fn used_here(cfg: &Value, sid: &str) -> Vec<Value> {
     let want = format!("{REF_PREFIX}{sid}");
     let mut out: Vec<Value> = Vec::new();
     if cfg["engine_schedules"].as_array().is_some_and(|a| a.iter().any(|r| r.as_str() == Some(&want))) {
@@ -38,6 +42,13 @@ pub async fn used_by(api: &Api, cfg: &Value, sid: &str) -> Vec<Value> {
             }
         }
     }
+    out
+}
+
+/// Everything that picks schedule `sid`: `[{"where": "Signage", "what": "Lobby slot"}]`, each once.
+pub async fn used_by(api: &Api, cfg: &Value, sid: &str) -> Vec<Value> {
+    let want = format!("{REF_PREFIX}{sid}");
+    let mut out = used_here(cfg, sid);
     if let Some(host) = &api.host {
         let mut offers = host.using_all::<ScheduleUsers>(SCHEDULE_USERS_PREFIX);
         offers.sort_by(|a, b| a.0.cmp(&b.0));
@@ -131,15 +142,10 @@ pub async fn cue(State(api): State<Api>, conn: Ext, req: Request) -> Response {
     axum::Json(listing(&api).await).into_response()
 }
 
-/// Save the list (and the engine's picks), look again, tell the admin pages, and give the list back.
-async fn save(api: &Api, items: Vec<Value>, engine_refs: Option<Vec<Value>>) -> Response {
-    let mut updates = json!({"schedules": items});
-    if let Some(refs) = engine_refs {
-        updates["engine_schedules"] = json!(refs);
-    }
-    let settings = std::sync::Arc::clone(&api.settings);
-    if !matches!(tokio::task::spawn_blocking(move || settings.save_checked(&updates)).await, Ok(Ok(_))) {
-        return detail(500, "The settings could not be saved.");
+/// Change the saved list (and the engine's picks), look again, tell the admin pages, and give the list back.
+async fn save(api: &Api, change: impl FnOnce(&mut Value) -> Result<(), Response> + Send + 'static) -> Response {
+    if let Err(r) = change_settings(&api.settings, change).await {
+        return r;
     }
     api.scheduler.poke().await;
     api.captions.push_status();
@@ -196,8 +202,6 @@ pub async fn create(State(api): State<Api>, conn: Ext, req: Request) -> Response
         Ok(p) => p,
         Err(r) => return r,
     };
-    let cfg = api.settings.get_value();
-    let mut items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
     let mut bare = payload.clone();
     if let Some(o) = bare.as_object_mut() {
         o.remove("id");
@@ -206,12 +210,18 @@ pub async fn create(State(api): State<Api>, conn: Ext, req: Request) -> Response
         Ok(v) => v,
         Err(key) => return refusal(key),
     };
-    while items.iter().any(|s| s["id"] == made["id"]) {
-        made["id"] = json!(new_id());
-    }
-    let refs = engine_refs(&cfg, made["id"].as_str().unwrap_or(""), &payload);
-    items.push(made);
-    let answer = save(&api, items, Some(refs)).await;
+    let answer = save(&api, move |cfg| {
+        let mut items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
+        while items.iter().any(|s| s["id"] == made["id"]) {
+            made["id"] = json!(new_id());
+        }
+        let refs = engine_refs(cfg, made["id"].as_str().unwrap_or(""), &payload);
+        items.push(made);
+        cfg["schedules"] = Value::Array(items);
+        cfg["engine_schedules"] = Value::Array(refs);
+        Ok(())
+    })
+    .await;
     if answer.status().is_success() {
         api.acc.record(&who, "schedules.create", "Added a schedule", "", None).await;
     }
@@ -227,15 +237,17 @@ pub async fn update(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, 
         Ok(p) => p,
         Err(r) => return r,
     };
-    let cfg = api.settings.get_value();
-    let mut items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
-    let Some(at) = items.iter().position(|s| s["id"].as_str() == Some(&sid)) else { return detail(404, "unknown schedule") };
-    items[at] = match schedules::validate(&payload, Some(&sid), new_id) {
-        Ok(v) => v,
-        Err(key) => return refusal(key),
-    };
-    let refs = engine_refs(&cfg, &sid, &payload);
-    let answer = save(&api, items, Some(refs)).await;
+    let id = sid.clone();
+    let answer = save(&api, move |cfg| {
+        let mut items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
+        let Some(at) = items.iter().position(|s| s["id"].as_str() == Some(&id)) else { return Err(detail(404, "unknown schedule")) };
+        items[at] = schedules::validate(&payload, Some(&id), new_id).map_err(refusal)?;
+        let refs = engine_refs(cfg, &id, &payload);
+        cfg["schedules"] = Value::Array(items);
+        cfg["engine_schedules"] = Value::Array(refs);
+        Ok(())
+    })
+    .await;
     if answer.status().is_success() {
         api.acc.record(&who, "schedules.change", "Changed a schedule", &sid, None).await;
     }
@@ -248,17 +260,27 @@ pub async fn remove(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, 
         Err(r) => return r,
     };
     let cfg = api.settings.get_value();
-    let items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
-    let kept: Vec<Value> = items.iter().filter(|s| s["id"].as_str() != Some(&sid)).cloned().collect();
-    if kept.len() == items.len() {
+    if !cfg["schedules"].as_array().into_iter().flatten().any(|s| s["id"].as_str() == Some(&sid)) {
         return detail(404, "unknown schedule");
     }
     // A schedule something still picks is not deleted out from under it: the page lists where it is used.
     let users = used_by(&api, &cfg, &sid).await;
     if !users.is_empty() {
-        return (StatusCode::CONFLICT, axum::Json(json!({"error": schedules::message("in_use"), "used_by": users}))).into_response();
+        return in_use(&users);
     }
-    let answer = save(&api, kept, None).await;
+    let id = sid.clone();
+    let answer = save(&api, move |cfg| {
+        // The modules were asked above; core's own picks are looked at again, as one step with the delete.
+        let users = used_here(cfg, &id);
+        if !users.is_empty() {
+            return Err(in_use(&users));
+        }
+        let items: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
+        let kept: Vec<Value> = items.into_iter().filter(|s| s["id"].as_str() != Some(&id)).collect();
+        cfg["schedules"] = Value::Array(kept);
+        Ok(())
+    })
+    .await;
     if answer.status().is_success() {
         api.acc.record(&who, "schedules.delete", "Deleted a schedule", &sid, None).await;
     }

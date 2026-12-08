@@ -175,7 +175,7 @@ fn config_keeps_keys_order_and_sealed_secrets_it_does_not_know() {
     assert_eq!(saved["openai_api_key"], "enc:v1:abc:Zm9v", "a sealed secret is written back untouched");
     assert_eq!(saved["alpha"], json!({"deep": [1, 2]}));
     assert_eq!(saved["modules"]["newer"]["enabled"], json!(true));
-    assert!(!path.with_extension("json.tmp").exists(), "no temp file is left behind");
+    assert!(std::fs::read_dir(path.parent().unwrap()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temp file is left behind");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

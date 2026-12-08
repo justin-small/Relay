@@ -151,7 +151,7 @@ async fn a_word_said_on_talkback_flashes_a_panel_and_reaches_a_webhook() {
     let pool = auth.pool().clone();
     let accounts = Accounts::new(auth, Pages::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app")), dir.join("config.json"));
     let shutdown = Shutdown::new();
-    let api = relay_server::show::start(pool, accounts, &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
+    let api = relay_server::show::start(pool, accounts, Arc::new(relay_config::Settings::new(&dir.join("config.json"))), shutdown.clone()).await.expect("the tables are there");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = listener.local_addr().unwrap();
     let conn = Conn { peer: "192.168.1.50:5000".parse().unwrap(), local_port: 8000, secure: false };

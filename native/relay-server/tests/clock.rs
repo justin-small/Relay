@@ -129,6 +129,7 @@ async fn the_server_answers_the_clock_feed_with_the_speaker_a_module_offers() {
     let registry = Registry::new(Arc::new(Config::load(&config).unwrap()), host.clone());
     let options = Options {
         config_path: config.clone(),
+        settings: Arc::new(relay_config::Settings::new(&config)),
         app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app"),
         version: "9.9.9".into(),
         install_name: "Test".into(),

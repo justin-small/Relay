@@ -60,6 +60,7 @@ async fn a_module_learns_the_port_its_listener_opened() {
     registry.register(Arc::new(Tv)).unwrap();
     let options = Options {
         config_path: config.clone(),
+        settings: Arc::new(relay_config::Settings::new(&config)),
         app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app"),
         version: "9.9.9".into(),
         install_name: "Test".into(),
