@@ -341,34 +341,48 @@ void *big(size_t n)
     return heap_caps_calloc_prefer(1, n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
 }
 
-}  // namespace
-
-esp_err_t paging_client_start(const relay_settings_t &settings)
+// The memory and the task, taken the first time a paging pane shows: a panel on other feeds keeps the memory for them.
+// What could not be had is asked for again at the next call.
+void begin()
 {
-    if (s_task != nullptr) {
-        return ESP_OK;
+    if (s_lock == nullptr) {
+        s_lock = xSemaphoreCreateMutex();
     }
-    if (!settings_panel_id_valid(settings.panel_id)) {
-        return ESP_ERR_INVALID_STATE;
+    if (s_shown == nullptr) {
+        s_shown = static_cast<paging_state *>(big(sizeof(paging_state)));
     }
-    snprintf(s_id, sizeof s_id, "%s", settings.panel_id);
-    s_lock = xSemaphoreCreateMutex();
-    s_shown = static_cast<paging_state *>(big(sizeof(paging_state)));
-    s_work = static_cast<paging_state *>(big(sizeof(paging_state)));
-    s_reply = static_cast<char *>(big(kReplyBytes));
+    if (s_work == nullptr) {
+        s_work = static_cast<paging_state *>(big(sizeof(paging_state)));
+    }
+    if (s_reply == nullptr) {
+        s_reply = static_cast<char *>(big(kReplyBytes));
+    }
     if (s_lock == nullptr || s_shown == nullptr || s_work == nullptr || s_reply == nullptr) {
-        return ESP_ERR_NO_MEM;
+        return;
     }
     load();
     // A TLS handshake needs the stack.
     if (xTaskCreatePinnedToCore(task, "paging", 10240, nullptr, 3, &s_task, 0) != pdPASS) {
-        return ESP_ERR_NO_MEM;
+        s_task = nullptr;
     }
+}
+
+}  // namespace
+
+esp_err_t paging_client_start(const relay_settings_t &settings)
+{
+    if (!settings_panel_id_valid(settings.panel_id)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    snprintf(s_id, sizeof s_id, "%s", settings.panel_id);
     return ESP_OK;
 }
 
 void paging_client_wanted()
 {
+    if (s_task == nullptr && s_id[0] != '\0') {
+        begin();
+    }
     const uint32_t t = now_ms();
     s_wanted_at = t != 0 ? t : 1;
 }
