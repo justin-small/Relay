@@ -446,6 +446,18 @@ async fn songs_send(State(c): State<Ctx>, req: Request) -> Response {
     }
 }
 
+/// Close ProPresenter on the helper's computer. It stops what is on the screens, so the page asks first.
+async fn app_quit(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    match songs::quit(&c.host).await {
+        Ok(()) => {
+            c.host.note(&parts, "propresenter.quit", "Closed ProPresenter", "", None).await;
+            Json(json!({"closed": true})).into_response()
+        }
+        Err(why) => detail(409, &why),
+    }
+}
+
 fn song_answer(done: Result<Value, songs::SongError>) -> Response {
     match done {
         Ok(v) => Json(v).into_response(),
@@ -494,6 +506,7 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
     Router::new()
         .route(&format!("{b}/songs/helper"), view(get(songs_helper)))
         .route(&format!("{b}/songs/send"), manage(post(songs_send)))
+        .route(&format!("{b}/app/quit"), manage(post(app_quit)))
         .route(&format!("{b}/songs/read"), view(post(songs_read)))
         .route(&format!("{b}/songs/parse"), view(post(songs_parse)))
         .route(&format!("{b}/songs/split"), view(post(songs_split)))

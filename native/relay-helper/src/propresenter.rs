@@ -24,6 +24,11 @@ const METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE"];
 /// Hands files to the program that opens them. A seam: tests record the paths instead of starting ProPresenter.
 pub trait Opener: Send + Sync {
     fn open(&self, files: &[PathBuf]) -> Result<(), String>;
+
+    /// Close the program. Windows only so far.
+    fn quit(&self) -> Result<(), String> {
+        Err("Closing ProPresenter works on Windows only.".to_string())
+    }
 }
 
 #[derive(Debug)]
@@ -45,17 +50,79 @@ impl Opener for SystemOpener {
         } else if cfg!(windows) {
             // `start` opens each file with the program Windows has for .pro: ProPresenter.
             for f in files {
-                let status =
-                    std::process::Command::new("cmd").args(["/C", "start", ""]).arg(f).status().map_err(|e| format!("Could not start ProPresenter: {e}"))?;
+                let status = start(f).map_err(|e| format!("Could not start ProPresenter: {e}"))?;
                 if !status.success() {
                     return Err("ProPresenter would not open the file (is it installed?).".to_string());
                 }
             }
+            answer_import_prompts().map_err(|e| format!("The songs were opened, but ProPresenter's import prompt must be answered by hand: {e}"))?;
             Ok(())
         } else {
             Err("Opening files in ProPresenter works on macOS and Windows only.".to_string())
         }
     }
+
+    #[cfg(windows)]
+    fn quit(&self) -> Result<(), String> {
+        let status = powershell(include_str!("quit_propresenter.ps1")).status().map_err(|e| format!("Could not close ProPresenter: {e}"))?;
+        match status.code() {
+            Some(0) => Ok(()),
+            Some(3) => Err("Another window covers ProPresenter's quit button. Close ProPresenter by hand.".to_string()),
+            _ => Err("ProPresenter did not close. Check its screen.".to_string()),
+        }
+    }
+}
+
+/// What follows `cmd` to open one file. The path is quoted by hand: Rust quotes an argument only when it holds a space,
+/// and `cmd` reads an unquoted `&` in a file name as the start of another command.
+pub fn start_line(file: &Path) -> String {
+    format!("/C start \"\" \"{}\"", file.display())
+}
+
+/// No console window: the helper runs without one, and each child would otherwise flash its own over the show.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn start(file: &Path) -> std::io::Result<std::process::ExitStatus> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("cmd").creation_flags(CREATE_NO_WINDOW).raw_arg(start_line(file)).status()
+}
+
+/// ProPresenter for Windows asks which library each import goes to, so someone would have to be at that computer.
+/// Press OK for them, in the background: the prompt appears only once ProPresenter is ready.
+#[cfg(windows)]
+fn answer_import_prompts() -> std::io::Result<()> {
+    let mut child = powershell(include_str!("answer_import.ps1")).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// One of the helper's own scripts, run hidden and silent. Nothing from Relay goes into it.
+#[cfg(windows)]
+fn powershell(script: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut command = std::process::Command::new("powershell");
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+        .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps, reason = "the Windows version can fail")]
+fn answer_import_prompts() -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn start(file: &Path) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("cmd").arg(start_line(file)).status()
 }
 
 pub struct ProPresenter {
@@ -144,7 +211,7 @@ impl ProPresenter {
 
 /// A file name that is one plain `.pro` name: no folders, no dots at the start, an extension ProPresenter imports.
 pub fn safe_name(name: &str) -> Result<String, String> {
-    let bad = name.is_empty() || name.len() > 200 || name.starts_with('.') || name.contains(['/', '\\', '\0', ':']) || name.chars().any(char::is_control);
+    let bad = name.is_empty() || name.len() > 200 || name.starts_with('.') || name.contains(['/', '\\', '\0', ':', '"', '%']) ||name.chars().any(char::is_control);
     if bad {
         return Err(format!("'{name}' is not a file name the helper will write."));
     }
@@ -198,7 +265,12 @@ impl Capability for ProPresenter {
         1
     }
     fn ops(&self) -> &'static [&'static str] {
-        &["status", "open_files", "api"]
+        // Relay offers what a helper lists, so `quit` is listed only where it works.
+        if cfg!(windows) {
+            &["status", "open_files", "api", "quit"]
+        } else {
+            &["status", "open_files", "api"]
+        }
     }
     fn call<'a>(&'a self, op: &'a str, args: Value) -> CallFuture<'a> {
         Box::pin(async move {
@@ -206,6 +278,11 @@ impl Capability for ProPresenter {
                 "status" => self.status().await,
                 "open_files" => self.open_files(args).await,
                 "api" => self.api(args).await,
+                "quit" => {
+                    let opener = Arc::clone(&self.opener);
+                    tokio::task::spawn_blocking(move || opener.quit()).await.map_err(|e| e.to_string())??;
+                    Ok(json!({"closed": true}))
+                }
                 _ => Err(format!("Unknown operation '{op}'.")),
             }
         })

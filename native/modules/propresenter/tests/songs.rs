@@ -68,6 +68,11 @@ fn a_song_relay_builds_reads_back_the_same_and_every_build_has_its_own_identity(
     let data = pf::build_song(&song).unwrap();
     let r = pf::parse_song(&data).unwrap();
     assert_eq!(r.name, "Built song");
+    // The slide every song is cloned from carries no media: a path from the computer it was exported on would make
+    // ProPresenter warn about a missing file on every import.
+    for leftover in [&b"file://"[..], &b"Media/Assets"[..]] {
+        assert!(!data.windows(leftover.len()).any(|w| w == leftover), "{}", String::from_utf8_lossy(leftover));
+    }
     let sections: Vec<(String, Vec<String>)> = r.sections.iter().map(|x| (x.name.clone(), x.slides.iter().map(|s| s.text.clone()).collect())).collect();
     assert_eq!(sections, [("Verse 1".to_owned(), vec!["One\nTwo".to_owned(), "Three\nFour".to_owned()]), ("Chorus".to_owned(), vec!["Sing \u{e9}".to_owned()])]);
     assert_eq!(r.arrangements, song.arrangements, "arrangement");

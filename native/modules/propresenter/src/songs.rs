@@ -202,10 +202,18 @@ pub fn helper_state(host: &Host) -> Value {
     match host.using::<HelpersCap>(HELPERS) {
         Some(h) => {
             let found = h.0.find("propresenter", "open_files");
-            json!({"connected": found.is_some(), "helper": found.unwrap_or_default(), "paired": h.0.paired()})
+            json!({"connected": found.is_some(), "helper": found.unwrap_or_default(), "paired": h.0.paired(), "can_quit": h.0.find("propresenter", "quit").is_some()})
         }
-        None => json!({"connected": false, "helper": "", "paired": 0}),
+        None => json!({"connected": false, "helper": "", "paired": 0, "can_quit": false}),
     }
+}
+
+/// Have the helper close ProPresenter on its computer. The error is a sentence for the operator.
+pub async fn quit(host: &Host) -> Result<(), String> {
+    let Some(h) = host.using::<HelpersCap>(HELPERS) else {
+        return Err("No connected helper can close ProPresenter.".into());
+    };
+    h.0.call("propresenter", "quit", json!({})).await.map(|_| ()).map_err(|e| e.0)
 }
 
 /// Why sending did not happen: the request was bad, or no helper could do it.

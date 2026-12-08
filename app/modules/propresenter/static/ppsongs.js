@@ -357,9 +357,18 @@
     $('sngSend').title = !canSend ? 'You can read songs but not send them' : bad.length ? bad[0] : !helper.connected ? 'No helper is connected' : '';
     $('sngAccessNote').hidden = canSend;
     const hb = $('sngHelper'); hb.textContent = '';
-    if (helper.connected) hb.appendChild(h('p', '', relayUI.pill('Helper connected' + (helper.helper ? ' · ' + helper.helper : ''), 'on')));
+    if (helper.connected) hb.appendChild(h('p', 'ctl', relayUI.pill('Helper connected' + (helper.helper ? ' · ' + helper.helper : ''), 'on'),
+      helper.can_quit && canSend ? relayUI.button('Close ProPresenter', closeApp, 'sm danger') : null));
     else hb.appendChild(h('div', 'notice warn', h('p', '', h('b', '', 'No helper is connected. '), 'ProPresenter can only import a song by opening its file, and the Relay Helper does that on the ProPresenter computer. ' +
       (helper.paired ? 'A helper is paired but not running: start it there.' : 'Install the helper on that computer and pair it with this Relay (Settings, Helpers), then this page can send.'))));
+  }
+  async function closeApp() {
+    if (!(await relayUI.confirm('Close ProPresenter on the helper’s computer? Everything it is showing goes off the screens.'))) return;
+    const msg = $('sngSendMsg'); msg.hidden = false; relayUI.say(msg, 'Closing ProPresenter…', false, { plain: true });
+    try {
+      await request('POST', '/api/admin/propresenter/app/quit');
+      relayUI.say(msg, 'ProPresenter is closed.', false);
+    } catch (e) { relayUI.say(msg, e.message, true); }
   }
   async function pollHelper() {
     try { helper = await request('GET', BASE + '/helper'); } catch (e) { helper = { connected: false }; }

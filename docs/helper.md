@@ -91,11 +91,17 @@ The helper reconnects after 1 s, doubling to 30 s. Calls run concurrently.
 | --- | --- | --- |
 | `status` | none | `{api_configured, api_reachable, version?}` |
 | `open_files` | `{files: [{name, data_b64}]}` | `{opened: n}`: writes each `.pro` to a scratch folder and opens it with ProPresenter, which imports it (macOS `open -a ProPresenter`, Windows `start`) |
+| `quit` | none | `{closed: true}`: Windows only. Closes ProPresenter and clicks **OK** on its quit popup with the real mouse (`src/quit_propresenter.ps1`); Relay's Songs page asks first |
 | `api` | `{method, path, body?}` | `{status, body}`: a call to ProPresenter's own API on this computer |
 
 Limits that keep the helper from becoming a way into the computer: `open_files` takes plain `.pro` names only (no
 folders, no hidden names) of at most 16 MB, 200 at a time; `api` takes GET, POST, PUT or DELETE on a plain `/v1/...`
 path of the configured host and port only. Files are deleted ten minutes after they are opened.
+
+ProPresenter for Windows asks which library an import goes to, and may follow with an import warning. After opening
+files the helper presses **OK** on those two windows only (`src/answer_import.ps1`, UI Automation), keeping the library
+ProPresenter offers. It watches for up to 90 seconds for the first window, stops 20 seconds after the last one, and
+matches the English window titles.
 
 ### Adding a capability
 
