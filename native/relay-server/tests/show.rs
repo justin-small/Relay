@@ -65,7 +65,7 @@ async fn site(tag: &str) -> Site {
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));
     let shutdown = relay_core::Shutdown::new();
     let api = start(pool, std::sync::Arc::clone(&acc), &dir.join("config.json"), shutdown.clone()).await.expect("the tables are there");
-    Site { dir, auth, router: routes(std::sync::Arc::clone(&api)).merge(relay_server::tally::routes(std::sync::Arc::default(),Some(std::sync::Arc::clone(&api)))), api, shutdown }
+    Site { dir, auth, router: routes(std::sync::Arc::clone(&api)).merge(relay_server::tally::routes(std::sync::Arc::default(),Some(std::sync::Arc::clone(&api)), shutdown.clone())), api, shutdown }
 }
 
 impl Site {
@@ -198,6 +198,23 @@ async fn panels_check_in_on_the_viewer_port_and_the_operator_manages_them() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(s.admin(Method::DELETE, &format!("/api/admin/panels/{}", pid(1)), &op, None).await.status, StatusCode::NOT_FOUND);
     assert_eq!(s.audited("panels.forget").await.len(), 1);
+}
+
+#[tokio::test]
+async fn panel_alert_and_tally_streams_end_when_the_server_stops() {
+    let s = site("stop").await;
+    s.checkin(1, "Hall 1").await;
+    let panel = format!("/api/panels/{}/events", pid(1));
+    let mut open = Vec::new();
+    for uri in [panel.as_str(), "/stream?stream=alert", "/stream?stream=tally", "/stream?stream=tally&camera=1"] {
+        let resp = s.raw(Method::GET, uri, "", false, None).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        open.push((uri.to_owned(), resp.into_body()));
+    }
+    s.shutdown.trigger();
+    for (uri, body) in open {
+        tokio::time::timeout(Duration::from_secs(5), body.collect()).await.unwrap_or_else(|_| panic!("{uri} did not end")).unwrap();
+    }
 }
 
 fn panels_cap() -> usize {

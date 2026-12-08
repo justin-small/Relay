@@ -239,10 +239,11 @@ impl Session {
     pub async fn stop(&self) {
         let _ = self.stop.send(true);
         let task = lock(&self.task).take();
-        if let Some(task) = task {
-            // The loop closes its socket and commits the open line on the way out; a stuck connect is cut short.
-            if tokio::time::timeout(Duration::from_secs(2), task).await.is_err() {
+        if let Some(mut task) = task {
+            // The loop closes its socket and commits the open line on the way out; a stuck one is cut short.
+            if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
                 tracing::warn!("[{}] did not stop in time", self.shared.name);
+                task.abort();
             }
         }
         self.shared.set_state("idle", None);

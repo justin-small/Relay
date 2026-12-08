@@ -585,7 +585,27 @@ async fn ws_site(shutdown: Shutdown, opts: Options) -> SocketAddr {
     serve(router).await
 }
 
-type Client2 = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+#[tokio::test]
+async fn a_handler_stuck_after_its_socket_closed_is_aborted() {
+    // Dropped with the handler's future, which tells the test the handler is gone.
+    let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+    let alive = Arc::new(std::sync::Mutex::new(Some(alive)));
+    let router = Router::new().route(
+        "/ws/echo",
+        get(move |upgrade: WebSocketUpgrade| async move {
+            let held = alive.lock().unwrap().take();
+            ws::serve(upgrade, Shutdown::new(), Options::default(), |_peer| async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            })
+        }),
+    );
+    let mut c = connect(serve(router).await).await;
+    c.close(None).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(5), gone).await.expect("the handler is still running").is_err());
+}
+
+type Client2 =tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
 async fn connect(addr: SocketAddr) -> Client2 {
     tokio_tungstenite::connect_async(format!("ws://{addr}/ws/echo")).await.unwrap().0

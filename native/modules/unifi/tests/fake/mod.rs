@@ -103,6 +103,8 @@ pub struct State {
     /// The cookie each event stream was opened with.
     pub stream_cookies: Mutex<Vec<String>>,
     pub logouts: Mutex<u32>,
+    /// Answer every read of the site with JSON cut off part way.
+    pub cut: Mutex<bool>,
 }
 
 pub struct Console {
@@ -157,6 +159,9 @@ fn route(state: &State, method: &str, path: &str, headers: &HashMap<String, Stri
     }
     if headers.get("x-api-key").map(String::as_str) != Some(KEY) {
         return reply(401, &json!({"error": "unauthorized"}), &[]);
+    }
+    if *lock(&state.cut) && !path.starts_with("/proxy/network/integration/v1/sites?") {
+        return b"HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"data\":[{".to_vec();
     }
     let clients = lock(&state.clients).clone();
     let (v2, legacy) = (*lock(&state.v2), *lock(&state.legacy));
@@ -287,6 +292,7 @@ pub async fn console() -> Console {
         stream: Mutex::new(Vec::new()),
         stream_cookies: Mutex::new(Vec::new()),
         logouts: Mutex::new(0),
+        cut: Mutex::new(false),
     });
     let shared = Arc::clone(&state);
     tokio::spawn(async move {

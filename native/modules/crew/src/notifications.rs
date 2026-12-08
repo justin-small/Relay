@@ -323,7 +323,7 @@ pub async fn push_user(pool: &SqlitePool, key: &crate::webpush::VapidKey, sender
 pub async fn tick(pool: &SqlitePool, key: &Arc<crate::webpush::VapidKey>, sender: &crate::webpush::Sender, now: f64) -> Result<usize> {
     let rows = sqlx::query(
         "select r.notification_id, r.user_id, r.token, r.pushes, p.message, cast(strftime('%s', p.created_at) as integer) as at from crew_notification_recipients r \
-         join crew_notifications p on p.id = r.notification_id where r.confirmed_at is null and r.pushes < ? and p.created_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')",
+         join crew_notifications p on p.id = r.notification_id where r.confirmed_at is null and r.pushes >= 0 and r.pushes < ? and p.created_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')",
     )
     .bind(SCHEDULE_S.len() as i64)
     .bind(now - (SCHEDULE_S[SCHEDULE_S.len() - 1] + 60) as f64)

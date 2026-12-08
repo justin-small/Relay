@@ -310,7 +310,8 @@ impl Controller {
                 _ => Vec::new(),
             },
             Some(Value::Array(a)) => objects(&a),
-            _ => Vec::new(),
+            // Not JSON, or cut at [`LIMIT`]: saying "nothing" would show every device as gone.
+            _ => return Err(self.refused(status)),
         })
     }
 
@@ -344,7 +345,11 @@ impl Controller {
         for page in 0..pages {
             let body = json!({"timestampFrom": start_ms, "timestampTo": end_ms, "pageSize": size, "pageNumber": page});
             let (status, d) = self.query(&self.v2("traffic-flows"), &body).await?;
-            let Some(d) = d.filter(|d| status == 200 && d.is_object()) else { break };
+            // A console without flows refuses the path; an answer that cannot be read is not "no flows".
+            if status != 200 {
+                break;
+            }
+            let Some(d) = d.filter(Value::is_object) else { return Err(self.refused(status)) };
             out.extend(d["data"].as_array().into_iter().flatten().filter(|x| x.is_object()).cloned());
             if !truthy(&d["has_next"]) {
                 break;
@@ -368,6 +373,7 @@ impl Controller {
 
     fn refused(&self, status: u16) -> Fail {
         match status {
+            200 => Fail::problem("The controller's answer could not be read."),
             401 | 403 => Fail::problem("The controller refused the API key. Make a new one under Control Plane, Integrations, and paste it in the settings."),
             404 => Fail::problem("This does not look like a UniFi OS console (no Network application answered). Check the address."),
             _ => Fail::problem(format!("The controller answered with an error (HTTP {status}).")),

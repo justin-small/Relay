@@ -316,8 +316,8 @@ impl App {
                             host: Some(host.clone()),
                         });
                         crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
-                        let feed = Arc::clone(&tally);
-                        api.streams.provide(relay_show::tally::STREAM, Arc::new(move |q, _| Some(crate::tally::feed_for(Arc::clone(&feed), q))));
+                        let (feed, feed_stop) = (Arc::clone(&tally), shutdown.clone());
+                        api.streams.provide(relay_show::tally::STREAM, Arc::new(move |q, _| Some(crate::tally::feed_for(Arc::clone(&feed), q, feed_stop.clone()))));
                         // The panels' clock view (#222): the schedules, the panel's own thresholds and the speaker timer.
                         let (clock_scheds, clock_host, clock_show, clock_stop) = (Arc::clone(&api.scheduler), host.clone(), show_api.clone(), shutdown.clone());
                         api.streams.provide(
@@ -428,7 +428,7 @@ impl App {
             Err(e) => tracing::error!("accounts cannot be served: {e}"),
         }
         if !captions_stream {
-            routes = routes.merge(crate::tally::routes(tally, feed_alerts));
+            routes = routes.merge(crate::tally::routes(tally, feed_alerts, shutdown.clone()));
         }
         // The modules' own panel-only prefixes (`/paging`: a room page lists children's names).
         let panel_prefixes = registry.all_panel_prefixes().into_iter().fold(Vec::new(), |mut all, p| {

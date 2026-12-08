@@ -91,6 +91,9 @@ impl Default for Limits {
                 "/crew/api/resources/file",
                 "/api/admin/audio_mixers",
                 "/api/admin/ndi/tests",
+                // A panel image is about 2 MiB; the handlers keep their own, smaller caps.
+                "/api/admin/panels/firmware",
+                "/api/admin/panels/flash",
                 "/api/intercom",
                 "/api/admin/intercom",
             ]

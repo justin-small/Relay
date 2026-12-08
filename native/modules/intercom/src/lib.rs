@@ -381,7 +381,7 @@ impl Module for Intercom {
             // The connection log is kept `log_days` days, pruned now and daily.
             let (days, prune_pool) = (settings::log_days(&host.settings(KEY).unwrap_or(Value::Null)), (*pool).clone());
             let shutdown = host.shutdown.clone();
-            tokio::spawn(async move {
+            tasks.push(tokio::spawn(async move {
                 loop {
                     store::prune_events(&prune_pool, days).await.ok();
                     tokio::select! {
@@ -389,7 +389,7 @@ impl Module for Intercom {
                         () = shutdown.wait() => return,
                     }
                 }
-            });
+            }));
             Ok(())
         })
     }

@@ -1223,6 +1223,9 @@ async fn a_phone_subscribes_and_is_pushed_until_it_confirms() {
     let late = relay_module_crew::notifications::create(&r.pool, &json!("Late"), Some(1), &[2], t0 + 1000.0).await.unwrap();
     assert_eq!(push(t0 + 1000.0 + 181.0).await, 0, "three minutes on, nothing is owed (a restart in between still finds it, as in Python)");
     let _ = late;
+    // A count that makes no sense is passed over, not a panic in the pager.
+    sqlx::query("update crew_notification_recipients set pushes = -1 where notification_id = ?").bind(late).execute(&r.pool).await.unwrap();
+    assert_eq!(push(t0 + 1000.0).await, 0);
 
     // A phone the push service forgot is forgotten here.
     r.status.store(410, std::sync::atomic::Ordering::SeqCst);

@@ -270,20 +270,21 @@ impl Translator {
 
     async fn translate(&self, text: &str, targets: &[String]) {
         let started = Instant::now();
-        let mut jobs = Vec::new();
+        // A set, so that aborting the worker (`stop`) drops the calls in flight with it.
+        let mut jobs = tokio::task::JoinSet::new();
         for target in targets {
             let me = self.clone();
             let (text, target) = (text.to_owned(), target.clone());
-            jobs.push(tokio::spawn(async move { me.translate_one(&text, &target).await }));
+            jobs.spawn(async move { me.translate_one(&text, &target).await });
         }
         let mut errors = Vec::new();
         let mut dropped = 0;
-        for job in jobs {
-            match job.await {
+        while let Some(job) = jobs.join_next().await {
+            match job {
                 Ok(Outcome::Failed(e)) => errors.push(e),
                 Ok(Outcome::Dropped) => dropped += 1,
                 Ok(Outcome::Published) | Err(_) => {}
-                }
+            }
         }
         let connected = {
             let mut s = lock(&self.0.state);

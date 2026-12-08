@@ -35,7 +35,7 @@ pub fn follow_names(tally: Arc<Tally>, channels: Arc<ChannelList>, shutdown: Shu
 }
 
 /// The whole state now, again on each change, and again every few seconds so a screen's silence timer never fires.
-pub fn feed(tally: Arc<Tally>) -> Response {
+pub fn feed(tally: Arc<Tally>, shutdown: Shutdown) -> Response {
     event_stream(move |tx| async move {
         let (mut last, mut sent) = (None, tokio::time::Instant::now());
         loop {
@@ -51,6 +51,7 @@ pub fn feed(tally: Arc<Tally>) -> Response {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(250)) => {}
                 () = tx.closed() => break,
+                () = shutdown.wait() => break,
             }
         }
     })
@@ -73,7 +74,7 @@ pub fn camera_payload(tally: &Tally, n: i64) -> Value {
 }
 
 /// `/stream?stream=tally&camera=<n>`: that camera now, again on each change, and every few seconds.
-fn camera_feed(tally: Arc<Tally>, n: i64) -> Response {
+fn camera_feed(tally: Arc<Tally>, n: i64, shutdown: Shutdown) -> Response {
     event_stream(move |tx| async move {
         let (mut last, mut sent) = (None, tokio::time::Instant::now());
         loop {
@@ -88,16 +89,17 @@ fn camera_feed(tally: Arc<Tally>, n: i64) -> Response {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(100)) => {}
                 () = tx.closed() => break,
+                () = shutdown.wait() => break,
             }
         }
     })
 }
 
 /// The tally feed a query asks for: one camera with `camera=<n>`, else the whole state.
-pub fn feed_for(tally: Arc<Tally>, query: &Query) -> Response {
+pub fn feed_for(tally: Arc<Tally>, query: &Query, shutdown: Shutdown) -> Response {
     match query.get("camera").and_then(|c| c.parse().ok()).filter(|n| (1..=999).contains(n)) {
-        Some(n) => camera_feed(tally, n),
-        None => feed(tally),
+        Some(n) => camera_feed(tally, n, shutdown),
+        None => feed(tally, shutdown),
     }
 }
 
@@ -105,17 +107,18 @@ pub fn feed_for(tally: Arc<Tally>, query: &Query) -> Response {
 struct Feeds {
     tally: Arc<Tally>,
     alerts: Option<show::Api>,
+    shutdown: Shutdown,
 }
 
 /// `/stream` without the caption engine: the tally feed, and the alert feed when the alerts run.
-pub fn routes(tally: Arc<Tally>, alerts: Option<show::Api>) -> Router {
-    Router::new().route("/stream", get(stream)).with_state(Feeds { tally, alerts })
+pub fn routes(tally: Arc<Tally>, alerts: Option<show::Api>, shutdown: Shutdown) -> Router {
+    Router::new().route("/stream", get(stream)).with_state(Feeds { tally, alerts, shutdown })
 }
 
 async fn stream(State(feeds): State<Feeds>, req: Request) -> Response {
     let q = Query::parse(req.uri().query());
     match (q.get("stream"), &feeds.alerts) {
-        (Some(STREAM), _) => feed_for(Arc::clone(&feeds.tally), &q),
+        (Some(STREAM), _) => feed_for(Arc::clone(&feeds.tally), &q, feeds.shutdown.clone()),
         (Some("alert"), Some(api)) => show::sender_stream(api),
         _ => crate::serve::nothing_here(),
     }
