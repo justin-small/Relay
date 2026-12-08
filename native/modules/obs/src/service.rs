@@ -82,7 +82,7 @@ impl Service {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|cfg| Machine::new(self.host.clone(), cfg, pw.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("").to_owned(), self.timing.clone()))
+            .map(|cfg| Machine::new(self.host.clone(), cfg, pw.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or_default().to_owned(), self.timing.clone()))
             .collect();
         (*self.machines.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&made);
         for m in made {

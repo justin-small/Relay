@@ -20,7 +20,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 
 use crate::private;
 
@@ -99,9 +99,7 @@ pub fn is_sealed(value: &str) -> bool {
 }
 
 fn new_key() -> [u8; 32] {
-    let mut key = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut key);
-    key
+    rand::rngs::OsRng.gen()
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -244,8 +242,7 @@ impl SecretBox {
         let guard = self.load()?;
         let loaded = guard.as_ref().ok_or(Unavailable("no key"))?;
         let key = loaded.keys.get(&loaded.primary).ok_or(Unavailable("no key"))?;
-        let mut nonce = [0u8; 12];
-        rand::rngs::OsRng.fill_bytes(&mut nonce);
+        let nonce: [u8; 12] = rand::rngs::OsRng.gen();
         let data = Aes256Gcm::new(key.into())
             .encrypt(Nonce::from_slice(&nonce), Payload { msg: text.as_bytes(), aad: purpose.as_bytes() })
             .map_err(|_| Unavailable("sealing failed"))?;

@@ -382,7 +382,7 @@ impl Service {
 
     /// One held connection: `Ok` when it was live and then ended or the local user changed, `Err` when it never got going.
     async fn hold(&self, ctl: &Controller, s: &Value) -> Result<(), Fail> {
-        let (user, pass) = (s["username"].as_str().unwrap_or(""), s["password"].as_str().unwrap_or(""));
+        let (user, pass) = (s["username"].as_str().unwrap_or(""), s["password"].as_str().unwrap_or_default());
         let cookie = ctl.login(user, pass).await?;
         lock(&self.inner).cookie.clone_from(&cookie);
         let tls = ctl.connect().await?;

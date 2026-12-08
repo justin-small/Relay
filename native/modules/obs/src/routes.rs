@@ -123,7 +123,7 @@ pub async fn test_all(c: &Ctx) -> Value {
     let saved = passwords(&settings["passwords"]);
     let (mut ok, mut detail) = (true, Vec::new());
     for cfg in settings["machines"].as_array().into_iter().flatten() {
-        let password = saved.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("");
+        let password = saved.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or_default();
         let got = test_machine(&c.host, cfg, password).await;
         ok &= got["ok"] == json!(true);
         detail.push(got["detail"].as_str().unwrap_or("").to_owned());
@@ -201,7 +201,7 @@ async fn admin_test(State(c): State<Ctx>, req: Request) -> Response {
     let Some(m) = payload["machine"].as_str().and_then(|id| c.service.machine(id)) else { return Json(json!({"ok": false, "detail": "Save this OBS computer first."})).into_response() };
     let settings = c.service.settings();
     let cfg = settings["machines"].as_array().into_iter().flatten().find(|x| x["id"] == json!(m.id())).cloned().unwrap_or_else(|| json!({}));
-    let pw = passwords(&settings["passwords"]).get(m.id()).and_then(Value::as_str).unwrap_or("").to_owned();
+    let pw = passwords(&settings["passwords"]).get(m.id()).and_then(Value::as_str).unwrap_or_default().to_owned();
     Json(test_machine(&c.host, &cfg, &pw).await).into_response()
 }
 
