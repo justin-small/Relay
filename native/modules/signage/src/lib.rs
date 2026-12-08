@@ -249,8 +249,7 @@ async fn housekeeping(service: &Service) {
     let work = async {
         let rows = st.media_list().await?;
         let pairs: Vec<(String, String)> = rows.iter().map(|r| (r["sha256"].as_str().unwrap_or("").to_owned(), r["ext"].as_str().unwrap_or("").to_owned())).collect();
-        st.mirror_missing(&pairs);
-        st.prune_mirror(&pairs.iter().map(|p| p.0.clone()).collect::<Vec<_>>());
+        st.tidy_mirror(pairs).await;
         st.sweep_overrides().await?;
         st.takeover_sweep().await
     };

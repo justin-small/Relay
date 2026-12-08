@@ -8,10 +8,16 @@
 //!
 //! Off unless the operator turns it on. Lines arrive after the blocklist ran, so a blocked term never reaches the file. A recording
 //! failure never stops an event: it is logged, and the run closes.
+//!
+//! [`Recorder::append`] is called as captions are committed, so it only queues: a thread of the recorder's own writes each line. The
+//! other calls wait for that queue and the disk, and belong on a blocking thread.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
@@ -33,16 +39,67 @@ pub fn is_run_id(id: &str) -> bool {
     }
 }
 
+/// Lines that may wait for the disk. Speech makes a few a second at most, so a full queue is a disk that has stopped answering.
+const QUEUE_MAX: usize = 1024;
+
+enum Job {
+    Line { run: Arc<Run>, text: String },
+    /// Answered once everything queued before it is written.
+    Settle(SyncSender<()>),
+}
+
+struct Run {
+    file: File,
+    failed: AtomicBool,
+}
+
+fn write_lines(jobs: &Receiver<Job>) {
+    for job in jobs {
+        match job {
+            Job::Line { run, text } => {
+                if run.failed.load(Ordering::Acquire) {
+                    continue;
+                }
+                // One write straight to the file: the value of this file is that it survives the crash that loses everything else.
+                if let Err(e) = (&run.file).write_all(text.as_bytes()) {
+                    tracing::error!("Recording stopped, could not write line: {e}");
+                    run.failed.store(true, Ordering::Release);
+                }
+            }
+            Job::Settle(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+fn settle(queue: Option<&SyncSender<Job>>) {
+    let Some(queue) = queue else { return };
+    let (done, written) = sync_channel(1);
+    if queue.send(Job::Settle(done)).is_ok() {
+        let _ = written.recv();
+    }
+}
+
 pub struct Recorder {
     root: Option<PathBuf>,
     keep_runs: usize,
     run_id: Option<String>,
     dir: Option<PathBuf>,
-    file: Option<File>,
+    run: Option<Arc<Run>>,
+    queue: Option<SyncSender<Job>>,
     meta: Map<String, Value>,
     count: u64,
     now: fn() -> f64,
     zone: Zone,
+}
+
+/// The recordings on disk as they stood when this was taken, so that reading or deleting them holds no lock on the recorder.
+pub struct Library {
+    root: Option<PathBuf>,
+    /// The run being written and the lines in it so far.
+    live: Option<(String, u64)>,
+    queue: Option<SyncSender<Job>>,
 }
 
 impl Default for Recorder {
@@ -57,7 +114,7 @@ fn round3(x: f64) -> f64 {
 
 impl Recorder {
     pub fn new(now: fn() -> f64, zone: Zone) -> Self {
-        Self { root: None, keep_runs: 20, run_id: None, dir: None, file: None, meta: Map::new(), count: 0, now, zone }
+        Self { root: None, keep_runs: 20, run_id: None, dir: None, run: None, queue: None, meta: Map::new(), count: 0, now, zone }
     }
 
     pub fn configure(&mut self, root: &Path, keep_runs: i64) {
@@ -66,7 +123,16 @@ impl Recorder {
     }
 
     pub fn active(&self) -> bool {
-        self.file.is_some()
+        self.run.as_ref().is_some_and(|r| !r.failed.load(Ordering::Acquire))
+    }
+
+    fn writer(&mut self) -> std::io::Result<()> {
+        if self.queue.is_none() {
+            let (queue, jobs) = sync_channel(QUEUE_MAX);
+            std::thread::Builder::new().name("caption-recorder".to_owned()).spawn(move || write_lines(&jobs))?;
+            self.queue = Some(queue);
+        }
+        Ok(())
     }
 
     pub fn run_id(&self) -> Option<&str> {
@@ -93,14 +159,14 @@ impl Recorder {
             let file = OpenOptions::new().create(true).append(true).open(dir.join("lines.jsonl"))?;
             Ok((id, dir, file))
         })();
-        let (id, dir, file) = match opened {
+        let (id, dir, file) = match opened.and_then(|v| self.writer().map(|()| v)) {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!("Could not start recording: {e}");
                 return None;
             }
         };
-        self.file = Some(file);
+        self.run = Some(Arc::new(Run { file, failed: AtomicBool::new(false) }));
         self.run_id = Some(id.clone());
         self.dir = Some(dir.clone());
         self.count = 0;
@@ -116,23 +182,26 @@ impl Recorder {
         Some(id)
     }
 
-    /// Record one committed caption line. A write error is logged and closes the run: a full disk should cost the transcript, not the event.
+    /// Queue one committed caption line, without waiting. A write error is logged and closes the run: a full disk should cost the
+    /// transcript, not the event.
     pub fn append(&mut self, stream: &str, lang: &str, seq: u64, text: &str, t0: f64, t1: f64) {
-        let Some(file) = self.file.as_mut() else { return };
+        let (Some(run), Some(queue)) = (self.run.as_ref().filter(|r| !r.failed.load(Ordering::Acquire)), self.queue.as_ref()) else { return };
         let row = json!({"stream": stream, "lang": lang, "seq": seq, "t0": round3(t0), "t1": round3(t1), "text": text});
-        // Flushed per line: the value of this file is that it survives the crash that loses everything else.
-        let wrote = writeln!(file, "{row}").and_then(|()| file.flush());
-        if let Err(e) = wrote {
-            tracing::error!("Recording stopped, could not write line: {e}");
-            self.file = None;
-            return;
+        match queue.try_send(Job::Line { run: Arc::clone(run), text: format!("{row}\n") }) {
+            Ok(()) => self.count += 1,
+            Err(TrySendError::Full(_)) => tracing::error!("A caption line was not recorded: the disk is not keeping up"),
+            Err(TrySendError::Disconnected(_)) => tracing::error!("A caption line was not recorded: the writer has stopped"),
         }
-        self.count += 1;
     }
 
     /// Close the open run and stamp its end time. Returns the run id.
     pub fn finish_run(&mut self) -> Option<String> {
-        self.file.take()?;
+        let run = self.run.take()?;
+        settle(self.queue.as_ref());
+        if run.failed.load(Ordering::Acquire) {
+            return None;
+        }
+        drop(run);
         let id = self.run_id.clone();
         self.meta.insert("ended".into(), json!((self.now)()));
         self.meta.insert("lines".into(), json!(self.count));
@@ -149,6 +218,42 @@ impl Recorder {
         }
     }
 
+    pub fn library(&self) -> Library {
+        let live = self.run_id.clone().filter(|_| self.active()).map(|id| (id, self.count));
+        Library { root: self.root.clone(), live, queue: self.queue.clone() }
+    }
+
+    pub fn run_dir(&self, run_id: &str) -> Option<PathBuf> {
+        self.library().run_dir(run_id)
+    }
+
+    pub fn list_runs(&self) -> Vec<Value> {
+        self.library().list_runs()
+    }
+
+    pub fn list_run(&self, run_id: &str) -> Option<Value> {
+        self.library().list_run(run_id)
+    }
+
+    pub fn delete_run(&self, run_id: &str) -> bool {
+        self.library().delete_run(run_id)
+    }
+
+    /// Drop the oldest runs beyond `keep_runs`. Runs at start, so the cap holds before an event fills the disk.
+    fn prune(&self) {
+        let library = self.library();
+        let runs: Vec<String> = library.list_runs().iter().filter_map(|m| m.get("run_id").and_then(Value::as_str).map(str::to_owned)).collect();
+        for id in runs.into_iter().skip(self.keep_runs) {
+            if self.run_id.as_deref() == Some(id.as_str()) {
+                continue;
+            }
+            tracing::info!("Pruning old recording {id}");
+            library.delete_run(&id);
+        }
+    }
+}
+
+impl Library {
     /// The directory for `run_id`, or `None` if the id is not one we would have written.
     pub fn run_dir(&self, run_id: &str) -> Option<PathBuf> {
         let root = self.root.as_ref()?;
@@ -161,6 +266,7 @@ impl Recorder {
 
     /// Every recorded run, newest first, with the live one marked.
     pub fn list_runs(&self) -> Vec<Value> {
+        settle(self.queue.as_ref());
         let Some(root) = self.root.as_ref().filter(|r| r.is_dir()) else { return Vec::new() };
         let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
         let mut out = Vec::new();
@@ -171,9 +277,9 @@ impl Recorder {
                 continue;
             }
             let Some(mut meta) = read_meta(&d, &name) else { continue };
-            if self.active() && self.run_id.as_deref() == Some(name.as_str()) {
+            if let Some((_, count)) = self.live.as_ref().filter(|(id, _)| *id == name) {
                 // The open run's meta.json still says lines: 0, as it is stamped at stop: report what has been written so far.
-                meta.insert("lines".into(), json!(self.count));
+                meta.insert("lines".into(), json!(count));
                 meta.insert("recording".into(), json!(true));
                 meta.insert("interrupted".into(), json!(false));
             }
@@ -191,23 +297,11 @@ impl Recorder {
     /// Delete a finished run. The run being written is refused.
     pub fn delete_run(&self, run_id: &str) -> bool {
         let Some(d) = self.run_dir(run_id) else { return false };
-        if self.active() && self.run_id.as_deref() == Some(run_id) {
+        if self.live.as_ref().is_some_and(|(id, _)| id == run_id) {
             return false;
         }
         let _ = fs::remove_dir_all(&d);
         !d.exists()
-    }
-
-    /// Drop the oldest runs beyond `keep_runs`. Runs at start, so the cap holds before an event fills the disk.
-    fn prune(&self) {
-        let runs: Vec<String> = self.list_runs().iter().filter_map(|m| m.get("run_id").and_then(Value::as_str).map(str::to_owned)).collect();
-        for id in runs.into_iter().skip(self.keep_runs) {
-            if self.run_id.as_deref() == Some(id.as_str()) {
-                continue;
-            }
-            tracing::info!("Pruning old recording {id}");
-            self.delete_run(&id);
-        }
     }
 }
 

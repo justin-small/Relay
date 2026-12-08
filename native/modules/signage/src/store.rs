@@ -209,12 +209,20 @@ impl Store {
         self.host.viewer_port()
     }
 
-    pub fn media_file(&self, name: &str) -> Option<std::path::PathBuf> {
-        self.media.file_path(name)
+    /// Run disk work on a blocking thread; the default answer if it could not finish.
+    async fn on_disk<T: Default + Send + 'static>(&self, work: impl FnOnce(&media::Media) -> T + Send + 'static) -> T {
+        let media = self.media.clone();
+        tokio::task::spawn_blocking(move || work(&media)).await.unwrap_or_default()
     }
 
-    pub fn thumb_file(&self, sha: &str) -> Option<std::path::PathBuf> {
-        self.media.thumb_path(sha)
+    pub async fn media_file(&self, name: &str) -> Option<std::path::PathBuf> {
+        let name = name.to_owned();
+        self.on_disk(move |m| m.file_path(&name)).await
+    }
+
+    pub async fn thumb_file(&self, sha: &str) -> Option<std::path::PathBuf> {
+        let sha = sha.to_owned();
+        self.on_disk(move |m| m.thumb_path(&sha)).await
     }
 
     pub async fn receive_media(&self, body: axum::body::Body) -> std::result::Result<(String, String, u64), media::Refused> {
@@ -222,16 +230,17 @@ impl Store {
     }
 
     /// (bytes free, bytes the library uses).
-    pub fn disk_use(&self) -> (u64, i64) {
-        self.media.disk()
+    pub async fn disk_use(&self) -> (u64, i64) {
+        self.on_disk(media::Media::disk).await
     }
 
-    pub fn mirror_missing(&self, rows: &[(String, String)]) {
-        self.media.mirror_missing(rows);
-    }
-
-    pub fn prune_mirror(&self, current: &[String]) -> usize {
-        self.media.prune_mirror(current)
+    /// Copy into the backups folder what it lacks, then prune what nothing names. `rows` are `(sha, ext)`.
+    pub async fn tidy_mirror(&self, rows: Vec<(String, String)>) {
+        self.on_disk(move |m| {
+            m.mirror_missing(&rows);
+            m.prune_mirror(&rows.into_iter().map(|r| r.0).collect::<Vec<_>>());
+        })
+        .await;
     }
 
     pub fn live_version(&self) -> u64 {
@@ -304,7 +313,7 @@ impl Store {
     pub async fn media_add(&self, name: &str, sha: &str, ext: &str, size: i64, width: i64, height: i64, duration_s: f64) -> Result<Value> {
         let Some((kind, mime)) = media::type_of(ext) else { return invalid("That file is not an image or video signage can play.") };
         let mid = crate::rand_hex(8);
-        let thumb = self.media.thumb_path(sha).is_some();
+        let thumb = self.thumb_file(sha).await.is_some();
         sqlx::query("insert into signage_media (id, name, kind, mime, ext, size, sha256, width, height, duration_s, has_thumb, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(&mid)
             .bind(clean_name(&json!(name), "file")?)
@@ -336,7 +345,11 @@ impl Store {
     pub async fn media_thumb(&self, mid: &str, data: &[u8]) -> Result<()> {
         let Some(row) = self.media_get(mid).await? else { return gone("That file is not in the library.") };
         let sha = row["sha256"].as_str().unwrap_or("").to_owned();
-        self.media.save_thumb(&sha, data)?;
+        let (media, named, data) = (self.media.clone(), sha.clone(), data.to_vec());
+        match tokio::task::spawn_blocking(move || media.save_thumb(&named, &data)).await {
+            Ok(saved) => saved?,
+            Err(_) => return Err(Error::Invalid("The thumbnail could not be saved.".to_owned(), 500)),
+        }
         sqlx::query("update signage_media set has_thumb = 1 where sha256 = ?").bind(&sha).execute(&self.pool).await?;
         Ok(())
     }
@@ -356,7 +369,8 @@ impl Store {
         sqlx::query("delete from signage_media where id = ?").bind(mid).execute(&self.pool).await?;
         let sha = row["sha256"].as_str().unwrap_or("");
         let still: Vec<String> = sqlx::query_scalar("select sha256 from signage_media where sha256 = ?").bind(sha).fetch_all(&self.pool).await?;
-        self.media.remove_if_unused(sha, row["ext"].as_str().unwrap_or(""), &still);
+        let (named, ext) = (sha.to_owned(), row["ext"].as_str().unwrap_or("").to_owned());
+        self.on_disk(move |m| m.remove_if_unused(&named, &ext, &still)).await;
         self.live.bump();
         Ok(())
     }

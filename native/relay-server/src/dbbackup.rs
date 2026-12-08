@@ -79,27 +79,45 @@ fn encrypted(bytes: &[u8], target: &Path, settings: &Settings, passphrase_key: &
     write_file(target, &sibling(target, "tmp"), &blob).map_err(|e| e.to_string())
 }
 
+/// Run the file and encryption work of a backup or a restore on a blocking thread.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| Err(format!("Could not finish the file work: {e}")))
+}
+
 /// Take a backup now. The error is for the log.
-pub async fn take(pool: &SqlitePool, settings: &Settings, dir: &Path) -> Result<PathBuf, String> {
-    let passphrase_key = settings.get().map_err(|e| e.to_string())?["backup_key"].as_str().unwrap_or("").to_owned();
-    private::make_private_dir(dir).map_err(|e| e.to_string())?;
-    let target = dir.join(format!("relay-{}.db.enc", stamp(&relay_auth::now())));
-    // The copy's name does not match a backup's, so a half-written one is never listed or restored.
-    let plain = sibling(&target, "plain.tmp");
-    let _ = std::fs::remove_file(&plain);
-    let copied = async {
+pub async fn take(pool: &SqlitePool, settings: &Arc<Settings>, dir: &Path) -> Result<PathBuf, String> {
+    let (held, folder) = (Arc::clone(settings), dir.to_owned());
+    let (passphrase_key, target, plain) = blocking(move || {
+        let passphrase_key = held.get().map_err(|e| e.to_string())?["backup_key"].as_str().unwrap_or("").to_owned();
+        private::make_private_dir(&folder).map_err(|e| e.to_string())?;
+        let target = folder.join(format!("relay-{}.db.enc", stamp(&relay_auth::now())));
+        // The copy's name does not match a backup's, so a half-written one is never listed or restored.
+        let plain = sibling(&target, "plain.tmp");
+        let _ = std::fs::remove_file(&plain);
         write_file(&plain, &sibling(&plain, "new"), b"").map_err(|e| e.to_string())?;
-        let into = plain.to_str().ok_or("the backup folder's path is not text")?.to_owned();
-        sqlx::query("vacuum into ?").bind(into).execute(pool).await.map_err(|e| e.to_string())?;
-        std::fs::read(&plain).map_err(|e| e.to_string())
-    }
-    .await;
-    let _ = std::fs::remove_file(&plain);
-    encrypted(&copied?, &target, settings, &passphrase_key)?;
+        Ok((passphrase_key, target, plain))
+    })
+    .await?;
+    let copied = match plain.to_str() {
+        Some(into) => sqlx::query("vacuum into ?").bind(into.to_owned()).execute(pool).await.map(drop).map_err(|e| e.to_string()),
+        None => Err("the backup folder's path is not text".to_owned()),
+    };
+    let (held, folder) = (Arc::clone(settings), dir.to_owned());
+    blocking(move || {
+        let bytes = copied.and_then(|()| std::fs::read(&plain).map_err(|e| e.to_string()));
+        let _ = std::fs::remove_file(&plain);
+        keep(&bytes?, target, &folder, &held, &passphrase_key)
+    })
+    .await
+}
+
+/// Write the new backup, then tidy the older ones.
+fn keep(copy: &[u8], target: PathBuf, dir: &Path, settings: &Settings, passphrase_key: &str) -> Result<PathBuf, String> {
+    encrypted(copy, &target, settings, passphrase_key)?;
     // Plain copies an older version left are encrypted in place, so none stays readable without the key.
     for old in list(dir).into_iter().filter(|p| p.extension().is_some_and(|e| e == "db")) {
         let to = PathBuf::from(format!("{}.enc", old.display()));
-        match std::fs::read(&old).map_err(|e| e.to_string()).and_then(|b| encrypted(&b, &to, settings, &passphrase_key)) {
+        match std::fs::read(&old).map_err(|e| e.to_string()).and_then(|b| encrypted(&b, &to, settings, passphrase_key)) {
             Ok(()) => {
                 let _ = std::fs::remove_file(&old);
             }
@@ -127,7 +145,8 @@ pub async fn run(auth: relay_auth::Auth, settings: Arc<Settings>, dir: PathBuf, 
         if auth.prune_audit().await.is_err() {
             tracing::warn!("the audit log was not pruned");
         }
-        if due(&dir) {
+        let looked = dir.clone();
+        if blocking(move || Ok(due(&looked))).await.unwrap_or(false) {
             match take(auth.pool(), &settings, &dir).await {
                 Ok(path) => tracing::info!("database backup written: {}", path.display()),
                 Err(e) => tracing::warn!("database backup failed: {e}"),
@@ -146,20 +165,35 @@ async fn sound(path: &Path) -> bool {
 
 /// Write the database inside `file` to `dest`. The database already there is kept beside it as `.before-restore`, whose
 /// path is returned. A plain backup is copied as it is. The error is a sentence for the person at the keyboard.
-pub async fn restore(file: &Path, dest: &Path, passphrase: &str, settings: &Settings) -> Result<Option<PathBuf>, String> {
-    let blob = std::fs::read(file).map_err(|e| format!("Could not restore: {e}"))?;
+pub async fn restore(file: &Path, dest: &Path, passphrase: &str, settings: &Arc<Settings>) -> Result<Option<PathBuf>, String> {
+    let tmp = sibling(dest, "restore.tmp");
+    let (held, from, to, passphrase) = (Arc::clone(settings), file.to_owned(), tmp.clone(), passphrase.to_owned());
+    blocking(move || unpack(&from, &to, &passphrase, &held)).await?;
+    let ok = sound(&tmp).await;
+    let dest = dest.to_owned();
+    blocking(move || put_in_place(&tmp, &dest, ok)).await
+}
+
+fn failed(e: std::io::Error) -> String {
+    format!("Could not restore: {e}")
+}
+
+/// Write the database inside the backup `file` to `tmp`.
+fn unpack(file: &Path, tmp: &Path, passphrase: &str, settings: &Settings) -> Result<(), String> {
+    let blob = std::fs::read(file).map_err(failed)?;
     let plain = if backup::is_encrypted(&blob) { backup::decrypt(&blob, passphrase, settings.secretbox())? } else { blob };
     if !plain.starts_with(b"SQLite format 3\0") {
         return Err("The backup does not hold a Relay database.".into());
     }
-    let name = dest.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
-    let tmp = sibling(dest, "restore.tmp");
-    let failed = |e: std::io::Error| format!("Could not restore: {e}");
-    write_file(&tmp, &sibling(&tmp, "new"), &plain).map_err(failed)?;
-    if !sound(&tmp).await {
-        let _ = std::fs::remove_file(&tmp);
+    write_file(tmp, &sibling(tmp, "new"), &plain).map_err(failed)
+}
+
+fn put_in_place(tmp: &Path, dest: &Path, sound: bool) -> Result<Option<PathBuf>, String> {
+    if !sound {
+        let _ = std::fs::remove_file(tmp);
         return Err("The database inside the backup is damaged.".into());
     }
+    let name = dest.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
     let mut kept = None;
     if dest.exists() {
         let to = dest.with_file_name(format!("{name}.before-restore"));
@@ -169,6 +203,6 @@ pub async fn restore(file: &Path, dest: &Path, passphrase: &str, settings: &Sett
     for side in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(dest.with_file_name(format!("{name}{side}")));
     }
-    std::fs::rename(&tmp, dest).map_err(failed)?;
+    std::fs::rename(tmp, dest).map_err(failed)?;
     Ok(kept)
 }

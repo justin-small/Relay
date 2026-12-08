@@ -82,7 +82,7 @@ impl Rooms {
 
     /// The API key pair (made on first use).
     pub fn keys(&self) -> Result<(String, String), RoomError> {
-        livekit::keys_in(&self.folder, self.secrets.as_deref()).ok_or(RoomError("LiveKit did not answer."))
+        livekit::cached_keys(&self.folder, self.secrets.as_deref()).ok_or(RoomError("LiveKit did not answer."))
     }
 
     async fn call(&self, method: &str, body: Value) -> Result<Value, RoomError> {

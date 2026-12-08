@@ -385,7 +385,10 @@ impl Supervisor {
         }
         self.set(State::Starting, "Starting LiveKit.");
         let secrets = self.host.using::<relay_core::caps::SecretsCap>(relay_core::caps::SECRETS);
-        let Some((key, secret)) = livekit::keys_in(&self.folder, secrets.as_ref().map(|c| c.0.as_ref())) else {
+        // The first read of the key file, off the async workers; every later caller gets the remembered pair.
+        let folder = self.folder.clone();
+        let read = tokio::task::spawn_blocking(move || livekit::cached_keys(&folder, secrets.as_ref().map(|c| c.0.as_ref()))).await;
+        let Some((key, secret)) = read.ok().flatten() else {
             self.set(State::Error, "LiveKit's key could not be saved.");
             return None;
         };

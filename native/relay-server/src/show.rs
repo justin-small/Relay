@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -327,20 +327,16 @@ async fn panel_update_report(State(api): State<Api>, Path(pid): Path<String>, re
     Json(json!({"ok": true})).into_response()
 }
 
-async fn panel_firmware_image(State(api): State<Api>, Path((board, name)): Path<(String, String)>) -> Response {
+async fn panel_firmware_image(State(api): State<Api>, Path((board, name)): Path<(String, String)>, asked: HeaderMap) -> Response {
     let version = name.strip_suffix(".bin").unwrap_or("");
     let path = (firmware::parse_version(version).is_some() && firmware::board(&board).is_some()).then(|| api.fw.image_path_for(version, &board)).flatten();
-    match path.and_then(|p| std::fs::read(p).ok()) {
-        Some(bytes) => file_response(bytes),
-        None => detail(404, "no such firmware"),
-    }
+    firmware_response(path, &asked).await.unwrap_or_else(|| detail(404, "no such firmware"))
 }
 
-fn file_response(bytes: Vec<u8>) -> Response {
-    let mut resp = Response::new(Body::from(bytes));
-    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+async fn firmware_response(path: Option<std::path::PathBuf>, asked: &HeaderMap) -> Option<Response> {
+    let mut resp = relay_core::files::serve(&path?, asked, "application/octet-stream").await?;
     resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
+    Some(resp)
 }
 
 // ------------------------------------------------------------------------------------------------------------------ alerts (public)
@@ -537,8 +533,10 @@ async fn admin_alerts_save(State(api): State<Api>, conn: Ext, req: Request) -> R
         Ok(p) => p,
         Err(r) => return r,
     };
-    match api.alerts.save(&payload) {
-        Ok(_) => {
+    let alerts = std::sync::Arc::clone(&api.alerts);
+    let saved = tokio::task::spawn_blocking(move || alerts.save(&payload).map(drop)).await;
+    match saved.unwrap_or_else(|_| Err("The alert setup could not be saved.".to_owned())) {
+        Ok(()) => {
             api.acc.record(&who, "alerts.change", "Changed the alert setup", "", None).await;
             Json(alerts_frame(&api)).into_response()
         }
@@ -795,10 +793,7 @@ async fn admin_flash_file(State(api): State<Api>, Path(name): Path<String>, conn
         resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return resp;
     }
-    match api.fw.path(board, Kind::Flash).and_then(|p| std::fs::read(p).ok()) {
-        Some(bytes) => file_response(bytes),
-        None => detail(404, "no such image"),
-    }
+    firmware_response(api.fw.path(board, Kind::Flash), req.headers()).await.unwrap_or_else(|| detail(404, "no such image"))
 }
 
 async fn admin_panel_update(State(api): State<Api>, Path(pid): Path<String>, conn: Ext, req: Request) -> Response {

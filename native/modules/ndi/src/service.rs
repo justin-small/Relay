@@ -297,7 +297,7 @@ impl Service {
         Ok(())
     }
 
-    pub async fn stop(&self) {
+    pub async fn stop(self: &Arc<Self>) {
         self.running.store(false, Ordering::SeqCst);
         let task = self.task.lock().ok().and_then(|mut t| t.take());
         if let Some(t) = task {
@@ -311,17 +311,16 @@ impl Service {
             t.abort();
             let _ = t.await;
         }
-        let (viewers, pool) = (&self.viewers, Arc::clone(&self.pool));
-        let watch_pool = Arc::clone(&self.pool);
-        let _ = &watch_pool;
         self.pages.close().await;
-        self.tests.close();
-        self.watch.stop();
-        self.close_analyses();
-        self.multiviews.close_all();
-        viewers.close_all();
+        // Each of these joins threads, which can take seconds.
+        let me = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
-            pool.close_all();
+            me.tests.close();
+            me.watch.stop();
+            me.close_analyses();
+            me.multiviews.close_all();
+            me.viewers.close_all();
+            me.pool.close_all();
             relay_ndi::find::close();
         })
         .await;

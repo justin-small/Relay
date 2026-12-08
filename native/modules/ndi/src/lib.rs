@@ -168,7 +168,9 @@ impl Module for Ndi {
                 definitions: Box::new(move || defs.upgrade().map_or_default(|s| widgets::definitions(&s.sources()))),
                 data: Box::new(move |items: &[Value]| data.upgrade().map_or(Value::Null, |s| s.board_data(items))),
             }));
-            let started = service.start();
+            // On a blocking thread: it writes the SDK's config file and loads the NDI library.
+            let starting = Arc::clone(&service);
+            let started = tokio::task::spawn_blocking(move || starting.start()).await.unwrap_or_else(|_| Err(AppError::new(relay_core::error::ErrorCode::Unavailable).because("NDI did not start")));
             if let Ok(mut s) = self.slot.lock() {
                 *s = Some(Arc::clone(&service));
             }

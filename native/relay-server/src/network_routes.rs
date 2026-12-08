@@ -153,7 +153,7 @@ impl Ctx {
 
     /// Write down the connectors and channels every running module reports, and this computer's ports.
     pub async fn sync_gear(&self) {
-        if let Err(e) = self.remember_ports(&netinfo::interfaces()).await {
+        if let Err(e) = self.remember_ports(&netinfo::listed().await).await {
             tracing::warn!("this computer's network ports were not recorded: {e:?}");
         }
         for module in self.n.modules.ids() {
@@ -216,7 +216,7 @@ impl Ctx {
             }
         }
         let now = epoch();
-        let ports = netinfo::interfaces();
+        let ports = netinfo::listed().await;
         let real: Vec<&Port> = ports.iter().filter(|p| !p.virtual_ && !p.ipv4.is_empty()).collect();
         let known = speeds().await;
         let relay_ports: Vec<Value> = real.iter().map(|p| port_json(p, &known)).collect();
@@ -638,7 +638,7 @@ impl Ctx {
     async fn overview(&self) -> Value {
         let network = self.network_cfg();
         let routes = network["routes"].as_object().cloned().unwrap_or_default();
-        let ports = netinfo::interfaces();
+        let ports = netinfo::listed().await;
         let on: Vec<Class> = self.classes().into_iter().filter(|c| c.owner.is_none_or(|o| self.n.modules.enabled(o))).collect();
         let stored: Vec<gear::Port> = match self.relay_gear().await {
             Ok(gid) => {
@@ -748,7 +748,7 @@ impl Ctx {
         let network = self.network_cfg();
         let mut routes = network["routes"].as_object().cloned().unwrap_or_default();
         let mut policies = network["policy"].as_object().cloned().unwrap_or_default();
-        let ports = netinfo::interfaces();
+        let ports = netinfo::listed().await;
         match port.filter(|p| !p.is_empty()) {
             Some(p) => {
                 routes.insert(class.to_owned(), self.chosen(p, &ports).await?);
@@ -796,7 +796,7 @@ impl Ctx {
             None => None,
         };
         let Some(row) = row.filter(|r| r.gear_id == gid) else { return Err(said(409, "Relay does not know that network port.")) };
-        if netinfo::interfaces().iter().any(|p| p.id == row.key) {
+        if netinfo::listed().await.iter().any(|p| p.id == row.key) {
             return Err(said(409, "That network port is connected; only one that is gone can be forgotten."));
         }
         if self.network_cfg()["routes"].as_object().into_iter().flatten().any(|(_, r)| netroute::route_key(r).as_deref() == Some(row.key.as_str())) {
@@ -1150,7 +1150,7 @@ async fn route_change(State(ctx): St, Path(class): Path<String>, conn: Peer, her
         Ok(done) => done,
         Err(refused) => return refused,
     };
-    let ports = netinfo::interfaces();
+    let ports = netinfo::listed().await;
     let place = match ports.iter().find(|p| Some(&p.id) == r.port_id.as_ref()) {
         Some(p) if !p.friendly_name.is_empty() => p.friendly_name.clone(),
         Some(p) => p.name.clone(),
@@ -1167,7 +1167,7 @@ async fn route_test(State(ctx): St, Path(class): Path<String>, conn: Peer, req: 
         return r;
     }
     let Some(found) = ctx.classes().into_iter().find(|c| c.id == class) else { return detail(404, "no such traffic") };
-    let ports = netinfo::interfaces();
+    let ports = netinfo::listed().await;
     let r = ctx.resolve(&found, &ctx.network_cfg(), &ports);
     let mut out = crate::netsock::probe(ctx.n.host.net(), &r, &ports).await;
     if let Some(owner) = found.owner {

@@ -47,7 +47,7 @@ impl RoutedNet {
 
     fn resolve(&self, class: &str) -> (Resolved, Option<Port>) {
         let network = self.config.get("network").unwrap_or(Value::Null);
-        let ports = netinfo::interfaces();
+        let ports = netinfo::recent();
         let (label, policy) = match self.classes.get().and_then(|c| c.get(class)) {
             Some((l, p)) => (l.clone(), *p),
             None => match netroute::core_classes().get(class) {
@@ -56,7 +56,7 @@ impl RoutedNet {
             },
         };
         let r = netroute::resolve(class, &label, policy, &network, &ports);
-        let port = r.port_id.as_ref().and_then(|id| ports.into_iter().find(|p| &p.id == id));
+        let port = r.port_id.as_ref().and_then(|id| ports.iter().find(|p| &p.id == id).cloned());
         (r, port)
     }
 }
@@ -170,7 +170,7 @@ impl Router for RoutedNet {
     }
 
     fn lan_address(&self) -> Option<IpAddr> {
-        netinfo::lan_ips(&netinfo::interfaces()).first()?.parse().ok()
+        netinfo::lan_ips(&netinfo::recent()).first()?.parse().ok()
     }
 
     fn problem(&self, class: &str) -> String {

@@ -215,6 +215,7 @@ impl Module for PlanningCenter {
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(p) = self.parts.get() else { return Ok(()) };
+            p.memory.load().await;
             // What core and other modules ask for by name (#523), offered only while the module is on.
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
             // The time left of what is LIVE, for the panels' speaker timer (#222).

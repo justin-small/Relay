@@ -198,6 +198,41 @@ async fn upload(r: &Rig, name: &str, bytes: Vec<u8>) -> Value {
     serde_json::from_slice(&b).unwrap()
 }
 
+#[tokio::test]
+async fn a_video_can_be_read_in_parts_so_a_player_can_seek() {
+    let r = rig().await;
+    let file = jpeg(7);
+    let name = format!("{}.jpg", upload(&r, "Seek.jpg", file.clone()).await["sha256"].as_str().unwrap());
+    let ask = |range: Option<&'static str>| {
+        let mut req = Request::builder().uri(format!("/signage/_/media/{name}"));
+        if let Some(range) = range {
+            req = req.header(header::RANGE, range);
+        }
+        let router = r.router.clone();
+        async move {
+            let (parts, body) = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+            (parts.status, body.collect().await.unwrap().to_bytes().to_vec(), parts.headers)
+        }
+    };
+    let said = |h: &axum::http::HeaderMap, k: header::HeaderName| h.get(k).map_or_default(|v| v.to_str().unwrap().to_owned());
+
+    let (s, body, h) = ask(None).await;
+    assert_eq!((s, body == file), (StatusCode::OK, true));
+    assert_eq!((said(&h, header::ACCEPT_RANGES), said(&h, header::CONTENT_LENGTH), said(&h, header::CONTENT_TYPE)), ("bytes".to_owned(), file.len().to_string(), "image/jpeg".to_owned()));
+
+    let (s, body, h) = ask(Some("bytes=4-9")).await;
+    assert_eq!((s, body.as_slice()), (StatusCode::PARTIAL_CONTENT, &file[4..10]));
+    assert_eq!((said(&h, header::CONTENT_RANGE), said(&h, header::CONTENT_LENGTH)), (format!("bytes 4-9/{}", file.len()), "6".to_owned()));
+    assert_eq!(said(&h, header::CACHE_CONTROL), "public, max-age=31536000, immutable");
+
+    let (s, body, _) = ask(Some("bytes=-3")).await;
+    assert_eq!((s, body.as_slice()), (StatusCode::PARTIAL_CONTENT, &file[file.len() - 3..]));
+
+    let (s, _, h) = ask(Some("bytes=9000-")).await;
+    assert_eq!((s, said(&h, header::CONTENT_RANGE)), (StatusCode::RANGE_NOT_SATISFIABLE, format!("bytes */{}", file.len())));
+    assert_eq!(said(&h, header::CACHE_CONTROL), "", "a refusal is not kept for a year");
+}
+
 fn epoch_of(y: i64, m: i64, d: i64, hh: i64, mm: i64) -> i64 {
     Date::new(y, m, d).days() * 86400 + hh * 3600 + mm * 60
 }

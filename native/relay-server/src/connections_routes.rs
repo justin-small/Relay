@@ -406,7 +406,7 @@ async fn list(State(ctx): St, conn: Ext, req: Request) -> Response {
     }).collect();
     let mut traffic = ctx.classes();
     traffic.sort_unstable();
-    Json(json!({"connections": rows, "serial_ports": serial::list_ports(), "kinds": KINDS, "traffic": traffic})).into_response()
+    Json(json!({"connections": rows, "serial_ports": serial::list_ports().await, "kinds": KINDS, "traffic": traffic})).into_response()
 }
 
 async fn add(State(ctx): St, conn: Ext, req: Request) -> Response {

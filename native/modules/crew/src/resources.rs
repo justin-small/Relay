@@ -262,7 +262,8 @@ pub async fn add_file(pool: &SqlitePool, user_id: i64, title: &str, position: (S
         tracing::warn!("crew: could not keep an upload: {e}");
         Invalid::with(500, "Relay could not keep that file.")
     };
-    private_dir(base).map_err(io)?;
+    let dir = base.to_owned();
+    tokio::task::spawn_blocking(move || private_dir(&dir)).await.map_err(|e| io(e.into()))?.map_err(io)?;
     let token: String = sqlx::query_scalar("select lower(hex(randomblob(16)))").fetch_one(pool).await?;
     let tmp = base.join(format!(".upload-{token}"));
     let outcome = receive(&tmp, body).await;
@@ -273,7 +274,9 @@ pub async fn add_file(pool: &SqlitePool, user_id: i64, title: &str, position: (S
             return Err(e);
         }
     };
-    let ext = if size == 0 { None } else { classify(&head, || std::fs::read(&tmp).ok()) };
+    // Off the async workers: an Office file is read whole to list what is inside it.
+    let written = tmp.clone();
+    let ext = if size == 0 { None } else { tokio::task::spawn_blocking(move || classify(&head, || std::fs::read(&written).ok())).await.map_err(|e| io(e.into()))? };
     let Some(ext) = ext else {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(Invalid::with(415, NOT_ALLOWED));
