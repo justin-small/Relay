@@ -14,7 +14,7 @@ use bytes::Bytes;
 use relay_ndi::recv::Video;
 use tokio::sync::watch;
 
-use crate::pool::{Lease, Pool};
+use crate::pool::{Lease, Picture, Pool};
 use crate::sync::Mutex;
 
 pub const BOUNDARY: &str = "relayndiframe";
@@ -79,19 +79,21 @@ impl Feed {
         Arc::new(Feed { source: source.to_owned(), viewers: AtomicI64::new(1), tx: watch::channel((0, Bytes::new())).0, last: Mutex::new(None), failed: AtomicBool::new(false), lease: Mutex::new(None) })
     }
 
+    /// Whether a picture arriving now would be encoded: a browser is waiting and `view_fps` allows another.
+    pub(crate) fn due(&self, limits: Limits) -> bool {
+        self.viewers.load(Ordering::SeqCst) > 0
+            && self.tx.receiver_count() > 0
+            && self.last.lock().is_ok_and(|l| l.is_none_or(|l| l.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(limits.fps))))
+    }
+
     /// A picture from the receiver's thread: encode it if a browser is waiting and `view_fps` allows, and publish it.
     /// A stream whose browser has stopped reading is not polled, so nobody waits and nothing is converted (issue 781).
     pub fn on_frame(&self, v: &Video, limits: Limits) {
-        let now = Instant::now();
-        if self.viewers.load(Ordering::SeqCst) <= 0 || self.tx.receiver_count() == 0 {
+        if v.data.is_empty() || !self.due(limits) {
             return;
         }
-        {
-            let Ok(mut last) = self.last.lock() else { return };
-            if last.is_some_and(|l| now.duration_since(l) < Duration::from_secs_f64(1.0 / f64::from(limits.fps))) {
-                return;
-            }
-            *last = Some(now);
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some(Instant::now());
         }
         match relay_ndi::picture::jpeg(&v.data, v.width as usize, v.height as usize, v.fourcc, limits.width as usize, limits.quality) {
             Some(jpeg) => self.publish(jpeg),
@@ -190,7 +192,9 @@ impl Viewers {
         }
         let feed = Feed::new(source);
         let (f2, settings) = (Arc::clone(&feed), Arc::clone(&self.settings));
-        let lease = self.pool.acquire(source, limits.low, Arc::new(move |v| f2.on_frame(v, settings())), None)?;
+        let (f3, s3) = (Arc::clone(&feed), Arc::clone(&settings));
+        let picture = Picture { due: Arc::new(move || f3.due(s3())), on: Arc::new(move |v| f2.on_frame(v, settings())) };
+        let lease = self.pool.acquire(source, limits.low, Some(picture), None)?;
         if !feed.hold(lease) {
             return None;
         }
