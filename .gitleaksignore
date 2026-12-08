@@ -21,3 +21,8 @@ f21efbd7328c7360914e30a3f0dcb6a38544b988:native/relay-config/tests/config.rs:gen
 # The public sample Sec-WebSocket-Key from RFC 6455, in the cross-site websocket tests: not a credential.
 cfebae7e51cf9632b6d7bfcb00e0eac9cc71238e:tests/test_rust_hardening.py:generic-api-key:257
 cfebae7e51cf9632b6d7bfcb00e0eac9cc71238e:native/relay-server/tests/hardening.rs:generic-api-key:351
+
+# A panel board's name ("guition-jc8012p4a1c") in a field called `key`, in the flasher's tests: not a credential.
+# The squashed commit on main, and the same line on the branch it came from.
+ee55b62f8f554c819df3339e3b2e727c89675a4c:tests/js/flash_steps.test.mjs:generic-api-key:85
+3236d21b41975ed65ae5d470981136c0f9f3e2a2:tests/js/flash_steps.test.mjs:generic-api-key:85
