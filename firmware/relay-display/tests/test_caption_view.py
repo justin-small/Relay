@@ -29,6 +29,9 @@ VIEW = re.compile(r"view: (following live|paused), (\d+) lines, (-?\d+) px below
 # The button's place in logical coordinates (`layout.py`).
 from layout import DOT_Y, JUMP_H, JUMP_X, JUMP_Y  # noqa: E402
 
+# How long the finger rests before it lifts when the list is not to be thrown on (`drag`).
+STILL = 4.0
+
 
 @dataclass
 class View:
@@ -114,9 +117,12 @@ def tap(board: Board, x: int, y: int) -> None:
     board.uart.wait_for_after(mark, r"pointer up at", timeout=30)
 
 
-def drag(board: Board, x: int, y0: int, y1: int, steps: int = 6) -> None:
+def drag(board: Board, x: int, y0: int, y1: int, steps: int = 6, hold: float = 1.5) -> None:
     """Put the finger down at (x, y0), move it to y1 and lift it. LVGL reads the finger once per frame, so the press
-    is waited for before the finger moves, and the finger is held still before it lifts.
+    is waited for before the finger moves, and the finger is held still for `hold` seconds before it lifts.
+
+    A short hold still throws the list on after the lift, which `settled` then has to wait out for most of a minute.
+    A test that wants the list where the finger left it holds for `STILL`.
     """
     assert board.uart is not None
     mark = board.uart.mark()
@@ -124,7 +130,7 @@ def drag(board: Board, x: int, y0: int, y1: int, steps: int = 6) -> None:
     board.uart.wait_for_after(mark, r"pointer down at", timeout=30)
     for i in range(1, steps + 1):
         finger(board, x, y0 + (y1 - y0) * i // steps)
-    time.sleep(1.5)
+    time.sleep(hold)
     board.uart.send_line("touch up")
     board.uart.wait_for_after(mark, r"pointer up at", timeout=30)
     time.sleep(0.5)
@@ -168,7 +174,7 @@ def test_a_drag_back_pauses_and_jump_to_live_resumes(panel: Board, relay: FakeRe
     show_feed(panel, relay)
     wait_view(panel, lambda v: v.lines == 40 and v.following, "forty lines following")
     # The finger moves down the glass, which takes the list back in time.
-    drag(panel, 400, 120, 400)
+    drag(panel, 400, 120, 400, hold=STILL)
     wait_view(panel, lambda v: not v.following, "a drag back should pause")
     paused = settled(panel)
     assert not paused.following and paused.below > 100 and paused.jump_shown
@@ -230,7 +236,7 @@ def test_a_full_buffer_keeps_following_and_keeps_its_place_when_paused(panel: Bo
     feed_lines(relay, 15, tag="Más")
     wait_view(panel, lambda v: v.lines == 200 and v.following and v.below <= 6, "following while the oldest go")
 
-    drag(panel, 400, 120, 400)
+    drag(panel, 400, 120, 400, hold=STILL)
     wait_view(panel, lambda v: not v.following, "a drag back should pause")
     before = settled(panel)
     feed_lines(relay, 10, tag="Pausa")

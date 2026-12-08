@@ -122,8 +122,9 @@ def test_the_service_view(panel: Board, relay: FakeRelay) -> None:
     assert panel.uart is not None
     panel.uart.wait_for(r"view: service pane 1, current item 3 of 6")
 
-    # Next on the controller's laptop: the panel follows.
-    relay.set_service("7", live("4", left=3.0, over=0.0))
+    # Next on the controller's laptop: the panel follows. The service is a few seconds short of the 30 where the footer
+    # stops saying "on time", so the test does not sit through them all.
+    relay.set_service("7", live("4", left=3.0, over=25.0))
     m = wait_service(panel, lambda m: m.group(4) == "4", "the current item moved")
     assert m.group(5) == "6"
 
