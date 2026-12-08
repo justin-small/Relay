@@ -5,6 +5,15 @@ use relay_module_wireless_mics::settings::{clean_settings, validate};
 use relay_module_wireless_mics::shure::{apply, audio_percent, parse, rf_percent, Chan};
 use serde_json::{json, Value};
 
+/// Found by the property below: the 40th character was the space between two words, which a second cleaning dropped.
+#[test]
+fn a_name_cut_after_a_space_is_cleaned_once() {
+    let name = format!("{} b", "a".repeat(39));
+    let s = clean_settings(&json!({"manual": [{"id": "a1", "name": name}]}));
+    assert_eq!(s["manual"][0]["name"], "a".repeat(39));
+    assert_eq!(clean_settings(&s), s);
+}
+
 quickcheck! {
     /// Whatever arrives is read without a panic, and what is read again from what is left gives nothing new.
     fn any_bytes_are_read_and_the_rest_is_unfinished(bytes: Vec<u8>) -> bool {

@@ -4145,6 +4145,7 @@ dependencies = [
  "axum",
  "bytes",
  "serde_json",
+ "socket2 0.5.10",
  "tokio",
  "tower",
  "tracing",
