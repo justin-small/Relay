@@ -400,12 +400,14 @@ impl Panel {
         Arc::clone(&self.resolver)
     }
 
-    /// The server config the panel's acceptors use: TLS 1.2 and up, HTTP/1.1.
+    /// The server config the panel's acceptors use: TLS 1.2 and up, HTTP/2 or HTTP/1.1. A browser holds only six HTTP/1.1
+    /// connections to a server, and each panel tab keeps several open for live updates, so a second tab stalled; over
+    /// HTTP/2 every tab shares one connection. A client that asks for neither (a panel, the desktop app) gets HTTP/1.1.
     pub fn server_config(&self) -> Arc<rustls::ServerConfig> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions().map_or_else(|_| unreachable!("the ring provider supports the default protocol versions"), |b| b.with_no_client_auth().with_cert_resolver(self.resolver()));
-        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Arc::new(cfg)
     }
 }
