@@ -26,9 +26,25 @@ fn svc(slot: &Slot) -> Result<Arc<Service>, Response> {
     slot.lock().ok().and_then(|s| s.clone()).ok_or_else(|| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"detail": "NDI is not available right now"}))).into_response())
 }
 
-async fn snapshot(State(slot): State<Slot>) -> Response {
+/// How long `?since=` is held when nothing changes.
+const SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[derive(serde::Deserialize)]
+struct SnapshotQuery {
+    /// The version the page has; `-1` before its first read.
+    since: Option<i64>,
+}
+
+/// The state, and with `?since=` only once it differs from that version (or after [`SNAPSHOT_WAIT`]): the page asks again as
+/// soon as it is answered, so an answer that did not wait was twenty requests a second and used up the rate limit (#832).
+async fn snapshot(State(slot): State<Slot>, Query(q): Query<SnapshotQuery>) -> Response {
     match svc(&slot) {
-        Ok(s) => Json(s.snapshot_full().await).into_response(),
+        Ok(s) => {
+            if let Some(since) = q.since.and_then(|v| u64::try_from(v).ok()) {
+                s.wait_change(since, SNAPSHOT_WAIT).await;
+            }
+            Json(s.snapshot_full().await).into_response()
+        }
         Err(r) => r,
     }
 }

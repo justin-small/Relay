@@ -376,6 +376,9 @@
   window.RelayNdiState = function () { return state; };
   async function poll() {
     if (polling) return;
+    // Waiting holds one of the browser's few connections to Relay, so once it has been read only a page on screen waits.
+    const page = document.getElementById('page-ndi');
+    if (state && page && (document.hidden || !page.getClientRects().length)) { setTimeout(poll, 500); return; }
     polling = true;
     try {
       // Waits on the server for a change, so the page is live; a quiet page costs one request every 20 s.

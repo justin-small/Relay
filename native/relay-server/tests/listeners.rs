@@ -5,9 +5,15 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::{HeaderMap, Uri};
 use axum::Router;
+use http_body_util::BodyExt;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use relay_server::gate::{Kind, Prefixes};
+use relay_server::harden::{Hardening, Limits};
 use relay_server::listen;
 use relay_server::netinfo::Port;
 use relay_server::netroute::{self, Policy};
@@ -660,4 +666,116 @@ fn an_error_is_told_in_a_fixed_sentence() {
     assert_eq!(listen::why(&Error::from_raw_os_error(10048)), "it is already in use");
     assert_eq!(listen::why(&Error::from_raw_os_error(10013)), "this account is not permitted to use it");
     assert_eq!(listen::why(&Error::from(ErrorKind::TimedOut)), "it could not be opened");
+}
+
+// ------------------------------------------------------------------------------------------------ HTTP/2 on the panel
+
+/// Longest a test waits for something that should happen at once.
+const SOON: Duration = Duration::from_secs(5);
+
+type Sender = hyper::client::conn::http2::SendRequest<String>;
+
+fn browser_routes() -> Router {
+    Router::new()
+        .route("/hello", axum::routing::get(|| async { "hello" }))
+        .route(
+            "/seen",
+            axum::routing::get(|headers: HeaderMap, uri: Uri| async move {
+                let all = |name: &str| headers.get_all(name).iter().filter_map(|v| v.to_str().ok().map(str::to_owned)).collect::<Vec<_>>();
+                axum::Json(json!({"host": all("host"), "cookie": all("cookie"), "uri": uri.to_string()}))
+            }),
+        )
+        // Live updates: a reply that has started and does not end.
+        .route("/held", axum::routing::get(|| async { Body::from_stream(futures_util::stream::pending::<Result<bytes::Bytes, std::io::Error>>()) }))
+}
+
+struct Secure {
+    server: Server,
+    hard: Arc<Hardening>,
+    addr: SocketAddr,
+    _dir: Scratch,
+}
+
+fn secure_panel(limits: Limits) -> Secure {
+    install_provider();
+    let dir = Scratch::new();
+    let panel = Panel::start(&dir.0, "", &names(&["127.0.0.1"])).expect("certificate");
+    let hard = Hardening::new(limits);
+    let server = Server::new(browser_routes()).with_hardening(Arc::clone(&hard)).with_tls(panel.server_config());
+    server.open(spec("panel", true, Kind::Panel, None), &net()).expect("panel port");
+    let addr = addr_of(&server, "panel");
+    Secure { server, hard, addr, _dir: dir }
+}
+
+/// Connect as a browser does, offering HTTP/2 first; the connection is driven until it ends.
+async fn browser(addr: SocketAddr) -> (Sender, tokio::task::JoinHandle<()>) {
+    let mut config = (*client_config()).clone();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let tcp = TcpStream::connect(addr).await.expect("connect");
+    let stream = TlsConnector::from(Arc::new(config)).connect(ServerName::try_from("localhost").expect("name"), tcp).await.expect("TLS handshake");
+    assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"h2"[..]), "the panel chooses HTTP/2");
+    let (sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await.expect("HTTP/2");
+    (sender, tokio::spawn(async move { drop(conn.await) }))
+}
+
+async fn ask(sender: &mut Sender, path: &str, cookies: &[&str]) -> axum::http::Response<hyper::body::Incoming> {
+    let mut req = axum::http::Request::builder().uri(format!("https://relay.test{path}"));
+    for c in cookies {
+        req = req.header("cookie", *c);
+    }
+    let sent = sender.send_request(req.body(String::new()).expect("request"));
+    tokio::time::timeout(SOON, sent).await.expect("an answer").expect("a response")
+}
+
+#[tokio::test]
+async fn over_http2_a_route_reads_the_address_the_url_and_the_cookies_as_it_does_over_http1() {
+    let r = secure_panel(Limits::default());
+    let (mut sender, _conn) = browser(r.addr).await;
+    let reply = ask(&mut sender, "/seen?x=1", &["a=1", "relay_admin=t"]).await;
+    assert_eq!(reply.headers()["x-content-type-options"], "nosniff");
+    let body = reply.into_body().collect().await.expect("body").to_bytes();
+    let seen: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(seen, json!({"host": ["relay.test"], "cookie": ["a=1; relay_admin=t"], "uri": "/seen?x=1"}));
+    r.server.close();
+}
+
+#[tokio::test]
+async fn many_live_updates_on_one_connection_do_not_hold_up_the_next_request() {
+    let r = secure_panel(Limits::default());
+    let (mut sender, _conn) = browser(r.addr).await;
+    let mut held = Vec::new();
+    // Five tabs of a panel hold about this many between them; HTTP/1.1 gave a browser six.
+    for _ in 0..40 {
+        held.push(ask(&mut sender, "/held", &[]).await);
+    }
+    assert_eq!(ask(&mut sender, "/hello", &[]).await.status(), 200);
+    r.server.close();
+}
+
+#[tokio::test]
+async fn an_http2_connection_that_asks_nothing_is_dropped_and_logged_but_one_in_use_is_kept() {
+    let wait = Duration::from_millis(300);
+    let r = secure_panel(Limits { header_timeout: wait, ..Limits::default() });
+    let (_sender, silent) = browser(r.addr).await;
+    tokio::time::timeout(SOON, silent).await.expect("the server closes it").expect("the task ends");
+    assert_eq!(r.hard.rejections.total(), 1);
+
+    let (mut sender, used) = browser(r.addr).await;
+    assert_eq!(ask(&mut sender, "/hello", &[]).await.status(), 200);
+    tokio::time::sleep(wait * 3).await; // allow-sleep: shows a connection that has asked something is not closed at the limit
+    assert!(!used.is_finished());
+    assert_eq!(ask(&mut sender, "/hello", &[]).await.status(), 200);
+    r.server.close();
+}
+
+#[tokio::test]
+async fn a_plain_port_does_not_take_up_http2() {
+    let r = start().await;
+    let mut tcp = TcpStream::connect(r.viewer).await.expect("connect");
+    tcp.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await.expect("write");
+    let mut first = [0u8; 9];
+    let got = tokio::time::timeout(SOON, tcp.read(&mut first)).await.expect("answers or closes").unwrap_or(0);
+    // An HTTP/2 server's first frame is SETTINGS (type 4).
+    assert!(got < 9 || first[3] != 4, "{first:?}");
+    r.server.close();
 }

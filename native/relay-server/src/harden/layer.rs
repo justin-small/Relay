@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, HttpBody};
 use axum::extract::{Request, State};
-use axum::http::header::{HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, RETRY_AFTER};
+use axum::http::header::{HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN, RETRY_AFTER};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -22,6 +22,7 @@ use super::body::{Guarded, Mark, CUT_LARGE, CUT_STALLED, NOT_CUT};
 use super::csp;
 use super::hosts::host_of;
 use super::limits::Class;
+use super::pages;
 use super::reject::Why;
 use super::Hardening;
 use crate::gate::{decoded_path, under};
@@ -83,10 +84,11 @@ fn writes(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
-fn too_many(hard: &Hardening, class: Class, wait: std::time::Duration, peer: &str, path: &str) -> Response {
+fn too_many(hard: &Hardening, class: Class, wait: std::time::Duration, peer: &str, path: &str, shows_page: bool) -> Response {
     hard.rejections.record(Why::RateLimited, peer, &format!("{path} [{}]", class.name()));
-    let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, "Too many requests. Wait a moment.");
-    if let Ok(v) = HeaderValue::from_str(&wait.as_secs().max(1).to_string()) {
+    let seconds = wait.as_secs().max(1);
+    let mut resp = if shows_page { pages::too_many(seconds) } else { refuse(StatusCode::TOO_MANY_REQUESTS, "Too many requests. Wait a moment.") };
+    if let Ok(v) = HeaderValue::from_str(&seconds.to_string()) {
         resp.headers_mut().insert(RETRY_AFTER, v);
     }
     resp
@@ -100,6 +102,8 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
     let peer = client_ip(peer_ip, req.headers());
     let now = Instant::now();
 
+    // A browser opening a page is answered with one it can read.
+    let shows_page = matches!(*req.method(), Method::GET | Method::HEAD) && pages::navigation(req.headers());
     let host = req.headers().get(HOST).and_then(|v| v.to_str().ok()).map(str::to_owned).or_else(|| req.uri().authority().map(|a| a.as_str().to_owned()));
     let mut refused = None;
     let host_ok = host.as_deref().is_some_and(|h| hard.hosts.allows(h) || limits.allowed_hosts.iter().any(|a| host_of(a) == host_of(h)));
@@ -121,18 +125,30 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
 
     let bearer = req.headers().get("authorization").and_then(|v| v.to_str().ok()).is_some_and(|v| v.len() > 7 && v[..7].eq_ignore_ascii_case("bearer "));
     if refused.is_none() {
-        let mut classes = vec![Class::Default];
+        let asset = matches!(*req.method(), Method::GET | Method::HEAD) && path.starts_with("/static/");
+        let mut classes = vec![if asset { Class::Static } else { Class::Default }];
         classes.extend(class_of(req.method(), &path));
-        for class in classes {
-            if let Some(wait) = hard.rate.hit(class, &peer, limits.rate(class), now) {
-                refused = Some(too_many(hard, class, wait, &peer, &path));
+        let signed = req.headers().contains_key(COOKIE).then(|| req.headers().clone());
+        for mut class in classes {
+            let mut over = hard.rate.hit(class, &peer, limits.rate(class), now);
+            // The session is only looked up once the ordinary allowance is used up.
+            if class == Class::Default && over.is_some() {
+                if let Some(headers) = signed.clone() {
+                    if hard.is_operator(headers).await {
+                        class = Class::Operator;
+                        over = hard.rate.hit(class, &peer, limits.rate(class), now);
+                    }
+                }
+            }
+            if let Some(wait) = over {
+                refused = Some(too_many(hard, class, wait, &peer, &path, shows_page));
                 break;
             }
         }
         if refused.is_none() && bearer {
             // Only failures count, and they are counted after the answer; a peer that has used up its failures is turned away here.
             if let Some(wait) = hard.rate.check(Class::Token, &peer, limits.token, now) {
-                refused = Some(too_many(hard, Class::Token, wait, &peer, &path));
+                refused = Some(too_many(hard, Class::Token, wait, &peer, &path, shows_page));
             }
         }
     }
@@ -184,6 +200,10 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
         resp
     };
 
+    if shows_page && resp.status() == StatusCode::NOT_FOUND {
+        resp = readable_404(resp).await;
+    }
+
     set_if_absent(&mut resp, "x-content-type-options", "nosniff");
     // Not "no-referrer": with it a browser sends `Origin: null` on a form post, and the Origin check refuses the sign-in forms.
     set_if_absent(&mut resp, "referrer-policy", "same-origin");
@@ -193,6 +213,19 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
         resp = with_policy(resp).await;
     }
     resp
+}
+
+/// The bare "Not found" of a path nothing serves becomes a page; a route's own 404, which says what is missing, is left alone.
+async fn readable_404(resp: Response) -> Response {
+    const BARE: &[u8] = br#"{"detail":"Not found"}"#;
+    if resp.body().size_hint().exact() != Some(BARE.len() as u64) {
+        return resp;
+    }
+    let (parts, body) = resp.into_parts();
+    match to_bytes(body, BARE.len()).await {
+        Ok(bytes) if bytes != BARE => Response::from_parts(parts, Body::from(bytes)),
+        _ => pages::not_found(),
+    }
 }
 
 /// Put the Content-Security-Policy on an HTML page. The page is read whole to find its inline scripts; anything else goes out as it is.

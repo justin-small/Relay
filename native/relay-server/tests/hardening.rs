@@ -483,7 +483,67 @@ async fn a_body_is_still_streamed_whole_to_a_route_under_the_cap() {
     let reply = send(r.addr, "POST", "/echo", &[], &body).await;
     assert_eq!((reply.status, reply.body.as_str()), (200, "got 300000"));
     let _ = Body::empty();
-    assert_eq!(Class::ALL.len(), 4);
+    assert_eq!(Class::ALL.len(), 6);
+}
+
+#[tokio::test]
+async fn an_owners_session_gets_a_further_allowance_and_it_too_runs_out() {
+    let r = start(Limits { default: Rate::new(2, 60), operator: Rate::new(3, 60), ..limits() }).await;
+    r.hard.set_operators(Box::new(|headers| Box::pin(async move { headers.get("cookie").is_some_and(|c| c == "relay_admin=owner") })));
+    let owner = [("Cookie", "relay_admin=owner")];
+    for i in 0..5 {
+        assert_ne!(send(r.addr, "GET", "/hello", &owner, b"").await.status, 429, "request {i}");
+    }
+    assert_eq!(send(r.addr, "GET", "/hello", &owner, b"").await.status, 429, "a flood is still stopped");
+    assert_eq!(send(r.addr, "GET", "/hello", &[("Cookie", "relay_admin=other")], b"").await.status, 429, "anyone else has the ordinary one");
+    assert_eq!(send(r.addr, "GET", "/hello", &[], b"").await.status, 429);
+}
+
+// --- what a person's browser gets (#832, #834, #835) ---
+
+#[tokio::test]
+async fn page_files_are_counted_apart_so_loading_the_panel_cannot_lock_it_out() {
+    let r = start(Limits { default: Rate::new(3, 60), assets: Rate::new(100, 60), ..limits() }).await;
+    for i in 0..100 {
+        assert_ne!(send(r.addr, "GET", "/static/relay-ui.js", &[], b"").await.status, 429, "file {i}");
+    }
+    assert_eq!(send(r.addr, "GET", "/static/relay-ui.js", &[], b"").await.status, 429, "a flood of files is still stopped");
+    for _ in 0..3 {
+        assert_ne!(send(r.addr, "GET", "/hello", &[], b"").await.status, 429, "the files used none of the other allowance");
+    }
+    assert_eq!(send(r.addr, "GET", "/hello", &[], b"").await.status, 429);
+}
+
+#[tokio::test]
+async fn a_write_under_static_counts_like_any_other_write() {
+    let r = start(Limits { default: Rate::new(1, 60), ..limits() }).await;
+    send(r.addr, "POST", "/static/x", &[], b"").await;
+    assert_eq!(send(r.addr, "POST", "/static/x", &[], b"").await.status, 429);
+}
+
+#[tokio::test]
+async fn a_browser_over_the_limit_gets_a_page_that_retries_and_a_script_gets_data() {
+    let r = start(Limits { default: Rate::new(1, 60), ..limits() }).await;
+    send(r.addr, "GET", "/hello", &[], b"").await;
+    let page = send(r.addr, "GET", "/hello", &[("Sec-Fetch-Mode", "navigate")], b"").await;
+    let wait = page.header("retry-after").expect("how long to wait");
+    assert_eq!(page.status, 429);
+    assert!(page.header("content-type").expect("a type").starts_with("text/html"));
+    assert!(page.body.contains(&format!("http-equiv=\"refresh\" content=\"{wait}\"")), "{}", page.body);
+    assert!(page.body.contains("Too many requests from this address") && !page.body.contains("src=") && !page.body.contains("<link"), "it needs nothing else: {}", page.body);
+    assert!(page.header("content-security-policy").expect("a policy").contains("sha256-"), "and its countdown may run");
+    let data = send(r.addr, "GET", "/hello", &[("Sec-Fetch-Mode", "cors"), ("Accept", "text/html")], b"").await;
+    assert!(data.header("content-type").expect("a type").starts_with("application/json"));
+}
+
+#[tokio::test]
+async fn a_browser_at_an_address_with_nothing_gets_a_page_linking_home() {
+    let r = start(limits()).await;
+    let page = send(r.addr, "GET", "/no-such-page", &[("Accept", "text/html,*/*")], b"").await;
+    assert_eq!(page.status, 404);
+    assert!(page.body.contains("Page not found") && page.body.contains("href=\"/\""), "{}", page.body);
+    let data = send(r.addr, "GET", "/no-such-page", &[], b"").await;
+    assert_eq!((data.status, data.body.as_str()), (404, r#"{"detail":"Not found"}"#));
 }
 
 /// Read one response (head and `Content-Length` bytes) from a connection that stays open.

@@ -207,6 +207,11 @@ impl App {
                 let core_pool = auth.pool().clone();
                 let accounts = crate::accounts::Accounts::new(auth, crate::pages::Pages::new(&opts.app_dir), opts.config_path.clone());
                 accounts.set_rejections(Arc::clone(&hard.rejections));
+                let sessions = Arc::clone(&accounts);
+                hard.set_operators(Box::new(move |headers| {
+                    let sessions = Arc::clone(&sessions);
+                    Box::pin(async move { sessions.is_operator(&headers).await })
+                }));
                 accounts.set_host(host.clone());
                 let settings_store = relay_config::Settings::new(&opts.config_path);
                 for module in registry.modules() {

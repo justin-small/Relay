@@ -121,6 +121,12 @@ impl Accounts {
         *self.setup_code.get_or_init(setupcode::enabled_by_env)
     }
 
+    /// Whether the headers carry a signed-in Owner's or Admin's session, who the rate limit allows more (#832).
+    pub async fn is_operator(&self, headers: &axum::http::HeaderMap) -> bool {
+        let token = request::Who::of(headers, None).cookie(ADMIN_COOKIE);
+        self.auth.session_user(&token).await.ok().flatten().is_some_and(|u| matches!(u.role.as_str(), "owner" | "admin"))
+    }
+
     /// Hand over the refusal log, so a sign-in refused for a lock-out shows on the Security page.
     pub fn set_rejections(&self, log: Arc<crate::harden::Rejections>) {
         let _ = self.rejections.set(log);

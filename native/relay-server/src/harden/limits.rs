@@ -27,19 +27,25 @@ pub enum Class {
     Token,
     /// Crew and device pairing.
     Pairing,
+    /// Reads of `/static/`: public files, many to a page, counted apart so a page load cannot use up the rest (#832).
+    Static,
     /// Every other route.
     Default,
+    /// What a signed-in Owner or Admin gets on top of [`Class::Default`]: a panel with many modules asks for much (#832).
+    Operator,
 }
 
 impl Class {
-    pub const ALL: [Class; 4] = [Class::Login, Class::Token, Class::Pairing, Class::Default];
+    pub const ALL: [Class; 6] = [Class::Login, Class::Token, Class::Pairing, Class::Static, Class::Default, Class::Operator];
 
     pub fn name(self) -> &'static str {
         match self {
             Class::Login => "login",
             Class::Token => "token",
             Class::Pairing => "pairing",
+            Class::Static => "static",
             Class::Default => "default",
+            Class::Operator => "operator",
         }
     }
 }
@@ -63,7 +69,9 @@ pub struct Limits {
     pub login: Rate,
     pub token: Rate,
     pub pairing: Rate,
+    pub assets: Rate,
     pub default: Rate,
+    pub operator: Rate,
     /// Names added to the Host allow-list, and origins added to the Origin allow-list (`https://relay.example.org`).
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
@@ -96,7 +104,9 @@ impl Default for Limits {
             login: Rate::new(10, 60),
             token: Rate::new(20, 60),
             pairing: Rate::new(20, 60),
+            assets: Rate::new(12_000, 60),
             default: Rate::new(1200, 60),
+            operator: Rate::new(4800, 60),
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
             csp: true,
@@ -141,7 +151,9 @@ impl Limits {
             login: rate(security, Class::Login, d.login),
             token: rate(security, Class::Token, d.token),
             pairing: rate(security, Class::Pairing, d.pairing),
+            assets: rate(security, Class::Static, d.assets),
             default: rate(security, Class::Default, d.default),
+            operator: rate(security, Class::Operator, d.operator),
             allowed_hosts: strings(security, "allowed_hosts").unwrap_or_default(),
             allowed_origins: strings(security, "allowed_origins").unwrap_or_default(),
             csp: security.get("csp").and_then(Value::as_bool).unwrap_or(true),
@@ -153,7 +165,9 @@ impl Limits {
             Class::Login => self.login,
             Class::Token => self.token,
             Class::Pairing => self.pairing,
+            Class::Static => self.assets,
             Class::Default => self.default,
+            Class::Operator => self.operator,
         }
     }
 
@@ -178,7 +192,7 @@ impl Limits {
             "body_timeout_s": self.body_timeout.as_secs(),
             "conns_per_peer": self.conns_per_peer,
             "conns_total": self.conns_total,
-            "rate": {"login": rate(self.login), "token": rate(self.token), "pairing": rate(self.pairing), "default": rate(self.default)},
+            "rate": {"login": rate(self.login), "token": rate(self.token), "pairing": rate(self.pairing), "static": rate(self.assets), "default": rate(self.default), "operator": rate(self.operator)},
             "allowed_hosts": self.allowed_hosts,
             "allowed_origins": self.allowed_origins,
             "csp": self.csp,

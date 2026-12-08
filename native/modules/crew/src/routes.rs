@@ -78,6 +78,7 @@ pub fn router(ctx: Ctx) -> Router {
     let checkin_gate = |r| gate(&h, "crew.checkin", r);
     Router::new()
         .route("/crew", get(crew_page))
+        .route("/crew/", get(|| async { axum::response::Redirect::temporary("/crew") }))
         .route("/crew-join", get(join_page))
         .route("/crew-join/relay.crt", get(join_cert))
         .route("/api/admin/crew/join", view(get(join_get)))

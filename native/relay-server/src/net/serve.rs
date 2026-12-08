@@ -13,12 +13,14 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::StatusCode;
+use axum::http::header::{HeaderValue, COOKIE, HOST};
+use axum::http::{Request, StatusCode, Uri, Version};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde_json::json;
 use hyper::body::Incoming;
+use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -45,6 +47,29 @@ pub struct Conn {
     pub peer: SocketAddr,
     pub local_port: u16,
     pub secure: bool,
+}
+
+/// Streams one HTTP/2 connection may have open at once: every tab of a browser shares it, each holding a few for live updates.
+const STREAMS: u32 = 200;
+
+/// How often a quiet HTTP/2 connection is asked whether its client is still there.
+const PING: Duration = Duration::from_secs(30);
+
+/// Give an HTTP/2 request the shape routes read: the address in `Host` (HTTP/2 puts it in the URL), a URL of path and query,
+/// and one `Cookie` header (a browser may send each cookie on its own).
+fn as_http1(req: &mut Request<Body>) {
+    if let Some(authority) = req.uri().authority().and_then(|a| HeaderValue::from_str(a.as_str()).ok()) {
+        req.headers_mut().insert(HOST, authority);
+    }
+    if let Some(path) = req.uri().path_and_query().cloned() {
+        *req.uri_mut() = Uri::from(path);
+    }
+    let cookies: Vec<&[u8]> = req.headers().get_all(COOKIE).iter().map(HeaderValue::as_bytes).collect();
+    if cookies.len() > 1 {
+        if let Ok(one) = HeaderValue::from_bytes(&cookies.join(&b"; "[..])) {
+            req.headers_mut().insert(COOKIE, one);
+        }
+    }
 }
 
 /// What answers a path nothing serves.
@@ -356,6 +381,9 @@ async fn accept_loop(
             let svc = service_fn(move |req: hyper::Request<Incoming>| {
                 counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut req = req.map(Body::new);
+                if req.version() == Version::HTTP_2 {
+                    as_http1(&mut req);
+                }
                 req.extensions_mut().insert(conn);
                 req.extensions_mut().insert(relay_core::access::Peer(conn.peer.ip()));
                 let router = router.clone();
@@ -367,12 +395,40 @@ async fn accept_loop(
                 .timer(TokioTimer::new())
                 .header_read_timeout(limits.header_timeout)
                 .max_buf_size(limits.header_bytes);
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .max_header_list_size(u32::try_from(limits.header_bytes).unwrap_or(u32::MAX))
+                .max_concurrent_streams(STREAMS)
+                .keep_alive_interval(PING)
+                .keep_alive_timeout(limits.header_timeout);
             let result = match tls {
                 Some(acceptor) => match tokio::time::timeout(HANDSHAKE, acceptor.accept(sock)).await {
-                    Ok(Ok(stream)) => builder.serve_connection_with_upgrades(TokioIo::new(stream), svc).await,
+                    Ok(Ok(stream)) => {
+                        let work = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc);
+                        tokio::pin!(work);
+                        // HTTP/2 has no header timeout of its own, so a connection that has asked nothing by then is dropped.
+                        if let Ok(result) = tokio::time::timeout(limits.header_timeout, work.as_mut()).await {
+                            result
+                        } else if served.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                            hard.rejections.record(Why::SlowHeader, &conn.peer.ip().to_string(), "");
+                            return;
+                        } else {
+                            work.await
+                        }
+                    }
                     _ => return,
                 },
-                None => builder.serve_connection_with_upgrades(TokioIo::new(sock), svc).await,
+                // Browsers speak HTTP/2 only over TLS, so the plain ports stay HTTP/1.1. (hyper-util's `http1_only` does not
+                // hold for a connection served with upgrades, so hyper's own HTTP/1 server is used.)
+                None => http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(limits.header_timeout)
+                    .max_buf_size(limits.header_bytes)
+                    .serve_connection(TokioIo::new(sock), svc)
+                    .with_upgrades()
+                    .await
+                    .map_err(Into::into),
             };
             // A client that never finished its first request line and headers, or sent more than the cap, is a refusal; an idle
             // kept-alive connection that timed out after real requests is only a connection that ended.

@@ -15,12 +15,15 @@ pub mod csp;
 pub mod hosts;
 pub mod layer;
 pub mod limits;
+mod pages;
 pub mod rate;
 pub mod reject;
 pub mod routes;
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
+use axum::http::HeaderMap;
+use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
 
 pub use limits::{Class, Limits, Rate};
@@ -33,7 +36,11 @@ pub struct Hardening {
     pub rate: rate::RateTable,
     pub rejections: Arc<Rejections>,
     pub conns: Arc<conns::Conns>,
+    operators: OnceLock<Operators>,
 }
+
+/// Says whether a request's headers carry an Owner's or an Admin's session. The accounts provide it once they are open.
+pub type Operators = Box<dyn Fn(HeaderMap) -> BoxFuture<'static, bool> + Send + Sync>;
 
 impl Hardening {
     pub fn new(limits: Limits) -> Arc<Self> {
@@ -43,7 +50,20 @@ impl Hardening {
             rate: rate::RateTable::default(),
             rejections: Arc::new(Rejections::default()),
             conns: Arc::new(conns::Conns::default()),
+            operators: OnceLock::new(),
         })
+    }
+
+    pub fn set_operators(&self, operators: Operators) {
+        let _ = self.operators.set(operators);
+    }
+
+    /// False until the accounts have said how to tell.
+    pub async fn is_operator(&self, headers: HeaderMap) -> bool {
+        match self.operators.get() {
+            Some(ask) => ask(headers).await,
+            None => false,
+        }
     }
 
     pub fn limits(&self) -> Arc<Limits> {

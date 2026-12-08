@@ -49,15 +49,15 @@ relay-module-signalmap = { path = "../modules/signalmap" }
 relay-module-wireless_mics = { path = "../modules/wireless_mics" }
 relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "ws"] }
 futures-core = "0.3"
 bytes = "1"
 base64 = "0.22"
 http-body-util = "0.1"
 gethostname = "0.5"
 time = { version = "0.3", features = ["formatting"] }
-hyper = { version = "1", features = ["http1", "server", "client"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "server-auto", "tokio", "service"] }
+hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "server-auto", "tokio", "service"] }
 mdns-sd = "0.13"
 minijinja = { version = "2", features = ["loader", "preserve_order", "json", "builtins"] }
 minijinja-contrib = { version = "2", features = ["pycompat"] }

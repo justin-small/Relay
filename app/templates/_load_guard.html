@@ -1,0 +1,26 @@
+<script>
+/* First in the head, and inline: when one of this page's own scripts or stylesheets does not arrive, say so (#835). A
+   file refused for asking too often is waited out and the page loaded again. */
+window.addEventListener('error', function (e) {
+  var t = e.target, url = t && (t.tagName === 'SCRIPT' ? t.src : t.tagName === 'LINK' && t.rel === 'stylesheet' ? t.href : '');
+  if (!url || window.relayLoadFailed || url.indexOf(location.origin + '/static/') !== 0) return;
+  window.relayLoadFailed = true;
+  var box = document.createElement('div');
+  box.id = 'loadFailed';
+  box.setAttribute('role', 'alert');
+  box.setAttribute('style', 'position:fixed;inset:0 0 auto 0;z-index:2147483647;padding:1em;background:Mark;color:MarkText;font-family:system-ui,sans-serif;text-align:center');
+  function show() { document.body.appendChild(box); }
+  if (document.body) show(); else document.addEventListener('DOMContentLoaded', show);
+  function broken() { box.textContent = 'Part of this page did not load. Reload to try again.'; }
+  fetch(url, { cache: 'no-store' }).then(function (res) {
+    if (res.status !== 429) return broken();
+    var left = Number(res.headers.get('Retry-After')) || 60;
+    (function tick() {
+      if (left <= 0) return location.reload();
+      box.textContent = 'Too many requests from this address. Retrying in ' + left + ' seconds.';
+      left -= 1;
+      setTimeout(tick, 1000);
+    })();
+  }).catch(broken);
+}, true);
+</script>

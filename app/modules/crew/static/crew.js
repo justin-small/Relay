@@ -4,7 +4,11 @@
 (function () {
   'use strict';
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/crew/_/sw.js', { scope: '/crew' }).catch(function () { /* not installable here */ });
+    navigator.serviceWorker.register('/crew/_/sw.js', { scope: '/crew' }).catch(function (e) {
+      // A browser opens the page past a certificate warning but refuses the service worker (#833): say what is off.
+      const note = document.getElementById('crInstall');
+      if (note && e && e.name === 'SecurityError') note.hidden = false;
+    });
   }
   const $ = function (id) { return document.getElementById(id); };
   const net = $('crNet');

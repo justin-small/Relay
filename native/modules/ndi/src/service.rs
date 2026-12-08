@@ -451,6 +451,8 @@ impl Service {
         if self.host.save_settings("ndi", &clean).is_err() {
             tracing::warn!("the NDI settings could not be saved");
         }
+        // Other pages waiting on the state see the change now.
+        self.bump();
     }
 
     /// Every source seen online (a source) and each of Relay's own routed outputs (a destination): the video channels NDI has now.

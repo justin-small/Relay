@@ -1,7 +1,7 @@
 <!doctype html>
 {% set look = look|default({}) %}
 <html lang="en" data-theme="{{ 'dark' if look.get('ui_mode', 'dark') == 'system' else look.get('ui_mode', 'dark') }}" data-mode="{{ look.get('ui_mode', 'dark') }}" data-preset="{{ look.get('ui_preset', 'relay') }}" data-sb="{{ look.get('ui_sidebar', 'inset') }}" data-collapse="{{ look.get('ui_collapse', 'icon') }}" data-layout="{{ look.get('ui_layout', 'centered') }}" data-navbar="{{ look.get('ui_navbar', 'sticky') }}" data-font="{{ look.get('ui_font', 'system') }}"{% if look.get('ui_collapsed') %} class="cl"{% endif %}><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{% include "_load_guard.html" %}
 <title>Relay &middot; Operator</title>{% include "_brand_head.html" %}<link rel="stylesheet" href="{{ static('viewer.css') }}"><link rel="stylesheet" href="{{ static('tokens.css') }}"><link rel="stylesheet" href="{{ static('components.css') }}"><link rel="stylesheet" href="{{ static('admin.css') }}"><link rel="stylesheet" href="{{ static('layout.css') }}"><link rel="stylesheet" href="{{ static('boards.css') }}">{% for style in module_styles %}<link rel="stylesheet" href="{{ static('modules/' ~ style) }}">{% endfor %}
 <script>
 /* Before first paint: "system" follows the device, and the chosen font applies (both are allow-listed words). */
@@ -15,6 +15,7 @@ window.RELAY_ME = {{ me|tojson }};
 window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(perm) !== -1; };
 </script>
 </head><body>
+<noscript><p class="note">This page needs JavaScript. Turn it on and reload.</p></noscript>
 {% set perms = me.permissions %}
 {% macro viewonly(perm) %}{% if perm not in perms %}<p class="note viewonly">You can view this page but not change it.</p>{% endif %}{% endmacro %}
 {% set chev %}<svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>{% endset %}
