@@ -5,279 +5,927 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Relay: one view of your whole production</title>
 <meta name="description" content="Relay connects ProPresenter, Planning Center, your switcher, your stream and your network, shows the whole service on one screen, and passes the handoffs between them. Runs on a computer in your building.">
-<meta name="theme-color" content="#04130a">
+<meta name="theme-color" content="#03110a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="/favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Schibsted+Grotesk:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/base.css?v=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Plus+Jakarta+Sans:wght@600;700;800&family=Schibsted+Grotesk:wght@600;700;800&display=swap" rel="stylesheet">
 <style>
-/* The ground is Relay's own ink, the colour of the text on its green buttons. */
-:root{--bg:#04130a;--bg2:#020c06;--panel:#082014;--fg:#eef7f0;--mut:#b9c9be;--dim:#93a99b;--faint:#8aa092;--line:rgba(190,240,205,.12);--line2:rgba(190,240,205,.18);--d:'Schibsted Grotesk','Atkinson Hyperlegible',system-ui,sans-serif}
-html{scrollbar-color:#123a22 var(--bg)}
-.d{font-family:var(--d);font-weight:800;letter-spacing:-0.04em;line-height:.98}
-.wl{font-family:var(--d);font-weight:800}
-.wl[style*="#c9cbd1"]{color:#c7dccd!important}
-.sec{padding:150px 0}@media (max-width:860px){.sec{padding:96px 0}}
-.h2{font-size:clamp(38px,5.4vw,78px)}
-.lede{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:24px 64px;padding-bottom:72px}
-.lede h2{flex:1 1 480px}.lede p{flex:0 1 400px}
+:root{
+  --bg:#03110a;
+  --bg2:#020b06;
+  --panel:#071d12;
+  --panel2:#0b2819;
+  --fg:#eef7f0;
+  --mut:#b7cbbd;
+  --dim:#8aa494;
+  --faint:#6f8b7a;
+  --line:rgba(166,236,188,.12);
+  --line2:rgba(166,236,188,.22);
+  --g:#4ade80;
+  --g2:#6ee7a0;
+  --g-ink:#03110a;
+  --g-soft:rgba(74,222,128,.14);
+  --g-line:rgba(74,222,128,.45);
+  --red:#dc2626;
+  --red2:#ef4444;
+  --pvw:#16a34a;
+  --amber:#f59e0b;
+  --amber-fg:#fbbf24;
+  --disp:'Schibsted Grotesk','Plus Jakarta Sans',system-ui,sans-serif;
+  --body:'Atkinson Hyperlegible',-apple-system,'Segoe UI',system-ui,sans-serif;
+  --ease:cubic-bezier(.32,.72,0,1);
+}
+*{box-sizing:border-box}
+html{color-scheme:dark;background:var(--bg);scrollbar-color:#133d24 var(--bg)}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:18px;line-height:1.56;overflow-x:clip}
+a{color:inherit;text-underline-offset:4px}
+h1,h2,h3,h4{margin:0;text-wrap:balance}
+p{margin:0;text-wrap:pretty}
+::selection{background:var(--g);color:var(--g-ink)}
+:focus-visible{outline:2px solid var(--g);outline-offset:4px;border-radius:6px}
 
-.nav{position:sticky;top:16px;z-index:40;margin:16px auto 0;width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;display:flex;align-items:center;gap:32px;padding:8px 8px 8px 22px;border-radius:999px;background:rgba(4,19,10,.78);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:inset 0 0 0 1px var(--line2),0 20px 40px -24px rgba(0,0,0,.8)}
-.nl{display:flex;gap:28px;font-size:16px}
-.nl a{text-decoration:none;color:var(--mut);transition:color .5s var(--ease)}.nl a:hover{color:#fff}
-@media (max-width:900px){.nl,.nav>.btn{display:none}.mnav{display:block}.nav{width:auto;margin-left:16px;margin-right:16px;max-width:none}}
+.d{font-family:var(--disp);font-weight:800;letter-spacing:-0.04em;line-height:.96}
+.mut{color:var(--mut)}.dim{color:var(--dim)}.gr{color:var(--g)}
+.wrap{max-width:1280px;margin:0 auto;padding:0 40px}
+@media (max-width:860px){.wrap{padding:0 22px}}
 
-.hero{padding:120px 0 40px;text-align:center}
-.hero h1{font-size:clamp(42px,6.4vw,96px);max-width:1120px;margin:0 auto}
-.hero .sub{font-size:clamp(19px,1.7vw,22px);max-width:660px;margin:28px auto 0}
-.ctas{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;margin-top:36px}
+/* Floating glass pill nav */
+.nav{
+  position:sticky;top:16px;z-index:50;margin:16px auto 0;
+  width:max-content;max-width:calc(100% - 32px);
+  display:flex;align-items:center;gap:30px;padding:8px 8px 8px 22px;
+  border-radius:999px;background:rgba(3,17,10,.78);
+  -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);
+  box-shadow:inset 0 0 0 1px var(--line2),0 22px 44px -24px rgba(0,0,0,.85);
+}
+.nl{display:flex;gap:26px;font-size:15.5px}
+.nl a{text-decoration:none;color:var(--mut);transition:color .3s var(--ease)}
+.nl a:hover{color:#fff}
+.btn{
+  display:inline-flex;align-items:center;gap:12px;
+  padding:7px 7px 7px 24px;border-radius:999px;
+  background:var(--g);color:var(--g-ink);font-weight:700;font-size:16px;
+  text-decoration:none;white-space:nowrap;
+  transition:transform .5s var(--ease),background-color .4s var(--ease);
+}
+.btn:hover{background:var(--g2)}
+.btn:active{transform:scale(.98)}
+.btn .ic{
+  width:38px;height:38px;border-radius:50%;
+  background:rgba(3,17,10,.15);display:flex;align-items:center;justify-content:center;
+  transition:transform .5s var(--ease);
+}
+.btn:hover .ic{transform:translate(3px,-1px) scale(1.04)}
+.btn.g{background:rgba(166,236,188,.07);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+.btn.g:hover{background:rgba(166,236,188,.13)}
+.btn.g .ic{background:rgba(166,236,188,.12)}
+.btn.s{padding:5px 5px 5px 18px;font-size:15px;gap:10px}.btn.s .ic{width:32px;height:32px}
 
-/* the run of service: lanes under a moving playhead */
-.run{position:relative;margin:72px auto 0;max-width:1400px;padding:0 40px}
-.runx{overflow-x:auto;scrollbar-width:thin;border-radius:20px;box-shadow:inset 0 0 0 1px var(--line2);background:var(--bg2)}
+.mnav{display:none;margin-left:auto}
+.mnav summary{list-style:none;width:42px;height:42px;border-radius:50%;background:rgba(166,236,188,.1);position:relative;cursor:pointer}
+.mnav summary::-webkit-details-marker{display:none}
+.ln{position:absolute;left:13px;width:16px;height:1.5px;background:var(--fg);transition:transform .45s var(--ease)}
+.l1{top:17px}.l2{top:24px}
+.mnav[open] .l1{transform:translateY(3.5px) rotate(45deg)}
+.mnav[open] .l2{transform:translateY(-3.5px) rotate(-45deg)}
+.sheet{
+  position:absolute;top:calc(100% + 10px);left:0;right:0;
+  display:flex;flex-direction:column;padding:14px 24px 20px;border-radius:22px;
+  background:rgba(4,18,11,.97);box-shadow:inset 0 0 0 1px var(--line2),0 30px 60px -20px rgba(0,0,0,.85);
+}
+.sheet a{text-decoration:none;font-size:22px;padding:13px 0;border-bottom:1px solid var(--line)}
+.sheet a:last-child{border-bottom:0;color:var(--g);font-weight:700}
+@media (max-width:920px){.nl,.nav>.btn{display:none}.mnav{display:block}.nav{width:auto;margin:12px 16px 0;max-width:none}}
+
+/* Ambient hero with live signal ribbon */
+.hero-wrap{
+  position:relative;
+  background:radial-gradient(ellipse 75% 55% at 50% 0%,rgba(74,222,128,.12),transparent 72%);
+}
+.hero{padding:92px 0 44px;text-align:center}
+.hero h1{font-size:clamp(42px,6.4vw,92px);max-width:1080px;margin:0 auto}
+.hero .sub{font-size:clamp(19px,1.65vw,22px);max-width:650px;margin:24px auto 0;color:var(--mut)}
+.ctas{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;margin-top:34px}
+
+/* Kinetic live signal bus above the service table */
+.signal-bus{
+  max-width:1360px;margin:48px auto 0;padding:0 40px;
+}
+.bus-card{
+  border-radius:22px;background:var(--bg2);
+  border:1px solid var(--line2);padding:20px;
+  box-shadow:0 40px 100px -48px rgba(0,0,0,.95);
+}
+.bus-top{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px;
+  padding:2px 6px 16px;
+}
+.bus-title{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700}
+.bus-dot{width:8px;height:8px;border-radius:50%;background:var(--g)}
+.bus-pills{display:flex;flex-wrap:wrap;gap:8px}
+.bus-pills button{
+  font:inherit;font-size:13px;padding:6px 13px;border-radius:999px;
+  border:1px solid var(--line2);background:rgba(166,236,188,.04);color:var(--mut);cursor:pointer;
+  transition:background-color .25s,color .25s,border-color .25s;
+}
+.bus-pills button:hover{color:#fff;border-color:var(--g-line)}
+.bus-pills button.on{background:var(--g);color:var(--g-ink);border-color:var(--g);font-weight:700}
+
+/* Sunday timeline with live column glow */
+.runx{overflow-x:auto;scrollbar-width:thin;border-radius:14px;border:1px solid var(--line);background:#020804}
 .grid{position:relative;display:grid;grid-template-columns:150px repeat(7,minmax(140px,1fr));min-width:1160px}
-.grid>*{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:12px 14px;font-size:14px;line-height:1.3;min-height:58px;box-sizing:border-box;display:flex;align-items:center;gap:8px;color:var(--mut)}
-.grid .hd{min-height:auto;flex-direction:column;align-items:flex-start;gap:2px;color:var(--fg);font-weight:700;background:rgba(190,240,205,.03)}
+.grid>*{
+  border-bottom:1px solid var(--line);border-right:1px solid var(--line);
+  padding:11px 13px;font-size:13.5px;line-height:1.3;min-height:54px;
+  display:flex;align-items:center;gap:8px;color:var(--mut);
+  transition:background-color .35s var(--ease),color .35s var(--ease);
+}
+.grid .hd{min-height:auto;flex-direction:column;align-items:flex-start;gap:2px;color:var(--fg);font-weight:700;background:rgba(166,236,188,.04);cursor:pointer}
+.grid .hd.lane{cursor:default}
 .grid .hd small{font-weight:400;color:var(--dim);font-variant-numeric:tabular-nums}
-.grid .lane{font-family:var(--d);font-weight:700;color:var(--fg);font-size:15px;position:sticky;left:0;background:var(--bg2);z-index:3}
-.grid .lane small{display:block;font-family:var(--body);font-weight:400;color:var(--dim);font-size:12px}
-.grid .lane{flex-direction:column;align-items:flex-start;justify-content:center;gap:0}
-.ev{color:var(--fg)}
+.grid .lane{
+  font-family:var(--disp);font-weight:700;color:var(--fg);font-size:14.5px;
+  position:sticky;left:0;background:#030d07;z-index:3;
+  flex-direction:column;align-items:flex-start;justify-content:center;gap:0;
+}
+.grid .lane small{display:block;font-family:var(--body);font-weight:400;color:var(--dim);font-size:11.5px}
+.grid .col-on{background:rgba(74,222,128,.045);color:var(--fg)}
+.grid .hd.col-on{background:rgba(74,222,128,.12);color:var(--g)}
 .ev.g{color:var(--g)}
-.tag{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:5px;background:var(--g-soft);color:var(--g);white-space:nowrap}
-.grid .cam{flex:0 0 24px;height:20px;aspect-ratio:auto;font-size:12px;border-radius:4px}
-.grid .alertbox{padding:4px 8px;font-size:12px;border-radius:6px}
-.grid>.ph{position:absolute;top:0;bottom:0;left:150px;width:2px;padding:0;border:0;min-height:0;display:block;background:var(--g);z-index:2;pointer-events:none}
-.ph b{position:absolute;top:8px;left:8px;white-space:nowrap;font-size:12px;font-weight:700;color:var(--g-ink);background:var(--g);border-radius:999px;padding:3px 10px;font-variant-numeric:tabular-nums}
-.runnote{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;font-size:14px;color:var(--faint);padding-top:14px}
-@media (prefers-reduced-motion: no-preference){.ph{animation:sweep 28s linear infinite}}
-@keyframes sweep{from{left:150px}to{left:calc(100% - 2px)}}
-@media (prefers-reduced-motion: reduce){.ph{left:46%}}
-@media (max-width:860px){.run{padding:0 24px}}
+.ev.g.col-on{background:rgba(74,222,128,.14)}
+.grid .dim-row{opacity:.32}
+.grid>.ph{
+  position:absolute;top:0;bottom:0;left:150px;width:2px;padding:0;border:0;min-height:0;
+  display:block;background:var(--g);z-index:4;pointer-events:none;
+}
+.ph b{
+  position:absolute;top:8px;left:8px;white-space:nowrap;
+  font-size:11.5px;font-weight:700;color:var(--g-ink);background:var(--g);
+  border-radius:999px;padding:3px 10px;font-variant-numeric:tabular-nums;
+}
+.handoff-bar{
+  margin-top:14px;padding:12px 16px;border-radius:12px;
+  background:rgba(74,222,128,.07);border:1px solid var(--g-line);
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 24px;
+  font-size:14.5px;
+}
+.handoff-bar strong{color:var(--g)}
+.runnote{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;font-size:13.5px;color:var(--faint);padding-top:14px}
+@media (max-width:860px){.signal-bus{padding:0 22px}.hero{padding:64px 0 32px}}
 
+/* Sections */
+.sec{padding:128px 0}
+.sec.deep{background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.h2{font-size:clamp(36px,4.8vw,68px)}
+.lede{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:20px 56px;padding-bottom:56px}
+.lede h2{flex:1 1 460px}.lede p{flex:0 1 400px;color:var(--mut)}
+@media (max-width:860px){.sec{padding:84px 0}.lede{padding-bottom:36px}}
 
-.glass-wrap{background:var(--bg2)}
-.jobs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
-.job{background:var(--panel);border-radius:22px;padding:32px;display:flex;flex-direction:column;gap:16px;box-shadow:inset 0 0 0 1px var(--line)}
-.job h3{font-size:clamp(28px,2.5vw,38px);color:var(--g)}
-.job>p{font-size:18px;line-height:1.35}
-.job ul{list-style:none;margin:auto 0 0;padding:8px 0 0;font-size:16px}
-.job li{display:flex;justify-content:space-between;gap:10px;padding:12px 0;border-top:1px solid var(--line)}
-@media (max-width:1060px){.jobs{grid-template-columns:1fr 1fr}}@media (max-width:620px){.jobs{grid-template-columns:1fr}}
+/* Live Hub */
+.hub-stage{
+  border-radius:24px;padding:32px;
+  background:radial-gradient(circle at 50% 50%,rgba(74,222,128,.09),transparent 55%),var(--panel);
+  border:1px solid var(--line2);
+}
+.hubl{display:flex;justify-content:space-between;padding-bottom:16px;font-size:12.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.hub{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(44px,1fr) auto minmax(44px,1fr) minmax(0,1.15fr);align-items:stretch}
+.hc{display:grid;grid-auto-rows:1fr;margin:0;padding:0;list-style:none}
+.hc li{display:flex;align-items:center;padding:5px 0}
+.chip{
+  flex:1;display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+  padding:11px 15px;border-radius:13px;background:rgba(2,11,6,.75);
+  border:1px solid var(--line);font-size:15.5px;min-width:0;
+  transition:border-color .3s,transform .3s var(--ease);
+}
+.chip:hover{border-color:var(--g-line);transform:translateY(-1px)}
+.chip small{color:var(--dim);font-size:12.5px;text-align:right}
+.hwr{position:relative}
+.hw{position:absolute;inset:0;width:100%;height:100%}
+.hw path{fill:none;vector-effect:non-scaling-stroke;stroke:rgba(166,236,188,.14);stroke-width:1.5}
+.hw path.fl{stroke:var(--g);stroke-width:2.2;stroke-linecap:round;stroke-dasharray:4 18}
+.hm{
+  align-self:center;width:128px;height:128px;border-radius:34px;
+  background:var(--bg2);display:flex;align-items:center;justify-content:center;
+  border:1px solid var(--g-line);
+  box-shadow:0 0 0 10px rgba(74,222,128,.06),0 24px 50px -18px rgba(0,0,0,.9);
+}
+@media (max-width:860px){.hub{grid-template-columns:1fr;gap:16px}.hwr,.hubl{display:none}.hm{justify-self:center}.hub-stage{padding:20px}}
 
-.cap2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:64px;align-items:center}
-.phone{justify-self:center;width:min(300px,100%);aspect-ratio:9/18;border-radius:42px;background:#000;box-shadow:0 0 0 10px #0c1f14,0 0 0 11px var(--line2),0 50px 90px -40px rgba(0,0,0,.9);padding:44px 24px 32px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px;font-size:17px;line-height:1.35}
-.phone .lng{display:flex;gap:8px;font-size:13px}
-.phone .lng span{padding:4px 10px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--line2);color:var(--mut)}
-.phone .lng span.on{background:var(--g);color:var(--g-ink);box-shadow:none;font-weight:700}
-@media (max-width:860px){.cap2{grid-template-columns:1fr}}
+/* Bento jobs */
+.bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:18px;margin-top:28px}
+.bcard{
+  background:var(--panel);border:1px solid var(--line);border-radius:22px;
+  padding:30px;display:flex;flex-direction:column;gap:14px;
+}
+.b7{grid-column:span 7}.b5{grid-column:span 5}
+.bcard h3{font-family:var(--disp);font-size:clamp(26px,2.5vw,36px);color:var(--g)}
+.bcard>p{font-size:18px;line-height:1.35}
+.bcard ul{list-style:none;margin:auto 0 0;padding:8px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:0 24px;font-size:15.5px}
+.b5 ul{grid-template-columns:1fr}
+.bcard li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--line);color:var(--mut)}
+.soon{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--dim);border:1px solid var(--line2);border-radius:999px;padding:2px 9px;white-space:nowrap}
+@media (max-width:960px){.b7,.b5{grid-column:1/-1}.bcard ul{grid-template-columns:1fr}}
 
-.sb .mod{border-color:var(--line)}
-.team{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
-.team div{background:var(--panel);border-radius:22px;padding:32px;box-shadow:inset 0 0 0 1px var(--line)}
-.team h3{font-family:var(--d);font-size:24px;letter-spacing:-0.02em;padding-bottom:8px}
-@media (max-width:900px){.team{grid-template-columns:1fr}}
-.own{display:flex;flex-wrap:wrap;gap:12px}
-.own span{padding:12px 20px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--line2);font-size:17px}
-.cta{padding:190px 0;text-align:center}
-.cta h2{font-size:clamp(52px,10vw,160px);line-height:.9}
-footer .wrap{padding-top:40px;padding-bottom:56px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:20px;font-size:16px;color:var(--dim)}
-footer nav{display:flex;flex-wrap:wrap;gap:8px 30px}footer a{padding:12px 0}
-
-.alertflow{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:56px;align-items:center}
-.steps3{list-style:none;margin:0;padding:0}
-.steps3 li{padding:20px 0 20px 24px;border-top:1px solid var(--line);position:relative;color:var(--mut)}
-.steps3 li::before{content:"";position:absolute;left:0;top:27px;width:10px;height:10px;border-radius:50%;background:var(--g)}
-.steps3 li.warn::before{background:#f59e0b}
-.steps3 li b{display:block;color:var(--fg);font-family:var(--d);font-size:20px;letter-spacing:-0.01em;padding-bottom:4px}
+/* Status glass + fault story */
+.alertflow{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);gap:48px;align-items:center}
+.gl{padding:15px;display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:1.35;background:#010603;border-radius:20px;border:1px solid var(--line2)}
+.gbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:4px 6px 6px;color:var(--dim)}
+.gbar b{color:var(--fg);font-size:15px}
+.onair{margin-left:auto;display:flex;align-items:center;gap:8px;padding:5px 12px;border-radius:999px;background:rgba(220,38,38,.18);color:#fca5a5;font-weight:700;font-variant-numeric:tabular-nums}
+.onair::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red2)}
+.gg{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px}
+.t{background:var(--panel);border-radius:14px;box-shadow:inset 0 0 0 1px var(--line);padding:13px;display:flex;flex-direction:column;gap:9px;min-width:0}
+.t h4{display:flex;justify-content:space-between;gap:8px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.t h4 i{font-style:normal;font-weight:400;letter-spacing:0;text-transform:none;color:var(--faint)}
+.g4{grid-column:span 4}.g5{grid-column:span 5}.g7{grid-column:span 7}.g12{grid-column:1/-1}
+@media (max-width:760px){.gg>*{grid-column:1/-1}}
+.cams{display:flex;gap:8px}
+.cam{flex:1;aspect-ratio:4/3;border-radius:8px;background:var(--panel2);color:var(--dim);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px}
+.cam.pgm{background:var(--red);color:#fff}.cam.pvw{background:var(--pvw);color:#fff}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--mut)}
+.row b{color:var(--fg);font-variant-numeric:tabular-nums}
+.ok{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--g);margin-right:8px;vertical-align:middle}
+.big{font-size:17px;line-height:1.25;color:#fff}
+.live{font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--g-ink);background:var(--g);border-radius:4px;padding:2px 6px}
+.cues{display:flex;flex-wrap:wrap;gap:6px}
+.cue{padding:7px 11px;border-radius:9px;background:var(--panel2);color:var(--mut)}
+.cue.on{background:var(--g-soft);color:var(--g);box-shadow:inset 0 0 0 1px var(--g-line)}
+.bars{display:inline-flex;align-items:flex-end;gap:2px;height:12px;margin-right:8px;vertical-align:middle}
+.bars i{width:3px;height:100%;background:var(--g);border-radius:1px;transform-origin:bottom;transform:scaleY(.5)}
+.cap{display:flex;gap:16px;height:98px;font-size:15px}
+.cap>div{flex:1;min-width:0;display:flex;flex-direction:column}
+.feed{flex:1;min-height:0;overflow:hidden;-webkit-mask-image:linear-gradient(transparent 0,rgba(0,0,0,.4) 40%,#000 88%);mask-image:linear-gradient(transparent 0,rgba(0,0,0,.4) 40%,#000 88%)}
+.roll{color:#fff}.roll p{margin:0 0 .8em}
 .state{display:inline-grid;font-weight:700;font-variant-numeric:tabular-nums}
 .state>*{grid-area:1/1;white-space:nowrap}
-.s-ok{color:var(--fg)}.s-warn{color:#fbbf24;opacity:0}
-.flag .t{transition:box-shadow .4s}
-/* a state flip, not movement: runs with Reduce Motion on too */
-.s-ok{animation:sok 12s steps(1) infinite}.s-warn{animation:swarn 12s steps(1) infinite}
-.flag .t.watch{animation:tw 12s steps(1) infinite}
-@keyframes sok{0%{opacity:1}45%{opacity:0}80%{opacity:1}}
-@keyframes swarn{0%{opacity:0}45%{opacity:1}80%{opacity:0}}
-@keyframes tw{0%{box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}45%{box-shadow:inset 0 0 0 2px #f59e0b}80%{box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}}
+.s-ok{color:var(--fg)}.s-warn{color:var(--amber-fg);opacity:0}
+.t.watch{transition:box-shadow .4s}
+
+.steps3{list-style:none;margin:0;padding:0}
+.steps3 li{padding:19px 0 19px 24px;border-top:1px solid var(--line);position:relative;color:var(--mut)}
+.steps3 li:last-child{border-bottom:1px solid var(--line)}
+.steps3 li::before{content:"";position:absolute;left:0;top:26px;width:10px;height:10px;border-radius:50%;background:var(--g)}
+.steps3 li.warn::before{background:var(--amber)}
+.steps3 li b{display:block;color:var(--fg);font-family:var(--disp);font-size:20px;padding-bottom:4px}
 @media (max-width:980px){.alertflow{grid-template-columns:1fr}}
 
-/* green room screen: the Planning Center rundown on /screen, three views */
+/* Green room */
 .gr-tabs{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:22px}
-.gr-tabs button{font:inherit;font-size:16px;padding:10px 18px;border-radius:999px;border:0;background:transparent;color:var(--mut);box-shadow:inset 0 0 0 1px var(--line2);cursor:pointer;transition:background-color .5s var(--ease),color .5s var(--ease)}
+.gr-tabs button{
+  font:inherit;font-size:15.5px;padding:10px 18px;border-radius:999px;border:0;
+  background:rgba(166,236,188,.04);color:var(--mut);box-shadow:inset 0 0 0 1px var(--line2);cursor:pointer;
+  transition:background-color .35s var(--ease),color .35s var(--ease);
+}
 .gr-tabs button:hover{color:#fff}
 .gr-tabs button[aria-selected="true"]{background:var(--g);color:var(--g-ink);box-shadow:none;font-weight:700}
-.tv{aspect-ratio:16/9;border-radius:14px;background:#000;box-shadow:0 0 0 10px #0c1f14,0 0 0 11px var(--line2),0 50px 90px -40px rgba(0,0,0,.9);overflow:hidden;display:flex;flex-direction:column;font-size:clamp(9px,1.3vw,19px);line-height:1.3;color:#e8efe9}
-.tvh{display:flex;align-items:baseline;gap:1.2em;padding:1em 1.4em;border-bottom:1px solid rgba(255,255,255,.08)}
-.tvh b{font-family:var(--d);font-size:1.5em;letter-spacing:-0.02em;color:#fff}
-.tvh .ahead{margin-left:auto;color:var(--g);font-weight:700}
+.tv{
+  aspect-ratio:16/9;border-radius:16px;background:#000;
+  box-shadow:0 0 0 10px #092014,0 0 0 11px var(--line2),0 50px 90px -40px rgba(0,0,0,.92);
+  overflow:hidden;
+}
 .tv iframe{width:100%;height:100%;border:0;display:block;background:#0c0c0d}
 .tv iframe[hidden]{display:none}
-.view{flex:1;min-height:0;display:none}
-.view.on{display:grid}
-.pb{grid-template-columns:1.7fr 1fr}
-.items{padding:1em 1.4em;display:flex;flex-direction:column;gap:.35em}
-.it.hd2{padding-top:0;padding-bottom:0;font-size:.75em;letter-spacing:.08em;text-transform:uppercase}
-.it{display:grid;grid-template-columns:5em 5em 1fr auto;gap:.8em;align-items:center;padding:.85em .7em;border-radius:.5em;color:#a9b5ac}
-.it.done{opacity:.5}
-.it .nm{color:#fff}
-.it .k{font-size:.85em;color:#a9b5ac}
-.it.cur{position:relative;background:rgba(74,222,128,.10);color:#d6f5df;overflow:hidden}
-.it.cur .nm{font-weight:700}
-.it.cur::after{content:"";position:absolute;left:0;bottom:0;height:3px;width:42%;background:var(--g)}
-@media (prefers-reduced-motion: no-preference){.it.cur::after{animation:prog 30s linear infinite}}
-@keyframes prog{from{width:38%}to{width:62%}}
-.num2{font-variant-numeric:tabular-nums}
-.late{color:#fbbf24}
-.serve{border-left:1px solid rgba(255,255,255,.08);padding:1em 1.4em;display:flex;flex-direction:column;gap:.55em}
-.serve h5,.notes h5{margin:0;font-size:.8em;letter-spacing:.08em;text-transform:uppercase;color:#a9b5ac}
-.pp{display:flex;align-items:center;gap:.7em}
-.av{width:2.2em;height:2.2em;border-radius:50%;background:#173826;color:#bff0cf;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.85em;flex:none}
-.pp small{display:block;color:#a9b5ac;font-size:.85em}
-.need{margin-top:auto;align-self:flex-start;padding:.3em .8em;border-radius:999px;box-shadow:inset 0 0 0 1px rgba(251,191,36,.6);color:#fbbf24;font-size:.85em}
-.mb{grid-template-columns:repeat(8,minmax(0,1fr));gap:.6em;padding:1em 1.4em}
-.mic{border-radius:.7em;background:#0d1410;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6em;padding:1em .4em;text-align:center;opacity:.45;transition:opacity .6s var(--ease),box-shadow .6s var(--ease)}
-.mic.lit{opacity:1;box-shadow:inset 0 0 0 2px var(--g)}
-.mic .no{font-family:var(--d);font-weight:800;font-size:1.8em;color:#fff;letter-spacing:-0.02em}
-.mic .av{width:3em;height:3em;font-size:1em}
-.mic small{color:#a9b5ac;font-size:.85em}
-.mic .sp{font-size:.75em;letter-spacing:.06em;text-transform:uppercase;color:#a9b5ac}
-.sd{grid-template-columns:1.4fr 1fr}
-.sd .capw{padding:1.4em 2em;display:flex;flex-direction:column;font-size:2em;line-height:1.3}
-.sd .items{border-left:1px solid rgba(255,255,255,.08)}
-.sd .it{grid-template-columns:5em 1fr}
-.notes{padding:.8em 1.4em;border-top:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:.3em}
 .grnote{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;font-size:14px;color:var(--faint);padding-top:22px}
-@media (max-width:700px){.pb,.sd{grid-template-columns:1fr}.serve,.sd .items{border-left:0;border-top:1px solid rgba(255,255,255,.08)}.mb{grid-template-columns:repeat(4,minmax(0,1fr))}.tv{font-size:12px}}
+
+/* Interactive live caption phone */
+.cap2{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.2fr);gap:64px;align-items:center}
+.phone{
+  justify-self:center;width:min(310px,100%);aspect-ratio:9/17.5;border-radius:42px;
+  background:#010502;box-shadow:0 0 0 10px #0a2215,0 0 0 11px var(--line2),0 50px 90px -40px rgba(0,0,0,.95);
+  padding:40px 22px 28px;display:flex;flex-direction:column;gap:14px;font-size:17px;line-height:1.38;
+}
+.phone .lng{display:flex;gap:7px}
+.phone .lng button{
+  font:inherit;font-size:12.5px;padding:5px 11px;border-radius:999px;
+  border:1px solid var(--line2);background:transparent;color:var(--mut);cursor:pointer;
+  transition:background-color .25s,color .25s;
+}
+.phone .lng button.on{background:var(--g);color:var(--g-ink);border-color:var(--g);font-weight:700}
+.cap-hint{font-size:14px;color:var(--dim)}
+@media (max-width:860px){.cap2{grid-template-columns:1fr}}
+
+/* Marquee */
+.mqw{overflow:hidden;border-top:1px solid var(--line);border-bottom:1px solid var(--line);-webkit-mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent);mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent)}
+.mq{display:flex;gap:60px;width:max-content;padding:28px 0;font-size:22px;color:var(--mut);white-space:nowrap}
+.mq>span{display:flex;gap:60px}
+
+/* Filterable switchboard */
+.mod-filters{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:28px}
+.mod-filters button{
+  font:inherit;font-size:14.5px;padding:8px 16px;border-radius:999px;
+  border:1px solid var(--line2);background:transparent;color:var(--mut);cursor:pointer;
+  transition:background-color .25s,color .25s;
+}
+.mod-filters button:hover{color:#fff}
+.mod-filters button.on{background:var(--g);color:var(--g-ink);border-color:var(--g);font-weight:700}
+.sb{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:22px 44px}
+.sbg{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:24px}
+.grp{font-size:12.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--g);padding-bottom:10px;border-bottom:1px solid var(--line)}
+.mod{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:16px}
+.mod:last-child{border-bottom:0;padding-bottom:0}
+.mod[hidden]{display:none}
+.tg{width:38px;height:22px;border-radius:999px;background:var(--g);display:flex;justify-content:flex-end;padding:3px;flex:none}
+.tg i{width:16px;height:16px;border-radius:50%;background:var(--g-ink)}
+
+/* Team & CTA */
+.team{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.team div{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:32px}
+.team h3{font-family:var(--disp);font-size:24px;padding-bottom:8px}
+@media (max-width:900px){.team{grid-template-columns:1fr}}
+.own{display:flex;flex-wrap:wrap;gap:12px;padding-top:44px}
+.own span{padding:11px 20px;border-radius:999px;border:1px solid var(--line2);font-size:16px}
+
+.cta{padding:170px 0;text-align:center;background:radial-gradient(ellipse 60% 50% at 50% 60%,rgba(74,222,128,.11),transparent 70%)}
+.cta h2{font-size:clamp(50px,9.5vw,148px);line-height:.9}
+.cta p{max-width:520px;margin:0 auto;font-size:20px;padding:32px 0 36px;color:var(--mut)}
+
+footer{border-top:1px solid var(--line)}
+footer .wrap{padding-top:38px;padding-bottom:54px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:18px;font-size:16px;color:var(--dim)}
+footer nav{display:flex;flex-wrap:wrap;gap:8px 28px}
+footer a{text-decoration:none}
+footer a:hover{color:#fff}
+
+/* Animations: colour/state run always; motion respects Reduce Motion */
+.k1{animation:k1 12s steps(1) infinite}.k2{animation:k2 12s steps(1) infinite}.k3{animation:k3 12s steps(1) infinite}
+.s-ok{animation:sok 12s steps(1) infinite}.s-warn{animation:swarn 12s steps(1) infinite}
+.t.watch{animation:tw 12s steps(1) infinite}
+@keyframes k1{0%{background:var(--red);color:#fff}33%{background:var(--panel2);color:var(--dim)}66%{background:var(--pvw);color:#fff}}
+@keyframes k2{0%{background:var(--pvw);color:#fff}33%{background:var(--red);color:#fff}66%{background:var(--panel2);color:var(--dim)}}
+@keyframes k3{0%{background:var(--panel2);color:var(--dim)}33%{background:var(--pvw);color:#fff}66%{background:var(--red);color:#fff}}
+@keyframes sok{0%{opacity:1}45%{opacity:0}80%{opacity:1}}
+@keyframes swarn{0%{opacity:0}45%{opacity:1}80%{opacity:0}}
+@keyframes tw{0%{box-shadow:inset 0 0 0 1px var(--line)}45%{box-shadow:inset 0 0 0 2px var(--amber)}80%{box-shadow:inset 0 0 0 1px var(--line)}}
+
+@media (prefers-reduced-motion: no-preference){
+  html{scroll-behavior:smooth}
+  .w{display:inline-block;animation:word .7s var(--ease) both}
+  .mq{animation:mq 46s linear infinite}
+  .roll{animation:roll 42s linear infinite}
+  .bars i{animation:bar .9s ease-in-out infinite alternate}
+  .bars i:nth-child(2){animation-delay:-.3s}.bars i:nth-child(3){animation-delay:-.6s}.bars i:nth-child(4){animation-delay:-.15s}
+  .hw path.fl{animation:flow 1.4s linear infinite}
+}
+@supports (animation-timeline: view()){
+  @media (prefers-reduced-motion: no-preference){
+    .rv{animation:rise var(--ease) both;animation-timeline:view();animation-range:entry 0% entry 50%}
+  }
+}
+@media (prefers-reduced-motion: reduce){
+  .w{display:inline-block;animation:fade .8s ease-out both}
+  .grid>.ph{left:46%}
+  .mq{flex-wrap:wrap;width:auto;white-space:normal;gap:14px 40px;padding:24px 40px}
+  .mq>span{flex-wrap:wrap;gap:14px 40px}
+  .mq .dup{display:none}
+}
+@keyframes word{from{opacity:0;transform:translateY(.35em);filter:blur(6px)}to{opacity:1;transform:none;filter:none}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes rise{from{opacity:0;transform:translateY(50px)}to{opacity:1;transform:none}}
+@keyframes mq{to{transform:translateX(-50%)}}
+@keyframes roll{to{transform:translateY(-50%)}}
+@keyframes bar{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+@keyframes flow{to{stroke-dashoffset:-22}}
 </style>
 </head>
 <body>
 
 <header class="nav">
-<a href="#top" aria-label="Relay home" style="display:flex"><div data-part="logo"></div></a>
-<nav class="nl" aria-label="Main"><a href="#fits">How it fits</a><a href="#integrations">Integrations</a><a href="#teams">Your team</a></nav>
-<a class="btn s" href="#start"><span>Talk to us</span><span class="ic" data-icon="arrow"></span></a>
-<details class="mnav"><summary aria-label="Menu"><span class="ln l1"></span><span class="ln l2"></span></summary>
-<nav class="sheet" aria-label="Mobile"><a href="#fits">How it fits</a><a href="#integrations">Integrations</a><a href="#teams">Your team</a><a href="#start">Talk to us</a></nav></details>
+  <a href="#top" aria-label="Relay home" style="display:flex" data-part="logo"></a>
+  <nav class="nl" aria-label="Main">
+    <a href="#fits">How it fits</a>
+    <a href="#glass">Status</a>
+    <a href="#greenroom">Green room</a>
+    <a href="#integrations">Integrations</a>
+    <a href="#teams">Your team</a>
+  </nav>
+  <a class="btn s" href="#start"><span>Talk to us</span><span class="ic" data-icon="arrow"></span></a>
+  <details class="mnav">
+    <summary aria-label="Menu"><span class="ln l1"></span><span class="ln l2"></span></summary>
+    <nav class="sheet" aria-label="Mobile">
+      <a href="#fits">How it fits</a>
+      <a href="#glass">Status</a>
+      <a href="#greenroom">Green room</a>
+      <a href="#integrations">Integrations</a>
+      <a href="#teams">Your team</a>
+      <a href="#start">Talk to us</a>
+    </nav>
+  </details>
 </header>
 
 <main>
-<section id="top" class="wrap hero">
-<h1 class="d" data-words>One view of your whole production, built from the tools you already run.</h1>
-<p class="sub mut">Every system in the service has its own lane. Relay watches them all at once, passes the handoffs along, and tells your team what's happening.</p>
-<div class="ctas"><a class="btn" href="#start"><span>Talk to us</span><span class="ic" data-icon="arrow"></span></a><a class="btn g" href="#fits"><span>See how it fits</span><span class="ic" data-icon="down"></span></a></div>
-</section>
+<div class="hero-wrap">
+  <section id="top" class="wrap hero">
+    <h1 class="d" data-words>One view of your whole production, built from the tools you already run.</h1>
+    <p class="sub">Every system in the service has its own lane. Relay watches them all at once, passes the handoffs along, and tells your team what's happening.</p>
+    <div class="ctas">
+      <a class="btn" href="#start"><span>Talk to us</span><span class="ic" data-icon="arrow"></span></a>
+      <a class="btn g" href="#fits"><span>See how it fits</span><span class="ic" data-icon="down"></span></a>
+    </div>
+  </section>
 
-<div class="run rv">
-<div class="runx" role="img" aria-label="A Sunday service in rows, one per system: plan, slides, cameras, stream, recording, lighting, captions, crew and kids, with a marker moving through the service. Green cells are handoffs Relay made between systems.">
-<div class="grid" aria-hidden="true">
-<div class="hd lane" style="justify-content:flex-end">Sunday</div><div class="hd">Before<small>9:30</small></div><div class="hd">Walk-in<small>9:55</small></div><div class="hd">Worship<small>10:00</small></div><div class="hd">Announcements<small>10:20</small></div><div class="hd">Message<small>10:25</small></div><div class="hd">Altar call<small>11:00</small></div><div class="hd">Dismiss<small>11:10</small></div>
-<div class="lane">Plan<small>Planning Center</small></div><div>9 items today</div><div>Walk-in · 5 min</div><div>Worship set · 20 min</div><div>Announcements · 3 min</div><div>Message · 35 min</div><div>Altar call · 6 min</div><div>Plan finished</div>
-<div class="lane">Slides<small>ProPresenter</small></div><div>Countdown to 10:00</div><div>Welcome loop</div><div>Song 1 of 4</div><div>Next steps class</div><div>Point 2 of 5</div><div>Altar call song</div><div>See you next week</div>
-<div class="lane">Cameras<small>ATEM tally</small></div><div>Nothing on air</div><div>Wide on air</div><div>Cam 3 on the band</div><div>Cam 2 on the host</div><div>Cam 1 on the pastor</div><div>Cam 1 on the pastor</div><div>Wide on air</div>
-<div class="lane">Stream<small>OBS · YouTube</small></div><div class="ev g">Broadcast made from the plan</div><div>Live on YouTube</div><div><span class="ok"></span>Live, captions in</div><div><span class="ok"></span>186 watching</div><div><span class="ok"></span>214 watching</div><div><span class="ok"></span>Live</div><div>Ended</div>
-<div class="lane">Recording<small>REAPER</small></div><div>Armed</div><div class="ev g">Started with the stream</div><div class="ev g">Marker: Worship</div><div class="ev g">Marker: Announcements</div><div class="ev g">Marker: Message</div><div class="ev g">Marker: Altar call</div><div class="ev g">Stopped with the stream</div>
-<div class="lane">Lighting<small>QLC+</small></div><div>House lights</div><div>Walk-in look</div><div class="ev g">Worship look, from the slide</div><div>Stage wash</div><div>Message look</div><div class="ev g">Worship look, from the slide</div><div>House lights up</div>
-<div class="lane">Captions<small>Soundboard feed</small></div><div class="ev g">Starts at 9:55 on schedule</div><div class="ev g">On · English, Español</div><div>38 reading</div><div>38 reading</div><div>41 reading</div><div>41 reading</div><div class="ev g">Off at 11:15</div>
-<div class="lane">Crew<small>Phones · intercom</small></div><div class="ev g">6 of 7 checked in on Wi-Fi</div><div>Places, from Sam</div><div><span class="bars"><i></i><i></i><i></i><i></i></span>Sam on Production</div><div>Host cued on intercom</div><div>Quiet on the channel</div><div>Prayer team cued</div><div>Strike checklist</div>
-<div class="lane">Kids<small>Check-Ins</small></div><div>Check-in open</div><div>14 kids checked in</div><div>In their rooms</div><div>In their rooms</div><div class="ev g">Code K4P to the screen</div><div>Parent arrived</div><div>Pick-up</div>
-<div class="ph"><b>Live · <span data-clock>01:12:44</span></b></div>
-</div>
-</div>
-<div class="runnote"><span><span class="gr">Green</span>: a handoff Relay made between systems. An example service; names, times and numbers are made up.</span></div>
+  <div class="signal-bus rv">
+    <div class="bus-card">
+      <div class="bus-top">
+        <div class="bus-title"><span class="bus-dot"></span><span>Sunday 10:00 · Follow the handoffs</span></div>
+        <div class="bus-pills" role="group" aria-label="Highlight lane group">
+          <button type="button" class="on" data-filter="all">All lanes</button>
+          <button type="button" data-filter="handoffs">Relay handoffs only</button>
+          <button type="button" data-filter="booth">Booth &amp; stream</button>
+          <button type="button" data-filter="room">Room &amp; crew</button>
+        </div>
+      </div>
+
+      <div class="runx" role="img" aria-label="A Sunday service in rows, one per system: plan, slides, cameras, stream, recording, lighting, captions, crew and kids, with a marker moving through the service. Green cells are handoffs Relay made between systems.">
+        <div class="grid" id="atlas-grid" aria-hidden="true">
+          <div class="hd lane" style="justify-content:flex-end">Sunday</div>
+          <div class="hd" data-col="0">Before<small>9:30</small></div>
+          <div class="hd" data-col="1">Walk-in<small>9:55</small></div>
+          <div class="hd" data-col="2">Worship<small>10:00</small></div>
+          <div class="hd" data-col="3">Announcements<small>10:20</small></div>
+          <div class="hd" data-col="4">Message<small>10:25</small></div>
+          <div class="hd" data-col="5">Altar call<small>11:00</small></div>
+          <div class="hd" data-col="6">Dismiss<small>11:10</small></div>
+
+          <div class="lane" data-group="booth">Plan<small>Planning Center</small></div>
+          <div data-col="0" data-group="booth">9 items today</div><div data-col="1" data-group="booth">Walk-in · 5 min</div><div data-col="2" data-group="booth">Worship set · 20 min</div><div data-col="3" data-group="booth">Announcements · 3 min</div><div data-col="4" data-group="booth">Message · 35 min</div><div data-col="5" data-group="booth">Altar call · 6 min</div><div data-col="6" data-group="booth">Plan finished</div>
+
+          <div class="lane" data-group="booth">Slides<small>ProPresenter</small></div>
+          <div data-col="0" data-group="booth">Countdown to 10:00</div><div data-col="1" data-group="booth">Welcome loop</div><div data-col="2" data-group="booth">Song 1 of 4</div><div data-col="3" data-group="booth">Next steps class</div><div data-col="4" data-group="booth">Point 2 of 5</div><div data-col="5" data-group="booth">Altar call song</div><div data-col="6" data-group="booth">See you next week</div>
+
+          <div class="lane" data-group="booth">Cameras<small>ATEM tally</small></div>
+          <div data-col="0" data-group="booth">Nothing on air</div><div data-col="1" data-group="booth">Wide on air</div><div data-col="2" data-group="booth">Cam 3 on the band</div><div data-col="3" data-group="booth">Cam 2 on the host</div><div data-col="4" data-group="booth">Cam 1 on the pastor</div><div data-col="5" data-group="booth">Cam 1 on the pastor</div><div data-col="6" data-group="booth">Wide on air</div>
+
+          <div class="lane" data-group="booth">Stream<small>OBS · YouTube</small></div>
+          <div class="ev g" data-col="0" data-group="booth">Broadcast made from the plan</div><div data-col="1" data-group="booth">Live on YouTube</div><div data-col="2" data-group="booth"><span class="ok"></span>Live, captions in</div><div data-col="3" data-group="booth"><span class="ok"></span>186 watching</div><div data-col="4" data-group="booth"><span class="ok"></span>214 watching</div><div data-col="5" data-group="booth"><span class="ok"></span>Live</div><div data-col="6" data-group="booth">Ended</div>
+
+          <div class="lane" data-group="booth">Recording<small>REAPER</small></div>
+          <div data-col="0" data-group="booth">Armed</div><div class="ev g" data-col="1" data-group="booth">Started with the stream</div><div class="ev g" data-col="2" data-group="booth">Marker: Worship</div><div class="ev g" data-col="3" data-group="booth">Marker: Announcements</div><div class="ev g" data-col="4" data-group="booth">Marker: Message</div><div class="ev g" data-col="5" data-group="booth">Marker: Altar call</div><div class="ev g" data-col="6" data-group="booth">Stopped with the stream</div>
+
+          <div class="lane" data-group="room">Lighting<small>QLC+</small></div>
+          <div data-col="0" data-group="room">House lights</div><div data-col="1" data-group="room">Walk-in look</div><div class="ev g" data-col="2" data-group="room">Worship look, from the slide</div><div data-col="3" data-group="room">Stage wash</div><div data-col="4" data-group="room">Message look</div><div class="ev g" data-col="5" data-group="room">Worship look, from the slide</div><div data-col="6" data-group="room">House lights up</div>
+
+          <div class="lane" data-group="room">Captions<small>Soundboard feed</small></div>
+          <div class="ev g" data-col="0" data-group="room">Starts at 9:55 on schedule</div><div class="ev g" data-col="1" data-group="room">On · English, Español</div><div data-col="2" data-group="room">38 reading</div><div data-col="3" data-group="room">38 reading</div><div data-col="4" data-group="room">41 reading</div><div data-col="5" data-group="room">41 reading</div><div class="ev g" data-col="6" data-group="room">Off at 11:15</div>
+
+          <div class="lane" data-group="room">Crew<small>Phones · intercom</small></div>
+          <div class="ev g" data-col="0" data-group="room">6 of 7 checked in on Wi-Fi</div><div data-col="1" data-group="room">Places, from Sam</div><div data-col="2" data-group="room"><span class="bars"><i></i><i></i><i></i><i></i></span>Sam on Production</div><div data-col="3" data-group="room">Host cued on intercom</div><div data-col="4" data-group="room">Quiet on the channel</div><div data-col="5" data-group="room">Prayer team cued</div><div data-col="6" data-group="room">Strike checklist</div>
+
+          <div class="lane" data-group="room">Kids<small>Check-Ins</small></div>
+          <div data-col="0" data-group="room">Check-in open</div><div data-col="1" data-group="room">14 kids checked in</div><div data-col="2" data-group="room">In their rooms</div><div data-col="3" data-group="room">In their rooms</div><div class="ev g" data-col="4" data-group="room">Code K4P to the screen</div><div data-col="5" data-group="room">Parent arrived</div><div data-col="6" data-group="room">Pick-up</div>
+
+          <div class="ph" id="atlas-ph"><b>Live · <span data-clock>01:12:44</span></b></div>
+        </div>
+      </div>
+
+      <div class="handoff-bar" aria-live="polite">
+        <span><strong id="atlas-step">Worship · 10:00</strong> — <span id="atlas-desc">ProPresenter slide triggers QLC+ Worship look and drops a REAPER marker.</span></span>
+        <span class="dim" style="font-size:13px">Click any service moment to pause on it</span>
+      </div>
+    </div>
+    <div class="runnote">
+      <span><span class="gr">Green</span>: a handoff Relay made between systems. An example service; names, times and numbers are made up.</span>
+    </div>
+  </div>
 </div>
 
-<div style="margin-top:96px"></div>
-
-
-<section class="sec glass-wrap" id="glass"><div class="wrap">
-<div class="lede rv"><h2 class="d h2">Relay flags a system that stops answering.</h2><p class="mut">It shows up on the status view in plain words, so you can fix it before anyone in the room notices.</p></div>
-<div class="alertflow">
-<div class="rv flag"><div data-part="glass"></div><p class="illus" style="color:var(--faint)">Example names and numbers.</p></div>
-<ol class="steps3 rv">
-<li><b>Live</b>The stream is on air and YouTube shows who's watching.</li>
-<li class="warn"><b>Needs a look</b>YouTube stopped accepting Relay's sign-in. The tile says so, in those words.</li>
-<li><b>Fixed from the panel</b>Press Connect again on the YouTube page, and the tile goes back to live.</li>
-<li style="border-bottom:1px solid var(--line)"><b>Other tiles too</b>The internet, the network and NDI sources show their health on the same screen.</li>
-</ol>
-</div>
-</div></section>
-
-<section class="sec" id="greenroom"><div class="wrap">
-<div class="lede rv"><h2 class="d h2">Today's plan on a green room screen.</h2><p class="mut">Relay draws today's Planning Center plan on a screen for the green room or the side of the stage. Each item is as tall as its minutes. The plan sits beside what really happened, and everyone can see how far behind it's running and who's on which mic.</p></div>
-<div class="rv">
-<div class="gr-tabs" role="tablist" aria-label="Green room screen views">
-<button role="tab" id="t-pb" aria-controls="v-pb" aria-selected="true">Full rundown</button>
-<button role="tab" id="t-mb" aria-controls="v-mb" aria-selected="false" tabindex="-1">Micboard</button>
-<button role="tab" id="t-sd" aria-controls="v-sd" aria-selected="false" tabindex="-1">Captions and rundown</button>
-</div>
-<div class="tv">
-<iframe class="view on" role="tabpanel" id="v-pb" aria-labelledby="t-pb" src="/assets/rundown/full.html" title="Full rundown, as the green room screen shows it" tabindex="-1"></iframe>
-<iframe class="view" role="tabpanel" id="v-mb" aria-labelledby="t-mb" src="/assets/rundown/micboard.html" title="Micboard, as the green room screen shows it" tabindex="-1" hidden></iframe>
-<iframe class="view" role="tabpanel" id="v-sd" aria-labelledby="t-sd" src="/assets/rundown/side.html" title="Captions beside the rundown" tabindex="-1" hidden></iframe>
-</div>
-<div class="grnote"><span>Shown on your own network only, never through remote access, because it carries volunteers' names and photos. The screen itself has no buttons; the service moves from Services LIVE, a panel or the operator page.</span><span>The real screen, with an example plan.</span></div>
-</div>
-</div></section>
 <section id="fits" class="wrap sec">
-<div class="lede rv"><h2 class="d h2">Relay sits between your systems.</h2><p class="mut">ProPresenter stays ProPresenter, your switcher stays your switcher. Relay reads what they're doing, passes it on, and acts through them when you ask.</p></div>
-<div class="rv"><div data-part="hub"></div></div>
+  <div class="lede rv">
+    <h2 class="d h2">Relay sits between your systems.</h2>
+    <p>ProPresenter stays ProPresenter, your switcher stays your switcher. Relay reads what they're doing, passes it on, and acts through them when you ask.</p>
+  </div>
+  <div class="hub-stage rv">
+    <div class="hubl"><span>Systems in</span><span>People and screens out</span></div>
+    <div data-part="hub"></div>
+  </div>
+  <div class="bento rv">
+    <div class="bcard b7">
+      <h3>Connect</h3>
+      <p>Switch on the systems you own.</p>
+      <ul>
+        <li><span>One module per product</span></li>
+        <li><span>Finds ATEM and caption panels</span></li>
+        <li><span>Network map from UniFi</span></li>
+        <li class="dim"><span>Cables, ports, routes</span><span class="soon">Planned</span></li>
+      </ul>
+    </div>
+    <div class="bcard b5">
+      <h3>See</h3>
+      <p>What's live, what's next, what needs a look.</p>
+      <ul>
+        <li><span>Status view and boards</span></li>
+        <li><span>Tally, stream, sound level</span></li>
+        <li><span>Every screen on one wall</span></li>
+        <li class="dim"><span>Wireless mics</span><span class="soon">Planned</span></li>
+      </ul>
+    </div>
+    <div class="bcard b5">
+      <h3>Coordinate</h3>
+      <p>Handoffs nobody has to remember.</p>
+      <ul>
+        <li><span>Streams from the plan</span></li>
+        <li><span>Cues and recording from slides</span></li>
+        <li><span>Named schedules</span></li>
+        <li class="dim"><span>Run it by chat</span><span class="soon">Planned</span></li>
+      </ul>
+    </div>
+    <div class="bcard b7">
+      <h3>Inform</h3>
+      <p>The right message, the right person.</p>
+      <ul>
+        <li><span>Alerts until answered</span></li>
+        <li><span>Intercom and crew pages</span></li>
+        <li><span>Signage and parent paging</span></li>
+        <li class="dim"><span>Phone and watch apps</span><span class="soon">Planned</span></li>
+      </ul>
+    </div>
+  </div>
 </section>
 
-<section class="wrap sec" style="padding-top:0">
-<div class="lede rv"><h2 class="d h2">What Relay does</h2></div>
-<div class="jobs rv">
-<div class="job"><h3 class="d">Connect</h3><p>Switch on the systems you own.</p><ul><li>One module per product</li><li>Finds ATEM and caption panels</li><li>Network map from UniFi</li><li class="dim"><span>Cables, ports, routes</span><span class="soon">Planned</span></li></ul></div>
-<div class="job"><h3 class="d">See</h3><p>What's live, what's next, what needs a look.</p><ul><li>Status view and boards</li><li>Tally, stream, sound level</li><li>Every screen on one wall</li><li class="dim"><span>Wireless mics</span><span class="soon">Planned</span></li></ul></div>
-<div class="job"><h3 class="d">Coordinate</h3><p>Handoffs nobody has to remember.</p><ul><li>Streams from the plan</li><li>Cues and recording from slides</li><li>Named schedules</li><li class="dim"><span>Run it by chat</span><span class="soon">Planned</span></li></ul></div>
-<div class="job"><h3 class="d">Inform</h3><p>The right message, the right person.</p><ul><li>Alerts until answered</li><li>Intercom and crew pages</li><li>Signage and parent paging</li><li class="dim"><span>Phone and watch apps</span><span class="soon">Planned</span></li></ul></div>
-</div>
+<section class="sec deep" id="glass">
+  <div class="wrap">
+    <div class="lede rv">
+      <h2 class="d h2">Relay flags a system that stops answering.</h2>
+      <p>It shows up on the status view in plain words, so you can fix it before anyone in the room notices.</p>
+    </div>
+    <div class="alertflow">
+      <div class="rv"><div data-part="glass"></div><p class="dim" style="font-size:13.5px;padding-top:12px">Example names and numbers.</p></div>
+      <ol class="steps3 rv">
+        <li><b>Live</b>The stream is on air and YouTube shows who's watching.</li>
+        <li class="warn"><b>Needs a look</b>YouTube stopped accepting Relay's sign-in. The tile says so, in those words.</li>
+        <li><b>Fixed from the panel</b>Press Connect again on the YouTube page, and the tile goes back to live.</li>
+        <li><b>Other tiles too</b>The internet, the network and NDI sources show their health on the same screen.</li>
+      </ol>
+    </div>
+  </div>
 </section>
 
-<section class="sec" style="background:var(--bg2)"><div class="wrap cap2">
-<div class="phone rv" aria-hidden="true"><div class="lng"><span>English</span><span class="on">Español</span><span>한국어</span></div><div class="feed" lang="es"><div class="roll"><p>Buenos días y bienvenidos.</p><p>Nos alegra mucho que estén aquí con nosotros hoy.</p><p>Por favor, pónganse de pie mientras cantamos.</p><p>Oremos juntos.</p><p>Pueden sentarse.</p></div></div></div>
-<div class="rv" style="display:flex;flex-direction:column;gap:24px"><h2 class="d h2">And everyone can follow along.</h2><p class="mut">Live captions and translation from the soundboard feed, on a visitor's own phone, a wall panel or your stream. Nothing to install and no account. Each person picks their language.</p></div>
-</div></section>
-<section aria-label="Languages" style="border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div data-part="langs"></div></section>
-
-<section id="integrations" class="wrap sec" style="padding-top:40px">
-<div class="lede rv"><h2 class="d h2">Switch on what you own.</h2><p class="mut">Each integration is a module. While it's off, Relay never contacts that product.</p></div>
-<div data-part="switchboard"></div>
+<section class="sec" id="greenroom">
+  <div class="wrap">
+    <div class="lede rv">
+      <h2 class="d h2">Today's plan on a green room screen.</h2>
+      <p>Relay draws today's Planning Center plan on a screen for the green room or the side of the stage. Each item is as tall as its minutes, and everyone can see how far behind it's running and who's on which mic.</p>
+    </div>
+    <div class="rv">
+      <div class="gr-tabs" role="tablist" aria-label="Green room screen views">
+        <button role="tab" id="t-pb" aria-controls="v-pb" aria-selected="true">Full rundown</button>
+        <button role="tab" id="t-mb" aria-controls="v-mb" aria-selected="false" tabindex="-1">Micboard</button>
+        <button role="tab" id="t-sd" aria-controls="v-sd" aria-selected="false" tabindex="-1">Captions and rundown</button>
+      </div>
+      <div class="tv">
+        <iframe class="view on" role="tabpanel" id="v-pb" aria-labelledby="t-pb" src="/assets/rundown/full.html" title="Full rundown, as the green room screen shows it" tabindex="-1"></iframe>
+        <iframe class="view" role="tabpanel" id="v-mb" aria-labelledby="t-mb" src="/assets/rundown/micboard.html" title="Micboard, as the green room screen shows it" tabindex="-1" hidden></iframe>
+        <iframe class="view" role="tabpanel" id="v-sd" aria-labelledby="t-sd" src="/assets/rundown/side.html" title="Captions beside the rundown" tabindex="-1" hidden></iframe>
+      </div>
+      <div class="grnote">
+        <span>Shown on your own network only, never through remote access, because it carries volunteers' names and photos. The screen itself has no buttons; the service moves from Services LIVE, a panel or the operator page.</span>
+        <span>The real screen, with an example plan.</span>
+      </div>
+    </div>
+  </div>
 </section>
 
-<section id="teams" class="sec" style="background:var(--bg2)"><div class="wrap">
-<div class="lede rv"><h2 class="d h2">Built for the volunteer on their second Sunday.</h2><p class="mut">Whoever knows the gear sets it up once. After that, each person gets one screen and one sign-in.</p></div>
-<div class="team rv">
-<div><h3>In the booth</h3><p class="mut">The operator panel, with a role that hides what they don't need. Rehearsal mode lets them practise first.</p></div>
-<div><h3>On the crew</h3><p class="mut">The plan, call times, checklists, chat and intercom on their own phone.</p></div>
-<div><h3>Around the building</h3><p class="mut">Ushers, the safety team, kids ministry, and whoever looks after the network.</p></div>
-</div>
-<div class="own rv" style="padding-top:56px"><span>Runs on Windows, macOS or Linux</span><span>Or a box in the rack</span><span>A locked HTTPS operator panel</span><span>No audio kept</span></div>
-</div></section>
+<section class="sec deep" id="captions">
+  <div class="wrap cap2">
+    <div class="phone rv">
+      <div class="lng" role="group" aria-label="Preview caption language">
+        <button type="button" data-lang="en">English</button>
+        <button type="button" class="on" data-lang="es">Español</button>
+        <button type="button" data-lang="ko">한국어</button>
+      </div>
+      <div class="feed" id="cap-feed" lang="es">
+        <div class="roll" id="cap-roll">
+          <p>Buenos días y bienvenidos.</p>
+          <p>Nos alegra mucho que estén aquí con nosotros hoy.</p>
+          <p>Por favor, pónganse de pie mientras cantamos.</p>
+          <p>Oremos juntos.</p>
+          <p>Pueden sentarse.</p>
+        </div>
+      </div>
+    </div>
+    <div class="rv" style="display:flex;flex-direction:column;gap:22px">
+      <h2 class="d h2">And everyone can follow along.</h2>
+      <p class="mut" style="font-size:19px">Live captions and translation from the soundboard feed, on a visitor's own phone, a wall panel or your stream. Nothing to install and no account. Each person picks their language.</p>
+      <p class="cap-hint">Tap a language on the phone preview to switch live captions.</p>
+    </div>
+  </div>
+</section>
 
-<section id="start" class="wrap cta">
-<h2 class="d rv">See your Sunday<br>in one place.</h2>
-<p class="mut rv" style="max-width:520px;margin:0 auto;font-size:20px;padding:32px 0 36px">Tell us how your service runs and we'll show you what Relay can connect. Pricing on request.</p>
-<div class="rv"><a class="btn" href="mailto:hello@relaychurchsystems.com"><span>Talk to us</span><span class="ic" data-icon="arrow"></span></a></div>
+<section aria-label="Languages">
+  <div class="mqw"><div class="mq"><span><span lang="es">Español</span><span lang="pt">Português</span><span lang="fr">Français</span><span lang="de">Deutsch</span><span lang="it">Italiano</span><span lang="ru">Русский</span><span lang="zh">中文</span><span lang="ja">日本語</span><span lang="ko">한국어</span><span lang="hi">हिन्दी</span><span lang="id">Bahasa Indonesia</span><span lang="vi">Tiếng Việt</span></span></div></div>
+</section>
+
+<section class="wrap sec" id="integrations">
+  <div class="lede rv" style="padding-bottom:32px">
+    <h2 class="d h2">Switch on what you own.</h2>
+    <p>Each integration is a module. While it's off, Relay never contacts that product.</p>
+  </div>
+  <div class="mod-filters rv" role="group" aria-label="Filter integrations">
+    <button type="button" class="on" data-mod-filter="all">All modules</button>
+    <button type="button" data-mod-filter="now">Available now</button>
+    <button type="button" data-mod-filter="planned">Planned</button>
+  </div>
+  <div data-part="switchboard"></div>
+</section>
+
+<section class="sec deep" id="teams">
+  <div class="wrap">
+    <div class="lede rv">
+      <h2 class="d h2">Built for the volunteer on their second Sunday.</h2>
+      <p>Whoever knows the gear sets it up once. After that, each person gets one screen and one sign-in.</p>
+    </div>
+    <div class="team rv">
+      <div><h3>In the booth</h3><p class="mut">The operator panel, with a role that hides what they don't need. Rehearsal mode lets them practise first.</p></div>
+      <div><h3>On the crew</h3><p class="mut">The plan, call times, checklists, chat and intercom on their own phone.</p></div>
+      <div><h3>Around the building</h3><p class="mut">Ushers, the safety team, kids ministry, and whoever looks after the network.</p></div>
+    </div>
+    <div class="own rv">
+      <span>Runs on Windows, macOS or Linux</span>
+      <span>Or a box in the rack</span>
+      <span>A locked HTTPS operator panel</span>
+      <span>No audio kept</span>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="cta">
+  <div class="wrap">
+    <h2 class="d rv">See your Sunday<br>in one place.</h2>
+    <p class="rv">Tell us how your service runs and we'll show you what Relay can connect. Pricing on request.</p>
+    <div class="rv"><a class="btn" href="mailto:hello@relaychurchsystems.com"><span>Talk to us</span><span class="ic" data-icon="arrow"></span></a></div>
+  </div>
 </section>
 </main>
 
-<footer style="border-top:1px solid var(--line)"><div class="wrap"><span>Relay Church Systems</span><nav aria-label="Footer"><a href="#integrations">Integrations</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a class="gr" href="mailto:hello@relaychurchsystems.com">hello@relaychurchsystems.com</a></nav></div></footer>
+<footer>
+  <div class="wrap">
+    <span>Relay Church Systems</span>
+    <nav aria-label="Footer">
+      <a href="#integrations">Integrations</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+      <a class="gr" href="mailto:hello@relaychurchsystems.com">hello@relaychurchsystems.com</a>
+    </nav>
+  </div>
+</footer>
 
-<script src="/assets/parts.js?v=1"></script>
-<script>document.querySelectorAll("[data-icon]").forEach(function(e){e.innerHTML=e.dataset.icon==="down"?RELAY.DOWN:RELAY.ARROW;});</script>
 <script>
-// The YouTube row cycles: live, then needs a look, then live again.
-(function(){var rows=document.querySelectorAll(".gl .row");rows.forEach(function(r){if(/YouTube is live/.test(r.textContent)){var t=r.closest(".t");t.classList.add("watch");
-r.innerHTML='<span class="state"><span class="s-ok"><span class="ok"></span>YouTube is live</span><span class="s-warn"><span class="ok" style="background:#f59e0b"></span>YouTube needs a look</span></span><span class="state"><b class="s-ok">214 watching</b><b class="s-warn" style="color:#fbbf24">Sign in again</b></span>';}});})();
+(function () {
+  var MARK = '<g transform="translate(-15.3 -14.55) scale(1.4545)"><rect x="11.5" y="14" width="9" height="36.4" rx="4.5" fill="#f4f4f5"/><path fill-rule="evenodd" fill="#4ade80" d="M33.5 14H44.5A9 9 0 0 1 53.5 23V30A9 9 0 0 1 49 37.8L52.6 48.2Q53.6 51.4 50.4 50.2L37 39H33.5A9 9 0 0 1 24.5 30V23A9 9 0 0 1 33.5 14ZM32.5 20.8H45.5A2 2 0 0 1 47.5 22.8V22.8A2 2 0 0 1 45.5 24.8H32.5A2 2 0 0 1 30.5 22.8V22.8A2 2 0 0 1 32.5 20.8ZM32.5 28.3H39.0A2 2 0 0 1 41.0 30.3V30.3A2 2 0 0 1 39.0 32.3H32.5A2 2 0 0 1 30.5 30.3V30.3A2 2 0 0 1 32.5 28.3Z"/></g>';
+  var ARROW = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11.5l7-7M5.5 4.5h6v6"/></svg>';
+  var DOWN = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v9M4 8.5l4 4 4-4"/></svg>';
+
+  function lines(side) {
+    var out = "";
+    for (var i = 0; i < 8; i++) {
+      var y = (6.25 + i * 12.5).toFixed(2);
+      var d = side === "in" ? "M0 " + y + "C50 " + y + " 50 50 100 50" : "M0 50C50 50 50 " + y + " 100 " + y;
+      out += '<path d="' + d + '"/><path class="fl" d="' + d + '" style="animation-delay:-' + (i * 0.19).toFixed(2) + 's"/>';
+    }
+    return '<svg class="hw" viewBox="0 0 100 100" preserveAspectRatio="none">' + out + "</svg>";
+  }
+  function chips(list) {
+    return '<ul class="hc">' + list.map(function (c) { return '<li><span class="chip"><span>' + c[0] + "</span><small>" + c[1] + "</small></span></li>"; }).join("") + "</ul>";
+  }
+  function roll(list, lang) {
+    return '<div' + (lang ? ' lang="' + lang + '"' : "") + '><div class="feed"><div class="roll">' + list.map(function (s) { return "<p>" + s + "</p>"; }).join("") + "</div></div></div>";
+  }
+  var EN = ["Good morning, and welcome.", "We are so glad you are here with us today.", "Please stand with us as we sing.", "Let us pray together.", "Please be seated."];
+  var ES = ["Buenos días y bienvenidos.", "Nos alegra mucho que estén aquí con nosotros hoy.", "Por favor, pónganse de pie mientras cantamos.", "Oremos juntos.", "Pueden sentarse."];
+  var KO = ["좋은 아침입니다. 환영합니다.", "오늘 이곳에 함께해 주셔서 정말 기쁩니다.", "찬양할 때 다 함께 일어서 주세요.", "함께 기도하겠습니다.", "자리에 앉아 주세요."];
+
+  var parts = {
+    logo: '<svg role="img" aria-label="Relay" xmlns="http://www.w3.org/2000/svg" width="99" height="29" viewBox="0 0 219.3 64">' + MARK + '<path transform="translate(84.29 19.6) scale(0.62)" d="M0 40V0M0 18A18 18 0 0 1 18 0M33 20H73A20 20 0 1 0 67.14 34.14M92 -24V40M151 20A20 20 0 1 0 151 20.01M151 0V40M170 0V20A20 20 0 0 0 210 20M210 0V44A16 16 0 0 1 194 60H186" fill="none" stroke="#f4f4f5" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    glass:
+      '<div class="gl" role="img" aria-label="Relay\'s status view: cameras, stream, slides, service plan, lighting, intercom, network and captions on one screen"><div aria-hidden="true" style="display:contents">' +
+      '<div class="gbar"><b>Sunday 10:00</b><span>Item 3 of 9 · Worship set</span><span class="onair">On air <span data-clock>01:12:44</span></span></div><div class="gg">' +
+      '<div class="t g5"><h4>Cameras <i>ATEM</i></h4><div class="cams"><span class="cam pgm k1">1</span><span class="cam pvw k2">2</span><span class="cam k3">3</span><span class="cam">4</span></div><div class="row"><span>Red is on air, green is next</span></div></div>' +
+      '<div class="t g7 watch"><h4>Stream <i>OBS · YouTube</i></h4><div class="row"><span><span class="ok"></span>OBS streaming and recording</span><b>0 dropped</b></div><div class="row"><span class="state"><span class="s-ok"><span class="ok"></span>YouTube is live</span><span class="s-warn"><span class="ok" style="background:#f59e0b"></span>YouTube needs a look</span></span><span class="state"><b class="s-ok">214 watching</b><b class="s-warn" style="color:#fbbf24">Sign in again</b></span></div><div class="row"><span><span class="ok"></span>Captions in the stream</span><b>English</b></div></div>' +
+      '<div class="t g7"><h4>Slides <i>ProPresenter</i></h4><p class="big">We are so glad you are here with us today.</p><div class="row"><span>Next: Announcements</span><b>Slide 14 of 32</b></div></div>' +
+      '<div class="t g5"><h4>Service <i>Planning Center</i></h4><div class="row"><span>Worship set</span><span class="live">LIVE</span></div><div class="row"><span>Announcements</span><b>3:00</b></div><div class="row"><span>Message</span><b>35:00</b></div></div>' +
+      '<div class="t g4"><h4>Lighting <i>QLC+</i></h4><div class="cues"><span class="cue">Walk-in</span><span class="cue on">Worship</span><span class="cue">Message</span></div></div>' +
+      '<div class="t g4"><h4>Intercom <i>7 on</i></h4><div class="row"><span><span class="bars"><i></i><i></i><i></i><i></i></span>Sam on Production</span></div><div class="row"><span>Band</span><b>3 listening</b></div></div>' +
+      '<div class="t g4"><h4>Network <i>UniFi</i></h4><div class="row"><span><span class="ok"></span>Internet</span><b>18 ms</b></div><div class="row"><span><span class="ok"></span>Dante and NDI</span><b>Healthy</b></div></div>' +
+      '<div class="t g12"><h4>Captions <i>English · Español · 38 reading</i></h4><div class="cap">' + roll(EN) + roll(ES, "es") + "</div></div>" +
+      "</div></div></div>",
+    hub:
+      '<div class="hub">' +
+      chips([["Soundboard feed", "audio in"], ["ProPresenter", "slides, timers"], ["Planning Center", "today's plan"], ["Blackmagic ATEM", "tally, cuts"], ["OBS Studio", "stream, scenes"], ["YouTube", "live status"], ["Lighting software", "cues"], ["UniFi network", "health"]]) +
+      '<div class="hwr" aria-hidden="true">' + lines("in") + '</div><div class="hm"><svg aria-hidden="true" viewBox="0 0 64 64" width="72" height="72">' + MARK + '</svg></div><div class="hwr" aria-hidden="true">' + lines("out") + "</div>" +
+      chips([["Operator panel", "the booth"], ["Crew phones", "plan, chat"], ["Intercom", "talk"], ["Caption panels", "walls, stage"], ["Camera screens", "tally"], ["Stream overlays", "captions"], ["Lobby TVs", "signage"], ["Visitors' phones", "12 languages"]]) +
+      "</div>",
+    switchboard: (function () {
+      var groups = [
+        ["Video and stream", [["Blackmagic ATEM", 1], ["OBS Studio", 1], ["YouTube, live status and scheduled streams", 1], ["Other switchers, through Tally Arbiter", 1], ["NDI sources", 1], ["Facebook Live", 0]]],
+        ["Words and slides", [["Captions and translation", 1], ["ProPresenter", 1], ["Caption panels", 1], ["Stream overlays", 1], ["Spoken translation", 0]]],
+        ["Plan and people", [["Planning Center Services", 1], ["Check-Ins, for parent paging", 1], ["Crew pages", 1], ["Intercom, in the building and off site", 1], ["iOS and Android crew apps", 0]]],
+        ["Lighting and sound", [["QLC+, Lightkey, Vista, ShowXpress", 1], ["REAPER recording", 1], ["Open Sound Meter levels", 1], ["Soundboard control", 0], ["Wireless mic monitoring", 0], ["Q-SYS", 0]]],
+        ["Building and network", [["Signage on any TV", 1], ["UniFi network, read only", 1], ["Remote access for viewers", 1], ["More than one campus", 0]]],
+        ["Out to other tools", [["Alert webhooks and OSC", 1], ["Bitfocus Companion", 1], ["Command Center, Relay driven by chat", 0]]]
+      ];
+      return '<div class="sb">' + groups.map(function (g) {
+        return '<div class="sbg rv"><p class="grp">' + g[0] + "</p>" + g[1].map(function (m) {
+          var state = m[1] ? "now" : "planned";
+          return '<div class="mod" data-state="' + state + '"><span' + (m[1] ? "" : ' class="dim"') + ">" + m[0] + "</span>" + (m[1] ? '<span class="tg" aria-label="Available now"><i></i></span>' : '<span class="soon">Planned</span>') + "</div>";
+        }).join("") + "</div>";
+      }).join("") + "</div>";
+    })()
+  };
+
+  document.querySelectorAll("[data-part]").forEach(function (el) {
+    var html = parts[el.getAttribute("data-part")];
+    if (html) el.innerHTML = html;
+  });
+  document.querySelectorAll("[data-icon]").forEach(function (el) {
+    el.innerHTML = el.dataset.icon === "down" ? DOWN : ARROW;
+  });
+
+  // Word-by-word headline
+  document.querySelectorAll("[data-words]").forEach(function (h) {
+    var text = h.textContent.trim();
+    h.setAttribute("aria-label", text);
+    h.textContent = "";
+    text.split(/\s+/).forEach(function (word, i) {
+      var s = document.createElement("span");
+      s.className = "w";
+      s.setAttribute("aria-hidden", "true");
+      s.style.animationDelay = (0.15 + i * 0.055).toFixed(3) + "s";
+      s.textContent = word;
+      h.appendChild(s);
+      h.appendChild(document.createTextNode(" "));
+    });
+  });
+
+  // Duplicate rolls & marquees for seamless loops
+  function duplicateRoll(r) {
+    [].slice.call(r.children).forEach(function (p) {
+      var c = p.cloneNode(true);
+      c.setAttribute("aria-hidden", "true");
+      r.appendChild(c);
+    });
+  }
+  document.querySelectorAll(".roll").forEach(duplicateRoll);
+  document.querySelectorAll(".mq").forEach(function (m) {
+    var run = m.firstElementChild;
+    if (!run) return;
+    var d = run.cloneNode(true);
+    d.className = "dup";
+    d.setAttribute("aria-hidden", "true");
+    m.appendChild(d);
+  });
+
+  document.querySelectorAll(".sheet a").forEach(function (a) {
+    a.addEventListener("click", function () { a.closest("details").removeAttribute("open"); });
+  });
+
+  // Atlas service sweep + lane filter
+  var steps = [
+    ["Before · 9:30", "Relay created the YouTube broadcast from Planning Center, checked in 6 of 7 crew on Wi-Fi, and armed captions for 9:55."],
+    ["Walk-in · 9:55", "Relay started REAPER recording with the stream and brought captions live in English and Español."],
+    ["Worship · 10:00", "ProPresenter slide triggers QLC+ Worship look and drops a REAPER marker."],
+    ["Announcements · 10:20", "REAPER marks Announcements while OBS and YouTube report 186 watching."],
+    ["Message · 10:25", "REAPER marks Message and Check-Ins sends parent paging code K4P directly to the screen."],
+    ["Altar call · 11:00", "ProPresenter altar call slide triggers the Worship lighting look again and marks REAPER."],
+    ["Dismiss · 11:10", "REAPER stops automatically with the stream and captions turn off on schedule at 11:15."]
+  ];
+  var grid = document.getElementById("atlas-grid");
+  var ph = document.getElementById("atlas-ph");
+  var stepEl = document.getElementById("atlas-step");
+  var descEl = document.getElementById("atlas-desc");
+  var reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var locked = reduced;
+  var prog = 2.3 / 7;
+  var last = performance.now();
+  var activeCol = -1;
+
+  function setCol(c) {
+    if (c === activeCol) return;
+    activeCol = c;
+    grid.querySelectorAll("[data-col]").forEach(function (el) {
+      el.classList.toggle("col-on", Number(el.dataset.col) === c);
+    });
+    stepEl.textContent = steps[c][0];
+    descEl.textContent = steps[c][1];
+  }
+
+  function placePh() {
+    var laneW = 150;
+    var span = Math.max(1, grid.scrollWidth - laneW - 2);
+    ph.style.left = (laneW + prog * span).toFixed(1) + "px";
+    setCol(Math.min(6, Math.max(0, Math.floor(prog * 7))));
+  }
+
+  function loop(now) {
+    var dt = (now - last) / 1000;
+    last = now;
+    if (!locked) {
+      prog = (prog + dt / 28) % 1;
+      placePh();
+    }
+    requestAnimationFrame(loop);
+  }
+
+  if (reduced) {
+    setCol(2);
+  } else {
+    placePh();
+    requestAnimationFrame(loop);
+  }
+
+  grid.querySelectorAll(".hd[data-col]").forEach(function (hd) {
+    hd.addEventListener("click", function () {
+      var col = Number(hd.dataset.col);
+      if (locked && activeCol === col && !reduced) {
+        locked = false;
+        return;
+      }
+      locked = true;
+      prog = (col + 0.5) / 7;
+      placePh();
+    });
+  });
+  window.addEventListener("resize", placePh);
+
+  document.querySelectorAll(".bus-pills button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll(".bus-pills button").forEach(function (b) { b.classList.remove("on"); });
+      btn.classList.add("on");
+      var mode = btn.dataset.filter;
+      grid.querySelectorAll("[data-group]").forEach(function (el) {
+        var dim = false;
+        if (mode === "handoffs") {
+          dim = !el.classList.contains("ev") && !el.classList.contains("lane");
+        } else if (mode !== "all") {
+          dim = el.dataset.group !== mode;
+        }
+        el.classList.toggle("dim-row", dim);
+      });
+    });
+  });
+
+  // Interactive phone caption language switcher
+  var langSets = { en: EN, es: ES, ko: KO };
+  var capFeed = document.getElementById("cap-feed");
+  var capRoll = document.getElementById("cap-roll");
+  document.querySelectorAll(".phone .lng button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var code = btn.dataset.lang;
+      document.querySelectorAll(".phone .lng button").forEach(function (b) { b.classList.toggle("on", b === btn); });
+      capFeed.setAttribute("lang", code);
+      capRoll.textContent = "";
+      langSets[code].forEach(function (line) {
+        var p = document.createElement("p");
+        p.textContent = line;
+        capRoll.appendChild(p);
+      });
+      duplicateRoll(capRoll);
+    });
+  });
+
+  // Integration filter pills
+  document.querySelectorAll("[data-mod-filter]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var f = btn.dataset.modFilter;
+      document.querySelectorAll("[data-mod-filter]").forEach(function (b) { b.classList.toggle("on", b === btn); });
+      document.querySelectorAll(".mod[data-state]").forEach(function (m) {
+        m.hidden = f !== "all" && m.dataset.state !== f;
+      });
+    });
+  });
+
+  // Green room tabs
+  var tabs = [].slice.call(document.querySelectorAll('.gr-tabs [role="tab"]'));
+  var curTab = 0, tabTimer;
+  function showTab(n, focus) {
+    curTab = n;
+    tabs.forEach(function (t, k) {
+      var on = k === n;
+      var v = document.getElementById(t.getAttribute("aria-controls"));
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      v.hidden = !on;
+      v.classList.toggle("on", on);
+    });
+    if (focus) tabs[n].focus();
+  }
+  tabs.forEach(function (t, k) {
+    t.addEventListener("click", function () { clearInterval(tabTimer); showTab(k); });
+    t.addEventListener("keydown", function (e) {
+      var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (d) { clearInterval(tabTimer); showTab((curTab + d + tabs.length) % tabs.length, true); e.preventDefault(); }
+    });
+  });
+  if (!reduced) tabTimer = setInterval(function () { showTab((curTab + 1) % tabs.length); }, 7000);
+
+  // Clock
+  var t = 1 * 3600 + 12 * 60 + 44;
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  setInterval(function () {
+    t += 1;
+    var s = pad(Math.floor(t / 3600)) + ":" + pad(Math.floor(t / 60) % 60) + ":" + pad(t % 60);
+    document.querySelectorAll("[data-clock]").forEach(function (el) { el.textContent = s; });
+  }, 1000);
+})();
 </script>
-<script>
-// Green room tabs: rotate on their own until someone picks one; arrow keys move between tabs.
-(function(){var tabs=[].slice.call(document.querySelectorAll('.gr-tabs [role="tab"]')),i=0,timer;
-function show(n,focus){i=n;tabs.forEach(function(t,k){var on=k===n,v=document.getElementById(t.getAttribute("aria-controls"));t.setAttribute("aria-selected",on);t.tabIndex=on?0:-1;v.hidden=!on;v.classList.toggle("on",on);});if(focus)tabs[n].focus();}
-tabs.forEach(function(t,k){t.addEventListener("click",function(){clearInterval(timer);show(k)});t.addEventListener("keydown",function(e){var d=e.key==="ArrowRight"?1:e.key==="ArrowLeft"?-1:0;if(d){clearInterval(timer);show((i+d+tabs.length)%tabs.length,true);e.preventDefault();}});});
-if(!matchMedia("(prefers-reduced-motion: reduce)").matches)timer=setInterval(function(){show((i+1)%tabs.length)},7000);})();
-</script>
-<script src="/assets/base.js?v=1"></script>
 </body>
 </html>
