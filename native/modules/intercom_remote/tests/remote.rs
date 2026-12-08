@@ -112,6 +112,7 @@ struct Cloud {
     turn_fails: Mutex<bool>,
     down: Mutex<bool>,
     bodies: Mutex<Vec<(String, Value)>>,
+    close_fails: Mutex<bool>,
 }
 
 struct CloudSide(Arc<Cloud>);
@@ -124,8 +125,18 @@ impl RelayCloud for CloudSide {
         let me = Arc::clone(&self.0);
         Box::pin(async move {
             note(&me.calls, format!("{method} {path}"));
+            let mut given = Vec::new();
             if let Some(body) = body {
+                // A pulled track is given a mid of the track's own name, as Cloudflare gives each one a mid.
+                for t in body["tracks"].as_array().into_iter().flatten() {
+                    if let Some(name) = t["trackName"].as_str() {
+                        given.push(json!({"trackName": name, "mid": format!("m-{name}")}));
+                    }
+                }
                 me.bodies.lock().unwrap().push((path.clone(), body));
+            }
+            if path.ends_with("/tracks/close") && *me.close_fails.lock().unwrap() {
+                return Err(CloudFailure { kind: "x".into(), status: 502, text: "no".into() });
             }
             if path == "/v1/realtime/turn" {
                 if *me.turn_fails.lock().unwrap() {
@@ -142,7 +153,7 @@ impl RelayCloud for CloudSide {
                 *n += 1;
                 return Ok(json!({"sessionId": format!("sess{n}")}));
             }
-            Ok(json!({"sessionDescription": {"type": "answer", "sdp": "v=0"}}))
+            Ok(json!({"sessionDescription": {"type": "answer", "sdp": "v=0"}, "tracks": given}))
         })
     }
     fn reachable(&self) -> BoxFuture<'static, bool> {
@@ -213,6 +224,17 @@ impl Media for Audio {
 struct Intercom {
     pool: SqlitePool,
     calls: Log,
+    /// What the phones are told they may use; a test changes it.
+    config: Arc<Mutex<Vec<Value>>>,
+}
+
+/// 0 and 1, as the intercom gives them (SQLite's own values), never JSON booleans.
+fn usual_config() -> Vec<Value> {
+    vec![
+        json!({"id": 1, "can_listen": 1, "listen_selected": 1, "can_talk": 1, "talk_selected": 1}),
+        json!({"id": 2, "can_listen": 1, "listen_selected": 1, "can_talk": 1, "talk_selected": 0}),
+        json!({"id": 3, "can_listen": 0, "listen_selected": 1, "can_talk": 0, "talk_selected": 1}),
+    ]
 }
 
 impl IntercomSeam for Intercom {
@@ -238,14 +260,8 @@ impl IntercomSeam for Intercom {
         })
     }
     fn phone_config(&self, _user: i64) -> BoxFuture<'static, Vec<Value>> {
-        // 0 and 1, as the intercom gives them (SQLite's own values), never JSON booleans.
-        Box::pin(async {
-            vec![
-                json!({"id": 1, "can_listen": 1, "listen_selected": 1, "can_talk": 1, "talk_selected": 1}),
-                json!({"id": 2, "can_listen": 1, "listen_selected": 1, "can_talk": 1, "talk_selected": 0}),
-                json!({"id": 3, "can_listen": 0, "listen_selected": 1, "can_talk": 0, "talk_selected": 1}),
-            ]
-        })
+        let now = self.config.lock().unwrap().clone();
+        Box::pin(async move { now })
     }
     fn channels(&self) -> BoxFuture<'static, Vec<Value>> {
         Box::pin(async { vec![json!({"id": 1, "name": "General", "mode": "party"}), json!({"id": 2, "name": "Stage"})] })
@@ -299,6 +315,7 @@ struct Rig {
     cloud: Arc<Cloud>,
     media: Arc<FakeMedia>,
     intercom: Log,
+    config: Arc<Mutex<Vec<Value>>>,
     router: Router,
 }
 
@@ -308,7 +325,9 @@ async fn rig_with(cloud: Arc<Cloud>) -> Rig {
     host.set_authorizer(Arc::new(Accounts));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     let intercom = Log::default();
-    host.provide("intercom", INTERCOM, Arc::new(IntercomCap(Arc::new(Intercom { pool: pool.clone(), calls: Arc::clone(&intercom) }))));
+    let config = Arc::new(Mutex::new(usual_config()));
+    let side = Intercom { pool: pool.clone(), calls: Arc::clone(&intercom), config: Arc::clone(&config) };
+    host.provide("intercom", INTERCOM, Arc::new(IntercomCap(Arc::new(side))));
     host.provide("remote_access", CLOUD, Arc::new(CloudCap(Arc::new(CloudSide(Arc::clone(&cloud))))));
     let media = FakeMedia::new();
     let fake = Arc::clone(&media);
@@ -316,7 +335,7 @@ async fn rig_with(cloud: Arc<Cloud>) -> Rig {
     module.attach(&host);
     let router = module.routes();
     module.start(host.clone(), json!({})).await.unwrap();
-    Rig { module, host, pool, cloud, media, intercom, router }
+    Rig { module, host, pool, cloud, media, intercom, config, router }
 }
 
 /// Started, and connected to the stand-in cloud.
@@ -567,6 +586,72 @@ async fn taking_remote_access_away_signs_the_phones_out() {
     assert_eq!(r.sign_in("ada", "correct horse", "z").await.0, StatusCode::FORBIDDEN);
     let (_, cut) = r.call("POST", "/api/admin/intercom-remote/users/1/cut", true, None, "a").await;
     assert_eq!(cut["cut"], 0);
+}
+
+/// A phone hearing channels 1 and 2 and talking on 1, and its Cloudflare session.
+async fn on_air(r: &Rig) -> (Phone, String) {
+    let phone = r.phone().await;
+    let cf = r.say(phone, json!({"type": "cf.open"})).await["sessionId"].as_str().unwrap().to_owned();
+    r.say(phone, json!({"type": "cf.push", "sessionDescription": {"type": "offer", "sdp": "v=0"}, "mid": "0"})).await;
+    r.say(phone, json!({"type": "cf.connected"})).await;
+    assert_eq!(r.say(phone, json!({"type": "cf.pull"})).await["type"], "cf.pulled");
+    eventually("talking", || count(&r.media.calls, "talk 1 ") == 1).await;
+    (phone, cf)
+}
+
+fn closed_tracks(r: &Rig) -> Vec<Value> {
+    r.cloud.bodies.lock().unwrap().iter().filter(|(path, _)| path.ends_with("/tracks/close")).map(|(_, body)| body.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_channel_taken_away_stops_in_cloudflare_without_the_phone_doing_anything() {
+    let r = rig().await;
+    let (phone, _) = on_air(&r).await;
+    // Nothing changed: nothing is closed.
+    r.hooks().changed(phone);
+    // Off channel 1 altogether.
+    r.config.lock().unwrap().retain(|c| c["id"] != 1);
+    r.hooks().changed(phone);
+    let untalk = format!("untalk 1 {}", phone.device);
+    eventually("channel 1 is closed", || has(&r.media.calls, "unlisten 1") && has(&r.media.calls, &untalk)).await;
+    assert_eq!(closed_tracks(&r), [json!({"tracks": [{"mid": "m-ch1"}], "force": true})]);
+    assert!(!has(&r.media.calls, "unlisten 2"), "the other channel plays on");
+    // Listen unticked on the other one.
+    r.config.lock().unwrap()[0]["listen_selected"] = json!(0);
+    r.hooks().changed(phone);
+    eventually("channel 2 is closed", || has(&r.media.calls, "unlisten 2")).await;
+    assert_eq!(closed_tracks(&r).last().unwrap()["tracks"], json!([{"mid": "m-ch2"}]));
+    assert_eq!(count(&r.intercom, "hang_up"), 0);
+}
+
+#[tokio::test]
+async fn a_phone_whose_audio_will_not_close_is_hung_up_on() {
+    let r = rig().await;
+    let (phone, _) = on_air(&r).await;
+    *r.cloud.close_fails.lock().unwrap() = true;
+    r.config.lock().unwrap().clear();
+    r.hooks().changed(phone);
+    let gone = format!("hang_up {} 4503 audio_reset", phone.device);
+    eventually("hung up", || has(&r.intercom, &gone)).await;
+}
+
+#[tokio::test]
+async fn connecting_audio_again_starts_a_new_session_and_closes_the_old_one() {
+    let r = rig().await;
+    let (phone, first) = on_air(&r).await;
+    let second = r.say(phone, json!({"type": "cf.open"})).await["sessionId"].as_str().unwrap().to_owned();
+    assert_ne!(first, second);
+    assert!(has(&r.cloud.calls, &format!("DELETE /v1/realtime/sessions/{first}")));
+    assert_eq!(closed_tracks(&r)[0]["tracks"], json!([{"mid": "m-ch1"}, {"mid": "m-ch2"}]));
+    assert!(has(&r.media.calls, "unlisten 1") && has(&r.media.calls, "unlisten 2"));
+}
+
+#[tokio::test]
+async fn sign_out_on_the_phone_revokes_it_on_the_server() {
+    let r = rig().await;
+    let phone = r.phone().await;
+    assert_eq!(r.say(phone, json!({"type": "signout"})).await["type"], "signed_out");
+    assert!(has(&r.intercom, &format!("revoke {}", phone.device)));
 }
 
 /// A stand-in for the main bus: one lane, fed by the test.

@@ -76,8 +76,9 @@ impl Realtime {
         self.call("PUT", format!("/v1/realtime/sessions/{session}/renegotiate"), Some(body)).await.map(drop)
     }
 
-    pub async fn tracks_close(&self, session: &str, mid: &str) -> Result<(), CloudFailure> {
-        let body = json!({"tracks": [{"mid": mid}], "force": true});
+    /// Stop these tracks' media at once, without waiting for the far end to renegotiate. At most 16 in a call.
+    pub async fn tracks_close(&self, session: &str, mids: &[&str]) -> Result<(), CloudFailure> {
+        let body = json!({"tracks": mids.iter().map(|m| json!({"mid": m})).collect::<Vec<_>>(), "force": true});
         self.call("PUT", format!("/v1/realtime/sessions/{session}/tracks/close"), Some(body)).await.map(drop)
     }
 

@@ -3,6 +3,8 @@
 #ic .chip { font-size:var(--fs-md); padding: 4px 10px; border: 1px solid var(--line); border-radius:var(--r-pill); color: var(--dim); }
 #ic .chip.ok { color: var(--fg); border-color: var(--accent); }
 #ic .chip.bad { color: var(--err); border-color: var(--err); }
+#ic .chip.warn { color: var(--warn); border-color: var(--warn); }
+#ic #icStop:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 #ic .banner { border: 1px solid var(--line); border-radius:var(--r); padding: 10px 14px; margin: 0 0 12px; font-size:var(--fs-base); }
 #ic .banner.warn { border-color: var(--err); color: var(--err); }
 #ic .ch { border: 1px solid var(--line); border-left-width: 6px; border-radius:var(--r); padding: 12px 14px; margin: 0 0 10px; }

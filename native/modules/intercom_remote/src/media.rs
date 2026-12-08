@@ -152,7 +152,7 @@ impl Link {
     async fn close_track(&self, realtime: &Realtime, mid: &str) {
         let session = lock(&self.session).clone();
         if !mid.is_empty() && !session.is_empty() {
-            realtime.tracks_close(&session, mid).await.ok();
+            realtime.tracks_close(&session, &[mid]).await.ok();
         }
     }
 }

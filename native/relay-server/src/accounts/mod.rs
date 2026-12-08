@@ -127,6 +127,13 @@ impl Accounts {
         self.auth.session_user(&token).await.ok().flatten().is_some_and(|u| matches!(u.role.as_str(), "owner" | "admin"))
     }
 
+    /// The signed-in session behind the headers: its account, and the key that names it.
+    pub async fn session(&self, headers: &axum::http::HeaderMap, conn: Option<crate::serve::Conn>) -> Option<(i64, String)> {
+        let token = request::Who::of(headers, conn).cookie(ADMIN_COOKIE);
+        let user = self.auth.session_user(&token).await.ok().flatten()?;
+        Some((user.id, relay_auth::Auth::session_key(&token)))
+    }
+
     /// Hand over the refusal log, so a sign-in refused for a lock-out shows on the Security page.
     pub fn set_rejections(&self, log: Arc<crate::harden::Rejections>) {
         let _ = self.rejections.set(log);

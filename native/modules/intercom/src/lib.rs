@@ -319,6 +319,13 @@ impl Module for Intercom {
                     tokio::spawn(async move { me.user_signed_out(id).await });
                 }
             }));
+            let me = Arc::clone(&live);
+            host.listen(MANIFEST.id, relay_core::caps::SESSION_ENDED, Arc::new(move |key: &str| {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    let (me, key) = (Arc::clone(&me), key.to_owned());
+                    tokio::spawn(async move { me.session_ended(&key).await });
+                }
+            }));
             // What phones may use changed (`CONFIG_CHANGED`: user ids, or `*` for every phone), or someone's rights on a channel did (`MEMBER_CHANGED`).
             let me = Arc::clone(&live);
             host.listen(MANIFEST.id, CONFIG_CHANGED, Arc::new(move |who: &str| {
@@ -344,6 +351,7 @@ impl Module for Intercom {
                 loop {
                     // The bridge card shows only while a module bridges the intercom to the outside.
                     let bridge = bridged.using::<relay_core::remote::BridgeCap>(relay_core::remote::BRIDGE).and_then(|b| (b.0)());
+                    phones.set_remote(bridge.as_ref().map(|b| b.state == "connected"));
                     if watchdog.tick(&checked, &phones, &leases, bridge.as_ref()).await {
                         told.bump();
                     }

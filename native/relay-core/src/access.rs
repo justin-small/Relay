@@ -80,6 +80,12 @@ pub trait Authorizer: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
+    /// The browser sign-in behind `request`: the account's id, and a key that names this session and no other (never the cookie itself). It is what
+    /// `caps::SESSION_ENDED` carries. `None` without a signed-in session; the default knows nobody.
+    fn session<'a>(&'a self, _request: &'a Parts) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async { None })
+    }
+
     /// Whether this account (by id, not a request) holds `permission`: a module that acts on someone else's behalf (a quiet push to a person who opted in)
     /// asks it. `false` for an account that is off or unknown.
     fn user_can<'a>(&'a self, _user_id: i64, _permission: &'a str) -> BoxFuture<'a, bool> {

@@ -235,7 +235,15 @@ async fn phone_sign_in(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Resp
     let (pool, Some(me)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.host.caller(&parts).await) else { return error(401, "Sign in required") };
     let d = object(body, 2048).await;
     match devices::create(&pool, me.id, d.get("name").unwrap_or(&Value::Null), &user_agent(&parts), d.get("platform").unwrap_or(&Value::Null), None).await {
-        Ok((credential, row)) => Json(json!({"credential": credential, "phone": row})).into_response(),
+        Ok((credential, row)) => {
+            // So signing out of Relay here ends it, even if it never connects.
+            if let (Some((_, key)), Some(id)) = (ctx.host.session(&parts).await, row["id"].as_i64()) {
+                if let Err(e) = devices::bind_session(&pool, id, &key).await {
+                    return fail(e);
+                }
+            }
+            Json(json!({"credential": credential, "phone": row})).into_response()
+        }
         Err(e) => fail(e),
     }
 }
@@ -356,7 +364,8 @@ fn presence(ctx: &Ctx) -> Option<Arc<Presence>> {
 async fn socket(State(ctx): State<Ctx>, parts: Parts, upgrade: WebSocketUpgrade) -> Response {
     let Some(live) = presence(&ctx) else { return error(503, "The intercom is starting.") };
     let ip = parts.extensions.get::<Peer>().map_or_default(|p| p.0.to_string());
-    upgrade.max_message_size(16 * 1024).on_upgrade(move |ws| async move { live.serve(ws, &ip).await }).into_response()
+    let session = ctx.host.session(&parts).await;
+    upgrade.max_message_size(16 * 1024).on_upgrade(move |ws| async move { live.serve(ws, &ip, session).await }).into_response()
 }
 
 /// The proxy to LiveKit's signalling, for a phone that is signed in right now. Refused before the upgrade.
