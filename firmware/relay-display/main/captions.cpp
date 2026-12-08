@@ -74,6 +74,7 @@ struct Slot {
     status_state *status = nullptr;   // the status view (#224)
     clock_state *clock = nullptr;     // the clock view (#222)
     surface_state *surface = nullptr; // the operator's buttons (#223)
+    tally_state *tally = nullptr;     // one camera's tally (#246)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -142,7 +143,14 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     status_state *fresh_status = nullptr;
     clock_state *fresh_clock = nullptr;
     surface_state *fresh_surface = nullptr;
-    if (make && stream == kFeedButtons) {
+    tally_state *fresh_tally = nullptr;
+    if (make && stream == kFeedTally) {
+        void *mem = feed_alloc(sizeof(tally_state));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_tally = new (mem) tally_state();
+    } else if (make && stream == kFeedButtons) {
         void *mem = feed_alloc(sizeof(surface_state));
         if (mem == nullptr) {
             return false;
@@ -205,6 +213,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.clock = fresh_clock;
     surface_state *old_surface = s.surface;
     s.surface = fresh_surface;
+    tally_state *old_tally = s.tally;
+    s.tally = fresh_tally;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -229,6 +239,10 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     if (old_surface != nullptr) {
         old_surface->~surface_state();
         feed_free(old_surface);
+    }
+    if (old_tally != nullptr) {
+        old_tally->~tally_state();
+        feed_free(old_tally);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -400,6 +414,28 @@ void on_surface_event(Slot &s, const caption_sse_event &event)
     }
 }
 
+// One event of the tally feed (`tally_format.h`): the camera, whole.
+void on_tally_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    tally_change change = tally_change::ignored;
+    tally_shows shows = tally_shows::offline;
+    if (s.tally != nullptr) {
+        change = tally_apply(s.tally, event.data, event.len);
+        shows = tally_show(*s.tally, true);
+        if (change == tally_change::state) {
+            ++s.revision;
+        }
+    }
+    unlock(s);
+    if (change == tally_change::state) {
+        ESP_LOGI(TAG, "captions[%d]: tally %s", s.index, tally_words(shows));
+        notify(s);
+    } else if (change == tally_change::malformed) {
+        ESP_LOGW(TAG, "captions[%d]: unreadable tally message (%u bytes)", s.index, static_cast<unsigned>(event.len));
+    }
+}
+
 // Wait up to `ms`, or until the feed is changed.
 void rest(int ms)
 {
@@ -472,6 +508,10 @@ void on_event(void *ctx, const caption_sse_event &event)
         on_surface_event(s, event);
         return;
     }
+    if (c->stream == kFeedTally) {
+        on_tally_event(s, event);
+        return;
+    }
     lock(s);
     caption_change change = caption_change::ignored;
     int kept = 0;
@@ -532,6 +572,14 @@ void check_open(Conn &c)
     }
     c.opened = true;
     c.opened_at = esp_timer_get_time();
+    // A tally kept from before a drop is not shown again until Relay says what it is now.
+    if (c.stream == kFeedTally) {
+        lock(*c.slot);
+        if (c.slot->tally != nullptr) {
+            c.slot->tally->known = false;
+        }
+        unlock(*c.slot);
+    }
     if (c.resumed_from != 0) {
         ESP_LOGI(TAG, "captions[%d]: stream open, resuming after %llu", c.slot->index,
                  static_cast<unsigned long long>(c.resumed_from));
@@ -676,9 +724,10 @@ Outcome run_connection(Slot &s, uint32_t gen, const char *url, uint8_t stream, c
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (now - last_rx > kSilenceUs) {
+            const int64_t limit = stream == kFeedTally ? static_cast<int64_t>(kTallySilenceS) * 1000 * 1000 : kSilenceUs;
+            if (now - last_rx > limit) {
                 ESP_LOGW(TAG, "captions[%d]: silent for %d s; reconnecting", s.index,
-                         static_cast<int>(CONFIG_RELAY_CAPTION_SILENCE_S));
+                         static_cast<int>(limit / 1000000));
                 out.end = caption_end::silent;
                 break;
             }
@@ -751,7 +800,8 @@ void slot_task(void *arg)
         const uint8_t stream = s.stream;
         unlock(s);
 
-        const bool wanted = stream != kFeedNone && url[0] != '\0';
+        // Paging (#313) is not a stream on this port: its view has its own client (`paging_client.cpp`).
+        const bool wanted = stream != kFeedNone && stream != kFeedPaging && url[0] != '\0';
         if (gen != feed_gen) {
             // A different feed: start over, with an empty buffer and nothing to resume.
             feed_gen = gen;
@@ -774,6 +824,7 @@ void slot_task(void *arg)
                          : stream == kFeedStatus      ? "status"
                          : stream == kFeedClock       ? "clock"
                          : stream == kFeedButtons     ? "buttons"
+                         : stream == kFeedTally       ? "tally"
                                                       : "translation",
                          stream == kFeedTranscription ? "" : lang, url);
             }
@@ -861,7 +912,8 @@ esp_err_t captions_set_feed(int slot, const char *relay_url, uint8_t stream, con
     if (relay_url == nullptr) {
         relay_url = "";
     }
-    if (lang == nullptr || (stream != kFeedTranslation && stream != kFeedService)) {
+    if (lang == nullptr || (stream != kFeedTranslation && stream != kFeedService && stream != kFeedButtons &&
+                            stream != kFeedTally)) {
         lang = "";
     }
     Slot &s = s_slots[slot];
@@ -1003,6 +1055,18 @@ void captions_read_surface(int slot, void (*fn)(const surface_state *surface, ca
     Slot &s = s_slots[slot];
     lock(s);
     fn(s.surface, s.state, ctx);
+    unlock(s);
+}
+
+void captions_read_tally(int slot, void (*fn)(const tally_state *tally, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.tally, s.state, ctx);
     unlock(s);
 }
 

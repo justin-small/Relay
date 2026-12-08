@@ -8,6 +8,8 @@ Run: .venv/bin/python tests/test_parent_paging_live.py
 """
 from __future__ import annotations
 
+import hashlib
+import ssl
 import sys
 from pathlib import Path
 
@@ -67,6 +69,33 @@ with Live(config={"modules": {"parent_paging": {"enabled": True}}}) as relay:
                                                                  admin.post(A + "/pages/zzzzzzzz/clear").status_code), (404, 404))
         eq("clearing nothing is fine", admin.post(A + "/pages/clear").json()["pages"], [])
         eq("a room is removed with its link", (admin.delete(A + f"/rooms/{room['id']}").status_code, admin.get(new["path"]).status_code), (200, 404))
+
+    with section("a room's panel (#313)"):
+        pid, key = "0123456789abcdef" * 2, "b" * 32
+        viewer.post("/api/panels/checkin", json={"id": pid, "name": "Nursery", "version": "0.8.0", "feeds": [{"stream": "paging"}]})
+        rid = admin.post(A + "/rooms", json={"location_id": "302", "name": "Nursery"}).json()["room"]["id"]
+        panel, ask = relay.anonymous(), {"panel": pid, "key": key}  # as the panel asks: no sign-in, no Origin
+        eq("a panel that is not paired is told to pair, and nothing else", panel.post("/paging/_panel/state", json=ask).json(), {"state": "pair"})
+        eq("never on the viewer port or through the tunnel", (viewer.post("/paging/_panel/state", json=ask).status_code,
+                                                              panel.post("/paging/_panel/state", json=ask, headers={"cf-ray": "1"}).status_code), (404, 404))
+        eq("a panel Relay has not heard of is not answered", panel.post("/paging/_panel/state", json={"panel": "f" * 32, "key": key}).status_code, 404)
+        der = ssl.PEM_cert_to_DER_cert(Path(relay.home, "certs", "admin.crt").read_text())
+        digits = hashlib.sha256(f"{hashlib.sha256(der).hexdigest()}:{key}".encode()).hexdigest()[:16].upper()
+        code = " ".join(digits[i:i + 4] for i in range(0, 16, 4))
+        eq("the code shown is made from the certificate the panel sees", [p["code"] for p in admin.get(A).json()["panels"]], [code])
+
+        pair = A + f"/panels/{pid}/pair"
+        eq("pairing is the setup's permission", (panel.post(pair, json={"room": rid, "code": code}).status_code,
+                                                 relay.user("operator", "op2").post(pair, json={"room": rid, "code": code}).status_code,
+                                                 viewer.post(pair, json={}).status_code), (401, 403, 404))
+        eq("another code pairs nothing", admin.post(pair, json={"room": rid, "code": "0000 0000 0000 0000"}).status_code, 409)
+        eq("the operator pairs it", admin.post(pair, json={"room": rid, "code": code}).status_code, 200)
+        got = panel.post("/paging/_panel/state", json=ask).json()
+        eq("then it reads its own room", (got["state"], got["room"], got["kids"]), ("ok", "Nursery", []))
+        eq("another key is told to pair", panel.post("/paging/_panel/state", json={**ask, "key": "c" * 32}).json(), {"state": "pair"})
+        eq("unpaired, it is refused", (admin.delete(A + f"/panels/{pid}").status_code,
+                                       panel.post("/paging/_panel/page", json={**ask, "kid": "1"}).status_code), (200, 403))
+        admin.delete(A + f"/rooms/{rid}")
 
     with section("permissions"):
         eq("the viewer port has no routes", viewer.get(A).status_code, 404)

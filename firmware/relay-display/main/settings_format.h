@@ -83,10 +83,45 @@ constexpr uint8_t kFeedStatus = 7;
 // The clock view (#222): the time, the countdown to the next service and the speaker timer. `feed_lang` is empty;
 // the panel names itself in the request, for its own thresholds.
 constexpr uint8_t kFeedClock = 8;
-// The operator's buttons (#223): a pane whose taps Relay carries out. `feed_lang` is empty.
+// The operator's buttons (#223): a pane whose taps Relay carries out. `feed_lang` is empty, or the 16 hex digits of
+// a page of buttons Relay offers (#380).
 constexpr uint8_t kFeedButtons = 9;
+// One camera's tally (#246): `feed_lang` is the camera's number.
+constexpr uint8_t kFeedTally = 10;
+// Parent paging for a kids room (#313): `feed_lang` is empty; Relay knows which room this panel is paired to.
+constexpr uint8_t kFeedPaging = 11;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = kFeedButtons;
+constexpr uint8_t kFeedLast = kFeedPaging;
+
+// A page of buttons as Relay names it: exactly 16 lower-case hex digits.
+inline bool feed_page_ok(const char *s)
+{
+    if (s == nullptr) {
+        return false;
+    }
+    size_t n = 0;
+    for (; s[n] != '\0'; ++n) {
+        if (n >= 16 || !((s[n] >= '0' && s[n] <= '9') || (s[n] >= 'a' && s[n] <= 'f'))) {
+            return false;
+        }
+    }
+    return n == 16;
+}
+
+// A camera number as `feed_lang` holds it: 1 to 999, no leading zero.
+inline bool feed_camera_ok(const char *s)
+{
+    if (s == nullptr || s[0] < '1' || s[0] > '9') {
+        return false;
+    }
+    size_t n = 1;
+    for (; s[n] != '\0'; ++n) {
+        if (n >= 3 || s[n] < '0' || s[n] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
 
 // What `settings_decode` made of a blob.
 enum class settings_blob {

@@ -15,7 +15,8 @@ struct surface_client_state {
 
 esp_err_t surface_client_start(const relay_settings_t &settings);
 
-// A tap. False while the last press is still waiting for its answer, or for an id that is not one.
-bool surface_client_press(const char *button);
+// A tap on `page` (empty for the operator's own buttons). False while the last press is still waiting for its answer,
+// or for an id that is not one.
+bool surface_client_press(const char *button, const char *page);
 
 surface_client_state surface_client_get();

@@ -156,8 +156,9 @@ Click a panel's name. Its settings open at the side.
    **Lyrics** or **Timers** (see [ProPresenter](#propresenter-panels)), or
    **Status** (see [The status view](#status-view)), or **Clock** (see [The
    clock view](#clock-view)), or **Buttons** (see [The buttons
-   view](#buttons-view)). Choose **Two
-   (split)** under **Number of feeds** to show two side by side.
+   view](#buttons-view)), or **Tally** (see [The tally view](#tally-view)), or
+   **Parent paging** (see [Parent paging from a room](#paging-panel)). Choose
+   **Two (split)** under **Number of feeds** to show two side by side.
 3. **Screen rotation.** **0°**, **90°**, **180°** or **270°**, for a panel
    mounted upright or upside down. A change restarts the panel, which takes
    about half a minute.
@@ -276,9 +277,51 @@ call a webhook.
 
 Tap a button on the panel. It says **Done**, or why it did not work.
 
+### Lighting cues
+
+With the **Lighting** module on, each of its cue pages is a Buttons feed too:
+choose **Lighting: _page name_** as the panel's feed, and tick **This panel may
+press buttons**. A button has a white border while its cue is on,
+where the lighting program says so. A panel shows the first 24 cues of a page.
+
 ::: warning
 The panel's permission travels over your network without encryption. Do not put
 anything dangerous on a button.
+:::
+
+## The tally view {#tally-view}
+
+The **Tally** feed is for a camera operator. It needs a switcher module (such as
+Blackmagic) switched on. Choose **Tally: _camera name_** as the panel's feed. The whole screen
+is red and says **ON AIR** while that camera is in the program, green and says
+**PREVIEW** while it is next, and dark with **STANDBY** otherwise. It turns grey
+if the panel cannot tell, so grey never means it is safe.
+
+## Parent paging from a room {#paging-panel}
+
+A panel in a kids room can page parents, like the room's web page. This needs
+the 10.1 inch panel, and the **Parent paging** module set up with its rooms.
+
+1. Set the panel's feed to **Parent paging**. The panel shows a code.
+2. In Relay, open **Parent paging**, then **Room panels**. Check that the code
+   there is the same as on the panel, choose the room and click **Pair**.
+3. On the panel, tap a child, then confirm. **Paged now** lists the pages that
+   are up, each with a **Parent arrived** button.
+
+The panel talks to Relay over HTTPS and remembers Relay's certificate. The
+screen in the service and the ProPresenter operator still only get the security
+code.
+
+::: warning
+If the two codes differ, do not pair the panel: something on the network is
+between it and Relay. Relay's certificate changes about once a year, and when
+the computer gets a new name or address. The panel then stops and asks you to
+pair it again.
+:::
+
+::: warning
+The panel shows children's names. Mount it where parents and visitors cannot
+read it.
 :::
 
 ## Recovering a panel
@@ -309,5 +352,6 @@ settings.
 
 You only need this if your network has firewall rules. Panels never sign in
 to the operator panel. They use Relay's **viewer port** (80, plain HTTP). The
-operator panel stays on port 443. Relay announces itself on the network with
-mDNS (UDP port 5353) so panels can find it.
+operator panel stays on port 443; a panel set to **Parent paging** uses it too.
+Relay announces itself on the network with mDNS (UDP port 5353) so panels can
+find it.

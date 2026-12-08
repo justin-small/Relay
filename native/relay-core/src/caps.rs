@@ -224,6 +224,44 @@ pub const PANEL_BUTTONS: &str = "panel.buttons";
 
 pub struct PanelButtons(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
 
+/// `Arc<PanelPages>` under `panel.pages.<module>`: named pages of buttons a module offers to the panels' Buttons view (#380). A page's id
+/// is 16 lowercase hex digits ([`page_ref`]) and a button's is at most 16 lowercase letters and digits, so both go into a request path.
+/// Core checks the panel's key and how fast it presses; the module only does what the button says.
+pub const PANEL_PAGES: &str = "panel.pages.";
+
+pub type PageRead = dyn Fn(String) -> crate::future::BoxFuture<'static, Option<Vec<Value>>> + Send + Sync;
+pub type PagePress = dyn Fn(String, String, String) -> crate::future::BoxFuture<'static, Result<(), &'static str>> + Send + Sync;
+
+pub struct PanelPages {
+    /// `(page id, name)`, in the operator's order.
+    pub list: Box<dyn Fn() -> Vec<(String, String)> + Send + Sync>,
+    /// A page's buttons now, `{"id", "label", "colour", "on"?}` each; `None` for a page it does not have.
+    pub read: Box<PageRead>,
+    /// Press `(page, button, panel's name)`. The error is one of `unknown_button`, `unreachable` or `refused`.
+    pub press: Box<PagePress>,
+}
+
+/// A stable 16 hex digit name for a page or button of a module (FNV-1a 64).
+pub fn page_ref(owner: &str, id: &str) -> String {
+    let hash = owner.bytes().chain([0]).chain(id.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+// ------------------------------------------------------------------------------------------------- a panel's private pane (#313)
+/// `Arc<PanelPaging>` provided as `panel.paging` by a module a panel talks to over the operator (HTTPS) port: whether the panels' menu
+/// offers it now.
+pub const PANEL_PAGING: &str = "panel.paging";
+
+pub struct PanelPaging(pub Box<dyn Fn() -> bool + Send + Sync>);
+
+/// `Arc<PanelCert>`: the operator port as a panel reaches it, and the certificate it serves (SHA-256, as the banner shows it).
+pub const PANEL_CERT: &str = "core.panel_cert";
+
+pub struct PanelCert {
+    pub fingerprint: Box<dyn Fn() -> String + Send + Sync>,
+    pub port: Box<dyn Fn() -> u16 + Send + Sync>,
+}
+
 // ---------------------------------------------------------------------------------------------------------- ProPresenter's offers
 /// `Arc<ProOffers>`: what a panel's menu may offer from ProPresenter, provided by the ProPresenter module while it is on (`propresenter.panel_offers`).
 pub const PRO_OFFERS: &str = "propresenter.offers";

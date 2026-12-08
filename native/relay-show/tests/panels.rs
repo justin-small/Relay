@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use relay_show::firmware::{self, Kind};
-use relay_show::panels::{Cfg, PanelError, Registry, Update, MAX_PANELS};
+use relay_show::panels::{clean_feeds, Cfg, PanelError, Registry, Update, MAX_PANELS};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -61,6 +61,26 @@ fn body(n: u32) -> Value {
 fn with(mut b: Value, k: &str, v: Value) -> Value {
     b[k] = v;
     b
+}
+
+#[test]
+fn button_pages_cameras_and_paging_are_feeds() {
+    let page = "0123456789abcdef";
+    for good in [json!({"stream": "buttons"}), json!({"stream": "buttons", "page": page}), json!({"stream": "tally", "camera": 1}),
+        json!({"stream": "tally", "camera": 999}), json!({"stream": "paging"})]
+    {
+        assert_eq!(clean_feeds(&json!([good])), Some(vec![good]));
+    }
+    for bad in [json!({"stream": "buttons", "page": "0123456789ABCDEF"}), json!({"stream": "buttons", "page": "ab"}),
+        json!({"stream": "buttons", "page": "0123456789abcde/"}), json!({"stream": "buttons", "page": 3}), json!({"stream": "tally"}),
+        json!({"stream": "tally", "camera": 0}), json!({"stream": "tally", "camera": 1000}), json!({"stream": "tally", "camera": "3"})]
+    {
+        assert_eq!(clean_feeds(&json!([bad])), None, "{bad}");
+    }
+    let r = rig();
+    let shown = json!([{"stream": "buttons", "page": page}, {"stream": "tally", "camera": 4}]);
+    r.reg.checkin(&with(body(1), "feeds", shown.clone()), "10.0.0.9").unwrap();
+    assert_eq!(r.reg.view(&pid(1))["feeds"], shown);
 }
 
 #[test]

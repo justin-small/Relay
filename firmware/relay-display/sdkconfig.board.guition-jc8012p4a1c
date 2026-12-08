@@ -38,3 +38,11 @@ CONFIG_ETH_USE_ESP32_EMAC=n
 # this chip (`main/idf_component.yml`). Nothing is set here: esp_hosted's defaults for an ESP32-P4 host are
 # SDIO to an ESP32-C6 on the pins this board's schematic uses. The C6 runs the firmware it left the factory
 # with, which the pinned versions have to keep speaking to.
+
+# **Parent paging (#313) talks to Relay over TLS and checks the certificate itself.** Relay's certificate is its own,
+# signed by nobody, so `paging_client.cpp` compares its SHA-256 with the one the panel was paired with, before it
+# sends its key. These let esp-tls connect without a CA and keep the peer's certificate to be read. Nothing else in
+# this firmware makes a TLS connection.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
+CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y

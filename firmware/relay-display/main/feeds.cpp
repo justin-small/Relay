@@ -1,10 +1,12 @@
 #include "feeds.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
 #include "captions.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
 #include "panel_link.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -42,6 +44,9 @@ pp_offers s_pp_offers;   // ProPresenter's lyrics and timers, from the same `tar
 bool s_status_offered = false;   // the status view (#224), from the same `targets`
 bool s_clock_offered = false;    // and the clock view (#222)
 bool s_buttons_offered = false;  // and the operator's buttons (#223)
+room_offers s_room;              // button pages (#380), tallies (#246) and paging (#313)
+room_offers s_room_parsed;
+std::atomic<uint16_t> s_paging_port{0};
 feed_options s_combined;
 feed_options s_parsed;
 
@@ -85,7 +90,11 @@ void describe(const feed_pick &p, char *out, size_t cap)
     } else if (p.stream == kFeedClock) {
         snprintf(out, cap, "clock");
     } else if (p.stream == kFeedButtons) {
-        snprintf(out, cap, "buttons");
+        snprintf(out, cap, p.lang[0] != '\0' ? "buttons %s" : "buttons", p.lang);
+    } else if (p.stream == kFeedTally) {
+        snprintf(out, cap, "tally %s", p.lang);
+    } else if (p.stream == kFeedPaging) {
+        snprintf(out, cap, "paging");
     } else {
         snprintf(out, cap, "nothing");
     }
@@ -132,6 +141,12 @@ bool take_targets(const char *json)
     const bool buttons = buttons_offered_parse(json, strlen(json));
     if (buttons != s_buttons_offered) {
         s_buttons_offered = buttons;
+        changed = true;
+    }
+    room_offers_parse(json, strlen(json), &s_room_parsed);
+    if (memcmp(&s_room_parsed, &s_room, sizeof s_room) != 0) {
+        memcpy(&s_room, &s_room_parsed, sizeof s_room);
+        s_paging_port = s_room.paging_port;
         changed = true;
     }
     return changed;
@@ -195,6 +210,11 @@ void step()
     feed_options_add_status(&s_combined, s_status_offered);
     feed_options_add_clock(&s_combined, s_clock_offered);
     feed_options_add_buttons(&s_combined, s_buttons_offered);
+#if CONFIG_RELAY_PAGING
+    feed_options_add_room(&s_combined, s_room, true);
+#else
+    feed_options_add_room(&s_combined, s_room, false);
+#endif
     feed_options_add_alert(&s_combined);
     const feed_options &options = s_combined;
 
@@ -392,6 +412,11 @@ bool feeds_relay_url(char *out, size_t cap)
     return out[0] != '\0';
 }
 
+uint16_t feeds_paging_port()
+{
+    return s_paging_port;
+}
+
 void feeds_apply(const feed_pick *picks, int count)
 {
     if (!s_started || picks == nullptr || count < 1 || count > 2) {
@@ -451,14 +476,19 @@ void feeds_report()
     size_t o = 0;
     for (int i = 0; i < v.options.count && o + 40 < sizeof list; ++i) {
         const feed_pick &pick = v.options.items[i].pick;
-        o += snprintf(list + o, sizeof list - o, "%s%s%s", i > 0 ? "," : "", pick.stream == kFeedService ? "service:" : "",
+        o += snprintf(list + o, sizeof list - o, "%s%s%s", i > 0 ? "," : "",
+                      pick.stream == kFeedService                         ? "service:"
+                      : pick.stream == kFeedTally                         ? "tally:"
+                      : pick.stream == kFeedButtons && pick.lang[0] != '\0' ? "page:"
+                                                                          : "",
                       pick.stream == kFeedTranscription ? "transcription"
                       : pick.stream == kFeedAlert       ? "alert"
                       : pick.stream == kFeedLyrics      ? "lyrics"
                       : pick.stream == kFeedTimers      ? "timers"
                       : pick.stream == kFeedStatus      ? "status"
                       : pick.stream == kFeedClock       ? "clock"
-                      : pick.stream == kFeedButtons     ? "buttons"
+                      : pick.stream == kFeedButtons && pick.lang[0] == '\0' ? "buttons"
+                      : pick.stream == kFeedPaging      ? "paging"
                                                         : pick.lang);
     }
     ESP_LOGI(TAG, "feeds: report: %s; pane 1 saved %s shows %s%s; pane 2 saved %s shows %s%s; options %s [%s]",

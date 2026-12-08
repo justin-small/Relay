@@ -182,6 +182,12 @@ impl App {
         let fingerprint: crate::helperhub::Fingerprint = Arc::new(std::sync::RwLock::new(panel.fingerprint().to_owned()));
         let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
         hard.hosts.set(allowed_hosts(&settings, &net, &opts.install_name, &registry));
+        // The operator port and its certificate, for a panel that talks to a module over HTTPS (#313).
+        let (served, port) = (Arc::clone(&fingerprint), Arc::clone(&panel_port));
+        host.provide("core", relay_core::caps::PANEL_CERT, Arc::new(relay_core::caps::PanelCert {
+            fingerprint: Box::new(move || served.read().map_or_default(|f| f.clone())),
+            port: Box::new(move || port.load(std::sync::atomic::Ordering::Relaxed)),
+        }));
         let mut routes = registry.routes().merge(crate::statics::routes(&opts.app_dir));
         // Which cameras are on program and preview: the switcher modules publish into it, `/stream?stream=tally` reads it.
         let tally = Arc::new(relay_show::tally::Tally::new());
@@ -267,6 +273,7 @@ impl App {
                         let planned = host.clone();
                         api.set_followed_service_types(Box::new(move || planned.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map_or_else(Vec::new, |p| (p.service_types)())));
                         show_api = Some(Arc::clone(&api));
+                        routes = routes.merge(crate::buttons::routes(host.clone()));
                         routes = routes.merge(crate::show::routes(api));
                 }
                 // Core's channels, whatever the server was started with: modules read them, and the camera screens show their names. The audio
@@ -303,7 +310,7 @@ impl App {
                         });
                         crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
                         let feed = Arc::clone(&tally);
-                        api.streams.provide(relay_show::tally::STREAM, Arc::new(move |_, _| Some(crate::tally::feed(Arc::clone(&feed)))));
+                        api.streams.provide(relay_show::tally::STREAM, Arc::new(move |q, _| Some(crate::tally::feed_for(Arc::clone(&feed), q))));
                         // The panels' clock view (#222): the schedules, the panel's own thresholds and the speaker timer.
                         let (clock_scheds, clock_host, clock_show, clock_stop) = (Arc::clone(&api.scheduler), host.clone(), show_api.clone(), shutdown.clone());
                         api.streams.provide(
@@ -321,17 +328,11 @@ impl App {
                                 Some(crate::clock::feed(read, clock_stop.clone()))
                             }),
                         );
-                        // The panels' Buttons view (#223): whatever a module offers to press.
+                        // The panels' Buttons view (#223, #380): whatever a module offers to press.
                         let (buttons_host, buttons_stop) = (host.clone(), shutdown.clone());
                         api.streams.provide(
                             crate::buttons::STREAM,
-                            Arc::new(move |_, _| {
-                                let host = buttons_host.clone();
-                                let read = Arc::new(move || {
-                                    crate::buttons::payload(host.using::<relay_core::caps::PanelButtons>(relay_core::caps::PANEL_BUTTONS).map_or_default(|b| (b.0)()))
-                                });
-                                Some(crate::buttons::feed(read, buttons_stop.clone()))
-                            }),
+                            Arc::new(move |q, _| Some(crate::buttons::feed(crate::buttons::reader(buttons_host.clone(), q.get("page").map(str::to_owned)), buttons_stop.clone()))),
                         );
                         captions_stream = true;
                         engine_here = Some(Arc::clone(&api.captions));

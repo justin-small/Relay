@@ -507,6 +507,34 @@ meanwhile is dropped rather than queued, since what it runs may not be safe to r
 
 **Bench items:** button size under a finger on the 10.1" panel, in one pane and split.
 
+### A module's pages (#380)
+
+With `page` (16 hex digits) the feed is a module's page of buttons, such as a lighting cue page, listed in `targets` as
+`button_pages`. `GET /stream?stream=buttons&page=<id>` adds `title`, `more` and each button's `on` (white border). Up to
+24 buttons. A tap is `POST /api/panels/<id>/pages/<page>/<button>` with the same `button_key`.
+
+**Bench items:** 24 buttons under a finger, and whether the white border reads on each colour.
+
+## Tally view (#246)
+
+`kFeedTally`, `{"stream":"tally","camera":n}`, cameras listed in `targets` as `tally`. It reads
+`GET /stream?stream=tally&camera=<n>`: red **ON AIR**, green **PREVIEW**, dark **STANDBY**, and grey when it cannot tell
+(no switcher, no such camera, or 16 s of silence). `main/tally_format.h`, `main/tally_view.cpp`.
+
+**Bench items:** how fast the colour follows a cut, and how bright the panel is behind a camera.
+
+## Parent paging (#313)
+
+`kFeedPaging`, built only with `CONFIG_RELAY_PAGING` (the JC8012P4A1C and the emulator). The names cross HTTPS only:
+`POST /paging/_panel/state|page|arrived` on the operator port, with the panel's id and its own random key. The panel does
+not trust a CA. It shows a pairing code made from the key and the certificate it saw; once an operator has paired that
+code, it keeps the certificate's SHA-256 in NVS and sends nothing to any other. A new Relay certificate means pairing
+again. This needs `ESP_TLS_INSECURE`, `ESP_TLS_SKIP_SERVER_CERT_VERIFY` and `MBEDTLS_SSL_KEEP_PEER_CERTIFICATE`: the check
+is ours, in `main/paging_client.cpp`, before the first byte is written. Rules in `main/paging_format.h`.
+`tests/test_room_views.py` runs this, the pages and the tally in the emulator.
+
+**Bench items:** the TLS handshake time and free memory on the P4, scrolling a long list, and the two taps to page.
+
 ## Tests
 
 ```bash

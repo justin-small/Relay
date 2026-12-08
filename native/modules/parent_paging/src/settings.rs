@@ -96,6 +96,21 @@ pub fn clean_stored(raw: &Value) -> Value {
         }
     }
     s["rooms"] = Value::Array(rooms);
+    // The panels paired with a room (#313). Absent until one is, so an older file reads as it was.
+    let panels: Map<String, Value> = raw
+        .get("panels")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, p)| {
+            let (room, sha) = (py_str(get(p, "room")), py_str(get(p, "key_sha")));
+            (crate::panels::is_key(id) && is_id(&room) && sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| (id.clone(), json!({"room": room, "key_sha": sha})))
+        })
+        .take(crate::panels::PENDING_MAX)
+        .collect();
+    if !panels.is_empty() {
+        s["panels"] = Value::Object(panels);
+    }
     s
 }
 
@@ -109,6 +124,9 @@ pub fn public_room(room: &Value) -> Value {
 pub fn public(s: &Value) -> Value {
     let mut out = s.clone();
     out["rooms"] = Value::Array(s["rooms"].as_array().into_iter().flatten().map(public_room).collect());
+    if let Some(o) = out.as_object_mut() {
+        o.remove("panels");
+    }
     out
 }
 

@@ -23,6 +23,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "settings_format.h"
+
 // ---------------------------------------------------------------------------
 // Text the panel can draw
 // ---------------------------------------------------------------------------
@@ -1347,8 +1349,18 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
         }
         resume_id = 0;
     } else if (stream == 9) {
-        // The operator's buttons (#223): the whole list per message, nothing to resume.
+        // The operator's buttons (#223), or one page of them (#380, `lang`): the whole list per message, nothing
+        // to resume.
         add("stream=buttons");
+        if (lang != nullptr && lang[0] != '\0' && (!feed_page_ok(lang) || !add("&page=") || !add(lang))) {
+            return 0;
+        }
+        resume_id = 0;
+    } else if (stream == 10) {
+        // One camera's tally (#246): whole state per message, nothing to resume.
+        if (!feed_camera_ok(lang) || !add("stream=tally&camera=") || !add(lang)) {
+            return 0;
+        }
         resume_id = 0;
     } else {
         return 0;

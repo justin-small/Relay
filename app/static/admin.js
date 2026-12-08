@@ -1451,6 +1451,17 @@
   // Followed Planning Center service types' names, for the panels' Service form and cards. Set by the Planning
   // Center module's script (RelayAdmin.setServiceNames); empty while that module is off.
   let serviceNames = {};
+  let panelOffers = { pages: [], cameras: [], paging: false };
+
+  function pageName(id) {
+    const hit = panelOffers.pages.find(function (p) { return p.page === id; });
+    return hit ? hit.name : 'Buttons (a page that is gone)';
+  }
+
+  function cameraName(n) {
+    const hit = panelOffers.cameras.find(function (c) { return String(c.n) === String(n); });
+    return 'Tally: ' + (hit ? hit.name : 'Camera ' + n);
+  }
 
   function serviceLabel(id) {
     const several = Object.keys(serviceNames).length > 1;
@@ -1468,7 +1479,9 @@
       if (f.stream === 'timers') return 'Timers';
       if (f.stream === 'status') return 'Status';
       if (f.stream === 'clock') return 'Clock';
-      if (f.stream === 'buttons') return 'Buttons';
+      if (f.stream === 'buttons') return f.page ? pageName(f.page) : 'Buttons';
+      if (f.stream === 'tally') return cameraName(f.camera);
+      if (f.stream === 'paging') return 'Parent paging';
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
       return hit ? hit.label : (f.lang || '?');
     }).join(' + ');
@@ -1529,6 +1542,20 @@
       b.value = 'buttons';
       sel.appendChild(b);
     }
+    // A module's pages of buttons (#380), a camera's tally (#246) and parent paging (#313). A choice that is no
+    // longer offered stays listed, so opening the panel does not change it.
+    const extra = panelOffers.pages.map(function (p) { return ['page:' + p.page, p.name]; })
+      .concat(panelOffers.cameras.map(function (c) { return ['tally:' + c.n, cameraName(c.n)]; }));
+    if (panelOffers.paging) extra.push(['paging', 'Parent paging']);
+    if (value && /^(page:|tally:|paging$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
+      extra.push([value, value === 'paging' ? 'Parent paging'
+        : value.indexOf('page:') === 0 ? pageName(value.slice(5)) : cameraName(value.slice(6))]);
+    }
+    extra.forEach(function (x) {
+      const o = el('option', '', x[1]);
+      o.value = x[0];
+      sel.appendChild(o);
+    });
     sel.value = value || '';
   }
 
@@ -1536,13 +1563,17 @@
     if (!f) return '';
     if (f.stream === 'transcription') return 'transcription';
     if (f.stream === 'service') return 'service:' + f.service_type;
-    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons'].indexOf(f.stream) !== -1) return f.stream;
+    if (f.stream === 'buttons' && f.page) return 'page:' + f.page;
+    if (f.stream === 'tally') return 'tally:' + f.camera;
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
 
   function feedFromValue(v) {
     if (v === 'transcription') return { stream: 'transcription' };
-    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons'].indexOf(v) !== -1) return { stream: v };
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging'].indexOf(v) !== -1) return { stream: v };
+    if (v.indexOf('page:') === 0) return { stream: 'buttons', page: v.slice('page:'.length) };
+    if (v.indexOf('tally:') === 0) return { stream: 'tally', camera: Number(v.slice('tally:'.length)) };
     if (v.indexOf('service:') === 0) return { stream: 'service', service_type: v.slice('service:'.length) };
     return { stream: 'translation', lang: v.slice('translation:'.length) };
   }
@@ -1941,7 +1972,7 @@
 
     // Whether this panel may press the operator's buttons (#223).
     let mayPress;
-    if (row.buttons || (window.RelayAdmin.panelHooks.buttonsOn && window.RelayAdmin.panelHooks.buttonsOn())) {
+    if (row.buttons || panelOffers.pages.length || (window.RelayAdmin.panelHooks.buttonsOn && window.RelayAdmin.panelHooks.buttonsOn())) {
       form.appendChild(el('h3', 'dhead', 'Buttons'));
       mayPress = el('input');
       mayPress.type = 'checkbox';
@@ -2153,6 +2184,13 @@
     panelsAt = Date.now();
     renderFirmware();
     renderPanels();
+    // Button pages, cameras and parent paging come and go with the modules (#380, #246, #313).
+    api('/api/targets').then(function (t) {
+      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging };
+      if (JSON.stringify(offers) === JSON.stringify(panelOffers)) return;
+      panelOffers = offers;
+      renderPanels();
+    }).catch(function () { /* the lists stay as they were */ });
   }
 
   /* ---- status rendering ---- */

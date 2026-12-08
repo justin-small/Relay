@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::checkins::{self, Cache, Unavailable};
 use crate::pager::{self, Pager, Refused};
+use crate::panels::{self, Pending};
 use crate::settings::{self, MAX_ROOMS};
 use crate::web::{detail, object};
 use crate::KEY;
@@ -27,6 +28,7 @@ pub struct Ctx {
     pub host: Host,
     pub pager: Arc<Pager>,
     pub cache: Arc<Cache>,
+    pub pending: Arc<Pending>,
 }
 
 const NOT_FOUND: &str = "Not Found";
@@ -85,6 +87,7 @@ impl Ctx {
             "error": self.pager.error(),
             "rev": self.pager.rev(),
             "needs": self.needs(),
+            "panels": panels::listing(&self.host, &s, &self.pending),
         })
     }
 
@@ -136,18 +139,145 @@ fn no_store(mut r: Response) -> Response {
     r
 }
 
-async fn room_state_route(State(c): State<Ctx>, Path(secret): Path<String>, req: Request) -> Response {
-    let Some(room) = c.room_for(&secret, req.headers()) else { return not_found() };
+/// The room's list and pages now, with the last good list and why when Check-Ins cannot be read.
+async fn read_room(c: &Ctx, room: &Value) -> Value {
     let loc = room["location_id"].as_str().unwrap_or("").to_owned();
     let read = match c.reads() {
         Ok(reads) => c.cache.kids(&*reads.0, &loc, epoch()).await.map_err(|u| u.0),
         Err(r) => Err(r.message),
     };
-    let body = match read {
-        Ok(kids) => room_state(&c, &room, &kids, ""),
-        Err(note) => room_state(&c, &room, &c.cache.known(&loc), note),
+    match read {
+        Ok(kids) => room_state(c, room, &kids, ""),
+        Err(note) => room_state(c, room, &c.cache.known(&loc), note),
+    }
+}
+
+async fn room_state_route(State(c): State<Ctx>, Path(secret): Path<String>, req: Request) -> Response {
+    let Some(room) = c.room_for(&secret, req.headers()) else { return not_found() };
+    no_store(Json(read_room(&c, &room).await).into_response())
+}
+
+// ================================================================================================ a room's panel (#313, `panels.rs`)
+/// What a panel's request says: its id, its key, the rest of the body, and the room it is paired with (`None`: not paired).
+async fn from_panel(c: &Ctx, req: Request) -> Result<(String, String, Value, Option<String>), Response> {
+    let (parts, body) = req.into_parts();
+    if via_tunnel(&parts.headers) {
+        return Err(not_found());
+    }
+    let payload = object(body).await?;
+    let (panel, key) = (text_of(&payload["panel"]), text_of(&payload["key"]));
+    if !panels::is_key(&key) || panels::name_of(&c.host, &panel).is_none() {
+        return Err(not_found());
+    }
+    let room = panels::paired_room(&c.settings(), &panel, &key);
+    Ok((panel, key, payload, room))
+}
+
+fn room_with_id(c: &Ctx, rid: &str) -> Option<Value> {
+    settings::room_by_id(c.settings()["rooms"].as_array().map_or(&[][..], Vec::as_slice), rid).cloned()
+}
+
+async fn panel_state(State(c): State<Ctx>, req: Request) -> Response {
+    let (panel, key, _, paired) = match from_panel(&c, req).await {
+        Ok(p) => p,
+        Err(r) => return r,
     };
+    let Some(rid) = paired else {
+        c.pending.ask(&panel, &key);
+        return no_store(Json(json!({"state": "pair"})).into_response());
+    };
+    c.pending.forget(&panel);
+    let Some(room) = room_with_id(&c, &rid) else { return no_store(Json(json!({"state": "no_room"})).into_response()) };
+    let mut body = read_room(&c, &room).await;
+    body["state"] = json!("ok");
+    let more = body["kids"].as_array_mut().map_or(0, |kids| {
+        let more = kids.len().saturating_sub(panels::KIDS_MAX);
+        kids.truncate(panels::KIDS_MAX);
+        more
+    });
+    body["more"] = json!(more);
     no_store(Json(body).into_response())
+}
+
+/// The paired panel's room, or the answer for one that has none.
+async fn panel_room(c: &Ctx, req: Request) -> Result<(String, Value, Value), Response> {
+    let (panel, _, payload, paired) = from_panel(c, req).await?;
+    let room = paired.and_then(|rid| room_with_id(c, &rid)).ok_or_else(|| error("This panel is not paired with a room.", 403))?;
+    Ok((panel, payload, room))
+}
+
+async fn panel_page(State(c): State<Ctx>, req: Request) -> Response {
+    let (panel, payload, room) = match panel_room(&c, req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let name = panels::name_of(&c.host, &panel).unwrap_or_default();
+    send(&c, &room, &text_of(&payload["kid"]), &name).await
+}
+
+async fn panel_arrived(State(c): State<Ctx>, req: Request) -> Response {
+    let (_, payload, room) = match panel_room(&c, req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match c.pager.end(&text_of(&payload["page"]), room["id"].as_str()) {
+        Ok(_) => {
+            c.pager.poke();
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+/// Pair a waiting panel with a room. `code` is the one the operator compared with the panel's screen: if the panel has asked again with
+/// another key since, nothing is paired.
+async fn admin_panel_pair(State(c): State<Ctx>, Path(panel): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let rid = text_of(&payload["room"]);
+    let Some(room) = room_with_id(&c, &rid) else { return error("Choose a room.", 400) };
+    let key = c.pending.key(&panel).filter(|k| panels::code_for(&c.host, k).is_some_and(|code| code == text_of(&payload["code"])));
+    let Some(key) = key else { return error("That panel is not showing that code any more. Check its screen and try again.", 409) };
+    if !c.save(&panels::with_pairing(&c.settings(), &panel, &rid, &panels::sha256_hex(&key))) {
+        return detail(500, "The settings could not be saved.");
+    }
+    c.pending.forget(&panel);
+    c.host.note(&parts, "parent_paging.panel_pair", "Paired a panel with a parent paging room", room["name"].as_str().unwrap_or(""), None).await;
+    Json(c.status()).into_response()
+}
+
+/// Move a paired panel to another room.
+async fn admin_panel_room(State(c): State<Ctx>, Path(panel): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let s = c.settings();
+    let Some(sha) = s["panels"].get(&panel).and_then(|p| p["key_sha"].as_str()) else { return not_found() };
+    let rid = text_of(&payload["room"]);
+    let Some(room) = room_with_id(&c, &rid) else { return error("Choose a room.", 400) };
+    if !c.save(&panels::with_pairing(&s, &panel, &rid, sha)) {
+        return detail(500, "The settings could not be saved.");
+    }
+    c.host.note(&parts, "parent_paging.panel_room", "Moved a parent paging panel to another room", room["name"].as_str().unwrap_or(""), None).await;
+    Json(c.status()).into_response()
+}
+
+async fn admin_panel_unpair(State(c): State<Ctx>, Path(panel): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let mut s = c.settings();
+    if s["panels"].as_object_mut().and_then(|p| p.remove(&panel)).is_none() {
+        return not_found();
+    }
+    if !c.save(&s) {
+        return detail(500, "The settings could not be saved.");
+    }
+    c.host.note(&parts, "parent_paging.panel_unpair", "Unpaired a parent paging panel", &panel, None).await;
+    Json(c.status()).into_response()
 }
 
 async fn room_send(State(c): State<Ctx>, Path(secret): Path<String>, req: Request) -> Response {
@@ -162,15 +292,21 @@ async fn room_send(State(c): State<Ctx>, Path(secret): Path<String>, req: Reques
         Value::Number(n) => n.to_string(),
         _ => String::new(),
     };
+    send(&c, &room, &kid_id, "").await
+}
+
+/// Page the parent of child `kid_id` from `room`. `from` names a panel for the log.
+async fn send(c: &Ctx, room: &Value, kid_id: &str, from: &str) -> Response {
     // The code comes from Relay's own list for the room, never from the page: a link can only page a child who is checked in to its room.
     let known = c.cache.known(room["location_id"].as_str().unwrap_or(""));
-    let Some(kid) = known.iter().find(|k| k["id"] == kid_id.as_str()) else {
+    let Some(kid) = known.iter().find(|k| k["id"] == kid_id) else {
         return error("That child is not on this room's list any more. Refresh and try again.", 404);
     };
-    match c.pager.page(&room, kid) {
+    match c.pager.page(room, kid) {
         Ok((page, fresh)) => {
             if fresh {
-                c.host.record("parent_paging.page", &format!("Paged a parent from {}", room["name"].as_str().unwrap_or("")), &page.code).await;
+                let on = if from.is_empty() { String::new() } else { format!(" (panel {from})") };
+                c.host.record("parent_paging.page", &format!("Paged a parent from {}{on}", room["name"].as_str().unwrap_or("")), &page.code).await;
             }
             c.pager.poke();
             let mode = c.settings()["mode"].as_str().unwrap_or("queue").to_owned();
@@ -382,6 +518,11 @@ pub fn router(c: Ctx) -> Router {
     let manage = |r| gate(&h, "parent_paging.manage", r);
     let a = "/api/admin/parent-paging";
     Router::new()
+        .route("/paging/_panel/state", post(panel_state))
+        .route("/paging/_panel/page", post(panel_page))
+        .route("/paging/_panel/arrived", post(panel_arrived))
+        .route(&format!("{a}/panels/{{panel}}/pair"), manage(post(admin_panel_pair)))
+        .route(&format!("{a}/panels/{{panel}}"), manage(put(admin_panel_room)).merge(manage(delete(admin_panel_unpair))))
         .route("/paging/{secret}", get(room_page))
         .route("/paging/{secret}/state", get(room_state_route))
         .route("/paging/{secret}/page", post(room_send))
