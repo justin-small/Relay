@@ -11,7 +11,7 @@ use base64::Engine;
 use http_body_util::{BodyExt, Full};
 use relay_core::future::BoxFuture;
 use relay_core::Net;
-use ring::rand::{SecureRandom, SystemRandom};
+use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use ring::{aead, agreement, hkdf};
 use serde_json::Value;
@@ -111,7 +111,7 @@ pub fn derive(shared: &[u8], auth_secret: &[u8], ua_public: &[u8], as_public: &[
     let mut ikm = [0u8; 32];
     expand(&hkdf::Salt::new(hkdf::HKDF_SHA256, auth_secret).extract(shared), &key_info, &mut ikm)?;
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(&ikm);
-    let (mut cek, mut nonce) = ([0u8; 16], [0u8; 12]);
+    let (mut cek, mut nonce) = (<[u8; 16]>::default(), <[u8; 12]>::default());
     expand(&prk, b"Content-Encoding: aes128gcm\0", &mut cek)?;
     expand(&prk, b"Content-Encoding: nonce\0", &mut nonce)?;
     Some((cek, nonce))
@@ -131,8 +131,7 @@ pub fn encrypt(plaintext: &[u8], ua_public: &[u8], auth_secret: &[u8]) -> Option
     let rng = SystemRandom::new();
     let as_private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).ok()?;
     let as_public = as_private.compute_public_key().ok()?.as_ref().to_vec();
-    let mut salt = [0u8; 16];
-    rng.fill(&mut salt).ok()?;
+    let salt: [u8; 16] = ring::rand::generate(&rng).ok()?.expose();
     let (cek, nonce) = agreement::agree_ephemeral(as_private, &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, ua_public), |shared| derive(shared, auth_secret, ua_public, &as_public, &salt)).ok()??;
     let sealed = seal(&cek, nonce, plaintext)?;
     let mut body = salt.to_vec();

@@ -113,7 +113,7 @@ async fn identify(ws: &mut Ws, password: &str, events: u64) -> Result<(), ObsErr
         if password.is_empty() {
             return Err(ObsError::new("OBS asks for a password. Enter the one in Tools > WebSocket Server Settings."));
         }
-        ident["authentication"] = json!(auth_string(password, a.get("salt").and_then(Value::as_str).unwrap_or(""), a.get("challenge").and_then(Value::as_str).unwrap_or("")));
+        ident["authentication"] = json!(auth_string(password, a.get("salt").and_then(Value::as_str).unwrap_or_default(), a.get("challenge").and_then(Value::as_str).unwrap_or("")));
     }
     ws.send(Message::text(json!({"op": 1, "d": ident}).to_string())).await.map_err(|_| closed())?;
     match recv_json(ws).await {

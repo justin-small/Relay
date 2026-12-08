@@ -98,7 +98,10 @@ fn broke(e: impl std::fmt::Display) -> Response {
 
 /// A JSON object of at most 2 KiB; anything else is the empty object.
 fn body(raw: &[u8]) -> Value {
-    (raw.len() <= MAX_BODY).then(|| serde_json::from_slice::<Value>(raw).ok()).flatten().filter(Value::is_object).unwrap_or_else(|| json!({}))
+    if raw.len() > MAX_BODY {
+        return json!({});
+    }
+    serde_json::from_slice::<Value>(raw).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 async fn page(kind: &'static str, text: &'static str) -> Response {
