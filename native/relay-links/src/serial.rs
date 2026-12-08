@@ -124,8 +124,9 @@ impl Settings {
 }
 
 /// The serial ports this computer has: `[{"device", "description"}]`. A listing the OS cannot make is an empty list.
-pub fn list_ports() -> Vec<Value> {
-    let mut found = tokio_serial::available_ports().unwrap_or_default();
+pub async fn list_ports() -> Vec<Value> {
+    // The operating system's enumeration blocks.
+    let mut found = tokio::task::spawn_blocking(tokio_serial::available_ports).await.ok().and_then(Result::ok).unwrap_or_default();
     // macOS lists each port twice; the "cu" one is the one that opens without waiting for a carrier.
     found.retain(|p| !(cfg!(target_os = "macos") && p.port_name.starts_with("/dev/tty.")));
     found.sort_by(|a, b| a.port_name.cmp(&b.port_name));
@@ -269,18 +270,24 @@ impl Inner {
                     "xonxoff" => FlowControl::Software,
                     _ => FlowControl::None,
                 };
-                // Held until the parity is set (`parity`): opened first, because the library then has the port to itself.
-                let stick = if stuck { Some(Stick::prepare(device).ok_or_else(refused)?) } else { None };
-                let port = tokio_serial::new(device, *baud)
+                let builder = tokio_serial::new(device, *baud)
                     .data_bits(bits)
                     .parity(parity)
                     .stop_bits(if *stopbits == 2 { StopBits::Two } else { StopBits::One })
-                    .flow_control(flow)
-                    .open_native_async()
-                    .map_err(|_| refused())?;
-                if stick.is_some_and(|s| !s.apply(&port, mark)) {
-                    return Err(cannot());
-                }
+                    .flow_control(flow);
+                // Opening a device can block, so it is done off the async workers.
+                let name = device.clone();
+                let opened = tokio::task::spawn_blocking(move || {
+                    let refused = || format!("Could not open the serial port {name}.");
+                    // Held until the parity is set (`parity`): opened first, because the library then has the port to itself.
+                    let stick = if stuck { Some(Stick::prepare(&name).ok_or_else(refused)?) } else { None };
+                    let port = builder.open_native_async().map_err(|_| refused())?;
+                    if stick.is_some_and(|s| !s.apply(&port, mark)) {
+                        return Err(cannot());
+                    }
+                    Ok(port)
+                });
+                let port = opened.await.map_err(|_| refused())??;
                 let (r, w) = tokio::io::split(port);
                 Ok((In::Stream(Box::new(r)), Out::Stream(Box::new(w))))
             }

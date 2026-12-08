@@ -4,12 +4,12 @@
 //! snapshots that hold the playlists. The type is decided from the file's first bytes, never from its name or the browser's Content-Type.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 pub const MB: u64 = 1024 * 1024;
 pub const IMAGE_LIMIT: u64 = 25 * MB;
@@ -31,6 +31,8 @@ pub struct Refused {
 const fn refuse(message: &'static str, status: u16) -> Refused {
     Refused { message, status }
 }
+
+const NOT_SAVED: Refused = refuse("The file could not be saved.", 500);
 
 /// `(kind, mime)` of a stored extension.
 pub fn type_of(ext: &str) -> Option<(&'static str, &'static str)> {
@@ -143,17 +145,18 @@ impl Media {
     /// its final place and moved in once whole.
     pub async fn receive(&self, mut body: Body) -> Result<(String, String, u64), Refused> {
         let folder = self.media_dir();
-        Self::ensure(&folder).map_err(|_| refuse("The file could not be saved.", 500))?;
+        let made = folder.clone();
+        tokio::task::spawn_blocking(move || Self::ensure(&made)).await.map_err(|_| NOT_SAVED)?.map_err(|_| NOT_SAVED)?;
         let tmp = folder.join(format!(".upload-{}", crate::rand_hex(8)));
         let result = self.receive_into(&mut body, &tmp, &folder).await;
         if result.is_err() {
-            let _ = fs::remove_file(&tmp);
+            let _ = tokio::fs::remove_file(&tmp).await;
         }
         result
     }
 
     async fn receive_into(&self, body: &mut Body, tmp: &Path, folder: &Path) -> Result<(String, String, u64), Refused> {
-        let mut out = fs::File::create(tmp).map_err(|_| refuse("The file could not be saved.", 500))?;
+        let mut out = tokio::fs::File::create(tmp).await.map_err(|_| NOT_SAVED)?;
         let (mut digest, mut size, mut head, mut ext, mut limit) = (Sha256::new(), 0u64, Vec::<u8>::new(), None::<&'static str>, VIDEO_LIMIT);
         while let Some(frame) = body.frame().await {
             let Ok(frame) = frame else { return Err(refuse("The upload was interrupted.", 400)) };
@@ -176,21 +179,29 @@ impl Media {
                 return Err(refuse("That file is too large. Images can be up to 25 MB and videos up to 500 MB.", 413));
             }
             digest.update(chunk);
-            out.write_all(chunk).map_err(|_| refuse("The file could not be saved.", 500))?;
+            out.write_all(chunk).await.map_err(|_| NOT_SAVED)?;
         }
         let ext = match ext.or_else(|| sniff(&head)) {
             Some(e) if size > 0 => e,
             _ => return Err(refuse(NOT_PLAYABLE, 415)),
         };
-        drop(out);
+        out.flush().await.map_err(|_| NOT_SAVED)?;
+        // Closed before the rename: Windows will not move an open file.
+        drop(out.into_std().await);
         let sha = hex(&digest.finalize());
-        let final_path = folder.join(file_name(&sha, ext));
-        if final_path.exists() {
-            let _ = fs::remove_file(tmp);
-        } else {
-            fs::rename(tmp, &final_path).map_err(|_| refuse("The file could not be saved.", 500))?;
-        }
-        self.mirror(&sha, ext);
+        let (media, tmp, final_path, stored) = (self.clone(), tmp.to_owned(), folder.join(file_name(&sha, ext)), sha.clone());
+        // Off the async workers: the copy into the backups folder can be 500 MB.
+        tokio::task::spawn_blocking(move || {
+            if final_path.exists() {
+                let _ = fs::remove_file(tmp);
+            } else {
+                fs::rename(tmp, &final_path).map_err(|_| NOT_SAVED)?;
+            }
+            media.mirror(&stored, ext);
+            Ok(())
+        })
+        .await
+        .map_err(|_| NOT_SAVED)??;
         Ok((sha, ext.to_owned(), size))
     }
 

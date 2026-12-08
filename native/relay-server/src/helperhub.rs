@@ -87,6 +87,9 @@ pub struct Hub {
     version: String,
     limits: Limits,
     inner: Mutex<Inner>,
+    /// Held by whoever reads the saved helpers and then acts on them, across the write to disk. Taken before `inner`, never
+    /// while holding it, and only on a blocking thread: a call or an answer never waits for the disk.
+    saving: Mutex<()>,
 }
 
 fn now() -> f64 {
@@ -172,31 +175,51 @@ impl Hub {
     }
 
     pub fn with_limits(settings: Arc<relay_config::Settings>, version: impl Into<String>, limits: Limits) -> Self {
-        Self { settings, version: version.into(), limits, inner: Mutex::default() }
+        Self { settings, version: version.into(), limits, inner: Mutex::default(), saving: Mutex::default() }
     }
 
-    // Every read-modify-write of the saved helpers is made while this is held.
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn saving(&self) -> MutexGuard<'_, ()> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run work that writes to disk on a blocking thread. `None` when it could not finish.
+    async fn off_worker<T: Send + 'static>(self: &Arc<Self>, work: impl FnOnce(&Self) -> T + Send + 'static) -> Option<T> {
+        let hub = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&hub)).await.ok()
     }
 
     fn stored(&self) -> Map<String, Value> {
         self.settings.get().ok().and_then(|c| c["helpers"].as_object().cloned()).unwrap_or_default()
     }
 
-    fn save(&self, stored: Map<String, Value>) -> Result<(), HelperError> {
-        self.settings.save(&json!({"helpers": stored}), &["helpers"]).map(drop).map_err(|e| {
-            tracing::error!("helpers: {}", e.cause().unwrap_or("config.json could not be saved"));
-            fail(NOT_SAVED)
-        })
+    /// Change the saved helpers and write them, as one step. Nothing is written when `change` refuses.
+    fn change<T>(&self, change: impl FnOnce(&mut Map<String, Value>) -> Result<T, HelperError>) -> Result<T, HelperError> {
+        let updated = self.settings.update(|config| {
+            let mut helpers = config["helpers"].as_object().cloned().unwrap_or_default();
+            let out = change(&mut helpers)?;
+            config["helpers"] = Value::Object(helpers);
+            Ok(out)
+        });
+        match updated {
+            Ok(changed) => changed.map(|(out, _)| out),
+            Err(e) => {
+                tracing::error!("helpers: {}", e.cause().unwrap_or("config.json could not be saved"));
+                Err(fail(NOT_SAVED))
+            }
+        }
     }
 
     /// A one-use code for `relay-helper pair`, as `XXXX-XXXX`, and the seconds it lasts.
     pub fn make_code(&self) -> Result<(String, u64), HelperError> {
+        let paired = self.stored().len();
         let mut inner = self.lock();
         let at = Instant::now();
         inner.codes.retain(|_, until| *until > at);
-        if self.stored().len() >= MAX_HELPERS {
+        if paired >= MAX_HELPERS {
             return Err(fail("This Relay already has as many helpers as it allows. Remove one first."));
         }
         if inner.codes.len() >= MAX_CODES {
@@ -229,14 +252,18 @@ impl Hub {
             return Err(fail("That pairing code is not right or has run out. Make a new one on the Helpers page."));
         };
         inner.codes.remove(&found);
-        let mut stored = self.stored();
-        if stored.len() >= MAX_HELPERS {
-            return Err(fail("This Relay already has as many helpers as it allows. Remove one first."));
-        }
+        drop(inner);
         let id = random_hex(8);
         let token = random_hex(32);
-        stored.insert(id.clone(), json!({"name": clean_name(name, FALLBACK_NAME), "token_hash": hash(&token), "os": short(os), "version": short(version), "created": now()}));
-        self.save(stored)?;
+        let record = json!({"name": clean_name(name, FALLBACK_NAME), "token_hash": hash(&token), "os": short(os), "version": short(version), "created": now()});
+        let _saving = self.saving();
+        self.change(|stored| {
+            if stored.len() >= MAX_HELPERS {
+                return Err(fail("This Relay already has as many helpers as it allows. Remove one first."));
+            }
+            stored.insert(id.clone(), record);
+            Ok(())
+        })?;
         Ok((id, token))
     }
 
@@ -246,7 +273,7 @@ impl Hub {
     }
 
     /// Run one helper's connection from its first frame until it ends.
-    pub async fn serve(&self, mut peer: Peer) {
+    pub async fn serve(self: &Arc<Self>, mut peer: Peer) {
         let first = match tokio::time::timeout(self.limits.first_frame, peer.recv()).await {
             Ok(Some(Inbound::Text(t))) => serde_json::from_str::<Value>(&t).ok(),
             _ => None,
@@ -256,7 +283,9 @@ impl Hub {
             return;
         };
         if first["type"] == "pair" {
-            let reply = match self.pair(&first["code"], &first["name"], &first["os"], &first["version"]) {
+            let asked = first.clone();
+            let paired = self.off_worker(move |hub| hub.pair(&asked["code"], &asked["name"], &asked["os"], &asked["version"])).await;
+            let reply = match paired.unwrap_or_else(|| Err(fail(NOT_SAVED))) {
                 Ok((id, token)) => json!({"type": "paired", "helper_id": id, "token": token}).to_string(),
                 Err(e) => refused(&e.0),
             };
@@ -265,7 +294,13 @@ impl Hub {
             return;
         }
         let id = said(&first["helper_id"]);
-        let Some((serial, old)) = (first["type"] == "hello").then(|| self.join(&id, &first, peer.sender())).flatten() else {
+        let joined = if first["type"] == "hello" {
+            let (id, out) = (id.clone(), peer.sender());
+            self.off_worker(move |hub| hub.join(&id, &first, out)).await.flatten()
+        } else {
+            None
+        };
+        let Some((serial, old)) = joined else {
             peer.send_text(refused("This helper is not paired with this Relay.")).await;
             peer.close(ws::POLICY, "").await;
             return;
@@ -291,24 +326,30 @@ impl Hub {
 
     /// Check a `hello` and list the connection. Gives its serial and the connection it replaces.
     fn join(&self, id: &str, hello: &Value, out: Sender) -> Option<(u64, Option<Connection>)> {
-        let mut inner = self.lock();
-        let mut stored = self.stored();
+        // Held until the connection is listed, so a helper removed meanwhile cannot slip back in.
+        let _saving = self.saving();
+        let stored = self.stored();
         if !Self::authenticate(&stored, id, hello["token"].as_str().unwrap_or("")) {
             return None;
         }
         let (name, os, version) = (clean_name(&hello["name"], FALLBACK_NAME), short(&hello["os"]), short(&hello["version"]));
-        if let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) {
-            let named = rec.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty());
-            if rec.get("os").and_then(Value::as_str) != Some(&os) || rec.get("version").and_then(Value::as_str) != Some(&version) || !named {
-                rec.insert("os".into(), json!(os));
-                rec.insert("version".into(), json!(version));
-                if !named {
-                    rec.insert("name".into(), json!(name));
-                }
+        if let Some(rec) = stored.get(id) {
+            let named = rec["name"].as_str().is_some_and(|n| !n.is_empty());
+            if rec["os"].as_str() != Some(&os) || rec["version"].as_str() != Some(&version) || !named {
                 // Not kept is only a stale version on the Helpers page: the connection still works.
-                let _ = self.save(stored);
+                let _ = self.change(|stored| {
+                    if let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) {
+                        rec.insert("os".into(), json!(os));
+                        rec.insert("version".into(), json!(version));
+                        if !named {
+                            rec.insert("name".into(), json!(name));
+                        }
+                    }
+                    Ok(())
+                });
             }
         }
+        let mut inner = self.lock();
         inner.serial += 1;
         let serial = inner.serial;
         // Queued before anyone can find the connection, so the welcome is always ahead of the first call.
@@ -365,9 +406,9 @@ impl Hub {
 
     /// What the Helpers page shows: the connected ones first, then by name. Never a token or its hash.
     pub fn view(&self) -> Vec<Value> {
+        let stored = self.stored();
         let inner = self.lock();
-        let mut out: Vec<Value> = self
-            .stored()
+        let mut out: Vec<Value> = stored
             .iter()
             .map(|(id, rec)| {
                 let conn = inner.connections.get(id);
@@ -394,25 +435,25 @@ impl Hub {
 
     /// Give a helper another name. `Ok(None)`: there is no such helper.
     pub fn rename(&self, id: &str, name: &Value) -> Result<Option<String>, HelperError> {
-        let _held = self.lock();
-        let mut stored = self.stored();
-        let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) else { return Ok(None) };
-        let old = clean_name(rec.get("name").unwrap_or(&Value::Null), FALLBACK_NAME);
-        let new = clean_name(name, &old);
-        rec.insert("name".into(), json!(new));
-        self.save(stored)?;
-        Ok(Some(new))
+        let _saving = self.saving();
+        self.change(|stored| {
+            let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) else { return Ok(None) };
+            let old = clean_name(rec.get("name").unwrap_or(&Value::Null), FALLBACK_NAME);
+            let new = clean_name(name, &old);
+            rec.insert("name".into(), json!(new));
+            Ok(Some(new))
+        })
     }
 
     /// Forget a helper: its token stops working and a live connection is closed. Gives its name.
-    pub async fn remove(&self, id: &str) -> Result<Option<String>, HelperError> {
-        let (name, conn) = {
-            let mut inner = self.lock();
-            let mut stored = self.stored();
-            let Some(rec) = stored.remove(id) else { return Ok(None) };
-            self.save(stored)?;
-            (clean_name(&rec["name"], FALLBACK_NAME), inner.connections.remove(id))
-        };
+    pub async fn remove(self: &Arc<Self>, id: &str) -> Result<Option<String>, HelperError> {
+        let id = id.to_owned();
+        let forgotten = self.off_worker(move |hub| {
+            let _saving = hub.saving();
+            let Some(rec) = hub.change(|stored| Ok(stored.remove(&id)))? else { return Ok(None) };
+            Ok(Some((clean_name(&rec["name"], FALLBACK_NAME), hub.lock().connections.remove(&id))))
+        });
+        let Some((name, conn)) = forgotten.await.unwrap_or_else(|| Err(fail(NOT_SAVED)))? else { return Ok(None) };
         if let Some(conn) = conn {
             conn.out.send_text(refused("This helper was removed from Relay.")).await;
             conn.out.close(1000, "").await;
@@ -491,7 +532,9 @@ async fn rename(State(ctx): St, Path(id): Path<String>, conn: Ext, req: Request)
         Ok(b) => b,
         Err(r) => return r,
     };
-    match ctx.hub.rename(&id, &body["name"]) {
+    let (wanted, name) = (id.clone(), body["name"].clone());
+    let renamed = ctx.hub.off_worker(move |hub| hub.rename(&wanted, &name)).await;
+    match renamed.unwrap_or_else(|| Err(fail(NOT_SAVED))) {
         Ok(Some(name)) => {
             ctx.acc.record(&who, "helper.rename", &format!("Renamed a helper to {name}"), &id, None).await;
             Json(json!({"ok": true})).into_response()

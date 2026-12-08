@@ -5,6 +5,56 @@
 //! `name:<name>` for a bridge, a VPN or an adapter with no MAC), and the Python server may read the same file.
 
 use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// A list this young is used as it is.
+const FRESH: Duration = Duration::from_secs(2);
+/// One older than this is not used at all; in between it is used while a blocking thread reads a new one.
+const STALE: Duration = Duration::from_secs(10);
+
+struct Held {
+    read: Instant,
+    reading: bool,
+    ports: Arc<[Port]>,
+}
+
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read_now() -> Arc<[Port]> {
+    let ports: Arc<[Port]> = interfaces().into();
+    *held() = Some(Held { read: Instant::now(), reading: false, ports: Arc::clone(&ports) });
+    ports
+}
+
+/// The ports, read on a blocking thread: for async code that wants them as they are now.
+pub async fn listed() -> Vec<Port> {
+    tokio::task::spawn_blocking(|| read_now().to_vec()).await.unwrap_or_default()
+}
+
+/// The ports as read in the last few seconds, for code that cannot wait and asks often (every routed socket does).
+pub fn recent() -> Arc<[Port]> {
+    let mut cache = held();
+    if let Some(h) = cache.as_mut() {
+        let age = h.read.elapsed();
+        if age < FRESH {
+            return Arc::clone(&h.ports);
+        }
+        if let Some(runtime) = tokio::runtime::Handle::try_current().ok().filter(|_| age < STALE) {
+            if !h.reading {
+                h.reading = true;
+                runtime.spawn_blocking(read_now);
+            }
+            return Arc::clone(&h.ports);
+        }
+    }
+    drop(cache);
+    read_now()
+}
 
 /// One network port as the machine shows it now.
 #[derive(Clone, Debug, PartialEq, Eq)]

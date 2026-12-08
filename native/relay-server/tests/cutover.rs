@@ -3,6 +3,7 @@
 //! the rewrite of an older config.json and `--reset-owner`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use relay_auth::{Auth, Cost};
 use relay_config::{backup, SecretBox, Settings, Store};
@@ -25,8 +26,8 @@ impl Dir {
         self.0.join(name)
     }
 
-    fn settings(&self) -> Settings {
-        Settings::with_secretbox(&self.at("config.json"), SecretBox::with_store(&self.0, Store::File))
+    fn settings(&self) -> Arc<Settings> {
+        Arc::new(Settings::with_secretbox(&self.at("config.json"), SecretBox::with_store(&self.0, Store::File)))
     }
 }
 

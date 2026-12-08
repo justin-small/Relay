@@ -16,6 +16,7 @@ pub mod routes;
 pub mod screens;
 pub mod config;
 pub mod error;
+pub mod files;
 pub mod future;
 pub mod hub;
 pub mod languages;

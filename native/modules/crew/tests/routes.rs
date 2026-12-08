@@ -912,7 +912,14 @@ async fn resources_are_files_links_and_embeds_shared_with_the_people_on_a_team()
     assert_eq!((h["content-type"].to_str().unwrap(), h["x-content-type-options"].to_str().unwrap(), h["cache-control"].to_str().unwrap()), ("image/png", "nosniff", "private, no-store"));
     assert!(h["content-security-policy"].to_str().unwrap().contains("sandbox"));
     assert_eq!(h["content-disposition"], "inline; filename=\"Chart.png\"");
+    assert_eq!(h["content-length"], png.len().to_string().as_str());
     assert_eq!(res.into_body().collect().await.unwrap().to_bytes().as_ref(), png.as_slice());
+    // A part of it, as a PDF viewer asks; the headers that keep it from running are on that too.
+    let mut req = Request::builder().uri(&uri).header("x-user", "2").header("x-perms", SEE).header("range", "bytes=1-3").body(Body::empty()).unwrap();
+    req.extensions_mut().insert(Peer([10, 0, 0, 9].into()));
+    let res = r.module.routes().oneshot(req).await.unwrap();
+    assert_eq!((res.status(), res.headers()["x-content-type-options"].to_str().unwrap()), (StatusCode::PARTIAL_CONTENT, "nosniff"));
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes().as_ref(), b"PNG");
     assert_eq!(r.as_user(Method::GET, &uri, "3", SEE, None).await.0, StatusCode::NOT_FOUND, "a file of a team they are not on does not exist for them");
     assert_eq!(r.as_user(Method::GET, "/crew/api/resources/9999/file", "1", RES, None).await.1["detail"], "No such file.");
 

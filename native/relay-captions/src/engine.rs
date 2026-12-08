@@ -487,7 +487,7 @@ impl Captions {
         self.hub.reset(TRANSCRIPTION_STREAM, &src);
         let enabled = enabled_targets(&cfg);
         // The recorded window is exactly this start to the matching stop.
-        self.begin_recording(&cfg, &src, &enabled);
+        self.begin_recording(&cfg, &src, &enabled).await;
         self.open_text_pipeline(&enabled, &cfg, &backend, &key, &src);
         // With no target enabled there is nothing to translate, and the captions still run; say so.
         let mut error = if enabled.is_empty() { Some("No target language is enabled, so captions run without translation. Turn one on.".to_owned()) } else { None };
@@ -508,7 +508,7 @@ impl Captions {
             v.running = false;
             v.started_at = None;
         }
-        self.end_recording();
+        self.end_recording().await;
         self.push_status();
         self.status()
     }
@@ -525,18 +525,22 @@ impl Captions {
     }
 
     /// Open a run file, if recording is on. A failure is logged by the recorder and leaves no sink: the event still goes ahead.
-    fn begin_recording(&self, cfg: &Value, source: &str, targets: &[String]) {
+    async fn begin_recording(&self, cfg: &Value, source: &str, targets: &[String]) {
         self.hub.remove_line_sink("recorder");
         let rec = cfg.get("recording").cloned().unwrap_or(Value::Null);
         if !rec.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
             return;
         }
         let keep = rec.get("keep_runs").and_then(Value::as_i64).unwrap_or(20);
-        let started = {
-            let mut r = lock(&self.recorder);
-            r.configure(&self.settings.recordings_path(), keep);
-            r.start_run(source, targets).is_some()
-        };
+        let (recorder, path) = (Arc::clone(&self.recorder), self.settings.recordings_path());
+        let (source, targets) = (source.to_owned(), targets.to_vec());
+        let started = tokio::task::spawn_blocking(move || {
+            let mut r = lock(&recorder);
+            r.configure(&path, keep);
+            r.start_run(&source, &targets).is_some()
+        })
+        .await
+        .unwrap_or(false);
         if started {
             let recorder = Arc::clone(&self.recorder);
             self.hub.add_line_sink(
@@ -548,9 +552,13 @@ impl Captions {
         }
     }
 
-    fn end_recording(&self) {
+    async fn end_recording(&self) {
         self.hub.remove_line_sink("recorder");
-        lock(&self.recorder).finish_run();
+        let recorder = Arc::clone(&self.recorder);
+        let _ = tokio::task::spawn_blocking(move || {
+            lock(&recorder).finish_run();
+        })
+        .await;
     }
 
     /// A target is a key in the next request, not a session.

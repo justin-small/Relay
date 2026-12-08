@@ -25,7 +25,7 @@ use relay_captions::engine::{Captions, Capture, Outside, Parts, Settings};
 use relay_captions::exporting::{build_exports, zip_bytes, Row};
 use relay_captions::aimodels::{Catalogue, Get};
 use relay_captions::net::{Https, WebSockets};
-use relay_captions::recorder::{read_lines, Recorder};
+use relay_captions::recorder::{read_lines, Library, Recorder};
 use relay_captions::session::AudioFeed;
 use relay_captions::transcribe::Backends;
 use relay_core::hub::Hub;
@@ -648,8 +648,17 @@ async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: 
 
 // ---------------------------------------------------------------- recordings
 
-fn run_or_404(api: &Api, run_id: &str) -> Result<PathBuf, Response> {
-    api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).run_dir(run_id).ok_or_else(|| detail(404, "unknown run"))
+/// Ask about the recordings on a blocking thread, holding no lock on the recorder: captions are written through it.
+async fn recordings<T: Default + Send + 'static>(api: &Api, ask: impl FnOnce(&Library) -> T + Send + 'static) -> T {
+    let library = api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).library();
+    tokio::task::spawn_blocking(move || ask(&library)).await.unwrap_or_default()
+}
+
+/// A run's folder and its metadata.
+async fn run_or_404(api: &Api, run_id: &str) -> Result<(PathBuf, Value), Response> {
+    let id = run_id.to_owned();
+    let found = recordings(api, move |library| library.run_dir(&id).map(|dir| (dir, library.list_run(&id).unwrap_or_else(|| json!({"run_id": id}))))).await;
+    found.ok_or_else(|| detail(404, "unknown run"))
 }
 
 fn download(body: Vec<u8>, filename: &str, media: &str) -> Response {
@@ -664,10 +673,6 @@ fn download(body: Vec<u8>, filename: &str, media: &str) -> Response {
     resp
 }
 
-fn meta_of(api: &Api, run_id: &str) -> Value {
-    api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list_run(run_id).unwrap_or_else(|| json!({"run_id": run_id}))
-}
-
 fn rows_of(dir: &std::path::Path) -> Vec<Row> {
     read_lines(dir).iter().map(Row::from_json).collect()
 }
@@ -677,7 +682,7 @@ async fn admin_recordings(State(api): State<Api>, conn: Ext, req: Request) -> Re
         return r;
     }
     let cfg = api.settings.get();
-    let runs = api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list_runs();
+    let runs = recordings(&api, Library::list_runs).await;
     Json(json!({
         "enabled": cfg.pointer("/recording/enabled").cloned().unwrap_or(json!(false)),
         "keep_runs": cfg.pointer("/recording/keep_runs").cloned().unwrap_or(json!(20)),
@@ -693,11 +698,10 @@ async fn admin_recording(State(api): State<Api>, Path(run_id): Path<String>, con
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let dir = match run_or_404(&api, &run_id) {
-        Ok(d) => d,
+    let (dir, meta) = match run_or_404(&api, &run_id).await {
+        Ok(found) => found,
         Err(r) => return r,
     };
-    let meta = meta_of(&api, &run_id);
     let built = tokio::task::spawn_blocking({
         let meta = meta.clone();
         move || build_exports(&meta, &rows_of(&dir), clock::relay_zone)
@@ -712,11 +716,10 @@ async fn admin_recording_zip(State(api): State<Api>, Path(run_id): Path<String>,
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let dir = match run_or_404(&api, &run_id) {
-        Ok(d) => d,
+    let (dir, meta) = match run_or_404(&api, &run_id).await {
+        Ok(found) => found,
         Err(r) => return r,
     };
-    let meta = meta_of(&api, &run_id);
     let body = tokio::task::spawn_blocking(move || {
         let raw = std::fs::read_to_string(dir.join("lines.jsonl")).unwrap_or_default();
         zip_bytes(&meta, &rows_of(&dir), &raw, clock::relay_zone, clock::wall())
@@ -731,11 +734,10 @@ async fn admin_recording_file(State(api): State<Api>, Path((run_id, name)): Path
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let dir = match run_or_404(&api, &run_id) {
-        Ok(d) => d,
+    let (dir, meta) = match run_or_404(&api, &run_id).await {
+        Ok(found) => found,
         Err(r) => return r,
     };
-    let meta = meta_of(&api, &run_id);
     let mut files = tokio::task::spawn_blocking(move || build_exports(&meta, &rows_of(&dir), clock::relay_zone)).await.unwrap_or_default();
     let Some(text) = files.remove(&name) else { return detail(404, "unknown file") };
     let media = if name.ends_with(".jsonl") { "application/x-ndjson" } else { "text/plain" };
@@ -747,13 +749,11 @@ async fn admin_recording_delete(State(api): State<Api>, Path(run_id): Path<Strin
         Ok(w) => w,
         Err(r) => return r,
     };
-    if let Err(r) = run_or_404(&api, &run_id) {
+    if let Err(r) = run_or_404(&api, &run_id).await {
         return r;
     }
-    let (deleted, runs) = {
-        let rec = api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (rec.delete_run(&run_id), rec.list_runs())
-    };
+    let id = run_id.clone();
+    let (deleted, runs) = recordings(&api, move |library| (library.delete_run(&id), library.list_runs())).await;
     if !deleted {
         return detail(409, "that run is still being recorded");
     }

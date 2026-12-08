@@ -117,14 +117,27 @@ impl Memory {
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut Held) -> R) -> R {
-        let mut guard = self.data.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() {
-            let raw: Value = std::fs::read_to_string(self.path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-            let files = raw["files"].as_object().cloned().unwrap_or_default();
-            let texts = raw["texts"].as_object().cloned().unwrap_or_default();
-            *guard = Some((files, texts));
+        let lock = || self.data.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = lock();
+        if held.is_some() {
+            let mut held = held;
+            return f(held.get_or_insert_default());
         }
-        f(guard.as_mut().unwrap_or_else(|| unreachable!("filled above")))
+        // Read with nothing held; whoever got there first meanwhile wins.
+        drop(held);
+        let read = self.read();
+        f(lock().get_or_insert(read))
+    }
+
+    fn read(&self) -> Held {
+        let raw: Value = std::fs::read_to_string(self.path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        (raw["files"].as_object().cloned().unwrap_or_default(), raw["texts"].as_object().cloned().unwrap_or_default())
+    }
+
+    /// Read the file ahead of the first question, on a blocking thread.
+    pub async fn load(self: &Arc<Self>) {
+        let memory = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || memory.with(|_| ())).await;
     }
 
     pub fn files(&self) -> Map<String, Value> {
@@ -408,7 +421,8 @@ impl PlanSync {
             refs.push(("media".to_owned(), s(&row, "id")));
         }
         self.memory.set(files, texts);
-        self.memory.save();
+        let memory = Arc::clone(&self.memory);
+        let _ = tokio::task::spawn_blocking(move || memory.save()).await;
         self.finish(content, &refs, settings["playlist"] == Value::Bool(true)).await.map_err(store)?;
         Ok(refs)
     }

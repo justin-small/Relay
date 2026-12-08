@@ -22,7 +22,7 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -101,16 +101,12 @@ fn screen_gone(slug_ok: bool) -> Response {
     if slug_ok { detail(404, "Not Found") } else { detail(503, "Signage is not available right now") }
 }
 
-fn file_response(path: &std::path::Path, mime: &str, cache: &str) -> Response {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let mut r = Response::new(Body::from(bytes));
-            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
-            r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_str(cache).unwrap_or(HeaderValue::from_static("no-store")));
-            r
-        }
-        Err(_) => detail(404, "Not Found"),
+async fn file_response(path: &std::path::Path, asked: &HeaderMap, mime: &str, cache: &str) -> Response {
+    let Some(mut r) = relay_core::files::serve(path, asked, mime).await else { return detail(404, "Not Found") };
+    if r.status().is_success() || r.status() == StatusCode::NOT_MODIFIED {
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_str(cache).unwrap_or(HeaderValue::from_static("no-store")));
     }
+    r
 }
 
 fn html_escape(s: &str) -> String {
@@ -168,20 +164,20 @@ async fn player_payload(s: &Service, screen: &Value) -> Result<Value, Error> {
     Ok(out)
 }
 
-async fn player_js(State(c): State<Ctx>) -> Response {
+async fn player_js(State(c): State<Ctx>, asked: HeaderMap) -> Response {
     match svc(&c) {
-        Ok(s) => file_response(&s.app_dir.join("modules").join("signage").join("static").join("player.js"), "text/javascript", "no-cache"),
+        Ok(s) => file_response(&s.app_dir.join("modules").join("signage").join("static").join("player.js"), &asked, "text/javascript", "no-cache").await,
         Err(r) => r,
     }
 }
 
-async fn public_media(State(c): State<Ctx>, Path(name): Path<String>) -> Response {
+async fn public_media(State(c): State<Ctx>, Path(name): Path<String>, asked: HeaderMap) -> Response {
     let s = match svc(&c) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let Some((path, (_, mime))) = s.store.media_file(&name).and_then(|p| media::parse_file_name(&name).and_then(|(_, e)| media::type_of(e)).map(|t| (p, t))) else { return detail(404, "Not Found") };
-    file_response(&path, mime, IMMUTABLE)
+    let Some((path, (_, mime))) = s.store.media_file(&name).await.and_then(|p| media::parse_file_name(&name).and_then(|(_, e)| media::type_of(e)).map(|t| (p, t))) else { return detail(404, "Not Found") };
+    file_response(&path, &asked, mime, IMMUTABLE).await
 }
 
 async fn public_state(State(c): State<Ctx>, Path(slug): Path<String>) -> Response {
@@ -340,7 +336,7 @@ async fn player_page(State(c): State<Ctx>, Path(slug): Path<String>) -> Response
         Err(r) => return r,
     };
     let path = s.app_dir.join("modules").join("signage").join("static").join("player.js");
-    let v = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let v = tokio::fs::metadata(&path).await.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let slug_json = Value::String(slug.clone()).to_string();
     let html = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"robots\" content=\"noindex\">\n<title>{name}</title>\n<style>\n  html, body {{ margin:0; height:100%; background:#000; overflow:hidden; cursor:none; }}\n  #stage {{ position:fixed; inset:0; background:#000; }}\n</style>\n</head>\n<body>\n<div id=\"stage\"></div>\n<script src=\"/signage/_/player.js?v={v}\"></script>\n<script>\n(function () {{\n  var slug = {slug_json};\n  var player = new SignagePlayer(document.getElementById('stage'), {{\n    nowUrl: '/signage/_/now/' + slug,\n    doneUrl: '/signage/_/done/' + slug\n  }});\n  player.follow('/signage/_/state/' + slug, '/signage/_/events/' + slug);\n  // Browsers only go full screen after a click or key press; a kiosk browser already is.\n  function full() {{\n    var d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen;\n    if (f && !document.fullscreenElement) {{ try {{ f.call(d); }} catch (e) {{ /* not allowed */ }} }}\n  }}\n  document.addEventListener('click', full);\n  document.addEventListener('keydown', full);\n}})();\n</script>\n</body>\n</html>\n",
@@ -423,7 +419,7 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
             sc["group_name"] = json!(sc["group_id"].as_i64().and_then(|g| group_names.get(&g).cloned()).unwrap_or_default());
         }
         let named: Vec<Value> = st.host_settings("schedules").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().map(|x| json!({"ref": format!("{}{}", schedules::REF_PREFIX, x["id"].as_str().unwrap_or("")), "name": x["name"], "summary": schedules::summary(x)})).collect();
-        let (used, free) = st.disk_use();
+        let (used, free) = st.disk_use().await;
         Ok::<Value, Error>(json!({
             "settings": st.settings(), "port": info, "screens": screens, "groups": groups, "playlists": lists, "media": lib,
             "storage": {"used": used, "free": free, "low": free >= 0 && (free as u64) < media::LOW_DISK},
@@ -767,7 +763,7 @@ async fn media_thumb_put(State(c): State<Ctx>, Path(mid): Path<String>, req: Req
     }
 }
 
-async fn media_thumb_get(State(c): State<Ctx>, Path(mid): Path<String>) -> Response {
+async fn media_thumb_get(State(c): State<Ctx>, Path(mid): Path<String>, asked: HeaderMap) -> Response {
     let s = match svc(&c) {
         Ok(s) => s,
         Err(r) => return r,
@@ -776,19 +772,23 @@ async fn media_thumb_get(State(c): State<Ctx>, Path(mid): Path<String>) -> Respo
         Ok(r) => r,
         Err(e) => return refuse(e),
     };
-    match row.and_then(|r| s.store.thumb_file(r["sha256"].as_str().unwrap_or(""))) {
-        Some(p) => file_response(&p, "image/webp", "private, max-age=86400"),
+    let thumb = match row {
+        Some(r) => s.store.thumb_file(r["sha256"].as_str().unwrap_or("")).await,
+        None => None,
+    };
+    match thumb {
+        Some(p) => file_response(&p, &asked, "image/webp", "private, max-age=86400").await,
         None => detail(404, "Not Found"),
     }
 }
 
-async fn media_file(State(c): State<Ctx>, Path(name): Path<String>) -> Response {
+async fn media_file(State(c): State<Ctx>, Path(name): Path<String>, asked: HeaderMap) -> Response {
     let s = match svc(&c) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    match s.store.media_file(&name).and_then(|p| media::parse_file_name(&name).and_then(|(_, e)| media::type_of(e)).map(|t| (p, t))) {
-        Some((p, (_, mime))) => file_response(&p, mime, "private, max-age=86400"),
+    match s.store.media_file(&name).await.and_then(|p| media::parse_file_name(&name).and_then(|(_, e)| media::type_of(e)).map(|t| (p, t))) {
+        Some((p, (_, mime))) => file_response(&p, &asked, mime, "private, max-age=86400").await,
         None => detail(404, "Not Found"),
     }
 }

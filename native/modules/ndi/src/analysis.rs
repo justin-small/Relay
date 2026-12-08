@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -62,7 +62,8 @@ pub struct Recording {
 }
 
 struct RecInner {
-    file: Option<File>,
+    /// Buffered: a row per frame is written on the receiver's thread.
+    file: Option<BufWriter<File>>,
     rows: u64,
     last: Option<f64>,
 }
@@ -87,6 +88,9 @@ fn safe(source: &str) -> String {
 impl Recording {
     /// The file's name and contents, for the download; `None` when it cannot be read any more.
     pub fn contents(&self) -> Option<(String, Vec<u8>)> {
+        if let Some(f) = self.inner.lock().ok()?.file.as_mut() {
+            f.flush().ok()?;
+        }
         let data = std::fs::read(&self.path).ok()?;
         let name = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("recording.csv").to_owned();
         Some((name, data))
@@ -96,7 +100,7 @@ impl Recording {
         std::fs::create_dir_all(folder)?;
         let iso = relay_core::timewin::iso(epoch() as i64).replace(['-', ':'], "").replace('T', "-").replace('Z', "");
         let path = folder.join(format!("{}-{iso}.csv", safe(source)));
-        let mut file = File::create(&path)?;
+        let mut file = BufWriter::new(File::create(&path)?);
         writeln!(file, "seconds,interval_ms,frame_bytes,width,height,flag")?;
         Ok(Recording { path, source: source.to_owned(), seconds: seconds.clamp(1, MAX_RECORD_S), began: now(), inner: Mutex::new(RecInner { file: Some(file), rows: 0, last: None }) })
     }

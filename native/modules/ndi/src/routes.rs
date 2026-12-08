@@ -225,7 +225,9 @@ async fn analysis_read(State(slot): State<Slot>, Query(q): Query<AnalysisQuery>)
 
 async fn analysis_close(State(slot): State<Slot>, Query(q): Query<AnalysisQuery>) -> Response {
     if let Ok(s) = svc(&slot) {
-        s.analysis_close(&akey(&q.source, q.low));
+        // Letting go of the receiver joins its thread.
+        let key = akey(&q.source, q.low);
+        let _ = tokio::task::spawn_blocking(move || s.analysis_close(&key)).await;
     }
     Json(json!({"ok": true})).into_response()
 }
@@ -255,7 +257,9 @@ async fn analysis_record(State((host, slot)): State<(Host, Slot)>, request: Requ
     if online(&s, &payload["source"]).is_none() {
         return bad("That NDI source is not available.", StatusCode::NOT_FOUND);
     }
-    let Some(rec) = s.start_recording(&key_of(&payload), seconds) else { return bad("Open the analysis first.", StatusCode::CONFLICT) };
+    let key = key_of(&payload);
+    let started = tokio::task::spawn_blocking(move || s.start_recording(&key, seconds)).await.ok().flatten();
+    let Some(rec) = started else { return bad("Open the analysis first.", StatusCode::CONFLICT) };
     host.note(&parts, "ndi.analysis", "Recorded NDI frame timing", payload["source"].as_str().unwrap_or(""), None).await;
     Json(rec.status()).into_response()
 }

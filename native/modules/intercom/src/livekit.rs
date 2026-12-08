@@ -2,7 +2,9 @@
 //! LiveKit's own JSON API on 127.0.0.1. The API secret stays on this computer; phones only ever hold tokens. Nothing LiveKit says is passed on: a failed call
 //! is [`RoomError`], a fixed sentence.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -91,7 +93,20 @@ pub fn unix_now() -> i64 {
 /// The API key and secret, made on first use and kept in the state folder (`keys.json`, owner-only, the secret sealed). A secret this computer can no
 /// longer open is replaced: phones just reconnect with new tokens. `None` when the file cannot be written.
 pub fn keys(secrets: Option<&dyn Secrets>) -> Option<(String, String)> {
-    keys_in(&state_folder(), secrets)
+    cached_keys(&state_folder(), secrets)
+}
+
+/// [`keys_in`], read once per folder: every token and room call needs the pair, and LiveKit holds the one it was started with.
+pub fn cached_keys(folder: &Path, secrets: Option<&dyn Secrets>) -> Option<(String, String)> {
+    static READ: Mutex<BTreeMap<PathBuf, (String, String)>> = Mutex::new(BTreeMap::new());
+    // Held while reading, so two first callers cannot each make a secret of their own.
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pair) = read.get(folder) {
+        return Some(pair.clone());
+    }
+    let pair = keys_in(folder, secrets)?;
+    read.insert(folder.to_owned(), pair.clone());
+    Some(pair)
 }
 
 pub fn keys_in(folder: &Path, secrets: Option<&dyn Secrets>) -> Option<(String, String)> {

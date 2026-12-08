@@ -1120,15 +1120,15 @@ async fn resources_file(State(ctx): State<Ctx>, Path(rid): Path<i64>, req: Reque
     if !(shared || editor) {
         return detail(404, "No such file.");
     }
-    let Some(path) = resources::file_path(&row, &resources::folder()) else { return detail(404, "That file is no longer on this machine.") };
+    let looked = row.clone();
+    let path = tokio::task::spawn_blocking(move || resources::file_path(&looked, &resources::folder())).await.ok().flatten();
+    let Some(path) = path else { return detail(404, "That file is no longer on this machine.") };
     let ext = row["ext"].as_str().unwrap_or("");
     let Some((mime, inline)) = resources::kind_of(ext) else { return detail(404, "No such file.") };
-    let Ok(bytes) = tokio::fs::read(&path).await else { return detail(404, "That file is no longer on this machine.") };
+    let Some(mut resp) = relay_core::files::serve(&path, &c.parts.headers, mime).await else { return detail(404, "That file is no longer on this machine.") };
     let clean: String = row["title"].as_str().unwrap_or("").chars().map(|ch| if ch.is_alphanumeric() || " ._-".contains(ch) { ch } else { '_' }).collect();
     let clean = if clean.trim().is_empty() { "file".to_owned() } else { clean.trim().to_owned() };
-    let mut resp = Response::new(Body::from(bytes));
     let h = resp.headers_mut();
-    h.insert("content-type", HeaderValue::from_static(mime));
     h.insert("cache-control", HeaderValue::from_static("private, no-store"));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     if ext != "pdf" {

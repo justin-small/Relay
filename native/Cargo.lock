@@ -4148,6 +4148,7 @@ dependencies = [
  "socket2 0.5.10",
  "tokio",
  "tower",
+ "tower-http",
  "tracing",
  "unicode-normalization",
 ]
