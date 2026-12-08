@@ -3,11 +3,11 @@
 //! source's frames before (issue 566).
 
 use crate::ffi::{self, Api, AudioFrame, Handle, MetadataFrame, Performance, RecvCreate, VideoFrame};
-use crate::find::{cstr, Finder};
+use crate::find::{self, cstr, SourceInfo};
 use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,49 @@ pub struct Video {
     pub metadata: String,
 }
 
+impl Video {
+    /// The picture's size in bytes, whether or not its pixels were copied (`Receiver::set_pixel_gate`).
+    pub fn nbytes(&self) -> usize {
+        if self.data.is_empty() {
+            self.width as usize * self.height as usize * bytes_per_pixel(self.fourcc)
+        } else {
+            self.data.len()
+        }
+    }
+}
+
+fn bytes_per_pixel(fourcc: &str) -> usize {
+    if fourcc == "UYVY" {
+        2
+    } else {
+        4
+    }
+}
+
+/// What a receiver asks the sender for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bandwidth {
+    /// The full picture and its sound.
+    Highest,
+    /// The reduced-size picture and the sound.
+    Lowest,
+    /// The sound (and metadata) only: no picture is sent or decoded.
+    AudioOnly,
+}
+
+impl Bandwidth {
+    fn code(self) -> std::ffi::c_int {
+        match self {
+            Bandwidth::Highest => ffi::BANDWIDTH_HIGHEST,
+            Bandwidth::Lowest => ffi::BANDWIDTH_LOWEST,
+            Bandwidth::AudioOnly => ffi::BANDWIDTH_AUDIO_ONLY,
+        }
+    }
+}
+
+/// Asked on the capture thread for each picture: whether anyone will read its pixels. It must be quick.
+pub type PixelGate = Box<dyn Fn() -> bool + Send + Sync>;
+
 pub struct Audio {
     pub rate: u32,
     pub channels: usize,
@@ -145,6 +188,7 @@ struct Shared {
     stop: AtomicBool,
     overflow: AtomicU64,
     video_seen: AtomicU64,
+    pixels: OnceLock<PixelGate>,
 }
 
 pub struct Receiver {
@@ -152,7 +196,6 @@ pub struct Receiver {
     h: usize,
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
-    _finder: Mutex<Finder>,
 }
 
 fn fourcc_name(f: u32) -> Option<&'static str> {
@@ -176,15 +219,19 @@ pub fn db(peak: f32) -> f64 {
 
 impl Receiver {
     /// Connect to the source called `name`, waiting up to `wait` seconds for it to show on the network.
-    pub fn open(name: &str, low_bandwidth: bool, wait: f64) -> Result<Receiver, String> {
+    pub fn open(name: &str, bandwidth: Bandwidth, wait: f64) -> Result<Receiver, String> {
+        let src = find::locate(name, wait)?.ok_or_else(|| "That NDI source is not on the network.".to_string())?;
+        Receiver::open_source(&src, bandwidth)
+    }
+
+    /// Connect to a source whose address is already known, without looking for it.
+    pub fn open_source(src: &SourceInfo, bandwidth: Bandwidth) -> Result<Receiver, String> {
         let api = ffi::api()?;
-        let mut finder = Finder::open(true)?;
-        let src = finder.locate(name, wait).ok_or_else(|| "That NDI source is not on the network.".to_string())?;
         let (n, u, me) = (cstr(&src.name), cstr(&src.address), cstr("Relay"));
         let create = RecvCreate {
             source: ffi::Source { name: n.as_ptr(), url: if src.address.is_empty() { std::ptr::null() } else { u.as_ptr() } },
             color_format: ffi::COLOR_UYVY_BGRA,
-            bandwidth: if low_bandwidth { ffi::BANDWIDTH_LOWEST } else { ffi::BANDWIDTH_HIGHEST },
+            bandwidth: bandwidth.code(),
             allow_video_fields: false,
             name: me.as_ptr(),
         };
@@ -199,13 +246,20 @@ impl Receiver {
             stop: AtomicBool::new(false),
             overflow: AtomicU64::new(0),
             video_seen: AtomicU64::new(0),
+            pixels: OnceLock::new(),
         });
         let (a2, s2, h2) = (std::sync::Arc::clone(&api), std::sync::Arc::clone(&shared), h as usize);
         let thread = std::thread::Builder::new()
             .name("relay-ndi-recv".into())
             .spawn(move || capture_loop(a2, h2 as Handle, s2))
             .map_err(|e| e.to_string())?;
-        Ok(Receiver { api, h: h as usize, shared, thread: Mutex::new(Some(thread)), _finder: Mutex::new(finder) })
+        Ok(Receiver { api, h: h as usize, shared, thread: Mutex::new(Some(thread)) })
+    }
+
+    /// From now on copy a picture's pixels only when `gate` says someone will read them; otherwise the frame arrives with
+    /// its size, rate, timing and metadata and an empty `data`. A 1080p copy is about 4 MB. Only the first call counts.
+    pub fn set_pixel_gate(&self, gate: PixelGate) {
+        let _ = self.shared.pixels.set(gate);
     }
 
     /// The next thing that arrived, waiting up to `timeout` for it.
@@ -298,7 +352,8 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
         let t = unsafe { (api.recv_capture)(h, &raw mut v, &raw mut a, &raw mut m, CAPTURE_MS) };
         match t {
             ffi::FRAME_VIDEO => {
-                if let Some(video) = copy_video(&v, &buffers) {
+                let pixels = shared.pixels.get().is_none_or(|wanted| wanted());
+                if let Some(video) = copy_video(&v, &buffers, pixels) {
                     shared.video_seen.fetch_add(1, Relaxed);
                     push(&shared, Event::Video(video, Instant::now()));
                 }
@@ -326,14 +381,22 @@ fn capture_loop(api: Arc<Api>, h: Handle, shared: Arc<Shared>) {
     }
 }
 
-fn copy_video(v: &VideoFrame, buffers: &Buffers) -> Option<Video> {
+fn copy_video(v: &VideoFrame, buffers: &Buffers, pixels: bool) -> Option<Video> {
     let name = fourcc_name(v.fourcc)?;
     let (w, h) = (v.xres.max(0) as usize, v.yres.max(0) as usize);
-    let bpp = if name == "UYVY" { 2 } else { 4 };
-    let row = w * bpp;
+    let row = w * bytes_per_pixel(name);
     if w == 0 || h == 0 || v.data.is_null() || (v.stride as usize) < row {
         return None;
     }
+    let data = if pixels { copy_pixels(v, row, h, buffers) } else { Pixels::default() };
+    let fps = if v.frame_rate_d > 0 { f64::from(v.frame_rate_n) / f64::from(v.frame_rate_d) } else { 0.0 };
+    // SAFETY: the library gave a NUL-terminated string, or null, valid until the frame is freed.
+    let metadata = unsafe { ffi::text(v.metadata) };
+    Some(Video { width: w as u32, height: h as u32, fps, fourcc: name, data, timecode: v.timecode, timestamp: v.timestamp, metadata })
+}
+
+/// The picture's rows, packed, in one of the receiver's spare buffers. The caller has checked the frame.
+fn copy_pixels(v: &VideoFrame, row: usize, h: usize, buffers: &Buffers) -> Pixels {
     let stride = v.stride as usize;
     // SAFETY: NDI guarantees `stride * yres` readable bytes at `data` until the frame is freed.
     let src = unsafe { std::slice::from_raw_parts(v.data, stride * h) };
@@ -346,11 +409,7 @@ fn copy_video(v: &VideoFrame, buffers: &Buffers) -> Option<Video> {
             data.extend_from_slice(&src[y * stride..y * stride + row]);
         }
     }
-    let data = Pooled { buf: data, home: Arc::downgrade(&buffers.pixels) };
-    let fps = if v.frame_rate_d > 0 { f64::from(v.frame_rate_n) / f64::from(v.frame_rate_d) } else { 0.0 };
-    // SAFETY: the library gave a NUL-terminated string, or null, valid until the frame is freed.
-    let metadata = unsafe { ffi::text(v.metadata) };
-    Some(Video { width: w as u32, height: h as u32, fps, fourcc: name, data, timecode: v.timecode, timestamp: v.timestamp, metadata })
+    Pooled { buf: data, home: Arc::downgrade(&buffers.pixels) }
 }
 
 /// The loudest sample of the chunk, from planar samples; each channel's `(peak, rms)` in dBFS is added to `out`.
@@ -428,14 +487,14 @@ mod tests {
     fn a_dropped_picture_s_buffer_holds_the_next_one() {
         let buffers = Buffers::default();
         let mut padded = [1u8, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0];
-        let first = copy_video(&frame(&mut padded, 6), &buffers).unwrap();
+        let first = copy_video(&frame(&mut padded, 6), &buffers, true).unwrap();
         assert_eq!(&first.data[..], [1, 2, 3, 4, 5, 6, 7, 8], "the padding is left out");
         let at = first.data.as_ptr();
-        let held = copy_video(&frame(&mut padded, 6), &buffers).unwrap();
+        let held = copy_video(&frame(&mut padded, 6), &buffers, true).unwrap();
         assert_ne!(held.data.as_ptr(), at, "a picture still held keeps its buffer");
         drop(first);
         let mut tight = [9u8; 8];
-        let next = copy_video(&frame(&mut tight, 4), &buffers).unwrap();
+        let next = copy_video(&frame(&mut tight, 4), &buffers, true).unwrap();
         assert_eq!(next.data.as_ptr(), at);
         assert_eq!(&next.data[..], [9; 8], "nothing of the old picture is left");
         assert_eq!(&held.data[..], [1, 2, 3, 4, 5, 6, 7, 8]);
@@ -445,7 +504,7 @@ mod tests {
     fn only_a_few_buffers_are_kept_and_a_picture_may_outlive_its_receiver() {
         let buffers = Buffers::default();
         let mut bytes = [7u8; 8];
-        let mut held: Vec<Video> = (0..SPARE_BUFFERS + 3).map(|_| copy_video(&frame(&mut bytes, 4), &buffers).unwrap()).collect();
+        let mut held: Vec<Video> = (0..SPARE_BUFFERS + 3).map(|_| copy_video(&frame(&mut bytes, 4), &buffers, true).unwrap()).collect();
         let last = held.pop().unwrap();
         drop(held);
         assert_eq!(buffers.pixels.0.lock().unwrap().len(), SPARE_BUFFERS);
@@ -459,11 +518,11 @@ mod tests {
         let mut bytes = [3u8; 24];
         let mut v = frame(&mut bytes, 12);
         (v.xres, v.fourcc, v.frame_rate_n, v.frame_rate_d) = (3, ffi::FOURCC_BGRA, 30000, 1001);
-        let got = copy_video(&v, &buffers).unwrap();
+        let got = copy_video(&v, &buffers, true).unwrap();
         assert_eq!((got.width, got.height, got.data.len()), (3, 2, 24));
         assert_eq!(got.fps, 30000.0 / 1001.0);
         v.frame_rate_d = 0;
-        assert_eq!(copy_video(&v, &buffers).unwrap().fps, 0.0);
+        assert_eq!(copy_video(&v, &buffers, true).unwrap().fps, 0.0);
         assert_eq!(&Pixels::from(vec![1, 2])[..], [1, 2]);
     }
 
@@ -478,9 +537,23 @@ mod tests {
             // SAFETY: a plain C struct, copied bit for bit.
             let mut v: VideoFrame = unsafe { std::ptr::read(&raw const good) };
             spoil(&mut v);
-            assert!(copy_video(&v, &buffers).is_none());
+            assert!(copy_video(&v, &buffers, true).is_none());
+            assert!(copy_video(&v, &buffers, false).is_none());
         }
-        assert!(copy_video(&good, &buffers).is_some());
+        assert!(copy_video(&good, &buffers, true).is_some());
+    }
+
+    #[test]
+    fn a_picture_nobody_reads_is_described_but_not_copied() {
+        let buffers = Buffers::default();
+        let mut bytes = [3u8; 8];
+        let mut v = frame(&mut bytes, 4);
+        (v.frame_rate_n, v.frame_rate_d, v.timecode, v.timestamp, v.metadata) = (30, 1, 5, 6, c"<x/>".as_ptr());
+        let got = copy_video(&v, &buffers, false).unwrap();
+        assert!(got.data.is_empty());
+        assert_eq!((got.width, got.height, got.fps, got.fourcc, got.timecode, got.timestamp), (2, 2, 30.0, "UYVY", 5, 6));
+        assert_eq!((got.metadata.as_str(), got.nbytes()), ("<x/>", 8));
+        assert_eq!(copy_video(&v, &buffers, true).unwrap().nbytes(), 8);
     }
 
     #[test]
@@ -491,6 +564,7 @@ mod tests {
             stop: AtomicBool::new(false),
             overflow: AtomicU64::new(0),
             video_seen: AtomicU64::new(0),
+            pixels: OnceLock::new(),
         };
         for i in 0..VIDEO_QUEUE + 3 {
             let v = Video { width: i as u32, height: 1, fps: 30.0, fourcc: "UYVY", data: Pixels::default(), timecode: 0, timestamp: 0, metadata: String::new() };

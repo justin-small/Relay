@@ -186,6 +186,13 @@ impl Track {
         }
     }
 
+    /// Whether a picture arriving `at` would be copied for the scopes: they are open, were asked for lately and are due.
+    fn wants_scopes(&self, at: f64) -> bool {
+        self.watch.load(Ordering::Relaxed)
+            && self.scopes_asked.lock().is_ok_and(|a| a.is_some_and(|a| at - a < SCOPES_HOLD_S))
+            && self.latest.lock().is_ok_and(|l| l.as_ref().is_none_or(|(_, when)| at - when >= SCOPE_COPY_EVERY_S))
+    }
+
     fn stats(&self) -> Stats {
         self.timing.lock().map_or_default(|t| t.stats(now()))
     }
@@ -366,7 +373,7 @@ impl Analyzer {
 
     pub(crate) fn video(&self, t: &Track, source: &str, low: bool, v: &Video, arrived: Instant) {
         let at = mono(arrived);
-        let (nbytes, size) = (v.data.len(), (v.width, v.height));
+        let (nbytes, size) = (v.nbytes(), (v.width, v.height));
         let flag = t.timing.lock().map_or("", |mut tm| tm.record(at, nbytes as u64, v.fps).name());
         if v.fps > 0.0 {
             if let Ok(mut f) = t.declared_fps.lock() {
@@ -398,11 +405,9 @@ impl Analyzer {
                 t.cue_total.fetch_add(1, Ordering::Relaxed);
             }
         }
-        if t.watch.load(Ordering::Relaxed) && t.scopes_asked.lock().is_ok_and(|a| a.is_some_and(|a| at - a < SCOPES_HOLD_S)) {
+        if !v.data.is_empty() && t.wants_scopes(at) {
             if let Ok(mut l) = t.latest.lock() {
-                if l.as_ref().is_none_or(|(_, when)| at - when >= SCOPE_COPY_EVERY_S) {
-                    *l = Some((Latest { data: v.data.to_vec(), width: v.width as usize, height: v.height as usize, fourcc: v.fourcc }, at));
-                }
+                *l = Some((Latest { data: v.data.to_vec(), width: v.width as usize, height: v.height as usize, fourcc: v.fourcc }, at));
             }
         }
         if let Some(rec) = t.recording.lock().ok().and_then(|r| r.clone()) {
@@ -417,6 +422,11 @@ impl Analyzer {
                 }
             }
         }
+    }
+
+    /// Whether the scopes of `key` would use the pixels of a picture arriving now.
+    pub(crate) fn wants_pixels(&self, key: &str) -> bool {
+        self.get(key).is_some_and(|t| t.wants_scopes(now()))
     }
 
     pub fn on_audio(&self, key: &str, source: &str, low: bool, a: &Audio) {

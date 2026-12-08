@@ -25,6 +25,7 @@ pub const FOURCC_FLTP: u32 = fourcc(b'F', b'L', b'T', b'p');
 /// UYVY (4:2:2) for pictures without alpha and BGRA for those with: the receiver converts anything else for us.
 pub const COLOR_UYVY_BGRA: c_int = 1;
 pub const BANDWIDTH_LOWEST: c_int = 0;
+pub const BANDWIDTH_AUDIO_ONLY: c_int = 10;
 pub const BANDWIDTH_HIGHEST: c_int = 100;
 pub const FORMAT_PROGRESSIVE: c_int = 1;
 pub const TIMECODE_SYNTHESIZE: i64 = i64::MAX;

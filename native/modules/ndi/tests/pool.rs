@@ -1,8 +1,9 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use relay_module_ndi::pool::{Changes, Pool};
+use relay_ndi::recv::Bandwidth;
 use relay_module_ndi::viewer::{part, Limits, Viewers, BOUNDARY};
 
 fn failing_pool(opened: Arc<AtomicUsize>) -> (Arc<Pool>, Arc<Changes>) {
@@ -27,8 +28,8 @@ fn one_receiver_however_many_listeners() {
     let opened = Arc::new(AtomicUsize::new(0));
     let (pool, changes) = failing_pool(Arc::clone(&opened));
     let before = changes.version();
-    let a = pool.acquire("CAM (1)", false, Arc::new(|_| {}), None).expect("lease");
-    let b = pool.acquire("CAM (1)", false, Arc::new(|_| {}), None).expect("lease");
+    let a = pool.acquire("CAM (1)", false, None, None).expect("lease");
+    let b = pool.acquire("CAM (1)", false, None, None).expect("lease");
     assert_eq!(pool.counts().get("CAM (1)"), Some(&2));
     wait_for("the receiver to be tried once", || opened.load(Ordering::SeqCst) == 1);
     assert_eq!(opened.load(Ordering::SeqCst), 1, "a second listener shares the receiver");
@@ -46,17 +47,87 @@ fn one_receiver_however_many_listeners() {
 fn the_low_bandwidth_receiver_is_its_own_entry_and_not_counted() {
     let opened = Arc::new(AtomicUsize::new(0));
     let (pool, _) = failing_pool(Arc::clone(&opened));
-    let _hi = pool.acquire("S", false, Arc::new(|_| {}), None).expect("lease");
-    let _lo = pool.acquire("S", true, Arc::new(|_| {}), None).expect("lease");
+    let _hi = pool.acquire("S", false, None, None).expect("lease");
+    let _lo = pool.acquire("S", true, None, None).expect("lease");
     wait_for("both receivers to be tried", || opened.load(Ordering::SeqCst) == 2);
     assert_eq!(pool.counts().get("S"), Some(&1));
-    assert!(pool.acquire("", false, Arc::new(|_| {}), None).is_none(), "no source, no lease");
+    assert!(pool.acquire("", false, None, None).is_none(), "no source, no lease");
+    assert!(pool.acquire_audio("", Arc::new(|_| {})).is_none(), "nor for sound");
+}
+
+/// A pool whose receivers stay "connecting" until the flag is set, noting what each asked for.
+fn connecting_pool() -> (Arc<Pool>, Arc<std::sync::Mutex<Vec<Bandwidth>>>, Arc<AtomicBool>) {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let give_up = Arc::new(AtomicBool::new(false));
+    let (a2, g2) = (Arc::clone(&asked), Arc::clone(&give_up));
+    let pool = Pool::with_opener(Arc::default(), None, Arc::new(move |_, bandwidth| {
+        a2.lock().expect("asked").push(bandwidth);
+        wait_for("the test to end", || g2.load(Ordering::SeqCst));
+        Err("no such source".to_owned())
+    }));
+    (pool, asked, give_up)
+}
+
+#[test]
+fn sound_shares_a_picture_receiver_that_is_already_open() {
+    for low in [false, true] {
+        let (pool, asked, give_up) = connecting_pool();
+        let picture = pool.acquire("S", low, None, None).expect("lease");
+        let sound = pool.acquire_audio("S", Arc::new(|_| {})).expect("lease");
+        let kind = if low { Bandwidth::Lowest } else { Bandwidth::Highest };
+        assert_eq!(pool.receivers("S"), [kind]);
+        assert_eq!(pool.counts().get("S"), (!low).then_some(&1), "someone who only listens is not counted");
+        give_up.store(true, Ordering::SeqCst);
+        drop((sound, picture));
+        assert!(pool.receivers("S").is_empty());
+        assert_eq!(*asked.lock().expect("asked"), [kind], "no second receiver was opened");
+    }
+}
+
+#[test]
+fn sound_alone_opens_an_audio_only_receiver() {
+    let (pool, asked, give_up) = connecting_pool();
+    let a = pool.acquire_audio("S", Arc::new(|_| {})).expect("lease");
+    let b = pool.acquire_audio("S", Arc::new(|_| {})).expect("lease");
+    assert_eq!(pool.receivers("S"), [Bandwidth::AudioOnly]);
+    assert!(pool.counts().is_empty());
+    give_up.store(true, Ordering::SeqCst);
+    drop((a, b));
+    assert!(pool.receivers("S").is_empty());
+    assert_eq!(*asked.lock().expect("asked"), [Bandwidth::AudioOnly]);
+}
+
+/// Live sound is never moved to another connection.
+#[test]
+fn sound_stays_on_its_receiver_when_pictures_come_and_go() {
+    let (pool, asked, give_up) = connecting_pool();
+    let sound = pool.acquire_audio("S", Arc::new(|_| {})).expect("lease");
+    let picture = pool.acquire("S", false, None, None).expect("lease");
+    assert_eq!(pool.receivers("S"), [Bandwidth::Highest, Bandwidth::AudioOnly]);
+    give_up.store(true, Ordering::SeqCst);
+    picture.release();
+    assert_eq!(pool.receivers("S"), [Bandwidth::AudioOnly]);
+    drop(sound);
+    assert!(pool.receivers("S").is_empty());
+    assert_eq!(asked.lock().expect("asked").len(), 2);
+
+    let (pool, asked, give_up) = connecting_pool();
+    let picture = pool.acquire("S", false, None, None).expect("lease");
+    let sound = pool.acquire_audio("S", Arc::new(|_| {})).expect("lease");
+    picture.release();
+    let more = pool.acquire_audio("S", Arc::new(|_| {})).expect("lease");
+    assert_eq!(pool.receivers("S"), [Bandwidth::Highest], "the picture receiver stays while someone hears it");
+    assert!(pool.counts().is_empty());
+    give_up.store(true, Ordering::SeqCst);
+    drop((sound, more));
+    assert!(pool.receivers("S").is_empty());
+    assert_eq!(*asked.lock().expect("asked"), [Bandwidth::Highest]);
 }
 
 #[test]
 fn close_all_lets_go_of_everything() {
     let (pool, _) = failing_pool(Arc::new(AtomicUsize::new(0)));
-    let lease = pool.acquire("S", false, Arc::new(|_| {}), None).expect("lease");
+    let lease = pool.acquire("S", false, None, None).expect("lease");
     pool.close_all();
     assert!(pool.counts().is_empty());
     lease.release();
@@ -82,7 +153,7 @@ fn acquiring_many_times_does_not_grow_the_thread_count() {
         STARTED.fetch_add(1, Ordering::SeqCst);
         Err("no such source".to_owned())
     }));
-    let acquire = |n: usize| pool.acquire(&format!("CAM {n}"), false, Arc::new(|_| {}), None).expect("lease");
+    let acquire = |n: usize| pool.acquire(&format!("CAM {n}"), false, None, None).expect("lease");
     let held: Vec<_> = (0..1000).map(|i| acquire(i % 4)).collect();
     wait_for("one thread per source", || STARTED.load(Ordering::SeqCst) == 4);
     drop(held);

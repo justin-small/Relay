@@ -27,7 +27,7 @@ async fn a_sent_picture_comes_out_as_a_jpeg() {
             }
         })
     };
-    let pool = Pool::new(Arc::new(Changes::default()), None);
+    let pool = Pool::new(Arc::new(Changes::default()), None, Arc::new(|_| None));
     let limits = Limits::from_settings(&serde_json::json!({"view_fps": 30, "view_width": 160}));
     let viewers = Viewers::new(Arc::clone(&pool), Arc::new(move || limits));
     let found = tokio::task::spawn_blocking({
@@ -60,6 +60,134 @@ async fn a_sent_picture_comes_out_as_a_jpeg() {
     let (_, jpeg) = got.expect("a JPEG within 8 seconds");
     assert!(jpeg.windows(4).any(|w| w == [b'\n', 0xFF, 0xD8, 0xFF]), "a JPEG follows the part's headers");
     assert!(pool.info(&found.name).is_none_or(|i| i.width == 320 && i.height == 180));
+}
+
+/// Keep sending a 320x180 picture with sound until told to stop.
+fn send_av(name: &str) -> (Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+    let sender = relay_ndi::send::Sender::open(name, 320, 180, 30.0, "BGRA").expect("sender");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s2 = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        let (px, sound) = (vec![120u8; 320 * 180 * 4], vec![0.25f32; 2 * 1600]);
+        while !s2.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = sender.send(&px, Some((&sound, 2, 1600)));
+        }
+    });
+    (stop, thread)
+}
+
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(std::time::Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10)); // allow-sleep: polls what the receiver's thread changes
+    }
+}
+
+fn address_of(name: &str) -> relay_ndi::find::SourceInfo {
+    let mut found = None;
+    until("the sender to be found", || {
+        found = relay_ndi::find::scan(1.0).expect("a finder").into_iter().find(|s| s.name.ends_with(&format!("({name})")));
+        found.is_some()
+    });
+    found.expect("found")
+}
+
+/// Real receivers at a known address: audio only on its own, shared with a picture, and a picture's pixels only for who wants them.
+#[test]
+fn real_receivers_carry_sound_and_pictures() {
+    use relay_module_ndi::pool::Picture;
+    use relay_ndi::recv::Bandwidth;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if relay_ndi::api().is_err() {
+        eprintln!("skipped: the NDI runtime is not installed");
+        return;
+    }
+    let short = format!("RELAYSHARE{}", std::process::id());
+    let (stop, sending) = send_av(&short);
+    let source = address_of(&short);
+    let name = source.name.clone();
+    let pool = Pool::new(Arc::default(), None, Arc::new(move |_| Some(source.clone())));
+    let chunks = Arc::new(AtomicUsize::new(0));
+    let heard = |from: usize| chunks.load(Ordering::SeqCst) > from + 5;
+    let c2 = Arc::clone(&chunks);
+    let sound = pool.acquire_audio(&name, Arc::new(move |_| {
+        c2.fetch_add(1, Ordering::SeqCst);
+    }))
+    .expect("lease");
+    until("sound from the audio-only receiver", || heard(0));
+    assert_eq!(pool.receivers(&name), [Bandwidth::AudioOnly]);
+    assert!(pool.info(&name).is_none(), "an audio-only receiver gets no picture");
+
+    // Nobody hears it any more, so the next listener to sound can share a picture receiver.
+    drop(sound);
+    let timing = pool.acquire(&name, false, None, None).expect("lease");
+    let c3 = Arc::clone(&chunks);
+    let sound = pool.acquire_audio(&name, Arc::new(move |_| {
+        c3.fetch_add(1, Ordering::SeqCst);
+    }))
+    .expect("lease");
+    assert_eq!(pool.receivers(&name), [Bandwidth::Highest]);
+    until("the picture's size without its pixels", || pool.info(&name).is_some_and(|i| (i.width, i.height) == (320, 180)));
+    let shared = chunks.load(Ordering::SeqCst);
+    until("sound from the shared receiver", || heard(shared));
+
+    let (idle, wanted) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (i2, w2) = (Arc::clone(&idle), Arc::clone(&wanted));
+    let not_due = Picture { due: Arc::new(|| false), on: Arc::new(move |_| {
+        i2.fetch_add(1, Ordering::SeqCst);
+    }) };
+    let first = pool.acquire(&name, false, Some(not_due), None).expect("lease");
+    let before = chunks.load(Ordering::SeqCst);
+    until("more of the source", || heard(before + 10));
+    assert_eq!(idle.load(Ordering::SeqCst), 0, "no pixels were copied while nobody was due a picture");
+    let second = pool.acquire(&name, false, Some(Picture::every(Arc::new(move |v| {
+        assert_eq!(v.data.len(), v.nbytes());
+        w2.fetch_add(1, Ordering::SeqCst);
+    }))), None)
+    .expect("lease");
+    until("pixels for a listener that is due them", || wanted.load(Ordering::SeqCst) > 3);
+
+    drop((first, second, timing));
+    assert_eq!(pool.receivers(&name), [Bandwidth::Highest]);
+    let alone = chunks.load(Ordering::SeqCst);
+    until("sound after the picture left", || heard(alone));
+    drop(sound);
+    assert!(pool.receivers(&name).is_empty());
+    pool.close_all();
+    stop.store(true, Ordering::SeqCst);
+    let _ = sending.join();
+}
+
+/// A receiver opened straight at an address, with no finder of its own, follows its source when it comes back on another port.
+#[test]
+fn a_receiver_opened_at_an_address_follows_its_source_when_it_restarts() {
+    use relay_ndi::recv::{Bandwidth, Event, Receiver};
+
+    if relay_ndi::api().is_err() {
+        eprintln!("skipped: the NDI runtime is not installed");
+        return;
+    }
+    let short = format!("RELAYMOVE{}", std::process::id());
+    let (stop, sending) = send_av(&short);
+    let source = address_of(&short);
+    relay_ndi::find::close();
+    let rx = Receiver::open_source(&source, Bandwidth::Highest).expect("receiver");
+    let picture = |rx: &Receiver| matches!(rx.next(Duration::from_millis(100)), Some(Event::Video(..)));
+    until("the first picture", || picture(&rx));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = sending.join();
+    // Another sender takes the freed port, so the source comes back somewhere else.
+    let squatter = send_av(&format!("RELAYSQUAT{}", std::process::id()));
+    let (stop, sending) = send_av(&short);
+    while rx.next(Duration::ZERO).is_some() {}
+    until("a picture from the restarted source", || picture(&rx));
+    rx.close();
+    for (stop, sending) in [(stop, sending), squatter] {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = sending.join();
+    }
 }
 
 /// The module's own hooks on real NDI: an output another module registers is found by the service's scan, and `subscribe` hands its pictures

@@ -3,7 +3,7 @@
 
 use crate::ffi::{self, Api, AudioFrame, Handle, SendCreate};
 use crate::find::cstr;
-use crate::recv::{Event, Receiver};
+use crate::recv::{Bandwidth, Event, Receiver};
 use crate::send::Sender;
 use std::collections::VecDeque;
 use std::ptr;
@@ -242,8 +242,8 @@ impl Combiner {
         if video.is_empty() && audio.is_empty() {
             return Err("Choose a picture source or a sound source.".into());
         }
-        let vrx = if video.is_empty() { None } else { Some(Receiver::open(video, false, wait)?) };
-        let arx = if audio.is_empty() { None } else { Some(Receiver::open(audio, true, wait)?) };
+        let vrx = if video.is_empty() { None } else { Some(Receiver::open(video, Bandwidth::Highest, wait)?) };
+        let arx = if audio.is_empty() { None } else { Some(Receiver::open(audio, Bandwidth::AudioOnly, wait)?) };
         let shared = Arc::new(CombineShared { stop: AtomicBool::new(false), frames: AtomicU64::new(0) });
         let (s2, name) = (std::sync::Arc::clone(&shared), name.to_string());
         let thread = std::thread::Builder::new()

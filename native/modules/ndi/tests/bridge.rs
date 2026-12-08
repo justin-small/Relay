@@ -100,8 +100,8 @@ fn the_viewer_takes_nds_reduced_stream_on_low_and_keeps_its_receiver_until_the_l
     let count = Arc::new(AtomicUsize::new(0));
     let pool = {
         let (opened, count) = (Arc::clone(&opened), Arc::clone(&count));
-        Pool::with_opener(Arc::new(Changes::default()), None, Arc::new(move |_, low| {
-            opened.lock().unwrap().push(low);
+        Pool::with_opener(Arc::new(Changes::default()), None, Arc::new(move |_, bandwidth| {
+            opened.lock().unwrap().push(bandwidth == relay_ndi::recv::Bandwidth::Lowest);
             count.fetch_add(1, Ordering::SeqCst);
             Err("no such source".to_owned())
         }))

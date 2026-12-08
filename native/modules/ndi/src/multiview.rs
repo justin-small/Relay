@@ -300,13 +300,18 @@ impl Compositor {
                 continue;
             }
             let (tiles, limits, w, h) = (Arc::clone(&self.tiles), Arc::clone(&env.limits), self.rects[i].2 as usize, self.rects[i].3 as usize);
-            let last = Mutex::new(None::<Instant>);
-            let cb = Arc::new(move |v: &relay_ndi::recv::Video| {
+            let last = Arc::new(Mutex::new(None::<Instant>));
+            let due: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new({
+                let last = Arc::clone(&last);
+                move || last.lock().is_ok_and(|l| l.is_none_or(|t| t.elapsed() >= Duration::from_secs_f64(1.0 / f64::from(limits().fps))))
+            });
+            let ready = Arc::clone(&due);
+            let on = Arc::new(move |v: &relay_ndi::recv::Video| {
+                if !ready() {
+                    return;
+                }
                 let now = Instant::now();
                 if let Ok(mut l) = last.lock() {
-                    if l.is_some_and(|t| now.duration_since(t) < Duration::from_secs_f64(1.0 / f64::from(limits().fps))) {
-                        return;
-                    }
                     *l = Some(now);
                 }
                 let (width, height) = (v.width as usize, v.height as usize);
@@ -316,7 +321,7 @@ impl Compositor {
                     }
                 }
             });
-            if let Some(lease) = env.pool.acquire(source, (env.limits)().low, cb, None) {
+            if let Some(lease) = env.pool.acquire(source, (env.limits)().low, Some(crate::pool::Picture { due, on }), None) {
                 if let Ok(mut l) = self.leases.lock() {
                     l.push(lease);
                 }

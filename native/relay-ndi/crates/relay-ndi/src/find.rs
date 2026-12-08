@@ -3,7 +3,8 @@
 use crate::ffi::{self, Api, Handle, FindCreate};
 use std::ffi::CString;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceInfo {
@@ -59,40 +60,63 @@ impl Finder {
             .collect()
     }
 
-    /// Look for `seconds` (returning early once the list has been still for a moment), then list what was seen.
-    pub fn scan(seconds: f64) -> Result<Vec<SourceInfo>, String> {
-        let mut f = Finder::open(true)?;
-        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds.max(0.0));
-        let mut last = f.sources();
-        while std::time::Instant::now() < end {
-            let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
-            if !f.wait(left.min(1000)) {
-                break;
-            }
-            last = f.sources();
-        }
-        Ok(f.sources().into_iter().chain(last).fold(Vec::new(), |mut acc: Vec<SourceInfo>, s| {
-            if !acc.iter().any(|a| a.name == s.name) {
-                acc.push(s);
-            }
-            acc
-        }))
-    }
+}
 
-    /// The source called `name`, waiting up to `seconds` for it to appear.
-    pub fn locate(&mut self, name: &str, seconds: f64) -> Option<SourceInfo> {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds.max(0.0));
-        loop {
-            if let Some(s) = self.sources().into_iter().find(|s| s.name == name) {
-                return Some(s);
+/// The one finder the process keeps for looking sources up, and when it started looking. Each finder runs its own
+/// discovery inside the NDI library, so there is not one per receiver or per scan.
+static SHARED: Mutex<Option<(Finder, Instant)>> = Mutex::new(None);
+/// How long one look holds the shared finder, so that several lookups take turns.
+const STEP_MS: u32 = 100;
+
+/// Run `look` on the shared finder, starting it first if there is none; `look` also gets how long it has been looking.
+fn with_shared<T>(look: impl FnOnce(&mut Finder, Duration) -> T) -> Result<T, String> {
+    let mut slot = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (finder, since) = match &mut *slot {
+        Some(s) => s,
+        None => slot.insert((Finder::open(true)?, Instant::now())),
+    };
+    Ok(look(finder, since.elapsed()))
+}
+
+/// The source called `name`, waiting up to `seconds` for it to appear.
+pub fn locate(name: &str, seconds: f64) -> Result<Option<SourceInfo>, String> {
+    let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+    loop {
+        let left = u32::try_from(end.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(u32::MAX);
+        let found = with_shared(|f, _| {
+            let found = f.sources().into_iter().find(|s| s.name == name);
+            if found.is_none() && left > 0 {
+                f.wait(left.min(STEP_MS));
             }
-            let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
-            if left == 0 {
-                return None;
-            }
-            self.wait(left.min(500));
+            found
+        })?;
+        if found.is_some() || left == 0 {
+            return Ok(found);
         }
     }
+}
+
+/// What is on the network. A finder that has just started is given `seconds` to hear from everyone first.
+pub fn scan(seconds: f64) -> Result<Vec<SourceInfo>, String> {
+    let warm_up = Duration::from_secs_f64(seconds.max(0.0));
+    loop {
+        let found = with_shared(|f, looked| {
+            if looked >= warm_up {
+                return Some(f.sources());
+            }
+            f.wait(STEP_MS);
+            None
+        })?;
+        if let Some(found) = found {
+            return Ok(found);
+        }
+    }
+}
+
+/// Let the shared finder go (NDI is switched off); the next lookup starts another.
+pub fn close() {
+    let gone = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
+    drop(gone);
 }
 
 impl Drop for Finder {

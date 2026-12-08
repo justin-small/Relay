@@ -1,8 +1,8 @@
 //! Listening to an NDI source in a browser (`listen.py`, #301): the source's sound, the channels chosen, as 16-bit stereo PCM.
 //!
 //! A browser on the LAN opens `/ndi/listen/<source>`; the answer is an endless body of little-endian 16-bit stereo samples and a header with the
-//! sample rate, which the page plays through Web Audio. It takes a lease on the shared receiver pool (the low-bandwidth stream, so a listener
-//! does not cost the picture's bandwidth), and mixing is `relay-ndi`'s (`pcm::mix_s16`). Nothing here opens a sound device: the sound goes to
+//! sample rate, which the page plays through Web Audio. It takes a sound-only lease on the shared receiver pool (so a listener
+//! costs no picture), and mixing is `relay-ndi`'s (`pcm::mix_s16`). Nothing here opens a sound device: the sound goes to
 //! the browser, not to this computer's speakers.
 
 use std::collections::VecDeque;
@@ -82,20 +82,18 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Hold the source's low-bandwidth receiver and pass each chunk of its sound, mixed to stereo from `pick`, to this stream.
+    /// Hold the source's sound and pass each chunk of it, mixed to stereo from `pick`, to this stream.
     pub fn open(pool: &Arc<Pool>, source: &str, pick: Vec<usize>) -> Option<Arc<Stream>> {
         let stream = Arc::new(Stream { queue: Mutex::default(), notify: Notify::new(), rate: AtomicUsize::new(0), channels: AtomicUsize::new(0), lease: Mutex::default() });
         let s2 = Arc::clone(&stream);
-        let lease = pool.acquire(
+        let lease = pool.acquire_audio(
             source,
-            true,
-            Arc::new(|_| {}),
-            Some(Arc::new(move |a: &relay_ndi::recv::Audio| {
+            Arc::new(move |a: &relay_ndi::recv::Audio| {
                 let data = relay_ndi::pcm::mix_s16(&a.data, a.channels, a.samples, &pick);
                 if !data.is_empty() {
                     s2.push((a.rate, a.channels, data));
                 }
-            })),
+            }),
         )?;
         *stream.lease.lock().ok()? = Some(lease);
         Some(stream)

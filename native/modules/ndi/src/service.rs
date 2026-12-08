@@ -4,6 +4,7 @@
 //! there when it comes back. `version` goes up on every change; the page long-polls it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddrV4; // allow-socket: parses an address, opens nothing
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,7 +19,7 @@ use crate::discovery::{self, Found};
 use crate::settings::{self, split_server, squeeze};
 use crate::sync::Mutex;
 use crate::analysis::{self, Analyzer};
-use crate::pool::{Changes, Lease, Pool, LOW};
+use crate::pool::{Changes, Known, Lease, Picture, Pool, LOW};
 use crate::bus::{Driver, Guard};
 use crate::outputs::{self, Maker, Outputs};
 use crate::testpatterns::{self, Tests};
@@ -59,7 +60,7 @@ pub struct Service {
     settings: Arc<Mutex<Value>>,
     /// The viewer limits of `settings`, kept apart because every frame reads them.
     limits: Arc<Mutex<Limits>>,
-    seen: Mutex<BTreeMap<String, Seen>>,
+    seen: Arc<Mutex<BTreeMap<String, Seen>>>,
     servers: Mutex<Vec<Value>>,
     bridge_status: Mutex<Value>,
     /// Outputs other modules registered (`ndi.register_output`), by NDI name.
@@ -108,7 +109,13 @@ impl Service {
     pub fn with_parts(host: Host, settings: Value, pool: Option<Arc<Pool>>, maker: Arc<dyn Maker>) -> Self {
         let changes = Arc::new(Changes::default());
         let analysis = Arc::new(Analyzer::new(relay_core::paths::state_dir().join("ndi").join("analysis")));
-        let pool = pool.unwrap_or_else(|| Pool::new(Arc::clone(&changes), Some(Arc::clone(&analysis))));
+        let seen: Arc<Mutex<BTreeMap<String, Seen>>> = Arc::default();
+        // Only what the last scan saw: an older address may be another sender's now, or nobody's.
+        let known: Known = Arc::new({
+            let seen = Arc::clone(&seen);
+            move |name| seen.lock().ok()?.get(name).filter(|r| r.missed == 0).and_then(|r| source_info(&r.found))
+        });
+        let pool = pool.unwrap_or_else(|| Pool::new(Arc::clone(&changes), Some(Arc::clone(&analysis)), known));
         let clean = settings::clean_settings(&settings);
         let first = Limits::from_settings(&clean);
         let kept_limits = Arc::new(Mutex::new(first));
@@ -200,7 +207,7 @@ impl Service {
             driver: Mutex::default(),
             driver_task: Mutex::default(),
             router: Mutex::default(),
-            seen: Mutex::default(),
+            seen,
             servers: Mutex::default(),
             bridge_status: Mutex::new(json!({})),
             foreign: Mutex::default(),
@@ -313,7 +320,11 @@ impl Service {
         self.close_analyses();
         self.multiviews.close_all();
         viewers.close_all();
-        let _ = tokio::task::spawn_blocking(move || pool.close_all()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            pool.close_all();
+            relay_ndi::find::close();
+        })
+        .await;
         self.analysis.clear();
         if let Ok(mut s) = self.seen.lock() {
             s.clear();
@@ -343,7 +354,7 @@ impl Service {
             cur.expires = until;
             return Some(key);
         }
-        let lease = self.pool.acquire(source, low, Arc::new(|_| {}), None)?;
+        let lease = self.pool.acquire(source, low, None, None)?;
         open.insert(key.clone(), Open { _lease: lease, expires: until });
         drop(open);
         self.analysis.watch(&key, true);
@@ -532,7 +543,7 @@ impl Service {
         };
         let pool = Arc::clone(&self.pool);
         let listen = Arc::new(move |source: &str, cb: crate::pool::OnAudio| -> Option<Guard> {
-            pool.acquire(source, true, Arc::new(|_| {}), Some(cb)).map(|l| Box::new(l) as Guard)
+            pool.acquire_audio(source, cb).map(|l| Box::new(l) as Guard)
         });
         let driver = Driver::new(bus, Arc::clone(&self.maker), listen);
         if let Ok(mut d) = self.driver.lock() {
@@ -623,7 +634,7 @@ impl Service {
         let cb: crate::pool::OnVideo = Arc::new(move |v: &relay_ndi::recv::Video| {
             on_frame(&relay_core::ndi::NdiFrame { width: v.width, height: v.height, fps: v.fps, fourcc: v.fourcc, data: &v.data });
         });
-        let lease = self.pool.acquire(source, false, cb, None)?;
+        let lease = self.pool.acquire(source, false, Some(Picture::every(cb)), None)?;
         Some(Box::new(move || drop(lease)))
     }
 
@@ -872,7 +883,7 @@ impl Service {
 
 /// Sources the NDI runtime reports (it talks to the discovery servers), in the same shape as mDNS finds.
 fn find_via_sdk() -> Vec<Found> {
-    let Ok(got) = relay_ndi::find::Finder::scan(3.0) else { return Vec::new() };
+    let Ok(got) = relay_ndi::find::scan(3.0) else { return Vec::new() };
     got.into_iter()
         .take(MAX_FOUND_VIA_SDK)
         .map(|g| {
@@ -880,6 +891,13 @@ fn find_via_sdk() -> Vec<Found> {
             Found { name: g.name.chars().take(160).collect(), machine, source, host: String::new(), address: g.address.chars().take(45).collect(), port: 0, groups: vec![], converter: None }
         })
         .collect()
+}
+
+/// What a receiver needs to connect straight to a found source: `None` unless an IPv4 address and port are known. mDNS gives the two
+/// apart; the NDI runtime gives them as one "address:port".
+fn source_info(f: &Found) -> Option<relay_ndi::find::SourceInfo> {
+    let address = if f.port == 0 { f.address.parse::<SocketAddrV4>().ok()? } else { SocketAddrV4::new(f.address.parse().ok()?, f.port) };
+    Some(relay_ndi::find::SourceInfo { name: f.name.clone(), address: address.to_string() })
 }
 
 /// The wall clock in the Relay time zone.
@@ -926,7 +944,7 @@ impl Ctx for Service {
     }
 
     fn acquire(&self, source: &str) -> Option<Lease> {
-        let lease = self.pool.acquire(source, true, Arc::new(|_| {}), None)?;
+        let lease = self.pool.acquire(source, true, None, None)?;
         self.analysis.watch(&format!("{source}{LOW}"), true);
         Some(lease)
     }
