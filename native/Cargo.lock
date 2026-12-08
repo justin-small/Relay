@@ -4243,6 +4243,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-button_surface"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "quickcheck",
+ "relay-core",
+ "rustls",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "relay-module-crew"
 version = "0.1.0"
 dependencies = [
@@ -4739,6 +4761,7 @@ dependencies = [
  "relay-module-alert_events",
  "relay-module-audio_mixers",
  "relay-module-blackmagic",
+ "relay-module-button_surface",
  "relay-module-crew",
  "relay-module-dante",
  "relay-module-intercom",

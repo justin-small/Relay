@@ -1258,7 +1258,7 @@ inline bool caption_url_split(const char *url, char *host, size_t host_cap, uint
     return true;
 }
 
-// The request for a feed. `stream` is kFeedTranscription (1), kFeedTranslation (2), kFeedService (3), kFeedAlert (4), kFeedLyrics (5), kFeedTimers (6), kFeedStatus (7) or kFeedClock (8), as stored in
+// The request for a feed. `stream` is kFeedTranscription (1), kFeedTranslation (2), kFeedService (3), kFeedAlert (4), kFeedLyrics (5), kFeedTimers (6), kFeedStatus (7), kFeedClock (8) or kFeedButtons (9), as stored in
 // the settings; `lang` is the translation's language as Relay names it, or the service type id. `resume_id` 0 asks for a snapshot.
 // Returns the length, or 0 when it does not fit in `cap` or the feed is not one.
 inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t port, uint8_t stream,
@@ -1345,6 +1345,10 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
         if (hex && (!add("&panel=") || !add(lang))) {
             return 0;
         }
+        resume_id = 0;
+    } else if (stream == 9) {
+        // The operator's buttons (#223): the whole list per message, nothing to resume.
+        add("stream=buttons");
         resume_id = 0;
     } else {
         return 0;

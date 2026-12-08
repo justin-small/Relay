@@ -94,6 +94,7 @@ struct panel_service {
     service_mode mode = service_mode::off;
     char type[kServiceTypeBytes] = {};     // the service type the operator set, "" for the panel's own pick
     char key[kServiceKeyBytes] = {};       // the control key, "" when the panel may not control
+    char button_key[kServiceKeyBytes] = {};   // the Buttons view's key (#223), "" when it may not press
 };
 
 inline bool service_mode_shows(service_mode m)
@@ -149,13 +150,21 @@ inline bool panel_service_parse(const char *obj, const char *e, panel_service *o
             got.key[0] = '\0';
         }
     }
+    // Sent whatever the mode is: pressing buttons has nothing to do with the service.
+    const char *b = caption_json::get(obj, e, "button_key");
+    if (b != nullptr) {
+        if (!caption_json::read_string(b, e, got.button_key, sizeof got.button_key, &n) || n != kServiceKeyBytes - 1) {
+            got.button_key[0] = '\0';
+        }
+    }
     *out = got;
     return true;
 }
 
 inline bool panel_service_same(const panel_service &a, const panel_service &b)
 {
-    return a.mode == b.mode && strcmp(a.type, b.type) == 0 && strcmp(a.key, b.key) == 0;
+    return a.mode == b.mode && strcmp(a.type, b.type) == 0 && strcmp(a.key, b.key) == 0 &&
+           strcmp(a.button_key, b.button_key) == 0;
 }
 
 // ---------------------------------------------------------------------------

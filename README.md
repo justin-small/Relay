@@ -1256,6 +1256,26 @@ Set it up on the Planning Center page:
 - **Song leader** comes from the item note you name (its first line), or else from the position you name.
   **Sermon notes** come from the item note you name.
 
+## Panel buttons
+
+A panel can show a page of your own buttons: house lights, a camera preset, anything
+[Bitfocus Companion](https://bitfocus.io/companion) or a webhook can do. Switch **Panel buttons** on in
+**Modules**.
+
+1. On the **Panel buttons** page, add up to 12 buttons. Each has a name, a colour and what it does:
+   - **Companion**: the page, row and column of the Companion button to press. Fill in Companion's address once, and
+     turn on its HTTP remote control.
+   - **Webhook**: Relay sends a `POST` to your address with
+     `{"event": "button.pressed", "id": "...", "button": "<name>", "panel": "<panel>"}`.
+2. On the **Panels** page, set a panel's feed to **Buttons**, tick **This panel may press buttons** and save.
+
+Relay makes the calls, never the panel, and the panel is not told your addresses. A press says **Done** or why it
+failed. Taps while one is being sent are dropped, so a webhook is not run twice.
+
+A panel that may press gets a key, sent over your network without encryption like the Planning Center key. Anyone who
+can read your network could copy it and press the same buttons, so do not put anything dangerous on them. Untick the
+box to take the key away.
+
 ## Alerts
 
 A musician taps a button on `/alert` (viewer port, no login: anyone with the

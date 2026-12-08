@@ -37,6 +37,7 @@ pub const LYRICS: &str = "lyrics";
 pub const TIMERS: &str = "timers";
 pub const STATUS: &str = "status";
 pub const CLOCK: &str = "clock";
+pub const BUTTONS: &str = "buttons";
 pub const MAX_FEEDS: usize = 2;
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
@@ -98,7 +99,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
                 out.push(json!({"stream": SERVICE, "service_type": st}));
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | BUTTONS)) => out.push(json!({"stream": s})),
             _ => return None,
         }
     }
@@ -135,7 +136,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
                 }
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | BUTTONS)) => out.push(json!({"stream": s})),
             _ => {}
         }
     }
@@ -214,6 +215,10 @@ pub fn clean_stored(raw: &Value) -> Map<String, Value> {
             if CONTROL_MODES.contains(&mode) && is_hex32(&key) {
                 entry.insert("control_key".into(), json!(key));
             }
+        }
+        let button_key = py_str(spec.get("button_key"));
+        if is_hex32(&button_key) {
+            entry.insert("button_key".into(), json!(button_key));
         }
         out.insert(pid.clone(), Value::Object(entry));
     }
@@ -424,6 +429,7 @@ impl Registry {
             "update_available": self.update_available_for(panel), "update_requested": panel.update_request.is_some(),
             "update": self.update_view(panel),
             "service_mode": stored["service_mode"].as_str().unwrap_or("off"),
+            "buttons": stored["button_key"].as_str().is_some_and(|k| !k.is_empty()),
             "service_type": stored.get("service_type").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())).cloned().unwrap_or(Value::Null),
             "set_timers": stored.get("timers").filter(|t| t.as_object().is_some_and(|o| !o.is_empty())).cloned().unwrap_or(Value::Null),
             "lock": stored["lock"] == true, "pin_set": stored["pin"].as_str().is_some_and(|p| !p.is_empty()),
@@ -477,6 +483,11 @@ impl Registry {
             return s["control_key"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
         }
         None
+    }
+
+    /// The key this panel must send to press one of the operator's buttons (#223), `None` while it may not.
+    pub fn button_key(&self, pid: &str) -> Option<String> {
+        self.stored().get(pid).and_then(|s| s["button_key"].as_str().filter(|k| !k.is_empty()).map(str::to_owned))
     }
 
     /// Which panels are online right now: what changes with the clock alone, so the admin stream can notice a panel going quiet.
@@ -1020,6 +1031,14 @@ impl Registry {
             }
             service_push = true;
         }
+        if let Some(on) = up.buttons {
+            if !on {
+                entry.remove("button_key");
+            } else if !entry.contains_key("button_key") {
+                entry.insert("button_key".into(), json!(token_hex(16)));
+            }
+            service_push = true;
+        }
         if let Some(t) = &up.service_type {
             let st = if t.is_null() { String::new() } else { py_str(Some(t)).trim().to_owned() };
             if !st.is_empty() && !all_digits(&st, 20) {
@@ -1118,6 +1137,7 @@ impl Registry {
         let empty = entry.get("name").is_none_or(|n| n.as_str().is_none_or(str::is_empty))
             && entry.get("feeds").is_none_or(|f| f.as_array().is_none_or(Vec::is_empty))
             && entry.get("service_mode").is_none_or(|m| m.as_str().is_none_or(str::is_empty))
+            && entry.get("button_key").is_none()
             && entry.get("rotation").is_none_or(Value::is_null)
             && entry.get("timers").is_none_or(|t| t.as_object().is_none_or(Map::is_empty))
             && clean_policy(&entry).is_empty();
@@ -1205,6 +1225,8 @@ pub struct Update {
     pub name: Option<String>,
     pub feeds: Option<Value>,
     pub service_mode: Option<String>,
+    /// Whether the panel may press the operator's buttons (#223).
+    pub buttons: Option<bool>,
     pub service_type: Option<Value>,
     pub rotation: Option<Value>,
     pub timers: Option<Value>,
@@ -1249,6 +1271,9 @@ fn service_of(stored: Option<&Value>) -> Value {
         if let Some(k) = s["control_key"].as_str().filter(|k| !k.is_empty()) {
             out["key"] = json!(k);
         }
+    }
+    if let Some(k) = s["button_key"].as_str().filter(|k| !k.is_empty()) {
+        out["button_key"] = json!(k);
     }
     out
 }

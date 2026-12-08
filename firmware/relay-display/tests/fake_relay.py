@@ -104,6 +104,9 @@ class FakeRelay:
         self.status_offered = False
         # The clock view (#222): the same pattern (native/relay-server/src/web/clock.rs), offered only where a test says.
         self.clock_offered = False
+        # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
+        self.buttons_offered = False
+        self.presses: list[tuple[str, dict]] = []
         self._pp_subs: dict[str, list[queue.Queue]] = {}
         # The LIVE buttons (#80, #83): every press as (action, body), and what answers it. `on_action(action, body)`
         # returns (status, reply); the default accepts. `action_delay` holds each answer back, as a slow Planning
@@ -195,6 +198,7 @@ class FakeRelay:
             "propresenter": dict(self.pp_offers),
             **({"status": True} if self.status_offered else {}),
             **({"clock": True} if self.clock_offered else {}),
+            **({"buttons": True} if self.buttons_offered else {}),
         }
 
     def set_live(self, languages: list[str]) -> None:
@@ -281,6 +285,27 @@ class FakeRelay:
     def offer_clock(self, offered: bool) -> None:
         self.clock_offered = offered
         self.targets()
+
+    def set_buttons(self, buttons: list[dict]) -> None:
+        """The operator saves the buttons: the whole list to every panel on the feed, and offered while there is one."""
+        msg = {"type": "buttons", "buttons": buttons}
+        with self._lock:
+            self.pp_states["buttons"] = msg
+            frame = _frame(msg)
+            for q in self._pp_subs.get("buttons", []):
+                q.put(frame)
+        self.buttons_offered = bool(buttons)
+        self.targets()
+
+    def set_button_key(self, key: str | None) -> None:
+        """The operator lets the panel press (or stops it): the key travels in its `service` object."""
+        with self._lock:
+            self.service_mode = {k: v for k, v in self.service_mode.items() if k != "button_key"}
+            if key is not None:
+                self.service_mode["button_key"] = key
+            frame = _frame({"type": "service_mode", **self.service_mode})
+            for _, q in self.panel_streams:
+                q.put(frame)
 
     def offer_propresenter(self, *, lyrics: bool, timers: bool) -> None:
         self.pp_offers = {"lyrics": lyrics, "timers": timers}
@@ -424,7 +449,7 @@ class FakeRelay:
         if query.get("stream") == "clock" and not self.clock_offered:
             self._json(handler, 400, {"detail": "unknown stream"})
             return
-        if query.get("stream") in ("lyrics", "pptimers", "status", "clock"):
+        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "buttons"):
             self._serve_pp(handler, query["stream"])
             return
         stream = query.get("stream", "")
@@ -537,6 +562,8 @@ class FakeRelay:
         elif stream == "clock":
             empty = {"type": "clock", "utc_offset_s": 0, "next": None, "speaker": None, "amber_s": 120, "red_s": 30,
                      "server_time": time.time()}
+        elif stream == "buttons":
+            empty = {"type": "buttons", "buttons": []}
         else:
             empty = {"type": "lyrics" if stream == "lyrics" else "pptimers", "enabled": True, "live": False,
                      "timers": [], "server_time": time.time()}
@@ -626,6 +653,16 @@ class FakeRelay:
                 return
             status, reply = self.on_action(action, body)
             self._json(handler, status, reply)
+            return
+        if path.startswith("/api/panels/") and "/buttons/" in path:
+            size = int(handler.headers.get("Content-Length") or 0)
+            body = json.loads(handler.rfile.read(size) or b"{}")
+            with self._lock:
+                self.presses.append((path.rsplit("/", 1)[1], body))
+            if body.get("key") != self.service_mode.get("button_key"):
+                self._json(handler, 403, {"ok": False, "error": "not_allowed"})
+                return
+            self._json(handler, 200, {"ok": True})
             return
         if path.startswith("/api/panels/") and path.endswith("/update"):
             size = int(handler.headers.get("Content-Length") or 0)

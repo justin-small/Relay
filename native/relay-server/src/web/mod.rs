@@ -1,3 +1,4 @@
+pub mod buttons;
 pub mod clock;
 pub mod pages;
 pub mod statics;

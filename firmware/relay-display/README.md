@@ -495,6 +495,18 @@ timers view in `main/digit_row.h`.
 
 **Bench items:** how three rows read from across a room, in one pane and split.
 
+## Buttons view (#223)
+
+`kFeedButtons`, `{"stream":"buttons"}`, offered while Relay's `targets` says `"buttons": true`. It reads
+`GET /stream?stream=buttons`: the whole list (up to 12), sent on a change. A tap is
+`POST /api/panels/<id>/buttons/<button>` with the `button_key` from the panel's `service` object, which Relay sends only
+while the operator lets this panel press; without it nothing is sent. One press is in flight at a time, and a tap
+meanwhile is dropped rather than queued, since what it runs may not be safe to run twice. The rules are in
+`main/surface_format.h` (`check_surface` in `main/test_native.cpp`), the pane in `main/surface_view.cpp`, the press in
+`main/surface_client.cpp`; `tests/test_surface_view.py` runs it in the emulator.
+
+**Bench items:** button size under a finger on the 10.1" panel, in one pane and split.
+
 ## Tests
 
 ```bash

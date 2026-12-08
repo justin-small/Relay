@@ -1,0 +1,28 @@
+{# The Panel buttons admin page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Panel buttons <span class="sumstate" id="bsSum"></span></h2>
+    <p class="sub">Buttons a caption panel shows and presses. On the Panels page, set a panel's feed to Buttons and
+      let it press them.</p>
+
+    <section>
+      <h3>Bitfocus Companion</h3>
+      <div class="field">
+        <label for="bsCompanion">Address</label>
+        <input id="bsCompanion" placeholder="http://192.168.1.20:8000" autocomplete="off" spellcheck="false" maxlength="500">
+        <div class="note">Where Companion's own web page opens. Its HTTP remote control has to be on. Needed only for
+          Companion buttons.</div>
+      </div>
+    </section>
+    <section>
+      <h3>Buttons</h3>
+      <div id="bsList"></div>
+      <p class="note" id="bsNone" hidden>No buttons yet.</p>
+      <div class="ctl"><button type="button" id="bsAdd">Add a button</button></div>
+      <div class="note">Up to 12, in the order the panel draws them. A webhook gets a POST with
+        <span class="mono">event</span> (<span class="mono">button.pressed</span>), <span class="mono">id</span>,
+        <span class="mono">button</span> and <span class="mono">panel</span>.</div>
+    </section>
+    <div class="note err" id="bsErr" hidden></div>
+    <div class="ctl">
+      <button type="button" class="primary" id="bsSave">Save</button>
+      <span class="muted" id="bsMsg"></span>
+    </div>
