@@ -683,11 +683,14 @@ async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
             if let Some(row) = live.screens.get_mut(&screen) {
                 row.last = now;
                 true
-            } else if live.screens.len() < MAX_LIVE_SCREENS {
-                live.screens.insert(screen.clone(), Seen { first: now, last: now, ip, core: None, synced: 0.0 });
-                true
             } else {
-                false
+                // Screens that left make room first: only an open operator page prunes them otherwise.
+                live.screens.retain(|_, s| now - s.last <= SCREEN_GONE);
+                let room = live.screens.len() < MAX_LIVE_SCREENS;
+                if room {
+                    live.screens.insert(screen.clone(), Seen { first: now, last: now, ip, core: None, synced: 0.0 });
+                }
+                room
             }
         };
         if known {

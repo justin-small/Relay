@@ -127,6 +127,8 @@ pub struct ShowApi {
     pool: SqlitePool,
     clock: Arc<dyn relay_show::Clock>,
     followed: std::sync::OnceLock<Followed>,
+    /// Ends the event streams, which would otherwise hold the server open.
+    shutdown: relay_core::Shutdown,
 }
 
 type Followed = Box<dyn Fn() -> Vec<String> + Send + Sync>;
@@ -189,7 +191,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, config_path: &std::path::Path,
         });
     }
     prune(&pool).await;
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock, followed: std::sync::OnceLock::default() }))
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock, followed: std::sync::OnceLock::default(), shutdown }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
@@ -286,11 +288,11 @@ async fn panel_events(State(api): State<Api>, Path(pid): Path<String>) -> Respon
     }
     let rx = api.panels.subscribe(&pid);
     let reg = std::sync::Arc::clone(&api.panels);
-    stream_of(rx, move || reg.unsubscribe(&pid), None)
+    stream_of(rx, api.shutdown.clone(), move || reg.unsubscribe(&pid), None)
 }
 
 /// An event stream fed from a subscriber's queue, with a heartbeat on a quiet one (`beat` says what to send instead of a bare ping).
-fn stream_of(mut rx: mpsc::Receiver<Bytes>, done: impl FnOnce() + Send + 'static, beat: Option<Arc<dyn Fn() -> Bytes + Send + Sync>>) -> Response {
+fn stream_of(mut rx: mpsc::Receiver<Bytes>, shutdown: relay_core::Shutdown, done: impl FnOnce() + Send + 'static, beat: Option<Arc<dyn Fn() -> Bytes + Send + Sync>>) -> Response {
     event_stream(move |tx| async move {
         loop {
             tokio::select! {
@@ -303,6 +305,7 @@ fn stream_of(mut rx: mpsc::Receiver<Bytes>, done: impl FnOnce() + Send + 'static
                     if tx.send(ping).await.is_err() { break }
                 }
                 () = tx.closed() => break,
+                () = shutdown.wait() => break,
             }
         }
         done();
@@ -407,7 +410,7 @@ async fn alert_messages_stream(State(api): State<Api>) -> Response {
     let rx = api.alerts.subscribe_messages();
     let a = std::sync::Arc::clone(&api.alerts);
     let beat: Arc<dyn Fn() -> Bytes + Send + Sync> = Arc::new(move || Bytes::from(format!("data: {}\n\n", alerts::compact(&a.message_state()))));
-    stream_of(rx, || {}, Some(beat))
+    stream_of(rx, api.shutdown.clone(), || {}, Some(beat))
 }
 
 pub fn sender_stream(api: &Api) -> Response {
@@ -415,7 +418,7 @@ pub fn sender_stream(api: &Api) -> Response {
     let rx = api.alerts.subscribe_sender();
     let a = std::sync::Arc::clone(&api.alerts);
     let beat: Arc<dyn Fn() -> Bytes + Send + Sync> = Arc::new(move || Bytes::from(format!("data: {}\n\n", alerts::compact(&a.state()))));
-    stream_of(rx, || {}, Some(beat))
+    stream_of(rx, api.shutdown.clone(), || {}, Some(beat))
 }
 
 async fn alert_send(State(api): State<Api>, Path(button): Path<String>, conn: Ext, req: Request) -> Response {
@@ -495,7 +498,7 @@ async fn alert_screen_stream(State(api): State<Api>, req: Request) -> Response {
         }
     });
     let a = std::sync::Arc::clone(&api.alerts);
-    stream_of(rx, move || a.screen_closed(&name), None)
+    stream_of(rx, api.shutdown.clone(), move || a.screen_closed(&name), None)
 }
 
 // ------------------------------------------------------------------------------------------------------------------ alerts (admin)

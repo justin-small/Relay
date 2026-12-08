@@ -241,8 +241,14 @@ impl Ctx {
             let id = module.manifest().id;
             let on = self.n.modules.enabled(id);
             let got = if on { self.feed(id).and_then(|f| (f.0)()) } else { None };
+            // On with nothing to say (restarting, or its first read is not done) is not "no devices": the last list stands.
+            let silent = on && got.is_none();
             let devices = got.and_then(|g| g["devices"].as_array().cloned()).unwrap_or_default().into_iter().filter(Value::is_object).collect();
-            sources.push(row(id, module.manifest().name, "module", on, adds, devices));
+            let mut source = row(id, module.manifest().name, "module", on, adds, devices);
+            if silent {
+                "It is not reporting right now.".clone_into(&mut source.error);
+            }
+            sources.push(source);
         }
         let ips: Vec<String> = ports.iter().filter(|p| !p.virtual_).flat_map(Port::addresses).collect();
         let own = json!({"name": "This Relay computer", "kind": "relay", "ips": ips, "tags": ["Relay"], "identified_by": []});

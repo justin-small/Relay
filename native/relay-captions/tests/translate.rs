@@ -205,6 +205,33 @@ async fn a_target_switched_off_in_flight_is_not_published() {
     assert!(r.out.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn stopping_drops_the_calls_in_flight() {
+    let gate = Arc::new(Semaphore::new(0));
+    let mut r = rig(Box::new(|_| answer("es", "Hola")), Some(Arc::clone(&gate)));
+    r.tr.set_targets(["SPANISH".to_owned()]);
+    r.tr.submit("Hello.");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while r.chat.calls.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    r.tr.stop();
+    // The calls hold the translator, and so the fake, until they are dropped.
+    drop(r.tr);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while Arc::strong_count(&r.chat) > 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the call in flight is dropped");
+    gate.add_permits(1);
+    assert!(r.out.try_recv().is_err());
+}
+
 #[test]
 fn language_names_and_codes() {
     assert_eq!((iso("SPANISH"), iso("HMONG"), iso("KLINGON")), ("es".to_owned(), "hmn".to_owned(), "kl".to_owned()));

@@ -88,6 +88,18 @@ async fn the_other_readings_come_back_as_rows() {
 }
 
 #[tokio::test]
+async fn an_answer_that_cannot_be_read_is_an_error_not_an_empty_list() {
+    let c = console().await;
+    let mut ctl = ctl(c.port, KEY, &c.fp);
+    *c.state.cut.lock().unwrap() = true;
+    let unreadable = Fail::problem("The controller's answer could not be read.");
+    assert_eq!(ctl.clients().await.unwrap_err(), unreadable);
+    assert_eq!(ctl.gear().await.unwrap_err(), unreadable);
+    assert_eq!(ctl.health().await.unwrap_err(), unreadable);
+    assert_eq!(ctl.flows(0, 1, 10, 200).await.unwrap_err(), unreadable);
+}
+
+#[tokio::test]
 async fn a_console_that_stops_answering_is_a_sentence() {
     let c = console().await;
     let ctl = Controller::new(Net::unrouted(), "127.0.0.1", c.port, KEY, &c.fp, "default").with_timeout(Duration::from_millis(300));

@@ -107,17 +107,18 @@ where
     upgrade.max_message_size(opts.max_message).max_frame_size(opts.max_message).on_upgrade(move |socket| async move {
         let (in_tx, in_rx) = mpsc::channel(32);
         let (out_tx, out_rx) = mpsc::channel(32);
-        let task = tokio::spawn(handler(Peer { rx: in_rx, tx: out_tx.clone() }));
-        pump(socket, in_tx, out_rx, shutdown, opts, task.abort_handle()).await;
+        let mut task = tokio::spawn(handler(Peer { rx: in_rx, tx: out_tx.clone() }));
+        pump(socket, in_tx, out_rx, shutdown, opts).await;
         // The handler ends on its own when `recv` gives `None`; abort one that is stuck on something else.
         drop(out_tx);
-        if tokio::time::timeout(Duration::from_secs(2), task).await.is_err() {
+        if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
             tracing::debug!("a websocket handler did not stop with its socket");
+            task.abort();
         }
     })
 }
 
-async fn pump(mut socket: WebSocket, inbound: mpsc::Sender<Inbound>, mut outbound: mpsc::Receiver<Out>, shutdown: Shutdown, opts: Options, handler: tokio::task::AbortHandle) {
+async fn pump(mut socket: WebSocket, inbound: mpsc::Sender<Inbound>, mut outbound: mpsc::Receiver<Out>, shutdown: Shutdown, opts: Options) {
     let mut ping = tokio::time::interval(opts.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.reset();
@@ -173,5 +174,4 @@ async fn pump(mut socket: WebSocket, inbound: mpsc::Sender<Inbound>, mut outboun
             }
         }
     }
-    let _ = handler;
 }

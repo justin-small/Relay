@@ -105,7 +105,7 @@ async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), config.clone());
     let host = Host::new(relay_core::Shutdown::new());
-    host.provide("fakegear", "gear.fakegear", Arc::new(GearFeed(Box::new(move || Some(feed.lock().unwrap().clone())))));
+    host.provide("fakegear", "gear.fakegear", Arc::new(GearFeed(Box::new(move || Some(feed.lock().unwrap().clone()).filter(|f| !f.is_null())))));
     let renamed: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let heard = Arc::clone(&renamed);
     host.provide("fakegear", "gear.rename.fakegear", Arc::new(GearRename {
@@ -212,6 +212,20 @@ async fn every_route_asks_for_its_permission() {
         assert_eq!(s.send(Method::DELETE, uri, &viewer, None).await.0, StatusCode::FORBIDDEN, "{uri}");
     }
     assert!(!s.audited().await.iter().any(|a| a.starts_with("network.") || a.starts_with("connection.")));
+}
+
+#[tokio::test]
+async fn a_module_that_stops_reporting_keeps_its_last_devices() {
+    let feed = Arc::new(Mutex::new(devices()));
+    let s = site_with("silent", Arc::clone(&feed), false).await;
+    let admin = s.cookie("pat", "admin").await;
+    let first = s.get("/api/admin/network/map?refresh=1", &admin).await;
+    assert_eq!(named(&first["sources"], "id", "fakegear")["error"], "");
+    *feed.lock().unwrap() = Value::Null;
+    let then = s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let source = named(&then["sources"], "id", "fakegear");
+    assert_eq!((&source["count"], source["error"] != ""), (&json!(2), true), "{source}");
+    named(&then["devices"], "name", "camera");
 }
 
 #[tokio::test]

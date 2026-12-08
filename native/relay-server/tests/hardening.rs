@@ -189,6 +189,14 @@ async fn a_route_that_takes_files_has_its_own_larger_cap() {
     assert_eq!(send(r.addr, "POST", "/echo", &[], &[b'a'; 5000]).await.status, 413, "the same body to an ordinary route");
 }
 
+#[test]
+fn panel_images_may_be_uploaded_with_the_shipped_limits() {
+    let shipped = Limits::default();
+    for path in ["/api/admin/panels/firmware", "/api/admin/panels/flash"] {
+        assert!(shipped.body_cap(path) >= 8 << 20, "{path}: a panel image is about 2 MiB");
+    }
+}
+
 #[tokio::test]
 async fn an_encoded_path_does_not_dodge_the_upload_class() {
     let r = start(Limits { body_bytes: 100, upload_bytes: 10_000, ..limits() }).await;
