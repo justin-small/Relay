@@ -11,7 +11,7 @@ use relay_core::remote::{CloudFailure, IntercomCap, Phone, PhoneHooks, INTERCOM}
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
-use crate::bridge::{mic_name, Bridge};
+use crate::bridge::{mic_name, track_name, Bridge};
 use crate::{store, Shared};
 
 /// The bridge is down: the phone shows "Lost the link to the church" and retries.
@@ -39,7 +39,8 @@ pub fn sdp(v: &Value) -> Option<Value> {
 struct Held {
     /// The phone's own Cloudflare session.
     cf: String,
-    listening: Vec<i64>,
+    /// The channels it hears, each with the `mid` Cloudflare gave that track on the phone's session.
+    listening: Vec<(i64, Option<String>)>,
     talking: Vec<i64>,
     /// It offered its microphone on its session...
     pushed: bool,
@@ -98,7 +99,10 @@ async fn release(shared: &Shared, bridge: &Bridge, device: i64, held: &mut Held)
     if let Some(task) = held.starting.take() {
         task.abort();
     }
-    bridge.release(&std::mem::take(&mut held.listening)).await;
+    // Closed in Cloudflare too: ending a session on Relay's side stops nothing, and the phone is not trusted to hang up.
+    if !stop_hearing(shared, bridge, held, |_| true).await {
+        tracing::warn!("intercom_remote: phone {device}'s audio could not be closed");
+    }
     for channel in std::mem::take(&mut held.talking) {
         bridge.media().untalk(channel, device).await;
     }
@@ -106,6 +110,30 @@ async fn release(shared: &Shared, bridge: &Bridge, device: i64, held: &mut Held)
     if !cf.is_empty() && bridge.connected() {
         shared.realtime.close_session(&cf).await.ok();
     }
+}
+
+/// Take the channels `gone` picks out of the phone's audio. `false` when Cloudflare did not confirm that every such track stopped.
+async fn stop_hearing(shared: &Shared, bridge: &Bridge, held: &mut Held, gone: impl Fn(i64) -> bool) -> bool {
+    let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut held.listening).into_iter().partition(|(channel, _)| gone(*channel));
+    held.listening = kept;
+    if dropped.is_empty() {
+        return true;
+    }
+    let mids: Vec<&str> = dropped.iter().filter_map(|(_, mid)| mid.as_deref()).collect();
+    let mut stopped = mids.len() == dropped.len();
+    if bridge.connected() && !held.cf.is_empty() {
+        for some in mids.chunks(16) {
+            stopped &= shared.realtime.tracks_close(&held.cf, some).await.is_ok();
+        }
+    }
+    bridge.release(&dropped.iter().map(|(channel, _)| *channel).collect::<Vec<_>>()).await;
+    stopped
+}
+
+/// The intercom gives its flags as the database holds them, 0 or 1.
+fn chosen(rows: &[Value], may: &str, picked: &str) -> Vec<i64> {
+    let yes = |v: &Value| v.as_i64().is_some_and(|n| n != 0);
+    rows.iter().filter(|r| yes(&r[may]) && yes(&r[picked])).filter_map(|r| r["id"].as_i64()).collect()
 }
 
 async fn start_talk(bridge: Arc<Bridge>, phone: Phone, cf: String, channels: Vec<i64>) {
@@ -153,20 +181,16 @@ impl Hooks {
             return Err(crate::cloud::unexpected());
         }
         if kind == "cf.open" {
-            if held.cf.is_empty() {
-                held.cf = realtime.open_session().await?;
-            }
+            // Each time the phone connects its audio it starts from nothing: a new connection cannot use the old session.
+            release(&self.shared, bridge, phone.device, held).await;
+            (held.pushed, held.up) = (false, false);
+            held.cf = realtime.open_session().await?;
             return Ok(json!({"type": "cf.session", "sessionId": held.cf, "iceServers": realtime.ice_servers().await}));
         }
         if held.cf.is_empty() {
             return Ok(refused(kind, "Open a session first."));
         }
         let Some(intercom) = self.shared.host.using::<IntercomCap>(INTERCOM) else { return Err(crate::cloud::unexpected()) };
-        // The intercom gives its flags as the database holds them, 0 or 1.
-        let yes = |v: &Value| v.as_i64().is_some_and(|n| n != 0);
-        let chosen = |rows: &[Value], may: &str, picked: &str| -> Vec<i64> {
-            rows.iter().filter(|r| yes(&r[may]) && yes(&r[picked])).filter_map(|r| r["id"].as_i64()).collect()
-        };
         Ok(match kind {
             "cf.pull" => {
                 if held.pushed && !held.up {
@@ -175,13 +199,20 @@ impl Hooks {
                 }
                 // Relay picks the tracks: the phone's own listening channels, nothing it names itself.
                 let want = chosen(&intercom.0.phone_config(phone.user).await, "can_listen", "listen_selected");
-                bridge.release(&std::mem::take(&mut held.listening)).await;
+                if !stop_hearing(&self.shared, bridge, held, |_| true).await {
+                    return Err(crate::cloud::unexpected());
+                }
                 if want.is_empty() {
                     return Ok(json!({"type": "cf.pulled", "tracks": [], "sessionDescription": null}));
                 }
                 let tracks = bridge.pull_tracks(&want).await?;
-                held.listening.clone_from(&want);
+                held.listening = want.iter().map(|c| (*c, None)).collect();
                 let out = realtime.tracks_new(&held.cf, json!({"tracks": tracks})).await?;
+                let given = out["tracks"].as_array().map_or_default(Vec::as_slice);
+                for (channel, mid) in &mut held.listening {
+                    let name = track_name(*channel);
+                    *mid = given.iter().find(|t| t["trackName"] == name.as_str()).and_then(|t| t["mid"].as_str()).map(str::to_owned);
+                }
                 json!({"type": "cf.pulled", "channels": want, "sessionDescription": out["sessionDescription"],
                     "requiresImmediateRenegotiation": out["requiresImmediateRenegotiation"] == json!(true)})
             }
@@ -254,8 +285,45 @@ impl PhoneHooks for Hooks {
         });
     }
 
+    fn changed(&self, phone: Phone) {
+        let Some(entry) = lock(&self.crew.entries).get(&phone.conn).cloned() else { return };
+        let (shared, bridge) = (Arc::clone(&self.shared), Arc::clone(&self.bridge));
+        tokio::spawn(async move {
+            let mut held = entry.held.lock().await;
+            let Some(intercom) = shared.host.using::<IntercomCap>(INTERCOM) else { return };
+            let rows = intercom.0.phone_config(phone.user).await;
+            let hear = chosen(&rows, "can_listen", "listen_selected");
+            let talk = chosen(&rows, "can_talk", "talk_selected");
+            // Only what is taken away is done here; the phone connects again to add a channel.
+            let silenced = stop_hearing(&shared, &bridge, &mut held, |c| !hear.contains(&c)).await;
+            let (keep, lost): (Vec<i64>, Vec<i64>) = std::mem::take(&mut held.talking).into_iter().partition(|c| talk.contains(c));
+            held.talking = keep;
+            if !lost.is_empty() {
+                if let Some(task) = held.starting.take() {
+                    task.abort();
+                }
+                for channel in lost {
+                    bridge.media().untalk(channel, phone.device).await;
+                }
+                if held.up && !held.talking.is_empty() {
+                    held.starting = Some(tokio::spawn(start_talk(Arc::clone(&bridge), phone, held.cf.clone(), held.talking.clone())));
+                }
+            }
+            if !silenced {
+                // It may still hear a channel it must not: make it drop the whole connection and come back.
+                intercom.0.hang_up(phone.device, CODE_LINK_LOST, "audio_reset");
+            }
+        });
+    }
+
     fn handle<'a>(&'a self, phone: Phone, data: &'a Value) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
+            if data["type"] == "signout" {
+                // The phone's own Sign out: its credential stops working here, not only in its browser (#863).
+                let intercom = self.shared.host.using::<IntercomCap>(INTERCOM)?;
+                intercom.0.revoke_phone(phone.device, Some(phone.user)).await;
+                return Some(json!({"type": "signed_out"}));
+            }
             let kind = data["type"].as_str().filter(|k| k.starts_with("cf."))?;
             let entry = lock(&self.crew.entries).get(&phone.conn).cloned()?;
             let mut held = entry.held.lock().await;

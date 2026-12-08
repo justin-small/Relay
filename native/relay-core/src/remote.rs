@@ -46,6 +46,9 @@ pub trait PhoneHooks: Send + Sync + 'static {
     fn opened(&self, phone: Phone) -> BoxFuture<'_, ()>;
     /// The socket ended, for this reason. Called before anything awaits, and must not block: it starts its own task.
     fn closed(&self, phone: Phone, reason: &'static str);
+    /// What this phone may use, or what its user chose, may have changed: take away what it holds and may no longer have. Must not block: it starts
+    /// its own task.
+    fn changed(&self, phone: Phone);
     /// A message only a remote phone sends: the reply, or `None` when it is not one of those.
     fn handle<'a>(&'a self, phone: Phone, data: &'a Value) -> BoxFuture<'a, Option<Value>>;
     /// The longest message this socket takes.

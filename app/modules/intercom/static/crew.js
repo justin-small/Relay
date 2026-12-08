@@ -11,6 +11,14 @@
   // ------------------------------------------------------------------ plain helpers
   const BACKOFF_S = [1, 2, 4, 8];
   function backoff(n) { return BACKOFF_S[Math.min(n, BACKOFF_S.length - 1)]; }
+  // Waits between tries to join a channel: longer than the socket's, because each try spends one of the phone's tokens.
+  const JOIN_S = [2, 4, 8, 16, 30];
+  const JOIN_WAIT_MS = 10000;
+  function joinBackoff(n) { return JOIN_S[Math.min(n, JOIN_S.length - 1)]; }
+  function clock(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
 
   function activityText(a) {
     const names = ((a && a.talkers) || []).map(function (t) { return t.name; });
@@ -86,7 +94,7 @@
 
   const logic = { backoff: backoff, activityText: activityText, resultText: resultText, applyTalkMessage: applyTalkMessage,
     holding: holding, busy: busy, wantedRooms: wantedRooms, talkTargets: talkTargets, guessName: guessName,
-    isHeadset: isHeadset, ordinal: ordinal };
+    isHeadset: isHeadset, ordinal: ordinal, joinBackoff: joinBackoff, clock: clock };
   if (typeof module !== 'undefined' && module.exports) { module.exports = logic; return; }
   root.RelayIntercomLogic = logic;
 
@@ -101,6 +109,7 @@
     return;
   }
   const KEY = 'relay-intercom-credential';
+  const OFF = 'relay-intercom-signed-out';          // somebody signed this phone out; wait to be asked
   const secure = root.location.protocol === 'https:';
   const WS_URL = (secure ? 'wss://' : 'ws://') + root.location.host + '/intercom/ws';
   const RTC_URL = (secure ? 'wss://' : 'ws://') + root.location.host + '/intercom';   // livekit-client adds /rtc
@@ -109,8 +118,16 @@
     ws: null, online: false, tries: 0, retry: null, rtt: null, pingAt: 0, channels: [], production: '', activity: {},
     rooms: new Map(),                 // channel id -> { room, joining, pub: LocalAudioTrack|null }
     results: {}, seq: 0, latched: false, pressed: false, beat: null, mic: null, muteAll: false, wake: null,
-    lastCut: ''
+    lastCut: '', joinTries: 0, joinRetry: null, since: 0
   };
+
+  function off(v) {
+    try {
+      if (v === undefined) return !!root.localStorage.getItem(OFF);
+      if (v) root.localStorage.setItem(OFF, '1'); else root.localStorage.removeItem(OFF);
+    } catch (e) { /* private browsing */ }
+    return !!v;
+  }
 
   function store() { return $('icKeep').checked ? root.localStorage : root.sessionStorage; }
   function getCred() {
@@ -143,6 +160,7 @@
 
   async function connect() {
     clearTimeout(st.retry);
+    if (off()) return stop('out');
     let cred;
     try { cred = await ensureCredential(); } catch (e) { return later(); }
     const ws = new root.WebSocket(WS_URL);
@@ -153,10 +171,27 @@
       if (st.ws !== ws) return;
       st.ws = null;
       setOnline(false);
-      if (ev.code === 4401 || ev.code === 4403) setCred('');      // signed out or revoked: make a new credential
+      if (ev.code === 4409) return stop('elsewhere');              // taking it back would only take it from the other tab
+      if (ev.code === 4403) { setCred(''); off(true); return stop('out'); }
+      if (ev.code === 4401) setCred('');                           // expired or from another sign-in: make a new credential
       later();
     };
   }
+  // Stay off the intercom until the user asks for it here.
+  function stop(why) {
+    clearTimeout(st.retry);
+    Array.from(st.rooms.keys()).forEach(leave);
+    box.hidden = false;
+    box.classList.add('offline');
+    $('icDown').hidden = true;
+    $('icStopText').textContent = why === 'out' ? 'This phone was signed out of the intercom.' : 'The intercom is open in another tab.';
+    $('icStopGo').textContent = why === 'out' ? 'Sign in again' : 'Use it here';
+    $('icStop').hidden = false;
+    announce($('icStopText').textContent);
+  }
+  $('icStopGo').addEventListener('click', function () {
+    off(false); $('icStop').hidden = true; st.tries = 0; connect();
+  });
   function later() {
     const s = backoff(st.tries++);
     let left = s;
@@ -173,7 +208,9 @@
     $('icLocal').textContent = on ? 'Local: connected' + (st.rtt === null ? '' : ' · ' + st.rtt + ' ms') : 'Local: offline';
     $('icLocal').className = 'chip ' + (on ? 'ok' : 'bad');
     if (!on) {
-      st.results = {}; st.pressed = false; st.latched = false; stopBeat(); muteLocal();
+      st.results = {}; st.pressed = false; st.latched = false; st.since = 0; stopBeat(); muteLocal();
+      // A token that was asked for will never come on this socket: ask again on the next one.
+      st.rooms.forEach(function (slot, id) { if (!slot.room) leave(id); });
       $('icDown').hidden = false;
       announce('Intercom disconnected');
     } else {
@@ -189,8 +226,9 @@
         st.tries = 0;
         if (m.credential) setCred(m.credential);
         st.channels = m.channels || []; st.production = m.production || ''; st.activity = m.activity || {};
-        setOnline(true); startPing(); syncRooms(); render();
+        showRemote(m.remote); setOnline(true); startPing(); syncRooms(); render();
         break;
+      case 'remote': showRemote(m.online); break;
       case 'config':
         st.channels = m.channels || []; st.production = m.production || '';
         syncRooms(); render();
@@ -198,7 +236,10 @@
       case 'activity': st.activity[m.channel] = m; render(); break;
       case 'pong': st.rtt = Math.round(root.performance.now() - st.pingAt); setOnline(true); break;
       case 'token': joinWith(m); break;
-      case 'error': if (m.for === 'talk') announce(m.text); break;
+      case 'error':
+        if (m.for === 'talk') announce(m.text);
+        if (m.for === 'token') failJoin(m.channel, st.rooms.get(m.channel));
+        break;
       case 'talk.warning': {
         const c = chan(m.channel);
         $('icLatchWarn').textContent = 'Latch ends in ' + m.seconds_left + ' s' + (c ? ' on ' + c.name : '') + '.';
@@ -219,7 +260,11 @@
       st.lastCut = 'Cut off on ' + name + '. ' + m.by + ' has priority.';
       $('icCut').textContent = st.lastCut; $('icCut').hidden = false; announce(st.lastCut);
     }
-    if (m.type === 'talk.released' && m.reason === 'latch_limit') { st.latched = false; }
+    // The limit ended the latch: once no channel holds it, the next tap starts a new one.
+    if (m.type === 'talk.released' && m.reason === 'latch_limit' && !busy(st.results)) {
+      st.latched = false; st.pressed = false; $('icLatchWarn').hidden = true;
+    }
+    if (!holding(st.results)) st.since = 0; else if (!st.since) st.since = Date.now();
     if (!busy(st.results) && st.pressed === false) stopBeat();
     render();
   }
@@ -241,12 +286,29 @@
     applyVolumes();
   }
   function join(id) {
-    st.rooms.set(id, { room: null, joining: true, pub: null });
+    const slot = { room: null, joining: true, pub: null };
+    st.rooms.set(id, slot);
+    slot.wait = root.setTimeout(function () { failJoin(id, slot); }, JOIN_WAIT_MS);
     send({ type: 'token', channel: id });
+  }
+  // The token was refused or never answered: forget the try and ask again later.
+  function failJoin(id, slot) {
+    if (!slot || st.rooms.get(id) !== slot || slot.room) return;
+    clearTimeout(slot.wait);
+    st.rooms.delete(id);
+    retryJoins();
+  }
+  function retryJoins() {
+    if (st.joinRetry || !st.online) return;
+    st.joinRetry = root.setTimeout(function () {
+      st.joinRetry = null;
+      if (st.online) syncRooms();
+    }, 1000 * joinBackoff(st.joinTries++));
   }
   async function joinWith(m) {
     const slot = st.rooms.get(m.channel);
-    if (!slot) return;
+    if (!slot || slot.room) return;
+    clearTimeout(slot.wait);
     const room = new LK.Room({ adaptiveStream: false, dynacast: false });
     slot.room = room;
     room.on(LK.RoomEvent.TrackSubscribed, function (track) {
@@ -260,22 +322,24 @@
     room.on(LK.RoomEvent.Disconnected, function () {
       if (st.rooms.get(m.channel) === slot) {
         st.rooms.delete(m.channel);
-        if (st.online) root.setTimeout(syncRooms, 1000 * backoff(st.tries++));
+        retryJoins();
       }
     });
     try {
       await room.connect(RTC_URL, m.token, { autoSubscribe: true });
       slot.joining = false;
+      st.joinTries = 0;
       applyVolumes();
       publishIfArmed(m.channel);
     } catch (e) {
-      st.rooms.delete(m.channel);
-      if (st.online) root.setTimeout(syncRooms, 1000 * backoff(st.tries++));
+      if (st.rooms.get(m.channel) === slot) st.rooms.delete(m.channel);
+      retryJoins();
     }
   }
   function leave(id) {
     const slot = st.rooms.get(id);
     st.rooms.delete(id);
+    if (slot) clearTimeout(slot.wait);
     if (slot && slot.room) slot.room.disconnect();
     doc.querySelectorAll('audio[data-channel="' + id + '"]').forEach(function (e) { e.remove(); });
   }
@@ -342,7 +406,7 @@
   }
   function release() {
     if (!st.pressed) return;
-    st.pressed = false; st.latched = false;
+    st.pressed = false; st.latched = false; st.since = 0;
     send({ type: 'talk.release' });
     muteLocal(); stopBeat();
     $('icLatchWarn').hidden = true;
@@ -354,6 +418,19 @@
 
   // ---- drawing
   const el = relayUI.el;
+  // Shown only while something lets crew in from outside; Relay says nothing otherwise.
+  function showRemote(online) {
+    const chip = $('icRemote');
+    chip.hidden = typeof online !== 'boolean';
+    chip.textContent = online ? 'Remote: online' : 'Remote: offline';
+    chip.className = 'chip ' + (online ? 'ok' : 'warn');
+  }
+  function talkLabel() {
+    if (!st.pressed) return 'Hold to talk';
+    if (holding(st.results)) return 'Talking' + (st.latched ? ' (latched)' : '') + ' · ' + clock(Date.now() - st.since);
+    return busy(st.results) ? 'Waiting' : 'Talking…';
+  }
+  root.setInterval(function () { if (st.since) $('icTalk').textContent = talkLabel(); }, 500);
   function choose(c, patch) {
     Object.assign(c, patch);
     send({ type: 'choice', channel: c.id, talk_selected: !!c.talk_selected, listen_selected: !!c.listen_selected, volume: c.volume });
@@ -399,8 +476,7 @@
     const talkBtn = $('icTalk');
     talkBtn.disabled = !up || !targets.length;
     talkBtn.setAttribute('aria-pressed', st.pressed ? 'true' : 'false');
-    talkBtn.textContent = st.pressed ? (holding(st.results) ? 'Talking' + (st.latched ? ' (latched)' : '') :
-      busy(st.results) ? 'Waiting' : 'Talking…') : 'Hold to talk';
+    talkBtn.textContent = talkLabel();
     const latch = $('icLatch');
     latch.disabled = !up || !targets.length;
     latch.setAttribute('aria-pressed', st.latched ? 'true' : 'false');

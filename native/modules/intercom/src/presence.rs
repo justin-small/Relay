@@ -98,6 +98,8 @@ pub struct Presence {
     start: std::time::Instant,
     /// Told whenever who is connected changes (the live page, the top bar's pill).
     changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Whether the link that lets crew in from outside is up; `None` while nothing provides one (#873).
+    remote: Mutex<Option<bool>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -118,6 +120,7 @@ impl Presence {
             cuts: Mutex::default(),
             start: std::time::Instant::now(),
             changed: Mutex::default(),
+            remote: Mutex::default(),
         });
         me.arbiter.bind(Arc::new(Fx(Arc::downgrade(&me))));
         me
@@ -208,6 +211,39 @@ impl Presence {
         self.rooms.remove_device(device_id, user_id).await;
     }
 
+    /// Someone signed out of Relay in a browser: the phones used from that session are signed out of the intercom too (#863).
+    pub async fn session_ended(&self, session_key: &str) {
+        for device in devices::of_session(&self.pool, session_key).await.unwrap_or_default() {
+            self.browser_gone(device).await;
+        }
+    }
+
+    /// Sign out a phone whose browser no longer belongs to its user. It is told its credential is no good (not that somebody signed it out), so
+    /// it signs in again for whoever is signed in there now.
+    async fn browser_gone(&self, device_id: i64) {
+        match devices::revoke_browser(&self.pool, device_id).await {
+            Ok(Some((device, user))) => {
+                self.drop_device(device, CODE_BAD_CREDENTIAL, "sign_in_again");
+                self.rooms.remove_device(device, user).await;
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("intercom: a phone could not be signed out: {}", e.text),
+        }
+    }
+
+    /// Tell the phones whether crew can come in from outside, when that changes. `None` hides it.
+    pub fn set_remote(&self, online: Option<bool>) {
+        let mut now = lock(&self.remote);
+        if *now == online {
+            return;
+        }
+        *now = online;
+        drop(now);
+        for conn in self.connected() {
+            self.send_to(conn.device_id, &json!({"type": "remote", "online": online}));
+        }
+    }
+
     /// A member's rights on a channel changed (or, with no user, the channel went).
     pub async fn member_changed(&self, user_id: Option<i64>, channel_id: i64) {
         tokio::join!(self.rooms.member_changed(user_id, channel_id), self.arbiter.member_changed(user_id, channel_id));
@@ -227,6 +263,9 @@ impl Presence {
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(devices::phone_config(&self.pool, conn.user_id).await.unwrap_or_default()),
             };
             self.send_to(conn.device_id, &json!({"type": "config", "production": label, "channels": channels}));
+            if let Some(hooks) = &conn.hooks {
+                hooks.changed(conn.phone());
+            }
         }
     }
 
@@ -308,22 +347,35 @@ impl Presence {
         ws.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await.ok();
     }
 
-    /// Serve one phone's socket until it ends. `ip` is the address it came from, for the bad-sign-in limit.
-    pub async fn serve(self: &Arc<Self>, ws: WebSocket, ip: &str) {
-        self.serve_with(ws, ip, None).await;
+    /// Serve one phone's socket until it ends. `ip` is the address it came from, for the bad-sign-in limit; `session` is the Relay sign-in of the
+    /// browser it came from, when it has one.
+    pub async fn serve(self: &Arc<Self>, ws: WebSocket, ip: &str, session: Option<(i64, String)>) {
+        self.serve_with(ws, ip, None, session).await;
     }
 
     /// The same socket for a phone that came in from outside: `hooks` say who may, and answer what only such a phone sends.
     pub async fn serve_remote(self: &Arc<Self>, ws: WebSocket, ip: &str, hooks: Arc<dyn PhoneHooks>) {
-        self.serve_with(ws, ip, Some(hooks)).await;
+        self.serve_with(ws, ip, Some(hooks), None).await;
     }
 
-    async fn serve_with(self: &Arc<Self>, mut ws: WebSocket, ip: &str, hooks: Option<Arc<dyn PhoneHooks>>) {
+    async fn serve_with(self: &Arc<Self>, mut ws: WebSocket, ip: &str, hooks: Option<Arc<dyn PhoneHooks>>, session: Option<(i64, String)>) {
         if self.too_many_bad(ip, false) {
             Self::close(&mut ws, CODE_RATE, "slow_down").await;
             return;
         }
         let Some(auth) = self.hello(&mut ws, ip, hooks.as_deref()).await else { return };
+        if let Some((user, key)) = session {
+            if user != auth.user_id {
+                // Somebody else's credential was left in this browser (#863): it is never theirs to use.
+                self.browser_gone(auth.device_id).await;
+                Self::close(&mut ws, CODE_BAD_CREDENTIAL, "sign_in_again").await;
+                return;
+            }
+            if devices::bind_session(&self.pool, auth.device_id, &key).await.is_err() {
+                Self::close(&mut ws, CODE_TRY_AGAIN, "try_again").await;
+                return;
+            }
+        }
         if let Some(old) = lock(&self.conns).get(&auth.device_id) {
             old.tx.send(Out::Close(CODE_REPLACED, "replaced")).ok();
         }
@@ -405,7 +457,15 @@ impl Presence {
         }
         if got.is_none() {
             self.too_many_bad(ip, true);
-            Self::close(ws, CODE_BAD_CREDENTIAL, "sign_in_again").await;
+            let chosen = match &data {
+                Some(data) => devices::signed_out_by_choice(&self.pool, &data["credential"]).await.unwrap_or(false),
+                None => false,
+            };
+            if chosen {
+                Self::close(ws, CODE_SIGNED_OUT, "signed_out").await;
+            } else {
+                Self::close(ws, CODE_BAD_CREDENTIAL, "sign_in_again").await;
+            }
         }
         got
     }
@@ -416,6 +476,9 @@ impl Presence {
         let activity: serde_json::Map<String, Value> = channels.iter().filter_map(|c| c["id"].as_i64()).map(|id| (id.to_string(), self.activity(id))).collect();
         let mut out = json!({"type": "welcome", "device": {"id": auth.device_id, "name": auth.name}, "org_id": 1, "production": label,
                              "user": {"id": auth.user_id, "name": auth.user_name}, "channels": channels, "rtc_path": "/intercom/rtc", "activity": activity});
+        if let Some(online) = *lock(&self.remote) {
+            out["remote"] = json!(online);
+        }
         if let Some(fresh) = &auth.fresh {
             out["credential"] = json!(fresh); // the phone replaces what it holds
         }
@@ -496,7 +559,7 @@ impl Presence {
                         got["type"] = json!("token");
                         reply(got);
                     }
-                    Err(refusal) => reply(json!({"type": "error", "for": "token", "text": refusal.0})),
+                    Err(refusal) => reply(json!({"type": "error", "for": "token", "channel": data["channel"], "text": refusal.0})),
                 }
             }
             "choice" => {
@@ -505,7 +568,15 @@ impl Presence {
                 let volume = data.get("volume").cloned().unwrap_or_else(|| json!(100));
                 match devices::set_choice(&self.pool, conn.user_id, channel, truthy(&data["talk_selected"]), truthy(&data["listen_selected"]), &volume).await {
                     // Talk selected or cleared: arm or disarm. LiveKit not being up is the watch loop's to settle.
-                    Ok(()) => drop(self.rooms.apply(conn.user_id, channel).await),
+                    Ok(()) => {
+                        // Every remote phone of this user follows the same choice.
+                        for other in self.connected().iter().filter(|c| c.user_id == conn.user_id) {
+                            if let Some(hooks) = &other.hooks {
+                                hooks.changed(other.phone());
+                            }
+                        }
+                        drop(self.rooms.apply(conn.user_id, channel).await);
+                    }
                     Err(e) => reply(json!({"type": "error", "for": "choice", "text": e.text})),
                 }
             }

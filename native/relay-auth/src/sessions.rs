@@ -69,6 +69,11 @@ impl Auth {
         Ok(row.as_ref().map(user_of))
     }
 
+    /// A name for the session behind a cookie that is safe to keep and compare: not the token, and no way back to it.
+    pub fn session_key(token: &str) -> String {
+        hash_token(token)
+    }
+
     pub async fn end_session(&self, token: &str) -> Result<()> {
         if valid_token(token) {
             sqlx::query("delete from sessions where token_hash = ?").bind(hash_token(token)).execute(&self.pool).await?;

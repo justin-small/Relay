@@ -218,6 +218,10 @@ impl Accounts {
             } else {
                 let _ = acc.auth.end_session(&token).await;
             }
+            // A module that gave this browser a sign-in of its own ends it too (#863).
+            if let Some(host) = acc.host.get() {
+                host.announce(relay_core::caps::SESSION_ENDED, &relay_auth::Auth::session_key(&token));
+            }
         }
         let mut resp = see_other("/admin");
         if let Ok(v) = HeaderValue::from_str(&format!("{ADMIN_COOKIE}=; Max-Age=0; Path=/; SameSite=lax; expires=Thu, 01 Jan 1970 00:00:00 GMT")) {

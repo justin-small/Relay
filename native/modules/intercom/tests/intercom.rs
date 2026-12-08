@@ -130,10 +130,10 @@ impl Rig {
 async fn the_tables_are_pythons_and_recorded_once() {
     let r = rig().await;
     let versions: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'intercom' order by version").fetch_all(&r.pool).await.unwrap();
-    assert_eq!(versions, ["0001_intercom", "0002_device_lookup", "0003_channel_version", "0004_watchdog", "0005_core_device"]);
+    assert_eq!(versions, ["0001_intercom", "0002_device_lookup", "0003_channel_version", "0004_watchdog", "0005_core_device", "0006_browser_session"]);
     store::migrate(&r.pool).await.expect("a second run changes nothing");
     let n: i64 = sqlx::query_scalar("select count(*) from schema_migrations where namespace = 'intercom'").fetch_one(&r.pool).await.unwrap();
-    assert_eq!(n, 5);
+    assert_eq!(n, 6);
 }
 
 #[tokio::test]

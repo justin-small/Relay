@@ -65,6 +65,10 @@ impl Authorizer for AccountsAuthorizer {
         })
     }
 
+    fn session<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async move { self.0.session(&request.headers, request.extensions.get::<Conn>().copied()).await })
+    }
+
     fn rename_user<'a>(&'a self, request: &'a Parts, user_id: i64, name: &'a str) -> BoxFuture<'a, Result<(), &'static str>> {
         Box::pin(async move { self.0.rename_user(request, user_id, name).await })
     }

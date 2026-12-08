@@ -21,6 +21,9 @@ pub const PLAN_CHANGED: &str = "plan.changed";
 /// Announced with the user's id when every sign-in of that user has ended (password changed, account turned off, "sign out everywhere"): a module that
 /// holds a stream open for them ends it (`users.signed_out_hooks`).
 pub const USER_SIGNED_OUT: &str = "users.signed_out";
+/// Announced with a browser session's key (`Authorizer::session`) when someone signs out of it: a module that gave that browser a sign-in of its own
+/// ends it (#863).
+pub const SESSION_ENDED: &str = "users.session_ended";
 /// Announced with a provider id when a team or position was added, renamed or went missing.
 pub const DIRECTORY_CHANGED: &str = "directory.changed";
 /// Announced when the service feeds a panel can pick change (a service type was followed or dropped): the panels' status is pushed again.

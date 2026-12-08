@@ -54,6 +54,9 @@ impl Authorizer for Accounts {
     fn caller<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<Caller>> {
         Box::pin(async move { caller_of(request) })
     }
+    fn session<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async move { Some((caller_of(request)?.id, request.headers.get("x-session")?.to_str().ok()?.to_owned())) })
+    }
     fn user_can<'a>(&'a self, _user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move { permission == "intercom.use" })
     }

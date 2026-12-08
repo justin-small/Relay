@@ -38,12 +38,13 @@ impl From<sqlx::Error> for Invalid {
 pub type Result<T> = std::result::Result<T, Invalid>;
 
 /// Intercom's own migrations, in order (`NNNN_name.sql`).
-pub const MIGRATIONS: [(&str, &str); 5] = [
+pub const MIGRATIONS: [(&str, &str); 6] = [
     ("0001_intercom", include_str!("../../../../app/modules/intercom/migrations/0001_intercom.sql")),
     ("0002_device_lookup", include_str!("../../../../app/modules/intercom/migrations/0002_device_lookup.sql")),
     ("0003_channel_version", include_str!("../../../../app/modules/intercom/migrations/0003_channel_version.sql")),
     ("0004_watchdog", include_str!("../../../../app/modules/intercom/migrations/0004_watchdog.sql")),
     ("0005_core_device", include_str!("../../../../app/modules/intercom/migrations/0005_core_device.sql")),
+    ("0006_browser_session", include_str!("../../../../app/modules/intercom/migrations/0006_browser_session.sql")),
 ];
 
 /// Make the tables, recording each migration under the namespace `intercom`.

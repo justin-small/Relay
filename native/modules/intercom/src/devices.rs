@@ -204,6 +204,40 @@ pub async fn revoke(pool: &SqlitePool, device_id: i64, user_id: Option<i64>, act
     Ok(Some((device_id, owner)))
 }
 
+/// Remember which browser session a phone is used from. A phone belongs to one session at a time.
+pub async fn bind_session(pool: &SqlitePool, device_id: i64, session_key: &str) -> Result<()> {
+    sqlx::query("update intercom_devices set session_key = ? where id = ? and revoked_at is null").bind(session_key).bind(device_id).execute(pool).await?;
+    Ok(())
+}
+
+/// Sign a phone out because its browser did, or somebody else signed in there: it may sign itself in again for whoever is there (#863).
+pub async fn revoke_browser(pool: &SqlitePool, device_id: i64) -> Result<Option<(i64, i64)>> {
+    let gone = revoke(pool, device_id, None, None).await?;
+    if gone.is_some() {
+        sqlx::query("update intercom_devices set revoked_by_browser = 1 where id = ?").bind(device_id).execute(pool).await?;
+    }
+    Ok(gone)
+}
+
+/// The phones bound to a browser session that is still signed in to the intercom.
+pub async fn of_session(pool: &SqlitePool, session_key: &str) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar("select id from intercom_devices where session_key = ? and revoked_at is null").bind(session_key).fetch_all(pool).await?)
+}
+
+/// Whether this credential belongs to a phone somebody chose to sign out (an admin, its user, a password change), not one that expired or whose
+/// browser signed out. Such a phone must not sign itself in again.
+pub async fn signed_out_by_choice(pool: &SqlitePool, credential: &Value) -> Result<bool> {
+    let Some(credential) = credential.as_str().filter(|c| (20..=200).contains(&c.chars().count())) else { return Ok(false) };
+    let found: i64 = sqlx::query_scalar(
+        "select count(*) from intercom_devices d where (d.credential_hash = ?1 or d.previous_hash = ?1) and d.revoked_at is not null and d.revoked_by_browser = 0 \
+         and not exists (select 1 from intercom_events e where e.device_id = d.id and e.kind = 'device_expired')",
+    )
+    .bind(hash(credential))
+    .fetch_one(pool)
+    .await?;
+    Ok(found > 0)
+}
+
 /// Sign every phone of a user out (`reason` goes in the log). Returns the device ids.
 pub async fn revoke_user(pool: &SqlitePool, user_id: i64, actor: Option<i64>, reason: &str) -> Result<Vec<i64>> {
     let mut tx = pool.begin().await?;

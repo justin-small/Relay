@@ -29,6 +29,7 @@ struct Hooks {
     refuse: Mutex<bool>,
     opened: Mutex<Vec<Phone>>,
     closed: Mutex<Vec<(Phone, &'static str)>>,
+    changed: Mutex<Vec<Phone>>,
 }
 
 impl PhoneHooks for Hooks {
@@ -44,6 +45,9 @@ impl PhoneHooks for Hooks {
     }
     fn closed(&self, phone: Phone, reason: &'static str) {
         self.closed.lock().unwrap().push((phone, reason));
+    }
+    fn changed(&self, phone: Phone) {
+        self.changed.lock().unwrap().push(phone);
     }
     fn handle<'a>(&'a self, _phone: Phone, data: &'a Value) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move { data["type"].as_str().filter(|t| t.starts_with("cf.")).map(|_| json!({"type": "cf.ack"})) })
@@ -123,16 +127,21 @@ async fn connect(site: &Site) -> Ws {
     ws
 }
 
-async fn closes(hooks: &Hooks, n: usize) -> Vec<(Phone, &'static str)> {
+/// What the hooks were told, once there are `n` of it.
+async fn at_least<T: Clone>(told: &Mutex<Vec<T>>, n: usize) -> Vec<T> {
     let end = tokio::time::Instant::now() + WAIT;
     loop {
-        let got = hooks.closed.lock().unwrap().clone();
+        let got = told.lock().unwrap().clone();
         if got.len() >= n {
             return got;
         }
-        assert!(tokio::time::Instant::now() < end, "never closed");
+        assert!(tokio::time::Instant::now() < end, "never told");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+async fn closes(hooks: &Hooks, n: usize) -> Vec<(Phone, &'static str)> {
+    at_least(&hooks.closed, n).await
 }
 
 #[tokio::test]
@@ -179,6 +188,17 @@ async fn hanging_up_through_the_seam_tells_the_phone_first_and_says_why() {
     assert_eq!(reply(&mut ws, "link").await["state"], "lost");
     assert_eq!(closed_with(&mut ws).await, 4503);
     assert_eq!(closes(&s.hooks, 1).await[0].1, "link_lost");
+}
+
+#[tokio::test]
+async fn the_hooks_hear_of_every_change_to_what_the_phone_may_use() {
+    let s = site().await;
+    let mut ws = connect(&s).await;
+    reply(&mut ws, "welcome").await;
+    say(&mut ws, json!({"type": "choice", "channel": 1, "talk_selected": false, "listen_selected": false, "volume": 40})).await;
+    assert_eq!(at_least(&s.hooks.changed, 1).await[0].user, 1);
+    s.rig.host.announce(relay_module_intercom::CONFIG_CHANGED, "1");
+    at_least(&s.hooks.changed, 2).await;
 }
 
 #[tokio::test]

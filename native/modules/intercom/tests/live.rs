@@ -13,6 +13,7 @@ use relay_core::Module;
 use relay_module_intercom::livekit::{identity, room_name};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -54,6 +55,16 @@ async fn site() -> Site {
 impl Site {
     async fn connect(&self) -> Ws {
         tokio_tungstenite::connect_async(format!("ws://{}/intercom/ws", self.addr)).await.expect("upgrade").0
+    }
+
+    /// A socket from a browser signed in to Relay as `user` in `session`, which has said hello with this credential.
+    async fn browser(&self, user: i64, session: &str, credential: &str) -> Ws {
+        let mut request = format!("ws://{}/intercom/ws", self.addr).into_client_request().expect("request");
+        request.headers_mut().insert("x-user", user.to_string().parse().unwrap());
+        request.headers_mut().insert("x-session", session.parse().unwrap());
+        let mut ws = tokio_tungstenite::connect_async(request).await.expect("upgrade").0;
+        say(&mut ws, json!({"type": "hello", "credential": credential})).await;
+        ws
     }
 
     /// A socket that has said hello with this credential and read its welcome.
@@ -212,7 +223,7 @@ async fn a_phone_is_given_a_token_for_its_channel_only_and_not_too_many() {
     assert_eq!((got["room"].clone(), got["expires_in"].clone()), (json!(s.room), json!(300)));
     assert_eq!(got["token"].as_str().unwrap().split('.').count(), 3);
     say(&mut ws, json!({"type": "token", "channel": s.main + 9})).await;
-    assert_eq!(until(&mut ws, "error").await.unwrap(), json!({"type": "error", "for": "token", "text": "You are not on that channel."}));
+    assert_eq!(until(&mut ws, "error").await.unwrap(), json!({"type": "error", "for": "token", "channel": s.main + 9, "text": "You are not on that channel."}));
     for _ in 0..28 {
         say(&mut ws, json!({"type": "token", "channel": s.main})).await;
     }
@@ -292,7 +303,42 @@ async fn signing_a_phone_out_hangs_up_on_it_and_takes_it_out_of_the_room() {
     eventually("out of the room", || s.fake.participant(&s.room, &identity(1, s.ada.0)).is_none()).await;
     let mut again = s.connect().await;
     say(&mut again, json!({"type": "hello", "credential": s.ada.1})).await;
-    assert_eq!(closed_with(&mut again).await, 4401, "its credential is dead");
+    assert_eq!(closed_with(&mut again).await, 4403, "dead, and the phone is told it was signed out so it does not sign itself in again");
+}
+
+#[tokio::test]
+async fn signing_out_of_relay_ends_the_phone_used_from_that_browser_and_only_that_one() {
+    let s = site().await;
+    let mut ada = s.browser(1, "ada-laptop", &s.ada.1).await;
+    until(&mut ada, "welcome").await.unwrap();
+    let mut ben = s.browser(2, "ben-phone", &s.ben.1).await;
+    until(&mut ben, "welcome").await.unwrap();
+    s.rig.host.announce(relay_core::caps::SESSION_ENDED, "ada-laptop");
+    assert_eq!(closed_with(&mut ada).await, 4401);
+    let mut again = s.connect().await;
+    say(&mut again, json!({"type": "hello", "credential": s.ada.1})).await;
+    assert_eq!(closed_with(&mut again).await, 4401, "no working credential, and the next person may sign in");
+    say(&mut ben, json!({"type": "ping"})).await;
+    assert!(until(&mut ben, "pong").await.is_ok());
+}
+
+#[tokio::test]
+async fn another_person_never_inherits_a_credential_left_in_the_browser() {
+    let s = site().await;
+    let mut ben = s.browser(2, "shared", &s.ada.1).await;
+    assert_eq!(closed_with(&mut ben).await, 4401);
+    let revoked: i64 = sqlx::query_scalar("select revoked_at is not null from intercom_devices where id = ?").bind(s.ada.0).fetch_one(&s.rig.pool).await.unwrap();
+    assert_eq!(revoked, 1);
+}
+
+#[tokio::test]
+async fn a_refused_token_names_its_channel_so_the_phone_can_ask_again() {
+    let s = site().await;
+    let (mut ws, _) = s.phone(&s.ada).await;
+    s.fake.set_broken(true);
+    say(&mut ws, json!({"type": "token", "channel": s.main})).await;
+    let refused = until(&mut ws, "error").await.unwrap();
+    assert_eq!((refused["for"].clone(), refused["channel"].clone()), (json!("token"), json!(s.main)));
 }
 
 #[tokio::test]

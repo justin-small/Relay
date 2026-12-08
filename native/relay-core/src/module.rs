@@ -245,6 +245,11 @@ impl Host {
         self.authorizer()?.caller(request).await
     }
 
+    /// The browser sign-in behind a request: the account's id and the session's key (`Authorizer::session`).
+    pub async fn session(&self, request: &axum::http::request::Parts) -> Option<(i64, String)> {
+        self.authorizer()?.session(request).await
+    }
+
     /// Change an account's display name as whoever made `request`.
     pub async fn rename_user(&self, request: &axum::http::request::Parts, user_id: i64, name: &str) -> Result<(), &'static str> {
         match self.authorizer() {
