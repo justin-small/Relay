@@ -136,7 +136,7 @@ impl Module for TallyArbiter {
     fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
-                c.service.start();
+                c.service.start().await;
             }
             Ok(())
         })

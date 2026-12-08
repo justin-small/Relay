@@ -146,7 +146,7 @@ impl Auth {
     pub async fn trust_device(&self, name: &str, actor: &User, user_agent: &str) -> Result<(String, TrustedDevice)> {
         let name = clean_name(name, Refusal::BadDeviceName)?;
         let token = random_token();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let core = signin_device(&mut tx, actor.id, &name, user_agent).await?;
         let id: i64 = sqlx::query_scalar(
             "insert into trusted_devices (name, token_hash, created_by, device_id) values (?, ?, ?, ?) returning id",
@@ -333,7 +333,7 @@ impl Auth {
         if keep == other {
             return Ok(Err(PhoneRefusal::MergeSelf));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut rows = Vec::new();
         for id in [keep, other] {
             rows.push(sqlx::query("select user_id, user_agent, last_seen from devices where id = ?").bind(id).fetch_optional(&mut *tx).await?);

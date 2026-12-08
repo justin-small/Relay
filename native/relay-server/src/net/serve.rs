@@ -133,6 +133,9 @@ struct Group {
     notes: Vec<String>,
 }
 
+/// A listener's key and the hosts it is to move to.
+type Move = (String, Vec<String>);
+
 pub struct Server {
     routes: Router,
     prefixes: Arc<RwLock<Prefixes>>,
@@ -257,61 +260,70 @@ impl Server {
     }
 
     /// Move each listener whose class now resolves to other addresses. Returns the keys of those moved.
+    ///
+    /// The listeners stay listed while it works. Cancelled part way, the next call opens what is still missing.
     pub async fn rebind(&self, net: &Net) -> Vec<String> {
-        // Taken out while it works, so no lock is held across an await; only the watch calls this.
-        let mut groups = match self.groups.lock() {
-            Ok(mut slot) => std::mem::take(&mut *slot),
-            Err(_) => return Vec::new(),
-        };
-        let mut moved = Vec::new();
-        for g in &mut groups {
-            if g.spec.traffic.is_none() {
-                continue;
-            }
-            let plan = g.spec.plan(net, g.port);
-            g.notes.clone_from(&plan.notes);
-            let have: Vec<String> = g.tasks.keys().cloned().collect();
-            if have.len() == plan.hosts.len() && plan.hosts.iter().all(|h| have.contains(h)) {
-                continue;
-            }
-            for host in have.iter().filter(|h| !plan.hosts.contains(h)) {
-                if let Some(task) = g.tasks.remove(host) {
-                    // Waited for, so the socket is really closed before the new one is opened.
-                    task.abort();
-                    let _ = task.await;
-                }
-            }
-            let missing: Vec<&String> = plan.hosts.iter().filter(|h| !g.tasks.contains_key(*h)).collect();
-            for host in missing {
-                match listen::bind(host, g.port) {
-                    Ok(sock) => match self.serve(&g.spec, sock, g.port) {
-                        Ok(task) => {
-                            g.tasks.insert(host.clone(), task);
-                        }
-                        Err(_) => g.notes.push(format!("The {} could not listen on {host}:{}.", g.spec.what, g.port)),
-                    },
-                    Err(e) => g.notes.push(format!(
-                        "The {} could not listen on {host}:{} ({}). Restart Relay if it does not recover.",
-                        g.spec.what,
-                        g.port,
-                        listen::why(&e)
-                    )),
-                }
-            }
-            if g.tasks.is_empty() {
-                if let Ok(sock) = listen::bind(LOOPBACK, g.port) {
-                    if let Ok(task) = self.serve(&g.spec, sock, g.port) {
-                        g.tasks.insert(LOOPBACK.to_owned(), task);
-                    }
-                }
-            }
-            tracing::info!(listener = %g.spec.what, hosts = %g.tasks.keys().cloned().collect::<Vec<_>>().join(", "), port = g.port, "listener moved");
-            moved.push(g.spec.key.clone());
+        let (moving, closing) = self.close_stale(net);
+        // Waited for, so a socket is really closed before the new one is opened.
+        for task in closing {
+            let _ = task.await;
         }
-        if let Ok(mut slot) = self.groups.lock() {
-            slot.append(&mut groups);
+        let Ok(mut groups) = self.groups.lock() else { return Vec::new() };
+        let mut moved = Vec::new();
+        for (key, hosts) in moving {
+            let Some(g) = groups.iter_mut().find(|g| g.spec.key == key) else { continue };
+            self.open_missing(g, &hosts);
+            tracing::info!(listener = %g.spec.what, hosts = %g.tasks.keys().cloned().collect::<Vec<_>>().join(", "), port = g.port, "listener moved");
+            moved.push(key);
         }
         moved
+    }
+
+    /// Stop the sockets no longer wanted. Returns each listener to move with its new hosts, and the stopping tasks.
+    fn close_stale(&self, net: &Net) -> (Vec<Move>, Vec<JoinHandle<()>>) {
+        let (mut moving, mut closing) = (Vec::new(), Vec::new());
+        let Ok(mut groups) = self.groups.lock() else { return (moving, closing) };
+        for g in groups.iter_mut().filter(|g| g.spec.traffic.is_some()) {
+            let plan = g.spec.plan(net, g.port);
+            g.notes.clone_from(&plan.notes);
+            if g.tasks.len() == plan.hosts.len() && plan.hosts.iter().all(|h| g.tasks.contains_key(h)) {
+                continue;
+            }
+            let stale: Vec<String> = g.tasks.keys().filter(|h| !plan.hosts.contains(h)).cloned().collect();
+            for task in stale.iter().filter_map(|h| g.tasks.remove(h)) {
+                task.abort();
+                closing.push(task);
+            }
+            moving.push((g.spec.key.clone(), plan.hosts));
+        }
+        (moving, closing)
+    }
+
+    fn open_missing(&self, g: &mut Group, hosts: &[String]) {
+        let missing: Vec<&String> = hosts.iter().filter(|h| !g.tasks.contains_key(*h)).collect();
+        for host in missing {
+            match listen::bind(host, g.port) {
+                Ok(sock) => match self.serve(&g.spec, sock, g.port) {
+                    Ok(task) => {
+                        g.tasks.insert(host.clone(), task);
+                    }
+                    Err(_) => g.notes.push(format!("The {} could not listen on {host}:{}.", g.spec.what, g.port)),
+                },
+                Err(e) => g.notes.push(format!(
+                    "The {} could not listen on {host}:{} ({}). Restart Relay if it does not recover.",
+                    g.spec.what,
+                    g.port,
+                    listen::why(&e)
+                )),
+            }
+        }
+        if g.tasks.is_empty() {
+            if let Ok(sock) = listen::bind(LOOPBACK, g.port) {
+                if let Ok(task) = self.serve(&g.spec, sock, g.port) {
+                    g.tasks.insert(LOOPBACK.to_owned(), task);
+                }
+            }
+        }
     }
 
     pub fn groups(&self) -> Vec<GroupInfo> {

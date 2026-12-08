@@ -13,6 +13,7 @@
 //! blackout, so a blackout is a button in the QLC+ project.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -181,6 +182,8 @@ pub struct QlcPlus {
     t: Timing,
     copy: Arc<Mutex<Copy>>,
     task: Mutex<Option<JoinHandle<()>>>,
+    /// Set by `close`: a call still running on a replaced backend must not start the held connection again.
+    closed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -189,7 +192,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl QlcPlus {
     pub fn new(p: Program, net: Net, t: Timing) -> Self {
-        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None) }
+        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None), closed: AtomicBool::new(false) }
     }
 
     /// A short connection; a failure anywhere in what runs on it is one sentence for the operator.
@@ -215,7 +218,7 @@ impl QlcPlus {
 
     fn start_live(&self) {
         let mut task = lock(&self.task);
-        if task.as_ref().is_some_and(|t| !t.is_finished()) {
+        if self.closed.load(Ordering::SeqCst) || task.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
         let (p, net, t, copy) = (self.p.clone(), self.net.clone(), self.t.clone(), Arc::clone(&self.copy));
@@ -358,7 +361,11 @@ impl Backend for QlcPlus {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let task = lock(&self.task).take();
+            let task = {
+                let mut task = lock(&self.task);
+                self.closed.store(true, Ordering::SeqCst);
+                task.take()
+            };
             lock(&self.copy).live = false;
             if let Some(t) = task {
                 t.abort();

@@ -579,6 +579,31 @@ async fn a_listener_moves_when_its_routes_address_changes_and_keeps_its_port() {
     server.close();
 }
 
+#[tokio::test]
+async fn a_move_cancelled_part_way_keeps_the_listener_and_the_next_one_finishes_it() {
+    install_provider();
+    let server = Server::new(routes());
+    let mut viewers = spec("viewers", false, Kind::Viewer, Some("viewers"));
+    viewers.configured = "0.0.0.0".to_owned();
+    server.open(viewers, &net()).expect("opens");
+    let ports = [port_with("name:lo-test", "127.0.0.1")];
+    let routed = Net { network: json!({"routes": {"viewers": "name:lo-test"}}), ports: ports.to_vec() };
+    {
+        let mut moving = std::pin::pin!(server.rebind(&routed));
+        // One poll takes it to the wait for the old socket to close; it is dropped there.
+        std::future::poll_fn(|cx| {
+            let _ = std::future::Future::poll(moving.as_mut(), cx);
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(server.groups().len(), 1, "listed while it moves");
+    }
+    assert_eq!(server.groups().len(), 1, "and after it is given up");
+    server.rebind(&routed).await;
+    assert_eq!(server.groups()[0].hosts, vec!["127.0.0.1".to_owned()]);
+    server.close();
+}
+
 fn port_with(id: &str, ip: &str) -> Port {
     port(id, "lo-test", ip, true)
 }

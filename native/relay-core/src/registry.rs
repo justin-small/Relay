@@ -56,6 +56,8 @@ pub struct Registry {
     config: Arc<Config>,
     host: Host,
     running: Mutex<BTreeSet<&'static str>>,
+    /// One lock per module, held while it starts or stops, so two switches of one module never overlap.
+    switching: BTreeMap<&'static str, tokio::sync::Mutex<()>>,
 }
 
 /// An id is 2 to 32 lowercase letters, digits and underscores, starting with a letter (Python's `_ID_RE`).
@@ -67,7 +69,7 @@ pub fn valid_id(id: &str) -> bool {
 impl Registry {
     pub fn new(config: Arc<Config>, host: Host) -> Self {
         host.default_store(&config);
-        Self { modules: Vec::new(), config, host, running: Mutex::default() }
+        Self { modules: Vec::new(), config, host, running: Mutex::default(), switching: BTreeMap::new() }
     }
 
     /// Add a module. Fails on a bad or repeated id, or a route prefix that is not a path.
@@ -86,6 +88,7 @@ impl Registry {
             self.host.add_secret(m.settings_key, field);
         }
         module.attach(&self.host);
+        self.switching.insert(m.id, tokio::sync::Mutex::default());
         self.modules.push(module);
         Ok(())
     }
@@ -151,9 +154,15 @@ impl Registry {
         })
     }
 
+    /// Wait for any start or stop of this module to finish, and hold off the next.
+    async fn switching(&self, id: &str) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        Some(self.switching.get(id)?.lock().await)
+    }
+
     /// Switch a module on or off now, and remember the choice in config.json.
     pub async fn set_enabled(&self, id: &str, on: bool) -> Result<(), AppError> {
         let module = self.find(id).ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let _held = self.switching(id).await;
         self.config.set_module_enabled(id, on)?;
         if on {
             self.start_one(module).await
@@ -189,6 +198,7 @@ impl Registry {
     /// Start every module that is on. One that fails to start is logged and left stopped; the rest still start.
     pub async fn start_enabled(&self) {
         for module in &self.modules {
+            let _held = self.switching(module.manifest().id).await;
             if self.enabled(module.manifest().id) {
                 if let Err(e) = self.start_one(module).await {
                     tracing::error!(module = module.manifest().id, "module did not start: {e}");
@@ -200,6 +210,7 @@ impl Registry {
     /// Stop every running module, in reverse order of registration, and detach them all.
     pub async fn stop_all(&self) {
         for module in self.modules.iter().rev() {
+            let _held = self.switching(module.manifest().id).await;
             self.stop_one(module).await;
             module.detach(&self.host);
             self.host.withdraw_all(module.manifest().id);

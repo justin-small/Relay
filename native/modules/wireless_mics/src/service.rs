@@ -59,11 +59,13 @@ struct State {
 pub struct Wireless {
     host: Host,
     state: Mutex<State>,
+    /// Held across a start, stop or restart, so one closes what it opened before the next opens.
+    life: tokio::sync::Mutex<()>,
 }
 
 impl Wireless {
     pub fn new(host: Host) -> Arc<Self> {
-        Arc::new(Self { host, state: Mutex::new(State::default()) })
+        Arc::new(Self { host, state: Mutex::new(State::default()), life: tokio::sync::Mutex::default() })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -75,7 +77,9 @@ impl Wireless {
     }
 
     // ------------------------------------------------------------------ run
-    pub fn start(&self) {
+    pub async fn start(&self) {
+        let _life = self.life.lock().await;
+        self.close().await;
         self.lock().running = true;
         self.open();
     }
@@ -100,11 +104,13 @@ impl Wireless {
     }
 
     pub async fn stop(&self) {
+        let _life = self.life.lock().await;
         self.lock().running = false;
         self.close().await;
     }
 
     pub async fn restart(&self) {
+        let _life = self.life.lock().await;
         self.close().await;
         if self.lock().running {
             self.open();

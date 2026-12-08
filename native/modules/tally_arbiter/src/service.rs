@@ -18,11 +18,13 @@ pub struct Service {
     timing: Timing,
     listener: Mutex<Option<Arc<Listener>>>,
     running: Mutex<bool>,
+    /// Held across a start, stop or restart, so one closes what it opened before the next opens.
+    life: tokio::sync::Mutex<()>,
 }
 
 impl Service {
     pub fn new(host: Host, timing: Timing) -> Arc<Self> {
-        Arc::new(Self { host, timing, listener: Mutex::new(None), running: Mutex::new(false) })
+        Arc::new(Self { host, timing, listener: Mutex::new(None), running: Mutex::new(false), life: tokio::sync::Mutex::default() })
     }
 
     pub fn settings(&self) -> Value {
@@ -48,7 +50,9 @@ impl Service {
         }
     }
 
-    pub fn start(self: &Arc<Self>) {
+    pub async fn start(self: &Arc<Self>) {
+        let _life = self.life.lock().await;
+        self.close().await;
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.open();
     }
@@ -80,6 +84,7 @@ impl Service {
     }
 
     pub async fn stop(&self) {
+        let _life = self.life.lock().await;
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = false;
         self.close().await;
         self.clear();
@@ -87,6 +92,7 @@ impl Service {
 
     /// Connect again to what the settings say now.
     pub async fn restart(self: &Arc<Self>) {
+        let _life = self.life.lock().await;
         self.close().await;
         self.clear();
         self.open();

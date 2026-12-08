@@ -41,7 +41,11 @@ async fn switch(State((acc, registry)): Ctx, Path(mid): Path<String>, conn: Peer
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "enabled must be true or false"}))).into_response();
     };
     // The switch is saved before the module starts, so one that will not start is on and shows why in its health.
-    if let Err(e) = registry.set_enabled(&mid, on).await {
+    // A task of its own: a browser that goes away must not leave the module half started or stopped.
+    let (owner, id) = (Arc::clone(&registry), mid.clone());
+    let switched = tokio::spawn(async move { owner.set_enabled(&id, on).await }).await;
+    let Ok(switched) = switched else { return detail(500, "The module could not be switched.") };
+    if let Err(e) = switched {
         tracing::error!(module = mid, "module did not switch: {e}");
         if registry.enabled(&mid) != on {
             return detail(500, "The settings could not be saved.");

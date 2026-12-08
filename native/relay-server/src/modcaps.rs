@@ -100,16 +100,17 @@ impl DirectoryStore {
                 }
             }
         }
+        // Immediate: what is read here decides what is written, so no other writer may come between.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let old: BTreeMap<String, (String, bool)> = sqlx::query("select ref, name, missing_at from directory_items where provider = ?")
             .bind(provider)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?
             .iter()
             .map(|r| (r.get::<String, _>("ref"), (r.get::<String, _>("name"), r.get::<Option<String>, _>("missing_at").is_some())))
             .collect();
         let now = relay_auth::now();
         let mut changed = false;
-        let mut tx = self.pool.begin().await?;
         for (reference, (kind, parent, name)) in &seen {
             let parent_arg = (!parent.is_empty()).then_some(parent.as_str());
             match old.get(reference) {

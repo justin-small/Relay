@@ -120,7 +120,7 @@ impl Module for WirelessMics {
             // A position was renamed in Planning Center: bring the saved names up to date. Registered here, not in `attach`, because `stop` withdraws it.
             let service = Arc::clone(&c.service);
             host.listen(MANIFEST.id, DIRECTORY_CHANGED, Arc::new(move |_: &str| service.refresh_saved()));
-            c.service.start();
+            c.service.start().await;
             Ok(())
         })
     }

@@ -67,6 +67,29 @@ async fn make(auth: &Auth, username: &str, role: &str) -> User {
     auth.create_user(NewUser { username, name: username, role, password: &secret("good"), temporary: false }, None).await.unwrap()
 }
 
+#[tokio::test]
+async fn account_changes_made_at_once_wait_their_turn_instead_of_failing_busy() {
+    let dir = Dir::new("busy");
+    let auth = std::sync::Arc::new(open(&dir).await);
+    let mut ids = Vec::new();
+    for n in 0..8 {
+        ids.push(make(&auth, &format!("person{n}"), "viewer").await.id);
+    }
+    let mut at_once = tokio::task::JoinSet::new();
+    for round in 0..10 {
+        for &id in &ids {
+            let auth = std::sync::Arc::clone(&auth);
+            at_once.spawn(async move {
+                let name = format!("Name {round}");
+                auth.update_user(id, UserChanges { name: Some(&name), ..Default::default() }, None).await.map(drop)
+            });
+        }
+    }
+    while let Some(done) = at_once.join_next().await {
+        done.unwrap().unwrap();
+    }
+}
+
 fn tmp_copy(from: &Path, dir: &Dir) -> PathBuf {
     let to = dir.db();
     std::fs::copy(from, &to).unwrap();

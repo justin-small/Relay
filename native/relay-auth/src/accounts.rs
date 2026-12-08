@@ -159,7 +159,8 @@ impl Auth {
         if let Some(r) = changes.role {
             check_role(r)?;
         }
-        let mut tx = self.pool.begin().await?;
+        // Immediate wherever a transaction reads before it writes: a deferred one fails at once with "busy" when another writes between.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let cur = target(&mut tx, id, actor).await?;
         if let Some(a) = actor {
             if changes.role.is_some_and(|r| rank(r) > rank(&a.role)) {
@@ -198,7 +199,7 @@ impl Auth {
     }
 
     pub async fn delete_user(&self, id: i64, actor: Option<&User>) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let cur = target(&mut tx, id, actor).await?;
         if actor.is_some_and(|a| a.id == cur.id) {
             return Err(Refusal::SelfAction.into());
@@ -217,9 +218,9 @@ impl Auth {
     pub async fn set_password(&self, id: i64, new: &str, temporary: bool, actor: Option<&User>) -> Result<()> {
         check_password(new)?;
         let pw = self.hash(new).await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let cur = target(&mut tx, id, actor).await?;
-        let t = i64::from(temporary);
+        let t =i64::from(temporary);
         sqlx::query(
             "update users set password_hash = ?, must_change_password = ?, updated_at = ?,\
              pin_hash = case when ? then null else pin_hash end,\

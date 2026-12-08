@@ -18,6 +18,7 @@
 //! re-reads the list every few seconds, reconnecting with a growing wait; `state()` and `levels()` answer from that copy, or read once when it is down.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use relay_core::future::BoxFuture;
@@ -386,6 +387,8 @@ pub struct TheLightingController {
     t: Timing,
     copy: Arc<Mutex<Copy>>,
     task: Mutex<Option<JoinHandle<()>>>,
+    /// Set by `close`: a call still running on a replaced backend must not start the held connection again.
+    closed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -402,7 +405,7 @@ fn login_error(f: Fail, route_msg: Option<&str>) -> BackendError {
 
 impl TheLightingController {
     pub fn new(p: Program, net: Net, t: Timing) -> Self {
-        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None) }
+        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None), closed: AtomicBool::new(false) }
     }
 
     async fn open(&self) -> Result<Link, BackendError> {
@@ -453,7 +456,7 @@ impl TheLightingController {
 
     fn start_live(&self) {
         let mut task = lock(&self.task);
-        if task.as_ref().is_some_and(|t| !t.is_finished()) {
+        if self.closed.load(Ordering::SeqCst) || task.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
         let (p, net, t, copy) = (self.p.clone(), self.net.clone(), self.t.clone(), Arc::clone(&self.copy));
@@ -613,7 +616,11 @@ impl Backend for TheLightingController {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let task = lock(&self.task).take();
+            let task = {
+                let mut task = lock(&self.task);
+                self.closed.store(true, Ordering::SeqCst);
+                task.take()
+            };
             lock(&self.copy).live = false;
             if let Some(t) = task {
                 t.abort();
