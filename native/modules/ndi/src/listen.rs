@@ -7,12 +7,13 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
 use crate::pool::{Lease, Pool};
+use crate::sync::Mutex;
 
 /// Open listening streams at once: each is a stream of PCM to a browser.
 pub const MAX_LISTENERS: usize = 4;

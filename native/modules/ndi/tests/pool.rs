@@ -123,12 +123,14 @@ async fn a_browser_gets_frames_newer_than_the_one_it_has() {
     let feed = v.open("A").expect("feed");
     assert!(feed.next(0, Duration::from_millis(50)).await.is_none(), "nothing arrives from a source that sends nothing");
     feed.publish(vec![1, 2, 3]);
-    let (seq, jpeg) = feed.next(0, Duration::from_secs(1)).await.expect("a frame");
-    assert_eq!((seq, jpeg.as_ref()), (1, [1u8, 2, 3].as_slice()));
+    let (seq, framed) = feed.next(0, Duration::from_secs(1)).await.expect("a frame");
+    assert_eq!((seq, &framed), (1, &part(&[1, 2, 3])));
+    let again = feed.next(0, Duration::from_secs(1)).await.expect("a frame");
+    assert_eq!(again.1.as_ptr(), framed.as_ptr(), "every browser shares one framed copy");
     let waiting = { let f = Arc::clone(&feed); tokio::spawn(async move { f.next(seq, Duration::from_secs(2)).await }) };
     tokio::time::sleep(Duration::from_millis(50)).await; // allow-sleep: lets the waiter start before the frame is published
     feed.publish(vec![9]);
-    assert_eq!(waiting.await.expect("task").map(|(s, b)| (s, b.to_vec())), Some((2, vec![9])));
+    assert_eq!(waiting.await.expect("task"), Some((2, part(&[9]))));
     assert!(feed.next(2, Duration::from_millis(50)).await.is_none(), "the same frame is not sent twice");
 }
 
@@ -148,8 +150,9 @@ async fn a_picture_nobody_is_waiting_for_is_not_encoded() {
         feed.on_frame(&frame, limits);
         tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: polls until the waiter has subscribed
     }
-    let (seq, jpeg) = waiting.await.expect("task").expect("a frame");
-    assert_eq!((seq, &jpeg[..2]), (1, [0xFF, 0xD8].as_slice()));
+    let (seq, framed) = waiting.await.expect("task").expect("a frame");
+    assert_eq!(seq, 1);
+    assert!(framed.windows(2).any(|w| w == [0xFF, 0xD8]), "the part holds a JPEG");
 }
 
 #[test]

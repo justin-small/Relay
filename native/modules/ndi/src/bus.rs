@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use crate::outputs::{AudioOut, Maker};
 use crate::pool::OnAudio;
 use crate::settings::squeeze;
+use crate::sync::Mutex;
 
 pub const ID: &str = "ndi";
 pub const MAX_CHANNELS: usize = 32;
@@ -59,6 +60,10 @@ struct Flow {
     blocks: AtomicU64,
     last: Mutex<Option<Instant>>,
     first: (Mutex<bool>, Condvar),
+    /// Set with `first`, so only the first chunk wakes the opener.
+    heard: AtomicBool,
+    /// The interleaved chunk, reused.
+    block: Mutex<Vec<f32>>,
 }
 
 struct Intake {
@@ -85,15 +90,15 @@ impl Intake {
 
 /// One chunk of sound (planar) as interleaved blocks of the channel count the first chunk set: a chunk with more channels loses the extra, one
 /// with fewer leaves the rest silent.
-fn interleave(a: &Audio, channels: usize) -> Vec<f32> {
+fn interleave(a: &Audio, channels: usize, out: &mut Vec<f32>) {
     let n = a.samples;
-    let mut out = vec![0.0f32; n * channels];
+    out.clear();
+    out.resize(n * channels, 0.0);
     for c in 0..channels.min(a.channels) {
         for (i, s) in a.data[c * n..(c + 1) * n].iter().enumerate() {
             out[i * channels + c] = *s;
         }
     }
-    out
 }
 
 // ------------------------------------------------------------------------------------------------- outputs
@@ -222,15 +227,19 @@ impl Driver {
                 f2.rate.store(if a.rate == 0 { RATE } else { a.rate }, Ordering::SeqCst);
             }
             let channels = f2.channels.load(Ordering::SeqCst);
-            let block = interleave(a, channels);
             if let Ok(mut l) = f2.last.lock() {
                 *l = Some(Instant::now());
             }
             f2.blocks.fetch_add(1, Ordering::SeqCst);
-            bus.push(&id, &block, channels, f2.rate.load(Ordering::SeqCst));
-            if let Ok(mut first) = f2.first.0.lock() {
-                *first = true;
-                f2.first.1.notify_all();
+            if let Ok(mut block) = f2.block.lock() {
+                interleave(a, channels, &mut block);
+                bus.push(&id, &block, channels, f2.rate.load(Ordering::SeqCst));
+            }
+            if !f2.heard.swap(true, Ordering::SeqCst) {
+                if let Ok(mut first) = f2.first.0.lock() {
+                    *first = true;
+                    f2.first.1.notify_all();
+                }
             }
         });
         let Some(guard) = (self.listen)(&device, deliver) else {

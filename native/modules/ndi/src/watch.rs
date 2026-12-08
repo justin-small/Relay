@@ -6,12 +6,11 @@
 //! "NDI" (if they made one) through core's alert buttons; the button stops when the last problem clears.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-
 use relay_ndi::watch::{Event, Kind, Watcher};
 use serde_json::{json, Value};
 
 use crate::pool::Lease;
+use crate::sync::Mutex;
 
 /// What the watch needs from the service.
 pub trait Ctx {

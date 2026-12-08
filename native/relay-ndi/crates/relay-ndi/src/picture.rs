@@ -204,16 +204,22 @@ fn spans(src: usize, dst: usize) -> Spans {
     out
 }
 
+/// A packed RGB picture as a JPEG. None when `rgb` is not `width` by `height` or the encode fails.
+pub fn jpeg_rgb(rgb: &[u8], width: usize, height: usize, quality: u8) -> Option<Vec<u8>> {
+    if rgb.len() != width.checked_mul(height)?.checked_mul(3)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rgb.len() / 8);
+    let enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
+    enc.encode(rgb, u16::try_from(width).ok()?, u16::try_from(height).ok()?, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(out)
+}
+
 /// The frame as a JPEG no wider than `max_width`. None for a pixel format not handled or a failed encode.
 pub fn jpeg(data: &[u8], width: usize, height: usize, fourcc: &str, max_width: usize, quality: u8) -> Option<Vec<u8>> {
     SCRATCH.with_borrow_mut(|s| {
         let mut rgb = std::mem::take(&mut s.rgb);
-        let out = render(data, width, height, fourcc, max_width, s, &mut rgb).and_then(|(w, h)| {
-            let mut out = Vec::with_capacity(rgb.len() / 8);
-            let enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
-            enc.encode(&rgb, u16::try_from(w).ok()?, u16::try_from(h).ok()?, jpeg_encoder::ColorType::Rgb).ok()?;
-            Some(out)
-        });
+        let out = render(data, width, height, fourcc, max_width, s, &mut rgb).and_then(|(w, h)| jpeg_rgb(&rgb, w, h, quality));
         s.rgb = rgb;
         out
     })

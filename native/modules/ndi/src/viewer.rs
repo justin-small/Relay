@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -15,6 +15,7 @@ use relay_ndi::recv::Video;
 use tokio::sync::watch;
 
 use crate::pool::{Lease, Pool};
+use crate::sync::Mutex;
 
 pub const BOUNDARY: &str = "relayndiframe";
 /// A viewer waits this long for a frame before the stream gives up and the browser retries.
@@ -38,7 +39,7 @@ impl Limits {
     }
 }
 
-/// The newest JPEG and its sequence number (0 before the first).
+/// The newest JPEG, framed as a multipart part, and its sequence number (0 before the first).
 type Latest = (u64, Bytes);
 
 pub struct Feed {
@@ -98,12 +99,18 @@ impl Feed {
         }
     }
 
-    /// Set the newest picture and wake every browser waiting for one (any thread).
+    /// Set the newest picture and wake every browser waiting for one (any thread). Framed here, once, and shared by every browser.
     pub fn publish(&self, jpeg: Vec<u8>) {
+        let framed = part(&jpeg);
         self.tx.send_modify(|(seq, bytes)| {
             *seq += 1;
-            *bytes = Bytes::from(jpeg);
+            *bytes = framed;
         });
+    }
+
+    /// Whether a browser is waiting for a picture now.
+    pub(crate) fn watched(&self) -> bool {
+        self.tx.receiver_count() > 0
     }
 
     pub(crate) fn add_viewer(&self) {
@@ -123,7 +130,7 @@ impl Feed {
         self.failed.load(Ordering::SeqCst)
     }
 
-    /// (sequence, JPEG) of a frame newer than `after`, waiting for one; `None` when none came within `timeout`.
+    /// (sequence, multipart part) of a frame newer than `after`, waiting for one; `None` when none came within `timeout`.
     pub async fn next(&self, after: u64, timeout: Duration) -> Option<(u64, Bytes)> {
         let mut rx = self.tx.subscribe();
         let deadline = tokio::time::Instant::now() + timeout;
@@ -141,7 +148,7 @@ impl Feed {
 
 /// Something a browser watches as a stream of JPEG frames: one source, or a composed multiview.
 pub trait Frames: Send + Sync + 'static {
-    /// (sequence, JPEG) of a frame newer than `after`, waiting up to `timeout` for one.
+    /// (sequence, multipart part) of a frame newer than `after`, waiting up to `timeout` for one.
     fn next(&self, after: u64, timeout: Duration) -> impl std::future::Future<Output = Option<(u64, Bytes)>> + Send;
 }
 

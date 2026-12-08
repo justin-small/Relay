@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use relay_core::Net;
 use serde_json::{json, Map, Value};
 
@@ -22,16 +23,16 @@ pub fn why_not(error: &str) -> String {
 /// Does each Host answer on its port? `{machine id: {"reachable", "error"}}`. A Join machine has nothing to connect to from here, so it is not
 /// checked.
 pub async fn check(net: &Net, machines: &[Value]) -> Value {
-    let mut out = Map::new();
-    for m in machines.iter().filter(|m| m["role"] == "host") {
+    // At once: each Host that does not answer costs the whole timeout.
+    let checks = machines.iter().filter(|m| m["role"] == "host").map(|m| async move {
         let (addr, port) = (m["address"].as_str().unwrap_or(""), m["port"].as_u64().unwrap_or(0) as u16);
         let (ok, err) = match net.connect_tcp(TRAFFIC, addr, port, Duration::from_millis(1500)).await {
             Ok(_) => (true, String::new()),
             Err(e) => (false, why_not(&e.to_string())),
         };
-        out.insert(m["id"].as_str().unwrap_or("").to_owned(), json!({"reachable": ok, "error": err}));
-    }
-    Value::Object(out)
+        (m["id"].as_str().unwrap_or("").to_owned(), json!({"reachable": ok, "error": err}))
+    });
+    Value::Object(join_all(checks).await.into_iter().collect::<Map<_, _>>())
 }
 
 /// The name of the Bridge machine a source's address belongs to, or "".

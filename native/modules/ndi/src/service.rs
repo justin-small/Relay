@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use relay_core::lanes::{LanesCap, LANES};
@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::discovery::{self, Found};
 use crate::settings::{self, split_server, squeeze};
+use crate::sync::Mutex;
 use crate::analysis::{self, Analyzer};
 use crate::pool::{Changes, Lease, Pool, LOW};
 use crate::bus::{Driver, Guard};
@@ -56,6 +57,8 @@ pub struct Service {
     host: Host,
     net: Net,
     settings: Arc<Mutex<Value>>,
+    /// The viewer limits of `settings`, kept apart because every frame reads them.
+    limits: Arc<Mutex<Limits>>,
     seen: Mutex<BTreeMap<String, Seen>>,
     servers: Mutex<Vec<Value>>,
     bridge_status: Mutex<Value>,
@@ -107,10 +110,12 @@ impl Service {
         let analysis = Arc::new(Analyzer::new(relay_core::paths::state_dir().join("ndi").join("analysis")));
         let pool = pool.unwrap_or_else(|| Pool::new(Arc::clone(&changes), Some(Arc::clone(&analysis))));
         let clean = settings::clean_settings(&settings);
+        let first = Limits::from_settings(&clean);
+        let kept_limits = Arc::new(Mutex::new(first));
         let shared = Arc::new(Mutex::new(clean));
         let limits: Arc<dyn Fn() -> Limits + Send + Sync> = Arc::new({
-            let shared = Arc::clone(&shared);
-            move || Limits::from_settings(&shared.lock().map_or_default(|s| s.clone()))
+            let kept = Arc::clone(&kept_limits);
+            move || kept.lock().map_or(first, |l| *l)
         });
         let viewers = Viewers::new(Arc::clone(&pool), Arc::clone(&limits));
         let multiviews = Multiviews::new(Env {
@@ -179,6 +184,7 @@ impl Service {
             net: host.net().clone(),
             host,
             settings: shared,
+            limits: kept_limits,
             changes,
             pool,
             analysis,
@@ -447,6 +453,9 @@ impl Service {
         let clean = settings::clean_settings(&cur);
         if let Ok(mut s) = self.settings.lock() {
             *s = clean.clone();
+            if let Ok(mut l) = self.limits.lock() {
+                *l = Limits::from_settings(&clean);
+            }
         }
         if self.host.save_settings("ndi", &clean).is_err() {
             tracing::warn!("the NDI settings could not be saved");
@@ -768,17 +777,17 @@ impl Service {
 
     /// Is each discovery server answering on its TCP port?
     async fn check_servers(&self, servers: &[String]) -> Vec<Value> {
-        let mut out = Vec::new();
-        for sv in servers {
+        // At once: each server that does not answer costs the whole timeout.
+        futures_util::future::join_all(servers.iter().map(|sv| async move {
             let (host, port) = split_server(sv);
             let (ok, err) = match &self.net.connect_tcp(discovery::TRAFFIC, &host, port, std::time::Duration::from_millis(1500)).await {
                 Ok(_) => (true, String::new()),
                 Err(e) if e.to_string().len() < 160 && e.to_string() != "timed out" => (false, e.to_string()),
                 Err(_) => (false, "Nothing answered on that address.".to_owned()),
             };
-            out.push(json!({"server": sv, "reachable": ok, "error": err}));
-        }
-        out
+            json!({"server": sv, "reachable": ok, "error": err})
+        }))
+        .await
     }
 
     fn merge(&self, found: Vec<Found>) {

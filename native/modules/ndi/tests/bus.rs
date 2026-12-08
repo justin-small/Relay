@@ -84,7 +84,7 @@ fn chunk(ch: usize, n: usize) -> Audio {
             data.push((c + 1) as f32 + if i == 0 { 0.5 } else { 0.0 });
         }
     }
-    Audio { rate: 44100, channels: ch, samples: n, data, peak_db: -6.0, levels: vec![], timecode: i64::MAX, timestamp: 0 }
+    Audio { rate: 44100, channels: ch, samples: n, data: data.into(), peak_db: -6.0, levels: vec![].into(), timecode: i64::MAX, timestamp: 0 }
 }
 
 fn deliver(s: &Sources, source: &str, a: &Audio) {

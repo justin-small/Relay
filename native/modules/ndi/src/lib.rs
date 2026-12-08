@@ -24,10 +24,13 @@ pub mod pool;
 pub mod router;
 pub mod service;
 pub mod settings;
+pub mod sync;
 
 mod routes;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+
+use crate::sync::Mutex;
 
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};

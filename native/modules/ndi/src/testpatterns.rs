@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +19,7 @@ use crate::font;
 use crate::multiview::Clock;
 use crate::outputs::{Maker, Sink};
 use crate::router::ndi_name;
+use crate::sync::Mutex;
 
 pub const MAX_IMAGE: usize = 5 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 5000 * 5000;

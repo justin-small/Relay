@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::pool::LOW;
-use crate::viewer::{part, BOUNDARY, IDLE_WAIT};
+use crate::viewer::{BOUNDARY, IDLE_WAIT};
 
 use crate::{Service, Slot};
 
@@ -92,9 +92,15 @@ fn mjpeg<F: crate::viewer::Frames>(feed: Arc<F>, close: impl FnOnce() + Send + '
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::convert::Infallible>>(2);
     tokio::spawn(async move {
         let mut seq = 0;
-        while let Some((n, jpeg)) = feed.next(seq, IDLE_WAIT).await {
+        loop {
+            // A quiet source must not keep a browser that has left until `IDLE_WAIT`.
+            let next = tokio::select! {
+                () = tx.closed() => None,
+                next = feed.next(seq, IDLE_WAIT) => next,
+            };
+            let Some((n, part)) = next else { break };
             seq = n;
-            if tx.send(Ok(part(&jpeg))).await.is_err() {
+            if tx.send(Ok(part)).await.is_err() {
                 break;
             }
         }
@@ -105,6 +111,22 @@ fn mjpeg<F: crate::viewer::Frames>(feed: Arc<F>, close: impl FnOnce() + Send + '
         Body::from_stream(ReceiverStream::new(rx)),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_browser_that_leaves_a_quiet_source_is_closed_at_once() {
+        let (closed, was_closed) = tokio::sync::oneshot::channel();
+        let response = super::mjpeg(crate::viewer::Feed::new("quiet"), move || {
+            let _ = closed.send(());
+        });
+        drop(response);
+        // Well inside `IDLE_WAIT`, which is all that used to end it.
+        assert!(tokio::time::timeout(Duration::from_secs(2), was_closed).await.is_ok_and(|r| r.is_ok()));
+    }
 }
 
 /// A multiview composed once however many browsers watch it, as MJPEG.
@@ -614,6 +636,15 @@ async fn multiview_page(State((host, slot)): State<Ctx>, Path(mid): Path<String>
     pages.0.render("ndi/multiview.html", &json!({"data": {"id": mv["id"], "title": mv["name"]}}), 200)
 }
 
+/// One of the few places to listen, given back when dropped.
+struct ListenerSlot(Arc<Service>);
+
+impl Drop for ListenerSlot {
+    fn drop(&mut self) {
+        self.0.give_listener();
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct ListenQuery {
     #[serde(default)]
@@ -631,6 +662,8 @@ async fn listen(State(slot): State<Slot>, Path(source): Path<String>, Query(q): 
     if !s.take_listener() {
         return error(StatusCode::SERVICE_UNAVAILABLE, &format!("At most {} people can listen at once. Try again later.", crate::listen::MAX_LISTENERS));
     }
+    // Given back however this ends, including a browser that leaves while the first sound is awaited.
+    let slot_held = ListenerSlot(Arc::clone(&s));
     let (s3, name) = (Arc::clone(&s), source.clone());
     let stream = tokio::task::spawn_blocking(move || s3.open_listen_stream(&name, pick)).await.ok().flatten();
     let first = match &stream {
@@ -638,23 +671,23 @@ async fn listen(State(slot): State<Slot>, Path(source): Path<String>, Query(q): 
         None => None,
     };
     let (Some(stream), Some(first)) = (stream, first) else {
-        s.give_listener();
         return error(StatusCode::NOT_FOUND, "That source is not sending any sound.");
     };
     let (rate, channels) = (first.0, first.1);
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::convert::Infallible>>(4);
-    let s2 = Arc::clone(&s);
     tokio::spawn(async move {
+        let _slot_held = slot_held;
         let mut next = Some(first);
         while let Some((_, _, data)) = next.take() {
             if tx.send(Ok(Bytes::from(data))).await.is_err() {
                 break;
             }
-            next = stream.next(crate::listen::IDLE_WAIT).await;
+            next = tokio::select! {
+                () = tx.closed() => None,
+                next = stream.next(crate::listen::IDLE_WAIT) => next,
+            };
         }
-        let st = Arc::clone(&stream);
-        drop(tokio::task::spawn_blocking(move || st.close()));
-        s2.give_listener();
+        drop(tokio::task::spawn_blocking(move || stream.close()));
     });
     (
         [

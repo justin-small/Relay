@@ -8,7 +8,7 @@
 //! carries the rate it achieved.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use relay_core::languages;
@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::render::Bgra;
 use crate::router::ndi_name;
+use crate::sync::Mutex;
 
 pub const MAX_ON: usize = 8;
 pub const SIZES: [(&str, usize, usize); 2] = [("1280x720", 1280, 720), ("1920x1080", 1920, 1080)];

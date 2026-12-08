@@ -58,7 +58,7 @@ async fn a_sent_picture_comes_out_as_a_jpeg() {
     viewers.close(&feed);
     let _ = feeder.join();
     let (_, jpeg) = got.expect("a JPEG within 8 seconds");
-    assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "a JPEG starts with its marker");
+    assert!(jpeg.windows(4).any(|w| w == [b'\n', 0xFF, 0xD8, 0xFF]), "a JPEG follows the part's headers");
     assert!(pool.info(&found.name).is_none_or(|i| i.width == 320 && i.height == 180));
 }
 
