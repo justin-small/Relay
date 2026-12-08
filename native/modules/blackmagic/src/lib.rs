@@ -30,7 +30,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{GearFeed, GearRename, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX};
+use relay_core::caps::{GearFeed, GearRename, TraceSource, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX, TRACE_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -183,6 +183,13 @@ impl Module for Blackmagic {
             // Offered only while on, and taken back by `stop`: the devices for the network map, and the connectors and video channels of each connected one.
             let service = Arc::clone(&c.service);
             host.provide(MANIFEST.id, GEAR_BLACKMAGIC, Arc::new(GearFeed(Box::new(move || Some(service.gear_list())))));
+            // The signal path crosses from a connector to the signal on it, which only this module can say.
+            let signal = Arc::clone(&c.service);
+            let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
+                let hops = signal.trace_hops();
+                Box::pin(async move { hops })
+            });
+            host.provide(MANIFEST.id, &format!("{TRACE_PREFIX}{}", MANIFEST.id), Arc::new(TraceSource { permission: "blackmagic.view", hops }));
             // A rename on the Network page goes to the Videohub's own labels.
             let (can, rename) = (Arc::clone(&c.service), Arc::clone(&c.service));
             host.provide(

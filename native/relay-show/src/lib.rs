@@ -23,6 +23,7 @@ pub mod screens;
 pub mod tally;
 pub mod text;
 pub mod timewin;
+pub mod trace;
 
 use std::sync::Arc;
 

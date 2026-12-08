@@ -293,6 +293,8 @@ impl App {
                         }
                     },
                 };
+                // Taken here: the audio API is moved into the captions routes below.
+                let routing = audio_api.as_ref().map(|a| Arc::clone(&a.routing));
                 if let Some(channels) = &channels {
                     let list = crate::modcaps::ChannelList::new(Arc::clone(channels));
                     host.provide("core", relay_core::caps::CHANNELS, Arc::new(relay_core::caps::ChannelsCap(std::sync::Arc::clone(&list) as _)));
@@ -399,6 +401,7 @@ impl App {
                                 places: relay_show::screens::Screens::new(core_pool),
                                 settings: Arc::new(relay_config::Settings::new(&opts.config_path)),
                                 channels,
+                                routing,
                                 discovery: true,
                                 serving: Arc::clone(&serving),
                             });

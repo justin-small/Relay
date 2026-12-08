@@ -741,6 +741,30 @@ impl Service {
         json!({"devices": devices, "ports": ports, "channels": channels})
     }
 
+    /// The signal path's hops (`trace.blackmagic`, #821): each connected device's input connector to the signal it brings in, and each Videohub output
+    /// signal to its connector. A connector the drawing does not have is left out by core.
+    pub fn trace_hops(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for cfg in self.devices_cfg() {
+            let snap = self.device_snapshot(&cfg);
+            if snap["connected"] != json!(true) || cfg["kind"] == json!("hyperdeck") {
+                continue;
+            }
+            let gear = format!("blackmagic:{}", cfg["id"].as_str().unwrap_or(""));
+            for ch in video_channels(&snap) {
+                let Some(key) = ch["key"].as_str() else { continue };
+                // A channel's number counts from 1, as the connectors do (a Videohub's own ports count from 0).
+                let n = ch["number"].as_i64().unwrap_or(0);
+                let incoming = ch["direction"] == json!("source");
+                let connector = json!({"port": [gear, format!("{}{n}", if incoming { "in" } else { "out" })]});
+                let signal = json!({"end": [crate::KEY, key]});
+                let (from, to) = if incoming { (connector, signal) } else { (signal, connector) };
+                out.push(json!({"from": from, "to": to, "by": "reported by Blackmagic", "state": "ok", "why": ""}));
+            }
+        }
+        out
+    }
+
     /// The enabled devices with an address, as the page shows them.
     pub fn live(&self) -> Vec<Value> {
         self.snapshot()["devices"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["enabled"] == json!(true) && d["host"] != json!("")).collect()
