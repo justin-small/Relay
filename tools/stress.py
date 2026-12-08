@@ -5,6 +5,7 @@
     .venv/bin/python tools/stress.py sse      --viewers 50,200,500               # caption viewers held open (rehearsal captions)
     .venv/bin/python tools/stress.py alerts   --listeners 100 --rate 20          # stage messages out to many pages
     .venv/bin/python tools/stress.py modules  --cycles 15                        # switch modules on and off under load
+    .venv/bin/python tools/stress.py talkback --viewers 50,200,500               # talkback readers on eight lanes
     .venv/bin/python tools/stress.py all      --quick                            # everything, short
 
 Each scenario starts its own relay-server on ports 18080 / 18443 with a throwaway config and database, in rehearsal mode
@@ -163,7 +164,7 @@ class Server:
             "alerts": {"messages": {"free": {"screens": ["stress"]}}},
             **({"modules": {m: {"enabled": True} for m in PRE_ENABLED}} if PRE_ENABLED else {}),
             # The load comes from one address, so the server's own per-address limits (#691) would refuse it: lift them for the test.
-            "security": {"rate": {k: [4_000_000, 60] for k in ("default", "login", "token", "pairing")},
+            "security": {"rate": {k: [4_000_000, 60] for k in ("default", "login", "token", "pairing", "static", "operator")},
                          "conns_per_peer": 100_000, "conns_total": 100_000}}))
         env = {**os.environ, "RELAY_HOME": str(self.dir), "RELAY_CONFIG": str(self.dir / "config.json"),
                "RELAY_DATABASE": str(self.dir / "relay.db"), "RELAY_CERT_DIR": str(self.dir / "certs"),
@@ -621,6 +622,92 @@ async def scenario_modules(server: Server, cycles: int, viewers: int, keep: tupl
 
 
 
+# -- scenario: talkback readers and the crew's talkback page --------------------------------------------------------
+TALK_LANES, TALK_PIN = 8, "246810"
+
+
+async def scenario_talkback(server: Server, seconds: float, ladder: list[int]) -> dict:
+    """Eight lanes, guests reading them with the PIN, and operator pages polling. Rehearsal opens no transcription session,
+    so no words flow here: this loads the feed connections and the routes, not the text."""
+    out: dict = {"steps": []}
+    async with Canary(server) as canary, server.admin() as admin:
+        lanes = [{"id": f"l{n}", "name": f"Lane {n}", "lane": n} for n in range(1, TALK_LANES + 1)]
+        for path, body in (("settings", {"lanes": lanes}), ("pin", {"pin": TALK_PIN})):
+            r = await admin.put(f"/api/admin/talkback/{path}", json=body)
+            if r.status_code != 200:
+                raise SystemExit(f"cannot set up talkback ({path}): {r.status_code} {r.text[:300]}")
+        async with server.viewer() as c:
+            r = await c.post("/talkback/api/unlock", json={"pin": TALK_PIN})
+            if r.status_code != 200:
+                raise SystemExit(f"the talkback PIN was refused: {r.status_code} {r.text[:200]}")
+            cookie = "; ".join(f"{k}={v}" for k, v in r.cookies.items())
+
+        polls: dict[str, list[float]] = {"/api/admin/talkback": [], "/api/admin/talkback/levels": []}
+        poll_errors = 0
+
+        async def poll(path: str, every: float) -> None:
+            nonlocal poll_errors
+            async with server.admin() as c:
+                while True:
+                    t = time.perf_counter()
+                    try:
+                        poll_errors += (await c.get(path)).status_code != 200
+                    except httpx.HTTPError:
+                        poll_errors += 1
+                    polls[path].append((time.perf_counter() - t) * 1000)
+                    await asyncio.sleep(every)
+
+        async def read(lane: str, hold: float, stats: dict) -> None:
+            t = time.perf_counter()
+            try:
+                async with server.viewer(headers={"cookie": cookie}) as c:
+                    async with c.stream("GET", f"/stream?stream=talkback&lane={lane}", timeout=httpx.Timeout(30, read=None)) as r:
+                        if r.status_code != 200:
+                            stats["refused"] += 1
+                            return
+                        stats["connected"] += 1
+                        first, end = True, time.time() + hold
+                        async for chunk in r.aiter_bytes():
+                            if first:
+                                stats["first_ms"].append((time.perf_counter() - t) * 1000)
+                                first = False
+                            stats["events"] += chunk.count(b"\n\n")
+                            if time.time() > end:
+                                return
+                        stats["closed_early"] += 1
+            except httpx.HTTPError:
+                stats["dropped"] += 1
+
+        # Five operator pages: each redraws every second and reads the meter four times a second.
+        pollers = [asyncio.create_task(poll(path, every)) for _ in range(5)
+                   for path, every in (("/api/admin/talkback", 1.0), ("/api/admin/talkback/levels", 0.25))]
+        for viewers in ladder:
+            stats = {"connected": 0, "refused": 0, "dropped": 0, "closed_early": 0, "events": 0, "first_ms": []}
+            mark = canary.mark()
+            # A quiet feed sends a heartbeat every 15 s, which is also when a reader past its time leaves.
+            await asyncio.gather(*(read(f"l{i % TALK_LANES + 1}", seconds, stats) for i in range(viewers)))
+            step = {"viewers": viewers, **stats, "first_ms": summarize(stats["first_ms"]), "canary": canary.since(mark)}
+            out["steps"].append(step)
+            table(f"talkback, {viewers} readers over {TALK_LANES} lanes",
+                  ["connected", "refused", "dropped", "closed early", "events", "first frame p99 ms", "canary p99", "canary max"],
+                  [[stats["connected"], stats["refused"], stats["dropped"], stats["closed_early"], stats["events"],
+                    step["first_ms"]["p99"], step["canary"]["p99"], step["canary"]["max"]]])
+        for t in pollers:
+            t.cancel()
+        await asyncio.gather(*pollers, return_exceptions=True)
+
+        async with server.viewer() as c:
+            wrong = [(await c.post("/talkback/api/unlock", json={"pin": "000000"})).status_code for _ in range(40)]
+        out["wrong_pins"] = {str(k): wrong.count(k) for k in sorted(set(wrong))}
+        out["polls"] = {p: summarize(v) for p, v in polls.items()}
+        out["poll_errors"] = poll_errors
+        out["canary"] = canary.result()
+    table(f"talkback operator pages: {poll_errors} errors", ["route", "n", "p50", "p95", "p99", "max"],
+          [[p, v["n"], v["p50"], v["p95"], v["p99"], v["max"]] for p, v in out["polls"].items()])
+    print(f"  40 wrong PINs answered: {out['wrong_pins']}")
+    return out
+
+
 # -- the command line -------------------------------------------------------------------------------------------
 def ints(text: str) -> list[int]:
     return [int(x) for x in text.split(",") if x.strip()]
@@ -628,7 +715,7 @@ def ints(text: str) -> list[int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("scenario", choices=["http", "sse", "alerts", "modules", "all"])
+    ap.add_argument("scenario", choices=["http", "sse", "alerts", "modules", "talkback", "all"])
     ap.add_argument("--seconds", type=float, help="per step (http, sse, alerts)")
     ap.add_argument("--steps", default="10,50,200", help="http: concurrent workers, one step each")
     ap.add_argument("--viewers", default="50,200,500", help="sse: viewers held open, one step each; modules: how many")
@@ -647,17 +734,16 @@ def main() -> int:
 
     if args.max_underruns is not None and not args.loaded:
         ap.error("--max-underruns needs --loaded")
-    if args.loaded:
-        PRE_ENABLED.append("ndi")
     quick = args.quick
     seconds = args.seconds or (5 if quick else 30)
     steps = [5, 20] if quick else ints(args.steps)
     ladder = [20] if quick else ints(args.viewers)
-    which = ["http", "sse", "alerts", "modules"] if args.scenario == "all" else [args.scenario]
+    which = ["http", "sse", "alerts", "modules", "talkback"] if args.scenario == "all" else [args.scenario]
     results: dict = {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "scenarios": {}}
     for name in which:
         print(f"\n=== {name} ===")
         t0 = time.time()
+        PRE_ENABLED[:] = (["ndi"] if args.loaded else []) + (["talkback"] if name == "talkback" else [])
         with Server() as server:
             ndi = args.ndi if args.loaded else None
             if name == "http":
@@ -666,6 +752,8 @@ def main() -> int:
                 res = asyncio.run(with_load(server, ndi, scenario_sse(server, seconds, ladder)))
             elif name == "alerts":
                 res = asyncio.run(with_load(server, ndi, scenario_alerts(server, seconds, 10 if quick else args.listeners, args.rate)))
+            elif name == "talkback":
+                res = asyncio.run(with_load(server, ndi, scenario_talkback(server, seconds, ladder)))
             else:
                 res = asyncio.run(with_load(server, ndi, scenario_modules(server, 2 if quick else args.cycles,
                                                                           5 if quick else ladder[0], keep=("ndi",))))

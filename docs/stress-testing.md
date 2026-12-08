@@ -14,6 +14,7 @@ cargo build --release --manifest-path native/Cargo.toml -p relay-server -p relay
 .venv/bin/python tools/stress.py sse --viewers 50,200,500 --seconds 30
 .venv/bin/python tools/stress.py alerts --listeners 200 --rate 30
 .venv/bin/python tools/stress.py modules --cycles 20 --viewers 50
+.venv/bin/python tools/stress.py talkback --viewers 50,200,500
 .venv/bin/python tools/stress.py http --loaded        # with NDI cameras, the audio bus full and 32 meters
 ```
 
@@ -22,6 +23,7 @@ cargo build --release --manifest-path native/Cargo.toml -p relay-server -p relay
 | `http` | Viewer pages, static files and `/api/admin` reads at rising concurrency | Slow or failing routes (p50/p95/p99 per route) |
 | `sse` | Caption viewers held open on `/stream` | How many viewers one process carries; silences and drops |
 | `alerts` | Stage messages sent at a rate to many `/alert` pages | Send-to-screen latency, lost messages |
+| `talkback` | Guests reading eight talkback lanes and operator pages polling; no words flow, as rehearsal opens no session | Reader connections, page route latency, the wrong-PIN limit |
 | `modules` | Every module switched on and off, with viewers connected | Switches that hold up the server, leaked threads |
 
 Every scenario also runs a **canary**: `/api/targets` asked ten times a second. If its latency jumps while a load runs,
