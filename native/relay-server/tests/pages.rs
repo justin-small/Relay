@@ -147,6 +147,13 @@ mod serving {
     }
 
     #[tokio::test]
+    async fn a_file_asked_for_by_its_current_version_is_kept_and_a_stale_version_is_not() {
+        let current = relay_server::pages::static_url(&app_dir(), "relay-ui.js");
+        assert_eq!(get(&current, None).await.headers()["cache-control"], "public, max-age=31536000, immutable");
+        assert_eq!(get("/static/relay-ui.js?v=1", None).await.headers()["cache-control"], "no-cache");
+    }
+
+    #[tokio::test]
     async fn a_static_file_is_served_with_revalidation_headers() {
         let res = get("/static/relay-ui.js", None).await;
         assert_eq!(res.status(), StatusCode::OK);

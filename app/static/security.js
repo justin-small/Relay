@@ -51,7 +51,9 @@
       ['Sign-in', rate(l.rate.login) + ' per address'],
       ['Refused API tokens', rate(l.rate.token) + ' per address'],
       ['Pairing', rate(l.rate.pairing) + ' per address'],
+      ['Page files', rate(l.rate.static) + ' per address'],
       ['Every other route', rate(l.rate.default) + ' per address'],
+      ['Signed-in Owner or Admin, on top of that', rate(l.rate.operator) + ' per address'],
       ['Host names answered', d.hosts.join(', ')],
       ['Other sites allowed', l.allowed_origins.length ? l.allowed_origins.join(', ') : 'None']
     ], 2, '');

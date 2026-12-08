@@ -160,6 +160,26 @@ async fn only_someone_who_may_manage_changes_the_settings() {
 }
 
 #[tokio::test]
+async fn a_page_that_has_the_current_version_waits_for_the_next_one() {
+    let r = rig(json!({}));
+    let read = |uri: String| {
+        let r = &r;
+        async move { r.call(Method::GET, &uri, Some(MANAGE), None).await }
+    };
+    let (c, first) = read("/api/admin/ndi?since=-1".to_owned()).await;
+    assert_eq!(c, StatusCode::OK, "a page with nothing yet is answered at once");
+    let since = format!("/api/admin/ndi?since={}", first["version"]);
+    let waiting = read(since);
+    tokio::pin!(waiting);
+    // allow-sleep: shows no answer comes while nothing has changed
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut waiting).await.is_err(), "held while nothing changes");
+    assert_eq!(r.put("/api/admin/ndi/settings", json!({"view_fps": 5})).await.0, StatusCode::OK);
+    let (c, next) = tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.expect("a change answers it");
+    assert_eq!(c, StatusCode::OK);
+    assert_ne!(next["version"], first["version"]);
+}
+
+#[tokio::test]
 async fn each_setting_is_checked_with_python_s_sentence() {
     let r = rig(json!({}));
     let says = |body: Value, sentence: &'static str| {

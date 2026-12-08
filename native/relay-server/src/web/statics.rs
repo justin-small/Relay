@@ -1,7 +1,9 @@
 //! Static files (#654): `/static/<file>` from `app/static/` and `/static/modules/<id>/<file>` from that module's `static/`
 //! (`RevalidatedStaticFiles` in `app/main.py`). Same files for the pages that link them (`relay-ui.js`, `components.css`,
-//! `tokens.css`), served whether the module is on or off, with the same caching: `Cache-Control: no-cache`, an `ETag` and a
-//! `Last-Modified`, so an unchanged file is a cheap 304 and a changed one is never kept from before an update.
+//! `tokens.css`), served whether the module is on or off. A URL naming the file's current version (`?v=`, as
+//! `static_url` writes it) is kept for a year, so a reload asks for nothing (#832); any other is `Cache-Control: no-cache`
+//! with an `ETag` and a `Last-Modified`, so an unchanged file is a cheap 304. A changed file is linked by a new version,
+//! so it is never kept from before an update.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
-use crate::pages::static_file;
+use crate::pages::{static_file, static_url};
 
 /// `GET /static/{path}`; `app_dir` holds `static/` and `modules/<id>/static/`.
 pub fn routes(app_dir: &Path) -> Router {
@@ -27,6 +29,7 @@ pub fn routes(app_dir: &Path) -> Router {
 async fn serve(State(root): State<Arc<PathBuf>>, UrlPath(path): UrlPath<String>, req: Request) -> Response {
     let Some(file) = static_file(&root, &path) else { return nothing() };
     let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else { return nothing() };
+    let current = req.uri().query().is_some_and(|q| static_url(&root, &path).split_once('?').is_some_and(|(_, v)| v == q));
     let if_none_match = req.headers().get(IF_NONE_MATCH).cloned();
 
     // ServeDir does the type, the ranges and `If-Modified-Since`; it is given only this one file's folder and name.
@@ -41,7 +44,7 @@ async fn serve(State(root): State<Arc<PathBuf>>, UrlPath(path): UrlPath<String>,
         return nothing();
     }
     let headers = res.headers_mut();
-    headers.entry(CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(if current { "public, max-age=31536000, immutable" } else { "no-cache" }));
     if let (Some(etag), true) = (etag(headers), !headers.contains_key(ETAG)) {
         if let Ok(v) = HeaderValue::from_str(&etag) {
             headers.insert(ETAG, v);
