@@ -153,7 +153,9 @@ impl Lobby {
                 tokio::time::sleep(TICK).await;
             }
         });
-        *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        if let Some(old) = self.task.lock().unwrap_or_else(PoisonError::into_inner).replace(handle) {
+            old.abort();
+        }
     }
 
     /// Relay is shutting down: stop ticking. Nothing is written to ProPresenter, and nothing is cleared.

@@ -232,7 +232,9 @@ impl Link {
                 tokio::time::sleep(TICK).await;
             }
         });
-        *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        if let Some(old) = self.task.lock().unwrap_or_else(PoisonError::into_inner).replace(handle) {
+            old.abort();
+        }
     }
 
     pub fn cancel(&self) {

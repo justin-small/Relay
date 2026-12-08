@@ -86,7 +86,9 @@ impl Sync {
                 tokio::time::sleep(Duration::from_secs_f64(CHECK_S)).await;
             }
         });
-        *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        if let Some(old) = self.task.lock().unwrap_or_else(PoisonError::into_inner).replace(handle) {
+            old.abort();
+        }
     }
 
     pub fn cancel(&self) {

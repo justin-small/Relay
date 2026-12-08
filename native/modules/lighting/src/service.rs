@@ -27,11 +27,13 @@ pub struct Service {
     /// Program id to the last thing it could not do, in the order they happened.
     errors: Mutex<Vec<(String, String)>>,
     running: Mutex<bool>,
+    /// Held across a start, stop or restart, so one closes what it opened before the next opens.
+    life: tokio::sync::Mutex<()>,
 }
 
 impl Service {
     pub fn new(host: Host, timing: Timing) -> Arc<Self> {
-        Arc::new(Self { host, timing, backends: Mutex::default(), errors: Mutex::default(), running: Mutex::new(false) })
+        Arc::new(Self { host, timing, backends: Mutex::default(), errors: Mutex::default(), running: Mutex::new(false), life: tokio::sync::Mutex::default() })
     }
 
     fn raw(&self) -> Value {
@@ -85,16 +87,20 @@ impl Service {
 
     // ------------------------------------------------------------------------------------------------------------------ life cycle
     pub async fn start(&self) {
+        let _life = self.life.lock().await;
+        self.close().await;
         *lock(&self.running) = true;
         self.open();
     }
 
     pub async fn stop(&self) {
+        let _life = self.life.lock().await;
         *lock(&self.running) = false;
         self.close().await;
     }
 
     pub async fn restart(&self) {
+        let _life = self.life.lock().await;
         self.close().await;
         self.open();
     }

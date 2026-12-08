@@ -125,7 +125,7 @@ impl Auth {
     /// Anyone may revoke their own tokens; only `tokens.manage` (Owners) may revoke someone else's. A token that is not yours
     /// and not revocable by you is "not found", so its existence is not given away.
     pub async fn revoke_token(&self, token_id: i64, actor: &User) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let owner: Option<i64> = sqlx::query_scalar("select user_id from api_tokens where id = ?").bind(token_id).fetch_optional(&mut *tx).await?;
         match owner {
             Some(u) if u == actor.id || actor.can("tokens.manage") => {

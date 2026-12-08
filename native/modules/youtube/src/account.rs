@@ -400,6 +400,8 @@ pub struct Account {
     inner: Mutex<Inner>,
     guard: tokio::sync::Mutex<()>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Held across `connect` and `cancel`, so two sign-ins never both leave a wait running.
+    connecting: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -417,6 +419,7 @@ impl Account {
             inner: Mutex::new(Inner { raw: None, record: Map::new(), tokens: None, needs_sign_in: false, code: None, code_id: 0, message: String::new() }),
             guard: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
+            connecting: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -539,7 +542,8 @@ impl Account {
     /// Start a sign-in (a link through relay-cloud, or a device code with the church's own app) and wait for the operator to finish it. Replaces a wait
     /// already running.
     pub async fn connect(self: &Arc<Self>, actor: Option<String>) -> Result<Value, Fail> {
-        self.cancel().await;
+        let _connecting = self.connecting.lock().await;
+        self.end_wait().await;
         lock(&self.inner).message.clear();
         let client = (self.client)();
         let scopes = (self.scopes)();
@@ -556,6 +560,11 @@ impl Account {
     }
 
     pub async fn cancel(&self) {
+        let _connecting = self.connecting.lock().await;
+        self.end_wait().await;
+    }
+
+    async fn end_wait(&self) {
         let task = lock(&self.task).take();
         lock(&self.inner).code = None;
         if let Some(t) = task {

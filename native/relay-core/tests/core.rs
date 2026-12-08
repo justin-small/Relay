@@ -93,6 +93,48 @@ fn every_code_has_one_status_and_a_distinct_sentence() {
     assert_eq!(ErrorCode::SignInRequired.sentence(), "Sign in required");
 }
 
+/// A module whose start takes a few turns of the runtime, so another switch can arrive while it runs.
+#[derive(Default)]
+struct Slow {
+    on: AtomicBool,
+}
+
+impl Module for Slow {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+    fn routes(&self) -> Router {
+        Router::new()
+    }
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            self.on.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.on.store(false, Ordering::SeqCst) })
+    }
+}
+
+#[tokio::test]
+async fn a_switch_off_during_a_start_waits_for_it_and_then_stops_the_module() {
+    let dir = folder("overlap");
+    let config = Arc::new(Config::load(&dir.join("config.json")).expect("config"));
+    let slow = Arc::new(Slow::default());
+    let mut registry = Registry::new(config, Host::new(Shutdown::new()));
+    registry.register(Arc::clone(&slow) as _).expect("register");
+
+    let (on, off) = tokio::join!(registry.set_enabled("demo", true), registry.set_enabled("demo", false));
+    on.expect("on");
+    off.expect("off");
+    assert!(!registry.enabled("demo") && !registry.running("demo"));
+    assert!(!slow.on.load(Ordering::SeqCst), "nothing is left running for a module that is off");
+}
+
 #[tokio::test]
 async fn a_module_that_is_off_answers_404_and_one_that_is_on_answers() {
     let dir = folder("gate");
