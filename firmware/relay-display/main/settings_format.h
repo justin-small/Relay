@@ -83,8 +83,10 @@ constexpr uint8_t kFeedStatus = 7;
 // The clock view (#222): the time, the countdown to the next service and the speaker timer. `feed_lang` is empty;
 // the panel names itself in the request, for its own thresholds.
 constexpr uint8_t kFeedClock = 8;
+// The operator's buttons (#223): a pane whose taps Relay carries out. `feed_lang` is empty.
+constexpr uint8_t kFeedButtons = 9;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = kFeedClock;
+constexpr uint8_t kFeedLast = kFeedButtons;
 
 // What `settings_decode` made of a blob.
 enum class settings_blob {

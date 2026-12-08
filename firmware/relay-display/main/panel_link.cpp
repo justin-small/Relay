@@ -67,9 +67,9 @@ void set_service(const panel_service &svc, const char *how)
     if (changed) {
         s_service_rev.fetch_add(1);
         static const char *const kNames[] = {"off", "show", "control", "both"};
-        ESP_LOGI(TAG, "panel_link: service mode %s%s%s%s (%s)", kNames[static_cast<int>(svc.mode)],
+        ESP_LOGI(TAG, "panel_link: service mode %s%s%s%s%s (%s)", kNames[static_cast<int>(svc.mode)],
                  svc.type[0] != '\0' ? ", service type " : "", svc.type, svc.key[0] != '\0' ? ", with a key" : "",
-                 how);
+                 svc.button_key[0] != '\0' ? ", may press buttons" : "", how);
         feeds_service_changed();
     }
 }

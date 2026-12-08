@@ -29,6 +29,7 @@
 #include "provision.h"
 #include "screen.h"
 #include "settings.h"
+#include "surface_client.h"
 #include "touch.h"
 
 namespace {
@@ -207,6 +208,10 @@ extern "C" void app_main(void)
             // Alerts (#121): sending from an Alert pane, and acknowledging a flash.
             if (alert_client_start(settings) != ESP_OK) {
                 ESP_LOGE(TAG, "boot: alert client not started");
+            }
+            // The Buttons view's presses (#223): idle until one is tapped.
+            if (surface_client_start(settings) != ESP_OK) {
+                ESP_LOGE(TAG, "boot: button presses not started");
             }
         }
     }

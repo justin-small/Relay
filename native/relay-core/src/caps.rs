@@ -207,11 +207,22 @@ pub trait PanelDirectory: Send + Sync + 'static {
     fn service(&self, id: &str) -> Value;
     /// The name the operator gave the panel.
     fn display_name(&self, id: &str) -> String;
+    /// The key the panel must send to press one of the operator's buttons (#223), or `None` while the operator has not let it.
+    fn button_key(&self, _id: &str) -> Option<String> {
+        None
+    }
     /// The panel's own timer settings (`amber_s`, `red_s`, `show`), or `None` while it follows the global ones.
     fn timers(&self, _id: &str) -> Option<Value> {
         None
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------- panel buttons (#223)
+/// `Arc<PanelButtons>` provided as `panel.buttons` by a module that offers a panel buttons to press: what is on them now,
+/// `{"id", "label", "colour"}` each, in order (`colour` is `""`, `green`, `amber`, `red` or `blue`). The module takes the press itself.
+pub const PANEL_BUTTONS: &str = "panel.buttons";
+
+pub struct PanelButtons(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
 
 // ---------------------------------------------------------------------------------------------------------- ProPresenter's offers
 /// `Arc<ProOffers>`: what a panel's menu may offer from ProPresenter, provided by the ProPresenter module while it is on (`propresenter.panel_offers`).

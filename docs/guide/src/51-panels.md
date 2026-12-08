@@ -155,7 +155,8 @@ Click a panel's name. Its settings open at the side.
    service, **Alert buttons** (see [Alerts](#alerts)), or ProPresenter's
    **Lyrics** or **Timers** (see [ProPresenter](#propresenter-panels)), or
    **Status** (see [The status view](#status-view)), or **Clock** (see [The
-   clock view](#clock-view)). Choose **Two
+   clock view](#clock-view)), or **Buttons** (see [The buttons
+   view](#buttons-view)). Choose **Two
    (split)** under **Number of feeds** to show two side by side.
 3. **Screen rotation.** **0°**, **90°**, **180°** or **270°**, for a panel
    mounted upright or upside down. A change restarts the panel, which takes
@@ -262,6 +263,23 @@ also apply to ProPresenter timers on that panel.
 
 The panel counts by itself between updates. If it stops hearing from Relay, the
 time of day keeps running and the other two turn grey.
+
+## The buttons view {#buttons-view}
+
+The **Buttons** feed shows your own buttons, which press Bitfocus Companion or
+call a webhook.
+
+1. On the **Modules** page, switch **Panel buttons** on.
+2. On the **Panel buttons** page, add the buttons and save.
+3. In a panel's settings, set its **Feed** to **Buttons**, tick **This panel may
+   press buttons** and save.
+
+Tap a button on the panel. It says **Done**, or why it did not work.
+
+::: warning
+The panel's permission travels over your network without encryption. Do not put
+anything dangerous on a button.
+:::
 
 ## Recovering a panel
 

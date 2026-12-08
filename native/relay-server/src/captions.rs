@@ -298,6 +298,10 @@ impl Outside for ServerOutside {
         if let Some(offers) = self.host.as_ref().and_then(|h| h.using::<relay_core::caps::ProOffers>(relay_core::caps::PRO_OFFERS)) {
             out.insert("propresenter".to_owned(), json!({"lyrics": (offers.lyrics)(), "timers": (offers.timers)()}));
         }
+        // The Buttons view (#223), while a module has buttons for it.
+        if self.host.as_ref().and_then(|h| h.using::<relay_core::caps::PanelButtons>(relay_core::caps::PANEL_BUTTONS)).is_some_and(|b| !(b.0)().is_empty()) {
+            out.insert("buttons".to_owned(), Value::Bool(true));
+        }
         out
     }
     fn announce(&self, event: &str) {

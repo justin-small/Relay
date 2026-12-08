@@ -73,6 +73,7 @@ struct Slot {
     timers_state *timers = nullptr;   // and its timers
     status_state *status = nullptr;   // the status view (#224)
     clock_state *clock = nullptr;     // the clock view (#222)
+    surface_state *surface = nullptr; // the operator's buttons (#223)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -140,7 +141,14 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     timers_state *fresh_timers = nullptr;
     status_state *fresh_status = nullptr;
     clock_state *fresh_clock = nullptr;
-    if (make && stream == kFeedClock) {
+    surface_state *fresh_surface = nullptr;
+    if (make && stream == kFeedButtons) {
+        void *mem = feed_alloc(sizeof(surface_state));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_surface = new (mem) surface_state();
+    } else if (make && stream == kFeedClock) {
         void *mem = feed_alloc(sizeof(clock_state));
         if (mem == nullptr) {
             return false;
@@ -195,6 +203,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.status = fresh_status;
     clock_state *old_clock = s.clock;
     s.clock = fresh_clock;
+    surface_state *old_surface = s.surface;
+    s.surface = fresh_surface;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -215,6 +225,10 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     if (old_clock != nullptr) {
         old_clock->~clock_state();
         feed_free(old_clock);
+    }
+    if (old_surface != nullptr) {
+        old_surface->~surface_state();
+        feed_free(old_surface);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -364,6 +378,28 @@ void on_clock_event(Slot &s, const caption_sse_event &event)
     }
 }
 
+// One event of the buttons feed (`surface_format.h`): the whole list.
+void on_surface_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    surface_change change = surface_change::ignored;
+    int count = 0;
+    if (s.surface != nullptr) {
+        change = surface_apply(s.surface, event.data, event.len);
+        count = s.surface->count;
+        if (change == surface_change::state) {
+            ++s.revision;
+        }
+    }
+    unlock(s);
+    if (change == surface_change::state) {
+        ESP_LOGI(TAG, "captions[%d]: buttons changed, %d shown", s.index, count);
+        notify(s);
+    } else if (change == surface_change::malformed) {
+        ESP_LOGW(TAG, "captions[%d]: unreadable buttons message (%u bytes)", s.index, static_cast<unsigned>(event.len));
+    }
+}
+
 // Wait up to `ms`, or until the feed is changed.
 void rest(int ms)
 {
@@ -430,6 +466,10 @@ void on_event(void *ctx, const caption_sse_event &event)
     }
     if (c->stream == kFeedClock) {
         on_clock_event(s, event);
+        return;
+    }
+    if (c->stream == kFeedButtons) {
+        on_surface_event(s, event);
         return;
     }
     lock(s);
@@ -733,6 +773,7 @@ void slot_task(void *arg)
                          : stream == kFeedTimers      ? "timers"
                          : stream == kFeedStatus      ? "status"
                          : stream == kFeedClock       ? "clock"
+                         : stream == kFeedButtons     ? "buttons"
                                                       : "translation",
                          stream == kFeedTranscription ? "" : lang, url);
             }
@@ -950,6 +991,18 @@ void captions_read_clock(int slot, void (*fn)(const clock_state *clock, caption_
     Slot &s = s_slots[slot];
     lock(s);
     fn(s.clock, s.state, ctx);
+    unlock(s);
+}
+
+void captions_read_surface(int slot, void (*fn)(const surface_state *surface, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.surface, s.state, ctx);
     unlock(s);
 }
 

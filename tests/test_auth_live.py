@@ -139,6 +139,7 @@ with Live() as relay:
             "intercom_remote.view": "viewer", "intercom_remote.manage": "admin",
             "signage_web.view": "viewer", "signage_web.manage": "admin",
             "alert_events.view": "viewer", "alert_events.manage": "admin",
+            "button_surface.view": "viewer", "button_surface.manage": "admin",
             "blackmagic.view": "viewer", "blackmagic.control": "operator", "blackmagic.manage": "admin",
             "captions.view": "viewer", "captions.manage": "admin",
             "lighting.view": "viewer", "lighting.control": "operator", "lighting.manage": "admin",

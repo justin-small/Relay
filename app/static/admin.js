@@ -1468,6 +1468,7 @@
       if (f.stream === 'timers') return 'Timers';
       if (f.stream === 'status') return 'Status';
       if (f.stream === 'clock') return 'Clock';
+      if (f.stream === 'buttons') return 'Buttons';
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
       return hit ? hit.label : (f.lang || '?');
     }).join(' + ');
@@ -1521,6 +1522,13 @@
     const clk = el('option', '', 'Clock');
     clk.value = 'clock';
     sel.appendChild(clk);
+    // The operator's own buttons (#223), listed while something offers them.
+    const hooks = window.RelayAdmin.panelHooks;
+    if (value === 'buttons' || (hooks.buttonsOn && hooks.buttonsOn())) {
+      const b = el('option', '', 'Buttons');
+      b.value = 'buttons';
+      sel.appendChild(b);
+    }
     sel.value = value || '';
   }
 
@@ -1528,13 +1536,13 @@
     if (!f) return '';
     if (f.stream === 'transcription') return 'transcription';
     if (f.stream === 'service') return 'service:' + f.service_type;
-    if (['alert', 'lyrics', 'timers', 'status', 'clock'].indexOf(f.stream) !== -1) return f.stream;
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
 
   function feedFromValue(v) {
     if (v === 'transcription') return { stream: 'transcription' };
-    if (['alert', 'lyrics', 'timers', 'status', 'clock'].indexOf(v) !== -1) return { stream: v };
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons'].indexOf(v) !== -1) return { stream: v };
     if (v.indexOf('service:') === 0) return { stream: 'service', service_type: v.slice('service:'.length) };
     return { stream: 'translation', lang: v.slice('translation:'.length) };
   }
@@ -1931,6 +1939,23 @@
       sync();
     }
 
+    // Whether this panel may press the operator's buttons (#223).
+    let mayPress;
+    if (row.buttons || (window.RelayAdmin.panelHooks.buttonsOn && window.RelayAdmin.panelHooks.buttonsOn())) {
+      form.appendChild(el('h3', 'dhead', 'Buttons'));
+      mayPress = el('input');
+      mayPress.type = 'checkbox';
+      mayPress.checked = !!row.buttons;
+      const label = el('label', 'chk chk-inline', '');
+      label.appendChild(mayPress);
+      label.appendChild(document.createTextNode(' This panel may press buttons'));
+      const pfield = el('div', 'field');
+      pfield.appendChild(label);
+      pfield.appendChild(el('div', 'note', 'The panel gets a key, but it travels over plain HTTP: anyone who can read '
+        + 'the network could use it.'));
+      form.appendChild(pfield);
+    }
+
     form.appendChild(el('h3', 'dhead', 'Device'));
     const dev = el('div', 'devinfo');
     dev.id = 'devInfo';
@@ -2012,6 +2037,7 @@
         if (mode.value !== (row.service_mode || 'off')) out.service_mode = mode.value;
         if (mode.value !== 'off' && type.value !== (row.service_type || '')) out.service_type = type.value || null;
       }
+      if (mayPress && mayPress.checked !== !!row.buttons) out.buttons = mayPress.checked;
       if (!Object.keys(out).length) { closeDrawer(); return; }
       save.disabled = true;
       if (out.rotation !== undefined && row.online

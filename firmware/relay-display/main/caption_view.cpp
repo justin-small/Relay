@@ -17,6 +17,7 @@
 #include "clock_view.h"
 #include "lyrics_view.h"
 #include "status_view.h"
+#include "surface_view.h"
 #include "timers_view.h"
 #include "service_view.h"
 
@@ -48,6 +49,7 @@ struct Pane {
     bool timers = false;    // ProPresenter's timers (`timers_view.cpp`)
     bool status = false;    // the status view (`status_view.cpp`, #224)
     bool clock = false;     // the clock view (`clock_view.cpp`, #222)
+    bool buttons = false;   // the operator's buttons (`surface_view.cpp`, #223)
     int slot = 0;
     int x = 0;
     int y = 0;
@@ -465,6 +467,12 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, "Clock");
         return;
     }
+    if (p.buttons) {
+        p.state = captions_state(p.slot);
+        surface_view_tick(p.slot, now);
+        refresh_pp_header(p, "Buttons");
+        return;
+    }
     const uint32_t rev = captions_revision(p.slot);
     if (!p.synced || rev != p.revision) {
         p.revision = rev;
@@ -651,6 +659,13 @@ void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
     p.clock = s_fv.shown[index].pick.stream == kFeedClock;
     if (p.clock) {
         clock_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.buttons = s_fv.shown[index].pick.stream == kFeedButtons;
+    if (p.buttons) {
+        surface_view_build(index, p.box, index, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1122,7 +1137,8 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedLyrics) != s_v.pane[i].lyrics ||
                        (s_fv.shown[i].pick.stream == kFeedTimers) != s_v.pane[i].timers ||
                        (s_fv.shown[i].pick.stream == kFeedStatus) != s_v.pane[i].status ||
-                       (s_fv.shown[i].pick.stream == kFeedClock) != s_v.pane[i].clock;
+                       (s_fv.shown[i].pick.stream == kFeedClock) != s_v.pane[i].clock ||
+                       (s_fv.shown[i].pick.stream == kFeedButtons) != s_v.pane[i].buttons;
     }
     if (s_fv.split != s_v.split || kind_changed) {
         if (!s_v.rebuild_requested) {
@@ -1225,6 +1241,7 @@ void caption_view_teardown()
     timers_view_teardown();
     status_view_teardown();
     clock_view_teardown();
+    surface_view_teardown();
     if (s_v.timer != nullptr) {
         lv_timer_delete(s_v.timer);
         s_v.timer = nullptr;
@@ -1246,7 +1263,7 @@ void caption_view_report()
     } else {
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
-            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock) {
+            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons) {
                 continue;   // service_view_report, alert_view_report and the ProPresenter views', below
             }
             ESP_LOGI(TAG, "%s: %s, %d lines, %d px below, jump button %s", i == 0 ? "view" : "view: split, pane 2",
@@ -1259,6 +1276,7 @@ void caption_view_report()
         timers_view_report();
         status_view_report();
         clock_view_report();
+        surface_view_report();
         ESP_LOGI(TAG, "view: menu %s, %s", s_v.menu.open ? "open" : "closed",
                  s_v.split ? "two feeds" : "one feed");
     }

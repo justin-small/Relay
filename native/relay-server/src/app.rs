@@ -321,6 +321,18 @@ impl App {
                                 Some(crate::clock::feed(read, clock_stop.clone()))
                             }),
                         );
+                        // The panels' Buttons view (#223): whatever a module offers to press.
+                        let (buttons_host, buttons_stop) = (host.clone(), shutdown.clone());
+                        api.streams.provide(
+                            crate::buttons::STREAM,
+                            Arc::new(move |_, _| {
+                                let host = buttons_host.clone();
+                                let read = Arc::new(move || {
+                                    crate::buttons::payload(host.using::<relay_core::caps::PanelButtons>(relay_core::caps::PANEL_BUTTONS).map_or_default(|b| (b.0)()))
+                                });
+                                Some(crate::buttons::feed(read, buttons_stop.clone()))
+                            }),
+                        );
                         captions_stream = true;
                         engine_here = Some(Arc::clone(&api.captions));
                         // Booth-off and "No sound?" read the engine.

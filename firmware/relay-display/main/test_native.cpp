@@ -48,6 +48,7 @@
 #include "config.h"
 #include "panel_format.h"
 #include "panel_link_format.h"
+#include "surface_format.h"
 #include "pp_format.h"
 #include "clock_format.h"
 #include "service_format.h"
@@ -1191,7 +1192,7 @@ void check_settings_decode()
     // A damaged address mode is DHCP, and a damaged feed is no feed.
     bad = good;
     bad.ip_mode = 7;
-    bad.feed_stream = 9;
+    bad.feed_stream = kFeedLast + 1;
     CHECK(settings_decode(&bad, sizeof bad, &out, 0) == settings_blob::accepted);
     CHECK(out.ip_mode == kIpModeDhcp);
     CHECK(out.feed_stream == kFeedNone);
@@ -2097,7 +2098,7 @@ void check_settings_split_and_v1()
     // Damaged values are not read as a choice.
     relay_settings_t bad = s;
     bad.feed_split = 7;
-    bad.feed2_stream = 9;
+    bad.feed2_stream = kFeedLast + 1;
     memset(bad.feed2_lang, 'z', sizeof bad.feed2_lang);
     settings_defaults_fill(&out, 0);
     CHECK(settings_decode(&bad, sizeof bad, &out, 0) == settings_blob::accepted);
@@ -2848,7 +2849,7 @@ void check_service()
         relay_settings_t st;
         settings_defaults_fill(&st, 0);
         st.feed_stream = kFeedService;
-        st.feed2_stream = 9;
+        st.feed2_stream = kFeedLast + 1;
         relay_settings_t out;
         CHECK(settings_decode(&st, sizeof st, &out, 0) == settings_blob::accepted);
         CHECK(out.feed_stream == kFeedService && out.feed2_stream == kFeedNone);
@@ -3533,7 +3534,7 @@ void check_status()
 void check_clock()
 {
     // ---- the feed kind ----
-    CHECK(kFeedClock == 8 && kFeedLast == kFeedClock);
+    CHECK(kFeedClock == 8 && kFeedLast >= kFeedClock);
     CHECK(feed_pick_make(kFeedClock, "x").stream == kFeedClock && feed_pick_make(kFeedClock, "x").lang[0] == '\0');
     {
         char req[400];
@@ -3622,6 +3623,93 @@ void check_clock()
     CHECK(clock_apply(&s, "{", 1, 0) == clock_change::malformed);
 }
 
+void check_surface()
+{
+    // ---- the feed kind ----
+    CHECK(kFeedButtons == 9 && kFeedLast == kFeedButtons);
+    CHECK(feed_pick_make(kFeedButtons, "x").stream == kFeedButtons && feed_pick_make(kFeedButtons, "x").lang[0] == '\0');
+    {
+        char req[400];
+        CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedButtons, "", 99, "0.7.0") > 0);
+        CHECK(strstr(req, "GET /stream?stream=buttons HTTP/1.1") != nullptr);
+        char title[32];
+        caption_feed_title(kFeedButtons, "", title, sizeof title);
+        CHECK(strcmp(title, "Buttons") == 0);
+        const char *with = R"({"type":"targets","buttons":true})";
+        const char *without = R"({"type":"targets","clock":true})";
+        CHECK(buttons_offered_parse(with, strlen(with)));
+        CHECK(!buttons_offered_parse(without, strlen(without)));
+        static feed_options o;
+        o = feed_options();
+        feed_options_add_buttons(&o, false);
+        CHECK(o.count == 0);
+        feed_options_add_buttons(&o, true);
+        CHECK(o.count == 1 && o.items[0].pick.stream == kFeedButtons && strcmp(o.items[0].label, "Buttons") == 0);
+        static feed_options base;
+        base = feed_options();
+        base.known = true;
+        CHECK(feed_resolve(feed_pick_make(kFeedButtons, ""), base, false).pick.stream == kFeedButtons);
+        const char *set = R"({"type":"set_feed","rev":9,"feeds":[{"stream":"buttons"}]})";
+        panel_event ev = panel_parse_event(set, strlen(set));
+        CHECK(ev.kind == panel_message::set_feed && ev.feed.count == 1 && ev.feed.feeds[0].stream == kFeedButtons);
+    }
+
+    // ---- the key, whatever the service mode is ----
+    {
+        panel_service m;
+        const char *with = R"({"mode":"off","button_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})";
+        CHECK(panel_service_parse(with, with + strlen(with), &m));
+        CHECK(strcmp(m.button_key, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == 0 && m.key[0] == '\0');
+        panel_service none;
+        const char *without = R"({"mode":"off","button_key":"short"})";
+        CHECK(panel_service_parse(without, without + strlen(without), &none));
+        CHECK(none.button_key[0] == '\0' && !panel_service_same(m, none));
+    }
+
+    // ---- the list ----
+    static surface_state s;
+    surface_clear(&s);
+    CHECK(strcmp(surface_idle_text(s, false, false), "Connecting to Relay") == 0);
+    CHECK(strcmp(surface_idle_text(s, false, true), "Relay is not running") == 0);
+    CHECK(strstr(surface_idle_text(s, true, false), "Update Relay") != nullptr);
+    const char *m1 = R"({"type":"buttons","buttons":[{"id":"b1","label":"House lights","colour":"green"},)"
+                     R"({"id":"../x","label":"Bad"},{"id":"b2","label":""}]})";
+    CHECK(surface_apply(&s, m1, strlen(m1)) == surface_change::state);
+    CHECK(s.count == 2 && strcmp(s.items[0].label, "House lights") == 0 && s.items[0].colour == surface_colour::green);
+    CHECK(strcmp(s.items[1].id, "b2") == 0 && strcmp(s.items[1].label, "Button 2") == 0);
+    CHECK(surface_idle_text(s, false, false) == nullptr);
+    CHECK(surface_apply(&s, m1, strlen(m1)) == surface_change::same && s.changes == 1);
+    const char *empty = R"({"type":"buttons","buttons":[]})";
+    CHECK(surface_apply(&s, empty, strlen(empty)) == surface_change::state && s.count == 0 && s.changes == 2);
+    CHECK(strcmp(surface_idle_text(s, false, false), "No buttons are set up in Relay") == 0);
+    const char *other = R"({"type":"clock"})";
+    CHECK(surface_apply(&s, other, strlen(other)) == surface_change::ignored);
+    CHECK(surface_apply(&s, "{", 1) == surface_change::malformed);
+
+    // ---- a press ----
+    {
+        const char *panel = "0123456789abcdef0123456789abcdef";
+        const char *key = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        char req[400];
+        CHECK(surface_press_request(req, sizeof req, "relay.local", 8000, panel, "b1", key, "0.7.0") > 0);
+        CHECK(strstr(req, "POST /api/panels/0123456789abcdef0123456789abcdef/buttons/b1 HTTP/1.1") != nullptr);
+        CHECK(strstr(req, "Content-Length: 42\r\n") != nullptr);
+        CHECK(strstr(req, "{\"key\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}") != nullptr);
+        CHECK(surface_press_request(req, sizeof req, "relay.local", 8000, panel, "b/1", key, "0.7.0") == 0);
+        CHECK(surface_press_request(req, sizeof req, "relay.local", 8000, panel, "b1", "", "0.7.0") == 0);
+        CHECK(surface_press_request(req, 20, "relay.local", 8000, panel, "b1", key, "0.7.0") == 0);
+    }
+    CHECK(surface_result_from(200, "", 0) == surface_result::done);
+    CHECK(surface_result_from(0, "", 0) == surface_result::unreachable);
+    CHECK(surface_result_from(403, "", 0) == surface_result::not_allowed);
+    CHECK(surface_result_from(404, "", 0) == surface_result::gone);
+    CHECK(surface_result_from(429, "", 0) == surface_result::too_fast);
+    const char *quiet = R"({"ok":false,"error":"unreachable"})";
+    CHECK(surface_result_from(502, quiet, strlen(quiet)) == surface_result::no_answer);
+    CHECK(surface_result_from(502, "{}", 2) == surface_result::refused);
+    CHECK(surface_columns(1, 800, 400) == 1 && surface_columns(12, 800, 400) == 4 && surface_columns(8, 300, 600) == 2);
+}
+
 int main()
 {
     check_panel_constants();
@@ -3681,6 +3769,7 @@ int main()
     check_propresenter();
     check_status();
     check_clock();
+    check_surface();
     check_update();
 
     if (g_failures != 0) {

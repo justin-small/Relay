@@ -60,7 +60,7 @@
 constexpr uint32_t kPanelCheckinMs = 30000;       // between check-ins
 constexpr uint32_t kPanelCheckinRetryMs = 8000;   // after one that failed
 constexpr size_t kPanelBodyMax = 640;             // what a check-in body can be; Relay refuses over 2048
-constexpr size_t kPanelReplyMax = 1024;           // what a check-in reply can be before it is cut
+constexpr size_t kPanelReplyMax = 1280;          // what a check-in reply can be before it is cut
 constexpr size_t kPanelNameMax = 32;
 constexpr int kPanelFeedsMax = 2;
 
@@ -155,7 +155,7 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
     for (int i = 0; ok && i < st.feed_count && i < kPanelFeedsMax; ++i) {
         const feed_pick &f = st.feeds[i];
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
-            f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock && !(f.stream == kFeedService && f.lang[0] != '\0')) {
+            f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock && f.stream != kFeedButtons && !(f.stream == kFeedService && f.lang[0] != '\0')) {
             continue;
         }
         ok = raw(any ? "," : "");
@@ -174,6 +174,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"status\"}");
         } else if (f.stream == kFeedClock) {
             ok = ok && raw("{\"stream\":\"clock\"}");
+        } else if (f.stream == kFeedButtons) {
+            ok = ok && raw("{\"stream\":\"buttons\"}");
         } else {
             ok = ok && raw("{\"stream\":\"translation\",\"lang\":\"") && val(f.lang) && raw("\"}");
         }
@@ -373,6 +375,8 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             pick = feed_pick_make(kFeedStatus, nullptr);
         } else if (strcmp(stream, "clock") == 0) {
             pick = feed_pick_make(kFeedClock, nullptr);
+        } else if (strcmp(stream, "buttons") == 0) {
+            pick = feed_pick_make(kFeedButtons, nullptr);
         } else {
             return false;
         }
