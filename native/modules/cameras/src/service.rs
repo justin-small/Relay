@@ -17,11 +17,13 @@ pub const MAX_LIVE: usize = 8;
 pub struct Service {
     pub host: Host,
     feeds: Mutex<HashMap<String, Arc<Feed>>>,
+    /// Moves sent to each camera that exists, so at most one entry a camera.
+    moves: Mutex<HashMap<String, u64>>,
 }
 
 impl Service {
     pub fn new(host: Host) -> Self {
-        Self { host, feeds: Mutex::default() }
+        Self { host, feeds: Mutex::default(), moves: Mutex::default() }
     }
 
     pub fn saved(&self) -> Value {
@@ -42,6 +44,23 @@ impl Service {
             return Some(String::new());
         }
         self.host.using::<SecretsCap>(SECRETS)?.0.seal(password, &Self::purpose(id))
+    }
+
+    /// One camera's password, to sign a control request with.
+    pub(crate) fn password_of(&self, id: &str) -> String {
+        self.password(&self.saved(), id)
+    }
+
+    /// Count a move of this camera, so an older one's automatic stop knows it was replaced.
+    pub(crate) fn next_move(&self, id: &str) -> u64 {
+        let mut moves = self.moves.lock().unwrap_or_else(PoisonError::into_inner);
+        let n = moves.entry(id.to_owned()).or_default();
+        *n += 1;
+        *n
+    }
+
+    pub(crate) fn latest_move(&self, id: &str) -> u64 {
+        self.moves.lock().unwrap_or_else(PoisonError::into_inner).get(id).copied().unwrap_or(0)
     }
 
     fn password(&self, saved: &Value, id: &str) -> String {

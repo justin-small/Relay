@@ -141,6 +141,10 @@ api! {
     recv_free_audio: "NDIlib_recv_free_audio_v3" = fn(Handle, *const AudioFrame);
     recv_free_metadata: "NDIlib_recv_free_metadata" = fn(Handle, *const MetadataFrame);
     recv_performance: "NDIlib_recv_get_performance" = fn(Handle, *mut Performance, *mut Performance);
+    ptz_recall: "NDIlib_recv_ptz_recall_preset" = fn(Handle, c_int, f32) -> bool;
+    ptz_store: "NDIlib_recv_ptz_store_preset" = fn(Handle, c_int) -> bool;
+    ptz_pan_tilt: "NDIlib_recv_ptz_pan_tilt_speed" = fn(Handle, f32, f32) -> bool;
+    ptz_zoom: "NDIlib_recv_ptz_zoom_speed" = fn(Handle, f32) -> bool;
     send_create: "NDIlib_send_create" = fn(*const SendCreate) -> Handle;
     send_destroy: "NDIlib_send_destroy" = fn(Handle);
     send_video: "NDIlib_send_send_video_v2" = fn(Handle, *const VideoFrame);

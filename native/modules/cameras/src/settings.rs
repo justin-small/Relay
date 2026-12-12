@@ -11,26 +11,71 @@ const MAX_CREDENTIAL: usize = 120;
 /// A sealed password is longer than the password.
 const MAX_SEALED: usize = 2000;
 
+pub const MAX_PRESETS: usize = 32;
+pub const MAX_PRESET: u8 = 99;
+
+/// One saved position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub number: u8,
+    pub name: String,
+    /// ONVIF's own name for it; empty otherwise.
+    pub token: String,
+}
+
+/// How a camera is moved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ptz {
+    /// `onvif`, `visca`, `ndi` or empty for none.
+    pub kind: String,
+    /// The ONVIF device service, the VISCA `host[:port]` or the NDI source name.
+    pub address: String,
+    /// What happens to a move while the camera is on Program: `block`, `warn` or `off`.
+    pub interlock: String,
+    pub presets: Vec<Preset>,
+}
+
+fn ptz(v: &Value) -> Ptz {
+    let kind = v["ptz"].as_str().filter(|k| ["onvif", "visca", "ndi"].contains(k)).unwrap_or("").to_owned();
+    let interlock = v["interlock"].as_str().filter(|k| ["warn", "off"].contains(k)).unwrap_or("block").to_owned();
+    let mut address = text(v, "ptz_address", MAX_URL);
+    if kind == "onvif" && !address.starts_with("http://") {
+        address.clear();
+    }
+    let mut presets: Vec<Preset> = Vec::new();
+    for p in v["presets"].as_array().into_iter().flatten() {
+        let Some(number) = p["number"].as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=MAX_PRESET).contains(n)) else { continue };
+        if presets.len() < MAX_PRESETS && !presets.iter().any(|o| o.number == number) {
+            presets.push(Preset { number, name: text(p, "name", 60), token: text(p, "token", 100) });
+        }
+    }
+    Ptz { kind, address, interlock, presets }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Camera {
+    pub ptz: Ptz,
     pub id: String,
     pub name: String,
-    /// `rtsp://host[:port]/path`, never with a password in it.
+    /// One of [`SCHEMES`], never with a password in it; empty for an NDI PTZ camera that is only controlled.
     pub url: String,
     pub username: String,
     /// The switcher input this camera is, for the tally border; 0 is none.
     pub tally: i64,
 }
 
-/// An RTSP address Relay will keep: the scheme, a host, and no user or password in it.
-pub fn rtsp_url(text: &str) -> Option<url::Url> {
+/// The kinds of address a camera may have.
+pub const SCHEMES: [&str; 7] = ["rtsp", "rtmp", "srt", "rtp", "udp", "whep", "whep+http"];
+
+/// A camera address Relay will keep: a known scheme, a host, and no user or password in it.
+pub fn camera_url(text: &str) -> Option<url::Url> {
     let text = text.trim();
     if text.is_empty() || text.len() > MAX_URL {
         return None;
     }
     let url = url::Url::parse(text).ok()?;
     // Measured again as kept: percent-encoding can make it longer than what was typed, and a saved camera must still load.
-    let plain = url.as_str().len() <= MAX_URL && url.scheme() == "rtsp" &&url.host_str().is_some_and(|h| !h.is_empty()) && url.username().is_empty() && url.password().is_none();
+    let plain = url.as_str().len() <= MAX_URL && SCHEMES.contains(&url.scheme()) && url.host_str().is_some_and(|h| !h.is_empty()) && url.username().is_empty() && url.password().is_none();
     plain.then_some(url)
 }
 
@@ -45,18 +90,26 @@ fn id_ok(id: &str) -> bool {
 
 pub fn camera(v: &Value) -> Option<Camera> {
     let id = text(v, "id", 40);
-    let url = rtsp_url(v["url"].as_str().unwrap_or(""))?;
+    let ptz = ptz(v);
+    let typed = v["url"].as_str().unwrap_or("").trim();
+    let url = camera_url(typed);
+    if url.is_none() && !(typed.is_empty() && ptz.kind == "ndi" && !ptz.address.is_empty()) {
+        return None;
+    }
     let mut name = text(v, "name", MAX_NAME);
     if name.is_empty() {
-        url.host_str().unwrap_or("Camera").clone_into(&mut name);
+        url.as_ref().and_then(url::Url::host_str).unwrap_or("Camera").clone_into(&mut name);
     }
     let tally = v["tally"].as_i64().filter(|n| (0..=999).contains(n)).unwrap_or(0);
-    id_ok(&id).then(|| Camera { id, name, url: url.into(), username: text(v, "username", MAX_CREDENTIAL), tally })
+    let url = url.map_or_else(String::new, String::from);
+    id_ok(&id).then(|| Camera { ptz, id, name, url, username: text(v, "username", MAX_CREDENTIAL), tally })
 }
 
 /// A camera as saved and as the admin page lists it.
 pub fn entry(c: &Camera) -> Value {
-    json!({"id": c.id, "name": c.name, "url": c.url, "username": c.username, "tally": c.tally})
+    let presets: Vec<Value> = c.ptz.presets.iter().map(|p| json!({"number": p.number, "name": p.name, "token": p.token})).collect();
+    json!({"id": c.id, "name": c.name, "url": c.url, "username": c.username, "tally": c.tally,
+        "ptz": c.ptz.kind, "ptz_address": c.ptz.address, "interlock": c.ptz.interlock, "presets": presets})
 }
 
 /// A share link's secret: 32 hex digits.

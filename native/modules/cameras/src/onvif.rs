@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::http::Method;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use relay_core::caps::PtzMove;
 use relay_core::http::Request;
 use relay_core::net::{Net, UdpOptions};
 use sha1::{Digest, Sha1};
@@ -125,14 +126,79 @@ async fn call(net: &Net, address: &str, username: &str, password: &str, body: &s
     Ok(String::from_utf8_lossy(&reply.body).into_owned())
 }
 
+/// The service of one kind (`Media`, `PTZ`) and the first media profile's token.
+async fn service_and_profile(net: &Net, device: &str, username: &str, password: &str, category: &str) -> Result<(String, String), &'static str> {
+    let ask = |category: &str| format!(r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>{category}</Category></GetCapabilities>"#);
+    let at = |reply: &str| elements(reply, "XAddr").first().map_or_else(|| device.to_owned(), |a| unescape(a));
+    let media = at(&call(net, device, username, password, &ask("Media")).await?);
+    let profiles = call(net, &media, username, password, r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
+    let token = profile_tokens(&profiles).into_iter().next().ok_or("The camera offered no video stream.")?;
+    let service = if category == "Media" { media } else { at(&call(net, device, username, password, &ask(category)).await?) };
+    Ok((service, token))
+}
+
+/// Move an ONVIF PTZ camera. `preset` is the camera's token for the preset (empty: the number); a `Store` answers the token it was saved as.
+///
+/// # Errors
+/// A fixed sentence.
+pub async fn ptz(net: &Net, device: &str, username: &str, password: &str, command: PtzMove, preset: &str) -> Result<String, &'static str> {
+    const NS: &str = r#"xmlns="http://www.onvif.org/ver20/ptz/wsdl""#;
+    let (service, profile) = service_and_profile(net, device, username, password, "PTZ").await?;
+    let profile = format!("<ProfileToken>{}</ProfileToken>", escape(&profile));
+    let token = |n: u8| if preset.is_empty() { n.to_string() } else { preset.to_owned() };
+    let body = match command {
+        PtzMove::Recall(n) => format!("<GotoPreset {NS}>{profile}<PresetToken>{}</PresetToken></GotoPreset>", escape(&token(n))),
+        PtzMove::Store(n) => {
+            let again = if preset.is_empty() { String::new() } else { format!("<PresetToken>{}</PresetToken>", escape(preset)) };
+            format!("<SetPreset {NS}>{profile}<PresetName>Relay {n}</PresetName>{again}</SetPreset>")
+        }
+        PtzMove::Drive { pan, tilt, zoom } if pan == 0.0 && tilt == 0.0 && zoom == 0.0 => {
+            format!("<Stop {NS}>{profile}<PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>")
+        }
+        PtzMove::Drive { pan, tilt, zoom } => format!(
+            r#"<ContinuousMove {NS}>{profile}<Velocity><PanTilt x="{pan}" y="{tilt}" xmlns="http://www.onvif.org/ver10/schema"/><Zoom x="{zoom}" xmlns="http://www.onvif.org/ver10/schema"/></Velocity></ContinuousMove>"#
+        ),
+    };
+    let reply = call(net, &service, username, password, &body).await?;
+    Ok(if matches!(command, PtzMove::Store(n) if n > 0) { elements(&reply, "PresetToken").first().map_or_else(String::new, |t| unescape(t)) } else { String::new() })
+}
+
+/// `(token, name)` of each preset in a `GetPresets` reply.
+pub fn preset_list(xml: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for part in xml.split('<') {
+        let Some((tag, text)) = part.split_once('>') else { continue };
+        if tag.starts_with('/') {
+            continue;
+        }
+        let local = tag.split_whitespace().next().and_then(|t| t.rsplit(':').next()).unwrap_or("");
+        match (local, tag.split_once("token=\"").and_then(|(_, t)| t.split_once('"'))) {
+            ("Preset", Some((token, _))) => out.push((unescape(token), String::new())),
+            ("Name", _) => {
+                if let Some(last) = out.last_mut().filter(|p| p.1.is_empty()) {
+                    last.1 = unescape(text.trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The presets the camera already has.
+///
+/// # Errors
+/// A fixed sentence.
+pub async fn presets(net: &Net, device: &str, username: &str, password: &str) -> Result<Vec<(String, String)>, &'static str> {
+    let (service, profile) = service_and_profile(net, device, username, password, "PTZ").await?;
+    let body = format!(r#"<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetPresets>"#, escape(&profile));
+    Ok(preset_list(&call(net, &service, username, password, &body).await?))
+}
+
 /// The RTSP address of the camera's first profile.
 pub async fn stream_uri(net: &Net, device: &str, username: &str, password: &str) -> Result<String, &'static str> {
     const NONE: &str = "The camera offered no video stream.";
-    let caps = r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>Media</Category></GetCapabilities>"#;
-    let reply = call(net, device, username, password, caps).await?;
-    let media = elements(&reply, "XAddr").first().map_or_else(|| device.to_owned(), |a| unescape(a));
-    let reply = call(net, &media, username, password, r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
-    let token = profile_tokens(&reply).into_iter().next().ok_or(NONE)?;
+    let (media, token) = service_and_profile(net, device, username, password, "Media").await?;
     let body = format!(
         r#"<GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl"><StreamSetup><Stream xmlns="http://www.onvif.org/ver10/schema">RTP-Unicast</Stream><Transport xmlns="http://www.onvif.org/ver10/schema"><Protocol>RTSP</Protocol></Transport></StreamSetup><ProfileToken>{}</ProfileToken></GetStreamUri>"#,
         escape(&token)

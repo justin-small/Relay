@@ -28,6 +28,15 @@ const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_000
 
 /// `ftyp` + `moov` for a track of `width` x `height` whose `avcC` contents are `avcc`.
 pub fn init_segment(width: u16, height: u16, avcc: &[u8]) -> Vec<u8> {
+    track(width, height, *b"avc1", *b"avcC", avcc)
+}
+
+/// The same for H.265, with the `hvcC` contents. Only browsers that can play H.265 ask to be shown it.
+pub fn init_segment_hevc(width: u16, height: u16, hvcc: &[u8]) -> Vec<u8> {
+    track(width, height, *b"hvc1", *b"hvcC", hvcc)
+}
+
+fn track(width: u16, height: u16, entry: [u8; 4], config_kind: [u8; 4], config: &[u8]) -> Vec<u8> {
     let mut ftyp = b"isom".to_vec();
     ftyp.extend_from_slice(&u32s(&[0x200]));
     ftyp.extend_from_slice(b"isomiso5avc1mp41");
@@ -61,10 +70,10 @@ pub fn init_segment(width: u16, height: u16, avcc: &[u8]) -> Vec<u8> {
     avc1.extend_from_slice(&1u16.to_be_bytes()); // frames per sample
     avc1.extend_from_slice(&[0; 32]); // compressor name
     avc1.extend_from_slice(&[0x00, 0x18, 0xff, 0xff]); // depth
-    avc1.extend(bx(*b"avcC", avcc));
+    avc1.extend(bx(config_kind, config));
 
     let mut stsd = u32s(&[1]);
-    stsd.extend(bx(*b"avc1", &avc1));
+    stsd.extend(bx(entry, &avc1));
     let stbl = [
         full(*b"stsd", 0, 0, &stsd),
         full(*b"stts", 0, 0, &u32s(&[0])),

@@ -2,14 +2,14 @@
 
 use quickcheck::quickcheck;
 use relay_module_cameras::onvif::{elements, profile_tokens, security, utc, xaddrs};
-use relay_module_cameras::settings::{clean, rtsp_url};
+use relay_module_cameras::settings::{clean, camera_url};
 use serde_json::json;
 
 #[test]
 fn only_plain_rtsp_addresses_are_kept() {
-    assert!(rtsp_url(" rtsp://192.168.1.20:554/stream1 ").is_some());
+    assert!(camera_url(" rtsp://192.168.1.20:554/stream1 ").is_some());
     for bad in ["", "http://192.168.1.20/", "rtsp://admin:pw@192.168.1.20/", "rtsp://admin@host/", "rtsp://", "file:///etc/passwd"] {
-        assert!(rtsp_url(bad).is_none(), "{bad}");
+        assert!(camera_url(bad).is_none(), "{bad}");
     }
 }
 

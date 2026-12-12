@@ -52,6 +52,7 @@ pub fn actions_table() -> Vec<(String, bool)> {
         ("light", true),
         ("obs", true),
         ("reaper", true),
+        ("camera", true),
         ("auto", true),
     ]
     .into_iter()

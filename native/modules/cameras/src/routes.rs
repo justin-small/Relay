@@ -19,13 +19,13 @@ use crate::feed::{Feed, State as FeedState};
 use crate::onvif;
 use crate::service::Service;
 use crate::settings::{self, MAX_CAMERAS};
-use crate::{share, KEY};
+use crate::{ptz, share, KEY};
 
 type Ctx = Arc<Service>;
 
 /// Longer than the feed's own limits, so its sentence is the one reported.
 const WAIT: Duration = Duration::from_secs(25);
-const BAD_URL: &str = "Enter an address like rtsp://192.168.1.20:554/stream1, with the user name and password in their own boxes.";
+const BAD_URL: &str = "Enter an address like rtsp://192.168.1.20/stream1 (or rtmp, srt, rtp, udp, whep), with the user name and password in their own boxes.";
 const UNREACHABLE: &str = "The camera could not be reached.";
 const NO_VIDEO: &str = "The camera offered no video stream.";
 
@@ -65,12 +65,12 @@ fn upsert(c: &Ctx, id: Option<&str>, payload: &Value) -> Result<String, Response
         return Err(detail(StatusCode::BAD_REQUEST, "The camera list is full."));
     }
     let id = id.map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), str::to_owned);
-    let tally = match payload.get("tally") {
-        Some(t) => t.clone(),
-        None => at.and_then(|i| cameras.get(i)).map_or(Value::Null, |old| old["tally"].clone()),
-    };
-    let camera = settings::camera(&json!({"id": id, "name": payload["name"], "url": payload["url"], "username": payload["username"], "tally": tally}))
-        .ok_or_else(|| detail(StatusCode::BAD_REQUEST, BAD_URL))?;
+    let mut raw = json!({"id": id, "name": payload["name"], "url": payload["url"], "username": payload["username"]});
+    // Left out of a change means kept.
+    for key in ["tally", "ptz", "ptz_address", "interlock", "presets"] {
+        raw[key] = payload.get(key).cloned().unwrap_or_else(|| at.and_then(|i| cameras.get(i)).map_or(Value::Null, |old| old[key].clone()));
+    }
+    let camera = settings::camera(&raw).ok_or_else(|| detail(StatusCode::BAD_REQUEST, BAD_URL))?;
     let entry = settings::entry(&camera);
     match at.and_then(|i| cameras.get_mut(i)) {
         Some(old) => *old = entry,
@@ -226,6 +226,74 @@ async fn share_off(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -
     }
 }
 
+fn number(v: &Value) -> Option<u8> {
+    v.as_u64().and_then(|n| u8::try_from(n).ok())
+}
+
+/// Recall, move or stop. 409 with `program` set means the interlock held it and `override` would let it through.
+async fn move_camera(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, payload) = match body_object(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let force = payload["override"] == true;
+    #[allow(clippy::cast_possible_truncation, reason = "a speed from -1 to 1")]
+    let speed = |key: &str| payload[key].as_f64().unwrap_or(0.0) as f32;
+    let done = match payload["action"].as_str() {
+        Some("recall") => {
+            let preset = number(&payload["preset"]).map_or_else(String::new, |n| format!("#{n}"));
+            ptz::recall(&c, &id, &preset, force).await
+        }
+        Some("move") => ptz::drive(&c, &id, speed("pan"), speed("tilt"), speed("zoom"), force).await,
+        Some("stop") => ptz::drive(&c, &id, 0.0, 0.0, 0.0, false).await,
+        _ => return detail(StatusCode::UNPROCESSABLE_ENTITY, "That request is not valid."),
+    };
+    match done {
+        Ok(warning) => {
+            if force && warning.is_some() {
+                c.host.note(&parts, "cameras.override", "Moved a camera that was on Program", &id, None).await;
+            }
+            Json(json!({"ok": true, "warning": warning})).into_response()
+        }
+        Err(r) if r.program => (StatusCode::CONFLICT, Json(json!({"detail": r.why, "program": true}))).into_response(),
+        Err(r) => detail(StatusCode::BAD_GATEWAY, r.why),
+    }
+}
+
+fn after(c: &Ctx, done: Result<(), &'static str>) -> Response {
+    match done {
+        Ok(()) => Json(c.snapshot()).into_response(),
+        Err(why) => detail(StatusCode::BAD_GATEWAY, why),
+    }
+}
+
+async fn store_preset(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, payload) = match body_object(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(n) = number(&payload["number"]) else { return detail(StatusCode::BAD_REQUEST, "Preset numbers run from 1 to 99.") };
+    let done = ptz::store(&c, &id, n, payload["name"].as_str().unwrap_or("")).await;
+    if done.is_ok() {
+        c.host.note(&parts, "cameras.preset", "Saved a camera preset", &id, None).await;
+    }
+    after(&c, done)
+}
+
+async fn forget_preset(State(c): State<Ctx>, Path((id, n)): Path<(String, u8)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let done = ptz::forget(&c, &id, n);
+    if done.is_ok() {
+        c.host.note(&parts, "cameras.preset", "Removed a camera preset", &id, None).await;
+    }
+    after(&c, done)
+}
+
+async fn import_presets(State(c): State<Ctx>, Path(id): Path<String>) -> Response {
+    let done = ptz::import(&c, &id).await;
+    after(&c, done)
+}
+
 /// The camera as `video/mp4`: the init segment, then pictures from a keyframe on. `x-codec` is what the browser's player needs.
 pub(crate) async fn picture(c: &Ctx, id: &str) -> Response {
     let Some(feed) = c.feed(id) else {
@@ -290,7 +358,12 @@ pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "cameras.view", r);
     let manage = |r| gate(&h, "cameras.manage", r);
+    let control = |r| gate(&h, "cameras.control", r);
     Router::new()
+        .route("/api/admin/cameras/{id}/ptz", control(post(move_camera)))
+        .route("/api/admin/cameras/{id}/presets", manage(put(store_preset)))
+        .route("/api/admin/cameras/{id}/presets/import", manage(post(import_presets)))
+        .route("/api/admin/cameras/{id}/presets/{number}", manage(delete(forget_preset)))
         .route("/api/admin/cameras", view(get(state)).merge(manage(post(add))))
         .route("/api/admin/cameras/{id}", manage(put(change)).merge(manage(delete(remove))))
         .route("/api/admin/cameras/{id}/share", manage(put(share_on)).merge(manage(delete(share_off))))

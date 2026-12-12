@@ -12,7 +12,71 @@
 
   function path(camera, more) { return '/api/admin/cameras/' + encodeURIComponent(camera.id) + (more || ''); }
 
+  /* PTZ controls for the camera being watched. `override` lasts until another camera is chosen. */
+  const control = relayUI.can('cameras.control');
+  let moving = null, override = false;
+
+  function ptzNote(text) { $('camPtzNote').textContent = text || ''; }
+
+  async function command(camera, body) {
+    try {
+      const reply = await relayUI.api('POST', path(camera, '/ptz'), Object.assign({ override: override }, body));
+      ptzNote(reply.warning);
+    } catch (e) {
+      if (override || body.action === 'stop' || !/on Program/.test(e.message)) { ptzNote(e.message); return; }
+      if (!await relayUI.confirm(e.message + ' Move it anyway?')) return;
+      override = true;
+      if (body.action === 'recall') await command(camera, body);
+      else ptzNote('Override is on for this camera. Press the button again to move it.');
+    }
+  }
+
+  /* A button that moves the camera for as long as it is held. */
+  function hold(label, pan, tilt, zoom) {
+    const b = relayUI.el('button', { type: 'button' }, label);
+    let down = false;
+    function start() {
+      if (down || !moving) return;
+      down = true;
+      command(moving, { action: 'move', pan: pan, tilt: tilt, zoom: zoom });
+    }
+    function end() {
+      if (!down || !moving) return;
+      down = false;
+      command(moving, { action: 'stop' });
+    }
+    b.addEventListener('pointerdown', start);
+    ['pointerup', 'pointerleave', 'pointercancel', 'blur', 'keyup'].forEach(function (name) { b.addEventListener(name, end); });
+    b.addEventListener('keydown', function (e) { if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) start(); });
+    return b;
+  }
+
+  function drawPtz(camera) {
+    moving = camera && camera.ptz && control ? camera : null;
+    $('camPtz').hidden = !moving;
+    if (!moving) return;
+    $('camMoves').replaceChildren(hold('Left', -0.5, 0, 0), hold('Right', 0.5, 0, 0), hold('Up', 0, 0.5, 0), hold('Down', 0, -0.5, 0),
+      hold('Zoom in', 0, 0, 0.5), hold('Zoom out', 0, 0, -0.5));
+    $('camPresets').replaceChildren(...camera.presets.map(function (p) {
+      return button(p.number + '. ' + p.name, function () { return command(camera, { action: 'recall', preset: p.number }); });
+    }));
+    $('camPresetEdit').hidden = !manage;
+    $('camPresetImport').hidden = camera.ptz !== 'onvif';
+  }
+
+  /* Saves, removes or imports presets, then redraws from what the server now has. */
+  async function presets(method, more, body) {
+    if (!moving) return;
+    const id = moving.id;
+    const s = await relayUI.api(method, path(moving, '/presets' + more), body);
+    await show(s);
+    drawPtz(s.cameras.find(function (c) { return c.id === id; }));
+  }
+
   function stop() {
+    override = false;
+    drawPtz(null);
+    ptzNote('');
     if (!watching) return;
     watching.abort.abort();
     watching = null;
@@ -28,7 +92,13 @@
     $('camView').hidden = false;
     $('camViewName').textContent = camera.name;
     $('camViewNote').textContent = 'Connecting…';
+    $('camVideo').hidden = !camera.url;
+    drawPtz(camera);
     $('camView').scrollIntoView({ block: 'nearest' });
+    if (!camera.url) {
+      $('camViewNote').textContent = 'This camera has no video address. Its picture is on the NDI page.';
+      return;
+    }
     try {
       await window.relayCameraPlay($('camVideo'), '/cameras/stream/' + encodeURIComponent(camera.id), mine.abort.signal,
         function () { $('camViewNote').textContent = ''; });
@@ -44,6 +114,9 @@
     $('camUrl').value = camera ? camera.url : '';
     $('camUser').value = camera ? camera.username : '';
     $('camTally').value = camera && camera.tally ? camera.tally : '';
+    $('camPtzKind').value = camera ? camera.ptz : '';
+    $('camPtzAddress').value = camera ? camera.ptz_address : '';
+    $('camInterlock').value = camera ? camera.interlock : 'block';
     $('camPass').value = '';
     $('camPass').placeholder = camera && camera.has_password ? 'Saved. Leave empty to keep it.' : '';
     $('camSave').textContent = camera ? 'Save changes' : 'Add camera';
@@ -51,14 +124,15 @@
   }
 
   function typed() {
-    const out = { name: $('camName').value, url: $('camUrl').value, username: $('camUser').value, tally: +$('camTally').value || 0 };
+    const out = { name: $('camName').value, url: $('camUrl').value, username: $('camUser').value, tally: +$('camTally').value || 0,
+      ptz: $('camPtzKind').value, ptz_address: $('camPtzAddress').value, interlock: $('camInterlock').value };
     if ($('camPass').value || !editing) out.password = $('camPass').value;
     return out;
   }
 
   function row(c, sharePort, links) {
     const state = { idle: ['Not being watched', 'off'], connecting: ['Connecting', 'warn'], playing: ['Playing', 'ok'], failed: [c.detail, 'off'] }[c.state];
-    const actions = [button('Watch', function () { watch(c); })];
+    const actions = [button(c.url ? 'Watch' : 'Control', function () { watch(c); })];
     let shared = null;
     if (manage) {
       actions.push(button('Edit', function () { form(c); $('camName').focus(); }));
@@ -116,6 +190,11 @@
   }
 
   act('camStop', stop);
+  act('camPresetSave', function () {
+    return presets('PUT', '', { number: +$('camPresetNumber').value, name: $('camPresetName').value });
+  });
+  act('camPresetForget', function () { return presets('DELETE', '/' + (+$('camPresetNumber').value || 0)); });
+  act('camPresetImport', function () { return presets('POST', '/import', {}); });
   act('camCancel', function () { form(null); });
   act('camSave', async function () {
     const s = editing
@@ -128,7 +207,7 @@
     $('camFound').textContent = 'Searching…';
     const found = (await relayUI.api('POST', '/api/admin/cameras/discover', {})).found;
     $('camFound').replaceChildren();
-    if (!found.length) $('camFound').textContent = 'No ONVIF cameras answered. Add one by its RTSP address instead.';
+    if (!found.length) $('camFound').textContent = 'No ONVIF cameras answered. Add one by its video address instead.';
     found.forEach(function (address) {
       $('camFound').append(relayUI.el('div', { class: 'ctl' }, relayUI.el('span', null, address), button('Add', async function () {
         await show(await relayUI.api('POST', '/api/admin/cameras/onvif', {

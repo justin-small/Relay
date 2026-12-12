@@ -55,11 +55,28 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 
 ### Cameras
 
-Watch security and other network cameras that are not NDI. Switch **Cameras** on in the Modules page, then add a camera by
-its RTSP address (`rtsp://192.168.1.20:554/stream1`, with the user name and password in their own boxes) or find it with
-**Search the network** (ONVIF). Set the camera's stream to **H.264**: Relay passes its video to your browser without
-converting it, so H.265 and MJPEG streams are not shown. Sound is not played. Up to 8 cameras are watched at once.
+Watch security and other network cameras, and move PTZ cameras. Switch **Cameras** on in the Modules page, then add a
+camera by its video address (with the user name and password in their own boxes) or find it with **Search the network**
+(ONVIF). Set the camera's stream to **H.264**: Relay passes its video to your browser without converting it (RTSP cameras
+sending H.265 are passed through too, for browsers that can play it). MJPEG is not shown and sound is not played. Up to 8
+cameras are watched at once.
 
+| Address | What it is |
+|---|---|
+| `rtsp://host:554/path` | RTSP |
+| `rtmp://host/app/stream` | Playing from an RTMP server |
+| `srt://host:port` | Calling an SRT sender (a `?streamid=` is passed on; a 10 to 79 character password encrypts) |
+| `rtp://group:port`, `udp://group:port` | Listening for MPEG-TS or RTP H.264 |
+| `whep+http://host/path`, `whep://host/path` | WebRTC, over HTTP or HTTPS (WHEP) |
+
+- **PTZ:** choose **ONVIF**, **VISCA over IP** or **NDI** (needs the NDI module) under **PTZ control**, then watch the
+  camera to move it and to save or recall presets. ONVIF cameras can import the presets they already have.
+- **Tally interlock:** with a switcher input set, a camera on Program is not moved until you override it (or set the
+  camera to warn, or to move regardless).
+- **Triggers:** a ProPresenter slide tag `[relay:camera=Stage Left / Wide]`, an automation rule with **Move a camera to a
+  preset** (start it from a Planning Center item), or a **Camera preset** button on a board. None of these override the
+  interlock.
+- **Multiview:** with [ffmpeg](https://ffmpeg.org) installed, cameras can be put in an NDI multiview box.
 - **Boards:** the **Camera picture** widget shows a camera to people signed in on the HTTPS panel. Give the camera its
   switcher input number for a red or green tally border.
 - **Share links:** **Make a share link** gives an address on port 8096 (plain HTTP, `share_port`) that plays one camera

@@ -8,20 +8,25 @@ pub mod feed;
 pub mod forward;
 pub mod mp4;
 pub mod onvif;
+pub mod ptz;
 pub mod routes;
 pub mod service;
 pub mod settings;
+pub mod decode;
+pub mod demux;
+pub mod ingest;
 pub mod share;
 pub mod widgets;
 
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use relay_core::caps::{BoardWidgets, TallyCap, BOARD_WIDGETS, TALLY};
+use relay_core::automation::{offer_action, Action};
+use relay_core::caps::{BoardPress, BoardWidgets, Pictures, Pressing, TagAction, TagActionFn, TallyCap, BOARD_PRESS, BOARD_WIDGETS, PICTURES, TAG_ACTION, TALLY};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
 use relay_core::{AdminPage, AppError, Health, Host, Listener, Manifest, Module, Permission};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::service::Service;
 
@@ -29,10 +34,10 @@ pub const MANIFEST: Manifest = Manifest {
     id: "cameras",
     name: "Cameras",
     version: "1.0.0",
-    summary: "Watch security and other network cameras (RTSP and ONVIF) in Relay.",
+    summary: "Watch network cameras (RTSP, ONVIF, RTMP, SRT, RTP, WebRTC) in Relay and move PTZ cameras to presets.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#cameras",
-    uses: &["blackmagic", "obs", "tally_arbiter", "signage"],
+    uses: &["blackmagic", "obs", "tally_arbiter", "signage", "ndi", "propresenter"],
     route_prefixes: &["/api/admin/cameras", "/cameras", "/camera-share"],
     renamed_from: "",
     section: "Screens",
@@ -40,6 +45,7 @@ pub const MANIFEST: Manifest = Manifest {
 
 pub const PERMISSIONS: &[Permission] = &[
     Permission { id: "cameras.view", label: "Watch cameras", group: "Cameras", min_role: "viewer" },
+    Permission { id: "cameras.control", label: "Move PTZ cameras and recall presets", group: "Cameras", min_role: "operator" },
     Permission { id: "cameras.manage", label: "Add, change and remove cameras", group: "Cameras", min_role: "admin" },
 ];
 
@@ -51,6 +57,45 @@ const PAGES: &[AdminPage] = &[AdminPage {
     permission: "",
     tab_of: "",
 }];
+
+/// Recalling a preset from a ProPresenter slide tag, an automation rule (so a Planning Center item can start it) or a board button.
+fn offer_moves(host: &Host, service: &Arc<Service>) {
+    fn run(service: &Arc<Service>) -> Box<TagActionFn> {
+        let service = Arc::clone(service);
+        Box::new(move |value: Option<String>| {
+            let service = Arc::clone(&service);
+            Box::pin(async move { ptz::by_name(&service, value.as_deref().unwrap_or("")).await.map_err(str::to_owned) })
+        })
+    }
+    host.provide(MANIFEST.id, &format!("{TAG_ACTION}camera"), Arc::new(TagAction(run(service))));
+    let listed = Arc::clone(service);
+    offer_action(
+        host,
+        MANIFEST.id,
+        "cameras.preset",
+        Action { label: "Move a camera to a preset", permission: "cameras.control", takes: "Camera / preset", choices: Box::new(move || ptz::choices(&listed.cameras())), run: run(service) },
+    );
+    let pressed = Arc::clone(service);
+    let press = BoardPress(Box::new(move |p: Pressing| {
+        let service = Arc::clone(&pressed);
+        Box::pin(async move {
+            let shot = p.item["props"]["shot"].as_str().unwrap_or("").split_once(':');
+            let done = match shot {
+                Some((id, preset)) => ptz::recall(&service, id, &format!("#{preset}"), false).await.map_err(|r| r.why),
+                None => Err("Choose a camera preset for this button."),
+            };
+            match done {
+                Ok(_) => {
+                    let id = shot.map_or("", |s| s.0);
+                    service.host.note(&p.parts, "cameras.recall", "Moved a camera to a preset from a board", id, None).await;
+                    json!({"ok": true})
+                }
+                Err(why) => json!({"ok": false, "error": why}),
+            }
+        })
+    }));
+    host.provide(MANIFEST.id, &format!("{BOARD_PRESS}{}", MANIFEST.id), Arc::new(press));
+}
 
 #[derive(Default)]
 pub struct Cameras {
@@ -134,6 +179,15 @@ impl Module for Cameras {
             };
             host.provide(MANIFEST.id, &format!("{BOARD_WIDGETS}{}", MANIFEST.id), Arc::new(widgets));
             host.provide(MANIFEST.id, &format!("{SIGNAGE_SOURCE}camera"), Arc::new(widgets::source(move || listed.saved())));
+            let (names, opened, tallied) = (Arc::clone(service), Arc::clone(service), Arc::clone(service));
+            let handle = tokio::runtime::Handle::current();
+            let pictures = Pictures {
+                list: Box::new(move || if decode::ffmpeg().is_some() { names.cameras().into_iter().map(|c| (c.id, c.name)).collect() } else { Vec::new() }),
+                open: Box::new(move |id, width, height| decode::open(&opened, &handle, id, width, height)),
+                tally: Box::new(move |id| tallied.cameras().into_iter().find(|c| c.id == id).map_or(0, |c| c.tally)),
+            };
+            host.provide(MANIFEST.id, &format!("{PICTURES}{}", MANIFEST.id), Arc::new(pictures));
+            offer_moves(&host, service);
             Ok(())
         })
     }

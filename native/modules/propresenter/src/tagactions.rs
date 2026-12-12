@@ -19,6 +19,7 @@ fn missing(name: &str) -> &'static str {
         "light" => "Lighting is off.",
         "obs" => "The OBS module is off.",
         "reaper" => "The REAPER module is off.",
+        "camera" => "The Cameras module is off.",
         _ => "Relay has nothing wired to that action.",
     }
 }
@@ -28,6 +29,7 @@ fn needs(name: &str) -> Option<&'static str> {
     match name {
         "light" => Some("Name the cue after light=, like [relay:light=Walk-in]."),
         "obs" => Some("Name the scene after obs=, like [relay:obs=Message]."),
+        "camera" => Some("Name the camera and preset after camera=, like [relay:camera=Stage Left / Wide]."),
         "reaper" => Some("Say what REAPER should do, like [relay:reaper=record], [relay:reaper=stop] or [relay:reaper=marker=Sermon]."),
         _ => None,
     }
@@ -56,7 +58,7 @@ fn core_action(host: Host, name: &'static str) -> Action {
 
 /// Every action a tag may name, onto `tags`.
 pub fn install(tags: &Tags, host: &Host, signage: &Arc<SignageTags>) {
-    for name in ["capture-start", "capture-stop", "lyrics", "captions", "lang", "alert", "light", "obs", "reaper"] {
+    for name in ["capture-start", "capture-stop", "lyrics", "captions", "lang", "alert", "light", "obs", "reaper", "camera"] {
         tags.set_action(name, core_action(host.clone(), name));
     }
     // `[relay:auto=Walk-in]` starts the automation rules (#933) that watch for that name.

@@ -1,7 +1,7 @@
 {# The Cameras admin page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">Cameras <span class="sumstate" id="camSum"></span></h2>
-    <p class="sub">Watch security and other network cameras. Relay passes the camera's own H.264 video to your browser, so
-      set the camera's stream to H.264. NDI cameras are on the NDI page.</p>
+    <p class="sub">Watch security and other network cameras, and move PTZ cameras to presets. Relay passes the camera's own
+      H.264 video to your browser, so set the camera's stream to H.264. NDI video is on the NDI page.</p>
     <div class="note err" id="camErr" hidden></div>
 
     <section id="camView" hidden>
@@ -9,6 +9,23 @@
       <video id="camVideo" class="camvideo" autoplay muted playsinline controls></video>
       <div class="note" id="camViewNote" role="status"></div>
       <div class="ctl"><button type="button" id="camStop">Stop watching</button></div>
+      <div id="camPtz" hidden>
+        <h4>Move</h4>
+        <div class="note" id="camPtzNote" role="status"></div>
+        <div class="ctl" id="camMoves"></div>
+        <div class="ctl" id="camPresets"></div>
+        <div id="camPresetEdit" hidden>
+          <div class="row">
+            <div class="field"><label for="camPresetNumber">Preset number (1 to 99)</label><input id="camPresetNumber" type="number" min="1" max="99" value="1"></div>
+            <div class="field"><label for="camPresetName">Preset name</label><input id="camPresetName" maxlength="60" autocomplete="off"></div>
+          </div>
+          <div class="ctl">
+            <button type="button" id="camPresetSave">Save where it points now</button>
+            <button type="button" id="camPresetForget">Remove this number</button>
+            <button type="button" id="camPresetImport">Import the camera's presets</button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section>
@@ -22,7 +39,7 @@
       <h3>Add a camera</h3>
       <div class="row">
         <div class="field"><label for="camName">Name</label><input id="camName" maxlength="80" autocomplete="off"></div>
-        <div class="field"><label for="camUrl">RTSP address</label>
+        <div class="field"><label for="camUrl">Video address (rtsp, rtmp, srt, rtp, udp or whep)</label>
           <input id="camUrl" maxlength="500" placeholder="rtsp://192.168.1.20:554/stream1" autocomplete="off" spellcheck="false"></div>
       </div>
       <div class="row">
@@ -30,8 +47,17 @@
         <div class="field"><label for="camPass">Password</label><input id="camPass" type="password" maxlength="120" autocomplete="new-password"></div>
       </div>
       <div class="row">
-        <div class="field"><label for="camTally">Switcher input, for the tally border (empty for none)</label><input id="camTally" type="number" min="0" max="999"></div>
+        <div class="field"><label for="camTally">Switcher input, for the tally border and interlock (empty for none)</label><input id="camTally" type="number" min="0" max="999"></div>
       </div>
+      <div class="row">
+        <div class="field"><label for="camPtzKind">PTZ control</label>
+          <select id="camPtzKind"><option value="">None</option><option value="onvif">ONVIF</option><option value="visca">VISCA over IP</option><option value="ndi">NDI</option></select></div>
+        <div class="field"><label for="camPtzAddress">PTZ address</label><input id="camPtzAddress" maxlength="500" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="camInterlock">While on Program</label>
+          <select id="camInterlock"><option value="block">Block moves unless overridden</option><option value="warn">Move and warn</option><option value="off">Move</option></select></div>
+      </div>
+      <p class="note">PTZ address: ONVIF's device service (empty uses the usual one), the VISCA host and port (empty uses the
+        video's host, port 52381), or the NDI source's name. An NDI camera may leave the video address empty.</p>
       <div class="ctl">
         <button type="button" class="primary" id="camSave">Add camera</button>
         <button type="button" id="camCancel" hidden>Cancel</button>

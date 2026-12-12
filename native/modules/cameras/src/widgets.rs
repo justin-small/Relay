@@ -11,9 +11,20 @@ pub const WIDGET: &str = "cameras.view";
 
 pub fn definitions(cameras: &[Camera]) -> Vec<Value> {
     let options: Vec<Value> = cameras.iter().map(|c| json!([c.id, c.name])).collect();
-    vec![json!({"type": WIDGET, "name": "Camera picture", "group": "Cameras", "kind": "frame", "w": 4, "h": 3, "style": {"icon": "cam"},
-        "fields": [{"key": "camera", "label": "Camera", "type": "select", "options": options, "default": ""},
-                   {"key": "_", "type": "note", "label": "Plays the camera live. Only people signed in on this network see it. A red or green border follows the tally when the camera has a switcher input on the Cameras page."}]})]
+    let style = |label: &str| json!({"bg": "#1d2a3a", "fg": "#ffffff", "pressed": "#2f81f7", "shape": "rounded", "icon": "cam", "label": label});
+    let moves = cameras.iter().filter(|c| !c.ptz.kind.is_empty());
+    let shots: Vec<(String, String)> = moves.flat_map(|c| c.ptz.presets.iter().map(move |p| (format!("{}:{}", c.id, p.number), format!("{} / {}", c.name, p.name)))).collect();
+    let ready: Vec<Value> = shots.iter().map(|(shot, label)| json!({"name": label, "props": {"shot": shot}, "style": style(label)})).collect();
+    let choices: Vec<Value> = shots.iter().map(|(shot, label)| json!([shot, label])).collect();
+    vec![
+        json!({"type": WIDGET, "name": "Camera picture", "group": "Cameras", "kind": "frame", "w": 4, "h": 3, "style": {"icon": "cam"},
+            "fields": [{"key": "camera", "label": "Camera", "type": "select", "options": options, "default": ""},
+                       {"key": "_", "type": "note", "label": "Plays the camera live. Only people signed in on this network see it. A red or green border follows the tally when the camera has a switcher input on the Cameras page."}]}),
+        json!({"type": "cameras.preset", "name": "Camera preset", "group": "Cameras", "kind": "button", "w": 2, "h": 1, "style": style("Preset"), "press_permission": "cameras.control",
+            "fields": [{"key": "shot", "label": "Camera and preset", "type": "select", "options": choices, "default": ""},
+                       {"key": "_", "type": "note", "label": "Moves a PTZ camera to a saved preset. A camera on Program is not moved unless its interlock allows it."}],
+            "presets": ready}),
+    ]
 }
 
 /// What each item shows now; `tally` is the shared switcher state.
