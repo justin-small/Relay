@@ -191,6 +191,21 @@ enum In {
 struct Shared {
     state: State,
     buf: Vec<u8>,
+    /// How many bytes have left the front of `buf`, so a reader can tell where it had got to.
+    gone: u64,
+}
+
+impl Shared {
+    fn forget(&mut self) {
+        self.gone += self.buf.len() as u64;
+        self.buf.clear();
+    }
+
+    fn take(&mut self, n: usize) -> Vec<u8> {
+        let n = n.min(self.buf.len());
+        self.gone += n as u64;
+        self.buf.drain(..n).collect()
+    }
 }
 
 struct Inner {
@@ -227,6 +242,7 @@ impl Inner {
         s.state.bytes_in += data.len() as u64;
         s.buf.extend_from_slice(data);
         let extra = s.buf.len().saturating_sub(BUFFER_MAX);
+        s.gone += extra as u64;
         s.buf.drain(..extra);
         drop(s);
         self.bump();
@@ -335,7 +351,7 @@ impl Inner {
                     *self.writer.lock().await = Some(to);
                     {
                         let mut s = self.lock();
-                        s.buf.clear();
+                        s.forget();
                         s.state.connected = true;
                         s.state.since = epoch();
                         s.state.attempts = 0;
@@ -451,7 +467,7 @@ impl Link {
 
     /// Forget what has arrived and not been read.
     pub fn clear(&self) {
-        self.inner.lock().buf.clear();
+        self.inner.lock().forget();
     }
 
     /// Holds the line for one request and its reply. `request` does this itself.
@@ -488,14 +504,14 @@ impl Link {
     }
 
     /// Wait until `ready` says how many bytes of the buffer to take, then take them.
-    async fn read(&self, ready: impl Fn(&[u8]) -> Result<Option<usize>, Error>, limit: Duration) -> Result<Vec<u8>, Error> {
+    async fn read(&self, mut ready: impl FnMut(&[u8], u64) -> Result<Option<usize>, Error>, limit: Duration) -> Result<Vec<u8>, Error> {
         let mut seen = self.inner.changed.subscribe();
         let deadline = Instant::now() + limit;
         loop {
             {
                 let mut s = self.inner.lock();
-                if let Some(n) = ready(&s.buf)? {
-                    return Ok(s.buf.drain(..n).collect());
+                if let Some(n) = ready(&s.buf, s.gone)? {
+                    return Ok(s.take(n));
                 }
                 if !s.state.connected {
                     return Err(Error::new("The connection was lost."));
@@ -508,16 +524,25 @@ impl Link {
     }
 
     pub async fn read_exactly(&self, n: usize, limit: Duration) -> Result<Vec<u8>, Error> {
-        self.read(|buf| Ok((buf.len() >= n).then_some(n)), limit).await
+        self.read(|buf, _| Ok((buf.len() >= n).then_some(n)), limit).await
     }
 
     /// Everything up to and including the first terminator. `most` bytes with none is an error.
     pub async fn read_until(&self, terminators: &[&[u8]], limit: Duration, most: usize) -> Result<Vec<u8>, Error> {
+        // Only what is new is searched, with enough before it for a terminator that arrived in two pieces.
+        let tail = terminators.iter().map(|t| t.len()).max().unwrap_or(1).saturating_sub(1);
+        let mut searched = 0u64;
         self.read(
-            |buf| match find(buf, terminators) {
-                Some((at, len)) => Ok(Some(at + len)),
-                None if buf.len() > most => Err(Error::new("The reply had no end.")),
-                None => Ok(None),
+            move |buf, gone| {
+                let from = usize::try_from(searched.saturating_sub(gone)).unwrap_or(0).min(buf.len());
+                match find(buf.get(from..).unwrap_or_default(), terminators) {
+                    Some((at, len)) => Ok(Some(from + at + len)),
+                    None if buf.len() > most => Err(Error::new("The reply had no end.")),
+                    None => {
+                        searched = gone + buf.len().saturating_sub(tail) as u64;
+                        Ok(None)
+                    }
+                }
             },
             limit,
         )

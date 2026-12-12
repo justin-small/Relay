@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::backend::{failure, Backend, BackendError, Caps, Cue, Fut, Kind, Program, Timing, TRAFFIC};
+use crate::backend::{failure, Backend, BackendError, Caps, Cue, Flight, Fut,Kind, Program, Timing, TRAFFIC};
 
 pub const DEFAULT_PORT: u16 = 9999;
 const PATH: &str = "/qlcplusWS";
@@ -189,6 +189,7 @@ pub struct QlcPlus {
     t: Timing,
     copy: Arc<Mutex<Copy>>,
     task: Mutex<Option<JoinHandle<()>>>,
+    reading: Flight,
     /// Set by `close`: a call still running on a replaced backend must not start the held connection again.
     closed: AtomicBool,
 }
@@ -199,7 +200,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl QlcPlus {
     pub fn new(p: Program, net: Net, t: Timing) -> Self {
-        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None), closed: AtomicBool::new(false) }
+        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None), reading: Flight::default(),closed: AtomicBool::new(false) }
     }
 
     /// A short connection; a failure anywhere in what runs on it is one sentence for the operator.
@@ -239,11 +240,16 @@ impl QlcPlus {
     }
 
     async fn fresh(&self) -> Result<(), BackendError> {
-        if !lock(&self.copy).live {
-            self.read_once().await?;
-            self.start_live();
+        if lock(&self.copy).live {
+            return Ok(());
         }
-        Ok(())
+        self.reading
+            .run(async {
+                self.read_once().await?;
+                self.start_live();
+                Ok(())
+            })
+            .await
     }
 
     async fn toggle_function(&self, fid: &str) -> Result<(), BackendError> {

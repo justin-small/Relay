@@ -122,9 +122,11 @@ pub async fn test_all(c: &Ctx) -> Value {
     let settings = c.service.settings();
     let saved = passwords(&settings["passwords"]);
     let (mut ok, mut detail) = (true, Vec::new());
-    for cfg in settings["machines"].as_array().into_iter().flatten() {
+    let tests = settings["machines"].as_array().into_iter().flatten().map(|cfg| {
         let password = saved.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or_default();
-        let got = test_machine(&c.host, cfg, password).await;
+        test_machine(&c.host, cfg, password)
+    });
+    for got in futures_util::future::join_all(tests).await {
         ok &= got["ok"] == json!(true);
         detail.push(got["detail"].as_str().unwrap_or("").to_owned());
     }

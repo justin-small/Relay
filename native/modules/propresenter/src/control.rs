@@ -115,6 +115,9 @@ pub struct Control {
     f: Arc<Follower>,
     thumbs: Mutex<Thumbs>,
     sem: Semaphore,
+    /// Pictures being fetched, by cache key. A finished one is dropped when the next is begun.
+    #[allow(clippy::type_complexity, reason = "one shared answer per thumbnail being fetched, used only here")]
+    flights: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Done<(String, Vec<u8>)>>>>>,
     /// The playlist an operator last triggered an item of through Relay. ProPresenter 22 leaves `playlist/active` empty after an API trigger (and
     /// `playlist/focused` names no playlist), so without this Next item would always say no playlist is active right after Relay itself started one.
     last_playlist: Mutex<Option<String>>,
@@ -128,6 +131,7 @@ impl Control {
             f,
             thumbs: Mutex::new(Thumbs::default()),
             sem: Semaphore::new(THUMB_PARALLEL),
+            flights: Mutex::default(),
             last_playlist: Mutex::new(None),
             thumb_hits: AtomicU64::new(0),
             thumb_fetches: AtomicU64::new(0),
@@ -207,10 +211,20 @@ impl Control {
         if let Some(hit) = self.hit(&key) {
             return Ok(hit);
         }
+        // Everyone asking for one picture while it is being fetched shares that fetch and its answer.
+        let flight = {
+            let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+            flights.retain(|_, f| Arc::strong_count(f) > 1);
+            Arc::clone(flights.entry(key.clone()).or_default())
+        };
+        flight.get_or_init(|| self.fetch_thumb(key, path)).await.clone()
+    }
+
+    async fn fetch_thumb(&self, key: String, path: String) -> Done<(String, Vec<u8>)> {
         let got = {
             let _permit = self.sem.acquire().await;
             if let Some(hit) = self.hit(&key) {
-                return Ok(hit); // another request may have fetched it while this one waited
+                return Ok(hit); // a flight that ended just before this one began may have left it
             }
             let got = self.client()?.read_image(&path).await?;
             self.thumb_fetches.fetch_add(1, Ordering::SeqCst);

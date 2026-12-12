@@ -9,6 +9,7 @@
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use futures_util::future::join_all;
 use relay_core::caps::{Cues, ScheduleUsers, SCHEDULE_USERS_PREFIX};
 use relay_core::schedules::{self, REF_PREFIX, US_TIMEZONES};
 use serde_json::{json, Map, Value};
@@ -52,8 +53,8 @@ pub async fn used_by(api: &Api, cfg: &Value, sid: &str) -> Vec<Value> {
     if let Some(host) = &api.host {
         let mut offers = host.using_all::<ScheduleUsers>(SCHEDULE_USERS_PREFIX);
         offers.sort_by(|a, b| a.0.cmp(&b.0));
-        for (_, offer) in offers {
-            out.extend((offer.0)(want.clone()).await);
+        for users in join_all(offers.iter().map(|(_, offer)| (offer.0)(want.clone()))).await {
+            out.extend(users);
         }
     }
     let mut seen = Vec::new();
@@ -74,7 +75,9 @@ pub async fn listing(api: &Api) -> Value {
     let tz = schedules::clean_zone(cfg["timezone"].as_str().unwrap_or("")).to_owned();
     let mut items = Vec::new();
     let mut plan_on = false;
-    for s in cfg["schedules"].as_array().into_iter().flatten() {
+    let schedules = cfg["schedules"].as_array().map_or(&[][..], Vec::as_slice);
+    let users = join_all(schedules.iter().map(|s| used_by(api, &cfg, s["id"].as_str().unwrap_or("")))).await;
+    for (s, users) in schedules.iter().zip(users) {
         let sid = s["id"].as_str().unwrap_or("");
         let mut on = s.clone();
         on["enabled"] = Value::Bool(true);
@@ -101,7 +104,7 @@ pub async fn listing(api: &Api) -> Value {
             ("live".to_owned(), json!(live)),
             ("next_start".to_owned(), nxt.map_or(Value::Null, |n| json!(schedules::fmt_instant(n.start, &tz)))),
             ("engine".to_owned(), json!(cfg["engine_schedules"].as_array().is_some_and(|a| a.iter().any(|r| r.as_str() == Some(&rf))))),
-            ("used_by".to_owned(), json!(used_by(api, &cfg, sid).await)),
+            ("used_by".to_owned(), json!(users)),
         ]);
         items.push(Value::Object(item));
     }

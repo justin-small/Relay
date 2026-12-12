@@ -82,14 +82,14 @@ fn small(word: &str, limit: u64) -> Option<i64> {
     number(word).filter(|n| *n <= limit).and_then(|n| i64::try_from(n).ok())
 }
 
-/// Fold one message into the per-channel state (channel 1 is `chans[0]`). True when something it knows about changed.
-pub fn apply(chans: &mut [Chan], words: &[String]) -> bool {
+/// Fold one message into the per-channel state (channel 1 is `chans[0]`). A meter sample arrives many times a second, so
+/// nothing is copied to tell whether it changed anything.
+pub fn apply(chans: &mut [Chan], words: &[String]) {
     if words.len() < 3 || !matches!(words[0].as_str(), "REP" | "SAMPLE") {
-        return false;
+        return;
     }
-    let Some(n) = number(&words[1]) else { return false };
-    let Some(c) = usize::try_from(n).ok().filter(|n| (1..=chans.len()).contains(n)).map(|n| &mut chans[n - 1]) else { return false };
-    let before = c.clone();
+    let Some(n) = number(&words[1]) else { return };
+    let Some(c) = usize::try_from(n).ok().filter(|n| (1..=chans.len()).contains(n)).map(|n| &mut chans[n - 1]) else { return };
     if words[0] == "SAMPLE" {
         // SAMPLE n ALL <antenna> <rf> <audio>
         if words.len() >= 6 && words[2] == "ALL" {
@@ -99,7 +99,7 @@ pub fn apply(chans: &mut [Chan], words: &[String]) -> bool {
                 c.audio = Some(i64::try_from(audio.min(50)).unwrap_or(50));
             }
         }
-        return *c != before;
+        return;
     }
     let value = words[3..].join(" ");
     match words[2].as_str() {
@@ -121,7 +121,6 @@ pub fn apply(chans: &mut [Chan], words: &[String]) -> bool {
         "CHAN_NAME" => c.name = value.trim_matches(['{', '}', ' ']).chars().take(31).collect(),
         _ => {}
     }
-    *c != before
 }
 
 pub fn rf_percent(dbm: Option<i64>) -> Option<i64> {

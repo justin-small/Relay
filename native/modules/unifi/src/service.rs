@@ -201,10 +201,12 @@ impl Service {
                 i.parts.clear();
                 i.part_problems.clear();
                 i.counters.clear();
+                i.api.clear();
                 i.sig = Some(sig);
             }
         }
         let mut ctl = self.controller(&s);
+        ctl.api.clone_from(&lock(&self.inner).api);
         let started = now();
         let outcome = async {
             if ctl.site_id.is_empty() {
@@ -279,8 +281,10 @@ impl Service {
                 let mut net = readings::internet(&ctl.health().await?);
                 let net_ref = self.host.net();
                 let target = s["probe_target"].as_str().unwrap_or("").to_owned();
-                let (gw_ms, gw_loss) = history::probe(net_ref, s["host"].as_str().unwrap_or(""), history::PROBE_PORT, history::PROBE_TRIES).await;
-                let (ext_ms, ext_loss) = history::probe(net_ref, &target, history::PROBE_PORT, history::PROBE_TRIES).await;
+                let ((gw_ms, gw_loss), (ext_ms, ext_loss)) = tokio::join!(
+                    history::probe(net_ref, s["host"].as_str().unwrap_or(""), history::PROBE_PORT, history::PROBE_TRIES),
+                    history::probe(net_ref, &target, history::PROBE_PORT, history::PROBE_TRIES)
+                );
                 let num = |x: Option<f64>| x.map_or(Value::Null, |x| json!(x));
                 net["probe"] = json!({"gateway": {"ms": num(gw_ms), "loss": gw_loss}, "outside": {"target": target, "ms": num(ext_ms), "loss": ext_loss}});
                 let sample = json!({"down_bps": net["down_bps"], "up_bps": net["up_bps"], "latency_ms": net["latency_ms"], "drops": net["drops"], "availability": net["availability"],

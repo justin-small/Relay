@@ -384,19 +384,45 @@ impl Controller {
         if self.site_id.is_empty() {
             self.find_site().await?;
         }
+        // The one that answered last time (`api`) is asked first, so a console without v2 is not asked for it every poll.
+        match self.api.as_str() {
+            "legacy" => {
+                if let Some(rows) = self.clients_legacy().await? {
+                    return Ok(rows);
+                }
+            }
+            "integration" => {
+                if let Ok(rows) = self.clients_integration().await {
+                    return Ok(rows);
+                }
+            }
+            _ => {}
+        }
         let site = quote(&self.site);
         let (status, d) = self.get(&format!("/proxy/network/v2/api/site/{site}/clients/active")).await?;
         if let (200, Some(Value::Array(rows))) = (status, &d) {
             self.api = "v2".into();
             return Ok(rows.iter().filter_map(client_from_v2).collect());
         }
+        if let Some(rows) = self.clients_legacy().await? {
+            return Ok(rows);
+        }
+        self.clients_integration().await
+    }
+
+    async fn clients_legacy(&mut self) -> R<Option<Vec<Value>>> {
+        let site = quote(&self.site);
         let (status, d) = self.get(&format!("/proxy/network/api/s/{site}/stat/sta")).await?;
         if let (200, Some(Value::Object(o))) = (status, &d) {
             if let Some(Value::Array(rows)) = o.get("data") {
                 self.api = "legacy".into();
-                return Ok(rows.iter().filter_map(client_from_legacy).collect());
+                return Ok(Some(rows.iter().filter_map(client_from_legacy).collect()));
             }
         }
+        Ok(None)
+    }
+
+    async fn clients_integration(&mut self) -> R<Vec<Value>> {
         let mut out = Vec::new();
         let sid = quote(&self.site_id);
         for page in 0..MAX_PAGES {

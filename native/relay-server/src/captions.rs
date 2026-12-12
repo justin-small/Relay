@@ -191,7 +191,7 @@ impl Capture for TapCapture {
                         None => break,
                     };
                     for f in frames {
-                        consumers.dispatch(&f);
+                        consumers.dispatch(f);
                     }
                 }
             })

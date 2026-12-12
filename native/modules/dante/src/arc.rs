@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use relay_core::{Net, RouteError, UdpOptions};
 use serde_json::{json, Map, Value};
+use tokio::net::UdpSocket; // allow-socket: the type of the sockets Host::net() opens
 
 pub const CLASS_ID: &str = "dante";
 pub const HEADER: usize = 10;
@@ -288,8 +289,17 @@ fn unreachable(_: std::io::Error) -> RouteError {
 /// Send `data` and return `(result, payload)` of the device's answer to `command`/`sequence`, or `None` when none comes. Errors only when the Dante
 /// network port is not there.
 pub async fn exchange(net: &Net, ip: &str, port: u16, data: &[u8], command: u16, sequence: u16, wait: Duration) -> Result<Option<(u16, Vec<u8>)>, RouteError> {
+    exchange_on(&socket(net)?, ip, port, data, command, sequence, wait).await
+}
+
+/// A socket on the Dante network's port, which a scan uses for one request after another.
+pub fn socket(net: &Net) -> Result<UdpSocket, RouteError> {
+    net.udp(CLASS_ID, &UdpOptions::default())
+}
+
+/// [`exchange`] on a socket already open. Answers to earlier requests are passed over by their sender, command and sequence.
+pub async fn exchange_on(sock: &UdpSocket, ip: &str, port: u16, data: &[u8], command: u16, sequence: u16, wait: Duration) -> Result<Option<(u16, Vec<u8>)>, RouteError> {
     let Ok(addr) = ip.parse::<IpAddr>() else { return Ok(None) };
-    let sock = net.udp(CLASS_ID, &UdpOptions::default())?;
     sock.send_to(data, SocketAddr::new(addr, port)).await.map_err(unreachable)?;
     let end = tokio::time::Instant::now() + wait;
     let mut buf = vec![0u8; 4096];
@@ -311,22 +321,22 @@ pub async fn exchange(net: &Net, ip: &str, port: u16, data: &[u8], command: u16,
 }
 
 /// Send one request and return the payload of its answer, or `None` when none comes (or it is a refusal).
-pub async fn ask(net: &Net, ip: &str, port: u16, command: u16, sequence: u16, wait: Duration) -> Result<Option<Vec<u8>>, RouteError> {
-    Ok(exchange(net, ip, port, &request(command, sequence, &[]), command, sequence, wait).await?.filter(|g| g.0 == 1).map(|g| g.1))
+pub async fn ask(sock: &UdpSocket, ip: &str, port: u16, command: u16, sequence: u16, wait: Duration) -> Result<Option<Vec<u8>>, RouteError> {
+    Ok(exchange_on(sock, ip, port, &request(command, sequence, &[]),command, sequence, wait).await?.filter(|g| g.0 == 1).map(|g| g.1))
 }
 
 /// What a device says about itself: counts, name, board, hostname and sample rate. A request that gets no readable answer leaves its fields out.
-pub async fn read_info(net: &Net, ip: &str, port: u16, sequence: u16, wait: Duration) -> Result<Map<String, Value>, RouteError> {
+pub async fn read_info(sock: &UdpSocket, ip: &str, port: u16, sequence: u16, wait: Duration) -> Result<Map<String, Value>, RouteError> {
     let mut out = Map::new();
-    let got = ask(net, ip, port, CMD_COUNTS, sequence, wait).await?;
+    let got = ask(sock,ip, port, CMD_COUNTS, sequence, wait).await?;
     if let Some(Value::Object(m)) = parse_counts(got.as_deref()) {
         out.extend(m);
     }
-    let got = ask(net, ip, port, CMD_INFO, sequence.wrapping_add(1), wait).await?;
+    let got = ask(sock, ip, port, CMD_INFO,sequence.wrapping_add(1), wait).await?;
     if let Some(Value::Object(m)) = parse_info(got.as_deref()) {
         out.extend(m);
     }
-    let got = ask(net, ip, port, CMD_RATES, sequence.wrapping_add(2), wait).await?;
+    let got = ask(sock, ip, port, CMD_RATES,sequence.wrapping_add(2), wait).await?;
     if let Some(rate) = parse_sample_rate(got.as_deref()) {
         out.insert("sample_rate".to_owned(), json!(rate));
     }
@@ -334,12 +344,12 @@ pub async fn read_info(net: &Net, ip: &str, port: u16, sequence: u16, wait: Dura
 }
 
 /// Every receive channel of a device, a page at a time, or `None` when it does not answer or answers unreadably.
-pub async fn read_subscriptions(net: &Net, ip: &str, port: u16, sequence: u16, wait: Duration) -> Result<Option<Vec<Value>>, RouteError> {
+pub async fn read_subscriptions(sock: &UdpSocket,ip: &str, port: u16, sequence: u16, wait: Duration) -> Result<Option<Vec<Value>>, RouteError> {
     let mut out: Vec<Value> = Vec::new();
     for page in 0..=(MAX_CHANNELS / PAGE) {
         let seq = sequence.wrapping_add(u16::try_from(page).unwrap_or(0));
         let data = request(CMD_SUBSCRIPTIONS, seq, &page_request(out.len()));
-        let Some((result, payload)) = exchange(net, ip, port, &data, CMD_SUBSCRIPTIONS, seq, wait).await? else { return Ok(None) };
+        let Some((result, payload)) = exchange_on(sock, ip, port, &data, CMD_SUBSCRIPTIONS, seq, wait).await? else { return Ok(None) };
         if result != 1 && result != MORE_PAGES {
             return Ok(None);
         }

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use futures_util::future::join_all;
 use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -160,11 +161,15 @@ impl Service {
 
     /// Relay cue id and cue, from every program that lists its cues.
     pub async fn listed(&self) -> Vec<(String, Cue)> {
-        let mut out = Vec::new();
-        for (index, prog) in self.programs().iter().enumerate() {
+        let programs = self.programs();
+        let asked = programs.iter().enumerate().filter_map(|(index, prog)| {
             let id = prog["id"].as_str().unwrap_or("");
-            let Some(b) = self.backend(id).filter(|b| b.caps().list) else { continue };
-            match b.list_cues().await {
+            let b = self.backend(id).filter(|b| b.caps().list)?;
+            Some(async move { (index, id, b.list_cues().await) })
+        });
+        let mut out = Vec::new();
+        for (index, id, got) in join_all(asked).await {
+            match got {
                 Ok(cues) => out.extend(cues.into_iter().map(|c| (cue_ref(id, &c.id, index == 0), c))),
                 Err(e) => self.set_error(id, &e.0),
             }
@@ -196,11 +201,15 @@ impl Service {
 
     /// Relay cue id to is-it-on, from every program that reports state; a program that does not answer is left out.
     pub async fn states(&self) -> BTreeMap<String, bool> {
-        let mut out = BTreeMap::new();
-        for (index, prog) in self.programs().iter().enumerate() {
+        let programs = self.programs();
+        let asked = programs.iter().enumerate().filter_map(|(index, prog)| {
             let id = prog["id"].as_str().unwrap_or("");
-            let Some(b) = self.backend(id).filter(|b| b.caps().state) else { continue };
-            match b.state().await {
+            let b = self.backend(id).filter(|b| b.caps().state)?;
+            Some(async move { (index, id, b.state().await) })
+        });
+        let mut out = BTreeMap::new();
+        for (index, id, got) in join_all(asked).await {
+            match got {
                 Ok(lit) => out.extend(lit.into_iter().map(|(k, v)| (cue_ref(id, &k, index == 0), v))),
                 Err(_) => self.set_error_once(id, "The lighting program did not report its state."),
             }
@@ -225,7 +234,7 @@ impl Service {
         let programs = self.programs();
         let kinds: Vec<Value> = backend::kinds().into_iter().map(|k| json!({"id": k.id, "label": if k.label.is_empty() { k.id } else { k.label }, "about": k.about, "fields": k.fields, "default_port": k.default_port})).collect();
         let (mut can_list, mut can_state, mut can_level) = (false, false, false);
-        let mut levels = serde_json::Map::new();
+        let mut leveled = Vec::new();
         for (index, prog) in programs.iter().enumerate() {
             let id = prog["id"].as_str().unwrap_or("");
             let b = self.backend(id);
@@ -236,17 +245,23 @@ impl Service {
             let caps = b.caps();
             (can_list, can_state, can_level) = (can_list || caps.list, can_state || caps.state, can_level || caps.level);
             if caps.level {
-                match b.levels().await {
-                    Ok(l) => levels.extend(l.into_iter().map(|(k, v)| (cue_ref(id, &k, index == 0), json!(v)))),
-                    Err(_) => self.set_error_once(id, "The lighting program did not report its levels."),
-                }
+                leveled.push(async move { (index, id, b.levels().await) });
             }
         }
-        let cues: Vec<Value> = self.listed().await.into_iter().map(|(r, c)| {
+        // All three at once: a program's own reads are shared (see `Flight`), and one that is off holds up none of the others.
+        let (read, listed, state) = tokio::join!(join_all(leveled), self.listed(), self.states());
+        let mut levels = serde_json::Map::new();
+        for (index, id, got) in read {
+            match got {
+                Ok(l) => levels.extend(l.into_iter().map(|(k, v)| (cue_ref(id, &k, index == 0), json!(v)))),
+                Err(_) => self.set_error_once(id, "The lighting program did not report its levels."),
+            }
+        }
+        let cues: Vec<Value> = listed.into_iter().map(|(r, c)| {
             let program = self.resolve(&r).0;
             json!({"id": r, "name": c.name, "kind": c.kind, "program": program})
         }).collect();
-        let state: serde_json::Map<String, Value> = self.states().await.into_iter().map(|(k, v)| (k, json!(v))).collect();
+        let state: serde_json::Map<String, Value> = state.into_iter().map(|(k, v)| (k, json!(v))).collect();
         for prog in out["programs"].as_array_mut().into_iter().flatten() {
             let e = self.error_of(prog["id"].as_str().unwrap_or(""));
             prog["error"] = json!(e);

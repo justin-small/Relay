@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Body;
+use futures_util::{StreamExt, TryStreamExt};
 use relay_core::caps::{ContentCap, SignageContent, SIGNAGE_CONTENT};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -23,6 +24,9 @@ use crate::client::text;
 use crate::control::{Control, THUMB_QUALITY};
 use crate::follower::{now, Follower};
 use crate::settings::default_signage;
+
+/// How many reads of ProPresenter a sync has under way at once.
+const AT_ONCE: usize = 4;
 
 pub const PREFIX: &str = "ProPresenter: ";
 pub const PLAYLIST_NAME: &str = "ProPresenter announcements";
@@ -146,8 +150,15 @@ impl Sync {
         }
         let mut plan: Vec<(Value, Value, Vec<Value>)> = Vec::new(); // (item, cues response, enabled cues)
         let mut total = 0;
-        for it in items {
-            let got = self.ctl.playlist_item_cues(playlist, &it["index"]).await.map_err(|_| "failed")?;
+        let asked: Vec<_> = items
+            .into_iter()
+            .map(|it| async move {
+                let got = self.ctl.playlist_item_cues(playlist, &it["index"]).await.map_err(|_| "failed")?;
+                Ok::<_, &'static str>((it, got))
+            })
+            .collect();
+        let mut read = futures_util::stream::iter(asked).buffered(AT_ONCE);
+        while let Some((it, got)) = read.try_next().await? {
             let cues: Vec<Value> = got["cues"].as_array().into_iter().flatten().filter(|c| c["enabled"] == Value::Bool(true)).cloned().collect();
             total += cues.len();
             if total > SLIDES_MAX {
@@ -162,14 +173,22 @@ impl Sync {
             return Ok(());
         }
         let mut slides: Vec<Slide> = Vec::new();
+        let mut wanted: Vec<(Value, String, Value)> = Vec::new(); // (item, change marker, cue)
         for (it, got, cues) in &plan {
-            for c in cues {
-                let marker = text(got, "rev");
+            wanted.extend(cues.iter().map(|c| (it.clone(), text(got, "rev"), c.clone())));
+        }
+        let asked: Vec<_> = wanted
+            .into_iter()
+            .map(|(it, marker, c)| async move {
                 let big = self.ctl.playlist_thumbnail(playlist, &it["index"], &c["index"], &marker, SLIDE_QUALITY).await.map_err(|_| "failed")?;
                 let small = self.ctl.playlist_thumbnail(playlist, &it["index"], &c["index"], &marker, THUMB_QUALITY).await.map_err(|_| "failed")?;
                 let n = c["index"].as_i64().unwrap_or(0) + 1;
-                slides.push((format!("{PREFIX}{} {n}", text(it, "name")), big.1, small.1));
-            }
+                Ok::<_, &'static str>((format!("{PREFIX}{} {n}", text(&it, "name")), big.1, small.1))
+            })
+            .collect();
+        let mut drawn = futures_util::stream::iter(asked).buffered(AT_ONCE);
+        while let Some(slide) = drawn.try_next().await? {
+            slides.push(slide);
         }
         self.store(content.0.as_ref(), &slides).await.map_err(|why| {
             tracing::warn!("Announcement sync could not store the slides: {}", why.0);

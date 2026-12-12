@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use bytes::Bytes;
 use serde_json::{json, Value};
 
 use crate::session::{AudioFeed, AudioSender};
@@ -50,14 +51,20 @@ fn round_to(x: f64, places: i32) -> f64 {
     (x * k).round() / k
 }
 
+/// Input samples either side of an output sample that the filter reaches.
+const HALF: usize = 32;
+const TAPS: usize = 2 * HALF;
+const PHASES: usize = 512;
+
 /// A streaming windowed-sinc resampler for mono audio, any ratio. Speech going to a transcription model asks for no more than
 /// this: the pass band is 45% of the lower rate, with a Blackman window 32 input samples either side.
 pub struct Resampler {
     /// Same rate in and out: nothing to do.
     same: bool,
     ratio: f64,
-    cutoff: f64,
-    half: usize,
+    /// The filter at [`PHASES`] places between two input samples and once more at the next one: [`TAPS`] weights each, worked
+    /// out once so no sample costs a sine or cosine. A place between two rows is read from both.
+    table: Vec<f32>,
     hist: Vec<f32>,
     /// The absolute input index of `hist[0]`.
     base: i64,
@@ -70,7 +77,23 @@ impl Resampler {
         let ratio = f64::from(from) / f64::from(to);
         // Low-pass at 45% of the lower of the two rates, in units of the input rate.
         let cutoff = (0.45 * f64::from(from.min(to)) / f64::from(from)).min(0.5) * 2.0;
-        Self { same: from == to, ratio, cutoff, half: 32, hist: Vec::new(), base: 0, next: 0.0 }
+        let same = from == to;
+        let mut table = Vec::new();
+        if !same {
+            table.reserve_exact((PHASES + 1) * TAPS);
+            for phase in 0..=PHASES {
+                let frac = phase as f64 / PHASES as f64;
+                for tap in 0..TAPS {
+                    let d = tap as f64 + 1.0 - HALF as f64 - frac;
+                    let arg = PI * d * cutoff;
+                    let sinc = if arg.abs() < 1e-12 { 1.0 } else { arg.sin() / arg };
+                    let w = d / HALF as f64;
+                    let window = if w.abs() >= 1.0 { 0.0 } else { 0.42 + 0.5 * (PI * w).cos() + 0.08 * (2.0 * PI * w).cos() };
+                    table.push((sinc * window * cutoff) as f32);
+                }
+            }
+        }
+        Self { same, ratio, table, hist: Vec::new(), base: 0, next: 0.0 }
     }
 
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
@@ -80,28 +103,24 @@ impl Resampler {
         self.hist.extend_from_slice(input);
         let end = self.base + self.hist.len() as i64;
         let mut out = Vec::with_capacity((input.len() as f64 / self.ratio) as usize + 1);
-        let half = self.half as i64;
+        let half = HALF as i64;
         while (self.next.floor() as i64) + half < end {
             let centre = self.next.floor() as i64;
-            let mut acc = 0.0f64;
-            for idx in centre - half + 1..=centre + half {
-                let rel = idx - self.base;
-                if rel < 0 {
-                    continue;
-                }
-                let d = idx as f64 - self.next;
-                let x = f64::from(self.hist[rel as usize]);
-                let arg = PI * d * self.cutoff;
-                let sinc = if arg.abs() < 1e-12 { 1.0 } else { arg.sin() / arg };
-                let w = d / self.half as f64;
-                let window = if w.abs() >= 1.0 { 0.0 } else { 0.42 + 0.5 * (PI * w).cos() + 0.08 * (2.0 * PI * w).cos() };
-                acc += x * sinc * window * self.cutoff;
-            }
-            out.push(acc as f32);
+            let place = (self.next - centre as f64) * PHASES as f64;
+            let phase = (place as usize).min(PHASES - 1);
+            let between = (place - phase as f64) as f32;
+            let (low, high) = self.table.get(phase * TAPS..(phase + 2) * TAPS).unwrap_or_default().split_at(TAPS);
+            // Before the first sample there is nothing: those taps are passed over.
+            let first = centre - half + 1 - self.base;
+            let skip = first.min(0).unsigned_abs() as usize;
+            let samples = self.hist.get(first.max(0) as usize..).unwrap_or_default();
+            let weights = low.iter().zip(high).skip(skip);
+            let acc: f32 = weights.zip(samples).map(|((a, b), x)| (a + (b - a) * between) * x).sum();
+            out.push(acc);
             self.next += self.ratio;
         }
         // Keep what the next output still reaches back to.
-        let keep_from = (self.next.floor() as i64 - half).max(self.base);
+        let keep_from = (self.next.floor() as i64 - HALF as i64).max(self.base);
         let drop = (keep_from - self.base) as usize;
         if drop > 0 {
             self.hist.drain(..drop.min(self.hist.len()));
@@ -117,7 +136,7 @@ pub struct Pump {
     resampler: Resampler,
     chunk_samples: usize,
     pending: Vec<f32>,
-    preroll: VecDeque<Vec<u8>>,
+    preroll: VecDeque<Bytes>,
     pub level: f64,
     pub speaking: bool,
     pub peak: f64,
@@ -157,7 +176,7 @@ impl Pump {
     }
 
     /// One mono float block at `now` (seconds). Returns the PCM frames to send, in order.
-    pub fn push(&mut self, block: &[f32], now: f64) -> Vec<Vec<u8>> {
+    pub fn push(&mut self, block: &[f32], now: f64) -> Vec<Bytes> {
         let rms = if block.is_empty() { 0.0 } else { (block.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / block.len() as f64).sqrt() };
         self.level = rms;
         if rms >= SPEAKING_RMS {
@@ -172,8 +191,11 @@ impl Pump {
         self.pending.extend(out);
         let mut frames = Vec::new();
         while self.pending.len() >= self.chunk_samples {
-            let frame: Vec<f32> = self.pending.drain(..self.chunk_samples).collect();
-            let pcm: Vec<u8> = frame.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+            let mut pcm = Vec::with_capacity(self.chunk_samples * 2);
+            for s in self.pending.drain(..self.chunk_samples) {
+                pcm.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+            }
+            let pcm = Bytes::from(pcm);
             self.last_audio_ts = Some(now);
             if !self.gate || self.speaking {
                 frames.extend(self.preroll.drain(..));
@@ -269,11 +291,12 @@ impl Consumers {
     }
 
     /// Hand one frame to every consumer.
-    pub fn dispatch(&self, pcm: &[u8]) {
+    pub fn dispatch(&self, pcm: impl Into<Bytes>) {
+        let pcm = pcm.into();
         let mut g = lock(&self.inner);
         g.1.retain(|(_, tx)| !tx.is_closed());
         for (_, tx) in &g.1 {
-            tx.push(pcm.to_vec());
+            tx.push(pcm.clone());
         }
     }
 }

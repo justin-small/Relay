@@ -22,6 +22,19 @@ pub fn out_id(channel: i64) -> String {
     format!("ch{channel}")
 }
 
+/// What one feeder reuses from pull to pull: the channel's output id and its buffers.
+pub struct Mix {
+    out: String,
+    scratch: Vec<f32>,
+    samples: Vec<i16>,
+}
+
+impl Mix {
+    pub fn new(channel: i64) -> Self {
+        Self { out: out_id(channel), scratch: vec![0.0; FRAME], samples: vec![0; FRAME] }
+    }
+}
+
 /// A room track (`track`) or a main-bus feed (`feed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -106,11 +119,22 @@ impl MixBus {
 
     /// The channel's next 20 ms, 48 kHz mono: silence when nothing is playing.
     pub fn pull(&self, channel: i64) -> Vec<i16> {
-        let mut out = vec![0.0f32; FRAME];
-        if self.engine.pull_into(&out_id(channel), &mut out).is_err() {
-            return vec![0; FRAME]; // the channel was closed while its track was still asking
+        let mut mix = Mix::new(channel);
+        self.pull_into(&mut mix);
+        mix.samples
+    }
+
+    /// [`MixBus::pull`] into the buffers `mix` keeps, for a feeder that asks fifty times a second.
+    pub fn pull_into<'a>(&self, mix: &'a mut Mix) -> &'a [i16] {
+        mix.scratch.fill(0.0);
+        if self.engine.pull_into(&mix.out, &mut mix.scratch).is_err() {
+            mix.samples.fill(0); // the channel was closed while its track was still asking
+        } else {
+            for (sample, s) in mix.samples.iter_mut().zip(&mix.scratch) {
+                *sample = (s * FULL).clamp(-FULL, FULL - 1.0) as i16;
+            }
         }
-        out.iter().map(|s| (s * FULL).clamp(-FULL, FULL - 1.0) as i16).collect()
+        &mix.samples
     }
 
     /// Make `key` (one room track) an input of the channel's mix. `false` when the channel is not open or the engine has no lane left.
@@ -134,9 +158,15 @@ impl MixBus {
 
     /// One frame of a track, 48 kHz mono. A track that is gone is ignored.
     pub fn push(&self, key: &str, samples: &[i16]) {
-        let pcm: Vec<f32> = samples.iter().map(|s| f32::from(*s) / FULL).collect();
-        // Refused when the track was dropped between the frame arriving and now.
-        self.engine.push(&input_id(Kind::Track.source(), &Some(key.to_owned())), &pcm, 1, RATE).ok();
+        let input = input_id(Kind::Track.source(), &Some(key.to_owned()));
+        let mut pcm = [0.0f32; FRAME];
+        for part in samples.chunks(FRAME) {
+            for (p, s) in pcm.iter_mut().zip(part) {
+                *p = f32::from(*s) / FULL;
+            }
+            // Refused when the track was dropped between the frame arriving and now.
+            self.engine.push(&input, pcm.get(..part.len()).unwrap_or_default(), 1, RATE).ok();
+        }
     }
 
     pub fn drop_track(&self, key: &str) {

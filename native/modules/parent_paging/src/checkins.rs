@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use relay_core::caps::{CheckinsReads, Failure, PlanCheckins, PLAN_CHECKINS};
+use futures_util::{StreamExt, TryStreamExt};
+use relay_core::caps::{CheckinsReads,Failure, PlanCheckins, PLAN_CHECKINS};
 use relay_core::Host;
 use serde_json::Value;
 
@@ -77,15 +78,26 @@ async fn pages(reads: &dyn CheckinsReads, path: &str, params: &[(&str, &str)]) -
     Ok(rows)
 }
 
+/// How many events' rooms are asked for at once.
+const EVENTS_AT_ONCE: usize = 4;
+
 /// Every room in every event that is not archived, as `{"id", "name", "event"}`, by event then name. Folders are left out: kids are checked in to the
 /// rooms inside them.
 pub async fn locations(reads: &dyn CheckinsReads) -> Result<Vec<Value>, Unavailable> {
     let mut out: Vec<(String, String, Value)> = Vec::new();
     let events = pages(reads, "/check-ins/v2/events", &[("filter", "not_archived")]).await.map_err(refusal)?;
-    for ev in events {
+    // A few events at once: each is its own request, and Planning Center limits how many an account makes.
+    let asked: Vec<_> = events
+        .into_iter()
+        .map(|ev| async move {
+            let rooms = pages(reads, &format!("/check-ins/v2/events/{}/locations", s(&ev["id"])), &[]).await.map_err(refusal)?;
+            Ok::<_, Unavailable>((ev, rooms))
+        })
+        .collect();
+    let mut read = futures_util::stream::iter(asked).buffered(EVENTS_AT_ONCE);
+    while let Some((ev, rooms)) = read.try_next().await? {
         let ename: String = s(&ev["attributes"]["name"]).chars().take(80).collect();
-        let id = s(&ev["id"]);
-        for r in pages(reads, &format!("/check-ins/v2/events/{id}/locations"), &[]).await.map_err(refusal)? {
+        for r in rooms {
             let a = &r["attributes"];
             let kind = if s(&a["kind"]).is_empty() { "Location".to_owned() } else { s(&a["kind"]) };
             let rid = s(&r["id"]);
@@ -131,12 +143,16 @@ pub async fn kids_in(reads: &dyn CheckinsReads, location_id: &str, now: i64) -> 
 /// good list and says why.
 pub struct Cache {
     rooms: Mutex<HashMap<String, (Instant, Vec<Value>)>>,
+    /// Reads under way, by room: a room of phones asking at once costs one read.
+    flights: Mutex<HashMap<String, Flight>>,
     ttl: Duration,
 }
 
+type Flight = Arc<tokio::sync::OnceCell<Result<Vec<Value>, Unavailable>>>;
+
 impl Cache {
     pub fn new(ttl: Duration) -> Self {
-        Self { rooms: Mutex::new(HashMap::new()), ttl }
+        Self { rooms: Mutex::new(HashMap::new()), flights: Mutex::new(HashMap::new()), ttl }
     }
 
     pub fn clear(&self) {
@@ -149,9 +165,17 @@ impl Cache {
                 return Ok(rows.clone());
             }
         }
-        let rows = kids_in(reads, location_id, now).await?;
-        self.rooms.lock().unwrap_or_else(PoisonError::into_inner).insert(location_id.to_owned(), (Instant::now(), rows.clone()));
-        Ok(rows)
+        let flight = {
+            let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+            flights.retain(|_, f| Arc::strong_count(f) > 1);
+            Arc::clone(flights.entry(location_id.to_owned()).or_default())
+        };
+        let read = || async {
+            let rows = kids_in(reads, location_id, now).await?;
+            self.rooms.lock().unwrap_or_else(PoisonError::into_inner).insert(location_id.to_owned(), (Instant::now(), rows.clone()));
+            Ok(rows)
+        };
+        flight.get_or_init(read).await.clone()
     }
 
     /// The last list read for the room, without asking Planning Center.

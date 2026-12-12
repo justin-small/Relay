@@ -51,6 +51,7 @@ relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "ws"] }
 futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 bytes = "1"
 base64 = "0.22"
 http-body-util = "0.1"

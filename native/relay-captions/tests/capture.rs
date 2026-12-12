@@ -122,18 +122,18 @@ async fn every_consumer_gets_the_same_frames_and_a_stalled_one_loses_its_oldest(
     let (id_a, mut a) = c.add();
     let (_id_b, mut b) = c.add();
     assert_eq!(c.len(), 2);
-    c.dispatch(&[1]);
-    c.dispatch(&[2]);
-    assert_eq!((a.recv().await, a.recv().await), (Some(vec![1]), Some(vec![2])));
+    c.dispatch(vec![1]);
+    c.dispatch(vec![2]);
+    assert_eq!((a.recv().await.as_deref(), a.recv().await.as_deref()), (Some(&[1][..]), Some(&[2][..])));
     // b never reads: past its queue, the oldest go and are counted.
     for i in 0..(CONSUMER_QUEUE + 5) {
-        c.dispatch(&[(i % 250) as u8 + 3]);
+        c.dispatch(vec![(i % 250) as u8 + 3]);
     }
     assert_eq!(b.dropped(), 7, "the two it never read, then five more");
-    assert_eq!(b.recv().await, Some(vec![8]), "the oldest that survived");
+    assert_eq!(b.recv().await.as_deref(), Some(&[8][..]), "the oldest that survived");
     c.remove(id_a);
     assert_eq!(c.len(), 1);
     drop(b);
-    c.dispatch(&[9]);
+    c.dispatch(vec![9]);
     assert!(c.is_empty(), "a consumer that went away is forgotten");
 }

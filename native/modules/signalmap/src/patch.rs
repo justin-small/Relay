@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use relay_core::text::{fold, same_name, squeeze};
+use relay_core::text::{fold, squeeze};
 use serde_json::{json, Map, Value};
 
 pub const COLUMNS: [&str; 5] = ["ch", "name", "port", "socket", "upstream"];
@@ -102,16 +102,21 @@ fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v.get(key).and_then(Value::as_array).into_iter().flatten()
 }
 
-/// Every transmit channel whose name, or `name@device`, is `name`: `[(channel@device, device)]`.
-fn candidates<'a>(devices: &'a [Value], name: &str) -> Vec<(String, &'a Value)> {
-    let mut out = Vec::new();
-    for d in devices {
-        for c in list(d, "transmit").filter_map(Value::as_str) {
-            let full = format!("{c}@{}", text_of(d, "name"));
-            if same_name(c, name) || same_name(&full, name) {
-                out.push((full, d));
-            }
+/// Every transmit channel as `(channel, channel@device, device)`, in device order.
+fn transmits(devices: &[Value]) -> impl Iterator<Item = (&str, String, &Value)> {
+    devices.iter().flat_map(|d| list(d, "transmit").filter_map(Value::as_str).map(move |c| (c, format!("{c}@{}", text_of(d, "name")), d)))
+}
+
+/// Each transmit channel under the folded form of its name and of `name@device`, so a row is looked up rather than searched
+/// for: `[(channel@device, device)]`.
+fn candidates(devices: &[Value]) -> BTreeMap<String, Vec<(String, &Value)>> {
+    let mut out: BTreeMap<String, Vec<(String, &Value)>> = BTreeMap::new();
+    for (c, full, d) in transmits(devices) {
+        let (short, long) = (fold(c), fold(&full));
+        if !short.is_empty() && short != long {
+            out.entry(short).or_default().push((full.clone(), d));
         }
+        out.entry(long).or_default().push((full, d));
     }
     out
 }
@@ -199,14 +204,24 @@ pub fn join(rows: &[Value], devices: Option<&[Value]>, net: &BTreeMap<String, Va
     };
     let mut out = Vec::new();
     let mut used = BTreeSet::new();
+    let channels = candidates(devices);
+    let mut listeners: BTreeMap<String, Vec<(&Value, &Value)>> = BTreeMap::new();
+    for d in devices {
+        for s in list(d, "subscriptions").filter(|s| text_of(s, "status") != "none") {
+            let source = fold(text_of(s, "source"));
+            if !source.is_empty() {
+                listeners.entry(source).or_default().push((d, s));
+            }
+        }
+    }
     for r in rows {
-        let found = candidates(devices, text_of(r, "name"));
+        let found = channels.get(&fold(text_of(r, "name"))).map_or(&[][..], Vec::as_slice);
         let live = if let Some((source, dev)) = found.first() {
             used.extend(found.iter().map(|(s, _)| s.clone()));
-            let recv: Vec<Value> = devices
-                .iter()
-                .flat_map(|d| list(d, "subscriptions").map(move |s| (d, s)))
-                .filter(|(_, s)| text_of(s, "status") != "none" && same_name(text_of(s, "source"), source))
+            let recv: Vec<Value> = listeners
+                .get(&fold(source))
+                .into_iter()
+                .flatten()
                 .map(|(d, s)| json!({"device": d["name"], "channel": s["channel"], "status": s["status"], "relay": list(d, "ips").filter_map(Value::as_str).any(|ip| local.contains(ip))}))
                 .collect();
             let name = text_of(dev, "name");
@@ -232,20 +247,16 @@ pub fn join(rows: &[Value], devices: Option<&[Value]>, net: &BTreeMap<String, Va
         let n = counts.get(&state).and_then(Value::as_i64).unwrap_or(0);
         counts.insert(state, json!(n + 1));
     }
-    let mut unpatched: Vec<String> = devices.iter().flat_map(|d| list(d, "transmit").filter_map(Value::as_str).map(move |c| format!("{c}@{}", text_of(d, "name")))).filter(|f| !used.contains(f)).collect();
+    let mut unpatched: Vec<String> = transmits(devices).map(|(_, full, _)| full).filter(|f| !used.contains(f)).collect();
     unpatched.sort();
     json!({"rows": out, "unpatched": unpatched, "counts": counts})
 }
 
 /// The point for the transmit channel `source` (`channel@device`): core's channel when Dante has it, else itself by name.
-fn transmit_point(devices: &[Value], source: &str) -> Value {
-    for d in devices {
-        for c in list(d, "transmit").filter_map(Value::as_str) {
-            if same_name(&format!("{c}@{}", text_of(d, "name")), source) {
-                let key = format!("{}:tx:{c}", text_of(d, "key"));
-                return json!({"end": ["dante", key], "id": format!("signalmap:tx:{key}"), "name": c, "device": d["name"]});
-            }
-        }
+fn transmit_point(channels: &BTreeMap<String, (&str, &Value)>, source: &str) -> Value {
+    if let Some((c, d)) = channels.get(&fold(source)) {
+        let key = format!("{}:tx:{c}", text_of(d, "key"));
+        return json!({"end": ["dante", key], "id": format!("signalmap:tx:{key}"), "name": c, "device": d["name"]});
     }
     json!({"id": format!("signalmap:tx:{source}"), "name": source, "device": ""})
 }
@@ -258,6 +269,10 @@ fn hop(from: &Value, to: &Value, by: &str, state: &str, why: &str) -> Value {
 /// computer to Relay's input. `joined` is the rows [`join`] answered.
 pub fn hops(joined: &[Value], devices: &[Value], local: &BTreeSet<String>) -> Vec<Value> {
     let mut out = Vec::new();
+    let mut channels = BTreeMap::new();
+    for (c, full, d) in transmits(devices) {
+        channels.entry(fold(&full)).or_insert((c, d));
+    }
     for (i, r) in joined.iter().enumerate() {
         let at = [text_of(r, "upstream"), text_of(r, "port"), text_of(r, "socket")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" / ");
         let row = json!({"id": format!("signalmap:row:{i}"), "name": r["name"], "device": if at.is_empty() { "Patch list".to_owned() } else { at }});
@@ -266,7 +281,7 @@ pub fn hops(joined: &[Value], devices: &[Value], local: &BTreeSet<String>) -> Ve
         let (to, state) = match text_of(live, "state") {
             "unknown" => (json!({"id": format!("signalmap:desk:{i}"), "name": format!("CH {}", text_of(r, "ch")), "device": "Desk"}), "unknown"),
             "missing" => (json!({"id": format!("signalmap:missing:{i}"), "name": "Not on Dante", "device": ""}), "differs"),
-            state => (transmit_point(devices, text_of(live, "source")), if matches!(state, "offline" | "unsubscribed") { "differs" } else { "ok" }),
+            state => (transmit_point(&channels, text_of(live, "source")), if matches!(state, "offline" | "unsubscribed") { "differs" } else { "ok" }),
         };
         out.push(hop(&row, &to, "patch list", state, if state == "ok" { "" } else { why }));
     }
@@ -277,7 +292,7 @@ pub fn hops(joined: &[Value], devices: &[Value], local: &BTreeSet<String>) -> Ve
             let channel = display(s.get("channel"));
             let to = json!({"id": format!("signalmap:rx:{}:{channel}", text_of(d, "key")), "name": channel, "device": d["name"]});
             let (state, why) = if s["status"] == "unresolved" { ("differs", "It is set to this channel but cannot find it.") } else { ("ok", "") };
-            out.push(hop(&transmit_point(devices, text_of(s, "source")), &to, "reported by Dante", state, why));
+            out.push(hop(&transmit_point(&channels, text_of(s, "source")), &to, "reported by Dante", state, why));
             if here {
                 out.push(hop(&to, &relay, "this computer's Dante receiver", "ok", ""));
             }

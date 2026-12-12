@@ -15,7 +15,7 @@ relay-core = { path = "../../relay-core" }
 axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
 base64 = "0.22"
 bytes = "1"
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 http-body-util = "0.1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 rand = "0.8"

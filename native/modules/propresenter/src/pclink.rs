@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use futures_util::{StreamExt, TryStreamExt};
 use relay_core::caps::{LinkTrack, PlanLink, FEED_REFRESH, PLAN_LINK};
 use relay_core::text::squeeze;
 use serde_json::{json, Value};
@@ -33,6 +34,9 @@ use crate::follower::{now, Follower};
 use crate::plmatch;
 use crate::settings::{self, clean_stored, configured, link_fields, truthy, OWNED_PREFIX};
 use crate::KEY;
+
+/// How many playlists or libraries are read at once.
+const AT_ONCE: usize = 4;
 
 pub const TICK: Duration = Duration::from_millis(500);
 /// ProPresenter's lists are read again after this long while the link is on.
@@ -308,9 +312,17 @@ impl Link {
         let owned = text(&self.settings()["owned"], "uuid");
         let lists: Vec<Value> = playlists_in(&tree).into_iter().filter(|p| !text(p, "uuid").is_empty() && text(p, "uuid") != owned).take(MAX_PLAYLISTS).collect();
         let mut playlists = Vec::new();
-        for p in &lists {
-            let body = client.read(&format!("/v1/playlist/{}", seg(&text(p, "uuid")).map_err(|_| bad(()))?)).await?;
-            let mut row = p.clone();
+        let client = &client;
+        let asked: Vec<_> = lists
+            .into_iter()
+            .map(|p| async move {
+                let body = client.read(&format!("/v1/playlist/{}", seg(&text(&p, "uuid")).map_err(|_| bad(()))?)).await?;
+                Ok::<_, ProError>((p, body))
+            })
+            .collect();
+        let mut read = futures_util::stream::iter(asked).buffered(AT_ONCE);
+        while let Some((p, body)) = read.try_next().await? {
+            let mut row = p;
             row["items"] = json!(entries(&body));
             playlists.push(row);
         }
@@ -322,19 +334,23 @@ impl Link {
                 pool.push(json!({"uuid": e["uuid"], "name": e["name"], "source": format!("playlist: {}", text(p, "name"))}));
             }
         }
-        for lib in libs.as_array().into_iter().flatten().take(MAX_LIBRARIES) {
-            let lid = if lib.is_object() { text(lib, "uuid") } else { String::new() };
-            if lid.is_empty() {
-                continue;
-            }
-            let body = client.read(&format!("/v1/library/{}", seg(&lid).map_err(|_| bad(()))?)).await?;
+        let named: Vec<Value> = libs.as_array().into_iter().flatten().take(MAX_LIBRARIES).filter(|l| l.is_object() && !text(l, "uuid").is_empty()).cloned().collect();
+        let asked: Vec<_> = named
+            .into_iter()
+            .map(|lib| async move {
+                let body = client.read(&format!("/v1/library/{}", seg(&text(&lib, "uuid")).map_err(|_| bad(()))?)).await?;
+                Ok::<_, ProError>((lib, body))
+            })
+            .collect();
+        let mut read = futures_util::stream::iter(asked).buffered(AT_ONCE);
+        while let Some((lib, body)) = read.try_next().await? {
             for o in body["items"].as_array().into_iter().flatten().filter(|o| o.is_object()) {
                 if !text(o, "uuid").is_empty() && !o["name"].is_null() {
                     exact.entry(text(o, "uuid")).or_insert_with(|| text(o, "name"));
                 }
             }
             for o in body["items"].as_array().into_iter().flatten().filter(|o| o.is_object() && !text(o, "uuid").is_empty()) {
-                pool.push(json!({"uuid": text(o, "uuid"), "name": text(o, "name").trim(), "source": format!("library: {}", text(lib, "name"))}));
+                pool.push(json!({"uuid": text(o, "uuid"), "name": text(o, "name").trim(), "source": format!("library: {}", text(&lib, "name"))}));
             }
         }
         let mut seen = BTreeSet::new();

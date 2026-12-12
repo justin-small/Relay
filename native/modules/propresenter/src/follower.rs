@@ -636,8 +636,9 @@ impl Follower {
             st.ticks
         };
         let slow = if ticks % SLOW_EVERY == 1 { &SLOW_DATA[..] } else { &[] };
-        for path in RESYNC_DATA.iter().chain(slow) {
-            let Ok(body) = client.read(&format!("/v1/{path}")).await else { continue };
+        let asked = RESYNC_DATA.iter().chain(slow).map(|path| async move { (path, client.read(&format!("/v1/{path}")).await) });
+        for (path, got) in futures_util::future::join_all(asked).await {
+            let Ok(body) = got else { continue };
             if !body.is_null() {
                 let mut st = self.st();
                 st.data.insert((*path).to_owned(), body);

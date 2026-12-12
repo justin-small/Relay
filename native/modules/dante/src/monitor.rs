@@ -125,6 +125,10 @@ pub struct Monitor {
     inner: Mutex<Inner>,
     pool: Mutex<Option<SqlitePool>>,
     stage: Mutex<Option<Stage>>,
+    /// The stars as last read: the meter loop asks for them every second. The number goes up with every change, so a read
+    /// that a change overtook is not kept.
+    #[allow(clippy::type_complexity, reason = "a generation and the starred (device, channel) pairs, used only here")]
+    stars: Mutex<(u64, Option<BTreeSet<(String, String)>>)>,
 }
 
 impl Default for Monitor {
@@ -139,6 +143,7 @@ impl Monitor {
             inner: Mutex::new(Inner { active: Vec::new(), recent: VecDeque::new(), seen: HashMap::new(), leader: String::new(), first: true, relay_wrote: HashSet::new() }),
             pool: Mutex::new(None),
             stage: Mutex::new(None),
+            stars: Mutex::new((0, None)),
         }
     }
 
@@ -154,6 +159,7 @@ impl Monitor {
     /// Where history and stars are kept; without one they stay in memory (history) or are not kept (stars).
     pub fn use_database(&self, pool: Option<SqlitePool>) {
         *self.pool.lock().unwrap_or_else(PoisonError::into_inner) = pool;
+        self.forget_stars();
     }
 
     pub fn set_stage(&self, stage: Option<Stage>) {
@@ -200,10 +206,25 @@ impl Monitor {
     // ------------------------------------------------------------------------------------------ stars
     pub async fn starred(&self) -> BTreeSet<(String, String)> {
         let Some(pool) = self.pool() else { return BTreeSet::new() };
-        match sqlx::query("select device, channel from dante_starred").fetch_all(&pool).await {
-            Ok(rows) => rows.iter().map(|r| (r.get::<String, _>("device"), r.get::<String, _>("channel"))).collect(),
-            Err(_) => BTreeSet::new(),
+        let turn = {
+            let stars = self.stars.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(known) = &stars.1 {
+                return known.clone();
+            }
+            stars.0
+        };
+        let Ok(rows) = sqlx::query("select device, channel from dante_starred").fetch_all(&pool).await else { return BTreeSet::new() };
+        let read: BTreeSet<(String, String)> = rows.iter().map(|r| (r.get::<String, _>("device"), r.get::<String, _>("channel"))).collect();
+        let mut stars = self.stars.lock().unwrap_or_else(PoisonError::into_inner);
+        if stars.0 == turn {
+            stars.1 = Some(read.clone());
         }
+        read
+    }
+
+    fn forget_stars(&self) {
+        let mut stars = self.stars.lock().unwrap_or_else(PoisonError::into_inner);
+        *stars = (stars.0.wrapping_add(1), None);
     }
 
     pub async fn star(&self, device: &str, channel: &str, on: bool) -> Result<(), sqlx::Error> {
@@ -213,6 +234,7 @@ impl Monitor {
         } else {
             sqlx::query("delete from dante_starred where device = ? and channel = ?").bind(device).bind(channel).execute(&pool).await?;
         }
+        self.forget_stars();
         Ok(())
     }
 
