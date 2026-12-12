@@ -89,6 +89,9 @@ pub struct App {
     notices: Vec<String>,
     /// Where each running module's traffic class went out by at the last look, to tell a module when that moves.
     routes_seen: Mutex<std::collections::BTreeMap<String, String>>,
+    /// The modules' network handle, and the network as it was when its kept connections were made.
+    outbound: relay_core::Net,
+    network_seen: Mutex<String>,
     tick: Duration,
     shutdown: Shutdown,
     /// The captions engine, when it runs in this server.
@@ -538,6 +541,8 @@ impl App {
             announcer: Mutex::new(announcer),
             notices,
             routes_seen: Mutex::default(),
+            outbound: host.net().clone(),
+            network_seen: Mutex::default(),
             serving,
             tick: opts.tick,
             shutdown,
@@ -673,6 +678,14 @@ impl App {
     fn tell_modules(&self, cfg: &Config) {
         let network = cfg.get("network").unwrap_or(Value::Null);
         let ports = netinfo::interfaces();
+        // Any change of ports or routes: a kept HTTP connection may now leave the wrong way, whichever class it is for.
+        if let Ok(mut before) = self.network_seen.lock() {
+            let now = format!("{network}|{ports:?}");
+            if *before != now {
+                *before = now;
+                self.outbound.flush();
+            }
+        }
         let mut told = Vec::new();
         let mut addresses = std::collections::BTreeMap::new();
         {

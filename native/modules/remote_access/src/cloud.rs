@@ -7,24 +7,18 @@
 //! Errors come back as a kind, and the operator sees a fixed sentence for that kind, never the exception's text. Every
 //! connection opens through `Net` for the `remote_access` class, so it leaves by the port the operator assigned (#348).
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request};
-use hyper_util::rt::TokioIo;
+use relay_core::http::{HttpError, Method, Request};
 use relay_core::Net;
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsConnector;
 
 /// Calls to Relay's cloud and the tunnel go out through this class's port.
 pub const TRAFFIC: &str = "remote_access";
 pub const DEFAULT_URL: &str = "https://cloud.relaysystems.dev";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// The cloud answers with a little JSON.
+const LIMIT: usize = 1 << 20;
 
 /// What the operator reads for each kind of failure.
 pub const MESSAGES: &[(&str, &str)] = &[
@@ -75,51 +69,6 @@ impl CloudError {
     }
 }
 
-/// The Cloudflare-issued certificates Relay's cloud serves are checked against the bundled roots, as Python checks against
-/// certifi: the frozen app has no system store it can rely on everywhere.
-fn tls() -> TlsConnector {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    TlsConnector::from(Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions"))))
-}
-
-struct Url {
-    https: bool,
-    host: String,
-    port: u16,
-    base_path: String,
-}
-
-fn parse(base: &str) -> Option<Url> {
-    let (https, rest) = match base.split_once("://")? {
-        ("https", r) => (true, r),
-        ("http", r) => (false, r),
-        _ => return None,
-    };
-    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().ok()?),
-        None => (authority, if https { 443 } else { 80 }),
-    };
-    (!host.is_empty()).then(|| Url { https, host: host.to_owned(), port, base_path: path.trim_end_matches('/').to_owned() })
-}
-
-async fn exchange<S>(io: S, request: Request<Full<Bytes>>) -> Option<(u16, Bytes)>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.ok()?;
-    let driver = tokio::spawn(connection);
-    let response = sender.send_request(request).await.ok()?;
-    let status = response.status().as_u16();
-    let body = response.into_body().collect().await.ok()?.to_bytes();
-    driver.abort();
-    Some((status, body))
-}
-
 /// Calls to the cloud, through the routed network.
 #[derive(Clone)]
 pub struct Cloud {
@@ -134,35 +83,20 @@ impl Cloud {
     /// One call to the cloud, with the install's secret as a bearer token when it has one. Also used by `intercom_remote`'s
     /// calls to the same API (#277).
     pub async fn call(&self, base: &str, method: &str, path: &str, body: Option<&Value>, secret: &str) -> Result<Value, CloudError> {
-        let url = parse(base).ok_or_else(|| CloudError::network(None))?;
-        let mut builder = Request::builder()
-            .method(Method::from_bytes(method.as_bytes()).map_err(|_| CloudError::new("unexpected", 0))?)
-            .uri(format!("{}{}", url.base_path, path))
-            .header("Host", &url.host)
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| CloudError::new("unexpected", 0))?;
+        let mut request = Request::new(method, &format!("{}{path}", base.trim_end_matches('/')), TIMEOUT, LIMIT)
+            .map_err(|_| CloudError::network(None))?
             .header("Content-Type", "application/json")
             .header("User-Agent", "Relay")
-            .header("Connection", "close");
+            .body(body.map_or_default(|b| b.to_string().into_bytes()));
         if !secret.is_empty() {
-            builder = builder.header("Authorization", format!("Bearer {secret}"));
+            request = request.header("Authorization", format!("Bearer {secret}"));
         }
-        let payload = body.map_or_default(|b| b.to_string().into_bytes());
-        let request = builder
-            .header("Content-Length", payload.len())
-            .body(Full::new(Bytes::from(payload)))
-            .map_err(|_| CloudError::new("unexpected", 0))?;
-
-        let work = async {
-            let tcp = self.net.connect_tcp(TRAFFIC, &url.host, url.port, TIMEOUT).await.map_err(|e| CloudError::network(Some(e.message)))?;
-            let answered = if url.https {
-                let name = ServerName::try_from(url.host.clone()).map_err(|_| CloudError::network(None))?;
-                let stream = tls().connect(name, tcp).await.map_err(|_| CloudError::network(None))?;
-                exchange(stream, request).await
-            } else {
-                exchange(tcp, request).await
-            };
-            answered.ok_or_else(|| CloudError::network(None))
-        };
-        let (status, raw) = tokio::time::timeout(TIMEOUT, work).await.map_err(|_| CloudError::network(None))??;
+        let reply = self.net.fetch(TRAFFIC, request).await.map_err(|e| match e {
+            HttpError::Connect(e) => CloudError::network(Some(e.message)),
+            _ => CloudError::network(None),
+        })?;
+        let (status, raw) = (reply.status, reply.body);
         if !(200..300).contains(&status) {
             let kind = serde_json::from_slice::<Value>(&raw)
                 .ok()

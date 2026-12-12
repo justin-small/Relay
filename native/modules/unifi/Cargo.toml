@@ -13,11 +13,8 @@ path = "src/lib.rs"
 [dependencies]
 relay-core = { path = "../../relay-core" }
 axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
-bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "client"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -27,7 +24,6 @@ tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] 
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tracing = "0.1"
-webpki-roots = "0.26"
 
 [dev-dependencies]
 quickcheck = "1"

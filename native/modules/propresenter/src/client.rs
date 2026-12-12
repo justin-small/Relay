@@ -12,13 +12,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
+use relay_core::http::{Body, HttpError, Method, Request};
 use relay_core::Net;
 use serde_json::{json, Map, Value};
-use tokio::task::JoinHandle;
 
 /// The traffic class every connection to ProPresenter goes through (#348).
 pub const TRAFFIC: &str = "propresenter";
@@ -163,48 +159,44 @@ impl Client {
         ProError::new(Kind::Network, format!("Could not reach ProPresenter at {}:{} ({e}).", self.host, self.port))
     }
 
-    fn bare_host(&self) -> &str {
-        self.host.trim_start_matches('[').trim_end_matches(']')
+    /// A request for `path` on the saved computer. A path the URL rules would rewrite is refused, so that what was checked against
+    /// [`never_sent`] and [`is_action_path`] is what is sent.
+    fn request(&self, method: &str, path: &str, data: Vec<u8>, timeout: Duration) -> Result<Request, ProError> {
+        let invalid = || ProError::new(Kind::Invalid, "bad request");
+        let route = path.split('?').next().unwrap_or("").to_ascii_lowercase().replace("%2e", ".");
+        if path.contains('#') || route.contains('\\') || route.split('/').any(|s| s == "." || s == "..") {
+            return Err(invalid());
+        }
+        let host = self.host.trim_start_matches('[').trim_end_matches(']');
+        let host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
+        let url = format!("http://{host}:{}/{}", self.port, path.trim_start_matches('/'));
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| invalid())?;
+        Ok(Request::new(method, &url, timeout, MAX_BODY_BYTES).map_err(|_| invalid())?.header("Host", self.authority()).header("Content-Length", data.len().to_string()).body(data))
+    }
+
+    fn failed(&self, e: &HttpError) -> ProError {
+        match e {
+            HttpError::Connect(e) => self.refused(e),
+            HttpError::Timeout => ProError::new(Kind::Timeout, "ProPresenter did not answer in time."),
+            HttpError::TooLarge => ProError::new(Kind::Bad, "ProPresenter sent a reply that is too large."),
+            HttpError::Invalid => ProError::new(Kind::Invalid, "bad request"),
+            _ => self.unreachable(),
+        }
     }
 
     /// The single place a request leaves Relay.
     async fn send(&self, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Reply, ProError> {
-        let work = async {
-            let tcp = self.net.connect_tcp(TRAFFIC, self.bare_host(), self.port, timeout).await.map_err(|e| self.refused(&e))?;
-            let url = format!("/{}", path.trim_start_matches('/'));
-            let data = body.map_or_default(|b| serde_json::to_vec(b).unwrap_or_default());
-            let mut req = Request::builder().method(method).uri(url).header("Host", self.authority()).header("Accept", "application/json").header("Connection", "close");
-            if body.is_some() {
-                req = req.header("Content-Type", "application/json");
-            }
-            let req = req.header("Content-Length", data.len()).body(Full::new(Bytes::from(data))).map_err(|_| ProError::new(Kind::Invalid, "bad request"))?;
-            let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.map_err(|_| self.unreachable())?;
-            let conn = tokio::spawn(connection);
-            let result = async {
-                let response = sender.send_request(req).await.map_err(|_| self.unreachable())?;
-                let status = response.status().as_u16();
-                let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
-                let mut incoming = response.into_body();
-                let mut out = Vec::new();
-                while let Some(frame) = incoming.frame().await {
-                    let frame = frame.map_err(|_| self.unreachable())?;
-                    if let Some(d) = frame.data_ref() {
-                        out.extend_from_slice(d);
-                        if out.len() > MAX_BODY_BYTES {
-                            return Err(ProError::new(Kind::Bad, "ProPresenter sent a reply that is too large."));
-                        }
-                    }
-                }
-                Ok(Reply { status, content_type, body: out })
-            }
-            .await;
-            conn.abort();
-            result
-        };
-        let reply = match tokio::time::timeout(timeout, work).await {
-            Ok(r) => r?,
-            Err(_) => return Err(ProError::new(Kind::Timeout, "ProPresenter did not answer in time.")),
-        };
+        let data = body.map_or_default(|b| serde_json::to_vec(b).unwrap_or_default());
+        let mut request = self.request(method, path, data, timeout)?.header("Accept", "application/json");
+        if body.is_some() {
+            request = request.header("Content-Type", "application/json");
+        }
+        // A GET may trigger something: only one that reads can be sent twice.
+        if method == "GET" && !is_action_path(path) {
+            request = request.replayable();
+        }
+        let got = self.net.fetch(TRAFFIC, request).await.map_err(|e| self.failed(&e))?;
+        let reply = Reply { status: got.status, content_type: got.header("content-type").map(str::to_owned), body: got.body.into() };
         if reply.status == 404 {
             return Err(ProError::new(Kind::Http, "ProPresenter said not found: is Network switched on in its preferences?").with_status(404));
         }
@@ -285,80 +277,48 @@ impl Client {
 
     // -- the live stream (a read: it asks ProPresenter to tell, and changes nothing) ---------------------------------------------
     pub async fn open_stream(&self, paths: &[&str]) -> Result<LiveStream, ProError> {
-        let tcp = self.net.connect_tcp(TRAFFIC, self.bare_host(), self.port, STALL + Duration::from_secs(5)).await.map_err(|e| self.refused(&e))?;
         let data = serde_json::to_vec(paths).unwrap_or_default();
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/status/updates")
-            .header("Host", self.authority())
-            .header("Content-Type", "application/json")
-            .header("Content-Length", data.len())
-            .body(Full::new(Bytes::from(data)))
-            .map_err(|_| ProError::new(Kind::Invalid, "bad request"))?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.map_err(|_| self.unreachable())?;
-        let conn = tokio::spawn(connection);
-        let response = match tokio::time::timeout(STALL + Duration::from_secs(5), sender.send_request(req)).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => {
-                conn.abort();
-                return Err(self.unreachable());
-            }
-            Err(_) => {
-                conn.abort();
-                return Err(ProError::new(Kind::Timeout, "ProPresenter did not answer in time."));
-            }
-        };
-        let status = response.status().as_u16();
-        let mut body = response.into_body();
+        let patience = STALL + Duration::from_secs(5);
+        let request = self.request("POST", "/v1/status/updates", data, patience)?.header("Content-Type", "application/json");
+        let reply = self.net.open(TRAFFIC, request).await.map_err(|e| self.failed(&e))?;
+        let (status, mut body) = (reply.status, reply.body);
         if status != 200 {
             let mut text = Vec::new();
-            while let Some(Ok(frame)) = body.frame().await {
-                if let Some(d) = frame.data_ref() {
-                    text.extend_from_slice(d);
-                }
+            while let Ok(Some(chunk)) = body.chunk_within(REQUEST_TIMEOUT).await {
+                text.extend_from_slice(chunk.get(..chunk.len().min(300)).unwrap_or_default());
                 if text.len() >= 300 {
                     break;
                 }
             }
-            conn.abort();
             let text: String = String::from_utf8_lossy(&text).chars().take(300).collect();
             return Err(ProError::new(Kind::Http, format!("ProPresenter refused the live connection ({status}) {text}")).with_status(status));
         }
-        Ok(LiveStream { body, split: Splitter::default(), conn, _sender: sender })
+        Ok(LiveStream { body, split: Splitter::default() })
     }
 }
 
 /// An open `POST /v1/status/updates`. Dropping it hangs up.
 pub struct LiveStream {
-    body: hyper::body::Incoming,
+    body: Body,
     split: Splitter,
-    conn: JoinHandle<Result<(), hyper::Error>>,
-    _sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
 }
 
 impl LiveStream {
     /// The next messages: `Ok(None)` when ProPresenter closed the connection.
     pub async fn next(&mut self) -> Result<Option<Vec<Value>>, ProError> {
         loop {
-            match self.body.frame().await {
-                None => return Ok(None),
-                Some(Err(_)) => return Err(ProError::new(Kind::Network, "The live connection to ProPresenter ended.")),
-                Some(Ok(frame)) => {
-                    if let Some(d) = frame.data_ref() {
-                        let got = self.split.feed(d)?;
-                        if !got.is_empty() {
-                            return Ok(Some(got));
-                        }
+            // The follower watches for silence itself (`STALL`) and drops the stream.
+            match self.body.chunk().await {
+                Ok(None) => return Ok(None),
+                Err(_) => return Err(ProError::new(Kind::Network, "The live connection to ProPresenter ended.")),
+                Ok(Some(d)) => {
+                    let got = self.split.feed(&d)?;
+                    if !got.is_empty() {
+                        return Ok(Some(got));
                     }
                 }
             }
         }
-    }
-}
-
-impl Drop for LiveStream {
-    fn drop(&mut self) {
-        self.conn.abort();
     }
 }
 

@@ -9,11 +9,8 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request};
-use hyper_util::rt::TokioIo;
 use relay_core::caps::Secrets;
+use relay_core::http::{Method, Request};
 use relay_core::Net;
 use ring::hmac;
 use serde_json::{json, Value};
@@ -26,6 +23,8 @@ pub const KEY_NAME: &str = "relay";
 pub const TOKEN_TTL_S: i64 = 300;
 pub const ADMIN_TTL_S: i64 = 60;
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// A room's participant list is the longest answer.
+const REPLY_LIMIT: usize = 4 << 20;
 const PURPOSE: &str = "intercom:livekit-secret";
 
 /// A LiveKit call failed. The text is fixed; nothing from LiveKit is passed on.
@@ -149,28 +148,13 @@ pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
 pub async fn call(net: &Net, port: u16, keys: &(String, String), method: &str, body: &Value) -> Result<Value, RoomError> {
     let down = RoomError("LiveKit did not answer.");
     let room = body["room"].as_str().or_else(|| body["name"].as_str()).unwrap_or("");
-    let payload = body.to_string().into_bytes();
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri(format!("/twirp/livekit.RoomService/{method}"))
-        .header("Host", format!("127.0.0.1:{port}"))
+    let request = Request::new(Method::POST, &format!("http://127.0.0.1:{port}/twirp/livekit.RoomService/{method}"), CALL_TIMEOUT, REPLY_LIMIT)
+        .map_err(|_| down.clone())?
         .header("Authorization", format!("Bearer {}", admin_token(&keys.0, &keys.1, room, unix_now())))
         .header("Content-Type", "application/json")
-        .header("Connection", "close")
-        .header("Content-Length", payload.len())
-        .body(Full::new(Bytes::from(payload)))
-        .map_err(|_| down.clone())?;
-    let work = async {
-        let stream = net.connect_tcp(TRAFFIC, "127.0.0.1", port, CALL_TIMEOUT).await.ok()?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
-        let driver = tokio::spawn(connection);
-        let response = sender.send_request(request).await.ok()?;
-        let status = response.status().as_u16();
-        let bytes = response.into_body().collect().await.ok()?.to_bytes();
-        driver.abort();
-        Some((status, bytes))
-    };
-    let (status, bytes) = tokio::time::timeout(CALL_TIMEOUT, work).await.ok().flatten().ok_or(down)?;
+        .body(body.to_string());
+    let reply = net.fetch(TRAFFIC, request).await.map_err(|_| down)?;
+    let (status, bytes) = (reply.status, reply.body);
     match status {
         404 => Ok(json!({})),
         200..=299 if bytes.is_empty() => Ok(json!({})),

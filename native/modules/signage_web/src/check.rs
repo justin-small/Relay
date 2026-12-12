@@ -6,7 +6,6 @@
 //! traffic class's network port, as Python's does (#348).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -16,10 +15,8 @@ use hyper_util::rt::TokioIo;
 use relay_core::future::BoxFuture;
 use relay_core::Net;
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsConnector;
 use url::Url;
 
 use crate::links::frame_verdict;
@@ -136,17 +133,6 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0))
 }
 
-/// The Cloudflare and Google certificates the sites serve are checked against the bundled roots, as Python checks against certifi: the
-/// frozen app has no system store it can rely on everywhere.
-fn tls() -> TlsConnector {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    TlsConnector::from(Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions"))))
-}
-
 /// One GET over an open stream: the status, the headers and the start of the body.
 pub async fn exchange<S>(io: S, host: &str, target: &str) -> Option<Reply>
 where
@@ -162,7 +148,7 @@ where
         .body(Empty::<Bytes>::new())
         .ok()?;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.ok()?;
-    let driver = tokio::spawn(connection);
+    let _driver = relay_core::http::Driver::spawn(connection);
     let response = sender.send_request(request).await.ok()?;
     let status = response.status().as_u16();
     let headers = response.headers().iter().map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
@@ -178,7 +164,6 @@ where
             }
         }
     }
-    driver.abort();
     Some(Reply { status, headers, body: Bytes::from(out) })
 }
 
@@ -215,7 +200,7 @@ impl Web {
         };
         let answered = if https {
             let name = ServerName::try_from(host.to_owned()).map_err(|_| FetchError::Unreachable)?;
-            let stream = tls().connect(name, tcp).await.map_err(|_| FetchError::Unreachable)?;
+            let stream = relay_core::http::public_tls().connect(name, tcp).await.map_err(|_| FetchError::Unreachable)?;
             exchange(stream, &authority, &target).await
         } else {
             exchange(tcp, &authority, &target).await

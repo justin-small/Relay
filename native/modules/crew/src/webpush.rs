@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use http_body_util::{BodyExt, Full};
 use relay_core::future::BoxFuture;
+use relay_core::http::{HttpError, Method, Request};
 use relay_core::Net;
 use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
@@ -22,6 +22,8 @@ pub const ALLOWED_HOSTS: [&str; 5] = ["fcm.googleapis.com", "updates.push.servic
 pub const SUBJECT: &str = "mailto:relay@example.com";
 pub const TTL_S: u64 = 120;
 pub const TIMEOUT: Duration = Duration::from_secs(6);
+/// A push service answers with a status and at most a line of text.
+const REPLY_LIMIT: usize = 4096;
 pub const RECORD_SIZE: u32 = 4096;
 pub const MAX_PAYLOAD: usize = 3000;
 /// The traffic class the push goes out on (the operator may give it its own network port).
@@ -176,15 +178,6 @@ pub async fn send(key: &VapidKey, endpoint: &str, p256dh: &str, auth: &str, payl
     }
 }
 
-fn tls() -> tokio_rustls::TlsConnector {
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    tokio_rustls::TlsConnector::from(Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions"))))
-}
-
 /// The real sender: HTTPS to the push service through the port the operator chose for `crew.push`, following no redirect.
 pub fn over_net(net: Net) -> Sender {
     Arc::new(move |endpoint, headers, body| {
@@ -194,19 +187,15 @@ pub fn over_net(net: Net) -> Sender {
 }
 
 async fn post(net: &Net, endpoint: &str, headers: Vec<(&'static str, String)>, body: Vec<u8>) -> Result<u16, String> {
-    let u = url::Url::parse(endpoint).map_err(|_| "endpoint".to_owned())?;
-    let host = u.host_str().ok_or("endpoint")?.to_owned();
-    let tcp = net.connect_tcp(TRAFFIC, &host, 443, TIMEOUT).await.map_err(|_| "connect".to_owned())?;
-    let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| "name".to_owned())?;
-    let stream = tls().connect(name, tcp).await.map_err(|_| "tls".to_owned())?;
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|_| "http".to_owned())?;
-    tokio::spawn(conn);
-    let mut req = hyper::Request::post(u.path().to_owned() + &u.query().map_or_default(|q| format!("?{q}"))).header("host", host);
+    // The push service's reply body is not used.
+    let mut request = Request::new(Method::POST, endpoint, TIMEOUT, REPLY_LIMIT).map_err(|_| "endpoint".to_owned())?.truncate().body(body);
     for (k, v) in headers {
-        req = req.header(k, v);
+        request = request.header(k, v);
     }
-    let res = sender.send_request(req.body(Full::new(bytes::Bytes::from(body))).map_err(|_| "request".to_owned())?).await.map_err(|_| "http".to_owned())?;
-    let status = res.status().as_u16();
-    let _ = res.into_body().collect().await;
-    Ok(status)
+    let reply = net.fetch(TRAFFIC, request).await.map_err(|e| match e {
+        HttpError::Connect(_) => "connect".to_owned(),
+        HttpError::Tls => "tls".to_owned(),
+        _ => "http".to_owned(),
+    })?;
+    Ok(reply.status)
 }

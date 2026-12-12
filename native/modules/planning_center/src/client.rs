@@ -13,17 +13,11 @@ use std::time::Duration;
 
 use base64::Engine;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
 use relay_core::future::BoxFuture;
+use relay_core::http::{HeaderMap, HttpError, Method, Request};
 use relay_core::Net;
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio_rustls::TlsConnector;
 use url::Url;
 
 use crate::plan::{self, attrs, data, f, find, i, id_of, included, item_time, live as live_doc, parse_time, plan_of, rel_id, rel_ids, s, text};
@@ -205,19 +199,22 @@ fn real_sleep() -> Sleeper {
     Arc::new(|secs| Box::pin(tokio::time::sleep(Duration::from_secs_f64(secs))))
 }
 
-fn tls() -> TlsConnector {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    TlsConnector::from(Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions"))))
+fn header_list(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers.iter().map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect()
 }
 
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: hyper::body::Incoming,
+fn net_err(e: &HttpError) -> PcError {
+    PcError::new(Kind::Network, format!("Could not reach Planning Center: {e}"))
+}
+
+fn prepare(method: &str, url: &Url, headers: Vec<(String, String)>, body: Option<Vec<u8>>) -> Result<Request, PcError> {
+    let method = Method::from_bytes(method.as_bytes()).map_err(|_| net_err(&HttpError::Invalid))?;
+    let read = method == Method::GET;
+    let mut request = Request::new(method, url.as_str(), TIMEOUT, DOC_LIMIT).map_err(|e| net_err(&e))?.body(body.unwrap_or_default());
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    Ok(if read { request.replayable() } else { request })
 }
 
 pub struct Client {
@@ -296,36 +293,6 @@ impl Client {
         if self.secret.is_empty() { text.to_owned() } else { text.replace(&self.secret, "…") }
     }
 
-    /// One request, headers and body not yet read. A refusal to connect or a timeout is [`Kind::Network`].
-    async fn send(&self, method: &str, url: &Url, headers: Vec<(String, String)>, body: Option<Vec<u8>>) -> Result<Reply, PcError> {
-        let net_err = |why: &str| PcError::new(Kind::Network, format!("Could not reach Planning Center: {why}"));
-        let host = url.host_str().ok_or_else(|| net_err("no host"))?;
-        let https = url.scheme() == "https";
-        let port = url.port_or_known_default().ok_or_else(|| net_err("no port"))?;
-        let work = async {
-            let tcp = self.net.connect_tcp(TRAFFIC, host.trim_start_matches('[').trim_end_matches(']'), port, TIMEOUT).await.map_err(|e| e.message)?;
-            let authority = match url.port() {
-                Some(p) => format!("{host}:{p}"),
-                None => host.to_owned(),
-            };
-            let target = match url.query() {
-                Some(q) => format!("{}?{q}", url.path()),
-                None => url.path().to_owned(),
-            };
-            if https {
-                let name = ServerName::try_from(host.to_owned()).map_err(|_| "bad name".to_owned())?;
-                let stream = tls().connect(name, tcp).await.map_err(|_| "TLS failed".to_owned())?;
-                exchange(stream, method, &authority, &target, headers, body).await
-            } else {
-                exchange(tcp, method, &authority, &target, headers, body).await
-            }
-        };
-        match tokio::time::timeout(TIMEOUT, work).await {
-            Ok(r) => r.map_err(|e| net_err(&e)),
-            Err(_) => Err(net_err("timed out")),
-        }
-    }
-
     async fn request(&self, method: &str, path: &str, params: &[(&str, String)]) -> Result<Value, PcError> {
         self.request_with(method, path, params, None).await
     }
@@ -352,11 +319,15 @@ impl Client {
             if json_body.is_some() {
                 headers.push(("Content-Type".into(), "application/json".into()));
             }
-            let reply = self.send(method, &url, headers, body).await?;
-            self.note_rate(&reply.headers);
+            let reply = self.net.fetch(TRAFFIC, prepare(method, &url, headers, body)?).await.map_err(|e| match e {
+                HttpError::TooLarge => PcError::new(Kind::Http, "Planning Center sent more than Relay reads."),
+                e => net_err(&e),
+            })?;
+            let headers = header_list(&reply.headers);
+            self.note_rate(&headers);
             let status = reply.status;
             if status == 429 {
-                let wait = retry_after(&reply.headers, self.rate().period);
+                let wait = retry_after(&headers, self.rate().period);
                 if attempt < ATTEMPTS {
                     tracing::info!("Planning Center is rate limiting; waiting {wait:.0} s");
                     (self.sleep)(wait).await;
@@ -367,7 +338,7 @@ impl Client {
                 e.retry_after = Some(wait);
                 return Err(e);
             }
-            let bytes = read_body(reply.body, DOC_LIMIT).await.unwrap_or_default();
+            let bytes = reply.body;
             return match status {
                 200..=299 => serde_json::from_slice(&bytes).map_err(|_| PcError::new(Kind::Http, "Planning Center sent something that was not JSON.")),
                 401 => Err(PcError::new(Kind::Auth, "Planning Center did not accept that application ID and secret.").with_status(401)),
@@ -739,9 +710,10 @@ impl Client {
             let mut headers = if ours { self.headers("") } else { vec![("User-Agent".into(), user_agent())] };
             headers.retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
             headers.push(("Accept".into(), "*/*".into()));
-            let reply = self.send("GET", &parsed, headers, None).await.map_err(|e| if e.kind == Kind::Network { PcError::new(Kind::Network, "Could not download a file from Planning Center.") } else { e })?;
+            let reply = self.net.open(TRAFFIC, prepare("GET", &parsed, headers, None)?).await.map_err(|_| PcError::new(Kind::Network, "Could not download a file from Planning Center."))?;
+            let found = header_list(&reply.headers);
             if matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(to) = header(&reply.headers, "location") {
+                if let Some(to) = header(&found, "location") {
                     url = parsed.join(to).map_err(|_| refuse())?.to_string();
                     continue;
                 }
@@ -753,18 +725,21 @@ impl Client {
             let mut body = reply.body;
             tokio::spawn(async move {
                 let mut sent = 0u64;
-                while let Some(frame) = body.frame().await {
-                    let Ok(frame) = frame else {
-                        let _ = tx.send(Err(PcError::new(Kind::Network, "Could not download a file from Planning Center."))).await;
-                        return;
+                loop {
+                    let chunk = match body.chunk_within(TIMEOUT).await {
+                        Ok(Some(chunk)) => chunk,
+                        Ok(None) => return,
+                        Err(_) => {
+                            let _ = tx.send(Err(PcError::new(Kind::Network, "Could not download a file from Planning Center."))).await;
+                            return;
+                        }
                     };
-                    let Some(chunk) = frame.data_ref() else { continue };
                     sent += chunk.len() as u64;
                     if sent > limit {
                         let _ = tx.send(Err(PcError::new(Kind::Http, "A Planning Center file is larger than signage keeps."))).await;
                         return;
                     }
-                    if tx.send(Ok(chunk.clone())).await.is_err() {
+                    if tx.send(Ok(chunk)).await.is_err() {
                         return;
                     }
                 }
@@ -820,44 +795,6 @@ fn member_status(raw: &str) -> &'static str {
     }
 }
 
-async fn exchange<S>(io: S, method: &str, authority: &str, target: &str, headers: Vec<(String, String)>, body: Option<Vec<u8>>) -> Result<Reply, String>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let mut builder = Request::builder().method(method).uri(target).header("Host", authority).header("Connection", "close");
-    for (k, v) in &headers {
-        builder = builder.header(k, v);
-    }
-    let bytes = Bytes::from(body.unwrap_or_default());
-    if method == "POST" || !bytes.is_empty() {
-        builder = builder.header("Content-Length", bytes.len());
-    }
-    let request = builder.body(Full::new(bytes)).map_err(|_| "bad request".to_owned())?;
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.map_err(|e| e.to_string())?;
-    tokio::spawn(connection);
-    let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
-    Ok(reply_of(response))
-}
-
-fn reply_of(response: hyper::Response<hyper::body::Incoming>) -> Reply {
-    let status = response.status().as_u16();
-    let headers = response.headers().iter().map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
-    Reply { status, headers, body: response.into_body() }
-}
-
-async fn read_body(mut body: hyper::body::Incoming, limit: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    while let Some(frame) = body.frame().await {
-        let frame = frame.ok()?;
-        if let Some(d) = frame.data_ref() {
-            out.extend_from_slice(d);
-            if out.len() > limit {
-                return None;
-            }
-        }
-    }
-    Some(out)
-}
 
 impl Services for Client {
     fn call(&self, op: Op) -> BoxFuture<'_, Result<Value, PcError>> {

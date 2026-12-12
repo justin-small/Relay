@@ -6,18 +6,15 @@
 //! [`Fail::Untrusted`] carrying the certificate's SHA-256 fingerprint, the admin page shows it, and only once an admin trusts that fingerprint does Relay connect,
 //! checking it on every connection. Every connection leaves through the `unifi` traffic class's network port (`Host::net()`).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
+use relay_core::http::{Method, Request, Via};
 use relay_core::Net;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream; // allow-socket: the stream type a routed connection is, for the TLS stream and the WebSocket
@@ -102,16 +99,16 @@ impl ServerCertVerifier for AcceptAny {
 
 /// The TLS settings: against the public roots, or (`unverified`) accepting any certificate for the caller to pin.
 fn tls_config(unverified: bool) -> Arc<ClientConfig> {
-    let builder = ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions();
-    let config = builder.map(|b| {
-        if unverified {
-            b.dangerous().with_custom_certificate_verifier(Arc::new(AcceptAny(provider()))).with_no_client_auth()
-        } else {
-            b.with_root_certificates(RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() }).with_no_client_auth()
-        }
-    });
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions")))
+    if !unverified {
+        return relay_core::http::public_tls_config();
+    }
+    static ANY: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    Arc::clone(ANY.get_or_init(|| {
+        let builder = ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions();
+        let config = builder.map(|b| b.dangerous().with_custom_certificate_verifier(Arc::new(AcceptAny(provider()))).with_no_client_auth());
+        // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
+        Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions")))
+    }))
 }
 
 /// The stream a connection to the console is.
@@ -217,56 +214,37 @@ impl Controller {
     }
 
     async fn request(&self, method: &str, path: &str, body: Option<&Value>, key: bool, cookie: &str) -> R<(u16, Option<Value>, Vec<(String, String)>)> {
-        let stream = self.connect().await?;
         let stopped = || Fail::problem(format!("The controller at {} stopped answering.", self.host));
-        let work = async {
-            let authority = if self.host.contains(':') { format!("[{}]:{}", self.host, self.port) } else { format!("{}:{}", self.host, self.port) };
-            let mut builder = Request::builder().method(method).uri(path).header("Host", authority).header("Connection", "close").header("Accept", "application/json").header("User-Agent", "Relay");
-            if key {
-                builder = builder.header("X-API-KEY", &self.api_key);
-            }
-            if !cookie.is_empty() {
-                builder = builder.header("Cookie", cookie);
-            }
-            let bytes = body.map_or_default(|b| Bytes::from(b.to_string()));
-            if body.is_some() {
-                builder = builder.header("Content-Type", "application/json").header("Content-Length", bytes.len());
-            }
-            let request = builder.body(Full::new(bytes)).map_err(|_| ())?;
-            let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|_| ())?;
-            let driver = tokio::spawn(connection);
-            let response = sender.send_request(request).await.map_err(|_| ());
-            let result = match response {
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    let headers: Vec<(String, String)> = response.headers().iter().map(|(k, v)| (k.as_str().to_lowercase(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
-                    let mut raw = Vec::new();
-                    let mut incoming = response.into_body();
-                    let mut ok = true;
-                    while let Some(frame) = incoming.frame().await {
-                        let Ok(frame) = frame else {
-                            ok = false;
-                            break;
-                        };
-                        if let Some(d) = frame.data_ref() {
-                            let room = LIMIT.saturating_sub(raw.len());
-                            raw.extend_from_slice(&d[..d.len().min(room)]);
-                            if raw.len() >= LIMIT {
-                                break;
-                            }
-                        }
-                    }
-                    if ok { Ok((status, raw, headers)) } else { Err(()) }
-                }
-                Err(()) => Err(()),
-            };
-            driver.abort();
-            result
-        };
-        let (status, raw, headers) = match tokio::time::timeout(self.request_timeout, work).await {
-            Ok(Ok(r)) => r,
-            _ => return Err(stopped()),
-        };
+        let authority = if self.host.contains(':') { format!("[{}]:{}", self.host, self.port) } else { format!("{}:{}", self.host, self.port) };
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| stopped())?;
+        let read = method == Method::GET;
+        // A new connection is bounded step by step by `connect`; the answer on any connection has one `request_timeout`.
+        let mut request = Request::new(method, &format!("https://{authority}{path}"), self.request_timeout * 4, LIMIT)
+            .map_err(|_| stopped())?
+            .answer_timeout(self.request_timeout)
+            .header("Host", authority)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Relay");
+        if read {
+            request = request.replayable();
+        }
+        if key {
+            request = request.header("X-API-KEY", &self.api_key);
+        }
+        if !cookie.is_empty() {
+            request = request.header("Cookie", cookie);
+        }
+        if let Some(body) = body {
+            request = request.header("Content-Type", "application/json").body(body.to_string());
+        }
+        let pool = format!("unifi|{}|{}|{}", self.host, self.port, self.fingerprint);
+        let reply = self.net.fetch_over(&pool, self.connect(), request).await.map_err(|e| match e {
+            Via::Connect(fail) => fail,
+            Via::Http(_) => stopped(),
+        })?;
+        let status = reply.status;
+        let headers: Vec<(String, String)> = reply.headers.iter().map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+        let raw = reply.body;
         let parsed = if raw.is_empty() { None } else { serde_json::from_slice::<Value>(&raw).ok() };
         Ok((status, parsed, headers))
     }

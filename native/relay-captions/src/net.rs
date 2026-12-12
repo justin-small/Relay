@@ -4,22 +4,17 @@
 //!
 //! `http://` and `ws://` are plain, for a test's local server; nothing in Relay's settings produces one.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request};
-use hyper_util::rt::TokioIo;
 use relay_core::future::BoxFuture;
+use relay_core::http::{public_tls, Method, Request};
 use relay_core::Net;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
@@ -44,15 +39,6 @@ trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 type Stream = Box<dyn Io>;
 
-fn tls() -> TlsConnector {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    TlsConnector::from(Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions"))))
-}
-
 /// A connection to the URL's host, with TLS for `https` and `wss`.
 async fn dial(net: &Net, url: &Url) -> Result<Stream, String> {
     let host = url.host_str().ok_or("The address has no host.")?.trim_start_matches('[').trim_end_matches(']').to_owned();
@@ -63,7 +49,7 @@ async fn dial(net: &Net, url: &Url) -> Result<Stream, String> {
         return Ok(Box::new(tcp));
     }
     let name = ServerName::try_from(host).map_err(|_| "The address is not a valid host name.".to_owned())?;
-    let stream = tokio::time::timeout(CONNECT_TIMEOUT, tls().connect(name, tcp))
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, public_tls().connect(name, tcp))
         .await
         .map_err(|_| "The secure connection timed out.".to_owned())?
         .map_err(|_| "The secure connection failed.".to_owned())?;
@@ -81,62 +67,32 @@ impl Https {
     }
 
     /// One request: a POST with a key and a JSON body (the chat model), or a GET with neither (a public list).
-    async fn send(&self, method: Method, url: &str, key: Option<&str>, body: Option<&Value>) -> Result<Value, String> {
-        let parsed = Url::parse(url).map_err(|_| "The address is not valid.".to_owned())?;
-        let io = dial(&self.net, &parsed).await?;
-        let target = match parsed.query() {
-            Some(q) => format!("{}?{q}", parsed.path()),
-            None => parsed.path().to_owned(),
-        };
-        let host = match parsed.port() {
-            Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or("")),
-            None => parsed.host_str().unwrap_or("").to_owned(),
-        };
-        let mut builder = Request::builder().method(method).uri(target).header("Host", host).header("Accept", "application/json").header("Connection", "close");
+    async fn send(&self, method: Method, url: &str, key: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, String> {
+        let mut request = Request::new(method, url, timeout, BODY_LIMIT).map_err(|_| "The address is not valid.".to_owned())?.connect_timeout(CONNECT_TIMEOUT).header("Accept", "application/json");
         if let Some(key) = key {
-            builder = builder.header("Authorization", format!("Bearer {key}"));
+            request = request.header("Authorization", format!("Bearer {key}"));
         }
-        if body.is_some() {
-            builder = builder.header("Content-Type", "application/json");
+        if let Some(body) = body {
+            request = request.header("Content-Type", "application/json").body(body.to_string());
         }
-        let request = builder.body(Full::new(Bytes::from(body.map_or_default(Value::to_string)))).map_err(|_| "The request could not be made.".to_owned())?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.map_err(|_| "The server did not answer.".to_owned())?;
-        let driver = tokio::spawn(connection);
-        let result = async {
-            let response = sender.send_request(request).await.map_err(|_| "The server did not answer.".to_owned())?;
-            let status = response.status().as_u16();
-            let mut stream = response.into_body();
-            let mut data: Vec<u8> = Vec::new();
-            while let Some(frame) = stream.frame().await {
-                let frame = frame.map_err(|_| "The reply was cut off.".to_owned())?;
-                if let Some(d) = frame.data_ref() {
-                    data.extend_from_slice(d);
-                    if data.len() > BODY_LIMIT {
-                        return Err("The reply was too large.".to_owned());
-                    }
-                }
-            }
-            if status != 200 {
-                let detail: String = String::from_utf8_lossy(&data).chars().take(300).collect();
-                return Err(format!("HTTP {status}: {detail}"));
-            }
-            serde_json::from_slice::<Value>(&data).map_err(|_| "The reply was not JSON.".to_owned())
+        let reply = self.net.fetch(CLASS, request).await.map_err(|e| e.to_string())?;
+        if reply.status != 200 {
+            let detail: String = String::from_utf8_lossy(&reply.body).chars().take(300).collect();
+            return Err(format!("HTTP {}: {detail}", reply.status));
         }
-        .await;
-        driver.abort();
-        result
+        serde_json::from_slice::<Value>(&reply.body).map_err(|_| "The reply was not JSON.".to_owned())
     }
 }
 
 impl Chat for Https {
     fn complete<'a>(&'a self, url: &'a str, key: &'a str, body: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
-        Box::pin(async move { tokio::time::timeout(REQUEST_TIMEOUT, self.send(Method::POST, url, Some(key), Some(body))).await.unwrap_or_else(|_| Err("The request timed out.".to_owned())) })
+        Box::pin(self.send(Method::POST, url, Some(key), Some(body), REQUEST_TIMEOUT))
     }
 }
 
 impl Get for Https {
     fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Value, String>> {
-        Box::pin(async move { tokio::time::timeout(CATALOGUE_TIMEOUT, self.send(Method::GET, url, None, None)).await.unwrap_or_else(|_| Err("The request timed out.".to_owned())) })
+        Box::pin(self.send(Method::GET, url, None, None, CATALOGUE_TIMEOUT))
     }
 }
 

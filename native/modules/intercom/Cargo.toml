@@ -15,8 +15,6 @@ relay-core = { path = "../../relay-core" }
 axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query", "ws"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-hyper = { version = "1", features = ["http1", "client"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 base64 = "0.22"
 http-body-util = "0.1"
 ring = "0.17"
@@ -28,9 +26,6 @@ tracing = "0.1"
 flate2 = "1"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-webpki-roots = "0.26"
 memory-stats = "1"
 
 [dev-dependencies]

@@ -5751,9 +5751,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures-util",
- "http-body-util",
  "hyper",
- "hyper-util",
  "relay-core",
  "serde_json",
  "tokio",
@@ -5762,7 +5760,6 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5785,12 +5782,19 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
  "serde_json",
  "socket2 0.5.10",
  "tokio",
+ "tokio-rustls",
  "tower-http",
  "tracing",
  "unicode-normalization",
+ "url",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5840,7 +5844,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-serial",
- "webpki-roots 0.26.11",
  "windows-sys 0.59.0",
 ]
 
@@ -5896,19 +5899,12 @@ name = "relay-module-button_surface"
 version = "0.1.0"
 dependencies = [
  "axum",
- "bytes",
  "http-body-util",
- "hyper",
- "hyper-util",
  "relay-core",
- "rustls",
  "serde_json",
  "subtle",
- "tokio",
- "tokio-rustls",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5919,20 +5915,15 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "http-body-util",
- "hyper",
- "hyper-util",
  "jiff 0.2.46",
  "relay-core",
  "ring",
- "rustls",
  "serde_json",
  "sqlx",
  "tokio",
- "tokio-rustls",
  "tokio-stream",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5958,20 +5949,15 @@ dependencies = [
  "flate2",
  "futures-util",
  "http-body-util",
- "hyper",
- "hyper-util",
  "memory-stats",
  "relay-core",
  "ring",
- "rustls",
  "serde_json",
  "sqlx",
  "tar",
  "tokio",
- "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
- "webpki-roots 0.26.11",
  "win32job",
  "zip",
 ]
@@ -6086,20 +6072,15 @@ dependencies = [
  "bytes",
  "futures-util",
  "http-body-util",
- "hyper",
- "hyper-util",
  "jiff 0.2.46",
  "rand 0.8.8",
  "relay-core",
- "rustls",
  "serde_json",
  "sha1 0.10.7",
  "subtle",
  "tokio",
- "tokio-rustls",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -6117,7 +6098,6 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -6161,7 +6141,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -6206,9 +6185,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "tokio",
- "tokio-rustls",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -6260,11 +6237,8 @@ name = "relay-module-unifi"
 version = "0.1.0"
 dependencies = [
  "axum",
- "bytes",
  "futures-util",
  "http-body-util",
- "hyper",
- "hyper-util",
  "regex",
  "relay-core",
  "rustls",
@@ -6275,7 +6249,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -6296,19 +6269,13 @@ name = "relay-module-youtube"
 version = "0.1.0"
 dependencies = [
  "axum",
- "bytes",
  "http-body-util",
- "hyper",
- "hyper-util",
  "jiff 0.2.46",
  "relay-core",
- "rustls",
  "serde_json",
  "tokio",
- "tokio-rustls",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]

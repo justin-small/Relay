@@ -12,10 +12,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Empty};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
+use relay_core::http::{Method, Request};
 use relay_core::{Host, Net, UdpOptions};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -183,16 +180,8 @@ async fn busy_port(net: &Net, signal_port: u16, node_ip: &str) -> Option<String>
 
 /// LiveKit answers `GET /` with `OK` when it is up.
 async fn ping(net: &Net, port: u16) -> bool {
-    let work = async {
-        let stream = net.connect_tcp(livekit::TRAFFIC, "127.0.0.1", port, Duration::from_secs(2)).await.ok()?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
-        let driver = tokio::spawn(connection);
-        let request = Request::get("/").header("Host", format!("127.0.0.1:{port}")).header("Connection", "close").body(Empty::<Bytes>::new()).ok()?;
-        let body = sender.send_request(request).await.ok()?.into_body().collect().await.ok()?.to_bytes();
-        driver.abort();
-        Some(body.trim_ascii() == b"OK")
-    };
-    tokio::time::timeout(Duration::from_secs(2), work).await.ok().flatten().unwrap_or(false)
+    let Ok(request) = Request::new(Method::GET, &format!("http://127.0.0.1:{port}/"), Duration::from_secs(2), 64) else { return false };
+    net.fetch(livekit::TRAFFIC, request).await.is_ok_and(|r| r.body.trim_ascii() == b"OK")
 }
 
 impl Supervisor {

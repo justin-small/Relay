@@ -5,18 +5,11 @@
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
+use relay_core::http::{Method, Request};
 use relay_core::Net;
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsConnector;
 
 pub const VERSION: &str = "1.13.11";
 pub const TRAFFIC: &str = "intercom.download";
@@ -118,72 +111,20 @@ pub fn extract(zipped: bool, blob: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-fn tls() -> Option<TlsConnector> {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .ok()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Some(TlsConnector::from(Arc::new(config)))
-}
-
-enum Answer {
-    Body(Bytes),
-    Moved(String),
-}
-
-async fn get<S>(io: S, host: &str, path: &str) -> Option<Answer>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.ok()?;
-    let driver = tokio::spawn(connection);
-    let request = Request::get(path).header("Host", host).header("User-Agent", "Relay").header("Connection", "close").body(Empty::<Bytes>::new()).ok()?;
-    let response = sender.send_request(request).await.ok()?;
-    let answer = match response.status().as_u16() {
-        200 => Limited::new(response.into_body(), MAX_DOWNLOAD).collect().await.ok().map(|b| Answer::Body(b.to_bytes())),
-        301 | 302 | 303 | 307 | 308 => response.headers().get("location").and_then(|v| v.to_str().ok()).map(|v| Answer::Moved(v.to_owned())),
-        _ => None,
-    };
-    driver.abort();
-    answer
-}
-
-/// `(https, host, port, path with query)`.
-fn parts(url: &str) -> Option<(bool, String, u16, String)> {
-    let (https, rest) = match url.split_once("://")? {
-        ("https", r) => (true, r),
-        ("http", r) => (false, r),
-        _ => return None,
-    };
-    let (authority, path) = rest.find('/').map_or((rest, "/"), |at| rest.split_at(at));
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().ok()?),
-        None => (authority, if https { 443 } else { 80 }),
-    };
-    (!host.is_empty()).then(|| (https, host.to_owned(), port, path.to_owned()))
-}
-
 /// GET `url`, following redirects (GitHub sends a release to another host). A redirect never leaves https.
 async fn fetch(net: &Net, url: &str) -> Option<Bytes> {
     let mut url = url.to_owned();
     let secure = url.starts_with("https://");
     for _ in 0..=REDIRECTS {
-        let (https, host, port, path) = parts(&url)?;
-        if secure && !https {
+        if secure && !url.starts_with("https://") {
             return None;
         }
-        let tcp = net.connect_tcp(TRAFFIC, &host, port, TIMEOUT).await.ok()?;
-        let answer = if https {
-            let name = ServerName::try_from(host.clone()).ok()?;
-            get(tls()?.connect(name, tcp).await.ok()?, &host, &path).await?
-        } else {
-            get(tcp, &host, &path).await?
-        };
-        match answer {
-            Answer::Body(body) => return Some(body),
-            Answer::Moved(to) => url = to,
+        let request = Request::new(Method::GET, &url, WHOLE, MAX_DOWNLOAD).ok()?.connect_timeout(TIMEOUT).header("User-Agent", "Relay").one_shot();
+        let reply = net.fetch(TRAFFIC, request).await.ok()?;
+        match reply.status {
+            200 => return Some(reply.body),
+            301 | 302 | 303 | 307 | 308 => reply.header("location")?.clone_into(&mut url),
+            _ => return None,
         }
     }
     None

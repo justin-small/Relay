@@ -8,11 +8,9 @@ use futures_util::StreamExt;
 use relay_core::caps::{MeteringCap, METERING};
 use relay_core::{Host, Net};
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::JoinHandle;
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::WebSocketStream;
@@ -78,13 +76,6 @@ pub struct Client {
     timing: Timing,
     state: Mutex<State>,
     task: Mutex<Option<JoinHandle<()>>>,
-}
-
-fn tls() -> TlsConnector {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-    TlsConnector::from(Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions"))))
 }
 
 impl Client {
@@ -230,7 +221,7 @@ async fn connect(net: &Net, url: &Url, request: &str) -> Option<Socket> {
     let config = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
     if secure {
         let name = ServerName::try_from(host).ok()?;
-        let stream = tls().connect(name, tcp).await.ok()?;
+        let stream = relay_core::http::public_tls().connect(name, tcp).await.ok()?;
         let (ws, _) = tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await.ok()?;
         Some(Socket::Tls(Box::new(ws)))
     } else {

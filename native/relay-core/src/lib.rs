@@ -19,6 +19,7 @@ pub mod config;
 pub mod error;
 pub mod files;
 pub mod future;
+pub mod http;
 pub mod hub;
 pub mod languages;
 pub mod module;
