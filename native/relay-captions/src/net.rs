@@ -32,6 +32,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The model list, start to last byte.
 pub const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(20);
+/// A socket that said nothing for this long, not even a pong, is dead: a dropped route closes nothing.
+const IDLE_LIMIT: Duration = Duration::from_secs(50);
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MESSAGE: usize = 1 << 24;
 const BODY_LIMIT: usize = 8 << 20;
 
@@ -99,11 +102,18 @@ impl Get for Https {
 /// WebSockets through the routed network.
 pub struct WebSockets {
     net: Net,
+    ping_every: Duration,
+    idle: Duration,
 }
 
 impl WebSockets {
     pub fn new(net: Net) -> Self {
-        Self { net }
+        Self::with_keepalive(net, PING_EVERY, IDLE_LIMIT)
+    }
+
+    /// With shorter waits, for a test.
+    pub fn with_keepalive(net: Net, ping_every: Duration, idle: Duration) -> Self {
+        Self { net, ping_every, idle }
     }
 
     async fn connect(&self, req: &WsRequest) -> Result<Conn, String> {
@@ -132,23 +142,42 @@ impl WebSockets {
             })?;
         let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(64);
         let (inc_tx, inc_rx) = mpsc::channel::<Incoming>(256);
+        let (ping_every, idle) = (self.ping_every, self.idle);
         tokio::spawn(async move {
-            let mut ping = tokio::time::interval(PING_EVERY);
+            let mut ping = tokio::time::interval(ping_every);
             ping.tick().await;
-            loop {
-                tokio::select! {
+            let mut heard = tokio::time::Instant::now();
+            // Why it ended; `Ok` when the session dropped its end.
+            let ended = loop {
+                let message = tokio::select! {
                     out = out_rx.recv() => match out {
-                        Some(Outgoing::Text(t)) => if ws.send(Message::text(t)).await.is_err() { let _ = inc_tx.send(Incoming::Closed(Some("The connection was lost.".to_owned()))).await; break; },
-                        Some(Outgoing::Binary(b)) => if ws.send(Message::binary(b)).await.is_err() { let _ = inc_tx.send(Incoming::Closed(Some("The connection was lost.".to_owned()))).await; break; },
-                        None => { let _ = ws.close(None).await; break; }
+                        Some(Outgoing::Text(t)) => Message::text(t),
+                        Some(Outgoing::Binary(b)) => Message::binary(b),
+                        None => break Ok(()),
                     },
-                    msg = ws.next() => match msg {
-                        Some(Ok(Message::Text(t))) => { if inc_tx.send(Incoming::Text(t.as_str().to_owned())).await.is_err() { break; } }
-                        Some(Ok(Message::Close(_))) | None => { let _ = inc_tx.send(Incoming::Closed(None)).await; break; }
-                        Some(Ok(_)) => {}
-                        Some(Err(e)) => { let _ = inc_tx.send(Incoming::Closed(Some(format!("ConnectionClosed: {e}")))).await; break; }
+                    msg = ws.next() => {
+                        match msg {
+                            Some(Ok(Message::Text(t))) => { if inc_tx.send(Incoming::Text(t.as_str().to_owned())).await.is_err() { break Ok(()); } }
+                            Some(Ok(Message::Close(_))) | None => break Err(None),
+                            Some(Ok(_)) => {}
+                            Some(Err(e)) => break Err(Some(format!("ConnectionClosed: {e}"))),
+                        }
+                        heard = tokio::time::Instant::now();
+                        continue;
                     },
-                    _ = ping.tick() => if ws.send(Message::Ping(Bytes::new())).await.is_err() { let _ = inc_tx.send(Incoming::Closed(Some("The connection was lost.".to_owned()))).await; break; },
+                    _ = ping.tick() => Message::Ping(Bytes::new()),
+                    () = tokio::time::sleep_until(heard + idle) => break Err(Some("The connection stopped answering.".to_owned())),
+                };
+                if !matches!(tokio::time::timeout(SEND_TIMEOUT, ws.send(message)).await, Ok(Ok(()))) {
+                    break Err(Some("The connection was lost.".to_owned()));
+                }
+            };
+            match ended {
+                Ok(()) => {
+                    let _ = tokio::time::timeout(SEND_TIMEOUT, ws.close(None)).await;
+                }
+                Err(why) => {
+                    let _ = inc_tx.send(Incoming::Closed(why)).await;
                 }
             }
         });

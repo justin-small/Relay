@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use relay_core::backoff::Backoff;
 use relay_core::net::Net;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -134,16 +135,14 @@ impl<W: Wire> TextLink<W> {
     }
 
     async fn run(self: Arc<Self>) {
-        let mut attempt = 0usize;
+        let mut backoff = Backoff::default();
         while !self.closed.load(Ordering::SeqCst) {
-            match self.session().await {
-                Ok(()) => attempt = 0,
-                Err(sentence) => lock(&self.core).flags.error = sentence,
+            let began = std::time::Instant::now();
+            if let Err(sentence) = self.session().await {
+                lock(&self.core).flags.error = sentence;
             }
             self.drop_connection();
-            let wait = self.timing.backoff[attempt.min(self.timing.backoff.len() - 1)];
-            attempt += 1;
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(backoff.pause(&self.timing.backoff, began.elapsed())).await;
         }
     }
 

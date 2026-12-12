@@ -56,6 +56,25 @@ async fn http_server(status: u16, body: &'static str) -> (u16, Arc<Mutex<String>
 }
 
 #[tokio::test]
+async fn a_socket_that_goes_silent_without_closing_is_given_up_on() {
+    use relay_captions::session::{Connect, Incoming, WsRequest};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        // Never read again, so no ping is answered, as when the route drops.
+        let _held = tokio_tungstenite::accept_async(sock).await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let sockets = WebSockets::with_keepalive(Net::unrouted(), Duration::from_millis(50), Duration::from_millis(300));
+    let request = WsRequest { url: format!("ws://127.0.0.1:{port}/"), headers: Vec::new(), subprotocols: Vec::new() };
+    let mut conn = sockets.open(&request).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), conn.inc.recv()).await.unwrap();
+    assert!(matches!(got, Some(Incoming::Closed(Some(why))) if why == "The connection stopped answering."));
+}
+
+#[tokio::test]
 async fn a_chat_completion_is_posted_with_the_key_and_the_reply_parsed() {
     let (port, seen) = http_server(200, r#"{"choices":[{"message":{"content":"{\"es\":\"Hola\"}"}}]}"#).await;
     let https = Https::new(Net::unrouted());

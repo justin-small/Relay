@@ -11,7 +11,7 @@ use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{timeout, Instant};
 use tokio_rustls::TlsConnector;
@@ -311,6 +311,59 @@ struct Shared {
 type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 type Reader = Box<dyn AsyncRead + Send + Unpin>;
 
+/// Messages waiting for their handlers, at most.
+const QUEUE: usize = 1024;
+/// And the most bytes they may hold together.
+const QUEUE_BYTES: usize = 2 * MAX_PACKET;
+
+struct Delivery {
+    handlers: Vec<Handler>,
+    topic: String,
+    payload: Vec<u8>,
+    retain: bool,
+    _room: OwnedSemaphorePermit,
+}
+
+struct Inbox {
+    queue: mpsc::Sender<Delivery>,
+    room: Arc<Semaphore>,
+}
+
+/// The task running the handlers, stopped with whatever holds this.
+struct Delivering(JoinHandle<()>);
+
+impl Drop for Delivering {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Inbox {
+    fn open() -> (Self, Delivering) {
+        let (queue, mut waiting) = mpsc::channel::<Delivery>(QUEUE);
+        let task = tokio::spawn(async move {
+            while let Some(d) = waiting.recv().await {
+                for handler in &d.handlers {
+                    handler(&d.topic, &d.payload, d.retain);
+                }
+                tokio::task::yield_now().await; // where a close can stop it
+            }
+        });
+        (Self { queue, room: Arc::new(Semaphore::new(QUEUE_BYTES)) }, Delivering(task))
+    }
+
+    /// Queue a message, or drop it when the handlers are too far behind.
+    fn offer(&self, handlers: Vec<Handler>, topic: &str, payload: &[u8], retain: bool) {
+        let size = u32::try_from(topic.len() + payload.len()).unwrap_or(u32::MAX);
+        let queued = Arc::clone(&self.room).try_acquire_many_owned(size).is_ok_and(|room| {
+            self.queue.try_send(Delivery { handlers, topic: topic.to_owned(), payload: payload.to_vec(), retain, _room: room }).is_ok()
+        });
+        if !queued {
+            tracing::warn!("An MQTT message was dropped: its handlers are not keeping up.");
+        }
+    }
+}
+
 struct Inner {
     settings: Settings,
     traffic: String,
@@ -418,7 +471,8 @@ impl Inner {
         answered
     }
 
-    async fn subscribe_wire(&self, filter: &str, qos: u8) -> Result<(), Error> {
+    /// `Ok(false)` when the broker refused the filter; `Err` when the request could not be made or answered.
+    async fn subscribe_wire(&self, filter: &str, qos: u8) -> Result<bool, Error> {
         let reply = self
             .ask(|id| {
                 let mut body = id.to_be_bytes().to_vec();
@@ -427,13 +481,10 @@ impl Inner {
                 packet(SUBSCRIBE, 2, &body)
             })
             .await?;
-        match reply.first() {
-            Some(code) if *code != 0x80 => Ok(()),
-            _ => Err(Error::new("The broker refused that subscription.")),
-        }
+        Ok(reply.first().is_some_and(|code| *code != 0x80))
     }
 
-    async fn handle(&self, p: Packet) -> Result<(), Error> {
+    async fn handle(&self, p: Packet, inbox: &Inbox) -> Result<(), Error> {
         match p.kind {
             PUBLISH => {
                 let (topic, ack, payload) = published(p.flags, &p.body)?;
@@ -445,8 +496,8 @@ impl Inner {
                     s.state.received += 1;
                     s.subs.iter().filter(|(f, _)| topic_matches(f, &topic)).map(|(_, (_, h))| std::sync::Arc::clone(h)).collect()
                 };
-                for handler in handlers {
-                    handler(&topic, &payload, p.flags & 1 == 1);
+                if !handlers.is_empty() {
+                    inbox.offer(handlers, &topic, &payload, p.flags & 1 == 1);
                 }
                 self.bump();
             }
@@ -486,7 +537,7 @@ impl Inner {
         }
     }
 
-    async fn session(self: &Arc<Self>) -> Result<(), Error> {
+    async fn session(self: &Arc<Self>, inbox: &Inbox) -> Result<(), Error> {
         let (from, to) = self.open().await?;
         *self.writer.lock().await = Some(to);
         let mut packets = Packets { from, buf: Vec::new() };
@@ -511,7 +562,7 @@ impl Inner {
         let reading = async {
             loop {
                 let p = timeout(keepalive * 3 / 2, packets.next()).await.map_err(|_| Error::new("The broker stopped answering."))??;
-                self.handle(p).await?;
+                self.handle(p, inbox).await?;
             }
         };
         let pinging = async {
@@ -523,8 +574,9 @@ impl Inner {
         // Runs beside the reader, which delivers the acknowledgements it waits for.
         let resubscribing = async {
             for (filter, qos) in subs {
-                if self.subscribe_wire(&filter, qos).await.is_err() {
-                    break; // the connection dropped; the next session does it again
+                // A request that fails ends the session, so the next one subscribes to everything again.
+                if !self.subscribe_wire(&filter, qos).await? {
+                    tracing::warn!(filter, "The MQTT broker refused a subscription.");
                 }
             }
             std::future::pending::<Result<(), Error>>().await
@@ -551,9 +603,11 @@ impl Inner {
     async fn run(self: Arc<Self>) {
         let (low, high) = self.backoff;
         let mut wait = low;
+        // Handlers run on a task of their own, which lasts as long as this one, so a slow one never holds up the reader.
+        let (inbox, _delivering) = Inbox::open();
         loop {
             self.lock().state.attempts += 1;
-            if let Err(e) = self.session().await {
+            if let Err(e) = self.session(&inbox).await {
                 let mut s = self.lock();
                 s.state.last_error = e.0;
                 s.state.last_error_at = epoch();
@@ -707,21 +761,30 @@ impl Client {
         if qos > 1 {
             return Err(Error::new("Relay subscribes with QoS 0 or 1."));
         }
-        let connected = {
+        let (before, connected) = {
             let mut s = self.inner.lock();
-            s.subs.insert(filter.to_owned(), (qos, handler));
-            s.state.connected
+            (s.subs.insert(filter.to_owned(), (qos, Arc::clone(&handler))), s.state.connected)
         };
-        if connected {
-            if let Err(e) = self.inner.subscribe_wire(filter, qos).await {
-                if !self.state().connected {
-                    return Ok(()); // it will subscribe when the connection is back
-                }
-                self.inner.lock().subs.remove(filter);
-                return Err(e);
-            }
+        if !connected {
+            return Ok(());
         }
-        Ok(())
+        let failed = match self.inner.subscribe_wire(filter, qos).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => Error::new("The broker refused that subscription."),
+            Err(e) => e,
+        };
+        if !self.state().connected {
+            return Ok(()); // it will subscribe when the connection is back
+        }
+        let mut s = self.inner.lock();
+        // Only undo this call's own change: a later one may have replaced it meanwhile.
+        if s.subs.get(filter).is_some_and(|(_, h)| Arc::ptr_eq(h, &handler)) {
+            match before {
+                Some(old) => s.subs.insert(filter.to_owned(), old),
+                None => s.subs.remove(filter),
+            };
+        }
+        Err(failed)
     }
 
     pub async fn unsubscribe(&self, filter: &str) -> Result<(), Error> {

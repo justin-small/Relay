@@ -254,6 +254,9 @@ pub fn percent(raw: i64) -> i64 {
 }
 
 // ------------------------------------------------------------------------------------------------------------------ the link
+/// Pushes skipped while waiting for one reply.
+const MAX_SKIPPED: usize = 1000;
+
 struct Link {
     stream: TcpStream,
     buf: Vec<u8>,
@@ -290,21 +293,46 @@ impl Link {
     }
 
     async fn send(&mut self, parts: &[&str]) -> Result<(), Fail> {
-        self.stream.write_all(format!("{}\r\n", parts.join("|")).as_bytes()).await.map_err(|_| Fail::Gone)
+        let line = format!("{}\r\n", parts.join("|"));
+        tokio::time::timeout(self.timeout, self.stream.write_all(line.as_bytes())).await.map_err(|_| Fail::Gone)?.map_err(|_| Fail::Gone)
+    }
+
+    /// Sign in: one deadline for the answer, however much else the controller says first.
+    async fn hello(&mut self, password: &str) -> Result<(), Fail> {
+        self.send(&["HELLO", APP, password]).await?;
+        let timeout = self.timeout;
+        let answer = async {
+            for _ in 0..=MAX_SKIPPED {
+                let line = self.line().await?;
+                if line.starts_with("HELLO") {
+                    return Ok(());
+                }
+                if line.starts_with("ERROR") {
+                    return Err(Fail::Auth);
+                }
+            }
+            Err(Fail::Gone)
+        };
+        tokio::time::timeout(timeout, answer).await.map_err(|_| Fail::Gone)?
     }
 
     async fn read_list(&mut self) -> Result<(Vec<Button>, Vec<Fader>), Fail> {
         self.send(&["BUTTON_LIST"]).await?;
-        loop {
-            let line = self.line().await?;
-            if let Some(xml) = line.strip_prefix("BUTTON_LIST|") {
-                return Ok(parse_list(xml));
+        let timeout = self.timeout;
+        let list = async {
+            for _ in 0..=MAX_SKIPPED {
+                let line = self.line().await?;
+                if let Some(xml) = line.strip_prefix("BUTTON_LIST|") {
+                    return Ok(parse_list(xml));
+                }
             }
-        }
+            Err(Fail::Gone)
+        };
+        tokio::time::timeout(timeout, list).await.map_err(|_| Fail::Gone)?
     }
 
     async fn close(mut self) {
-        let _ = self.stream.shutdown().await;
+        let _ = tokio::time::timeout(self.timeout, self.stream.shutdown()).await;
     }
 }
 
@@ -315,16 +343,8 @@ async fn login(p: &Program, net: &Net, t: &Timing) -> Result<Link, Fail> {
     let port = if p.port == 0 { DEFAULT_PORT } else { p.port };
     let stream = net.connect_tcp(TRAFFIC, &p.host, port, t.timeout).await.map_err(|_| Fail::Gone)?;
     let mut link = Link { stream, buf: Vec::new(), timeout: t.timeout };
-    link.send(&["HELLO", APP, &p.password]).await?;
-    loop {
-        let line = link.line().await?;
-        if line.starts_with("HELLO") {
-            return Ok(link);
-        }
-        if line.starts_with("ERROR") {
-            return Err(Fail::Auth);
-        }
-    }
+    link.hello(&p.password).await?;
+    Ok(link)
 }
 
 #[derive(Default)]
@@ -415,20 +435,7 @@ impl TheLightingController {
         let port = if self.p.port == 0 { DEFAULT_PORT } else { self.p.port };
         let stream = self.net.connect_tcp(TRAFFIC, &self.p.host, port, self.t.timeout).await.map_err(|_| failure(None, REACH))?;
         let mut link = Link { stream, buf: Vec::new(), timeout: self.t.timeout };
-        let hello = async {
-            link.send(&["HELLO", APP, &self.p.password]).await?;
-            loop {
-                let line = link.line().await?;
-                if line.starts_with("HELLO") {
-                    return Ok(());
-                }
-                if line.starts_with("ERROR") {
-                    return Err(Fail::Auth);
-                }
-            }
-        }
-        .await;
-        match hello {
+        match link.hello(&self.p.password).await {
             Ok(()) => Ok(link),
             Err(f) => {
                 link.close().await;

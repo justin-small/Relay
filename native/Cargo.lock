@@ -4230,6 +4230,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-serial",
+ "tracing",
  "windows-sys 0.59.0",
 ]
 

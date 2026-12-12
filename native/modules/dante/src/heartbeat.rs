@@ -232,7 +232,10 @@ impl Heartbeats {
         let handle = tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
             loop {
-                let Ok((n, from)) = sock.recv_from(&mut buf).await else { continue };
+                let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                    tokio::time::sleep(crate::ERROR_PAUSE).await;
+                    continue;
+                };
                 me.feed(&buf[..n], &from.ip().to_string(), Instant::now());
             }
         });

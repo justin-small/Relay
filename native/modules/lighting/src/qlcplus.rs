@@ -32,6 +32,8 @@ use crate::backend::{failure, Backend, BackendError, Caps, Cue, Fut, Kind, Progr
 pub const DEFAULT_PORT: u16 = 9999;
 const PATH: &str = "/qlcplusWS";
 const MAX_MESSAGE: usize = 1 << 20;
+/// Pushes skipped while waiting for one reply.
+const MAX_SKIPPED: usize = 1000;
 
 pub static KIND: Kind = Kind {
     id: "qlcplus",
@@ -73,7 +75,7 @@ impl Ws {
     }
 
     async fn send(&mut self, text: String) -> Result<(), Gone> {
-        self.inner.send(Message::text(text)).await.map_err(|_| Gone)
+        tokio::time::timeout(self.timeout, self.inner.send(Message::text(text))).await.map_err(|_| Gone)?.map_err(|_| Gone)
     }
 
     /// The next text message; `Err` when the link is closed or broken.
@@ -90,18 +92,23 @@ impl Ws {
     /// Send `QLC+API|<parts>` and return the reply's fields after the command name.
     async fn ask(&mut self, parts: &[&str]) -> Result<Vec<String>, Gone> {
         self.send(format!("QLC+API|{}", parts.join("|"))).await?;
+        // One deadline for the whole answer: pushes arriving meanwhile must not put it off.
         let timeout = self.timeout;
-        loop {
-            let msg = tokio::time::timeout(timeout, self.recv()).await.map_err(|_| Gone)??;
-            let mut it = msg.splitn(3, '|');
-            if it.next() == Some("QLC+API") && it.next() == Some(parts[0]) {
-                return Ok(msg.split('|').skip(2).map(str::to_owned).collect());
+        let answer = async {
+            for _ in 0..=MAX_SKIPPED {
+                let msg = self.recv().await?;
+                let mut it = msg.splitn(3, '|');
+                if it.next() == Some("QLC+API") && it.next() == Some(parts[0]) {
+                    return Ok(msg.split('|').skip(2).map(str::to_owned).collect());
+                }
             }
-        }
+            Err(Gone)
+        };
+        tokio::time::timeout(timeout, answer).await.map_err(|_| Gone)?
     }
 
     async fn close(mut self) {
-        let _ = self.inner.close(None).await;
+        let _ = tokio::time::timeout(self.timeout, self.inner.close(None)).await;
     }
 }
 
@@ -276,8 +283,11 @@ async fn hold(p: &Program, net: &Net, t: &Timing, copy: &Mutex<Copy>) -> Result<
         }
         if let Ok(first) = tokio::time::timeout(t.refresh, ws.recv()).await {
             first?;
-            while let Ok(next) = tokio::time::timeout(t.drain, ws.recv()).await {
-                next?; // a burst of pushes is one re-read
+            // A burst of pushes is one re-read; one that never pauses is read anyway.
+            let end = tokio::time::Instant::now() + t.timeout;
+            while tokio::time::Instant::now() < end {
+                let Ok(next) = tokio::time::timeout(t.drain, ws.recv()).await else { break };
+                next?;
             }
         }
     }
