@@ -12,8 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use relay_core::caps::{CrewNotify, RundownNow, CREW_NOTIFY, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::routes::{ReadSource, RouteProvider, RoutesCap, WantedSource, ROUTES};
@@ -28,6 +29,10 @@ use crate::models::{clamp_db, clean_name, db_text, default_name, has_strip, mode
 use crate::settings::clean_settings;
 
 pub const KEY: &str = "audio_mixers";
+
+const METER_EVERY: Duration = Duration::from_millis(200);
+/// How long a written state stands in for a fresh one. Short, because not everything in it moves the version.
+const SHARED_FOR: Duration = Duration::from_secs(1);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,6 +67,10 @@ pub struct Service {
     tuning: Tuning,
     desks: Mutex<Vec<Arc<Desk>>>,
     version: watch::Sender<u64>,
+    /// When a meter frame last counted as a change.
+    metered: Mutex<Option<Instant>>,
+    /// The state as last written out for the waiting pages, without and with the settings: `(version, when, body)`.
+    shared: Mutex<[Option<(u64, Instant, Bytes)>; 2]>,
     running: AtomicBool,
     watcher: Mutex<Option<JoinHandle<()>>>,
     reloading: tokio::sync::Mutex<()>,
@@ -78,6 +87,8 @@ impl Service {
             tuning,
             desks: Mutex::new(Vec::new()),
             version: watch::channel(0).0,
+            metered: Mutex::new(None),
+            shared: Mutex::new([None, None]),
             running: AtomicBool::new(false),
             watcher: Mutex::new(None),
             reloading: tokio::sync::Mutex::new(()),
@@ -164,6 +175,14 @@ impl Service {
     }
 
     fn changed(self: &Arc<Self>, what: &str) {
+        // A desk sends its meters twenty times a second: the pages are told a few times a second.
+        if what == "meter" {
+            let mut last = lock(&self.metered);
+            if last.is_some_and(|t| t.elapsed() < METER_EVERY) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
         self.bump();
         if matches!(what, "name" | "mute" | "scene" | "link") {
             self.watch_soon();
@@ -180,6 +199,22 @@ impl Service {
 
     pub fn versions(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
+    }
+
+    /// `build`'s answer for this version, written once for all the pages waiting on it.
+    pub fn shared_state(&self, manage: bool, build: impl FnOnce() -> Value) -> Bytes {
+        let version = self.version();
+        let mut held = lock(&self.shared);
+        let [plain, full] = &mut *held;
+        let slot = if manage { full } else { plain };
+        if let Some((v, at, body)) = slot {
+            if *v == version && at.elapsed() < SHARED_FOR {
+                return body.clone();
+            }
+        }
+        let body = Bytes::from(build().to_string());
+        *slot = Some((version, Instant::now(), body.clone()));
+        body
     }
 
     pub fn desks(&self) -> Vec<Arc<Desk>> {

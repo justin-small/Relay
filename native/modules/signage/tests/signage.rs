@@ -157,7 +157,7 @@ async fn rig() -> Rig {
     host.set_authorizer(std::sync::Arc::clone(&audit) as _);
     let media = Media::new(&dir, &dir.join("backups"));
     let store = Store::open(pool, Arc::new(Directory::default()), Arc::new(Live::default()), host.clone(), media).await.unwrap();
-    let service = Service { store, app_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app") };
+    let service = Service { store, app_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app"), feeds: Arc::default() };
     let module = Signage::with_service(host.clone(), service);
     let router = module.routes();
     let store = module_service(&module);

@@ -13,9 +13,11 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use relay_core::access::Peer;
+use relay_core::fanout;
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
+use tokio::sync::watch;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -560,23 +562,35 @@ async fn live_view(State(ctx): State<Ctx>) -> Response {
     }
 }
 
+/// The one producer of the live page's frames: the state now, after every change, and every couple of seconds.
+async fn live_produce(out: watch::Sender<Option<bytes::Bytes>>, ctx: Ctx) {
+    let mut changes = ctx.changed.subscribe();
+    loop {
+        changes.borrow_and_update();
+        let Ok(state) = snapshot(&ctx).await else { return };
+        out.send_replace(Some(bytes::Bytes::from(format!("data: {state}\n\n"))));
+        tokio::select! {
+            got = changes.changed() => {
+                if got.is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs_f64(live::COALESCE_S)).await;
+            }
+            () = tokio::time::sleep(Duration::from_secs_f64(live::REFRESH_S)) => {}
+            () = ctx.host.shutdown.wait() => return,
+        }
+    }
+}
+
 /// The page's open stream: the whole state at once, after every change, and every couple of seconds. It ends with the module or the server.
 async fn live_stream(State(ctx): State<Ctx>) -> Response {
-    let changes = ctx.changed.subscribe();
-    let events = futures_util::stream::unfold((ctx, changes, true), |(ctx, mut changes, first)| async move {
-        if !first {
-            tokio::select! {
-                got = changes.changed() => {
-                    got.ok()?;
-                    tokio::time::sleep(Duration::from_secs_f64(live::COALESCE_S)).await;
-                }
-                () = tokio::time::sleep(Duration::from_secs_f64(live::REFRESH_S)) => {}
-                () = ctx.host.shutdown.wait() => return None,
-            }
-        }
-        changes.borrow_and_update();
-        let state = snapshot(&ctx).await.ok()?;
-        Some((Ok::<_, std::convert::Infallible>(bytes::Bytes::from(format!("data: {state}\n\n"))), (ctx, changes, false)))
+    let shared = ctx.live_feed.subscribe((), |out| live_produce(out, ctx.clone()));
+    let events = futures_util::stream::unfold((shared, ctx.host.shutdown),|(mut shared, shutdown)| async move {
+        let frame = tokio::select! {
+            got = fanout::next(&mut shared) => got?,
+            () = shutdown.wait() => return None,
+        };
+        Some((Ok::<_, std::convert::Infallible>(frame), (shared, shutdown)))
     });
     Response::builder()
         .header(CONTENT_TYPE, "text/event-stream")

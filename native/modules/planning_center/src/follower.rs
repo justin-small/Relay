@@ -104,6 +104,8 @@ struct State {
     me_due: f64,
     names_for: Option<Vec<String>>,
     sig: String,
+    /// Something `sig` covers may have been written since it was last made. Most ticks fetch nothing, and then it is not made again.
+    dirty: bool,
 }
 
 /// Builds the client for the saved token (`planning_center.client_from`); a test hands one that answers from a table.
@@ -204,7 +206,9 @@ impl Follower {
     }
 
     fn upd<R>(&self, st: &str, change: impl FnOnce(&mut Track) -> R) -> Option<R> {
-        self.st().tracks.iter_mut().find(|t| t.st == st).map(change)
+        let mut held = self.st();
+        held.dirty = true;
+        held.tracks.iter_mut().find(|t| t.st == st).map(change)
     }
 
     /// The client for the saved token, shared with the poll so both count against the same rate-limit reading. `None` until the first tick.
@@ -215,6 +219,7 @@ impl Follower {
     /// Seed a track a test or the sync wants to hold (not how the loop makes one).
     pub fn put_track(&self, track: Track) {
         let mut st = self.st();
+        st.dirty = true;
         match st.tracks.iter_mut().find(|t| t.st == track.st) {
             Some(slot) => *slot = track,
             None => st.tracks.push(track),
@@ -264,6 +269,7 @@ impl Follower {
         if !has_token || ids.is_empty() {
             {
                 let mut st = self.st();
+                st.dirty |= !st.tracks.is_empty() || (!has_token && st.me_id.is_some());
                 st.tracks.clear();
                 if !has_token {
                     st.client = None;
@@ -282,6 +288,7 @@ impl Follower {
         {
             let mut st = self.st();
             if st.token.as_ref() != Some(&token) {
+                st.dirty = true;
                 st.client = (self.make_client)(&stored);
                 st.token = Some(token);
                 st.tracks.clear();
@@ -291,10 +298,13 @@ impl Follower {
                 st.me_id = None;
                 st.me_due = 0.0;
             }
+            let held = st.tracks.len();
             st.tracks.retain(|t| ids.contains(&t.st));
+            st.dirty |= st.tracks.len() != held;
             for id in &ids {
                 if !st.tracks.iter().any(|t| &t.st == id) {
                     st.tracks.push(Track::new(id));
+                    st.dirty = true;
                 }
             }
         }
@@ -309,7 +319,11 @@ impl Follower {
         }
         if me_unset && now >= me_due {
             match client.call(Op::Me).await {
-                Ok(v) => self.st().me_id = v.as_str().filter(|t| !t.is_empty()).map(str::to_owned),
+                Ok(v) => {
+                    let mut st = self.st();
+                    st.me_id = v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+                    st.dirty = true;
+                }
                 Err(_) => self.st().me_due = now + ERROR_RETRY_S,
             }
         }
@@ -558,7 +572,11 @@ impl Follower {
     // -- state ----------------------------------------------------------------------------------------------------------------------
     fn note_change(&self) {
         let sig = {
-            let st = self.st();
+            let mut st = self.st();
+            if !st.dirty && !st.sig.is_empty() {
+                return;
+            }
+            st.dirty = false;
             let rows: Vec<Value> = st
                 .tracks
                 .iter()

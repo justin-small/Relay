@@ -17,6 +17,7 @@ pub mod routes;
 pub mod screens;
 pub mod config;
 pub mod error;
+pub mod fanout;
 pub mod files;
 pub mod future;
 pub mod http;

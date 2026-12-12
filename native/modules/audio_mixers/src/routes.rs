@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Path, Query, Request, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -42,9 +43,12 @@ fn models() -> Vec<Value> {
         .collect()
 }
 
-async fn state(c: &Ctx, parts: &axum::http::request::Parts) -> Value {
+async fn can_manage(c: &Ctx, parts: &axum::http::request::Parts) -> bool {
+    c.host.caller(parts).await.is_some_and(|u| u.can("audio_mixers.manage"))
+}
+
+fn state(c: &Ctx, manage: bool) -> Value {
     let s = c.service.settings();
-    let manage = c.host.caller(parts).await.is_some_and(|u| u.can("audio_mixers.manage"));
     let mut out = c.service.snapshot(true);
     out["settings"] = if manage { s } else { json!({"desks": s["desks"], "names": s["names"]}) };
     out["models"] = json!(models());
@@ -55,7 +59,8 @@ async fn state(c: &Ctx, parts: &axum::http::request::Parts) -> Value {
 
 async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    Json(state(&c, &parts).await).into_response()
+    let manage = can_manage(&c, &parts).await;
+    Json(state(&c, manage)).into_response()
 }
 
 /// The state once it differs from version `since`, or after [`WAIT`] anyway (the page asks again at once).
@@ -64,7 +69,9 @@ async fn admin_wait(State(c): State<Ctx>, Query(q): Query<BTreeMap<String, Strin
     let (parts, _) = req.into_parts();
     let mut rx = c.service.versions();
     let _ = tokio::time::timeout(WAIT, rx.wait_for(|v| i64::try_from(*v).ok() != Some(since))).await;
-    Json(state(&c, &parts).await).into_response()
+    let manage = can_manage(&c, &parts).await;
+    let body = c.service.shared_state(manage, || state(&c, manage));
+    ([(CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
@@ -123,7 +130,8 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         })
         .collect();
     c.host.note(&parts, "audio_mixers.settings", "Changed the audio mixer setup", "", Some(json!({"desks": desks, "watchdog": new["watchdog"]["on"]}))).await;
-    Json(state(&c, &parts).await).into_response()
+    let manage = can_manage(&c, &parts).await;
+    Json(state(&c, manage)).into_response()
 }
 
 /// How Python printed a value in the audit line.
@@ -182,7 +190,8 @@ async fn admin_baseline(State(c): State<Ctx>, Path(did): Path<String>, req: Requ
         return bad("Connect the desk before saving what it should look like.", 409);
     }
     c.host.note(&parts, "audio_mixers.baseline", &format!("Saved the watchdog baseline for {}", d.cfg.name), "", None).await;
-    Json(state(&c, &parts).await).into_response()
+    let manage = can_manage(&c, &parts).await;
+    Json(state(&c, manage)).into_response()
 }
 
 async fn admin_people(State(c): State<Ctx>) -> Response {

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use relay_core::future::BoxFuture;
 use relay_core::remote::{Phone, PhoneHooks};
 use serde_json::{json, Value};
@@ -42,7 +42,8 @@ pub const CODE_TRY_AGAIN: u16 = 1013;
 /// What another task asks a socket's own task to do.
 #[derive(Debug)]
 pub enum Out {
-    Text(String),
+    /// Cheap to clone, so words going to many phones are written out once.
+    Text(Utf8Bytes),
     Close(u16, &'static str),
 }
 
@@ -239,8 +240,9 @@ impl Presence {
         }
         *now = online;
         drop(now);
+        let text = Utf8Bytes::from(json!({"type": "remote", "online": online}).to_string());
         for conn in self.connected() {
-            self.send_to(conn.device_id, &json!({"type": "remote", "online": online}));
+            self.send_text(conn.device_id, &text);
         }
     }
 
@@ -253,16 +255,20 @@ impl Presence {
     pub async fn push_config(&self, users: Option<&HashSet<i64>>) {
         let label = store::production(&self.pool).await.unwrap_or_default();
         self.notify();
-        let mut cache: HashMap<i64, Vec<Value>> = HashMap::new();
+        // A user's phones are all sent the same words.
+        let mut cache: HashMap<i64, Utf8Bytes> = HashMap::new();
         for conn in self.connected() {
             if users.is_some_and(|u| !u.contains(&conn.user_id)) {
                 continue;
             }
-            let channels = match cache.entry(conn.user_id) {
+            let text = match cache.entry(conn.user_id) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(devices::phone_config(&self.pool, conn.user_id).await.unwrap_or_default()),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let channels = devices::phone_config(&self.pool, conn.user_id).await.unwrap_or_default();
+                    e.insert(json!({"type": "config", "production": label, "channels": channels}).to_string().into())
+                }
             };
-            self.send_to(conn.device_id, &json!({"type": "config", "production": label, "channels": channels}));
+            self.send_text(conn.device_id, text);
             if let Some(hooks) = &conn.hooks {
                 hooks.changed(conn.phone());
             }
@@ -273,7 +279,14 @@ impl Presence {
     pub(crate) fn send_to(&self, device_id: i64, msg: &Value) {
         if let Some(conn) = lock(&self.conns).get(&device_id) {
             // the phone is going away; its disconnect releases what it held
-            conn.tx.send(Out::Text(msg.to_string())).ok();
+            conn.tx.send(Out::Text(msg.to_string().into())).ok();
+        }
+    }
+
+    /// A message already written out, for one going to many phones.
+    fn send_text(&self, device_id: i64, text: &Utf8Bytes) {
+        if let Some(conn) = lock(&self.conns).get(&device_id) {
+            conn.tx.send(Out::Text(text.clone())).ok();
         }
     }
 
@@ -291,8 +304,9 @@ impl Presence {
         let hearing: HashSet<i64> = rows.iter().filter(|r| r.2).map(|r| r.0).collect();
         let conns = self.connected();
         msg["listening"] = json!(conns.iter().filter(|c| hearing.contains(&c.user_id)).map(|c| c.user_id).collect::<HashSet<_>>().len());
+        let text = Utf8Bytes::from(msg.to_string());
         for c in conns.iter().filter(|c| listeners.contains(&c.user_id)) {
-            self.send_to(c.device_id, &msg);
+            self.send_text(c.device_id, &text);
         }
     }
 
@@ -510,7 +524,7 @@ impl Presence {
                     if self.handle(conn, &data).await {
                         // What the phone is owed (the sentence that says why) goes out before the hang-up.
                         while let Ok(Out::Text(t)) = rx.try_recv() {
-                            ws.send(Message::Text(t.into())).await.ok();
+                            ws.send(Message::Text(t)).await.ok();
                         }
                         Self::close(ws, CODE_RATE, "slow_down").await;
                         return "slow_down";
@@ -518,7 +532,7 @@ impl Presence {
                 }
                 out = rx.recv() => match out {
                     Some(Out::Text(t)) => {
-                        if ws.send(Message::Text(t.into())).await.is_err() {
+                        if ws.send(Message::Text(t)).await.is_err() {
                             return "closed";
                         }
                     }
