@@ -5,6 +5,7 @@
 //! `tests/test_rust_modules.py` fails the build when a core crate depends on a module crate, or a module on another one.
 
 pub mod access;
+pub mod automation;
 pub mod caps;
 pub mod gate;
 pub mod gear;

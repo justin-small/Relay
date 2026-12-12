@@ -43,6 +43,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     {% if 'screens.view' in perms %}<a href="#screens" data-page="screens" data-tip="Screens"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/><path d="M5.5 14h5M8 11.5V14"/></svg><span class="nl">Screens</span></a>{% endif %}
     {% if 'boards.view' in perms %}<a href="#boards" data-page="boards" data-tip="Boards"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 7.5h8M9.5 2.5v11"/></svg><span class="nl">Boards</span></a>{% endif %}
     {% if 'schedules.view' in perms %}<a href="#schedules" data-page="schedules" data-tip="Schedules"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M2 7h12M5.5 1.5v3M10.5 1.5v3"/></svg><span class="nl">Schedules</span></a>{% endif %}
+    {% if 'automation.view' in perms %}<a href="#automation" data-page="automation" data-tip="Automation"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/></svg><span class="nl">Automation</span></a>{% endif %}
     {% for m in module_nav %}{% if loop.first or m.section != loop.previtem.section %}<div class="grp">{{ m.section }}</div>{% endif %}
     {% if m.tabbed and m.pages|length > 1 %}{% set p = m.pages[0] %}<a href="#{{ p.id }}" data-page="{{ p.id }}" data-pages="{{ m.pages|map(attribute='id')|join(' ') }}" data-tabs='[{% for q in m.pages %}{{ [q.id, q.title]|tojson }}{% if not loop.last %}, {% endif %}{% endfor %}]' data-mod="{{ m.id }}" data-tip="{{ m.name }}"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{{ m.icon|safe }}</svg><span class="nl">{{ m.name }}</span></a>
     {% elif m.pages|length == 1 %}{% set p = m.pages[0] %}<a href="#{{ p.id }}" data-page="{{ p.id }}" data-mod="{{ m.id }}" data-tip="{{ p.title }}"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{{ p.icon|safe }}</svg><span class="nl">{{ p.title }}</span></a>
@@ -653,6 +654,66 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     </section>
   </div>
 {% endif %}
+{% if 'automation.view' in perms %}
+  <div class="page" id="page-automation" data-page="automation" hidden>
+    <h2 class="title">Automation</h2>
+    <p class="sub">When something happens, do several things at once.</p>
+    {{ viewonly('automation.manage') }}
+    <div class="note err" id="autoError" role="alert" hidden></div>
+    <section>
+      <h3>Rehearsal mode</h3>
+      <label class="check"><input type="checkbox" id="autoRehearsal"{% if 'automation.manage' not in perms %} disabled{% endif %}> Only show what rules would do</label>
+      <p class="note" id="autoRehearsalNote"></p>
+    </section>
+    <section>
+      <h3>Rules</h3>
+      <p class="note">Rules run in the order listed.</p>
+      <table>
+        <thead><tr><th>Rule</th><th>On</th><th></th></tr></thead>
+        <tbody id="autoList"><tr><td colspan="3" class="muted">No rules yet.</td></tr></tbody>
+      </table>
+      <div class="ctl">{% if 'automation.manage' in perms %}<button type="button" id="autoAdd">Add rule</button>{% endif %}</div>
+      <p class="note" id="autoPreview" role="status"></p>
+    </section>
+
+    {% if 'automation.manage' in perms %}<form id="autoForm" class="formsec" hidden autocomplete="off">
+      <h3 id="autoFormTitle">New rule</h3>
+      <div class="field"><label for="autoName">Name</label><input id="autoName" type="text" maxlength="200" placeholder="Sermon starts"></div>
+      <h4>When</h4>
+      <div class="row">
+        <div class="field"><label for="autoTrigger">This happens</label><select id="autoTrigger"></select></div>
+        <div class="field"><label for="autoValue">Named (empty for any)</label><input id="autoValue" type="text" maxlength="200" list="autoValues"><datalist id="autoValues"></datalist></div>
+      </div>
+      <h4>Only if</h4>
+      <div class="row">
+        <div class="field"><label for="autoOnly">During</label><select id="autoOnly"><option value="any">Services and rehearsals</option><option value="service">Services only</option><option value="rehearsal">Rehearsals only</option></select></div>
+        <div class="field"><label for="autoFrom">From</label><input id="autoFrom" type="time"></div>
+        <div class="field"><label for="autoTo">To</label><input id="autoTo" type="time"></div>
+      </div>
+      <div class="ctl" id="autoDays"></div>
+      <p class="note">No day ticked means every day.</p>
+      <div class="row">
+        <div class="field"><label for="autoLastKind">And the last of this</label><select id="autoLastKind"></select></div>
+        <div class="field"><label for="autoLastValue">Was named</label><input id="autoLastValue" type="text" maxlength="200"></div>
+      </div>
+      <h4>Then</h4>
+      <div id="autoSteps"></div>
+      <div class="ctl"><button type="button" id="autoAddStep">Add an action</button></div>
+      <div class="field"><label for="autoCooldown">Seconds before it can fire again</label><input id="autoCooldown" type="number" min="1" max="3600" value="5"></div>
+      <label class="check"><input type="checkbox" id="autoLive"> Run for real in rehearsal mode</label>
+      <button class="primary" type="submit">Save rule</button>
+      <button type="button" id="autoCancel">Cancel</button>
+    </form>{% endif %}
+
+    <section>
+      <h3>Recent activity</h3>
+      <table>
+        <thead><tr><th>Time</th><th>Rule</th><th>Result</th></tr></thead>
+        <tbody id="autoLog"><tr><td colspan="3" class="muted">Nothing yet.</td></tr></tbody>
+      </table>
+    </section>
+  </div>
+{% endif %}
 {% if 'blocklist.manage' in perms %}
   <div class="page" id="page-blocklist" data-page="blocklist" hidden>
     <h2 class="title">Blocked words</h2>
@@ -1232,6 +1293,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 <script src="{{ static('board-live.js') }}"></script>
 <script src="{{ static('shell.js') }}"></script>
 <script src="{{ static('admin.js') }}"></script>
+<script src="{{ static('automation.js') }}"></script>
 <script src="{{ static('modules.js') }}"></script>
 <script src="{{ static('network.js') }}"></script>
 <script src="{{ static('network_map.js') }}"></script>

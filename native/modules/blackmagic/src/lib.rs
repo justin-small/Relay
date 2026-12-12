@@ -120,6 +120,40 @@ fn connected_to(d: &Value, word: &str) -> String {
     }
 }
 
+/// What automation rules (#933) may do with the switchers while it is on: run a macro, `3` on the only ATEM or `Name=3` on one of several.
+fn offer_automation(host: &Host, service: &Arc<Service>) {
+    let (names, service) = (Arc::clone(service), Arc::clone(service));
+    relay_core::automation::offer_action(host, MANIFEST.id, "blackmagic.macro", relay_core::automation::Action {
+        label: "Run an ATEM macro",
+        permission: "blackmagic.control",
+        takes: "Macro number, or Switcher=number",
+        choices: Box::new(move || switchers(&names).into_iter().map(|d| format!("{}=1", d["name"].as_str().unwrap_or(""))).collect()),
+        run: Box::new(move |value| {
+            let service = Arc::clone(&service);
+            Box::pin(async move { run_macro(&service, value.as_deref().unwrap_or("")) })
+        }),
+    });
+}
+
+fn switchers(service: &Service) -> Vec<Value> {
+    service.devices_cfg().into_iter().filter(|d| d["kind"] == "atem").collect()
+}
+
+fn run_macro(service: &Service, value: &str) -> Result<String, String> {
+    let (name, number) = value.rsplit_once('=').unwrap_or(("", value));
+    let number: u16 = number.trim().parse().ok().filter(|n| (1..=100).contains(n)).ok_or("Give the macro's number, 1 to 100.")?;
+    let all = switchers(service);
+    let found: Vec<&Value> = all.iter().filter(|d| name.trim().is_empty() || relay_core::text::same_name(d["name"].as_str().unwrap_or(""), name)).collect();
+    let [one] = found.as_slice() else { return Err("Say which switcher, like Studio=3.".to_owned()) };
+    let device = service.device(&one["id"]).ok_or("That switcher is not in the list.")?;
+    // The desk counts macros from 1; the protocol from 0.
+    if service.macro_(&device, number - 1, "run") {
+        Ok(format!("ATEM macro {number} started."))
+    } else {
+        Err("The switcher is not connected.".to_owned())
+    }
+}
+
 impl Module for Blackmagic {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
@@ -197,6 +231,7 @@ impl Module for Blackmagic {
                 &format!("{GEAR_RENAME_PREFIX}{}", MANIFEST.id),
                 Arc::new(GearRename { can: Box::new(move |k| can.can_rename(k)), rename: Box::new(move |k, n| rename.rename(k, n)) }),
             );
+            offer_automation(&host, &c.service);
             c.service.start().await;
             Ok(())
         })

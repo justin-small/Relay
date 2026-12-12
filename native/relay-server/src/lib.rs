@@ -30,6 +30,7 @@ pub mod modulehost;
 pub mod modules_routes;
 pub mod nosound;
 pub mod system_routes;
+pub mod automation;
 pub mod scheduler;
 pub mod schedules_routes;
 pub mod settings_routes;

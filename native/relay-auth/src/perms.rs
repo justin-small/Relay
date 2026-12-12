@@ -44,6 +44,8 @@ const CORE: &[(&str, &str, &str, &str)] = &[
     p("recordings.manage", "Delete recordings and change recording settings", "Recordings", "admin"),
     p("schedules.view", "See schedules", "Schedules", "viewer"),
     p("schedules.manage", "Change schedules", "Schedules", "admin"),
+    p("automation.view", "See automation rules and what they did", "Automation", "viewer"),
+    p("automation.manage", "Change automation rules and rehearsal mode", "Automation", "admin"),
     p("screens.view", "See screens and places", "Screens", "viewer"),
     p("screens.manage", "Name, place and set what screens show, and flash them", "Screens", "admin"),
     p("blocklist.manage", "Edit blocked words", "Settings", "admin"),
