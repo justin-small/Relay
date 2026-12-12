@@ -110,6 +110,58 @@ impl PlanningCenter {
     }
 }
 
+/// The titles of the followed plans' items of one kind: the headers, or everything else.
+fn titles(f: &Follower, headers: bool) -> Vec<String> {
+    let mut out: Vec<String> = f
+        .followed()
+        .iter()
+        .filter_map(|st| f.state(st, None))
+        .flat_map(|s| s["items"].as_array().cloned().unwrap_or_default())
+        .filter(|i| (i["type"] == "header") == headers)
+        .map(|i| plan::s(&i, "title"))
+        .filter(|t| !t.is_empty())
+        .collect();
+    out.dedup();
+    out
+}
+
+fn offer_triggers(host: &Host, follower: &Arc<Follower>) {
+    for (kind, label, headers) in [("plan.item", "Planning Center LIVE moves to an item", false), ("plan.section", "Planning Center LIVE enters a section", true)] {
+        let follower = Arc::clone(follower);
+        relay_core::automation::offer_trigger(host, MANIFEST.id, kind, relay_core::automation::Trigger { label, values: Box::new(move || titles(&follower, headers)) });
+    }
+}
+
+/// Report the live item and section of each followed service type when they move. The first look at a type only remembers, so a
+/// restart in the middle of a service fires nothing.
+fn live_moves(host: &Host, f: &Follower, seen: &mut BTreeMap<String, (String, String)>) {
+    for st in f.followed() {
+        let Some(state) = f.state(&st, None) else { continue };
+        let current = plan::s(&state["timers"], "current_item");
+        let (mut section, mut found) = (String::new(), None);
+        for item in state["items"].as_array().into_iter().flatten() {
+            if item["type"] == "header" {
+                section = plan::s(item, "title");
+            }
+            if !current.is_empty() && plan::s(item, "id") == current {
+                found = Some(plan::s(item, "title"));
+                break;
+            }
+        }
+        if found.is_none() {
+            section = String::new();
+        }
+        let Some(before) = seen.insert(st, (current.clone(), section.clone())) else { continue };
+        let Some(title) = found else { continue };
+        if before.1 != section && !section.is_empty() {
+            relay_core::automation::event(host, "plan.section", &section);
+        }
+        if before.0 != current {
+            relay_core::automation::event(host, "plan.item", &title);
+        }
+    }
+}
+
 impl Module for PlanningCenter {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
@@ -202,6 +254,13 @@ impl Module for PlanningCenter {
         // Whoever listens (the directory, crew, the ProPresenter link) hears when the followed plans change (#666).
         let announce = host.clone();
         ctx.follower.on_change(Arc::new(move || announce.announce(PLAN_CHANGED, "")));
+        // Automation rules hear the live item and section move (#933).
+        let (moved, follower, seen) = (host.clone(), Arc::downgrade(&ctx.follower), Mutex::new(BTreeMap::new()));
+        ctx.follower.on_change(Arc::new(move || {
+            if let Some(follower) = follower.upgrade() {
+                live_moves(&moved, &follower, &mut seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            }
+        }));
         // A service type followed or dropped reaches open panel pickers at once: the server listens and pushes the panels' status.
         let announce = host.clone();
         ctx.feed.set_on_offered_change(Some(Arc::new(move || announce.announce(OFFERED_CHANGED, ""))));
@@ -216,6 +275,7 @@ impl Module for PlanningCenter {
         Box::pin(async move {
             let Some(p) = self.parts.get() else { return Ok(()) };
             p.memory.load().await;
+            offer_triggers(&host, &p.ctx.follower);
             // What core and other modules ask for by name (#523), offered only while the module is on.
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
             // The time left of what is LIVE, for the panels' speaker timer (#222).

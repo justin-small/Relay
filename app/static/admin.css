@@ -618,11 +618,11 @@ table.audit tr.failed .what { color:var(--err); }
 .schedwin .field, .schedwin .datefield { min-width:0; }
 .schedwin .datefield input[type=text] { min-width:0; }
 @media (max-width:700px) { .schedwin { grid-template-columns:1fr; } .schedwin .hint { grid-column:1 / -1; } }
-/* The schedule editor is a card like the sections around it; the flush .formsec rule above gave it no padding. */
-main form#schedForm { background:var(--card); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow);
+/* The schedule and rule editors are cards like the sections around them; the flush .formsec rule above gave them no padding. */
+main form#schedForm, main form#autoForm { background:var(--card); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow);
                       padding:var(--sp-4) var(--sp-5); margin:0 0 var(--sp-4); }
-main form#schedForm h3 { margin:0 0 var(--sp-3); }
-main form#schedForm h4 { margin:var(--sp-4) 0 var(--sp-2); }
+main form#schedForm h3, main form#autoForm h3 { margin:0 0 var(--sp-3); }
+main form#schedForm h4, main form#autoForm h4 { margin:var(--sp-4) 0 var(--sp-2); }
 
 /* Screens page (#527) */
 .sc-place{margin-top:var(--sp-5)}

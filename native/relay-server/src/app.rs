@@ -235,6 +235,7 @@ impl App {
                 host.provide("core", crate::settings_routes::MODULE_VIEWS, Arc::new(crate::settings_routes::ModuleViews(Arc::clone(&registry))));
                 host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
                 let mut audio_api = None;
+                let mut scheduler_here = None;
                 if opts.audio {
                     if let Some(api) = crate::audio::start(auth_pool, Arc::clone(&accounts), Arc::clone(&settings_store), shutdown.clone()).await {
                         host.provide("core", relay_core::lanes::LANES, Arc::new(relay_core::lanes::LanesCap(Arc::new(crate::lanescap::CoreLanes::new(Arc::clone(&api.bus))))));
@@ -317,6 +318,7 @@ impl App {
                             host: Some(host.clone()),
                         });
                         crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                        scheduler_here = Some(Arc::clone(&api.scheduler));
                         let (feed, feed_stop) = (Arc::clone(&tally), shutdown.clone());
                         api.streams.provide(relay_show::tally::STREAM, Arc::new(move |q, _| Some(crate::tally::feed_for(Arc::clone(&feed), q, feed_stop.clone()))));
                         // The panels' clock view (#222): the schedules, the panel's own thresholds and the speaker timer.
@@ -420,6 +422,29 @@ impl App {
                         Err(e) => tracing::error!("the Network page cannot be served: {e}"),
                     }
                 }
+                // Rules over what core and the modules report and offer (#933).
+                let demo = std::env::var("RELAY_DEMO").is_ok_and(|v| v == "1");
+                let engine = crate::automation::Engine::start(host.clone(), Arc::clone(&settings_store), scheduler_here, demo, shutdown.clone());
+                if let Some(show) = &show_api {
+                    let heard = Arc::downgrade(&engine);
+                    show.alerts.add_listener("automation", Box::new(move |d| {
+                        // `alert.sent` raises a button's alert; any later `alert.*` with a state ends it.
+                        let (Some(engine), Some(event), Some(button)) = (heard.upgrade(), d["event"].as_str(), d["button"].as_str()) else { return };
+                        if event == "alert.sent" {
+                            engine.hear("alert.raised", button);
+                        } else if event.starts_with("alert.") {
+                            engine.hear("alert.cleared", button);
+                        }
+                    }));
+                    for (kind, label) in [("alert.raised", "An alert is raised"), ("alert.cleared", "An alert ends")] {
+                        let alerts = Arc::clone(&show.alerts);
+                        relay_core::automation::offer_trigger(&host, "core", kind, relay_core::automation::Trigger {
+                            label,
+                            values: Box::new(move || alerts.state()["buttons"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str().map(str::to_owned)).collect()),
+                        });
+                    }
+                }
+                routes = routes.merge(crate::automation::routes(engine, Arc::clone(&accounts)));
                 feed_alerts = show_api;
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry) });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));

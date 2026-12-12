@@ -180,6 +180,7 @@ impl Module for Reaper {
                     Box::pin(async move { tag(&service, value.as_deref().unwrap_or("")).await })
                 }))),
             );
+            offer_automation(&host, &c.service);
             let service = Arc::clone(&c.service);
             host.provide(
                 MANIFEST.id,
@@ -270,8 +271,27 @@ impl Module for Reaper {
     }
 }
 
+/// What automation rules (#933) may do with REAPER while it is on, in the words of its slide tag.
+fn offer_automation(host: &Host, service: &Arc<Service>) {
+    let service = Arc::clone(service);
+    relay_core::automation::offer_action(host, MANIFEST.id, "reaper.command", relay_core::automation::Action {
+        label: "Tell REAPER",
+        permission: "reaper.control",
+        takes: "record, stop, marker=Name or action=40157",
+        choices: Box::new(|| ["record", "stop", "marker"].map(str::to_owned).to_vec()),
+        run: Box::new(move |value| {
+            let service = Arc::clone(&service);
+            Box::pin(async move { command(&service, value.as_deref().unwrap_or(""), "automation").await })
+        }),
+    });
+}
+
 /// The slide tag `[relay:reaper=...]`: `record`, `stop`, `marker`, `marker=Sermon` or `action=40157`.
 async fn tag(service: &Service, value: &str) -> Result<String, String> {
+    command(service, value, "a ProPresenter slide tag").await
+}
+
+async fn command(service: &Service, value: &str, source: &str) -> Result<String, String> {
     let (command, rest) = value.trim().split_once('=').unwrap_or((value.trim(), ""));
     let command = command.trim().to_lowercase();
     let said = match command.as_str() {
@@ -281,5 +301,5 @@ async fn tag(service: &Service, value: &str) -> Result<String, String> {
         "action" => "REAPER action sent.",
         _ => return Err("Say what REAPER should do, like [relay:reaper=record], [relay:reaper=stop] or [relay:reaper=marker=Sermon].".to_owned()),
     };
-    service.control(&command, rest.trim(), "a ProPresenter slide tag").await.map(|_| said.to_owned())
+    service.control(&command, rest.trim(), source).await.map(|_| said.to_owned())
 }

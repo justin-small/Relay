@@ -122,6 +122,37 @@ impl AudioMixers {
     }
 }
 
+/// Owns what is offered to automation rules, apart from what stays offered while the module is off.
+const AUTOMATION_OWNER: &str = "audio_mixers.automation";
+
+/// What automation rules (#933) may do with the desks while the module is on.
+fn offer_automation(host: &Host, service: &Arc<Service>) {
+    let (names, service) = (Arc::clone(service), Arc::clone(service));
+    relay_core::automation::offer_action(host, AUTOMATION_OWNER, "audio_mixers.scene", relay_core::automation::Action {
+        label: "Recall a mixer scene",
+        permission: "audio_mixers.control",
+        takes: "Scene number, or Desk=number",
+        choices: Box::new(move || names.desks().iter().map(|d| format!("{}=1", d.cfg.name)).collect()),
+        run: Box::new(move |value| {
+            let service = Arc::clone(&service);
+            Box::pin(async move { recall(&service, value.as_deref().unwrap_or("")) })
+        }),
+    });
+}
+
+fn recall(service: &Arc<Service>, value: &str) -> Result<String, String> {
+    let (name, number) = value.rsplit_once('=').unwrap_or(("", value));
+    let number: i64 = number.trim().parse().map_err(|_| "Give the scene's number.".to_owned())?;
+    let found: Vec<_> = service.desks().into_iter().filter(|d| name.trim().is_empty() || relay_core::text::same_name(&d.cfg.name, name)).collect();
+    let [desk] = found.as_slice() else { return Err("Say which desk, like FOH=3.".to_owned()) };
+    let said = service.control(desk.id(), "scene", None, &Value::from(number));
+    if said.is_empty() {
+        Ok(format!("{} recalled scene {number}.", desk.cfg.name))
+    } else {
+        Err(said)
+    }
+}
+
 impl Module for AudioMixers {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
@@ -183,6 +214,7 @@ impl Module for AudioMixers {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
                 c.service.register_routes();
+                offer_automation(&c.host, &c.service);
                 c.service.start().await;
             }
             Ok(())
@@ -192,6 +224,7 @@ impl Module for AudioMixers {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(AUTOMATION_OWNER);
                 c.service.withdraw_routes();
                 c.service.stop().await;
             }

@@ -86,6 +86,28 @@ impl Obs {
     }
 }
 
+/// What automation rules (#933) may do with OBS while it is on.
+fn offer_automation(host: &Host, service: &Arc<Service>) {
+    let service = Arc::clone(service);
+    relay_core::automation::offer_action(host, MANIFEST.id, "obs.scene", relay_core::automation::Action {
+        label: "Switch OBS to a scene",
+        permission: "obs.control",
+        takes: "Scene name",
+        choices: Box::new(Vec::new),
+        run: Box::new(move |value| {
+            let service = Arc::clone(&service);
+            Box::pin(async move {
+                let name = value.unwrap_or_default();
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("Name the OBS scene.".to_owned());
+                }
+                service.switch_scene(name, "automation").await.map(|()| format!("OBS switched to {name}."))
+            })
+        }),
+    });
+}
+
 impl Module for Obs {
     fn manifest(&self) -> &Manifest {
         &MANIFEST
@@ -169,6 +191,7 @@ impl Module for Obs {
                     })
                 }))),
             );
+            offer_automation(&host, &c.service);
             // The computers it controls, for the network map, and their scenes as video channels (`gear.obs`).
             let service = Arc::clone(&c.service);
             host.provide(

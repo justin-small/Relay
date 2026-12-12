@@ -59,6 +59,19 @@ pub fn install(tags: &Tags, host: &Host, signage: &Arc<SignageTags>) {
     for name in ["capture-start", "capture-stop", "lyrics", "captions", "lang", "alert", "light", "obs", "reaper"] {
         tags.set_action(name, core_action(host.clone(), name));
     }
+    // `[relay:auto=Walk-in]` starts the automation rules (#933) that watch for that name.
+    let rules = host.clone();
+    tags.set_action("auto", Arc::new(move |value: Option<String>| {
+        let host = rules.clone();
+        Box::pin(async move {
+            let name = value.unwrap_or_default().trim().to_owned();
+            if name.is_empty() {
+                return Err("Name it after auto=, like [relay:auto=Walk-in].".to_owned());
+            }
+            relay_core::automation::event(&host, "slide.tag", &name);
+            Ok(format!("Told automation about {name}."))
+        })
+    }));
     for (name, _) in signagetags::names() {
         let s = Arc::clone(signage);
         let n = name.clone();

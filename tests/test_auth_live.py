@@ -130,6 +130,7 @@ with Live() as relay:
             "blocklist.manage": "admin", "settings.view": "viewer", "settings.manage": "admin",
             "credentials.manage": "owner", "modules.view": "viewer", "modules.manage": "admin", "connections.view": "admin", "connections.manage": "admin", "helpers.view": "admin", "helpers.manage": "admin", "users.view": "admin",
             "network.view": "viewer", "network.manage": "admin",
+            "automation.view": "viewer", "automation.manage": "admin",
             "users.manage": "admin", "tokens.own": "admin", "tokens.manage": "owner", "audit.view": "admin",
             "planning_center.view": "viewer", "planning_center.control": "operator", "planning_center.manage": "admin",
             "propresenter.view": "viewer", "propresenter.control": "operator", "propresenter.manage": "admin",

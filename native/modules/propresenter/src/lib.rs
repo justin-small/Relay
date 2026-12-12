@@ -361,6 +361,10 @@ impl Module for ProPresenter {
             host.listen(MANIFEST.id, PLAN_CHANGED, Arc::new(move |_: &str| again.changed()));
             // What a slide-note tag does in Relay, and what a tag may put on a screen (signage asks for the layer while it is on).
             tagactions::install(c.follower.tags(), &host, &c.signage);
+            // What automation rules may watch here (#933). The server hears the presentation from `PRESENTATION_UP`.
+            for (kind, label) in [("presentation.up", "A ProPresenter presentation comes up"), ("slide.tag", "A slide tagged [relay:auto=Name] comes up")] {
+                relay_core::automation::offer_trigger(&host, MANIFEST.id, kind, relay_core::automation::Trigger::plain(label));
+            }
             let signage = Arc::clone(&c.signage);
             host.provide(MANIFEST.id, &format!("{SIGNAGE_LAYER}tag"), Arc::new(SignageLayer(Box::new(move |screen: &Value, _now: i64| signage.layer(screen)))));
             Ok(())
