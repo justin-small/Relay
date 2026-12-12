@@ -111,7 +111,7 @@ fn env(settings: Value) -> Env {
     let pool = Pool::with_opener(changes, Some(Arc::clone(&analysis)), Arc::new(|_, _| Err("no such source".to_owned())));
     let s = clean_settings(&settings);
     let limits = Limits::from_settings(&s);
-    Env { pool, analysis, limits: Arc::new(move || limits), settings: Arc::new(move || s.clone()), clock: Arc::new(|| Clock { secs_of_day: 9 * 3600 }), cameras: Arc::new(Vec::new), service_start: Arc::new(|| None), now: Arc::new(|| 0.0) }
+    Env { pool, analysis, limits: Arc::new(move || limits), settings: Arc::new(move || s.clone()), clock: Arc::new(|| Clock { secs_of_day: 9 * 3600 }), cameras: Arc::new(Vec::new), service_start: Arc::new(|| None), now: Arc::new(|| 0.0), lent: Arc::new(|_, _, _| None) }
 }
 
 #[tokio::test(flavor = "multi_thread")]

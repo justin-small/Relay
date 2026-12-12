@@ -17,6 +17,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(relay_module_propresenter::ProPresenter::new()),
         Arc::new(relay_module_obs::Obs::new()),
         Arc::new(relay_module_dante::Dante::new()),
+        Arc::new(relay_module_cameras::Cameras::new()),
         Arc::new(relay_module_reaper::Reaper::new()),
         Arc::new(relay_module_blackmagic::Blackmagic::new()),
         Arc::new(relay_module_lighting::Lighting::new()),

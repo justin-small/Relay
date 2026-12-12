@@ -45,13 +45,45 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 
 | Category | Available Now |
 |---|---|
-| **Video & Stream** | Blackmagic (ATEM, HyperDeck, Videohub), OBS Studio, YouTube (live status & scheduled broadcasts), Tally Arbiter, NDI (discovery, viewer, multiview, router, analysis) |
+| **Video & Stream** | Blackmagic (ATEM, HyperDeck, Videohub), OBS Studio, YouTube (live status & scheduled broadcasts), Tally Arbiter, NDI (discovery, viewer, multiview, router, analysis), [Cameras](#cameras) (RTSP and ONVIF) |
 | **Plan & Slides** | ProPresenter (slides, lyrics, timers, slide-tag triggers, looks & songs), Planning Center Services LIVE & Check-Ins (parent paging) |
 | **Sound & Comms** | 32-lane 48 kHz audio bus (`cpal`), Mixing consoles (Audio Mixers), Dante, Wireless mics (Shure), REAPER, Open Sound Meter, ProdMesh RTA, Intercom (local & remote), Talkback (live crew captions, voice matching & keyword alerts) |
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
 | **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), Remote viewer access |
 
 *Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management, Q-SYS, and chat-driven Command Center.
+
+### Cameras
+
+Watch security and other network cameras, and move PTZ cameras. Switch **Cameras** on in the Modules page, then add a
+camera by its video address (with the user name and password in their own boxes) or find it with **Search the network**
+(ONVIF). Set the camera's stream to **H.264**: Relay passes its video to your browser without converting it (RTSP cameras
+sending H.265 are passed through too, for browsers that can play it). MJPEG is not shown and sound is not played. Up to 8
+cameras are watched at once.
+
+| Address | What it is |
+|---|---|
+| `rtsp://host:554/path` | RTSP |
+| `rtmp://host/app/stream` | Playing from an RTMP server |
+| `srt://host:port` | Calling an SRT sender (a `?streamid=` is passed on; a 10 to 79 character password encrypts) |
+| `rtp://group:port`, `udp://group:port` | Listening for MPEG-TS or RTP H.264 |
+| `whep+http://host/path`, `whep://host/path` | WebRTC, over HTTP or HTTPS (WHEP) |
+
+- **PTZ:** choose **ONVIF**, **VISCA over IP** or **NDI** (needs the NDI module) under **PTZ control**, then watch the
+  camera to move it and to save or recall presets. ONVIF cameras can import the presets they already have.
+- **Tally interlock:** with a switcher input set, a camera on Program is not moved until you override it (or set the
+  camera to warn, or to move regardless).
+- **Triggers:** a ProPresenter slide tag `[relay:camera=Stage Left / Wide]`, an automation rule with **Move a camera to a
+  preset** (start it from a Planning Center item), or a **Camera preset** button on a board. None of these override the
+  interlock.
+- **Multiview:** with [ffmpeg](https://ffmpeg.org) installed, cameras can be put in an NDI multiview box.
+- **Boards:** the **Camera picture** widget shows a camera to people signed in on the HTTPS panel. Give the camera its
+  switcher input number for a red or green tally border.
+- **Share links:** **Make a share link** gives an address on port 8096 (plain HTTP, `share_port`) that plays one camera
+  with no sign-in, to anyone on your network who has it. It can be embedded in another page. Remote access does not
+  reach it, and turning it off ends it at once. The port opens when Relay starts, so restart after switching Cameras on.
+- **Signage:** a screen can show a camera that has a share link (the **Camera** source). The admin preview over HTTPS
+  does not draw it; the screen itself does.
 
 ---
 

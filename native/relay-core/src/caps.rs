@@ -276,6 +276,49 @@ pub struct ProOffers {
     pub timers: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// `Arc<Pictures>` under `pictures.<module id>`: live pictures one module lends to another to draw, such as a box of a multiview.
+/// A source is named `<module id>:<key>`.
+pub const PICTURES: &str = "pictures.";
+
+/// A picture being decoded for someone; dropping it stops the work.
+pub trait PictureTap: Send + Sync {
+    /// The newest picture, RGB at the size asked for, and when it arrived.
+    fn latest(&self) -> Option<(std::sync::Arc<[u8]>, std::time::Instant)>;
+}
+
+/// `(key, name)` of everything that can be drawn now; empty when this computer cannot decode.
+pub type PictureList = dyn Fn() -> Vec<(String, String)> + Send + Sync;
+/// Start decoding `key` at a width and height.
+pub type PictureOpen = dyn Fn(&str, usize, usize) -> Option<Box<dyn PictureTap>> + Send + Sync;
+
+pub struct Pictures {
+    pub list: Box<PictureList>,
+    pub open: Box<PictureOpen>,
+    /// The switcher input a key is, for its tally border; 0 is none.
+    pub tally: Box<dyn Fn(&str) -> i64 + Send + Sync>,
+}
+
+/// `Arc<PtzCameras>`: moves PTZ cameras reached by NDI, for a module that has no NDI of its own.
+pub const PTZ_NDI: &str = "ptz.ndi";
+
+/// What a PTZ camera can be told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PtzMove {
+    /// Go to a saved position.
+    Recall(u8),
+    /// Save where it points now.
+    Store(u8),
+    /// Keep moving at these speeds, -1 to 1 (`pan` right, `tilt` up, `zoom` in); all zero stops.
+    Drive { pan: f32, tilt: f32, zoom: f32 },
+}
+
+/// Send one move to the NDI source of this name; `false` when it did not take it.
+pub type PtzSend = dyn Fn(String, PtzMove) -> crate::future::BoxFuture<'static, bool> + Send + Sync;
+
+pub struct PtzCameras {
+    pub send: Box<PtzSend>,
+}
+
 /// `Arc<TagAction>` under `tag.action.<name>`: what a ProPresenter slide-note tag does in Relay, provided by whoever can do it (core for capture,
 /// panels and alerts; a module for its own: `light`, `obs`, `reaper`). It takes the tag's value and says in a sentence what it did.
 pub const TAG_ACTION: &str = "tag.action.";

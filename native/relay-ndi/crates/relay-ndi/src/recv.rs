@@ -217,6 +217,62 @@ pub fn db(peak: f32) -> f64 {
     }
 }
 
+/// `NDIlib_recv_bandwidth_metadata_only`.
+const METADATA_ONLY: std::ffi::c_int = -10;
+
+/// A connection that only moves a PTZ camera: it asks for no picture or sound and reads nothing.
+pub struct Controller {
+    api: Arc<Api>,
+    h: usize,
+}
+
+impl Controller {
+    pub fn open(src: &SourceInfo) -> Result<Controller, String> {
+        let api = ffi::api()?;
+        let (n, u, me) = (cstr(&src.name), cstr(&src.address), cstr("Relay PTZ"));
+        let create = RecvCreate {
+            source: ffi::Source { name: n.as_ptr(), url: if src.address.is_empty() { std::ptr::null() } else { u.as_ptr() } },
+            color_format: ffi::COLOR_UYVY_BGRA,
+            bandwidth: METADATA_ONLY,
+            allow_video_fields: false,
+            name: me.as_ptr(),
+        };
+        // SAFETY: the strings outlive the call; the library copies them.
+        let h = unsafe { (api.recv_create)(&raw const create) };
+        if h.is_null() {
+            return Err("NDI would not open that source.".into());
+        }
+        Ok(Controller { api, h: h as usize })
+    }
+
+    /// Each answers `false` until the camera is connected, or when it has no PTZ.
+    pub fn recall(&self, preset: u8) -> bool {
+        // SAFETY: the handle is live until drop.
+        unsafe { (self.api.ptz_recall)(self.h as Handle, preset.into(), 1.0) }
+    }
+
+    pub fn store(&self, preset: u8) -> bool {
+        // SAFETY: the handle is live until drop.
+        unsafe { (self.api.ptz_store)(self.h as Handle, preset.into()) }
+    }
+
+    /// Speeds from -1 to 1: `pan` to the right, `tilt` up, `zoom` in.
+    pub fn drive(&self, pan: f32, tilt: f32, zoom: f32) -> bool {
+        // SAFETY: the handle is live until drop. NDI counts pan to the left.
+        let moved = unsafe { (self.api.ptz_pan_tilt)(self.h as Handle, -pan, tilt) };
+        // SAFETY: as above.
+        let zoomed = unsafe { (self.api.ptz_zoom)(self.h as Handle, zoom) };
+        moved && zoomed
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        // SAFETY: only this value holds the handle; destroyed once.
+        unsafe { (self.api.recv_destroy)(self.h as Handle) };
+    }
+}
+
 impl Receiver {
     /// Connect to the source called `name`, waiting up to `wait` seconds for it to show on the network.
     pub fn open(name: &str, bandwidth: Bandwidth, wait: f64) -> Result<Receiver, String> {

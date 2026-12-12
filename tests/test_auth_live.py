@@ -153,6 +153,7 @@ with Live() as relay:
             "tally_arbiter.view": "viewer", "tally_arbiter.manage": "admin",
             "wireless_mics.view": "viewer", "wireless_mics.manage": "admin",
             "open_sound_meter.view": "viewer", "open_sound_meter.manage": "admin",
+            "cameras.view": "viewer", "cameras.control": "operator", "cameras.manage": "admin",
             "dante.view": "viewer", "dante.control": "operator", "dante.manage": "admin",
             "signalmap.view": "viewer", "signalmap.manage": "admin",
             "talkback.read": "member", "talkback.view": "operator", "talkback.control": "operator", "talkback.manage": "admin",

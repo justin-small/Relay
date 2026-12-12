@@ -21,6 +21,7 @@ pub mod bus;
 pub mod multiview;
 pub mod outputs;
 pub mod pool;
+pub mod ptz;
 pub mod router;
 pub mod service;
 pub mod settings;
@@ -158,6 +159,9 @@ impl Module for Ndi {
                 Box::pin(async move { service.schedule_users(&named) })
             }))));
             host.provide(MANIFEST.id, relay_core::ndi::NDI, Arc::new(relay_core::ndi::NdiCap(Arc::new(hooks::Hooks(Arc::downgrade(&service))))));
+            let sources = Arc::downgrade(&service);
+            let known: pool::Known = Arc::new(move |name| sources.upgrade()?.source(name));
+            host.provide(MANIFEST.id, relay_core::caps::PTZ_NDI, Arc::new(ptz::capability(known)));
             let gear = Arc::downgrade(&service);
             host.provide(MANIFEST.id, hooks::GEAR_NDI, Arc::new(relay_core::caps::GearFeed(Box::new(move || {
                 let s = gear.upgrade()?;

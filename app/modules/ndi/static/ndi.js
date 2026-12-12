@@ -149,10 +149,15 @@
   }
   const EMPTY = function () { return { kind: 'empty', source: '', label: '', meter: false, mode: 'time', at: '10:30' }; };
   let edit = null, sel = 0;               // the multiview being edited (a copy) and its selected box
+  /* A picture another module lends the multiview (`state.lent`). */
+  function lentName(source) {
+    const x = (state && state.lent || []).filter(function (s) { return s.source === source; })[0];
+    return x ? x.name : '';
+  }
   function boxText(b) {
     if (b.kind === 'source') {
       const x = state && state.sources.filter(function (s) { return s.name === b.source; })[0];
-      return x ? label(x) : (b.source || 'Choose a source');
+      return x ? label(x) : (lentName(b.source) || b.source || 'Choose a source');
     }
     if (b.kind === 'clock') return 'Clock';
     if (b.kind === 'timer') return b.mode === 'service' ? 'Countdown to the next service' : 'Countdown to ' + b.at;
@@ -231,6 +236,7 @@
   }
   function paletteItems() {
     const out = state.sources.map(function (x) { return { kind: 'source', source: x.name, text: label(x) + (x.online ? '' : ' (offline)') }; });
+    (state.lent || []).forEach(function (x) { out.push({ kind: 'source', source: x.source, text: x.name }); });
     edit.boxes.forEach(function (b) {   // a source the multiview uses that is not seen now stays choosable
       if (b.kind === 'source' && b.source && !out.some(function (o) { return o.source === b.source; })) out.push({ kind: 'source', source: b.source, text: b.source + ' (not seen)' });
     });
@@ -261,7 +267,7 @@
     drawEditor();
   }
   function autoLabel(b) {
-    if (b.kind === 'source') { const x = state.sources.filter(function (s) { return s.name === b.source; })[0]; return x ? label(x) : b.source; }
+    if (b.kind === 'source') { const x = state.sources.filter(function (s) { return s.name === b.source; })[0]; return x ? label(x) : (lentName(b.source) || b.source); }
     if (b.kind === 'timer') return b.mode === 'service' ? 'Service starts' : 'Countdown';
     return '';
   }

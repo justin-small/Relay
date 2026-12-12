@@ -29,6 +29,7 @@ relay-module-planning_center = { path = "../modules/planning_center" }
 relay-module-propresenter = { path = "../modules/propresenter" }
 relay-module-obs = { path = "../modules/obs" }
 relay-module-dante = { path = "../modules/dante" }
+relay-module-cameras = { path = "../modules/cameras" }
 relay-module-reaper = { path = "../modules/reaper" }
 relay-module-blackmagic = { path = "../modules/blackmagic" }
 relay-module-lighting = { path = "../modules/lighting" }

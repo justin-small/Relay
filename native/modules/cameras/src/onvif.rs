@@ -1,0 +1,208 @@
+//! ONVIF, only as far as finding cameras and asking each for its RTSP address (WS-Discovery, `GetProfiles`, `GetStreamUri`).
+
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::http::Method;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use relay_core::caps::PtzMove;
+use relay_core::http::Request;
+use relay_core::net::{Net, UdpOptions};
+use sha1::{Digest, Sha1};
+
+use crate::forward::TRAFFIC;
+
+const GROUP: (Ipv4Addr, u16) = (Ipv4Addr::new(239, 255, 255, 250), 3702);
+const LISTEN: Duration = Duration::from_secs(3);
+const CALL: Duration = Duration::from_secs(5);
+const REPLY_CAP: usize = 256 << 10;
+const MAX_FOUND: usize = 64;
+
+/// The text inside every `<...name>` element, whatever its namespace prefix.
+pub fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for part in xml.split('<').skip(1) {
+        let Some((tag, rest)) = part.split_once('>') else { continue };
+        let tag_name = tag.split_whitespace().next().unwrap_or("");
+        let local = tag_name.rsplit(':').next().unwrap_or("");
+        if local == name && !tag.starts_with('/') && !tag.ends_with('/') && !rest.trim().is_empty() {
+            out.push(rest.trim());
+        }
+    }
+    out
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The value of `token="..."` on each `Profiles` element.
+pub fn profile_tokens(xml: &str) -> Vec<String> {
+    xml.split('<')
+        .filter(|p| p.split_whitespace().next().and_then(|t| t.rsplit(':').next()) == Some("Profiles"))
+        .filter_map(|p| p.split_once("token=\"")?.1.split_once('"'))
+        .map(|(token, _)| unescape(token))
+        .collect()
+}
+
+/// The device service addresses in discovery replies.
+pub fn xaddrs(xml: &str) -> Vec<String> {
+    elements(xml, "XAddrs")
+        .iter()
+        .flat_map(|list| list.split_whitespace())
+        .filter(|a| a.len() <= 300 && a.starts_with("http://"))
+        .map(unescape)
+        .collect()
+}
+
+/// Ask the camera network who speaks ONVIF. The addresses found, at most [`MAX_FOUND`].
+pub async fn discover(net: &Net) -> Result<Vec<String>, &'static str> {
+    const FAILED: &str = "The camera network could not be searched.";
+    let socket = net.udp(TRAFFIC, &UdpOptions::default()).map_err(|_| FAILED)?;
+    let probe = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:{}</w:MessageID><w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>"#,
+        uuid::Uuid::new_v4()
+    );
+    socket.send_to(probe.as_bytes(), GROUP).await.map_err(|_| FAILED)?;
+    let mut found = BTreeSet::new();
+    let mut buffer = vec![0u8; 64 << 10];
+    let deadline = tokio::time::Instant::now() + LISTEN;
+    while found.len() < MAX_FOUND {
+        let Ok(Ok((n, _))) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buffer)).await else { break };
+        found.extend(xaddrs(&String::from_utf8_lossy(buffer.get(..n).unwrap_or_default())));
+    }
+    Ok(found.into_iter().take(MAX_FOUND).collect())
+}
+
+/// The WS-Security header: the password goes as a digest with a nonce and the time, never as itself.
+pub fn security(username: &str, password: &str, nonce: &[u8], created: &str) -> String {
+    let mut hash = Sha1::new();
+    hash.update(nonce);
+    hash.update(created.as_bytes());
+    hash.update(password.as_bytes());
+    format!(
+        r#"<s:Header><Security xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><UsernameToken><Username>{}</Username><Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{}</Password><Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{}</Nonce><Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">{created}</Created></UsernameToken></Security></s:Header>"#,
+        escape(username),
+        STANDARD.encode(hash.finalize()),
+        STANDARD.encode(nonce),
+    )
+}
+
+/// `2026-01-02T03:04:05Z` for a time since 1970 (days-to-date after Howard Hinnant's `civil_from_days`).
+pub fn utc(secs: u64) -> String {
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+async fn call(net: &Net, address: &str, username: &str, password: &str, body: &str) -> Result<String, &'static str> {
+    const FAILED: &str = "The camera did not answer the ONVIF request.";
+    let header = if username.is_empty() {
+        String::new()
+    } else {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        security(username, password, uuid::Uuid::new_v4().as_bytes(), &utc(now))
+    };
+    let envelope = format!(r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">{header}<s:Body>{body}</s:Body></s:Envelope>"#);
+    let request = Request::new(Method::POST, address, CALL, REPLY_CAP).map_err(|_| FAILED)?.header("content-type", "application/soap+xml; charset=utf-8").body(envelope);
+    let reply = net.fetch(TRAFFIC, request).await.map_err(|_| FAILED)?;
+    if !(200..300).contains(&reply.status) {
+        return Err("The camera refused the ONVIF request. Check the user name and password.");
+    }
+    Ok(String::from_utf8_lossy(&reply.body).into_owned())
+}
+
+/// The service of one kind (`Media`, `PTZ`) and the first media profile's token.
+async fn service_and_profile(net: &Net, device: &str, username: &str, password: &str, category: &str) -> Result<(String, String), &'static str> {
+    let ask = |category: &str| format!(r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>{category}</Category></GetCapabilities>"#);
+    let at = |reply: &str| elements(reply, "XAddr").first().map_or_else(|| device.to_owned(), |a| unescape(a));
+    let media = at(&call(net, device, username, password, &ask("Media")).await?);
+    let profiles = call(net, &media, username, password, r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
+    let token = profile_tokens(&profiles).into_iter().next().ok_or("The camera offered no video stream.")?;
+    let service = if category == "Media" { media } else { at(&call(net, device, username, password, &ask(category)).await?) };
+    Ok((service, token))
+}
+
+/// Move an ONVIF PTZ camera. `preset` is the camera's token for the preset (empty: the number); a `Store` answers the token it was saved as.
+///
+/// # Errors
+/// A fixed sentence.
+pub async fn ptz(net: &Net, device: &str, username: &str, password: &str, command: PtzMove, preset: &str) -> Result<String, &'static str> {
+    const NS: &str = r#"xmlns="http://www.onvif.org/ver20/ptz/wsdl""#;
+    let (service, profile) = service_and_profile(net, device, username, password, "PTZ").await?;
+    let profile = format!("<ProfileToken>{}</ProfileToken>", escape(&profile));
+    let token = |n: u8| if preset.is_empty() { n.to_string() } else { preset.to_owned() };
+    let body = match command {
+        PtzMove::Recall(n) => format!("<GotoPreset {NS}>{profile}<PresetToken>{}</PresetToken></GotoPreset>", escape(&token(n))),
+        PtzMove::Store(n) => {
+            let again = if preset.is_empty() { String::new() } else { format!("<PresetToken>{}</PresetToken>", escape(preset)) };
+            format!("<SetPreset {NS}>{profile}<PresetName>Relay {n}</PresetName>{again}</SetPreset>")
+        }
+        PtzMove::Drive { pan, tilt, zoom } if pan == 0.0 && tilt == 0.0 && zoom == 0.0 => {
+            format!("<Stop {NS}>{profile}<PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>")
+        }
+        PtzMove::Drive { pan, tilt, zoom } => format!(
+            r#"<ContinuousMove {NS}>{profile}<Velocity><PanTilt x="{pan}" y="{tilt}" xmlns="http://www.onvif.org/ver10/schema"/><Zoom x="{zoom}" xmlns="http://www.onvif.org/ver10/schema"/></Velocity></ContinuousMove>"#
+        ),
+    };
+    let reply = call(net, &service, username, password, &body).await?;
+    Ok(if matches!(command, PtzMove::Store(n) if n > 0) { elements(&reply, "PresetToken").first().map_or_else(String::new, |t| unescape(t)) } else { String::new() })
+}
+
+/// `(token, name)` of each preset in a `GetPresets` reply.
+pub fn preset_list(xml: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for part in xml.split('<') {
+        let Some((tag, text)) = part.split_once('>') else { continue };
+        if tag.starts_with('/') {
+            continue;
+        }
+        let local = tag.split_whitespace().next().and_then(|t| t.rsplit(':').next()).unwrap_or("");
+        match (local, tag.split_once("token=\"").and_then(|(_, t)| t.split_once('"'))) {
+            ("Preset", Some((token, _))) => out.push((unescape(token), String::new())),
+            ("Name", _) => {
+                if let Some(last) = out.last_mut().filter(|p| p.1.is_empty()) {
+                    last.1 = unescape(text.trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The presets the camera already has.
+///
+/// # Errors
+/// A fixed sentence.
+pub async fn presets(net: &Net, device: &str, username: &str, password: &str) -> Result<Vec<(String, String)>, &'static str> {
+    let (service, profile) = service_and_profile(net, device, username, password, "PTZ").await?;
+    let body = format!(r#"<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetPresets>"#, escape(&profile));
+    Ok(preset_list(&call(net, &service, username, password, &body).await?))
+}
+
+/// The RTSP address of the camera's first profile.
+pub async fn stream_uri(net: &Net, device: &str, username: &str, password: &str) -> Result<String, &'static str> {
+    const NONE: &str = "The camera offered no video stream.";
+    let (media, token) = service_and_profile(net, device, username, password, "Media").await?;
+    let body = format!(
+        r#"<GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl"><StreamSetup><Stream xmlns="http://www.onvif.org/ver10/schema">RTP-Unicast</Stream><Transport xmlns="http://www.onvif.org/ver10/schema"><Protocol>RTSP</Protocol></Transport></StreamSetup><ProfileToken>{}</ProfileToken></GetStreamUri>"#,
+        escape(&token)
+    );
+    let reply = call(net, &media, username, password, &body).await?;
+    elements(&reply, "Uri").first().map(|u| unescape(u)).ok_or(NONE)
+}

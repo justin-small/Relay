@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use relay_core::caps::PictureTap;
 use relay_ndi::picture;
 use serde_json::Value;
 
@@ -206,8 +207,8 @@ struct Tally {
 
 impl Tally {
     /// Red when the source's camera is on program, green on preview, else none.
-    fn colour(&self, source: &str) -> Option<[u8; 3]> {
-        let n = self.numbers[source].as_i64().filter(|n| *n > 0)?;
+    fn colour(&self, source: &str, lent: i64) -> Option<[u8; 3]> {
+        let n = self.numbers[source].as_i64().or(Some(lent)).filter(|n| *n > 0)?;
         let cam = self.cameras.iter().find(|c| c["n"].as_i64() == Some(n))?;
         if cam["program"] == true {
             Some([224, 49, 49])
@@ -227,6 +228,8 @@ pub struct Compositor {
     rects: Vec<(i64, i64, i64, i64)>,
     tiles: Arc<Mutex<HashMap<usize, Tile>>>,
     leases: Mutex<Vec<Lease>>,
+    /// Boxes showing another module's pictures, with their switcher input.
+    lent: Mutex<HashMap<usize, Lent>>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -242,7 +245,12 @@ pub struct Env {
     /// The next service start, epoch seconds, and now, epoch seconds.
     pub service_start: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
     pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
+    /// A source another module lends (`<module>:<key>`), decoded at a box's size, and its switcher input.
+    pub lent: Arc<LentOpen>,
 }
+
+pub type Lent = (Box<dyn PictureTap>, i64);
+pub type LentOpen = dyn Fn(&str, usize, usize) -> Option<Lent> + Send + Sync;
 
 fn rects(mv: &Value, width: usize, height: usize) -> Vec<(i64, i64, i64, i64)> {
     let name = mv["layout"].as_str().unwrap_or("2x2");
@@ -289,7 +297,7 @@ impl Compositor {
         let width = (limits.width as usize).max(320) / 2 * 2;
         let height = width * 9 / 16 / 2 * 2;
         let rects = rects(&mv, width, height);
-        Compositor { feed: Feed::new(mv["id"].as_str().unwrap_or("")), mv, width, height, rects, tiles: Arc::default(), leases: Mutex::default(), stop: Arc::new(AtomicBool::new(false)), thread: Mutex::default() }
+        Compositor { feed: Feed::new(mv["id"].as_str().unwrap_or("")), mv, width, height, rects, tiles: Arc::default(), leases: Mutex::default(), lent: Mutex::default(), stop: Arc::new(AtomicBool::new(false)), thread: Mutex::default() }
     }
 
     fn start(self: &Arc<Self>, env: &Arc<Env>) {
@@ -297,6 +305,12 @@ impl Compositor {
         for (i, b) in boxes.iter().enumerate() {
             let source = b["source"].as_str().unwrap_or("");
             if b["kind"] != "source" || source.is_empty() || i >= self.rects.len() {
+                continue;
+            }
+            if let Some(tap) = (env.lent)(source, self.rects[i].2.max(0) as usize, self.rects[i].3.max(0) as usize) {
+                if let Ok(mut l) = self.lent.lock() {
+                    l.insert(i, tap);
+                }
                 continue;
             }
             let (tiles, limits, w, h) = (Arc::clone(&self.tiles), Arc::clone(&env.limits), self.rects[i].2 as usize, self.rects[i].3 as usize);
@@ -355,6 +369,9 @@ impl Compositor {
         self.stop.store(true, Ordering::SeqCst);
         let leases = self.leases.lock().map_or_default(|mut l| std::mem::take(&mut *l));
         drop(leases);
+        if let Ok(mut l) = self.lent.lock() {
+            l.clear();
+        }
         let t = self.thread.lock().ok().and_then(|mut t| t.take());
         if let Some(t) = t {
             if t.thread().id() != std::thread::current().id() {
@@ -416,13 +433,18 @@ impl Compositor {
         let shown = self.tiles.lock().ok().and_then(|t| {
             t.get(&i).filter(|t| t.at.elapsed() < SIGNAL_LOST).map(|t| Arc::clone(&t.rgb))
         });
-        match shown {
-            Some(t) => c.paste(&t.data, t.width, t.height, x + (w - t.width as i64) / 2, y + (h - t.height as i64) / 2),
-            None => c.centre(if source.is_empty() { "No source" } else { "No signal" }, rect, small),
+        let lent = self.lent.lock().ok().and_then(|l| {
+            l.get(&i).map(|(tap, number)| (tap.latest().filter(|(_, at)| at.elapsed() < SIGNAL_LOST), *number))
+        });
+        let number = lent.as_ref().map_or(0, |(_, n)| *n);
+        match (shown, lent.and_then(|(picture, _)| picture)) {
+            (Some(t), _) => c.paste(&t.data, t.width, t.height, x + (w - t.width as i64) / 2, y + (h - t.height as i64) / 2),
+            (None, Some((rgb, _))) => c.paste(&rgb, w.max(0) as usize, h.max(0) as usize, x, y),
+            (None, None) => c.centre(if source.is_empty() { "No source" } else { "No signal" }, rect, small),
         }
         let label = b["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(source);
         c.label(label, rect, small);
-        if let Some(colour) = tally.colour(source) {
+        if let Some(colour) = tally.colour(source, number) {
             for k in 0..6 {
                 c.outline(x + k, y + k, w - 2 * k, h - 2 * k, colour);
             }

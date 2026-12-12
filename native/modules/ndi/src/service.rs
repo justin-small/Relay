@@ -27,6 +27,7 @@ use crate::router::{self, Deps, Router};
 use crate::multiview::{Clock, Env, Multiviews};
 use crate::viewer::{Limits, Viewers};
 use crate::watch::{Ctx, Watch};
+use relay_core::caps::{Pictures, PICTURES};
 use relay_ndi::watch::Kind;
 use crate::NOT_RUNNING;
 
@@ -146,6 +147,14 @@ impl Service {
                 move || host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).and_then(|p| (p.starts_at)())
             }),
             now: Arc::new(now_secs),
+            lent: Arc::new({
+                let host = host.clone();
+                move |source, width, height| {
+                    let (module, key) = source.split_once(':')?;
+                    let lender = host.using::<Pictures>(&format!("{PICTURES}{module}"))?;
+                    Some(((lender.open)(key, width, height)?, (lender.tally)(key)))
+                }
+            }),
         });
         let kept = Arc::clone(&maker);
         let tests = Tests::new(testpatterns::Deps {
@@ -836,12 +845,24 @@ impl Service {
         out
     }
 
+    /// What other modules lend a multiview: `[{"source": "<module>:<key>", "name"}]`.
+    fn lent_sources(&self) -> Vec<Value> {
+        self.host.using_all::<Pictures>(PICTURES).into_iter()
+            .flat_map(|(module, lender)| (lender.list)().into_iter().map(move |(key, name)| json!({"source": format!("{module}:{key}"), "name": name})))
+            .collect()
+    }
+
+    /// Where the source called `name` was when last seen.
+    pub fn source(&self, name: &str) -> Option<relay_ndi::find::SourceInfo> {
+        self.seen.lock().ok()?.get(name).and_then(|r| source_info(&r.found))
+    }
+
     pub fn snapshot(&self) -> Value {
         let available = relay_ndi::api().is_ok();
         let error = self.error.lock().map_or_default(|e| e.clone());
         json!({"version": self.changes.version(), "available": available, "error": if error.is_empty() && !available { NO_RUNTIME.to_owned() } else { error },
                "running": self.running(), "scanning": self.scanning.load(Ordering::SeqCst), "last_scan": self.last_scan.lock().map_or(0.0, |l| *l),
-               "sources": self.sources(), "settings": self.settings(), "servers": self.servers.lock().map_or_default(|s| s.clone()),
+               "lent": self.lent_sources(), "sources": self.sources(), "settings": self.settings(),"servers": self.servers.lock().map_or_default(|s| s.clone()),
                "via_server": self.via_server.load(Ordering::SeqCst), "watch": self.watch.snapshot(&self.settings()["watch"], &self.auto_names()),
                "schedules": self.named_schedules(), "outputs": self.senders(), "pages": self.pages.status(), "tests": self.tests.status(), "pages_error": crate::render::available(),
                "bridge": crate::bridge::view(self.settings()["bridge"].as_array().map_or(&[], Vec::as_slice), &self.bridge_status.lock().map_or_default(|b| b.clone())),
