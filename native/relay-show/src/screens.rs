@@ -178,6 +178,18 @@ impl Screens {
         Ok(sqlx::query("select s.* from screens s join screen_keys k on k.screen_id = s.id where k.key = ?").bind(key).fetch_optional(&self.pool).await?.map(|r| screen_row(&r)))
     }
 
+    /// [`Self::in_place`] for every place that has a screen, in one read.
+    pub async fn by_place(&self) -> Result<std::collections::HashMap<i64, Vec<(String, String)>>> {
+        let rows = sqlx::query("select s.place_id, s.name, (select substr(k.key, 7) from screen_keys k where k.screen_id = s.id and k.key like 'panel:%' limit 1) panel_id from screens s where s.place_id is not null order by s.name collate nocase")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut out: std::collections::HashMap<i64, Vec<(String, String)>> = std::collections::HashMap::new();
+        for r in &rows {
+            out.entry(r.get("place_id")).or_default().push((r.get("name"), r.get::<Option<String>, _>("panel_id").unwrap_or_default()));
+        }
+        Ok(out)
+    }
+
     /// The screens in a place: `(name, panel id)`, the panel id "" for a browser.
     pub async fn in_place(&self, pid: i64) -> Result<Vec<(String, String)>> {
         let rows = sqlx::query("select s.name, (select substr(k.key, 7) from screen_keys k where k.screen_id = s.id and k.key like 'panel:%' limit 1) panel_id from screens s where s.place_id = ? order by s.name collate nocase")

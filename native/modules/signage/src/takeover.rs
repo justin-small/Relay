@@ -7,6 +7,7 @@
 
 use relay_core::screens::{AlertsCap, ALERTS};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 use crate::store::{gone, invalid, now_iso, row_json, Result, Store};
 use crate::timewin_iso;
@@ -36,18 +37,20 @@ impl Store {
     /// The takeovers that have not run out, each with a `label`.
     pub async fn takeover_rows(&self) -> Result<Vec<Value>> {
         let mut out: Vec<Value> = sqlx::query("select * from signage_takeovers where expires_at = '' or expires_at > ? order by id").bind(now_iso()).fetch_all(&self.pool).await?.iter().map(row_json).collect();
+        // Every screen asks for these, so the files' names come in one read, and only when a takeover shows a file.
+        let names: HashMap<String, String> = if out.iter().any(|r| r["kind"] != "live") {
+            sqlx::query_as("select id, name from signage_media where id in (select media_id from signage_takeovers)").fetch_all(&self.pool).await?.into_iter().collect()
+        } else {
+            HashMap::new()
+        };
         for r in &mut out {
-            r["label"] = json!(self.takeover_label(r).await?);
+            r["label"] = json!(if r["kind"] == "live" {
+                view(r["view"].as_str().unwrap_or("")).map_or("Live view", |v| v.0)
+            } else {
+                names.get(r["media_id"].as_str().unwrap_or("")).map(String::as_str).filter(|n| !n.is_empty()).unwrap_or("Deleted file")
+            });
         }
         Ok(out)
-    }
-
-    async fn takeover_label(&self, r: &Value) -> Result<String> {
-        if r["kind"] == "live" {
-            return Ok(view(r["view"].as_str().unwrap_or("")).map_or("Live view", |v| v.0).to_owned());
-        }
-        let m = self.media_get(r["media_id"].as_str().unwrap_or("")).await?;
-        Ok(m.and_then(|m| m["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)).unwrap_or_else(|| "Deleted file".to_owned()))
     }
 
     async fn takeover_target(&self, target: &str, target_id: i64) -> Result<i64> {

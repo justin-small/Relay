@@ -47,10 +47,9 @@ pub fn class_of(method: &Method, path: &str) -> Option<Class> {
     if method != Method::POST {
         return None;
     }
-    let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    if under(path, &owned(&LOGIN)) {
+    if under(path, &LOGIN) {
         Some(Class::Login)
-    } else if under(path, &owned(&PAIRING)) {
+    } else if under(path, &PAIRING) {
         Some(Class::Pairing)
     } else {
         None
@@ -126,18 +125,15 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
     let bearer = req.headers().get("authorization").and_then(|v| v.to_str().ok()).is_some_and(|v| v.len() > 7 && v[..7].eq_ignore_ascii_case("bearer "));
     if refused.is_none() {
         let asset = matches!(*req.method(), Method::GET | Method::HEAD) && path.starts_with("/static/");
-        let mut classes = vec![if asset { Class::Static } else { Class::Default }];
-        classes.extend(class_of(req.method(), &path));
-        let signed = req.headers().contains_key(COOKIE).then(|| req.headers().clone());
-        for mut class in classes {
+        let base = if asset { Class::Static } else { Class::Default };
+        for mut class in [Some(base), class_of(req.method(), &path)].into_iter().flatten() {
             let mut over = hard.rate.hit(class, &peer, limits.rate(class), now);
-            // The session is only looked up once the ordinary allowance is used up.
-            if class == Class::Default && over.is_some() {
-                if let Some(headers) = signed.clone() {
-                    if hard.is_operator(headers).await {
-                        class = Class::Operator;
-                        over = hard.rate.hit(class, &peer, limits.rate(class), now);
-                    }
+            // The session is only looked up (and the headers copied for it) once the ordinary allowance is used up.
+            if class == Class::Default && over.is_some() && req.headers().contains_key(COOKIE) {
+                let headers = req.headers().clone();
+                if hard.is_operator(headers).await {
+                    class = Class::Operator;
+                    over = hard.rate.hit(class, &peer, limits.rate(class), now);
                 }
             }
             if let Some(wait) = over {

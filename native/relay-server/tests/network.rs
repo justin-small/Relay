@@ -239,6 +239,8 @@ async fn the_signal_path_joins_cables_and_a_modules_hops() {
         "channels": [{"within": "hub:", "items": [{"key": "hub:vin0", "kind": "video", "direction": "source", "gear_name": "Camera 1"}]}],
     });
     let s = site_with("trace", Arc::new(Mutex::new(feed)), true).await;
+    // Reading the path writes nothing down: the server's own round does.
+    s.sync.sync_gear().await;
     let admin = s.cookie("pat", "admin").await;
     let points = s.get("/api/admin/network/trace", &admin).await["points"].clone();
     assert!(!points.as_array().unwrap().iter().any(|p| p["name"] == "ETH"), "network connectors are not signal: {points}");

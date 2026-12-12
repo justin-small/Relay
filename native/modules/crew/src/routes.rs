@@ -34,13 +34,10 @@ async fn me(ctx: &Ctx, parts: &Parts) -> Result<Caller, Response> {
     ctx.host.caller(parts).await.ok_or_else(|| detail(401, "Sign in required"))
 }
 
-/// A team or position's current name, from the directory when it knows the ref, else the saved one.
-async fn namer(ctx: &Ctx) -> Box<dyn Fn(&str, &str) -> String + Send + Sync> {
-    match ctx.host.using::<DirectoryCap>(DIRECTORY) {
-        Some(cap) => {
-            cap.0.refresh().await;
-            Box::new(move |reference: &str, saved: &str| cap.0.describe(reference, saved).name)
-        }
+/// A team or position's current name, from the directory (already read, see [`directory`]) when it knows the ref, else the saved one.
+fn namer(dir: Option<std::sync::Arc<DirectoryCap>>) -> Box<store::Namer> {
+    match dir {
+        Some(cap) => Box::new(move |reference: &str, saved: &str| cap.0.describe(reference, saved).name),
         None => Box::new(|_: &str, saved: &str| saved.to_owned()),
     }
 }
@@ -457,7 +454,7 @@ async fn admin_save(State(ctx): State<Ctx>, req: Request) -> Response {
 // -------------------------------------------------------------------------------------------------------------- people
 async fn people_list(ctx: &Ctx) -> Result<Value, Response> {
     let pool = pool(ctx)?;
-    let name = namer(ctx).await;
+    let name = namer(directory(ctx).await);
     let people = store::people_list(&pool, &*name).await.map_err(fail)?;
     Ok(json!({"people": people, "planning_center": ctx.host.using::<PlanLink>(PLAN_LINK).is_some()}))
 }
@@ -484,7 +481,7 @@ async fn people_role(State(ctx): State<Ctx>, Path(user_id): Path<i64>, req: Requ
         Value::String(s) => Some(s.as_str()),
         _ => return detail(400, "A role is one line of text."),
     };
-    let name = namer(&ctx).await;
+    let name = namer(directory(&ctx).await);
     match store::set_role(&pool, user_id, raw, &*name).await {
         Ok(role) => {
             ctx.hub.drop_user(user_id); // their role channel changed: their open chat reconnects and reloads
@@ -740,7 +737,7 @@ async fn join_mark() -> Response {
 
 // ----------------------------------------------------------------------------------------------------------- notifications
 async fn notifications_body(ctx: &Ctx, c: &Call) -> Result<Value, Response> {
-    let name = namer(ctx).await;
+    let name = namer(c.dir.clone());
     let tracks = tracks(ctx);
     Ok(json!({"notifications": notifications::recent(&c.pool, now()).await.map_err(fail)?,
               "targets": notifications::targets(&c.pool, &tracks, &*name).await.map_err(fail)?,
@@ -854,7 +851,7 @@ async fn chat_talkback(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: R
 
 async fn chat_channels(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, false);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     match chat::channels_for(&c.pool, &c.me, &*name).await {
         Ok(channels) => Json(json!({"me": c.me.id, "channels": with_talkback(&ctx, c.me.id, channels).await, "moderator": c.me.can("crew.moderate")})).into_response(),
         Err(e) => fail(e),
@@ -865,7 +862,7 @@ async fn chat_history(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Re
     let c = start!(ctx, req, false);
     let Some(channel) = query_value(&query, "channel") else { return detail(422, "That request is not valid.") };
     let after = query_value(&query, "after").and_then(|a| a.parse::<i64>().ok()).unwrap_or(0).max(0);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     match chat::can_read(&c.pool, &c.me, &json!(channel), &*name).await {
         Ok(true) => {}
         Ok(false) => return detail(403, "You cannot read that channel."),
@@ -879,7 +876,7 @@ async fn chat_history(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Re
 
 async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, true);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     let msg = match chat::post(&c.pool, &ctx.rate, &c.me, &c.body["channel"], &c.body["body"], &*name, now()).await {
         Ok(m) => m,
         Err(e) => return fail(e),
@@ -889,7 +886,7 @@ async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
     // The quiet notifications go in the background: the sender does not wait for the push services.
     let sender = ctx.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     if let Some(sender) = sender {
-        let (host, pool, hub, message, current) = (ctx.host.clone(), c.pool.clone(), ctx.hub.watching(), msg.clone(), namer(&ctx).await);
+        let (host, pool, hub, message, current) = (ctx.host.clone(), c.pool.clone(), ctx.hub.watching(), msg.clone(), namer(c.dir.clone()));
         tokio::spawn(async move {
             if let Err(e) = chat::notify(&pool, &host, &message, &hub, &sender, &*current, now() as u64).await {
                 tracing::warn!("crew: chat notification failed: {}", e.text);
@@ -901,7 +898,7 @@ async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
 
 async fn chat_delete(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: Request) -> Response {
     let c = start!(ctx, req, false);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     let msg = match chat::remove(&c.pool, &c.me, message_id, &*name).await {
         Ok(m) => m,
         Err(e) => return fail(e),
@@ -914,7 +911,7 @@ async fn chat_delete(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: R
 
 async fn chat_push(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, true);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     if let Err(e) = chat::set_push(&c.pool, &c.me, &c.body["channel"], &c.body["on"], &*name).await {
         return fail(e);
     }
@@ -928,7 +925,7 @@ async fn chat_push(State(ctx): State<Ctx>, req: Request) -> Response {
 /// stream (re)connects, so nothing has to be replayed.
 async fn chat_stream(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, false);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     let role_chan = match chat::own_channel(&c.pool, c.me.id, &*name).await {
         Ok(r) => r,
         Err(e) => return fail(e),
@@ -1206,7 +1203,7 @@ async fn crew_page(State(ctx): State<Ctx>, req: Request) -> Response {
     // The role is a label: the page works without it.
     let role = match pool(&ctx) {
         Ok(pool) => {
-            let name = namer(&ctx).await;
+            let name = namer(directory(&ctx).await);
             store::crew_role(&pool, me.id, &*name).await.unwrap_or_default()
         }
         Err(_) => String::new(),
@@ -1370,7 +1367,7 @@ async fn push_unsubscribe(State(ctx): State<Ctx>, req: Request) -> Response {
 async fn crew_today(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, false);
     let tracks = tracks(&ctx);
-    let name = namer(&ctx).await;
+    let name = namer(c.dir.clone());
     let pid = match checklists::external_id(&c.pool, c.me.id).await {
         Ok(p) => p,
         Err(e) => return fail(e),

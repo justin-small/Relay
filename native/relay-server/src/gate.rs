@@ -55,13 +55,16 @@ pub struct GateState {
     pub prefixes: Arc<RwLock<Prefixes>>,
 }
 
-/// `path` is `prefix` or below it.
-pub fn under(path: &str, prefixes: &[String]) -> bool {
-    prefixes.iter().any(|p| path == p || path.starts_with(&format!("{}/", p.trim_end_matches('/'))))
+/// `path` is `prefix` or below it. Runs on every request, so it allocates nothing.
+pub fn under<P: AsRef<str>>(path: &str, prefixes: &[P]) -> bool {
+    prefixes.iter().any(|p| {
+        let p = p.as_ref();
+        path == p || path.strip_prefix(p.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 pub fn is_admin_path(path: &str) -> bool {
-    ADMIN_PREFIXES.iter().any(|p| path == *p || path.starts_with(&format!("{p}/")))
+    under(path, &ADMIN_PREFIXES)
 }
 
 /// The request path as the app sees it: percent-decoded (a malformed escape is left as it is).
@@ -113,10 +116,7 @@ fn set(resp: &mut Response, name: &'static str, value: &str) {
 
 pub async fn gate(State(state): State<GateState>, req: Request, next: Next) -> Response {
     let path = decoded_path(req.uri().path());
-    let refused = {
-        let prefixes = state.prefixes.read().map_or_default(|p| p.clone());
-        refuses(&state.kind, &prefixes, &path)
-    };
+    let refused = refuses(&state.kind, &state.prefixes.read().unwrap_or_else(std::sync::PoisonError::into_inner), &path);
     if refused {
         return not_found();
     }

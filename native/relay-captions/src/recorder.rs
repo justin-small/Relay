@@ -276,22 +276,28 @@ impl Library {
             if !d.is_dir() || !is_run_id(&name) {
                 continue;
             }
-            let Some(mut meta) = read_meta(&d, &name) else { continue };
-            if let Some((_, count)) = self.live.as_ref().filter(|(id, _)| *id == name) {
-                // The open run's meta.json still says lines: 0, as it is stamped at stop: report what has been written so far.
-                meta.insert("lines".into(), json!(count));
-                meta.insert("recording".into(), json!(true));
-                meta.insert("interrupted".into(), json!(false));
-            }
-            out.push(Value::Object(meta));
+            out.extend(self.listed(&d, &name));
         }
         let started = |m: &Value| m.get("started").and_then(Value::as_f64).unwrap_or(0.0);
         out.sort_by(|a, b| started(b).total_cmp(&started(a)));
         out
     }
 
+    /// One run as [`Self::list_runs`] lists it, reading only its own directory.
     pub fn list_run(&self, run_id: &str) -> Option<Value> {
-        self.list_runs().into_iter().find(|m| m.get("run_id").and_then(Value::as_str) == Some(run_id))
+        settle(self.queue.as_ref());
+        self.listed(&self.run_dir(run_id)?, run_id)
+    }
+
+    fn listed(&self, dir: &Path, name: &str) -> Option<Value> {
+        let mut meta = read_meta(dir, name)?;
+        if let Some((_, count)) = self.live.as_ref().filter(|(id, _)| id == name) {
+            // The open run's meta.json still says lines: 0, as it is stamped at stop: report what has been written so far.
+            meta.insert("lines".into(), json!(count));
+            meta.insert("recording".into(), json!(true));
+            meta.insert("interrupted".into(), json!(false));
+        }
+        Some(Value::Object(meta))
     }
 
     /// Delete a finished run. The run being written is refused.

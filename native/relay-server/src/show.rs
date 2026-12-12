@@ -194,15 +194,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Se
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
-    let Ok(places) = screens.places().await else { return };
-    let mut map = HashMap::new();
-    for p in places {
-        if let Some(id) = p["id"].as_i64() {
-            if let Ok(found) = screens.in_place(id).await {
-                map.insert(id, found);
-            }
-        }
-    }
+    let Ok(map) = screens.by_place().await else { return };
     *lock(&link.places) = map;
 }
 
