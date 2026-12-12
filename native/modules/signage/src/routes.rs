@@ -375,6 +375,8 @@ async fn player_page(State(c): State<Ctx>, Path(slug): Path<String>) -> Response
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    // A screen shows web pages: tell core's content policy this page frames other addresses.
+    h.insert("x-relay-frames", HeaderValue::from_static("any"));
     r
 }
 

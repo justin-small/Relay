@@ -1,0 +1,4 @@
+/* The bare camera page: the picture fills whatever holds it, on the dark background (tokens.css). */
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:var(--font)}
+video{display:block;width:100%;height:100%;object-fit:contain}
+p{position:fixed;left:0;right:0;bottom:0;margin:0;padding:.5em;text-align:center}

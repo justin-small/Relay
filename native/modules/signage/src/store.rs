@@ -1068,6 +1068,10 @@ fn clean_target(out: &Value) -> Option<Value> {
                 res[key] = json!(v);
             }
         }
+        // Another of Relay's own ports, for a page served there (`url` is then a path on it).
+        if let Some(port) = out["port"].as_u64().filter(|p| (1024..=65535).contains(p) && url.starts_with('/') && !url.starts_with("//")) {
+            res["port"] = json!(port);
+        }
         if out["post_message"].is_object() {
             res["post_message"] = out["post_message"].clone();
         }

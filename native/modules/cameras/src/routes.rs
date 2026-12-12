@@ -19,7 +19,7 @@ use crate::feed::{Feed, State as FeedState};
 use crate::onvif;
 use crate::service::Service;
 use crate::settings::{self, MAX_CAMERAS};
-use crate::KEY;
+use crate::{share, KEY};
 
 type Ctx = Arc<Service>;
 
@@ -65,9 +65,13 @@ fn upsert(c: &Ctx, id: Option<&str>, payload: &Value) -> Result<String, Response
         return Err(detail(StatusCode::BAD_REQUEST, "The camera list is full."));
     }
     let id = id.map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), str::to_owned);
-    let camera = settings::camera(&json!({"id": id, "name": payload["name"], "url": payload["url"], "username": payload["username"]}))
+    let tally = match payload.get("tally") {
+        Some(t) => t.clone(),
+        None => at.and_then(|i| cameras.get(i)).map_or(Value::Null, |old| old["tally"].clone()),
+    };
+    let camera = settings::camera(&json!({"id": id, "name": payload["name"], "url": payload["url"], "username": payload["username"], "tally": tally}))
         .ok_or_else(|| detail(StatusCode::BAD_REQUEST, BAD_URL))?;
-    let entry = json!({"id": camera.id, "name": camera.name, "url": camera.url, "username": camera.username});
+    let entry = settings::entry(&camera);
     match at.and_then(|i| cameras.get_mut(i)) {
         Some(old) => *old = entry,
         None => cameras.push(entry),
@@ -173,9 +177,58 @@ async fn add_onvif(State(c): State<Ctx>, req: Request) -> Response {
     }
 }
 
-/// The camera as `video/mp4`: the init segment, then pictures from a keyframe on. `x-codec` is what the browser's player needs.
 async fn stream(State(c): State<Ctx>, Path(id): Path<String>) -> Response {
-    let Some(feed) = c.feed(&id) else {
+    picture(&c, &id).await
+}
+
+/// Turn a camera's share link on (a new one each time) or off. Either way the old link and its viewers end.
+async fn set_share(c: &Ctx, id: &str, on: bool) -> Result<(), Response> {
+    let mut saved = c.saved();
+    if !settings::cameras(&saved).iter().any(|x| x.id == id) {
+        return Err(detail(StatusCode::NOT_FOUND, "That camera is not on the list."));
+    }
+    if !saved["shares"].is_object() {
+        saved["shares"] = json!({});
+    }
+    saved["shares"][id] = if on { json!(uuid::Uuid::new_v4().simple().to_string()) } else { Value::Null };
+    save(c, &saved)?;
+    c.drop_feeds(Some(id));
+    Ok(())
+}
+
+/// The share links that are on, by camera id: for those who may manage cameras only.
+async fn shares(State(c): State<Ctx>) -> Response {
+    let saved = c.saved();
+    let links: serde_json::Map<String, serde_json::Value> =
+        settings::cameras(&saved).into_iter().filter_map(|x| Some((x.id.clone(), json!(format!("{}/{}", share::PREFIX, settings::share(&saved, &x.id)?))))).collect();
+    Json(json!({"links": links})).into_response()
+}
+
+async fn share_on(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    match set_share(&c, &id, true).await {
+        Ok(()) => {
+            c.host.note(&parts, "cameras.share", "Turned on a camera's share link", &id, None).await;
+            Json(c.snapshot()).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+async fn share_off(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    match set_share(&c, &id, false).await {
+        Ok(()) => {
+            c.host.note(&parts, "cameras.unshare", "Turned off a camera's share link", &id, None).await;
+            Json(c.snapshot()).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+/// The camera as `video/mp4`: the init segment, then pictures from a keyframe on. `x-codec` is what the browser's player needs.
+pub(crate) async fn picture(c: &Ctx, id: &str) -> Response {
+    let Some(feed) = c.feed(id) else {
         return detail(StatusCode::SERVICE_UNAVAILABLE, "That camera is not on the list, or too many cameras are being watched.");
     };
     // Subscribed before waiting, so the feed counts this browser and no keyframe is missed.
@@ -240,6 +293,8 @@ pub fn router(c: Ctx) -> Router {
     Router::new()
         .route("/api/admin/cameras", view(get(state)).merge(manage(post(add))))
         .route("/api/admin/cameras/{id}", manage(put(change)).merge(manage(delete(remove))))
+        .route("/api/admin/cameras/{id}/share", manage(put(share_on)).merge(manage(delete(share_off))))
+        .route("/api/admin/cameras/shares", manage(get(shares)))
         .route("/api/admin/cameras/discover", manage(post(discover)))
         .route("/api/admin/cameras/onvif", manage(post(add_onvif)))
         .route("/cameras/stream/{id}", view(get(stream)))

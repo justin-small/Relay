@@ -91,10 +91,16 @@ impl Service {
                     Some(State::Playing(i)) => ("playing", format!("{}x{} H.264", i.width, i.height)),
                     Some(State::Failed(why)) => ("failed", why.to_owned()),
                 };
-                json!({"id": c.id, "name": c.name, "url": c.url, "username": c.username,
-                    "has_password": !settings::password(&saved, &c.id).is_empty(), "state": state, "detail": detail})
+                let mut out = settings::entry(&c);
+                out["has_password"] = json!(!settings::password(&saved, &c.id).is_empty());
+                // Whether it has a link, never the link itself: everyone who may view the cameras reads this.
+                out["shared"] = json!(settings::share(&saved, &c.id).is_some());
+                out["state"] = json!(state);
+                out["detail"] = json!(detail);
+                out
             })
             .collect();
-        json!({"cameras": cameras, "problem": self.host.net().problem(crate::forward::TRAFFIC)})
+        let share_port = saved["share_port"].as_i64().unwrap_or_else(|| i64::from(settings::SHARE_PORT));
+        json!({"cameras": cameras, "share_port": share_port, "problem": self.host.net().problem(crate::forward::TRAFFIC)})
     }
 }

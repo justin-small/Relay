@@ -127,7 +127,7 @@ async fn fake_camera() -> Camera {
             tokio::spawn(serve(socket));
         }
     });
-    Camera { id: "c1".to_owned(), name: "Door".to_owned(), url: format!("rtsp://127.0.0.1:{port}/stream"), username: String::new() }
+    Camera { id: "c1".to_owned(), name: "Door".to_owned(), url: format!("rtsp://127.0.0.1:{port}/stream"), username: String::new(), tally: 0 }
 }
 
 #[tokio::test]
@@ -167,7 +167,7 @@ async fn a_cameras_pictures_arrive_as_fragmented_mp4() {
 #[tokio::test]
 async fn a_camera_that_is_not_there_says_so_without_detail() {
     let port = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind").local_addr().expect("addr").port();
-    let camera = Camera { id: "c1".to_owned(), name: "Door".to_owned(), url: format!("rtsp://127.0.0.1:{port}/x"), username: String::new() };
+    let camera = Camera { id: "c1".to_owned(), name: "Door".to_owned(), url: format!("rtsp://127.0.0.1:{port}/x"), username: String::new(), tally: 0 };
     let feed = Feed::start(Net::unrouted(), camera, String::new());
     let mut state = feed.state.subscribe();
     let state = tokio::time::timeout(Duration::from_secs(5), state.wait_for(|s| !matches!(s, State::Connecting))).await.expect("in time").expect("alive").clone();

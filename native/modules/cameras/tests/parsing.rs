@@ -17,7 +17,21 @@ fn only_plain_rtsp_addresses_are_kept() {
 fn passwords_go_only_with_cameras_that_exist() {
     let cleaned = clean(&json!({"cameras": [{"id": "a", "url": "rtsp://cam/1"}, {"id": "b", "url": "nope"}], "passwords": {"a": "p", "b": "q", "gone": "r"}}));
     assert_eq!(cleaned["passwords"], json!({"a": "p"}));
-    assert_eq!(cleaned["cameras"], json!([{"id": "a", "name": "cam", "url": "rtsp://cam/1", "username": ""}]));
+    assert_eq!(cleaned["cameras"], json!([{"id": "a", "name": "cam", "url": "rtsp://cam/1", "username": "", "tally": 0}]));
+}
+
+/// Found by the property above: an address that only grows too long once percent-encoded was kept once and dropped on the next load.
+#[test]
+fn an_address_too_long_once_encoded_is_refused() {
+    let url = format!("rtsp://h/{}", "\u{800}".repeat(150));
+    assert_eq!(clean(&json!({"cameras": [{"id": "a", "url": url}]}))["cameras"], json!([]));
+}
+
+#[test]
+fn share_links_are_kept_only_for_real_cameras_with_whole_tokens() {
+    let good = "0123456789abcdef0123456789abcdef";
+    let cleaned = clean(&json!({"cameras": [{"id": "a", "url": "rtsp://cam/1"}, {"id": "b", "url": "rtsp://cam/2"}], "shares": {"a": good, "b": "short", "gone": good}, "share_port": 80}));
+    assert_eq!((cleaned["shares"].clone(), cleaned["share_port"].clone()), (json!({"a": good}), json!(8096)));
 }
 
 #[test]
