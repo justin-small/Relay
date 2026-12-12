@@ -34,6 +34,41 @@ async fn linked(port: u16) -> serial::Link {
     link
 }
 
+/// A reply's end is found when it arrives in two pieces, though only what is new is searched.
+#[tokio::test]
+async fn a_terminator_split_between_two_reads_is_found() {
+    let (l, port) = listener().await;
+    let (go, mut wait) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        let (mut sock, _) = l.accept().await.unwrap();
+        let mut buf = [0u8; 64];
+        let _ = sock.read(&mut buf).await.unwrap();
+        for piece in [b"POWER=ON\r".as_slice(), b"\nINPUT=1\r\n"] {
+            sock.write_all(piece).await.unwrap();
+            wait.recv().await;
+        }
+    });
+    let link = linked(port).await;
+    let arrived = async {
+        tokio::time::timeout(SOON, async {
+            while link.state().bytes_in < 9 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // Let the waiting read search the first piece before the second is sent.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        go.send(()).unwrap();
+    };
+    let (reply, ()) = tokio::join!(link.request(b"PWR?\r", &[b"\r\n"], SOON, serial::BUFFER_MAX), arrived);
+    assert_eq!(reply.unwrap(), b"POWER=ON\r\n");
+    assert_eq!(link.read_until(&[b"\r\n"], SOON, 64).await.unwrap(), b"INPUT=1\r\n", "what followed is the next reply");
+    link.close().await;
+}
+
 #[tokio::test]
 async fn a_serial_link_asks_reads_and_comes_back_after_the_server_goes() {
     let (l, port) = listener().await;

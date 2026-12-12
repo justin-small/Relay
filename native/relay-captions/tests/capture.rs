@@ -38,6 +38,29 @@ fn a_tone_survives_the_resampler_and_a_tone_above_the_new_nyquist_does_not() {
     assert!(rms(&out[2000..22000]) < 0.01, "20 kHz would alias into the band: {}", rms(&out[2000..22000]));
 }
 
+/// The filter is read from a table: every output sample must still be the tone at that moment, between table rows too.
+#[test]
+fn each_resampled_sample_is_the_tone_at_its_own_time() {
+    for from in [44100, 48000, 96000] {
+        for hz in [440.0, 3000.0] {
+            let mut r = Resampler::new(from, 24000);
+            let out: Vec<f32> = tone(from, hz, 0.5, 9600, 0).chunks(480).flat_map(|b| r.process(b)).collect();
+            let want = tone(24000, hz, 0.5, out.len(), 0);
+            let worst = out.iter().zip(&want).skip(100).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(worst < 0.002, "{hz} Hz from {from}: {worst}");
+        }
+    }
+}
+
+#[test]
+fn how_the_input_is_cut_into_blocks_does_not_change_the_output() {
+    let input = tone(44100, 1000.0, 0.5, 4410, 0);
+    let whole = Resampler::new(44100, 24000).process(&input);
+    let mut r = Resampler::new(44100, 24000);
+    let pieces: Vec<f32> = input.chunks(97).flat_map(|b| r.process(b)).collect();
+    assert_eq!(whole, pieces);
+}
+
 #[test]
 fn another_rate_comes_out_at_24k() {
     let mut r = Resampler::new(44100, 24000);
