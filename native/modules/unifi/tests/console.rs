@@ -65,8 +65,14 @@ async fn the_client_list_comes_from_v2_then_stat_sta_then_the_integration_api() 
 
     *c.state.v2.lock().unwrap() = false;
     assert_eq!((ctl.clients().await.unwrap().len(), ctl.api.as_str()), (3, "legacy"), "stat/sta when v2 does not answer");
+    let asked = c.seen().len();
+    ctl.clients().await.unwrap();
+    assert!(c.seen()[asked..].iter().all(|(_, p)| !p.contains("/v2/")), "the API that answered is asked first: v2 is not probed again");
     *c.state.legacy.lock().unwrap() = false;
     assert_eq!((ctl.clients().await.unwrap().len(), ctl.api.as_str()), (3, "integration"), "the integration API last");
+    let asked = c.seen().len();
+    ctl.clients().await.unwrap();
+    assert!(c.seen()[asked..].iter().all(|(_, p)| !p.contains("/v2/") && !p.contains("stat/sta")), "nor are the two that did not answer");
 
     assert!(c.seen().iter().all(|(m, p)| m == "GET" || READ_POSTS.iter().any(|k| p.contains(k))), "only GETs and read queries were sent");
 }

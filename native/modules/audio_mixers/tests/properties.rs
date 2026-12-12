@@ -1,15 +1,45 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! Properties that hold for any input: the codecs invert each other, the fader law is monotone, parsers never panic, and what the settings are cleaned into.
 
 use quickcheck::{quickcheck, TestResult};
 use relay_module_audio_mixers::ah::{self, MidiParser, Sq};
 use relay_module_audio_mixers::board::strip_list;
-use relay_module_audio_mixers::models::{clamp_db, clean_name, db_to_pos, has_strip, model, parse_strip, pos_to_db, MODELS, OFF_DB};
+use relay_module_audio_mixers::models::{clamp_db, clean_name, db_to_pos, has_strip, model, parse_strip, pos_to_db, round_to, MODELS, OFF_DB};
 use relay_module_audio_mixers::osc::{self, Arg};
 use relay_module_audio_mixers::settings::clean_settings;
 use relay_module_audio_mixers::{behringer as bh, showfile, yamaha};
 use serde_json::json;
 
+/// What the text of the double says, which is what `round_to` must answer however it gets there.
+fn by_text(x: f64, places: usize) -> f64 {
+    format!("{x:.places$}").parse().unwrap()
+}
+
+#[test]
+fn rounding_at_and_beside_half_way_matches_the_text() {
+    for places in 0..=4 {
+        let scale = 10f64.powi(i32::try_from(places).unwrap());
+        for n in -2000i32..2000 {
+            let half = (f64::from(n) + 0.5) / scale;
+            for x in [half, half.next_up(), half.next_down(), f64::from(n) / scale] {
+                assert_eq!(round_to(x, places).to_bits(), by_text(x, places).to_bits(), "{x:?} to {places}");
+            }
+        }
+    }
+}
+
 quickcheck! {
+    /// Rounding by arithmetic answers what rounding by way of the text did.
+    fn rounding_matches_the_text(x: f64, places: u8) -> TestResult {
+        if !x.is_finite() {
+            return TestResult::discard();
+        }
+        let places = usize::from(places % 7);
+        // Both as drawn and brought into the range the desks' levels live in.
+        let near = x % 1000.0;
+        TestResult::from_bool([x, near].into_iter().all(|x| round_to(x, places).to_bits() == by_text(x, places).to_bits()))
+    }
+
     /// The Allen & Heath fader law, up and back, never moves a level by more than one step (at or below -54 dB the fader is off).
     fn ah_levels_round_trip(db: f64) -> TestResult {
         if !db.is_finite() || !(-53.0..=10.0).contains(&db) {

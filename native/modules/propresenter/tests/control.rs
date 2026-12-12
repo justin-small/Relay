@@ -139,6 +139,12 @@ async fn steps_slides_clears_the_grid_and_thumbnails() {
     assert_eq!(r.fake.lock().thumb_calls, 3, "a new change marker fetches again");
     assert!(r.fake.lock().requests.iter().any(|q| q.1.starts_with("/v1/presentation/P-Grea/thumbnail/2?quality=320")), "ProPresenter's own thumbnail path is Relay's to ask");
     assert!(matches!(r.fetch(&format!("{B}/thumbnail/..%2Fx/0")).await.0.as_u16(), 400 | 404), "a bad thumbnail id is refused");
+    r.fake.lock().thumb_calls = 0;
+    let url = format!("{B}/thumbnail/P-Grea/4?v={rev}");
+    let (a, b, c) = tokio::join!(r.fetch(&url), r.fetch(&url), r.fetch(&url));
+    assert_eq!((a.0, b.0, c.0), (StatusCode::OK, StatusCode::OK, StatusCode::OK));
+    assert_eq!((&a.2, &a.2), (&b.2, &c.2), "each is given the picture");
+    assert_eq!(r.fake.lock().thumb_calls, 1, "screens that ask at once cost ProPresenter one fetch");
     r.module.stop().await;
 }
 

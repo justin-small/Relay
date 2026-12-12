@@ -46,6 +46,8 @@ impl CheckinsReads for FakePc {
     fn get(&self, path: String, params: Vec<(String, String)>) -> BoxFuture<'_, Result<Value, Failure>> {
         Box::pin(async move {
             self.asked.lock().unwrap().push((path.clone(), params.clone()));
+            // As a real read does, let others run before the answer is in.
+            tokio::task::yield_now().await;
             if let Some(f) = *self.fail.lock().unwrap() {
                 return Err(f);
             }
@@ -281,6 +283,17 @@ async fn the_check_ins_reads() {
         *pc.fail.lock().unwrap() = Some(f);
         assert_eq!(checkins::locations(&pc).await, Err(Unavailable(said)), "{f:?} is a fixed sentence");
     }
+}
+
+#[tokio::test]
+async fn phones_that_ask_for_a_room_at_once_cost_one_read() {
+    let pc = FakePc::default();
+    pc.kids.lock().unwrap().insert("301".into(), vec![("1", "Emma", "Stone", "x7k", Value::Null)]);
+    let cache = checkins::Cache::new(std::time::Duration::from_secs(60));
+    let (a, b, c) = tokio::join!(cache.kids(&pc, "301", 0), cache.kids(&pc, "301", 0), cache.kids(&pc, "301", 0));
+    assert_eq!(a.as_ref().map(Vec::len), Ok(1));
+    assert_eq!((&a, &a), (&b, &c), "all three are given it");
+    assert_eq!(pc.asked.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
