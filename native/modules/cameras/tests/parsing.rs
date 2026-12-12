@@ -17,7 +17,8 @@ fn only_plain_rtsp_addresses_are_kept() {
 fn passwords_go_only_with_cameras_that_exist() {
     let cleaned = clean(&json!({"cameras": [{"id": "a", "url": "rtsp://cam/1"}, {"id": "b", "url": "nope"}], "passwords": {"a": "p", "b": "q", "gone": "r"}}));
     assert_eq!(cleaned["passwords"], json!({"a": "p"}));
-    assert_eq!(cleaned["cameras"], json!([{"id": "a", "name": "cam", "url": "rtsp://cam/1", "username": "", "tally": 0}]));
+    assert_eq!(cleaned["cameras"], json!([{"id": "a", "name": "cam", "url": "rtsp://cam/1", "username": "", "tally": 0,
+        "ptz": "", "ptz_address": "", "interlock": "block", "presets": []}]));
 }
 
 /// Found by the property above: an address that only grows too long once percent-encoded was kept once and dropped on the next load.
