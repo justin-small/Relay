@@ -1,7 +1,7 @@
 //! ONVIF, only as far as finding cameras and asking each for its RTSP address (WS-Discovery, `GetProfiles`, `GetStreamUri`).
 
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::Method;
@@ -63,13 +63,21 @@ pub fn xaddrs(xml: &str) -> Vec<String> {
 
 /// Ask the camera network who speaks ONVIF. The addresses found, at most [`MAX_FOUND`].
 pub async fn discover(net: &Net) -> Result<Vec<String>, &'static str> {
+    discover_at(net, GROUP.into()).await
+}
+
+/// [`discover`], asking `target` rather than the multicast group: a test's fake on this computer.
+///
+/// # Errors
+/// A fixed sentence.
+pub async fn discover_at(net: &Net, target: SocketAddr) -> Result<Vec<String>, &'static str> {
     const FAILED: &str = "The camera network could not be searched.";
     let socket = net.udp(TRAFFIC, &UdpOptions::default()).map_err(|_| FAILED)?;
     let probe = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:{}</w:MessageID><w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>"#,
         uuid::Uuid::new_v4()
     );
-    socket.send_to(probe.as_bytes(), GROUP).await.map_err(|_| FAILED)?;
+    socket.send_to(probe.as_bytes(), target).await.map_err(|_| FAILED)?;
     let mut found = BTreeSet::new();
     let mut buffer = vec![0u8; 64 << 10];
     let deadline = tokio::time::Instant::now() + LISTEN;

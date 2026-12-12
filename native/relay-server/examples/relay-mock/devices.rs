@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::device::{toggle, Action, Device, Ports};
 use crate::link::Link;
-use crate::{atem_fake as bm, dante_fake as dante, mixer_fake as mixers, obs_fake as obs, propresenter_fake as pp, reaper_fake as reaper, unifi_fake as unifi};
+use crate::{atem_fake as bm, camera_fake as camera, dante_fake as dante,mixer_fake as mixers, obs_fake as obs, propresenter_fake as pp, reaper_fake as reaper, unifi_fake as unifi};
 use mixers::Arg;
 
 const OBS_PASSWORD: &str = "relaymock";
@@ -345,4 +345,26 @@ pub async fn dante(ports: Ports) -> Result<Vec<Device>, String> {
             }
             Ok(())
         })])
+}
+
+pub async fn cameras(ports: Ports) -> Result<Vec<Device>, String> {
+    let failed = |e: std::io::Error| e.to_string();
+    let video = Link::tcp(ports.at(80), camera::rtsp_camera(0).await.map_err(failed)?).await?;
+    let stream = format!("rtsp://127.0.0.1:{}/stream", video.port);
+    let (service, moved) = camera::onvif_camera(0, stream.clone(), None).await.map_err(failed)?;
+    let inner = service.split(['/', ':']).nth(4).and_then(|p| p.parse().ok()).ok_or("the fake ONVIF camera has no port")?;
+    let onvif = Link::tcp(ports.at(81), inner).await?;
+    let (inner, told) = camera::visca_camera(0).await.map_err(failed)?;
+    let visca = Link::udp(ports.at(82), inner).await?;
+    Ok(vec![
+        Device::new("camera_rtsp", "RTSP camera", "Cameras").setup(&[("Address", &stream)]).link(video),
+        Device::new("camera_onvif", "ONVIF PTZ camera", "Cameras")
+            .setup(&[("ONVIF address", &format!("http://127.0.0.1:{}/onvif/device_service", onvif.port))])
+            .link(onvif)
+            .state(move || json!({"commands from Relay": camera::heard(&moved)})),
+        Device::new("camera_visca", "VISCA PTZ camera", "Cameras")
+            .setup(&[("PTZ", "VISCA over IP"), ("PTZ address", &format!("127.0.0.1:{}", visca.port))])
+            .link(visca)
+            .state(move || json!({"commands from Relay": camera::heard(&told)})),
+    ])
 }

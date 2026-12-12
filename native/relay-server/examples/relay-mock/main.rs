@@ -13,6 +13,8 @@
 // The same fakes the modules' tests drive, so there is one copy of each protocol.
 #[path = "../../../modules/blackmagic/tests/fake/mod.rs"]
 mod atem_fake;
+#[path = "../../../modules/cameras/tests/fake/mod.rs"]
+mod camera_fake;
 #[path = "../../../modules/dante/tests/fake/mod.rs"]
 mod dante_fake;
 #[path = "../../../modules/audio_mixers/tests/common/fakes.rs"]
@@ -89,6 +91,7 @@ async fn start(o: &Options) -> (Vec<Device>, Vec<String>) {
     add("Webhook", others::webhook(ports).await);
     add("Planning Center", others::planning_center(ports).await);
     add("YouTube", others::youtube(ports).await);
+    add("Cameras", devices::cameras(ports).await);
     (all, problems)
 }
 
