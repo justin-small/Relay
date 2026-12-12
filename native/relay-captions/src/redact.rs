@@ -123,6 +123,8 @@ pub struct Redactor {
     max_words: usize,
     buf: Vec<char>,
     prev: Option<char>,
+    /// The text on screen ends inside a word, so the next fragment may carry it on.
+    in_word: bool,
 }
 
 impl Redactor {
@@ -165,8 +167,7 @@ impl Redactor {
             return String::new();
         }
         let prev = self.prev;
-        let prev_word = prev.is_some_and(|c| c.is_alphanumeric() || is_apostrophe(c));
-        let cleaned = self.remove(&emit, !prev_word);
+        let cleaned = self.remove(&emit, !self.in_word);
         let mut cleaned = tidy(&cleaned, prev);
         if prev.is_none_or(|c| SENTENCE_END.contains(c) || c.is_whitespace()) {
             cleaned = recase(&emit, &cleaned);
@@ -176,6 +177,11 @@ impl Redactor {
             cleaned.truncate(kept);
         }
         if let Some(&c) = cleaned.last() {
+            // An apostrophe carries a word on only after a letter or digit ("don'"); any other one is an opening quote.
+            // Both what was said and what is shown need that letter: `tidy` closes the space in "said ’", and a removal takes the
+            // word out from in front of "damn'".
+            let after_word = |text: &[char]| text.iter().rev().nth(1).copied().or(prev).is_some_and(char::is_alphanumeric);
+            self.in_word = c.is_alphanumeric() || (is_apostrophe(c) && after_word(&emit) && after_word(&cleaned));
             self.prev = Some(c);
         }
         cleaned.into_iter().collect()
@@ -325,6 +331,7 @@ impl Redact for Redactor {
     fn reset(&mut self) {
         self.buf.clear();
         self.prev = None;
+        self.in_word = false;
     }
 
     fn set_terms(&mut self, terms: &[String]) {

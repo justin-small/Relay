@@ -132,6 +132,37 @@ fn terms_are_deduped_and_capped() {
 }
 
 #[test]
+fn a_banned_word_that_opens_a_fragment_after_a_quote_mark_is_removed() {
+    let terms = ["damn".to_owned()];
+    for quote in ["'", "\u{2019}"] {
+        // The quote with the text before it, alone, and on its own after text already shown.
+        for head in [vec![format!("He said {quote}")], vec![quote.to_owned()], vec!["He said ".to_owned(), quote.to_owned()]] {
+            let mut r = Redactor::new(&terms);
+            let mut shown: String = head.iter().map(|p| r.feed(p)).collect();
+            shown.push_str(&[r.feed("damn"), r.feed(" it"), r.flush()].concat());
+            assert!(!shown.contains("damn"), "{head:?} then the word showed {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn an_apostrophe_left_by_a_removed_word_does_not_carry_one_on() {
+    let mut r = Redactor::new(&["damn".to_owned()]);
+    let shown = [r.feed("damn'"), r.feed("damn"), r.flush()].concat();
+    assert!(!shown.contains("damn"), "{shown:?}");
+}
+
+#[test]
+fn an_apostrophe_inside_a_word_still_carries_it_on() {
+    for pieces in [&["don'", "t go"][..], &["don", "'", "t go"], &["don\u{2019}", "t go"]] {
+        let mut r = Redactor::new(&["t".to_owned()]);
+        let mut shown: String = pieces.iter().map(|p| r.feed(p)).collect();
+        shown.push_str(&r.flush());
+        assert_eq!(shown, pieces.concat());
+    }
+}
+
+#[test]
 fn the_blocklist_file_round_trips_and_keeps_comments() {
     let dir = std::env::temp_dir().join(format!("relay-captions-redact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
