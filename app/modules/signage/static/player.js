@@ -170,7 +170,7 @@
         f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
         f.onload = function () { done(f); };
         // `port`: a page Relay serves on another of its own ports, on the host this screen was opened from.
-        f.src = item.port ? 'http://' + location.hostname + ':' + item.port + item.url : self.url(self.sound && item.url_sound ? item.url_sound : item.url);
+        f.src = item.port ? location.protocol + '//' + location.hostname + ':' + item.port + item.url : self.url(self.sound && item.url_sound ? item.url_sound : item.url);
         if (host) host.appendChild(f);   // a frame only loads once it is in the page; the hidden layer lets it
         setTimeout(function () { done(f); }, 8000);   // a page that never says it loaded still gets shown
       };
