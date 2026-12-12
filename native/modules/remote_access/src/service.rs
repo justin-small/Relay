@@ -117,36 +117,51 @@ impl Service {
 
     /// At start (and after enrolling): check in, then run the tunnel with the token the cloud holds.
     pub async fn begin(&self) {
-        {
-            let _guard = self.lock.lock().await;
-            let s = self.settings();
-            if !enrolled(&s) {
-                self.tunnel.stop().await;
-                return;
-            }
-            let mut token = text(&s, "tunnel_token");
-            match self.cloud.check_in(&text(&s, "cloud_url"), &text(&s, "secret"), self.host.viewer_port(), &version()).await {
-                Err(e) => {
-                    self.set_error(e.kind);
-                    tracing::warn!("Remote access: check-in failed ({})", e.kind);
-                    if e.kind == "unauthorised" {
-                        // Released from the cloud side: the token no longer works, so don't keep trying it.
-                        self.tunnel.stop().await;
-                        return;
-                    }
-                    // The cloud being unreachable doesn't stop the tunnel: cloudflared talks to Cloudflare, not to us.
-                }
-                Ok(got) => {
-                    self.set_error("");
-                    if got.tunnel_token != token || got.hostname != text(&s, "hostname") {
-                        self.save(&json!({ "tunnel_token": got.tunnel_token, "hostname": got.hostname }));
-                        token = got.tunnel_token;
-                    }
-                }
-            }
-            self.tunnel.start(&token);
+        // The cloud being unreachable doesn't stop the tunnel: cloudflared talks to Cloudflare, not to us.
+        if self.check_in(true).await {
+            self.ensure_heartbeat();
         }
-        self.ensure_heartbeat();
+    }
+
+    /// Check in and bring the tunnel in line with the answer; with `keep_running`, start it even when the cloud did not answer.
+    /// `false` when there is no address to keep. `lock` is not held while the cloud is waited for.
+    async fn check_in(&self, keep_running: bool) -> bool {
+        let asked = self.settings();
+        let answer = if enrolled(&asked) {
+            Some(self.cloud.check_in(&text(&asked, "cloud_url"), &text(&asked, "secret"), self.host.viewer_port(), &version()).await)
+        } else {
+            None
+        };
+        let _guard = self.lock.lock().await;
+        let s = self.settings();
+        if !enrolled(&s) {
+            self.tunnel.stop().await;
+            return false;
+        }
+        // Released and enrolled afresh while the cloud was answering: that enrollment checks in for itself.
+        let Some(answer) = answer.filter(|_| text(&s, "secret") == text(&asked, "secret")) else { return false };
+        match answer {
+            Err(e) => {
+                self.set_error(e.kind);
+                tracing::warn!("Remote access: check-in failed ({})", e.kind);
+                if e.kind == "unauthorised" {
+                    // Released from the cloud side: the token no longer works, so don't keep trying it.
+                    self.tunnel.stop().await;
+                    return false;
+                }
+                if keep_running {
+                    self.tunnel.start(&text(&s, "tunnel_token"));
+                }
+            }
+            Ok(got) => {
+                self.set_error("");
+                if got.tunnel_token != text(&s, "tunnel_token") || got.hostname != text(&s, "hostname") {
+                    self.save(&json!({ "tunnel_token": got.tunnel_token, "hostname": got.hostname }));
+                }
+                self.tunnel.start(&got.tunnel_token);
+            }
+        }
+        true
     }
 
     fn ensure_heartbeat(&self) {
@@ -158,34 +173,9 @@ impl Service {
         *beat = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(me.every).await;
-                me.check_in_once().await;
+                me.check_in(false).await;
             }
         }));
-    }
-
-    /// The heartbeat's check-in: the same as `begin` without starting another heartbeat.
-    async fn check_in_once(&self) {
-        let _guard = self.lock.lock().await;
-        let s = self.settings();
-        if !enrolled(&s) {
-            return;
-        }
-        match self.cloud.check_in(&text(&s, "cloud_url"), &text(&s, "secret"), self.host.viewer_port(), &version()).await {
-            Ok(got) => {
-                self.set_error("");
-                if got.tunnel_token != text(&s, "tunnel_token") || got.hostname != text(&s, "hostname") {
-                    self.save(&json!({ "tunnel_token": got.tunnel_token, "hostname": got.hostname }));
-                }
-                self.tunnel.start(&got.tunnel_token);
-            }
-            Err(e) => {
-                self.set_error(e.kind);
-                tracing::warn!("Remote access: check-in failed ({})", e.kind);
-                if e.kind == "unauthorised" {
-                    self.tunnel.stop().await;
-                }
-            }
-        }
     }
 
     pub async fn restart_tunnel(&self) {

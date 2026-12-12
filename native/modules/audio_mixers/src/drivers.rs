@@ -1012,13 +1012,11 @@ impl Family for X32 {
         if address == bh::X32_METERS {
             if let Some(vals) = a0.and_then(Arg::blob).and_then(bh::x32_meters) {
                 let keys: Vec<String> = m.read().strips.iter().map(|s| s.key.clone()).collect();
-                for key in keys {
-                    if let Some((kind, n)) = parse_strip(&key) {
-                        if let Some(i) = bh::x32_meter_index(kind, n).filter(|i| *i < vals.len()) {
-                            m.set_meter(&key, Some(vals[i].unwrap_or(-90.0)));
-                        }
-                    }
-                }
+                m.set_meters(keys.iter().filter_map(|key| {
+                    let (kind, n) = parse_strip(key)?;
+                    let level = vals.get(bh::x32_meter_index(kind, n)?)?;
+                    Some((key.as_str(), Some(level.unwrap_or(-90.0))))
+                }));
                 m.meters_read();
             }
             return;

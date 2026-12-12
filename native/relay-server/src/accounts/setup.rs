@@ -144,6 +144,10 @@ impl Accounts {
         if !changes.is_empty() {
             if let Err(e) = acc.settings().save(&Value::Object(changes), &[]) {
                 tracing::error!("first-run settings could not be saved: {}", e.cause().unwrap_or(""));
+                // No Owner without the settings: the form, and the setup code, work again.
+                if let Err(e) = acc.auth.discard_first_owner(user.id).await {
+                    tracing::error!("the new Owner could not be taken back: {e:?}");
+                }
                 return detail(500, "Something went wrong inside Relay");
             }
         }

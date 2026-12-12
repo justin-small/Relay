@@ -16,8 +16,7 @@ use relay_core::future::BoxFuture;
 use relay_core::remote::{Phone, PhoneHooks};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
-use tokio::sync::broadcast;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{broadcast, mpsc, Notify};
 
 use crate::arbiter::{Arbiter, Effects};
 use crate::devices::{self, Rights};
@@ -38,6 +37,10 @@ pub const CODE_TIMEOUT: u16 = 4408;
 pub const CODE_REPLACED: u16 = 4409;
 pub const CODE_RATE: u16 = 4429;
 pub const CODE_TRY_AGAIN: u16 = 1013;
+/// Messages that may wait for one phone. One that falls this far behind has stopped reading and is hung up on.
+const QUEUE: usize = 256;
+/// The longest one message to a phone may take to leave, so a half-open connection cannot hold its task.
+pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
 
 /// What another task asks a socket's own task to do.
 #[derive(Debug)]
@@ -53,7 +56,10 @@ pub struct Conn {
     pub name: String,
     pub session_id: i64,
     id: u64,
-    tx: UnboundedSender<Out>,
+    tx: mpsc::Sender<Out>,
+    /// Told when the queue is full, which `hung_up` explains when somebody asked for the hang-up.
+    full: Notify,
+    hung_up: Mutex<Option<(u16, &'static str)>>,
     stats: Mutex<Value>,
     /// What serves this phone when it came in from outside.
     hooks: Option<Arc<dyn PhoneHooks>>,
@@ -68,6 +74,18 @@ impl Conn {
     /// Whether the phone came in from away (the remote intercom).
     pub fn remote(&self) -> bool {
         self.hooks.is_some()
+    }
+
+    /// Queue for the socket's own task. Never waits, and never grows past [`QUEUE`].
+    fn post(&self, out: Out) {
+        if matches!(self.tx.try_send(out), Err(mpsc::error::TrySendError::Full(_))) {
+            self.full.notify_one();
+        }
+    }
+
+    fn hang_up(&self, code: u16, reason: &'static str) {
+        *self.hung_up.lock().unwrap_or_else(PoisonError::into_inner) = Some((code, reason));
+        self.post(Out::Close(code, reason));
     }
 
     fn phone(&self) -> Phone {
@@ -187,14 +205,14 @@ impl Presence {
     pub fn drop_device(&self, device_id: i64, code: u16, reason: &'static str) {
         self.cut(device_id);
         if let Some(conn) = lock(&self.conns).get(&device_id) {
-            conn.tx.send(Out::Close(code, reason)).ok();
+            conn.hang_up(code, reason);
         }
     }
 
     pub fn drop_user(&self, user_id: i64) {
         for conn in self.connected().iter().filter(|c| c.user_id == user_id) {
             self.cut(conn.device_id);
-            conn.tx.send(Out::Close(CODE_SIGNED_OUT, "signed_out")).ok();
+            conn.hang_up(CODE_SIGNED_OUT, "signed_out");
         }
     }
 
@@ -279,14 +297,14 @@ impl Presence {
     pub(crate) fn send_to(&self, device_id: i64, msg: &Value) {
         if let Some(conn) = lock(&self.conns).get(&device_id) {
             // the phone is going away; its disconnect releases what it held
-            conn.tx.send(Out::Text(msg.to_string().into())).ok();
+            conn.post(Out::Text(msg.to_string().into()));
         }
     }
 
     /// A message already written out, for one going to many phones.
     fn send_text(&self, device_id: i64, text: &Utf8Bytes) {
         if let Some(conn) = lock(&self.conns).get(&device_id) {
-            conn.tx.send(Out::Text(text.clone())).ok();
+            conn.post(Out::Text(text.clone()));
         }
     }
 
@@ -358,7 +376,12 @@ impl Presence {
     }
 
     async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
-        ws.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await.ok();
+        Self::send(ws, Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+    }
+
+    /// `false` when the message did not leave: the socket failed, or nothing has been read from it for too long.
+    async fn send(ws: &mut WebSocket, msg: Message) -> bool {
+        tokio::time::timeout(SEND_WAIT, ws.send(msg)).await.is_ok_and(|sent| sent.is_ok())
     }
 
     /// Serve one phone's socket until it ends. `ip` is the address it came from, for the bad-sign-in limit; `session` is the Relay sign-in of the
@@ -391,14 +414,14 @@ impl Presence {
             }
         }
         if let Some(old) = lock(&self.conns).get(&auth.device_id) {
-            old.tx.send(Out::Close(CODE_REPLACED, "replaced")).ok();
+            old.hang_up(CODE_REPLACED, "replaced");
         }
         let via = if hooks.is_some() { "remote" } else { "local" };
         let Ok(session_id) = store::open_session(&self.pool, auth.device_id, auth.user_id, via).await else {
             Self::close(&mut ws, CODE_TRY_AGAIN, "try_again").await;
             return;
         };
-        let (tx, mut rx) = unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(QUEUE);
         let conn = Arc::new(Conn {
             device_id: auth.device_id,
             user_id: auth.user_id,
@@ -406,6 +429,8 @@ impl Presence {
             session_id,
             id: self.next.fetch_add(1, Ordering::SeqCst),
             tx,
+            full: Notify::new(),
+            hung_up: Mutex::default(),
             stats: Mutex::new(json!({})),
             hooks,
         });
@@ -416,7 +441,7 @@ impl Presence {
         }
         let mut reason = "closed";
         let welcome = self.welcome(&auth).await;
-        if ws.send(Message::Text(welcome.to_string().into())).await.is_ok() {
+        if Self::send(&mut ws, Message::Text(welcome.to_string().into())).await {
             reason = self.run(&conn, &mut ws, &mut rx).await;
         }
         let current = {
@@ -500,9 +525,15 @@ impl Presence {
     }
 
     /// Read the phone and answer it until the socket ends. Returns why.
-    async fn run(&self, conn: &Arc<Conn>, ws: &mut WebSocket, rx: &mut UnboundedReceiver<Out>) -> &'static str {
+    async fn run(&self, conn: &Arc<Conn>, ws: &mut WebSocket, rx: &mut mpsc::Receiver<Out>) -> &'static str {
         loop {
             tokio::select! {
+                () = conn.full.notified() => {
+                    let asked = *lock(&conn.hung_up);
+                    let (code, reason) = asked.unwrap_or((CODE_TRY_AGAIN, "try_again"));
+                    Self::close(ws, code, reason).await;
+                    return if conn.hooks.is_some() { reason } else { "closed" };
+                }
                 got = tokio::time::timeout(IDLE, ws.recv()) => {
                     let text = match got {
                         Err(_) => {
@@ -515,7 +546,7 @@ impl Presence {
                     };
                     let longest = conn.hooks.as_ref().map_or(MAX_MESSAGE, |h| h.max_message().max(MAX_MESSAGE));
                     if text.chars().count() > longest {
-                        if ws.send(Message::Text(json!({"type": "error", "text": "Message too large."}).to_string().into())).await.is_err() {
+                        if !Self::send(ws, Message::Text(json!({"type": "error", "text": "Message too large."}).to_string().into())).await {
                             return "closed";
                         }
                         continue;
@@ -524,7 +555,9 @@ impl Presence {
                     if self.handle(conn, &data).await {
                         // What the phone is owed (the sentence that says why) goes out before the hang-up.
                         while let Ok(Out::Text(t)) = rx.try_recv() {
-                            ws.send(Message::Text(t)).await.ok();
+                            if !Self::send(ws, Message::Text(t)).await {
+                                break;
+                            }
                         }
                         Self::close(ws, CODE_RATE, "slow_down").await;
                         return "slow_down";
@@ -532,7 +565,7 @@ impl Presence {
                 }
                 out = rx.recv() => match out {
                     Some(Out::Text(t)) => {
-                        if ws.send(Message::Text(t)).await.is_err() {
+                        if !Self::send(ws, Message::Text(t)).await {
                             return "closed";
                         }
                     }

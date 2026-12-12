@@ -4,6 +4,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,6 +61,12 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!(".{name}.{suffix}"))
 }
 
+/// [`sibling`] under a name no other backup or restore is using, in this process or another.
+fn temp(path: &Path, suffix: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    sibling(path, &format!("{}-{}.{suffix}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
 /// Write `bytes` to `path` through `tmp`, owner-only from the first byte.
 fn write_file(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let _ = std::fs::remove_file(tmp);
@@ -76,7 +83,7 @@ fn write_file(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn encrypted(bytes: &[u8], target: &Path, settings: &Settings, passphrase_key: &str) -> Result<(), String> {
     let blob = backup::encrypt(bytes, passphrase_key, settings.secretbox()).ok_or("there is no key to encrypt with")?;
-    write_file(target, &sibling(target, "tmp"), &blob).map_err(|e| e.to_string())
+    write_file(target, &temp(target, "tmp"), &blob).map_err(|e| e.to_string())
 }
 
 /// Run the file and encryption work of a backup or a restore on a blocking thread.
@@ -92,8 +99,7 @@ pub async fn take(pool: &SqlitePool, settings: &Arc<Settings>, dir: &Path) -> Re
         private::make_private_dir(&folder).map_err(|e| e.to_string())?;
         let target = folder.join(format!("relay-{}.db.enc", stamp(&relay_auth::now())));
         // The copy's name does not match a backup's, so a half-written one is never listed or restored.
-        let plain = sibling(&target, "plain.tmp");
-        let _ = std::fs::remove_file(&plain);
+        let plain = temp(&target, "plain.tmp");
         write_file(&plain, &sibling(&plain, "new"), b"").map_err(|e| e.to_string())?;
         Ok((passphrase_key, target, plain))
     })
@@ -166,7 +172,7 @@ async fn sound(path: &Path) -> bool {
 /// Write the database inside `file` to `dest`. The database already there is kept beside it as `.before-restore`, whose
 /// path is returned. A plain backup is copied as it is. The error is a sentence for the person at the keyboard.
 pub async fn restore(file: &Path, dest: &Path, passphrase: &str, settings: &Arc<Settings>) -> Result<Option<PathBuf>, String> {
-    let tmp = sibling(dest, "restore.tmp");
+    let tmp = temp(dest, "restore.tmp");
     let (held, from, to, passphrase) = (Arc::clone(settings), file.to_owned(), tmp.clone(), passphrase.to_owned());
     blocking(move || unpack(&from, &to, &passphrase, &held)).await?;
     let ok = sound(&tmp).await;
@@ -194,15 +200,58 @@ fn put_in_place(tmp: &Path, dest: &Path, sound: bool) -> Result<Option<PathBuf>,
         return Err("The database inside the backup is damaged.".into());
     }
     let name = dest.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+    let beside = |suffix: &str| dest.with_file_name(format!("{name}{suffix}"));
+    // What was moved aside, to put back if the restored database cannot take its place.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let put_back = |moved: &[(PathBuf, PathBuf)]| {
+        for (from, to) in moved.iter().rev() {
+            if let Err(e) = std::fs::rename(to, from) {
+                tracing::error!("could not put {} back after a failed restore: {e}", from.display());
+            }
+        }
+    };
     let mut kept = None;
     if dest.exists() {
-        let to = dest.with_file_name(format!("{name}.before-restore"));
+        let to = beside(".before-restore");
         std::fs::rename(dest, &to).map_err(failed)?;
+        moved.push((dest.to_owned(), to.clone()));
         kept = Some(to);
     }
+    // The log and its index go with the database they belong to, under the names SQLite looks for beside the kept copy.
     for side in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(dest.with_file_name(format!("{name}{side}")));
+        let (from, to) = (beside(side), beside(&format!(".before-restore{side}")));
+        let _ = std::fs::remove_file(&to);
+        match std::fs::rename(&from, &to) {
+            Ok(()) => moved.push((from, to)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                put_back(&moved);
+                return Err(failed(e));
+            }
+        }
     }
-    std::fs::rename(tmp, dest).map_err(failed)?;
+    if let Err(e) = std::fs::rename(tmp, dest) {
+        put_back(&moved);
+        return Err(failed(e));
+    }
     Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restore_that_cannot_finish_puts_the_database_and_its_log_back() {
+        let dir = std::env::temp_dir().join(format!("relay-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        let (dest, wal) = (dir.join("relay.db"), dir.join("relay.db-wal"));
+        std::fs::write(&dest, b"live").ok();
+        std::fs::write(&wal, b"log").ok();
+        // No file to move into place, so the last step fails.
+        assert!(put_in_place(&dir.join("missing"), &dest, true).is_err());
+        assert_eq!(std::fs::read(&dest).ok().as_deref(), Some(&b"live"[..]));
+        assert_eq!(std::fs::read(&wal).ok().as_deref(), Some(&b"log"[..]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

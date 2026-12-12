@@ -319,7 +319,8 @@ struct State {
     /// Who the session says is speaking. A new session starts with nobody: its ids mean its own voices.
     speakers: Speakers,
     /// What the lane just heard and what each speaker has said, while voice matching is on (#96). Memory only; empty when it is off.
-    tape: Tape,
+    /// A lock of its own, shared with [`Lane`], so keeping audio never waits for the rest of the state.
+    tape: Arc<Mutex<Tape>>,
     heard: Heard,
     /// A saved person a new speaker sounds like, by speaker id: `(name, how alike)`. Only ever a suggestion: the operator accepts or rejects it.
     suggestions: BTreeMap<String, (String, f32)>,
@@ -335,7 +336,8 @@ struct State {
     /// Goes up with every piece of text, so a match waiting for its last word knows whether more came.
     tick: u64,
     /// Which session's text is kept: a restart opens the new session before closing the old one, and the old one's late words are dropped.
-    gen: u64,
+    /// Shared with [`Lane`], to be read without the state.
+    gen: Arc<AtomicU64>,
 }
 
 /// Put who said a line on it: `speaker`, `name` (`null` when none was given) and `confidence`. Whether anything changed.
@@ -369,7 +371,7 @@ impl State {
             last_line: None,
             lines: Ring::new(MAX_LINES),
             speakers: Speakers::default(),
-            tape: Tape::default(),
+            tape: Arc::default(),
             heard: Heard::default(),
             suggestions: BTreeMap::new(),
             rejected: BTreeMap::new(),
@@ -378,7 +380,7 @@ impl State {
             hits: VecDeque::new(),
             open_hits: Vec::new(),
             tick: 0,
-            gen: 0,
+            gen: Arc::default(),
         }
     }
 
@@ -393,7 +395,7 @@ impl State {
 
     /// Drop everything kept of the sound of voices: the tape, the speech and the suggestions made from it.
     fn forget_voices(&mut self) {
-        self.tape.clear();
+        self.tape.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.heard.clear();
         self.suggestions.clear();
         self.rejected.clear();
@@ -414,6 +416,9 @@ pub struct Lane {
     id: String,
     shared: Arc<Shared>,
     state: Mutex<State>,
+    /// The state's tape and generation, reached without the state's lock: audio arrives on a real-time path.
+    tape: Arc<Mutex<Tape>>,
+    gen: Arc<AtomicU64>,
     /// One start, stop or restart of this lane at a time.
     op: tokio::sync::Mutex<()>,
 }
@@ -530,7 +535,7 @@ impl Lane {
             st.partial.clone_from(&kept);
             let (found, waiting) = st.tracker.partial(&rules, &kept, false, now());
             let hits = self.record(&mut st, found, &Said { lane_name: &name, line: &kept, from, ts: now(), partial: true });
-            let wait = waiting.then_some((st.gen, st.tick));
+            let wait = waiting.then_some((st.gen.load(Ordering::SeqCst), st.tick));
             (kept, hits, wait)
         };
         let marks = alerts::marks(&rules, &partial);
@@ -554,7 +559,7 @@ impl Lane {
             let (rules, name) = (lane.rules(), lane.name());
             let hits = {
                 let mut st = lane.lock();
-                if st.gen != gen || st.tick != tick {
+                if st.gen.load(Ordering::SeqCst) != gen || st.tick != tick {
                     return;
                 }
                 let (partial, from) = (st.partial.clone(), st.line_from.unwrap_or_else(now));
@@ -708,7 +713,7 @@ impl Lane {
             if !st.speakers.knows(&id) {
                 return;
             }
-            let speech = st.tape.between(turn.start, turn.end);
+            let speech = st.tape.lock().unwrap_or_else(PoisonError::into_inner).between(turn.start, turn.end);
             st.heard.add(&id, &speech);
             self.next_print(&mut st, &id).map(|s| (id, s))
         };
@@ -1014,7 +1019,7 @@ impl Lane {
         self.drop_partial();
         let gen = self.shared.next_gen.fetch_add(1, Ordering::SeqCst);
         // Text from here on is this session's; anything an older one still says is dropped.
-        self.lock().gen = gen;
+        self.gen.store(gen, Ordering::SeqCst);
         match self.open_session(&cap, lane, &language, gen).await {
             Ok(session) => {
                 let mut st = self.lock();
@@ -1050,28 +1055,32 @@ impl Lane {
             backend: self.entry().backend,
             language: language.to_owned(),
             on_delta: Arc::new(move |t| {
-                if let Some(s) = d.upgrade().filter(|s| s.lock().gen == gen) {
+                if let Some(s) = d.upgrade().filter(|s| s.gen.load(Ordering::SeqCst) == gen) {
                     s.on_delta(t);
                 }
             }),
             on_final: Arc::new(move |t| {
-                if let Some(s) = f.upgrade().filter(|s| s.lock().gen == gen) {
+                if let Some(s) = f.upgrade().filter(|s| s.gen.load(Ordering::SeqCst) == gen) {
                     s.on_final(t);
                 }
             }),
             on_turn: Some(Arc::new(move |turn| {
-                if let Some(s) = t.upgrade().filter(|s| s.lock().gen == gen) {
+                if let Some(s) = t.upgrade().filter(|s| s.gen.load(Ordering::SeqCst) == gen) {
                     s.on_turn(&turn);
                 }
             })),
             on_merge: Some(Arc::new(move |from, into| {
-                if let Some(s) = g.upgrade().filter(|s| s.lock().gen == gen) {
+                if let Some(s) = g.upgrade().filter(|s| s.gen.load(Ordering::SeqCst) == gen) {
                     s.on_merge(from, into);
                 }
             })),
             on_audio: Some(Arc::new(move |pcm, began| {
-                if let Some(s) = a.upgrade().filter(|s| s.shared.voice_wanted() && s.lock().gen == gen) {
-                    s.lock().tape.push(began, pcm);
+                if let Some(s) = a.upgrade().filter(|s| s.shared.voice_wanted()) {
+                    // Checked under the tape's lock: a new session clears the tape after it takes over.
+                    let mut tape = s.tape.lock().unwrap_or_else(PoisonError::into_inner);
+                    if s.gen.load(Ordering::SeqCst) == gen {
+                        tape.push(began, pcm);
+                    }
                 }
             })),
         };
@@ -1114,7 +1123,7 @@ impl Lane {
         let session = self.open_session(&cap, lane, &language, gen).await?;
         let (old, unsaid) = {
             let mut st = self.lock();
-            st.gen = gen;
+            st.gen.store(gen, Ordering::SeqCst);
             st.backend = session.backend();
             st.language = session.language();
             st.lane = i64::try_from(lane).unwrap_or(0);
@@ -1335,7 +1344,9 @@ impl Service {
         let mut have = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
         for e in &entries {
             if !have.iter().any(|l| l.id == e.id) {
-                let lane = Arc::new(Lane { id: e.id.clone(), shared: Arc::clone(&self.shared), state: Mutex::new(State::new()), op: tokio::sync::Mutex::new(()) });
+                let state = State::new();
+            let (tape, gen) = (Arc::clone(&state.tape), Arc::clone(&state.gen));
+            let lane = Arc::new(Lane { id: e.id.clone(), shared: Arc::clone(&self.shared), state: Mutex::new(state), tape, gen, op: tokio::sync::Mutex::new(()) });
                 self.shared.peers.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&lane));
                 have.push(lane);
             }

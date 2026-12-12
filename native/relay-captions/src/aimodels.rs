@@ -283,14 +283,20 @@ pub fn trim(models: &[Value]) -> Vec<Value> {
 struct Held {
     models: Vec<Value>,
     at: Option<Instant>,
+    failed: Option<Instant>,
     error: Option<String>,
 }
+
+/// After a failed fetch, the next one waits this long, unless asked for.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Vercel's model list, fetched when asked for and kept for an hour. A failed fetch keeps the last list.
 pub struct Catalogue {
     url: String,
     ttl: Duration,
-    held: tokio::sync::Mutex<Held>,
+    held: std::sync::Mutex<Held>,
+    /// One fetch at a time. `held` is never locked across it.
+    fetching: tokio::sync::Mutex<()>,
 }
 
 impl Default for Catalogue {
@@ -301,32 +307,62 @@ impl Default for Catalogue {
 
 impl Catalogue {
     pub fn new(url: &str, ttl: Duration) -> Self {
-        Self { url: url.to_owned(), ttl, held: tokio::sync::Mutex::new(Held { models: Vec::new(), at: None, error: None }) }
+        Self { url: url.to_owned(), ttl, held: std::sync::Mutex::new(Held { models: Vec::new(), at: None, failed: None, error: None }), fetching: tokio::sync::Mutex::default() }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wants_fetch(&self, refresh: bool) -> bool {
+        let held = self.held();
+        refresh
+            || (held.failed.is_none_or(|at| at.elapsed() >= RETRY_AFTER) && (held.models.is_empty() || held.at.is_none_or(|at| at.elapsed() > self.ttl)))
+    }
+
+    fn view(&self) -> Value {
+        let held = self.held();
+        json!({"models": held.models, "error": held.error})
     }
 
     /// `{"models": [...], "error": null or a sentence}`.
     pub async fn get(&self, fetch: &dyn Get, refresh: bool) -> Value {
-        let mut held = self.held.lock().await;
-        if refresh || held.models.is_empty() || held.at.is_none_or(|at| at.elapsed() > self.ttl) {
-            match fetch.get(&self.url).await.and_then(|data| {
+        if !self.wants_fetch(refresh) {
+            return self.view();
+        }
+        // Somebody is already fetching: an old list will do; with none, wait for theirs.
+        let _turn = if let Ok(turn) = self.fetching.try_lock() {
+            turn
+        } else {
+            if !refresh && !self.held().models.is_empty() {
+                return self.view();
+            }
+            self.fetching.lock().await
+        };
+        if self.wants_fetch(refresh) {
+            let got = fetch.get(&self.url).await.and_then(|data| {
                 let list = data.get("data").and_then(Value::as_array).map_or_default(|a| trim(a));
                 if list.is_empty() {
                     Err("empty list".to_owned())
                 } else {
                     Ok(list)
                 }
-            }) {
+            });
+            let mut held = self.held();
+            match got {
                 Ok(models) => {
                     held.models = models;
                     held.at = Some(Instant::now());
+                    held.failed = None;
                     held.error = None;
                 }
                 Err(why) => {
                     tracing::warn!("Vercel model list could not be read: {why}");
+                    held.failed = Some(Instant::now());
                     held.error = Some("Vercel's model list could not be read, so only the saved models are offered.".to_owned());
                 }
             }
         }
-        json!({"models": held.models, "error": held.error})
+        self.view()
     }
 }

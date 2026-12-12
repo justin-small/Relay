@@ -107,6 +107,17 @@ async fn lines_wait_for_the_last_and_carry_two_lines_of_context() {
 }
 
 #[tokio::test]
+async fn a_backlog_past_the_limit_drops_and_counts_the_oldest_lines() {
+    let r = rig(Box::new(|b| answer("es", &text_of(b))), None);
+    r.tr.set_targets(["SPANISH".to_owned()]);
+    // The worker has not run yet: this test's runtime has one thread and nothing here waits.
+    for i in 0..relay_captions::translate::MAX_WAITING + 5 {
+        r.tr.submit(&format!("line {i}"));
+    }
+    assert_eq!(r.tr.health()["dropped_translations"], 5);
+}
+
+#[tokio::test]
 async fn a_backlog_is_sent_as_one_line() {
     let gate = Arc::new(Semaphore::new(0));
     let mut r = rig(Box::new(|b| answer("es", &text_of(b))), Some(std::sync::Arc::clone(&gate)));

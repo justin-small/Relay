@@ -793,6 +793,22 @@ async fn the_team_chat_reaches_open_phones_and_a_role_channel_only_its_people() 
     r.module.stop().await;
 }
 
+#[tokio::test]
+async fn a_phone_that_goes_away_leaves_the_chat_at_once() {
+    let r = rig().await;
+    let stream = Stream::open(&r, "2", CHAT).await;
+    assert_eq!(r.hub_len(), 1);
+    drop(stream);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while r.hub_len() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the closed stream is forgotten without waiting for a message");
+    r.module.stop().await;
+}
+
 impl Rig {
     fn hub_len(&self) -> usize {
         self.module.hub().len()

@@ -25,6 +25,8 @@ use crate::settings;
 use crate::KEY;
 
 pub const TICK_S: f64 = 0.5;
+/// The longest [`Follower::poke`] keeps its caller.
+const POKE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 pub const FAST_S: f64 = 2.0;
 pub const SLOW_S: f64 = 180.0;
 pub const PLAN_CHECK_S: f64 = 300.0;
@@ -249,11 +251,14 @@ impl Follower {
     }
 
     /// Re-evaluate straight away, after the token, the followed service types or the operator's plan pick changes.
-    pub async fn poke(&self) {
+    pub async fn poke(self: &Arc<Self>) {
         for t in &mut self.st().tracks {
             t.plan_due = 0.0;
         }
-        self.tick(now()).await;
+        // A tick can wait out a rate limit. The caller waits only so long; the tick carries on without it.
+        let me = Arc::clone(self);
+        let tick = tokio::spawn(async move { me.tick(now()).await });
+        let _ = tokio::time::timeout(POKE_WAIT, tick).await;
     }
 
     pub async fn tick(&self, now: f64) {

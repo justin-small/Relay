@@ -12,7 +12,7 @@
 //! completes DTLS.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -48,6 +48,8 @@ const FLOW_TRIES: u32 = 15;
 const ARM_TRIES: u32 = 25;
 const PUBLISH_TRIES: u32 = 15;
 const TICK: Duration = Duration::from_millis(200);
+/// Waiting to join a room on this computer.
+const JOIN_WAIT: Duration = Duration::from_secs(10);
 /// What the source holds before it makes the feeder wait.
 const SOURCE_QUEUE_MS: u32 = 100;
 
@@ -138,10 +140,17 @@ impl Link {
         Ok((pc, session))
     }
 
-    async fn reset(&self, realtime: &Realtime) {
-        let taken = self.conn.lock().await.take();
-        lock(&self.session).clear();
-        self.failed.store(false, Ordering::SeqCst);
+    /// Give the connection back, unless `idle` says (with the connection held, so nothing is being added to it) that it is in use.
+    async fn reset(&self, realtime: &Realtime, idle: impl FnOnce() -> bool + Send) {
+        let taken = {
+            let mut conn = self.conn.lock().await;
+            if !idle() {
+                return;
+            }
+            lock(&self.session).clear();
+            self.failed.store(false, Ordering::SeqCst);
+            conn.take()
+        };
         if let Some((pc, session)) = taken {
             pc.on_connection_state_change(None);
             pc.close();
@@ -150,6 +159,8 @@ impl Link {
     }
 
     async fn close_track(&self, realtime: &Realtime, mid: &str) {
+        // Not while an offer is being made on the same connection.
+        let _conn = self.conn.lock().await;
         let session = lock(&self.session).clone();
         if !mid.is_empty() && !session.is_empty() {
             realtime.tracks_close(&session, &[mid]).await.ok();
@@ -175,6 +186,9 @@ struct Mic {
     pump: Option<JoinHandle<()>>,
 }
 
+/// One remote phone's microphone, or none yet.
+type Slot = Arc<tokio::sync::Mutex<Option<Mic>>>;
+
 pub struct LiveMedia {
     host: Host,
     realtime: Arc<Realtime>,
@@ -182,7 +196,12 @@ pub struct LiveMedia {
     out: Link,
     into: Link,
     listens: Mutex<HashMap<i64, Listen>>,
-    mics: tokio::sync::Mutex<HashMap<i64, Mic>>,
+    /// Mixes being started, not yet in `listens`.
+    starting: AtomicUsize,
+    /// A lock for each phone: starting one's microphone takes seconds, and the others do not wait for it.
+    mics: Mutex<HashMap<i64, Slot>>,
+    /// Microphones held or being pulled.
+    held: AtomicUsize,
     /// Kept beside `mics` so [`Media::alive`] need not wait for a talk that is starting.
     pumps_dead: Arc<AtomicBool>,
     mix: Mutex<Option<Arc<MixBus>>>,
@@ -198,7 +217,9 @@ impl LiveMedia {
             out: Link::default(),
             into: Link::default(),
             listens: Mutex::default(),
-            mics: tokio::sync::Mutex::default(),
+            starting: AtomicUsize::new(0),
+            mics: Mutex::default(),
+            held: AtomicUsize::new(0),
             pumps_dead: Arc::default(),
             mix: Mutex::default(),
             closed: AtomicBool::new(false),
@@ -215,8 +236,8 @@ impl LiveMedia {
         let joined = intercom.0.listener(channel).await.map_err(|e| broke(&e))?;
         let mix = self.mixer();
         mix.open_channel(channel);
-        let connected = Room::connect(&joined.url, &joined.token, RoomOptions::default()).await;
-        let Ok((room, mut events)) = connected else {
+        let connected = tokio::time::timeout(JOIN_WAIT, Room::connect(&joined.url, &joined.token, RoomOptions::default())).await;
+        let Ok(Ok((room, mut events))) = connected else {
             mix.close_channel(channel);
             return Err(broke("the bridge could not join a room"));
         };
@@ -246,6 +267,7 @@ impl LiveMedia {
                                 mix.push(&name, &frame.data);
                             }
                         });
+                        stop.0.retain(|r| !r.is_finished());
                         stop.0.push(reader.abort_handle());
                         readers.insert(key, reader);
                     }
@@ -336,9 +358,7 @@ impl LiveMedia {
         }
         entry.room.close().await.ok();
         self.out.close_track(&self.realtime, &entry.mid).await;
-        if lock(&self.listens).is_empty() {
-            self.out.reset(&self.realtime).await;
-        }
+        self.out.reset(&self.realtime, || lock(&self.listens).is_empty() && self.starting.load(Ordering::SeqCst) == 0).await;
     }
 
     /// Pull another session's track into the bridge's incoming session. Returns its mid and the track.
@@ -372,7 +392,8 @@ impl LiveMedia {
     async fn publisher(&self, channel: i64, user: i64, device: i64, name: &str) -> Result<(Room, NativeAudioSource), CloudFailure> {
         let intercom = self.host.using::<IntercomCap>(INTERCOM).ok_or_else(|| broke("the intercom is off"))?;
         let joined = intercom.0.talker(channel, user, device).await.map_err(|e| broke(&e))?;
-        let (room, _events) = Room::connect(&joined.url, &joined.token, RoomOptions::default()).await.map_err(|_| broke("a talker could not join a room"))?;
+        let connected = tokio::time::timeout(JOIN_WAIT, Room::connect(&joined.url, &joined.token, RoomOptions::default())).await;
+        let Ok(Ok((room, _events))) = connected else { return Err(broke("a talker could not join a room")) };
         let feed = source();
         let local = LocalAudioTrack::create_audio_track(name, RtcAudioSource::Native(feed.clone()));
         // Publishing is off at join until the arbiter arms this participant. Asked before that, LiveKit leaves the request hanging for about 10 s.
@@ -394,8 +415,15 @@ impl LiveMedia {
         Err(broke("a talker was not allowed to publish"))
     }
 
-    async fn stop_mic(&self, mics: &mut HashMap<i64, Mic>, device: i64) {
-        let Some(mic) = mics.remove(&device) else { return };
+    /// The phone's lock, made when it first talks. Locks nobody holds, with no microphone, are dropped on the way.
+    fn slot(&self, device: i64) -> Slot {
+        let mut all = lock(&self.mics);
+        all.retain(|d, slot| *d == device || Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|m| m.is_some()));
+        Arc::clone(all.entry(device).or_default())
+    }
+
+    async fn stop_mic(&self, slot: &mut Option<Mic>) {
+        let Some(mic) = slot.take() else { return };
         if let Some(pump) = mic.pump {
             pump.abort();
         }
@@ -404,9 +432,14 @@ impl LiveMedia {
             room.close().await.ok();
         }
         self.into.close_track(&self.realtime, &mic.mid).await;
-        if mics.is_empty() {
+        self.give_back_mic().await;
+    }
+
+    /// One microphone fewer; with none left, the incoming connection goes back.
+    async fn give_back_mic(&self) {
+        if self.held.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.pumps_dead.store(false, Ordering::SeqCst);
-            self.into.reset(&self.realtime).await;
+            self.into.reset(&self.realtime, || self.held.load(Ordering::SeqCst) == 0).await;
         }
     }
 }
@@ -438,13 +471,12 @@ impl Media for LiveMedia {
             for channel in channels {
                 self.stop_listen(channel).await;
             }
-            let mut mics = self.mics.lock().await;
-            let devices: Vec<i64> = mics.keys().copied().collect();
-            for device in devices {
-                self.stop_mic(&mut mics, device).await;
+            let slots: Vec<Slot> = lock(&self.mics).values().cloned().collect();
+            for slot in slots {
+                self.stop_mic(&mut *slot.lock().await).await;
             }
-            self.out.reset(&self.realtime).await;
-            self.into.reset(&self.realtime).await;
+            self.out.reset(&self.realtime, || true).await;
+            self.into.reset(&self.realtime, || true).await;
             if let Some(mix) = lock(&self.mix).take() {
                 mix.close();
             }
@@ -469,19 +501,17 @@ impl Media for LiveMedia {
                 return Ok(());
             }
             let mut entry = self.hear(channel).await?;
-            match self.push_mix(channel, name).await {
-                Ok((mid, feeder)) => {
-                    entry.mid = mid;
-                    entry.feeder = feeder;
-                    lock(&self.listens).insert(channel, entry);
-                    Ok(())
-                }
-                Err(e) => {
-                    lock(&self.listens).insert(channel, entry);
-                    self.stop_listen(channel).await;
-                    Err(e)
-                }
+            self.starting.fetch_add(1, Ordering::SeqCst);
+            let pushed = self.push_mix(channel, name).await.map(|(mid, feeder)| {
+                entry.mid = mid;
+                entry.feeder = feeder;
+            });
+            lock(&self.listens).insert(channel, entry);
+            self.starting.fetch_sub(1, Ordering::SeqCst);
+            if pushed.is_err() {
+                self.stop_listen(channel).await;
             }
+            pushed
         })
     }
 
@@ -491,16 +521,32 @@ impl Media for LiveMedia {
 
     fn talk<'a>(&'a self, channel: i64, user: i64, device: i64, cf_session: &'a str, name: &'a str) -> BoxFuture<'a, Result<(), CloudFailure>> {
         Box::pin(async move {
-            let mut mics = self.mics.lock().await;
-            if let std::collections::hash_map::Entry::Vacant(slot) = mics.entry(device) {
-                let (mid, track) = self.pull(cf_session, name).await?;
-                slot.insert(Mic { mid, track, sources: Arc::default(), rooms: HashMap::new(), pump: None });
+            let slot = self.slot(device);
+            let mut slot = slot.lock().await;
+            if slot.is_none() {
+                self.held.fetch_add(1, Ordering::SeqCst);
+                match self.pull(cf_session, name).await {
+                    Ok((mid, track)) => *slot = Some(Mic { mid, track, sources: Arc::default(), rooms: HashMap::new(), pump: None }),
+                    Err(e) => {
+                        self.give_back_mic().await;
+                        return Err(e);
+                    }
+                }
             }
-            if mics.get(&device).is_some_and(|m| m.rooms.contains_key(&channel)) {
+            if slot.as_ref().is_some_and(|m| m.rooms.contains_key(&channel)) {
                 return Ok(());
             }
-            let (room, feed) = self.publisher(channel, user, device, name).await?;
-            let Some(mic) = mics.get_mut(&device) else { return Ok(()) };
+            let (room, feed) = match self.publisher(channel, user, device, name).await {
+                Ok(published) => published,
+                Err(e) => {
+                    // A microphone that is in no room is not kept: Cloudflare would go on sending it.
+                    if slot.as_ref().is_some_and(|m| m.rooms.is_empty()) {
+                        self.stop_mic(&mut slot).await;
+                    }
+                    return Err(e);
+                }
+            };
+            let Some(mic) = slot.as_mut() else { return Ok(()) };
             lock(&mic.sources).insert(channel, feed);
             mic.rooms.insert(channel, room);
             if mic.pump.is_none() {
@@ -512,14 +558,15 @@ impl Media for LiveMedia {
 
     fn untalk(&self, channel: i64, device: i64) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let mut mics = self.mics.lock().await;
-            let Some(mic) = mics.get_mut(&device) else { return };
+            let slot = self.slot(device);
+            let mut slot = slot.lock().await;
+            let Some(mic) = slot.as_mut() else { return };
             lock(&mic.sources).remove(&channel);
             if let Some(room) = mic.rooms.remove(&channel) {
                 room.close().await.ok();
             }
             if mic.rooms.is_empty() {
-                self.stop_mic(&mut mics, device).await;
+                self.stop_mic(&mut slot).await;
             }
         })
     }

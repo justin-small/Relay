@@ -230,8 +230,16 @@ impl Mirror {
     }
 
     pub fn set_meter(&self, key: &str, dbfs: Option<f64>) {
-        if let Some(s) = self.read().strip_mut(key) {
-            s.meter = dbfs.map(|v| crate::models::round_to(v.clamp(-90.0, 20.0), 1));
+        self.set_meters([(key, dbfs)]);
+    }
+
+    /// Several meters under one lock, for a packet that carries them all.
+    pub fn set_meters<'a>(&self, meters: impl IntoIterator<Item = (&'a str, Option<f64>)>) {
+        let mut st = self.read();
+        for (key, dbfs) in meters {
+            if let Some(s) = st.strip_mut(key) {
+                s.meter = dbfs.map(|v| crate::models::round_to(v.clamp(-90.0, 20.0), 1));
+            }
         }
     }
 

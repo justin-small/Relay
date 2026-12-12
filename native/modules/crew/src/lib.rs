@@ -103,6 +103,8 @@ pub struct Crew {
     ctx: OnceLock<Ctx>,
     wanted_sender: OnceLock<webpush::Sender>,
     pager: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Looks at the people again when the followed plans change.
+    planner: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Crew {
@@ -261,15 +263,19 @@ impl Module for Crew {
                 );
             }
             // Planning Center's followed plans changed: look again at who is on them (heard only while the module is on).
-            let (h, p, seen) = (host.clone(), (*pool).clone(), Arc::clone(&c.seen));
-            host.listen(MANIFEST.id, relay_core::caps::PLAN_CHANGED, Arc::new(move |_: &str| {
-                if tokio::runtime::Handle::try_current().is_ok() {
-                    let (h, p, seen) = (h.clone(), p.clone(), Arc::clone(&seen));
-                    tokio::spawn(async move {
-                        pager::sync_now(&h, &p, &seen, false).await;
-                    });
+            // One worker: however many changes arrive while it looks, it looks once more.
+            let changed = Arc::new(tokio::sync::Notify::new());
+            let (h, p, seen, wake) = (host.clone(), (*pool).clone(), Arc::clone(&c.seen), Arc::clone(&changed));
+            let planner = tokio::spawn(async move {
+                loop {
+                    wake.notified().await;
+                    pager::sync_now(&h, &p, &seen, false).await;
                 }
-            }));
+            });
+            if let Some(old) = self.planner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(planner) {
+                old.abort();
+            }
+            host.listen(MANIFEST.id, relay_core::caps::PLAN_CHANGED, Arc::new(move |_: &str| changed.notify_one()));
             // Call times are worked out here on the Relay host, never by a phone: look every five seconds (a call time has a minute's grace).
             let sender = self.wanted_sender.get().cloned().unwrap_or_else(|| webpush::over_net(host.net().clone()));
             *c.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&sender));
@@ -281,8 +287,10 @@ impl Module for Crew {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            if let Some(handle) = self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-                handle.abort();
+            for task in [&self.pager, &self.planner] {
+                if let Some(handle) = task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                    handle.abort();
+                }
             }
             if let Some(c) = self.ctx.get() {
                 c.hub.drop_all();

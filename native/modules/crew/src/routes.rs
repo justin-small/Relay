@@ -937,7 +937,11 @@ async fn chat_stream(State(ctx): State<Ctx>, req: Request) -> Response {
         let frame = |v: &Value| bytes::Bytes::from(format!("data: {v}\n\n"));
         if out.send(Ok(frame(&json!({"type": "ready"})))).await.is_ok() {
             loop {
-                let next = tokio::time::timeout(HEARTBEAT, events.recv()).await;
+                // A phone that goes away gives up its place at once: while it holds one, it counts as here and gets no push.
+                let next = tokio::select! {
+                    next = tokio::time::timeout(HEARTBEAT, events.recv()) => next,
+                    () = out.closed() => break,
+                };
                 let sent = match next {
                     Err(_) => out.send(Ok(frame(&json!({"type": "tick"})))).await, // quiet: the stream is still up
                     Ok(Some(event)) => out.send(Ok(frame(&event))).await,
