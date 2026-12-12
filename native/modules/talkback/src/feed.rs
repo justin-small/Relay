@@ -20,15 +20,16 @@
 //! * `{"type": "heartbeat", "server_time"}` every [`HEARTBEAT`] of quiet.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::Response;
 use bytes::Bytes;
+use relay_core::fanout;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, watch};
 
 use crate::access::{Members, TokenId};
 use crate::service::{Lane, Service};
@@ -38,7 +39,7 @@ use crate::web::detail;
 pub const STREAM: &str = "talkback";
 /// How long a quiet feed waits before it says it is still there.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
-/// How often an open feed looks at whether its lane is still listening. A session that fails says so to nobody, so it is asked.
+/// How often a watched lane is asked whether it is still listening, once for all its readers. A session that fails says so to nobody.
 pub const LOOK: Duration = Duration::from_secs(1);
 /// Events a reader may fall behind by. One that falls further is let go: it reconnects and is caught up.
 pub const QUEUE: usize = 256;
@@ -83,16 +84,30 @@ fn line_event(line: &Value, epoch: &str) -> Value {
     event
 }
 
+/// A live event of one lane, written out once for every reader of it.
+pub(crate) struct LiveFrame {
+    /// A finished line's id, so one already in a reader's catch-up is not sent to it twice.
+    seq: Option<u64>,
+    frame: Bytes,
+}
+
+impl LiveFrame {
+    pub(crate) fn new(event: &Value, epoch: &str) -> Self {
+        let seq = if event["type"] == "line" { event["seq"].as_u64() } else { None };
+        Self { seq, frame: frame(event, seq.map(|seq| event_id(epoch, seq)).as_deref()) }
+    }
+}
+
 /// What an open feed holds. Dropping it (the reader went away) leaves the lane's listeners.
 struct Open {
     service: Arc<Service>,
-    rx: mpsc::Receiver<Value>,
+    rx: broadcast::Receiver<Arc<LiveFrame>>,
+    /// Whether the lane is listening, and the frame that says so, shared by its readers.
+    look: watch::Receiver<Option<(bool, Bytes)>>,
     /// Frames to send before anything live: the catch-up, the lines, the speakers.
     first: VecDeque<Bytes>,
     /// The newest line sent, so a line that is both in the catch-up and live is sent once.
     seen: u64,
-    epoch: String,
-    leave: Option<Box<dyn FnOnce() + Send>>,
     reader: Reader,
     lane: Arc<Lane>,
     /// What the reader was last told about the lane listening.
@@ -111,16 +126,10 @@ pub(crate) enum Reader {
 enum Woke {
     /// Something that may end the feed happened.
     Look,
-    Event(Option<Value>),
+    /// `None`: this reader fell too far behind, or there is nothing left to hear.
+    Heard(Option<Arc<LiveFrame>>),
+    Lane(Option<(bool, Bytes)>),
     Quiet,
-}
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        if let Some(leave) = self.leave.take() {
-            leave();
-        }
-    }
 }
 
 impl Open {
@@ -144,34 +153,49 @@ impl Open {
 
     /// Wait for the next event, a change that may end the feed, or `until`.
     async fn wait(&mut self, until: tokio::time::Instant) -> Woke {
-        match &mut self.reader {
-            // A revocation wakes the stream at once instead of at the next line or heartbeat.
-            Reader::Guest { revoked, .. } => tokio::select! {
-                _ = revoked.changed() => Woke::Look,
-                event = self.rx.recv() => Woke::Event(event),
-                () = tokio::time::sleep_until(until.min(tokio::time::Instant::now() + LOOK)) => Woke::Quiet,
-            },
-            Reader::Member { changes, .. } => tokio::select! {
-                _ = changes.changed() => Woke::Look,
-                event = self.rx.recv() => Woke::Event(event),
-                () = tokio::time::sleep_until(until.min(tokio::time::Instant::now() + LOOK)) => Woke::Quiet,
-            },
+        // Also wake to look at a member's account again, or at a guest's token running out.
+        let recheck = match &self.reader {
+            Reader::Guest { .. } => RECHECK,
+            Reader::Member { looked, .. } => RECHECK.saturating_sub(looked.elapsed()),
+        };
+        let until = until.min(tokio::time::Instant::now() + recheck);
+        let ended = async {
+            match &mut self.reader {
+                // A revocation wakes the stream at once instead of at the next line or heartbeat.
+                Reader::Guest { revoked, .. } => drop(revoked.changed().await),
+                Reader::Member { changes, .. } => drop(changes.changed().await),
+            }
+        };
+        tokio::select! {
+            () = ended => Woke::Look,
+            heard = self.rx.recv() => Woke::Heard(heard.ok()),
+            lane = fanout::next(&mut self.look) => Woke::Lane(lane),
+            () = tokio::time::sleep_until(until) => Woke::Quiet,
         }
     }
 
     /// The frame for a live event, or `None` for one the reader has already had.
-    fn live(&mut self, event: &Value) -> Option<Bytes> {
-        match event["type"].as_str()? {
-            "line" => {
-                let seq = event["seq"].as_u64()?;
-                if seq <= self.seen {
-                    return None;
-                }
-                self.seen = seq;
-                Some(frame(event, Some(&event_id(&self.epoch, seq))))
+    fn live(&mut self, heard: &LiveFrame) -> Option<Bytes> {
+        if let Some(seq) = heard.seq {
+            if seq <= self.seen {
+                return None;
             }
-            _ => Some(frame(event, None)),
+            self.seen = seq;
         }
+        Some(heard.frame.clone())
+    }
+}
+
+/// Ask a lane whether it is listening every [`LOOK`], for all its readers at once.
+async fn look(out: watch::Sender<Option<(bool, Bytes)>>, lane: Arc<Lane>) {
+    let mut last = None;
+    loop {
+        let listening = lane.listening();
+        if last != Some(listening) {
+            last = Some(listening);
+            out.send_replace(Some((listening, frame(&state_event(&lane, listening), None))));
+        }
+        tokio::time::sleep(LOOK).await;
     }
 }
 
@@ -218,19 +242,8 @@ pub(crate) fn serve(service: &Arc<Service>, mine: &[Arc<Lane>], wanted: Option<&
     let last = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(parse_event_id);
 
     // Listen first, so nothing said while the catch-up is built is lost; a line heard twice is sent once (`Open::seen`).
-    let (tx, rx) = mpsc::channel::<Value>(QUEUE);
-    let slot = Arc::new(Mutex::new(Some(tx)));
-    let (lane_id, ear_slot) = (lane.id().to_owned(), Arc::clone(&slot));
-    let leave = service.subscribe(Box::new(move |e| {
-        if e["lane_id"] != json!(lane_id) || !matches!(e["type"].as_str(), Some("line" | "delta" | "label" | "speakers")) {
-            return;
-        }
-        let mut held = ear_slot.lock().unwrap_or_else(PoisonError::into_inner);
-        // A reader that stopped reading, or went away, is let go: it reconnects with `Last-Event-ID` and is caught up.
-        if held.as_ref().is_some_and(|tx| tx.try_send(e.clone()).is_err()) {
-            *held = None;
-        }
-    }));
+    // A reader that stopped reading is let go: it reconnects with `Last-Event-ID` and is caught up.
+    let rx = service.hear(lane.id());
 
     let epoch = lane.epoch();
     let (lines, head) = opening(&lane, last);
@@ -243,10 +256,13 @@ pub(crate) fn serve(service: &Arc<Service>, mine: &[Arc<Lane>], wanted: Option<&
         first.push_back(frame(&line_event(l, &epoch), Some(&event_id(&epoch, seq))));
     }
     first.push_back(frame(&lane.speakers_message(), None));
-    let listening = lane.listening();
+    let watched = Arc::clone(&lane);
+    let mut shared = service.looks.subscribe((lane.id().to_owned(), Arc::as_ptr(&lane) as usize), |out| look(out, watched));
+    // What the lane's readers were last told, so this one agrees with them; the lane itself when it is the first.
+    let listening = shared.borrow_and_update().as_ref().map_or_else(|| lane.listening(), |(on, _)| *on);
     first.push_back(frame(&state_event(&lane, listening), None));
 
-    let open = Open { service: Arc::clone(service), rx, first, seen, epoch, leave: Some(leave), reader, lane, listening };
+    let open = Open { service: Arc::clone(service), rx, look: shared, first, seen, reader, lane, listening };
     let body = futures_util::stream::unfold(open, |mut o| async move {
         // A reader who may no longer read is sent nothing more.
         if !o.allowed(false).await {
@@ -257,23 +273,23 @@ pub(crate) fn serve(service: &Arc<Service>, mine: &[Arc<Lane>], wanted: Option<&
         }
         let quiet = tokio::time::Instant::now() + HEARTBEAT;
         loop {
-            let listening = o.lane.listening();
-            if listening != o.listening {
-                o.listening = listening;
-                let f = frame(&state_event(&o.lane, listening), None);
-                return Some((Ok(f), o));
-            }
             let woke = o.wait(quiet).await;
             if !o.allowed(matches!(woke, Woke::Look)).await {
                 return None;
             }
             match woke {
-                Woke::Event(Some(event)) => {
-                    if let Some(f) = o.live(&event) {
+                Woke::Heard(Some(heard)) => {
+                    if let Some(f) = o.live(&heard) {
                         return Some((Ok(f), o));
                     }
                 }
-                Woke::Event(None) => return None,
+                Woke::Lane(Some((listening, f))) => {
+                    if listening != o.listening {
+                        o.listening = listening;
+                        return Some((Ok(f), o));
+                    }
+                }
+                Woke::Heard(None) | Woke::Lane(None) => return None,
                 Woke::Quiet if tokio::time::Instant::now() >= quiet => return Some((Ok(frame(&json!({"type": "heartbeat", "server_time": now()}), None)), o)),
                 Woke::Quiet | Woke::Look => {}
             }

@@ -16,12 +16,14 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use relay_core::caps::{ChannelsCap, DirectoryCap, CHANNELS, DIRECTORY};
+use relay_core::fanout::{self, Framed, Sent};
 use relay_core::gate::gate;
 use relay_core::Host;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
 use crate::control::{self, Control};
-use crate::feed::{frame, ServiceFeed};
+use crate::feed::ServiceFeed;
 use crate::follower::{now, Follower};
 use crate::plan::{self, s};
 use crate::rundown::{self, Cx};
@@ -31,7 +33,7 @@ use crate::KEY;
 
 pub const RUNDOWN_TICK_S: f64 = 1.0;
 pub const RUNDOWN_RESEND_S: f64 = 5.0;
-pub const HEARTBEAT: Duration = Duration::from_secs(15);
+pub use crate::feed::HEARTBEAT;
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -652,10 +654,9 @@ pub fn service_stream(c: &Ctx, query: &BTreeMap<String, String>) -> Response {
     let (id, rx) = c.feed.subscribe(&st);
     let watch = Watch { c: c.clone(), st, id, rx };
     let stream = futures_util::stream::unfold(watch, |mut w| async move {
-        let chunk = match tokio::time::timeout(HEARTBEAT, w.rx.recv()).await {
-            Ok(Some(f)) => f,
-            Ok(None) => return None,
-            Err(_) => frame(&w.c.feed.tick_payload(&w.st, None)),
+        let chunk = tokio::select! {
+            got = w.rx.recv() => got?,
+            () = w.c.host.shutdown.wait() => return None,
         };
         Some((Ok::<_, std::convert::Infallible>(chunk), w))
     });
@@ -679,32 +680,48 @@ pub fn rundown_stream(c: &Ctx, query: &BTreeMap<String, String>, headers: &Heade
         return detail(404, "not a followed service type");
     }
     let want = four_digits(query.get("time").map_or("", |t| t.trim()));
-    let stream = futures_util::stream::unfold((c.clone(), st, want, String::new(), 0.0_f64, true), |(c, st, want, mut last, mut sent_at, first)| async move {
+    let key = (st, want);
+    let mut shared = c.feed.rundowns.subscribe(key.clone(), |out| rundown_produce(out, c.clone(), key.clone()));
+    shared.borrow_and_update();
+    // This screen's own first frame: it counts from the frame's `now`.
+    let first = rundown_frame(c, &key);
+    let sent = Sent::new(&first);
+    let stream = futures_util::stream::unfold((shared, sent, Some(first.frame), c.host.shutdown.clone()), |(mut shared, mut sent, first, shutdown)| async move {
+        if let Some(chunk) = first {
+            return Some((Ok::<_, std::convert::Infallible>(chunk), (shared, sent, None, shutdown)));
+        }
         loop {
-            if !first_or_wait(first).await {
-                return None;
+            let next = tokio::select! {
+                got = fanout::next(&mut shared) => got?,
+                () = shutdown.wait() => return None,
+            };
+            if sent.wants(&next, Duration::from_secs_f64(RUNDOWN_TICK_S)) {
+                return Some((Ok(next.frame), (shared, sent, None, shutdown)));
             }
-            let msg = rundown_now(&c, &st, &want);
-            let sig = rundown::signature(&msg);
-            let at = msg["now"].as_f64().unwrap_or(0.0);
-            if sig != last || at - sent_at >= RUNDOWN_RESEND_S {
-                last = sig;
-                sent_at = at;
-                let chunk = Bytes::from(format!("data: {msg}\n\n"));
-                return Some((Ok::<_, std::convert::Infallible>(chunk), (c, st, want, last, sent_at, false)));
-            }
-            tokio::time::sleep(Duration::from_secs_f64(RUNDOWN_TICK_S)).await;
         }
     });
     sse(Body::from_stream(stream))
 }
 
-/// The first pass runs at once; later ones wait a tick (always continues).
-async fn first_or_wait(first: bool) -> bool {
-    if !first {
-        tokio::time::sleep(Duration::from_secs_f64(RUNDOWN_TICK_S)).await;
+fn rundown_frame(c: &Ctx, (st, want): &(String, String)) -> Framed {
+    let msg = rundown_now(c, st, want);
+    Framed { sig: Arc::from(rundown::signature(&msg)), frame: Bytes::from(format!("data: {msg}\n\n")) }
+}
+
+/// The one producer for the screens asking for the same rundown.
+async fn rundown_produce(out: watch::Sender<Option<Framed>>, c: Ctx, key: (String, String)) {
+    let (mut last, mut sent): (Option<Arc<str>>, tokio::time::Instant) = (None, tokio::time::Instant::now());
+    loop {
+        let next = rundown_frame(&c, &key);
+        if last.as_ref() != Some(&next.sig) || sent.elapsed().as_secs_f64() >= RUNDOWN_RESEND_S {
+            (last, sent) = (Some(Arc::clone(&next.sig)), tokio::time::Instant::now());
+            out.send_replace(Some(next));
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs_f64(RUNDOWN_TICK_S)) => {}
+            () = c.host.shutdown.wait() => break,
+        }
     }
-    true
 }
 
 pub fn router(c: Ctx) -> Router {

@@ -93,6 +93,8 @@ pub struct Ctx {
     pub watchdog: Arc<std::sync::Mutex<Option<Arc<watchdog::Watchdog>>>>,
     /// Counts up when something the live page shows changed, which wakes every open stream.
     pub changed: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The live page's one producer, however many tabs are open.
+    live_feed: Arc<relay_core::fanout::Fanout<()>>,
     /// The production label, kept for the top bar's pill.
     pub label: Arc<std::sync::Mutex<String>>,
 }
@@ -220,7 +222,7 @@ impl Module for Intercom {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default(), gear: Arc::default(), server: Arc::default(), watchdog: Arc::default(), changed: Arc::default(), label: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), live: Arc::default(), gear: Arc::default(), server: Arc::default(), watchdog: Arc::default(), changed: Arc::default(), live_feed: Arc::default(), label: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {

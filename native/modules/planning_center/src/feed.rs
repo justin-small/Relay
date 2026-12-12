@@ -12,18 +12,25 @@
 //! The Planning Center token never reaches this feed.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use bytes::Bytes;
 use relay_core::caps::{FeedExtra, FEED_EXTRA};
+use relay_core::fanout::{Fanout, Framed};
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::follower::{now, Follower, Listener};
 use crate::plan::s;
 
 pub const QUEUE_MAX: usize = 32;
+/// A watched service type that says nothing for this long sends a tick.
+pub const HEARTBEAT: Duration = Duration::from_secs(15);
+/// How old a state frame may be and still be a new listener's first: it carries the time it was made.
+const REPLAY: Duration = Duration::from_secs(1);
 const ITEM_TYPES: [&str; 4] = ["song", "header", "media", "item"];
 /// Fields that move with the clock alone: left out of the "has it changed" test.
 const CLOCK_FIELDS: [&str; 4] = ["server_time", "updated_at", "item_left_s", "service_over_s"];
@@ -44,6 +51,11 @@ struct Inner {
     sigs: BTreeMap<String, String>,
     offered: Vec<Value>,
     next: u64,
+    /// The newest state frame of each watched service type, and when it was made: it answers a burst of new listeners.
+    latest: BTreeMap<String, (Instant, Bytes)>,
+    /// When each watched service type was last sent something.
+    sent: BTreeMap<String, Instant>,
+    ticking: bool,
 }
 
 pub struct ServiceFeed {
@@ -52,11 +64,13 @@ pub struct ServiceFeed {
     inner: Mutex<Inner>,
     /// Called when the list of service feeds a panel can pick changes (the server re-sends the `targets` message).
     on_offered_change: Mutex<Option<Listener>>,
+    /// The `/screen` rundown's feeds, one producer per `(service type, service time)` asked for.
+    pub(crate) rundowns: Arc<Fanout<(String, String), Framed>>,
 }
 
 impl ServiceFeed {
     pub fn new(host: Host, follower: Arc<Follower>) -> Arc<Self> {
-        let feed = Arc::new(Self { host, follower: Arc::clone(&follower), inner: Mutex::new(Inner::default()), on_offered_change: Mutex::new(None) });
+        let feed = Arc::new(Self { host, follower: Arc::clone(&follower), inner: Mutex::new(Inner::default()), on_offered_change: Mutex::new(None), rundowns: Arc::default() });
         let weak = Arc::downgrade(&feed);
         follower.on_change(Arc::new(move || {
             if let Some(f) = weak.upgrade() {
@@ -168,12 +182,25 @@ impl ServiceFeed {
     }
 
     /// A new listener for one service type, already holding the current state. `(id to unsubscribe with, frames)`.
-    pub fn subscribe(&self, st: &str) -> (u64, mpsc::Receiver<Bytes>) {
+    pub fn subscribe(self: &Arc<Self>, st: &str) -> (u64, mpsc::Receiver<Bytes>) {
         let (tx, rx) = mpsc::channel(QUEUE_MAX);
-        let msg = self.payload(st, None);
+        let held = self.inner().latest.get(st).filter(|(at, _)| at.elapsed() < REPLAY).map(|(_, f)| f.clone());
+        let made = held.is_none().then(|| self.payload(st, None));
         let mut inner = self.inner();
-        inner.sigs.entry(st.to_owned()).or_insert_with(|| Self::signature(&msg));
-        let _ = tx.try_send(frame(&msg));
+        if let Some(msg) = &made {
+            inner.sigs.entry(st.to_owned()).or_insert_with(|| Self::signature(msg));
+            inner.latest.insert(st.to_owned(), (Instant::now(), frame(msg)));
+        }
+        if let Some(f) = held.or_else(|| inner.latest.get(st).map(|(_, f)| f.clone())) {
+            let _ = tx.try_send(f);
+        }
+        inner.sent.entry(st.to_owned()).or_insert_with(Instant::now);
+        if !inner.ticking {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                inner.ticking = true;
+                runtime.spawn(Self::tick(Arc::downgrade(self), self.host.shutdown.clone()));
+            }
+        }
         inner.next += 1;
         let id = inner.next;
         inner.subs.entry(st.to_owned()).or_default().push(Sub { id, tx });
@@ -187,6 +214,38 @@ impl ServiceFeed {
             if subs.is_empty() {
                 inner.subs.remove(st);
                 inner.sigs.remove(st);
+                inner.latest.remove(st);
+                inner.sent.remove(st);
+            }
+        }
+    }
+
+    /// One tick for everybody watching a service type, after a heartbeat with nothing to say. Ends when nobody watches anything.
+    async fn tick(feed: Weak<Self>, shutdown: relay_core::Shutdown) {
+        loop {
+            let wake = {
+                let Some(feed) = feed.upgrade() else { return };
+                let watched: Vec<String> = feed.inner().subs.keys().cloned().collect();
+                let ticks: Vec<(String, Bytes)> = watched.into_iter().map(|st| (st.clone(), frame(&feed.tick_payload(&st, None)))).collect();
+                let mut inner = feed.inner();
+                if inner.subs.is_empty() {
+                    inner.ticking = false;
+                    return;
+                }
+                let now = Instant::now();
+                for (st, data) in ticks {
+                    if inner.sent.get(&st).is_some_and(|at| now.duration_since(*at) >= HEARTBEAT) {
+                        inner.sent.insert(st.clone(), now);
+                        if let Some(subs) = inner.subs.get_mut(&st) {
+                            subs.retain(|sub| sub.tx.try_send(data.clone()).is_ok());
+                        }
+                    }
+                }
+                inner.sent.values().min().map_or(now, |oldest| *oldest) + HEARTBEAT
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(wake) => {}
+                () = shutdown.wait() => return,
             }
         }
     }
@@ -219,6 +278,8 @@ impl ServiceFeed {
             }
             inner.sigs.insert(st.clone(), sig);
             let data = frame(&msg);
+            inner.latest.insert(st.clone(), (Instant::now(), data.clone()));
+            inner.sent.insert(st.clone(), Instant::now());
             if let Some(subs) = inner.subs.get_mut(&st) {
                 // A panel that stopped reading is dropped: it reconnects for a fresh state.
                 subs.retain(|sub| sub.tx.try_send(data.clone()).is_ok());

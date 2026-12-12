@@ -326,19 +326,26 @@ impl App {
                         api.streams.provide(relay_show::tally::STREAM, Arc::new(move |q, _| Some(crate::tally::feed_for(Arc::clone(&feed), q, feed_stop.clone()))));
                         // The panels' clock view (#222): the schedules, the panel's own thresholds and the speaker timer.
                         let (clock_scheds, clock_host, clock_show, clock_stop) = (Arc::clone(&api.scheduler), host.clone(), show_api.clone(), shutdown.clone());
+                        let clocks = Arc::new(crate::clock::Feeds::default());
                         api.streams.provide(
                             crate::clock::STREAM,
                             Arc::new(move |q, _| {
                                 let panel = q.get("panel").unwrap_or("").to_owned();
-                                let (scheduler, host, show) = (Arc::clone(&clock_scheds), clock_host.clone(), clock_show.clone());
-                                let read = Arc::new(move || {
-                                    let (scheds, tz) = scheduler.setup();
-                                    let thresholds = show.as_ref().and_then(|s| s.panels.timer_settings(&panel));
-                                    let service_type = show.as_ref().and_then(|s| s.panels.service_type(&panel)).unwrap_or_default();
-                                    let speaker = host.using::<relay_core::caps::PlanItemLeftCap>(relay_core::caps::PLAN_ITEM_LEFT).and_then(|c| (c.0)(&service_type));
-                                    scheduler.with_plan(|plan| crate::clock::payload(relay_captions::clock::wall(), &scheds, &tz, plan, thresholds.as_ref(), speaker.as_ref()))
-                                });
-                                Some(crate::clock::feed(read, clock_stop.clone()))
+                                let (scheduler, host, shown) = (Arc::clone(&clock_scheds), clock_host.clone(), clock_show.clone());
+                                let feeds = Arc::clone(&clocks);
+                                let source = crate::clock::Source {
+                                    key: Box::new(move || crate::clock::Key {
+                                        service_type: shown.as_ref().and_then(|s| s.panels.service_type(&panel)).unwrap_or_default(),
+                                        thresholds: shown.as_ref().and_then(|s| s.panels.timer_settings(&panel)).map_or_default(|t| t.to_string()),
+                                    }),
+                                    read: Box::new(move |key| {
+                                        let (scheds, tz) = scheduler.setup();
+                                        let thresholds = serde_json::from_str::<serde_json::Value>(&key.thresholds).ok();
+                                        let speaker = host.using::<relay_core::caps::PlanItemLeftCap>(relay_core::caps::PLAN_ITEM_LEFT).and_then(|c| (c.0)(&key.service_type));
+                                        scheduler.with_plan(|plan| feeds.read(relay_captions::clock::wall(), &scheds, &tz, plan, thresholds.as_ref(), speaker.as_ref()))
+                                    }),
+                                };
+                                Some(crate::clock::feed(Arc::clone(&clocks), Arc::new(source), clock_stop.clone()))
                             }),
                         );
                         // The panels' Buttons view (#223, #380): whatever a module offers to press.

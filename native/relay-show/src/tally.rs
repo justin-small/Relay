@@ -9,10 +9,12 @@
 //! This crate holds no channels: the server reads their names and hands them over with [`Tally::set_names`].
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use relay_core::caps::channel_id;
+use relay_core::fanout::{Fanout, Framed};
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
 pub const STREAM: &str = "tally";
 pub const MAX_CAMERAS: usize = 64;
@@ -58,7 +60,13 @@ struct Inner {
 }
 
 #[derive(Default)]
-pub struct Tally(Mutex<Inner>);
+pub struct Tally {
+    state: Mutex<Inner>,
+    /// Told the version after each change, so feeds wait instead of asking.
+    changed: watch::Sender<u64>,
+    /// The open screens' feeds: one producer for the whole state (`None`) and one per camera asked for.
+    pub feeds: Arc<Fanout<Option<i64>, Framed>>,
+}
 
 impl Tally {
     pub fn new() -> Self {
@@ -66,7 +74,17 @@ impl Tally {
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bump(&self, inner: &mut Inner) {
+        inner.version += 1;
+        self.changed.send_replace(inner.version);
+    }
+
+    /// Hears of every change to what [`Tally::version`] counts.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
     }
 
     /// Replace everything `source` knows. Ignored for an id that is not a module id.
@@ -85,21 +103,21 @@ impl Tally {
         let mut inner = self.inner();
         if inner.sources.get(source) != Some(&new) {
             inner.sources.insert(source.to_owned(), new);
-            inner.version += 1;
+            self.bump(&mut inner);
         }
     }
 
     pub fn clear(&self, source: &str) {
         let mut inner = self.inner();
         if inner.sources.remove(source).is_some() {
-            inner.version += 1;
+            self.bump(&mut inner);
         }
     }
 
     pub fn reset(&self) {
         let mut inner = self.inner();
         inner.sources.clear();
-        inner.version += 1;
+        self.bump(&mut inner);
     }
 
     /// Whether any camera points at a channel, so the channel names are worth reading.
@@ -112,7 +130,7 @@ impl Tally {
         let mut inner = self.inner();
         if inner.names != names {
             inner.names = names;
-            inner.version += 1;
+            self.bump(&mut inner);
         }
     }
 

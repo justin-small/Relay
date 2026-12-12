@@ -28,12 +28,13 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_core::Stream;
 use http_body_util::BodyExt;
+use relay_core::fanout::{self, Framed, Sent};
 use relay_core::gate::gate;
 use relay_core::schedules;
 use relay_core::screens::{showing, LinksCap, ListenerPorts, LINKS, LISTENER_PORTS};
 use relay_core::Host;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::store::{epoch_secs, Error};
 use crate::takeover::ALERT_MODES;
@@ -208,6 +209,60 @@ impl Stream for Frames {
     }
 }
 
+/// What a screen is sent now, or `None` while the database cannot say.
+async fn framed(s: &Service, slug: &str) -> Option<Framed> {
+    let mut p = match s.store.screen_by_slug(slug).await {
+        Ok(Some(screen)) => player_payload(s, &screen).await.ok()?,
+        Ok(None) => json!({"gone": true}),
+        Err(_) => return None,
+    };
+    let sig = {
+        let mut k = p.clone();
+        if let Some(o) = k.as_object_mut() {
+            o.remove("server_time");
+        }
+        k.to_string()
+    };
+    if let Some(o) = p.as_object_mut() {
+        o.entry("server_time").or_insert(json!(epoch_secs() * 1000));
+    }
+    Some(Framed { sig: Arc::from(sig), frame: Bytes::from(format!("data: {p}\n\n")) })
+}
+
+/// The one producer for a screen address: its payload after every change, published when it says something new.
+async fn produce(out: watch::Sender<Option<Framed>>, s: Arc<Service>, slug: String, shutdown: relay_core::Shutdown) {
+    let (mut last, mut seen, mut last_minute) = (None::<Arc<str>>, u64::MAX, epoch_secs() / 60);
+    let mut alert_key = s.store.alert_sig();
+    loop {
+        // Alerts are Relay's own and change without anything in signage being edited: look each second.
+        let key_now = s.store.alert_sig();
+        if key_now != alert_key {
+            alert_key = key_now;
+            seen = u64::MAX;
+        }
+        let version = s.store.live_version();
+        if version != seen {
+            seen = version;
+            if let Some(next) = framed(&s, &slug).await {
+                if last.as_ref() != Some(&next.sig) {
+                    last = Some(Arc::clone(&next.sig));
+                    out.send_replace(Some(next));
+                }
+            }
+        }
+        // The clock can change what plays (a slot starts or ends, an override runs out, the date turns): look again each minute.
+        let minute = epoch_secs() / 60;
+        if minute != last_minute {
+            last_minute = minute;
+            seen = u64::MAX;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            () = shutdown.wait() => break,
+        }
+    }
+}
+
 async fn public_events(State(c): State<Ctx>, Path(slug): Path<String>) -> Response {
     let s = match svc(&c) {
         Ok(s) => s,
@@ -219,58 +274,31 @@ async fn public_events(State(c): State<Ctx>, Path(slug): Path<String>) -> Respon
     let shutdown = c.host.shutdown.clone();
     let (tx, rx) = mpsc::channel::<Bytes>(8);
     tokio::spawn(async move {
-        let (mut last_sent, mut seen, mut last_minute) = (None::<String>, u64::MAX, epoch_secs() / 60);
-        let mut beat = tokio::time::Instant::now();
-        let mut alert_key = s.store.alert_sig();
-        loop {
-            // Alerts are Relay's own and change without anything in signage being edited: look each second.
-            let key_now = s.store.alert_sig();
-            if key_now != alert_key {
-                alert_key = key_now;
-                seen = u64::MAX;
+        let mut shared = s.feeds.subscribe(slug.clone(), |out| produce(out, Arc::clone(&s), slug.clone(), shutdown.clone()));
+        shared.borrow_and_update();
+        // This screen's own first frame: the player sets its clock by `server_time`.
+        let mut sent = None;
+        if let Some(first) = framed(&s, &slug).await {
+            sent = Some(Sent::new(&first));
+            if tx.send(first.frame).await.is_err() {
+                return;
             }
-            let version = s.store.live_version();
-            if version != seen {
-                seen = version;
-                let payload = match s.store.screen_by_slug(&slug).await {
-                    Ok(Some(screen)) => player_payload(&s, &screen).await.ok(),
-                    Ok(None) => Some(json!({"gone": true})),
-                    Err(_) => None,
-                };
-                if let Some(mut p) = payload {
-                    let key = {
-                        let mut k = p.clone();
-                        if let Some(o) = k.as_object_mut() {
-                            o.remove("server_time");
-                        }
-                        k.to_string()
+        }
+        loop {
+            tokio::select! {
+                got = fanout::next(&mut shared) => {
+                    let Some(f) = got else { break };
+                    let fresh = if let Some(sent) = sent.as_mut() {
+                        sent.wants(&f, Duration::MAX)
+                    } else {
+                        sent = Some(Sent::new(&f));
+                        true
                     };
-                    if last_sent.as_deref() != Some(key.as_str()) {
-                        last_sent = Some(key);
-                        beat = tokio::time::Instant::now();
-                        if let Some(o) = p.as_object_mut() {
-                            o.entry("server_time").or_insert(json!(epoch_secs() * 1000));
-                        }
-                        if tx.send(Bytes::from(format!("data: {p}\n\n"))).await.is_err() {
-                            break;
-                        }
+                    if fresh && tx.send(f.frame).await.is_err() {
+                        break;
                     }
                 }
-            }
-            if beat.elapsed() >= HEARTBEAT {
-                beat = tokio::time::Instant::now();
-                if tx.send(Bytes::from_static(b": keepalive\n\n")).await.is_err() {
-                    break;
-                }
-            }
-            // The clock can change what plays (a slot starts or ends, an override runs out, the date turns): look again each minute.
-            let minute = epoch_secs() / 60;
-            if minute != last_minute {
-                last_minute = minute;
-                seen = u64::MAX;
-            }
-            tokio::select! {
-                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                () = tokio::time::sleep(HEARTBEAT) => if tx.send(Bytes::from_static(b": keepalive\n\n")).await.is_err() { break },
                 () = tx.closed() => break,
                 () = shutdown.wait() => break,
             }

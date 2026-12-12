@@ -27,10 +27,11 @@ use axum::Router;
 use bytes::Bytes;
 use futures_core::Stream;
 use relay_config::Settings;
+use relay_core::fanout::{self, Fanout, Framed, Sent};
 use relay_core::hub::{sse_frame, Frame, Hub};
 use relay_core::{languages, AppError, ErrorCode, Shutdown};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::serve::Conn;
 use crate::status::{self, Show, StreamStatus};
@@ -79,6 +80,8 @@ pub struct Streams {
     settings: Arc<Settings>,
     shutdown: Shutdown,
     providers: Mutex<HashMap<String, Provider>>,
+    /// The status feed's one producer per `sound`.
+    status_live: Arc<Fanout<bool, Framed>>,
     /// Who may open the admin status stream (`session.view`). `None` lets anyone, which only a test wants.
     guard: Option<Guard>,
     heartbeat: Duration,
@@ -94,6 +97,7 @@ impl Streams {
             settings,
             shutdown,
             providers: Mutex::new(HashMap::new()),
+            status_live: Arc::default(),
             guard: None,
             heartbeat: HEARTBEAT,
             admin_tick: ADMIN_TICK,
@@ -219,24 +223,45 @@ fn captions(s: &Arc<Streams>, name: &str, lang: &str, last: Option<u64>, finals:
     })
 }
 
+fn status_frame(s: &Streams, sound: bool) -> Framed {
+    let msg = status::payload(&*s.show, &s.hub, &s.status, now(), sound);
+    Framed { sig: Arc::from(status::signature(&msg)), frame: sse_frame(&msg, None) }
+}
+
+/// The one producer of a status feed: it looks every [`status::POLL`] and publishes on a change and every [`status::TICK`].
+async fn status_produce(out: watch::Sender<Option<Framed>>, s: Arc<Streams>, sound: bool) {
+    let (mut last, mut sent): (Option<Arc<str>>, tokio::time::Instant) = (None, tokio::time::Instant::now());
+    loop {
+        let next = status_frame(&s, sound);
+        if last.as_ref() != Some(&next.sig) || sent.elapsed() >= status::TICK {
+            (last, sent) = (Some(Arc::clone(&next.sig)), tokio::time::Instant::now());
+            out.send_replace(Some(next));
+        }
+        tokio::select! {
+            () = tokio::time::sleep(status::POLL) => {}
+            () = s.shutdown.wait() => break,
+        }
+    }
+}
+
 /// `GET /stream?stream=status`: the whole state now, again on each change, and again every [`status::TICK`].
 fn status_feed(s: &Arc<Streams>, sound: bool) -> Response {
     let s = Arc::clone(s);
     event_stream(move |tx| async move {
-        let (mut last_sig, mut last_sent): (Option<String>, Option<tokio::time::Instant>) = (None, None);
+        let mut shared = s.status_live.subscribe(sound, |out| status_produce(out, Arc::clone(&s), sound));
+        shared.borrow_and_update();
+        // This reader's own first frame, so what it says about the time is now.
+        let first = status_frame(&s, sound);
+        let mut sent = Sent::new(&first);
+        if tx.send(first.frame).await.is_err() {
+            return;
+        }
         loop {
-            let msg = status::payload(&*s.show, &s.hub, &s.status, now(), sound);
-            let sig = status::signature(&msg);
-            let due = last_sent.is_none_or(|t| t.elapsed() >= status::TICK);
-            if last_sig.as_deref() != Some(sig.as_str()) || due {
-                last_sig = Some(sig);
-                last_sent = Some(tokio::time::Instant::now());
-                if tx.send(sse_frame(&msg, None)).await.is_err() {
-                    break;
-                }
-            }
             tokio::select! {
-                () = tokio::time::sleep(status::POLL) => {}
+                got = fanout::next(&mut shared) => match got {
+                    Some(f) => if sent.wants(&f, status::POLL) && tx.send(f.frame).await.is_err() { break },
+                    None => break,
+                },
                 () = tx.closed() => break,
                 () = s.shutdown.wait() => break,
             }

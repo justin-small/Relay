@@ -10,7 +10,7 @@
 //! listeners, so none of it can reach the transcription or translation feeds, a recording or an export.
 
 use std::cmp::Ordering as Cmp;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,11 +21,15 @@ use relay_core::caps::{
     AlertButtonsCap, BoardWidgets, Cues, Ear, Session, SessionRefused, SessionRequest, TagAction, TalkbackHits, TalkbackLines, TranscriptionCap, Turn, ALERT_BUTTONS,
     BOARD_WIDGETS, CUES, CUE_HEARD, TAG_ACTION, TALKBACK_HIT, TALKBACK_HITS, TALKBACK_LINES, TRANSCRIPTION,
 };
+use bytes::Bytes;
+use relay_core::fanout::Fanout;
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::access::{self, Access};
 use crate::alerts::{self, Alert, Found, Rule, Tracker, MAX_HITS};
+use crate::feed::{LiveFrame, QUEUE};
 use crate::follow::Follower;
 use crate::heard::{Heard, Tape};
 use crate::outward::{self, Action, Guard};
@@ -128,6 +132,8 @@ pub(crate) struct Shared {
     /// Names this run of the server: line ids restart from 1 with it, so a client that kept ids from another epoch must start over.
     epoch: String,
     listeners: Mutex<Vec<(u64, Listener)>>,
+    /// The open feeds of each lane, by lane id: an event is written out once for all of them.
+    readers: Mutex<HashMap<String, broadcast::Sender<Arc<LiveFrame>>>>,
     next_listener: AtomicU64,
     next_gen: AtomicU64,
     next_hit: AtomicU64,
@@ -218,6 +224,23 @@ impl Shared {
 
     fn tell(&self, event: &Value) {
         call(&self.listeners, event);
+        self.to_readers(event);
+    }
+
+    fn to_readers(&self, event: &Value) {
+        let Some(lane) = event["lane_id"].as_str() else { return };
+        if !matches!(event["type"].as_str(), Some("line" | "delta" | "label" | "speakers")) {
+            return;
+        }
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = readers.get(lane) {
+            if tx.receiver_count() == 0 {
+                readers.remove(lane);
+            } else {
+                // One that falls behind finds out itself and is let go.
+                tx.send(Arc::new(LiveFrame::new(event, &self.epoch))).ok();
+            }
+        }
     }
 
     fn guard(&self) -> MutexGuard<'_, Guard> {
@@ -1243,6 +1266,8 @@ pub struct Service {
     lanes: Mutex<Vec<Arc<Lane>>>,
     /// One read and write of the settings at a time, so a change of members or PIN is never undone by another save.
     writes: Mutex<()>,
+    /// Whether each watched lane is listening, asked once for all its readers. Keyed by the lane itself too: a lane made again is another.
+    pub(crate) looks: Arc<Fanout<(String, usize), (bool, Bytes)>>,
 }
 
 fn rank(s: HealthState) -> u8 {
@@ -1272,6 +1297,7 @@ impl Service {
             follower: Follower::default(),
             epoch,
             listeners: Mutex::new(Vec::new()),
+            readers: Mutex::new(HashMap::new()),
             next_listener: AtomicU64::new(1),
             next_gen: AtomicU64::new(1),
             next_hit: AtomicU64::new(1),
@@ -1286,7 +1312,7 @@ impl Service {
             fingerprint: AtomicBool::new(false),
             model: Mutex::new(Slot::Unread),
         });
-        Arc::new(Self { access: Access::default(), shared, lanes: Mutex::new(Vec::new()), writes: Mutex::new(()) })
+        Arc::new(Self { access: Access::default(), shared, lanes: Mutex::new(Vec::new()), writes: Mutex::new(()), looks: Arc::default() })
     }
 
     fn cap(&self) -> Option<Arc<TranscriptionCap>> {
@@ -1654,6 +1680,13 @@ impl Service {
     }
 
     // -- listeners ------------------------------------------------------------------------------------------------
+    /// Every live frame of one lane, from now on.
+    pub(crate) fn hear(&self, lane: &str) -> broadcast::Receiver<Arc<LiveFrame>> {
+        let mut readers = self.shared.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        readers.retain(|_, tx| tx.receiver_count() > 0);
+        readers.entry(lane.to_owned()).or_insert_with(|| broadcast::channel(QUEUE).0).subscribe()
+    }
+
     /// Call `ear` for every talkback event of every lane. Returns the way out.
     pub fn subscribe(self: &Arc<Self>, ear: Ear) -> Box<dyn FnOnce() + Send> {
         let id = self.shared.next_listener.fetch_add(1, Ordering::SeqCst);
