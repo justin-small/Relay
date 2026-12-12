@@ -261,6 +261,7 @@ Each module's classes, and what happens when the port changes (`network_changed`
 | Alert events | `alert_events` | `Net::connect_tcp` (webhook), `Net::udp` (OSC) | next event |
 | Panel buttons | `button_surface` | `Net::connect_tcp` (Companion, webhook) | next press |
 | Dante (discovery and control-port check) | `dante` (media) | core's mDNS listener on the port's address; `Net::udp` (control-port check) | scans again |
+| Cameras | `cameras` (media) | `Net::connect_tcp` (RTSP over TCP, handed to the RTSP library through a loopback forwarder), `Net::udp` (ONVIF discovery), `Net::fetch` (ONVIF requests) | every camera connects again |
 | Core translation | `translation` | routed WebSocket (realtime) & HTTPS (text) | next connection |
 
 Not steered yet: the remote intercom bridge's media (WebRTC ICE gathers on every interface), the phones' LiveKit

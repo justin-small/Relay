@@ -1,0 +1,33 @@
+[package]
+name = "relay-module-cameras"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Network cameras that are not NDI (#455): RTSP and ONVIF, with the camera's H.264 passed through to the browser."
+
+[lib]
+name = "relay_module_cameras"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+base64 = "0.22"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false }
+retina = "0.4.22"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util", "net"] }
+tokio-stream = "0.1"
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+quickcheck = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
+
+[lints]
+workspace = true

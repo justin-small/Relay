@@ -45,13 +45,21 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 
 | Category | Available Now |
 |---|---|
-| **Video & Stream** | Blackmagic (ATEM, HyperDeck, Videohub), OBS Studio, YouTube (live status & scheduled broadcasts), Tally Arbiter, NDI (discovery, viewer, multiview, router, analysis) |
+| **Video & Stream** | Blackmagic (ATEM, HyperDeck, Videohub), OBS Studio, YouTube (live status & scheduled broadcasts), Tally Arbiter, NDI (discovery, viewer, multiview, router, analysis), [Cameras](#cameras) (RTSP and ONVIF) |
 | **Plan & Slides** | ProPresenter (slides, lyrics, timers, slide-tag triggers, looks & songs), Planning Center Services LIVE & Check-Ins (parent paging) |
 | **Sound & Comms** | 32-lane 48 kHz audio bus (`cpal`), Mixing consoles (Audio Mixers), Dante, Wireless mics (Shure), REAPER, Open Sound Meter, ProdMesh RTA, Intercom (local & remote), Talkback (live crew captions, voice matching & keyword alerts) |
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
 | **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), Remote viewer access |
 
 *Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management, Q-SYS, and chat-driven Command Center.
+
+### Cameras
+
+Watch security and other network cameras that are not NDI. Switch **Cameras** on in the Modules page, then add a camera by
+its RTSP address (`rtsp://192.168.1.20:554/stream1`, with the user name and password in their own boxes) or find it with
+**Search the network** (ONVIF). Set the camera's stream to **H.264**: Relay passes its video to your browser without
+converting it, so H.265 and MJPEG streams are not shown. Sound is not played. Up to 8 cameras are watched at once, on the
+HTTPS operator panel only.
 
 ---
 

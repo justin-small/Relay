@@ -1,0 +1,40 @@
+{# The Cameras admin page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Cameras <span class="sumstate" id="camSum"></span></h2>
+    <p class="sub">Watch security and other network cameras. Relay passes the camera's own H.264 video to your browser, so
+      set the camera's stream to H.264. NDI cameras are on the NDI page.</p>
+    <div class="note err" id="camErr" hidden></div>
+
+    <section id="camView" hidden>
+      <h3 id="camViewName"></h3>
+      <video id="camVideo" class="camvideo" autoplay muted playsinline controls></video>
+      <div class="note" id="camViewNote" role="status"></div>
+      <div class="ctl"><button type="button" id="camStop">Stop watching</button></div>
+    </section>
+
+    <section>
+      <h3>Your cameras</h3>
+      <div id="camList"></div>
+    </section>
+
+    <section id="camAdd">
+      <h3>Add a camera</h3>
+      <div class="row">
+        <div class="field"><label for="camName">Name</label><input id="camName" maxlength="80" autocomplete="off"></div>
+        <div class="field"><label for="camUrl">RTSP address</label>
+          <input id="camUrl" maxlength="500" placeholder="rtsp://192.168.1.20:554/stream1" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="camUser">User name</label><input id="camUser" maxlength="120" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="camPass">Password</label><input id="camPass" type="password" maxlength="120" autocomplete="new-password"></div>
+      </div>
+      <div class="ctl">
+        <button type="button" class="primary" id="camSave">Add camera</button>
+        <button type="button" id="camCancel" hidden>Cancel</button>
+      </div>
+
+      <h3>Or find an ONVIF camera</h3>
+      <p class="note">Relay asks the camera network which cameras speak ONVIF. Type the camera's user name and password
+        above first, then pick it.</p>
+      <div class="ctl"><button type="button" id="camFind">Search the network</button></div>
+      <div id="camFound"></div>
+    </section>

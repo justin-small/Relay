@@ -1,0 +1,2 @@
+/* The Cameras page (#455): the picture fills the column and keeps its shape. */
+.camvideo{display:block;width:100%;height:auto;aspect-ratio:16/9;background:var(--card);border:1px solid var(--border)}
