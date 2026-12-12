@@ -490,6 +490,19 @@ async fn first_run_makes_the_owner_seals_the_key_and_signs_them_in() {
 }
 
 #[tokio::test]
+async fn a_setup_that_cannot_save_the_settings_leaves_no_owner_behind() {
+    let s = site("first-unsaved").await;
+    // A folder where the settings file belongs: every save fails.
+    std::fs::create_dir(s.dir.join("config.json")).unwrap();
+    let r = s.form("/admin/setup", "", &owner_form("", None), LOCAL).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.body);
+    assert_eq!(s.auth.count_users().await.unwrap(), 0);
+    std::fs::remove_dir(s.dir.join("config.json")).unwrap();
+    let r = s.form("/admin/setup", "", &owner_form("", None), LOCAL).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "and it can be tried again: {}", r.body);
+}
+
+#[tokio::test]
 async fn a_configured_admin_token_is_required_once_and_then_cleared() {
     let s = site("token-setup").await;
     store(&s.dir).save(&json!({"admin_token": "tok-old"}), &[]).unwrap();

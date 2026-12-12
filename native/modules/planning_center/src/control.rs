@@ -30,6 +30,8 @@ use crate::plan::s;
 
 pub const ACTIONS: [&str; 4] = ["next", "previous", "take_control", "release"];
 pub const MIN_GAP_S: f64 = 0.25;
+/// The longest a press waits for the one ahead of it.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const LOG_MAX: usize = 100;
 pub const BODY_MAX_BYTES: usize = 512;
 /// The most presses one try at moving LIVE makes.
@@ -55,6 +57,7 @@ pub fn admin_words(code: &str) -> &'static str {
         "not_connected" => "Connect to Planning Center first.",
         "unreachable" => "Planning Center did not answer. Try again.",
         "refused" => "Planning Center refused that. The log has the reason.",
+        "too_fast" => "Another press is still going through. Try again in a moment.",
         _ => "",
     }
 }
@@ -177,7 +180,7 @@ impl Control {
         let mut st: String = s(body, "type").chars().take(20).collect();
         let result = async {
             st = self.target(pid, body)?;
-            let _turn = self.lock.lock().await; // one press at a time across panels: no interleaved toggles
+            let _turn = self.turn().await?; // one press at a time across panels: no interleaved toggles
             self.press_once(&st, action).await
         }
         .await;
@@ -212,7 +215,7 @@ impl Control {
             if self.follower.track(&st).is_none_or(|t| t.plan.is_none()) {
                 return Err(Refused("no_plan"));
             }
-            let _turn = self.lock.lock().await;
+            let _turn = self.turn().await?;
             self.press_once(&st, action).await
         }
         .await;
@@ -226,6 +229,11 @@ impl Control {
                 Err(r)
             }
         }
+    }
+
+    /// The turn to press. A press ahead may be waiting out a rate limit: a button is not left hanging behind it.
+    async fn turn(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Refused> {
+        tokio::time::timeout(TURN_WAIT, self.lock.lock()).await.map_err(|_| Refused("too_fast"))
     }
 
     async fn press_once(&self, st: &str, action: &str) -> Result<bool, Refused> {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
@@ -22,6 +22,9 @@ pub const VERSION: &str = match option_env!("RELAY_HELPER_VERSION") {
 pub fn os_name() -> String {
     std::env::consts::OS.to_string()
 }
+
+/// Calls from Relay worked on at once.
+const MAX_CALLS: usize = 16;
 
 fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME))
@@ -120,6 +123,7 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
         }
     });
     let mut refused = false;
+    let calls = Arc::new(Semaphore::new(MAX_CALLS));
     loop {
         // A read that waits longer than `dead_after` means the connection is dead even though nothing closed it.
         let Ok(next) = tokio::time::timeout(keep.dead_after, stream.next()).await else { break };
@@ -133,8 +137,14 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
         };
         match serde_json::from_str::<ToHelper>(&text) {
             Ok(ToHelper::Call { id, cap, op, args }) => {
+                // Answered at once rather than queued: waiting here would stop the pings being read.
+                let Ok(slot) = Arc::clone(&calls).try_acquire_owned() else {
+                    let _ = tx.try_send(FromHelper::err(id, "The helper is busy. Try again in a moment.".to_string()));
+                    continue;
+                };
                 let (registry, tx) = (registry.clone(), tx.clone());
                 tokio::spawn(async move {
+                    let _slot = slot;
                     let answer = match registry.call(&cap, &op, args).await {
                         Ok(data) => FromHelper::ok(id, data),
                         Err(message) => FromHelper::err(id, message),

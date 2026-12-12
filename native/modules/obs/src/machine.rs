@@ -27,13 +27,15 @@ use relay_core::caps::{AlertButtonsCap, StreamEntry, StreamsCap, TallyCap, ALERT
 use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
 
 use crate::proto::{Connection, ObsError, OnEvent, EVENTS, METERS};
 use crate::settings::{caption_lines, text, CAPTION_LINE, SOURCE_LANGUAGE};
 
 pub const MAX_INPUTS: usize = 64;
 pub const CAPTION_QUEUE: usize = 20;
+/// Lines that may be waiting out the caption delay at once.
+const DELAYED_LINES: usize = 200;
 pub const PREVIEW_WIDTH: u32 = 480;
 pub const HISTORY_S: f64 = 15.0 * 60.0;
 pub const METER_HOLD_S: f64 = 1.0;
@@ -262,6 +264,8 @@ pub struct Machine {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     captions: Mutex<VecDeque<String>>,
     caption_ready: Notify,
+    /// One place for each line being held for the caption delay.
+    delayed: Arc<Semaphore>,
     shot_lock: AsyncMutex<()>,
 }
 
@@ -281,6 +285,7 @@ impl Machine {
             task: Mutex::new(None),
             captions: Mutex::new(VecDeque::new()),
             caption_ready: Notify::new(),
+            delayed: Arc::new(Semaphore::new(DELAYED_LINES)),
             shot_lock: AsyncMutex::new(()),
         })
     }
@@ -946,9 +951,12 @@ impl Machine {
     /// A finished line, held for the caption delay (to line up with a delayed stream) before it is queued.
     pub fn caption_line(self: &Arc<Self>, line: String) {
         if self.cfg.caption_delay > 0.0 {
+            // More lines than a delay could ever hold is a runaway source: the newest is dropped.
+            let Ok(place) = Arc::clone(&self.delayed).try_acquire_owned() else { return };
             let me = Arc::clone(self);
             let wait = Duration::from_secs_f64(self.cfg.caption_delay);
             tokio::spawn(async move {
+                let _place = place;
                 tokio::time::sleep(wait).await;
                 me.queue_caption(line);
             });

@@ -266,27 +266,19 @@ pub async fn add_file(pool: &SqlitePool, user_id: i64, title: &str, position: (S
     tokio::task::spawn_blocking(move || private_dir(&dir)).await.map_err(|e| io(e.into()))?.map_err(io)?;
     let token: String = sqlx::query_scalar("select lower(hex(randomblob(16)))").fetch_one(pool).await?;
     let tmp = base.join(format!(".upload-{token}"));
-    let outcome = receive(&tmp, body).await;
-    let (size, head) = match outcome {
-        Ok(x) => x,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e);
-        }
-    };
+    // Removed on every way out, a dropped request included, until a row names the file.
+    let mut unfinished = Leftover(Some(tmp.clone()));
+    let (size, head) = receive(&tmp, body).await?;
     // Off the async workers: an Office file is read whole to list what is inside it.
     let written = tmp.clone();
     let ext = if size == 0 { None } else { tokio::task::spawn_blocking(move || classify(&head, || std::fs::read(&written).ok())).await.map_err(|e| io(e.into()))? };
     let Some(ext) = ext else {
-        let _ = tokio::fs::remove_file(&tmp).await;
         return Err(Invalid::with(415, NOT_ALLOWED));
     };
     let stored = format!("{token}.{ext}");
-    if let Err(e) = tokio::fs::rename(&tmp, base.join(&stored)).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(io(e));
-    }
-    Ok(sqlx::query_scalar(
+    tokio::fs::rename(&tmp, base.join(&stored)).await.map_err(io)?;
+    unfinished.0 = Some(base.join(&stored));
+    let id = sqlx::query_scalar(
         "insert into crew_resources (position, position_ref, kind, title, stored, ext, size, created_by, created_at) values (?, ?, 'file', ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) returning id",
     )
     .bind(p)
@@ -297,7 +289,20 @@ pub async fn add_file(pool: &SqlitePool, user_id: i64, title: &str, position: (S
     .bind(size as i64)
     .bind(user_id)
     .fetch_one(pool)
-    .await?)
+    .await?;
+    unfinished.0 = None;
+    Ok(id)
+}
+
+/// A file no row names yet.
+struct Leftover(Option<std::path::PathBuf>);
+
+impl Drop for Leftover {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 async fn receive(tmp: &Path, mut body: axum::body::Body) -> Result<(u64, Vec<u8>)> {

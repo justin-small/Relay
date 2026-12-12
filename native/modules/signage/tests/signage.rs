@@ -271,6 +271,10 @@ async fn media_is_named_by_its_content_and_its_type_is_read_from_its_bytes() {
     assert_eq!(s, StatusCode::OK);
     let (s, _, h) = send_raw(&r, Method::GET, &format!("/api/admin/signage/media/{id}/thumb"), None, "").await;
     assert_eq!((s, h["content-type"].to_str().unwrap()), (StatusCode::OK, "image/webp"));
+    // a browser that cannot make WebP sends a JPEG, and it is served as one
+    assert_eq!(send_raw(&r, Method::PUT, &format!("/api/admin/signage/media/{id}/thumb"), Some(jpeg(1)), "image/webp").await.0, StatusCode::OK);
+    let (_, _, h) = send_raw(&r, Method::GET, &format!("/api/admin/signage/media/{id}/thumb"), None, "").await;
+    assert_eq!(h["content-type"].to_str().unwrap(), "image/jpeg");
     assert_eq!(send_raw(&r, Method::PUT, &format!("/api/admin/signage/media/{id}/thumb"), Some(b"not an image at all".to_vec()), "image/webp").await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
     // renaming, and deleting a file a playlist uses is refused with the playlist's name

@@ -75,13 +75,15 @@ pub async fn record(pool: &SqlitePool, sample: &Value, now: f64) -> Result<(), s
 /// Average minutes older than 48 hours into 5-minute rows, and drop 5-minute rows older than 30 days.
 pub async fn fold(pool: &SqlitePool, now: f64) -> Result<(), sqlx::Error> {
     let cut = at(now - KEEP_1M_S) / 300 * 300;
+    // One transaction: a stop part-way must not leave the same minutes in both tables.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("insert or replace into unifi_wan_5m (ts, down_bps, up_bps, latency_ms, drops, availability, gw_ms, gw_loss, ext_ms, ext_loss) select (ts / 300) * 300, avg(down_bps), avg(up_bps), avg(latency_ms), avg(drops), avg(availability), avg(gw_ms), avg(gw_loss), avg(ext_ms), avg(ext_loss) from unifi_wan_1m where ts < ? group by ts / 300")
         .bind(cut)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    sqlx::query("delete from unifi_wan_1m where ts < ?").bind(cut).execute(pool).await?;
-    sqlx::query("delete from unifi_wan_5m where ts < ?").bind(at(now - KEEP_5M_S)).execute(pool).await?;
-    Ok(())
+    sqlx::query("delete from unifi_wan_1m where ts < ?").bind(cut).execute(&mut *tx).await?;
+    sqlx::query("delete from unifi_wan_5m where ts < ?").bind(at(now - KEEP_5M_S)).execute(&mut *tx).await?;
+    tx.commit().await
 }
 
 fn row_of(r: &sqlx::sqlite::SqliteRow) -> Map<String, Value> {

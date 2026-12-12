@@ -154,6 +154,13 @@ impl Auth {
         row.as_ref().map(user_of).ok_or(Refusal::UsernameTaken.into())
     }
 
+    /// Take back the Owner first run just made, when the rest of setup could not be saved. It is the only Owner, which
+    /// [`Auth::delete_user`] rightly refuses to remove.
+    pub async fn discard_first_owner(&self, id: i64) -> Result<()> {
+        sqlx::query("delete from users where id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn update_user(&self, id: i64, changes: UserChanges<'_>, actor: Option<&User>) -> Result<User> {
         let new_name = changes.name.map(|n| clean_name(n, Refusal::BadName)).transpose()?;
         if let Some(r) = changes.role {

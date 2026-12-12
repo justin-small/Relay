@@ -93,12 +93,15 @@ fn hex(bytes: &[u8]) -> String {
 pub struct Media {
     root: PathBuf,
     backups: PathBuf,
+    /// Uploads received and not yet in the library, by hash: their files are not to be deleted. Also held while a file is put
+    /// in place or deleted, so the two cannot cross.
+    arriving: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>,
 }
 
 impl Media {
     /// `state` is the state folder; `backups` the backups folder (`RELAY_DB_BACKUPS`, else `<state>/backups`).
     pub fn new(state: &Path, backups: &Path) -> Self {
-        Self { root: state.join("signage"), backups: backups.to_owned() }
+        Self { root: state.join("signage"), backups: backups.to_owned(), arriving: std::sync::Arc::default() }
     }
 
     pub fn media_dir(&self) -> PathBuf {
@@ -192,10 +195,14 @@ impl Media {
         let (media, tmp, final_path, stored) = (self.clone(), tmp.to_owned(), folder.join(file_name(&sha, ext)), sha.clone());
         // Off the async workers: the copy into the backups folder can be 500 MB.
         tokio::task::spawn_blocking(move || {
-            if final_path.exists() {
-                let _ = fs::remove_file(tmp);
-            } else {
-                fs::rename(tmp, &final_path).map_err(|_| NOT_SAVED)?;
+            {
+                let mut arriving = media.arriving();
+                if final_path.exists() {
+                    let _ = fs::remove_file(tmp);
+                } else {
+                    fs::rename(tmp, &final_path).map_err(|_| NOT_SAVED)?;
+                }
+                *arriving.entry(stored.clone()).or_insert(0) += 1;
             }
             media.mirror(&stored, ext);
             Ok(())
@@ -203,6 +210,21 @@ impl Media {
         .await
         .map_err(|_| NOT_SAVED)??;
         Ok((sha, ext.to_owned(), size))
+    }
+
+    fn arriving(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, u32>> {
+        self.arriving.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// One upload of `sha` has been dealt with: it is in the library, or it was refused.
+    pub fn arrived(&self, sha: &str) {
+        let mut arriving = self.arriving();
+        if let Some(n) = arriving.get_mut(sha) {
+            *n -= 1;
+            if *n == 0 {
+                arriving.remove(sha);
+            }
+        }
     }
 
     pub fn save_thumb(&self, sha: &str, data: &[u8]) -> Result<(), Refused> {
@@ -244,7 +266,8 @@ impl Media {
     /// Delete the stored file and thumbnail when no media row names `sha` any more (the backup copy stays until `prune_mirror` finds no
     /// kept snapshot naming it). `used` is the hashes that still do.
     pub fn remove_if_unused(&self, sha: &str, ext: &str, used: &[String]) {
-        if used.iter().any(|u| u == sha) {
+        let arriving = self.arriving();
+        if arriving.contains_key(sha) || used.iter().any(|u| u == sha) {
             return;
         }
         for p in [self.media_dir().join(file_name(sha, ext)), self.thumbs_dir().join(format!("{sha}.webp"))] {

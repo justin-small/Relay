@@ -2,7 +2,7 @@
 //! pull, and what happens to remote phones when the internet goes. The audio itself is [`Media`]'s job. Only outbound connections: losing the internet,
 //! or switching the module off, never touches local audio.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -70,13 +70,18 @@ pub struct Bridge {
     media: Arc<dyn Media>,
     outside: Arc<dyn Outside>,
     state: Mutex<(State, String)>,
-    /// channel -> remote phones listening to it. The lock also keeps one mix from being started twice.
-    listening: tokio::sync::Mutex<BTreeMap<i64, u32>>,
-    heard: Mutex<Vec<i64>>,
+    /// channel -> remote phones listening to it. Each channel has a lock of its own, which also keeps its mix from being
+    /// started twice: starting one takes seconds, and phones on other channels do not wait for it.
+    listening: Mutex<BTreeMap<i64, Channel>>,
+    /// The channels with a phone on them.
+    heard: Mutex<BTreeSet<i64>>,
     /// Times the link came back, for the live page.
     restarts: AtomicU32,
     session: Mutex<String>,
 }
+
+/// How many phones hear one channel.
+type Channel = Arc<tokio::sync::Mutex<u32>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -88,7 +93,7 @@ impl Bridge {
             media,
             outside,
             state: Mutex::new((State::Off, String::new())),
-            listening: tokio::sync::Mutex::default(),
+            listening: Mutex::default(),
             heard: Mutex::default(),
             restarts: AtomicU32::new(0),
             session: Mutex::default(),
@@ -109,7 +114,13 @@ impl Bridge {
 
     /// The channels a remote phone listens to now.
     pub fn heard(&self) -> Vec<i64> {
-        lock(&self.heard).clone()
+        lock(&self.heard).iter().copied().collect()
+    }
+
+    fn channel(&self, channel: i64) -> Channel {
+        let mut all = lock(&self.listening);
+        all.retain(|c, held| *c == channel || Arc::strong_count(held) > 1 || held.try_lock().is_ok_and(|n| *n > 0));
+        Arc::clone(all.entry(channel).or_default())
     }
 
     pub fn view(&self, phones: usize) -> Value {
@@ -134,10 +145,13 @@ impl Bridge {
         *lock(&self.session) = session;
         self.media.open().await;
         // Phones that were listening before the link dropped.
-        let listening = self.listening.lock().await;
-        for channel in listening.keys() {
-            self.media.listen(*channel, &track_name(*channel)).await?;
-            self.outside.listening(*channel);
+        for channel in self.heard() {
+            let held = self.channel(channel);
+            let phones = held.lock().await;
+            if *phones > 0 {
+                self.media.listen(channel, &track_name(channel)).await?;
+                self.outside.listening(channel);
+            }
         }
         Ok(())
     }
@@ -188,7 +202,7 @@ impl Bridge {
     /// After the run task is aborted: give everything back.
     pub async fn end(&self) {
         self.teardown().await;
-        self.listening.lock().await.clear();
+        lock(&self.listening).clear();
         lock(&self.heard).clear();
         self.set(State::Off, "");
     }
@@ -198,41 +212,37 @@ impl Bridge {
         if !self.connected() {
             return Err(cloud::unexpected());
         }
-        let mut listening = self.listening.lock().await;
         let mut out = Vec::new();
         for (done, channel) in channels.iter().enumerate() {
-            if !listening.contains_key(channel) {
+            let held = self.channel(*channel);
+            let mut phones = held.lock().await;
+            if *phones == 0 {
                 if let Err(e) = self.media.listen(*channel, &track_name(*channel)).await {
+                    drop(phones);
                     // The phone holds none of them: what this call counted is given back.
-                    self.forget(&mut listening, &channels[..done]).await;
+                    self.release(&channels[..done]).await;
                     return Err(e);
                 }
                 self.outside.listening(*channel);
+                lock(&self.heard).insert(*channel);
             }
-            *listening.entry(*channel).or_insert(0) += 1;
+            *phones += 1;
             let session = Some(self.media.session()).filter(|s| !s.is_empty()).unwrap_or_else(|| lock(&self.session).clone());
             out.push(json!({"location": "remote", "trackName": track_name(*channel), "sessionId": session}));
         }
-        *lock(&self.heard) = listening.keys().copied().collect();
         Ok(out)
-    }
-
-    async fn forget(&self, listening: &mut BTreeMap<i64, u32>, channels: &[i64]) {
-        for channel in channels {
-            let left = listening.get(channel).copied().unwrap_or(0).saturating_sub(1);
-            if left > 0 {
-                listening.insert(*channel, left);
-                continue;
-            }
-            listening.remove(channel);
-            self.media.unlisten(*channel).await;
-        }
-        *lock(&self.heard) = listening.keys().copied().collect();
     }
 
     /// A phone stopped listening to `channels`; a mix nobody hears any more stops.
     pub async fn release(&self, channels: &[i64]) {
-        let mut listening = self.listening.lock().await;
-        self.forget(&mut listening, channels).await;
+        for channel in channels {
+            let held = self.channel(*channel);
+            let mut phones = held.lock().await;
+            *phones = phones.saturating_sub(1);
+            if *phones == 0 {
+                lock(&self.heard).remove(channel);
+                self.media.unlisten(*channel).await;
+            }
+        }
     }
 }

@@ -164,6 +164,8 @@ pub struct Store {
     pub(crate) screens: Arc<dyn ScreenDirectory>,
     pub(crate) live: Arc<Live>,
     pub(crate) host: Host,
+    /// Held while the library gains or loses a row and its file.
+    library: tokio::sync::Mutex<()>,
 }
 
 impl Store {
@@ -182,7 +184,7 @@ impl Store {
             sqlx::query("insert into schema_migrations (namespace, version) values ('signage', ?)").bind(version).execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        Ok(Self { media, pool, screens, live, host })
+        Ok(Self { media, pool, screens, live, host, library: tokio::sync::Mutex::default() })
     }
 
     // ------------------------------------------------------------------ what the routes ask of the parts
@@ -311,6 +313,15 @@ impl Store {
     }
 
     pub async fn media_add(&self, name: &str, sha: &str, ext: &str, size: i64, width: i64, height: i64, duration_s: f64) -> Result<Value> {
+        // Against `media_delete` of the same file: it must see this row, or see the upload still arriving.
+        let _library = self.library.lock().await;
+        let added = self.media_insert(name, sha, ext, size, width, height, duration_s).await;
+        self.media.arrived(sha);
+        added
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "the columns of one row")]
+    async fn media_insert(&self, name: &str, sha: &str, ext: &str, size: i64, width: i64, height: i64, duration_s: f64) -> Result<Value> {
         let Some((kind, mime)) = media::type_of(ext) else { return invalid("That file is not an image or video signage can play.") };
         let mid = crate::rand_hex(8);
         let thumb = self.thumb_file(sha).await.is_some();
@@ -355,6 +366,7 @@ impl Store {
     }
 
     pub async fn media_delete(&self, mid: &str) -> Result<()> {
+        let _library = self.library.lock().await;
         let Some(row) = self.media_get(mid).await? else { return gone("That file is not in the library.") };
         let names: Vec<String> = sqlx::query("select distinct p.name from signage_items i join signage_playlists p on p.id = i.playlist_id where i.source = 'media' and i.ref = ? order by p.name")
             .bind(mid)

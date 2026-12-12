@@ -25,6 +25,8 @@ use crate::transcript::is_fatal;
 
 /// Earlier source lines sent along for context, not translated.
 pub const CONTEXT_LINES: usize = 2;
+/// Lines that may wait for the model.
+pub const MAX_WAITING: usize = 64;
 /// A translation this many times longer than its source (plus slack for short lines) is the model doing something else.
 pub const MAX_RATIO: f64 = 4.0;
 pub const MAX_SLACK: f64 = 40.0;
@@ -240,6 +242,11 @@ impl Translator {
             let mut s = lock(&self.0.state);
             if s.fatal {
                 return;
+            }
+            // Far behind, the oldest lines go: a caption that late is no use.
+            while s.queue.len() >= MAX_WAITING {
+                s.queue.pop_front();
+                s.dropped += 1;
             }
             s.queue.push_back(line.to_owned());
         }

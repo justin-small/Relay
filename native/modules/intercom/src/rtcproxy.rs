@@ -10,11 +10,12 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message as Up;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::presence::{Presence, CODE_SIGNED_OUT, CODE_TRY_AGAIN};
+use crate::presence::{Presence, CODE_SIGNED_OUT, CODE_TRY_AGAIN, SEND_WAIT};
 use crate::{jwt, livekit};
 
 pub const PATH: &str = "/intercom/rtc";
@@ -50,12 +51,12 @@ pub fn token_from(query: &str, authorization: &str) -> String {
 /// Open LiveKit's own signalling socket on this computer, the phone's query string passed through unchanged.
 pub async fn connect(net: &relay_core::Net, port: u16, query: &str) -> Option<WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>> {
     let url = format!("ws://127.0.0.1:{port}/rtc{}{query}", if query.is_empty() { "" } else { "?" });
-    let work = async {
+    let work = Box::pin(async {
         let stream = net.connect_tcp(livekit::TRAFFIC, "127.0.0.1", port, UPSTREAM_WAIT).await.ok()?;
         let config = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
         tokio_tungstenite::client_async_with_config(url, stream, Some(config)).await.ok().map(|(ws, _)| ws)
-    };
-    tokio::time::timeout(UPSTREAM_WAIT, work).await.ok().flatten()
+    });
+    timeout(UPSTREAM_WAIT, work).await.ok().flatten()
 }
 
 fn closing(code: u16, reason: &'static str) -> Message {
@@ -78,32 +79,32 @@ pub async fn pump<S: AsyncRead + AsyncWrite + Unpin>(live: Arc<Presence>, device
         tokio::select! {
             got = phone.recv() => {
                 let sent = match got {
-                    Some(Ok(Message::Binary(b))) => upstream.send(Up::Binary(b)).await,
-                    Some(Ok(Message::Text(t))) => upstream.send(Up::text(t.as_str())).await,
+                    Some(Ok(Message::Binary(b))) => timeout(SEND_WAIT, upstream.send(Up::Binary(b))).await.map(|r| r.is_ok()),
+                    Some(Ok(Message::Text(t))) => timeout(SEND_WAIT, upstream.send(Up::text(t.as_str()))).await.map(|r| r.is_ok()),
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     _ => break,
                 };
-                if sent.is_err() {
+                if !matches!(sent, Ok(true)) {
                     break;
                 }
             }
             got = upstream.next() => {
                 let sent = match got {
-                    Some(Ok(Up::Binary(b))) => phone.send(Message::Binary(b)).await,
-                    Some(Ok(Up::Text(t))) => phone.send(Message::Text(t.as_str().into())).await,
+                    Some(Ok(Up::Binary(b))) => timeout(SEND_WAIT, phone.send(Message::Binary(b))).await.map(|r| r.is_ok()),
+                    Some(Ok(Up::Text(t))) => timeout(SEND_WAIT, phone.send(Message::Text(t.as_str().into()))).await.map(|r| r.is_ok()),
                     Some(Ok(Up::Ping(_) | Up::Pong(_) | Up::Frame(_))) => continue,
                     _ => break,
                 };
-                if sent.is_err() {
+                if !matches!(sent, Ok(true)) {
                     break;
                 }
             }
             _ = cut.recv() => {
-                phone.send(closing(CODE_SIGNED_OUT, "signed_out")).await.ok();
+                timeout(SEND_WAIT, phone.send(closing(CODE_SIGNED_OUT, "signed_out"))).await.ok();
                 break;
             }
         }
     }
-    upstream.close(None).await.ok();
-    phone.send(Message::Close(None)).await.ok();
+    timeout(SEND_WAIT, upstream.close(None)).await.ok();
+    timeout(SEND_WAIT, phone.send(Message::Close(None))).await.ok();
 }

@@ -217,6 +217,9 @@ impl Default for State {
     }
 }
 
+/// Messages from ProPresenter that may wait to be handled.
+const EVENT_QUEUE: usize = 256;
+
 enum Event {
     Message(Value),
     End(Option<ProError>),
@@ -423,23 +426,24 @@ impl Follower {
         let mut stream = client.open_stream(&STREAM_PATHS).await?;
         let stop = Arc::new(AtomicBool::new(false));
         *lock(&self.stop) = Some(Arc::clone(&stop));
-        let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
+        // Full, the reader waits, and ProPresenter is held back by the connection itself: nothing is lost and nothing piles up.
+        let (tx, mut rx) = mpsc::channel::<Event>(EVENT_QUEUE);
         let reader = tokio::spawn(async move {
             loop {
                 match stream.next().await {
                     Ok(Some(msgs)) => {
                         for m in msgs {
-                            if tx.send(Event::Message(m)).is_err() {
+                            if tx.send(Event::Message(m)).await.is_err() {
                                 return;
                             }
                         }
                     }
                     Ok(None) => {
-                        let _ = tx.send(Event::End(None));
+                        let _ = tx.send(Event::End(None)).await;
                         return;
                     }
                     Err(e) => {
-                        let _ = tx.send(Event::End(Some(e)));
+                        let _ = tx.send(Event::End(Some(e))).await;
                         return;
                     }
                 }
@@ -450,7 +454,7 @@ impl Follower {
         result
     }
 
-    async fn session_loop(self: &Arc<Self>, client: &Client, key: &(bool, String, i64), stop: &AtomicBool, rx: &mut mpsc::UnboundedReceiver<Event>) -> Result<(), ProError> {
+    async fn session_loop(self: &Arc<Self>, client: &Client, key: &(bool, String, i64), stop: &AtomicBool, rx: &mut mpsc::Receiver<Event>) -> Result<(), ProError> {
         let (mut last_beat, mut last_sync) = (Instant::now(), Instant::now());
         let mut first = true;
         if self.st().version.is_none() {
@@ -471,7 +475,8 @@ impl Follower {
                 let Some(ev) = ev else { return Err(ProError::new(Kind::Network, "ProPresenter closed the live connection.")) };
                 let mut batch = vec![ev];
                 // Several messages arrive together on connect: look at the slide once they are all in.
-                while let Ok(more) = rx.try_recv() {
+                while batch.len() < EVENT_QUEUE {
+                    let Ok(more) = rx.try_recv() else { break };
                     batch.push(more);
                 }
                 let mut ended = None;

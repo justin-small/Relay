@@ -185,6 +185,7 @@ impl ProPresenter {
         }
         let dir = self.scratch.join(uuid::Uuid::new_v4().to_string());
         tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("Cannot make a folder for the files: {e}"))?;
+        let mut unfinished = Scratch(Some(dir.clone()));
         let mut paths = Vec::new();
         for f in &files {
             let name = safe_name(&f.name)?;
@@ -196,16 +197,29 @@ impl ProPresenter {
             tokio::fs::write(&path, &data).await.map_err(|e| format!("Cannot write '{name}': {e}"))?;
             paths.push(path);
         }
-        let opener = Arc::clone(&self.opener);
-        let to_open = paths.clone();
-        tokio::task::spawn_blocking(move || opener.open(&to_open)).await.map_err(|e| e.to_string())??;
-        // ProPresenter copies a song into its own library when it opens it; the file is not needed after that.
+        // ProPresenter copies a song into its own library when it opens it; the file is not needed after that. Set going
+        // before it is asked to open them, so a failure there also leaves them for a while: an import may be half done.
+        unfinished.0 = None;
         let cleanup = dir.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(600)).await;
             let _ = tokio::fs::remove_dir_all(cleanup).await;
         });
+        let opener = Arc::clone(&self.opener);
+        let to_open = paths.clone();
+        tokio::task::spawn_blocking(move || opener.open(&to_open)).await.map_err(|e| e.to_string())??;
         Ok(json!({"opened": paths.len()}))
+    }
+}
+
+/// A folder of files still being written: removed unless it is finished.
+struct Scratch(Option<PathBuf>);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 

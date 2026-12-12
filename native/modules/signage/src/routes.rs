@@ -791,6 +791,17 @@ async fn media_thumb_put(State(c): State<Ctx>, Path(mid): Path<String>, req: Req
     }
 }
 
+async fn thumb_type(path: &std::path::Path) -> &'static str {
+    use tokio::io::AsyncReadExt as _;
+    let mut head = [0u8; 12];
+    let read = match tokio::fs::File::open(path).await {
+        Ok(mut f) => f.read_exact(&mut head).await.is_ok(),
+        Err(_) => false,
+    };
+    let ext = if read { media::sniff(&head) } else { None };
+    ext.and_then(media::type_of).map_or("image/webp", |t| t.1)
+}
+
 async fn media_thumb_get(State(c): State<Ctx>, Path(mid): Path<String>, asked: HeaderMap) -> Response {
     let s = match svc(&c) {
         Ok(s) => s,
@@ -805,7 +816,8 @@ async fn media_thumb_get(State(c): State<Ctx>, Path(mid): Path<String>, asked: H
         None => None,
     };
     match thumb {
-        Some(p) => file_response(&p, &asked, "image/webp", "private, max-age=86400").await,
+        // Every thumbnail is stored as `.webp`, but a browser may have sent a JPEG or PNG: the bytes say which.
+        Some(p) => file_response(&p, &asked, thumb_type(&p).await, "private, max-age=86400").await,
         None => detail(404, "Not Found"),
     }
 }
