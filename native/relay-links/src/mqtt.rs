@@ -346,25 +346,26 @@ impl Packets {
     }
 }
 
-fn tls_config(ca: &str) -> Result<ClientConfig, Error> {
+/// The public roots' settings are built once and shared; a pasted certificate is read for its broker.
+fn tls_config(ca: &str) -> Result<Arc<ClientConfig>, Error> {
+    if ca.is_empty() {
+        return Ok(relay_core::http::public_tls_config());
+    }
     let unreadable = || Error::new("The broker certificate you pasted could not be read.");
     let mut roots = RootCertStore::empty();
-    if ca.is_empty() {
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    } else {
-        for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-            roots.add(cert.map_err(|_| unreadable())?).map_err(|_| unreadable())?;
-        }
-        if roots.is_empty() {
-            return Err(unreadable());
-        }
+    for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+        roots.add(cert.map_err(|_| unreadable())?).map_err(|_| unreadable())?;
+    }
+    if roots.is_empty() {
+        return Err(unreadable());
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    Ok(ClientConfig::builder_with_provider(provider)
+    let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|_| Error::new("TLS could not be set up."))?
         .with_root_certificates(roots)
-        .with_no_client_auth())
+        .with_no_client_auth();
+    Ok(Arc::new(config))
 }
 
 impl Inner {
@@ -475,7 +476,7 @@ impl Inner {
             Some(config) => {
                 let failed = || Error::new("Could not connect to the broker.");
                 let name = ServerName::try_from(s.host.clone()).map_err(|_| failed())?;
-                let secured = timeout(CONNECT_TIMEOUT, TlsConnector::from(Arc::new(config)).connect(name, stream))
+                let secured = timeout(CONNECT_TIMEOUT, TlsConnector::from(config).connect(name, stream))
                     .await
                     .map_err(|_| failed())?
                     .map_err(|_| failed())?;

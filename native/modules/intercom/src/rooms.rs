@@ -130,10 +130,16 @@ impl Rooms {
 
     /// Make the user's phones in a channel's room match the database: gone with no rights, listening only, or armed.
     pub async fn apply(&self, user_id: i64, channel_id: i64) -> Result<(), RoomError> {
+        let participants = self.participants(channel_id).await?;
+        self.apply_to(user_id, channel_id, &participants).await
+    }
+
+    /// [`Rooms::apply`] with the room's participant list already read.
+    async fn apply_to(&self, user_id: i64, channel_id: i64, participants: &[Value]) -> Result<(), RoomError> {
         let rights = devices::rights(&self.pool, user_id, channel_id).await.map_err(|_| RoomError("The database is not available."))?;
         let want_listen = rights.is_some_and(|r| r.can_listen);
         let want_armed = wants_armed(rights.as_ref());
-        for p in self.participants(channel_id).await? {
+        for p in participants {
             let ident = p["identity"].as_str().unwrap_or("");
             let Some((user, device)) = who(ident).filter(|(u, _)| *u == user_id) else { continue };
             let _ = user;
@@ -213,10 +219,11 @@ impl Rooms {
     pub async fn reconcile(&self) -> Result<(), RoomError> {
         for ch in store::channel_ids(&self.pool).await.unwrap_or_default() {
             let mut seen: HashSet<i64> = HashSet::new();
-            for p in self.participants(ch).await? {
+            let participants = self.participants(ch).await?;
+            for p in &participants {
                 if let Some((user, _)) = who(p["identity"].as_str().unwrap_or("")) {
                     if seen.insert(user) {
-                        self.apply(user, ch).await?;
+                        self.apply_to(user, ch, &participants).await?;
                     }
                 }
             }

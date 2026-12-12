@@ -16,6 +16,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::future::BoxFuture;
+use crate::http::Pool;
 
 /// A routed socket could not be made. `message` is a fixed sentence fit for the admin page, never the OS's error text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,16 +94,25 @@ pub trait Router: Send + Sync + 'static {
 
 /// What a module holds: cheap to clone, the same router everywhere.
 #[derive(Clone)]
-pub struct Net(Arc<dyn Router>);
+pub struct Net(Arc<dyn Router>, Arc<Pool>);
 
 impl Net {
     pub fn new(router: Arc<dyn Router>) -> Self {
-        Self(router)
+        Self(router, Arc::default())
+    }
+
+    /// Drop the kept HTTP connections, so the next call connects again the way the network is now.
+    pub fn flush(&self) {
+        self.1.flush();
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.1
     }
 
     /// No routing: every class follows the system's default network. The default for `Host::new`, and what tests use.
     pub fn unrouted() -> Self {
-        Self(Arc::new(Unrouted))
+        Self::new(Arc::new(Unrouted))
     }
 
     pub async fn connect_tcp(&self, class: &str, host: &str, port: u16, timeout: Duration) -> Result<TcpStream, RouteError> {

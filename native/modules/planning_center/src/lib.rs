@@ -230,7 +230,7 @@ impl Module for PlanningCenter {
     fn attach(&self, host: &Host) {
         let maker: MakeClient = self.maker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_else(|| {
             let net = host.net().clone();
-            Arc::new(move |settings: &Value| Client::from_settings(&net, settings).map(|c| Arc::new(c) as Arc<dyn Services>))
+            shared_client(net)
         });
         let memory = self.memory.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_else(|| Arc::new(Memory::new()));
         let follower = Follower::new(host.clone(), Arc::clone(&maker));
@@ -496,3 +496,22 @@ fn teams(f: &Follower) -> Vec<Value> {
     }
     found
 }
+/// The application ID and secret a client was made for, and the client.
+type Last = ((String, String), Arc<Client>);
+
+/// One client for the token saved now, shared by everything that calls Planning Center (the follower, the pages, the signage sync and the other
+/// modules' reads), so they all count against the same rate-limit window.
+fn shared_client(net: relay_core::Net) -> MakeClient {
+    let last: std::sync::Mutex<Option<Last>> = std::sync::Mutex::default();
+    Arc::new(move |settings: &Value| {
+        let token = (plan::s(settings, "app_id"), plan::s(settings, "secret"));
+        let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, client)) = last.as_ref().filter(|(t, _)| *t == token) {
+            return Some(Arc::clone(client) as Arc<dyn Services>);
+        }
+        let client = Arc::new(Client::from_settings(&net, settings)?);
+        *last = Some((token, Arc::clone(&client)));
+        Some(client as Arc<dyn Services>)
+    })
+}
+

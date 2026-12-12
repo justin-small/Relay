@@ -237,6 +237,13 @@ and gives an ordinary socket when the class is not routed.
 library `io::Error` text onto admin pages. Core adds a routed class's missing port to the module's health, for both a
 strict class and one that fell back to the default network.
 
+**HTTP and HTTPS go through `relay_core::http`** (#910), never a `hyper` handshake of your own. Build a
+`Request` (it takes a time limit and a reply byte cap) and call `net.fetch(TRAFFIC, request)`; connections are kept
+per class and dropped when the network changes. `net.open` streams a download or a live feed, and `net.fetch_over`
+takes your own connect for other TLS rules (UniFi's pinned certificate). For TLS under another protocol use
+`relay_core::http::public_tls()`. Mark a request `replayable()` only when sending it twice does no harm, and remember
+that some products act on a GET.
+
 Each module's classes, and what happens when the port changes (`network_changed`):
 
 | Module | Class | Goes through | On a port change |
