@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
+
+use relay_audio::channels::Channel;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, RawQuery, Request, State};
@@ -64,6 +66,13 @@ struct Ctx {
     b: Boards,
     live: Mutex<HashMap<String, Live>>,
     presses: Mutex<HashMap<String, Vec<Instant>>>,
+    revisions: Mutex<Option<Revisions>>,
+}
+
+/// Each board's [`revision`] for one snapshot of the settings: screens ask every second, and a board only changes with its settings.
+struct Revisions {
+    of: Arc<Value>,
+    by_board: HashMap<String, String>,
 }
 
 type St = State<Arc<Ctx>>;
@@ -125,8 +134,7 @@ fn module_widgets(ctx: &Ctx) -> Vec<Value> {
 }
 
 /// `[[ref, name]]` for every audio and video channel that has an end going `direction`.
-async fn route_options(ctx: &Ctx, direction: &str) -> Value {
-    let channels = ctx.b.audio.channels.listing("").await.unwrap_or_default();
+fn route_options(channels: &[Channel], direction: &str) -> Value {
     channels.iter().filter(|c| matches!(c.kind.as_str(), "audio" | "video") && c.ends.iter().any(|e| e.direction == direction)).map(|c| json!([c.reference(), c.shown])).collect()
 }
 
@@ -134,7 +142,8 @@ async fn catalogue(ctx: &Ctx) -> Map<String, Value> {
     let cfg = ctx.b.api.settings.get_value();
     let choices = Choices { source_label: relay_core::languages::SOURCE.label.to_owned(), sound_sources: ctx.b.audio.metering.choices() };
     let mut cat = boards::catalogue(&choices, &module_widgets(ctx), cfg["boards"].as_array().map_or(&[][..], Vec::as_slice));
-    let (to, from) = (route_options(ctx, "destination").await, route_options(ctx, "source").await);
+    let channels = ctx.b.audio.channels.listing("").await.unwrap_or_default();
+    let (to, from) = (route_options(&channels, "destination"), route_options(&channels, "source"));
     if let Some(fields) = cat.get_mut("route").and_then(|d| d["fields"].as_array_mut()) {
         for f in fields {
             match f["key"].as_str() {
@@ -205,8 +214,7 @@ fn state(ctx: &Ctx, board: &Value, follow: Option<&Map<String, Value>>) -> Value
 }
 
 /// The screens asking for this board, named from the core screen each one is.
-async fn screens_of(ctx: &Ctx, bid: &str) -> Vec<Value> {
-    let names = ctx.b.show.screens.names_by_key("board:").await.unwrap_or_default();
+fn screens_of(ctx: &Ctx, bid: &str, names: &Map<String, Value>) -> Vec<Value> {
     let now = wall();
     let mut rows: Vec<(bool, String, f64, Value)> = {
         let mut live = lock(&ctx.live);
@@ -226,11 +234,12 @@ async fn screens_of(ctx: &Ctx, bid: &str) -> Vec<Value> {
 
 async fn live_view(ctx: &Ctx) -> Value {
     let follow = follow_sources(ctx);
+    let names = ctx.b.show.screens.names_by_key("board:").await.unwrap_or_default();
     let mut out = Map::new();
     for b in stored(ctx) {
         let Some(id) = b["id"].as_str().map(str::to_owned) else { continue };
         let st = state(ctx, &b, Some(&follow));
-        let screens = screens_of(ctx, &id).await;
+        let screens = screens_of(ctx, &id, &names);
         out.insert(id, json!({"page": st["page"], "rotate": st["rotate"], "why": st["why"], "override": st["override"] == true, "screens": screens}));
     }
     json!({"live": out, "follow": follow, "now": wall()})
@@ -553,6 +562,15 @@ fn revision(board: &Value) -> String {
     digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
+fn cached_revision(ctx: &Ctx, settings: &Arc<Value>, bid: &str, board: &Value) -> String {
+    let mut held = lock(&ctx.revisions);
+    if held.as_ref().is_none_or(|h| !Arc::ptr_eq(&h.of, settings)) {
+        *held = None;
+    }
+    let held = held.get_or_insert_with(|| Revisions { of: Arc::clone(settings), by_board: HashMap::new() });
+    held.by_board.entry(bid.to_owned()).or_insert_with(|| revision(board)).clone()
+}
+
 async fn board_page(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQuery, conn: Ext, req: Request) -> Response {
     let Some(board) = boards::find(&stored(&ctx), &bid).cloned() else { return not_found() };
     let edit = serde_urlencoded::from_str::<Vec<(String, String)>>(raw.as_deref().unwrap_or_default()).unwrap_or_default().iter().any(|(k, v)| k == "edit" && v.parse::<i64>().is_ok_and(|n| n != 0));
@@ -669,7 +687,8 @@ async fn widget_data(ctx: &Ctx, board: &Value) -> Map<String, Value> {
 }
 
 async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQuery, conn: Ext, req: Request) -> Response {
-    let Some(board) = boards::find(&stored(&ctx), &bid).cloned() else { return not_found() };
+    let settings = ctx.b.api.settings.get_value();
+    let Some(board) = settings["boards"].as_array().and_then(|all| boards::find(all, &bid)) else { return not_found() };
     let (parts, _) = req.into_parts();
     if board["public"] != true && (!secure(&conn) || Accounts::module_gate(&ctx.b.api.acc, &parts, Some("boards.view")).await.is_err()) {
         return said(StatusCode::NOT_FOUND, "Not found");
@@ -696,13 +715,13 @@ async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
             }
         };
         if known {
-            elsewhere = goto(&ctx, &parts.headers, &board, &screen).await;
+            elsewhere = goto(&ctx, &parts.headers, board, &screen).await;
         }
     }
-    let items = widget_data(&ctx, &board).await;
-    let st = state(&ctx, &board, None);
+    let items = widget_data(&ctx, board).await;
+    let st = state(&ctx, board, None);
     let reload = lock(&ctx.live).get(&bid).map_or(0, |l| l.reload);
-    no_store(json!({"items": items, "page": st["page"], "rotate": st["rotate"], "now": wall(), "rev": revision(&board), "reload": reload, "goto": elsewhere}))
+    no_store(json!({"items": items, "page": st["page"], "rotate": st["rotate"], "now": wall(), "rev": cached_revision(&ctx, &settings, &bid, board), "reload": reload, "goto": elsewhere}))
 }
 
 fn too_many(ctx: &Ctx, who: &str) -> bool {
@@ -791,5 +810,5 @@ pub fn routes(b: Boards) -> Router {
         .route("/api/admin/boards/{bid}/page", post(page))
         .route("/api/admin/boards/{bid}/duplicate", post(duplicate))
         .route("/api/admin/boards/{bid}/export", get(export))
-        .with_state(Arc::new(Ctx { b, live: Mutex::new(HashMap::new()), presses: Mutex::new(HashMap::new()) }))
+        .with_state(Arc::new(Ctx { b, live: Mutex::new(HashMap::new()), presses: Mutex::new(HashMap::new()), revisions: Mutex::new(None) }))
 }

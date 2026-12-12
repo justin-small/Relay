@@ -804,3 +804,61 @@ async fn a_plain_port_does_not_take_up_http2() {
     assert!(got < 9 || first[3] != 4, "{first:?}");
     r.server.close();
 }
+
+#[tokio::test]
+async fn text_and_json_are_compressed_and_streams_and_pictures_are_not() {
+    install_provider();
+    let big = "relay ".repeat(1000);
+    let of = |kind: &'static str| {
+        let big = big.clone();
+        axum::routing::get(move || async move { ([("content-type", kind)], big) })
+    };
+    let server = Server::new(
+        Router::new()
+            .route("/big.json", of("application/json"))
+            .route("/big.js", of("text/javascript; charset=utf-8"))
+            .route("/events", of("text/event-stream"))
+            .route("/picture", of("image/png"))
+            .route("/cameras", of("multipart/x-mixed-replace; boundary=frame"))
+            .route("/small", axum::routing::get(|| async { ([("content-type", "application/json")], "{}") })),
+    );
+    server.open(spec("viewers", false, Kind::Viewer, None), &net()).expect("viewer port");
+    let at = addr_of(&server, "viewers");
+    for encoding in ["gzip", "br"] {
+        let ask = [("Accept-Encoding", encoding)];
+        for path in ["/big.json", "/big.js"] {
+            let reply = get(at, false, path, &ask).await;
+            assert_eq!((reply.status, reply.header("content-encoding")), (200, Some(encoding)), "{path}");
+        }
+        for path in ["/events", "/picture", "/cameras", "/small"] {
+            let reply = get(at, false, path, &ask).await;
+            assert_eq!((reply.status, reply.header("content-encoding")), (200, None), "{path}");
+        }
+    }
+    assert_eq!(get(at, false, "/big.json", &[]).await.body, big, "a caller who did not ask gets it as written");
+    server.close();
+}
+
+#[tokio::test]
+async fn an_unchanged_static_file_is_a_304_and_a_changed_one_is_sent_again() {
+    install_provider();
+    let dir = Scratch::new();
+    let file = dir.0.join("static").join("a.js");
+    std::fs::create_dir_all(dir.0.join("static")).expect("folder");
+    std::fs::write(&file, "let a = 1;").expect("write");
+    let server = Server::new(relay_server::statics::routes(&dir.0));
+    server.open(spec("viewers", false, Kind::Viewer, None), &net()).expect("viewer port");
+    let at = addr_of(&server, "viewers");
+
+    let first = get(at, false, "/static/a.js", &[]).await;
+    let tag = first.header("etag").expect("a tag").to_owned();
+    for sent in [tag.clone(), format!("W/{tag}"), format!("\"old\", {tag}")] {
+        let again = get(at, false, "/static/a.js", &[("If-None-Match", &sent)]).await;
+        assert_eq!((again.status, again.body.as_str(), again.header("etag")), (304, "", Some(tag.as_str())), "{sent}");
+    }
+    std::fs::write(&file, "let a = 2000;").expect("write");
+    let changed = get(at, false, "/static/a.js", &[("If-None-Match", &tag)]).await;
+    assert_eq!((changed.status, changed.body.as_str()), (200, "let a = 2000;"));
+    assert_eq!(get(at, false, "/static/none.js", &[("If-None-Match", &tag)]).await.status, 404);
+    server.close();
+}

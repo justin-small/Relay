@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 
 /// Why a call to the store did not give what the page asked for: a sentence for the page (`people.Invalid`) with its status.
@@ -92,14 +93,16 @@ pub struct Link {
 /// Every link in Planning Center: `{user id: link}`.
 pub async fn link_rows(pool: &SqlitePool) -> Result<BTreeMap<i64, Link>> {
     let rows = sqlx::query("select user_id, external_id, name, suggested_name from person_links where provider = 'pco'").fetch_all(pool).await?;
-    Ok(rows
-        .iter()
-        .map(|r| (r.get("user_id"), Link { id: r.get("external_id"), name: r.get("name"), suggested_name: r.get::<Option<String>, _>("suggested_name").unwrap_or_default() }))
-        .collect())
+    Ok(rows.iter().map(|r| (r.get("user_id"), link(r))).collect())
+}
+
+fn link(r: &SqliteRow) -> Link {
+    Link { id: r.get("external_id"), name: r.get("name"), suggested_name: r.get::<Option<String>, _>("suggested_name").unwrap_or_default() }
 }
 
 pub async fn link_of(pool: &SqlitePool, user_id: i64) -> Result<Option<Link>> {
-    Ok(link_rows(pool).await?.remove(&user_id))
+    let row = sqlx::query("select external_id, name, suggested_name from person_links where user_id = ? and provider = 'pco'").bind(user_id).fetch_optional(pool).await?;
+    Ok(row.as_ref().map(link))
 }
 
 /// Forget a wrong match, remembering the spelling so it is not suggested again (`directory.unlink`).
@@ -144,15 +147,19 @@ pub async fn dismiss_name(pool: &SqlitePool, user_id: i64) -> Result<()> {
 /// `current` knows the ref.
 pub async fn usual_positions(pool: &SqlitePool, current: &Namer) -> Result<BTreeMap<i64, String>> {
     let rows = sqlx::query("select user_id, position_ref, name, times, last_seen from crew_position_history").fetch_all(pool).await?;
+    Ok(most_held(&rows, current))
+}
+
+fn most_held(rows: &[SqliteRow], current: &Namer) -> BTreeMap<i64, String> {
     let mut best: BTreeMap<i64, (i64, String, String, String)> = BTreeMap::new();
-    for r in &rows {
+    for r in rows {
         let (uid, times, seen): (i64, i64, String) = (r.get("user_id"), r.get("times"), r.get("last_seen"));
         let beats = best.get(&uid).is_none_or(|b| (times, &seen) > (b.0, &b.1));
         if beats {
             best.insert(uid, (times, seen, r.get("position_ref"), r.get("name")));
         }
     }
-    Ok(best.into_iter().map(|(uid, (_, _, reference, name))| (uid, current(&reference, &name))).collect())
+    best.into_iter().map(|(uid, (_, _, reference, name))| (uid, current(&reference, &name))).collect()
 }
 
 /// Everyone with an account, their crew role and Planning Center match (`people_list`).
@@ -190,7 +197,8 @@ pub async fn crew_role(pool: &SqlitePool, user_id: i64, current: &Namer) -> Resu
     if !own.is_empty() {
         return Ok(own);
     }
-    Ok(usual_positions(pool, current).await?.remove(&user_id).unwrap_or_default())
+    let rows = sqlx::query("select user_id, position_ref, name, times, last_seen from crew_position_history where user_id = ?").bind(user_id).fetch_all(pool).await?;
+    Ok(most_held(&rows, current).remove(&user_id).unwrap_or_default())
 }
 
 /// Set the role an admin chose; empty goes back to the usual position. Returns the role now in effect.

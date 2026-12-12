@@ -69,6 +69,8 @@ pub struct Ctx {
 }
 
 type St = State<Arc<Ctx>>;
+/// The gear registry as one answer reads it: each record with its keys, and the ports by gear.
+type GearTables = (Vec<(gear::Gear, Vec<String>)>, BTreeMap<i64, Vec<gear::Port>>);
 type Peer = Option<axum::Extension<Conn>>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -432,14 +434,22 @@ impl Ctx {
         Ok(())
     }
 
+    /// Every gear record with its keys, and every port: read once and shared by all that one answer needs.
+    async fn gear_tables(&self) -> Result<GearTables, Error> {
+        Ok((self.n.gear.listing().await?, self.n.gear.all_ports().await?))
+    }
+
     /// The names an operator typed, notes on gear and ports, and the racks with the gear in each.
-    async fn stored(&self) -> Result<(Map<String, Value>, Map<String, Value>, Vec<Value>), Error> {
-        self.import_legacy().await?;
+    async fn stored(&self, (listing, ports): &GearTables) -> Result<(Map<String, Value>, Map<String, Value>, Vec<Value>), Error> {
         let (mut names, mut notes) = (Map::new(), Map::new());
         let mut ids: HashMap<i64, String> = HashMap::new();
-        let ports = self.n.gear.all_ports().await?;
-        for (g, keys) in self.n.gear.listing().await? {
-            let id = netmap::map_id(&keys);
+        // The listing is in rack order already, so each rack's gear is top to bottom.
+        let mut racked: HashMap<i64, Vec<i64>> = HashMap::new();
+        for (g, keys) in listing {
+            if let Some(rack) = g.rack_id {
+                racked.entry(rack).or_default().push(g.id);
+            }
+            let id = netmap::map_id(keys);
             if id.is_empty() {
                 continue;
             }
@@ -463,20 +473,21 @@ impl Ctx {
                 continue;
             }
             seen.push(name.to_lowercase());
-            let gear: Vec<String> = self.n.gear.in_rack(rack).await?.iter().filter_map(|g| ids.get(&g.id).cloned()).collect();
+            let gear: Vec<String> = racked.get(&rack).into_iter().flatten().filter_map(|g| ids.get(g).cloned()).collect();
             places.push(json!({"name": name, "gear": gear}));
         }
         Ok((names, notes, places))
     }
 
     async fn stored_json(&self) -> Result<Value, Error> {
-        let (names, notes, places) = self.stored().await?;
+        self.import_legacy().await?;
+        let (names, notes, places) = self.stored(&self.gear_tables().await?).await?;
         Ok(json!({"names": names, "notes": notes, "places": places}))
     }
 
     /// Every core cable as the page draws it.
-    async fn cable_rows(&self) -> Result<Vec<Value>, Error> {
-        let gear: HashMap<i64, (String, String)> = self.n.gear.listing().await?.into_iter().map(|(g, keys)| (g.id, (g.name, netmap::map_id(&keys)))).collect();
+    async fn cable_rows(&self, listing: &[(gear::Gear, Vec<String>)]) -> Result<Vec<Value>, Error> {
+        let gear: HashMap<i64, (&str, String)> = listing.iter().map(|(g, keys)| (g.id, (g.name.as_str(), netmap::map_id(keys)))).collect();
         let end = |p: &gear::Port| {
             let (name, device) = gear.get(&p.gear_id).cloned().unwrap_or_default();
             json!({"ref": gear::port_ref(p.id), "key": p.key, "shown": p.shown(), "gear": name, "gear_ref": gear::gear_ref(p.gear_id), "device": device})
@@ -491,38 +502,40 @@ impl Ctx {
             .collect())
     }
 
+    /// Every cable, read afresh.
+    async fn cables_now(&self) -> Result<Vec<Value>, Error> {
+        self.cable_rows(&self.n.gear.listing().await?).await
+    }
+
     /// The gear that has ports, each with its ports: what an operator picks from to record a cable.
-    async fn cabling_gear(&self) -> Result<Vec<Value>, Error> {
-        let ports = self.n.gear.all_ports().await?;
-        Ok(self
-            .n
-            .gear
-            .listing()
-            .await?
-            .into_iter()
+    fn cabling_gear((listing, ports): &GearTables) -> Vec<Value> {
+        listing
+            .iter()
             .filter_map(|(g, _)| {
                 let list = ports.get(&g.id)?;
                 let list: Vec<Value> = list.iter().map(|p| json!({"ref": gear::port_ref(p.id), "key": p.key, "shown": p.shown(), "kind": p.kind, "missing": p.missing})).collect();
                 Some(json!({"ref": gear::gear_ref(g.id), "name": g.name, "kind": g.kind, "ports": list}))
             })
-            .collect())
+            .collect()
     }
 
     /// The map with the operator's names applied (the device's own name kept in `own_name`), the notes and closets, and what
     /// needs a look. A copy: the cached map is left as the sources gave it.
     async fn labelled(&self, mut map: Value) -> Result<Value, Error> {
-        let (names, notes, places) = self.stored().await?;
-        let every = self.n.gear.by_keys().await?;
-        let kept = self.n.gear.all_ports().await?;
+        self.import_legacy().await?;
+        let tables = self.gear_tables().await?;
+        let (names, notes, places) = self.stored(&tables).await?;
+        let (listing, kept) = &tables;
+        let every: HashMap<&str, &gear::Gear> = listing.iter().flat_map(|(g, keys)| keys.iter().map(move |k| (k.as_str(), g))).collect();
         let mut devices = map["devices"].as_array().cloned().unwrap_or_default();
         for d in &mut devices {
             let keys = netmap::device_keys(d);
             let switch = netmap::SWITCHES.contains(&d["kind"].as_str().unwrap_or(""));
             d["own_name"] = d["name"].clone();
-            if let Some(named) = keys.iter().find_map(|k| every.get(k).filter(|g| g.named)) {
+            if let Some(named) = keys.iter().find_map(|k| every.get(k.as_str()).filter(|g| g.named)) {
                 d["name"] = json!(named.name);
             }
-            let rows = keys.iter().find_map(|k| every.get(k)).and_then(|g| kept.get(&g.id)).filter(|_| switch);
+            let rows = keys.iter().find_map(|k| every.get(k.as_str())).and_then(|g| kept.get(&g.id)).filter(|_| switch);
             if let Some(rows) = rows.filter(|r| !r.is_empty()) {
                 d["ports"] = Value::Array(netmap::drawn_ports(&d["ports"], rows));
             }
@@ -533,7 +546,7 @@ impl Ctx {
         map["notes"] = Value::Object(notes);
         map["places"] = Value::Array(places);
         map["issues"] = Value::Array(issues);
-        map["cables"] = Value::Array(self.cable_rows().await?);
+        map["cables"] = Value::Array(self.cable_rows(listing).await?);
         Ok(map)
     }
 
@@ -916,7 +929,6 @@ async fn trace(State(ctx): St, conn: Peer, RawQuery(query): RawQuery, req: Reque
         Err(r) => return r,
     };
     let from = query.as_deref().unwrap_or("").split('&').find_map(|p| p.strip_prefix("from=")).map(percent_decoded);
-    ctx.sync_gear().await;
     let graph = match ctx.signal_graph(&who).await {
         Ok(g) => g,
         Err(e) => return failed(e, 400, "the signal path cannot be read"),
@@ -1025,8 +1037,11 @@ async fn cables(State(ctx): St, conn: Peer, req: Request) -> Response {
     if let Err(r) = guard(&ctx, conn, req.headers(), "network.view").await {
         return r;
     }
-    ctx.sync_gear().await;
-    let read: Result<Value, Error> = async { Ok(json!({"cables": ctx.cable_rows().await?, "gear": ctx.cabling_gear().await?})) }.await;
+    let read: Result<Value, Error> = async {
+        let tables = ctx.gear_tables().await?;
+        Ok(json!({"cables": ctx.cable_rows(&tables.0).await?, "gear": Ctx::cabling_gear(&tables)}))
+    }
+    .await;
     match read {
         Ok(v) => Json(v).into_response(),
         Err(e) => failed(e, 400, "cables cannot be read"),
@@ -1053,14 +1068,14 @@ async fn cable_add(State(ctx): St, conn: Peer, req: Request) -> Response {
         }
     };
     ctx.n.acc.record(&who, "network.cable_add", "Recorded a cable between two ports", "", Some(json!({"a": gear::port_ref(a), "b": gear::port_ref(b)}))).await;
-    match ctx.cable_rows().await {
+    match ctx.cables_now().await {
         Ok(rows) => Json(json!({"cable": gear::cable_ref(id), "cables": rows})).into_response(),
         Err(e) => failed(e, 400, "cables cannot be read"),
     }
 }
 
 async fn cables_after(ctx: &Ctx) -> Response {
-    match ctx.cable_rows().await {
+    match ctx.cables_now().await {
         Ok(rows) => Json(json!({ "cables": rows })).into_response(),
         Err(e) => failed(e, 400, "cables cannot be read"),
     }

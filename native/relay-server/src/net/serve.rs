@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::header::{HeaderValue, COOKIE, HOST};
-use axum::http::{Request, StatusCode, Uri, Version};
+use axum::http::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, HOST};
+use axum::http::{Extensions, Request, StatusCode, Uri, Version};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -30,6 +30,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
+use tower_http::compression::CompressionLayer;
 
 use crate::gate::{gate, GateState, Kind, Prefixes};
 use crate::harden::layer::{guard, GuardState};
@@ -37,6 +39,17 @@ use crate::harden::{Hardening, Limits, Why};
 use crate::listen::{self, LOOPBACK};
 use crate::netinfo::Port;
 use crate::netroute::{self, Policy, Resolved};
+
+/// A smaller answer than this is not worth the work of compressing it.
+const COMPRESS_ABOVE: u16 = 1024;
+
+/// Text the server writes: scripts, styles, drawings and JSON. A list of what is compressed, not of what is not, so an event stream, a
+/// picture, a recording or a download added later goes out as written. Pages are left alone: they carry tokens beside echoed input.
+fn compressible(_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions) -> bool {
+    const TYPES: [&str; 7] = ["application/json", "application/javascript", "application/manifest+json", "image/svg+xml", "text/css", "text/javascript", "text/plain"];
+    let kind = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).unwrap_or("");
+    TYPES.iter().any(|t| kind.trim().eq_ignore_ascii_case(t))
+}
 
 /// How long a client may take to finish the TLS handshake.
 const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -216,6 +229,8 @@ impl Server {
         routes
             .layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate))
             .layer(from_fn_with_state(GuardState { hard: Arc::clone(&self.hard) }, guard))
+            // Outermost, so the request layer reads bodies as the routes wrote them.
+            .layer(CompressionLayer::new().compress_when(SizeAbove::new(COMPRESS_ABOVE).and(compressible)))
     }
 
     fn serve(&self, spec: &Spec, sock: std::net::TcpListener, port: u16) -> Result<JoinHandle<()>, String> {

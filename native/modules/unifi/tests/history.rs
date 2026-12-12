@@ -36,7 +36,7 @@ async fn minutes_fold_into_five_minute_rows_and_nothing_is_kept_past_thirty_days
     assert!(rows.len() >= 400, "72 hours read back across both tables: {}", rows.len());
     assert!(rows[0]["ts"].as_i64() < rows[rows.len() - 1]["ts"].as_i64(), "oldest first");
     assert!(rows[0].get("gw_ms").is_some() && rows[0]["gw_ms"].is_null(), "a column the sample did not have is null");
-    let pk = worst(&pool, 72.0, t).await.unwrap();
+    let pk = worst(&series(&pool, 72.0, t).await.unwrap());
     assert_eq!((&pk["down_bps"], &pk["ext_loss"], &pk["latency_ms"]), (&json!(6e6), &json!(33.3), &json!(22.0)), "peaks");
     fold(&pool, t + 31.0 * 86400.0).await.unwrap();
     assert!(series(&pool, 24.0 * 30.0, t + 31.0 * 86400.0).await.unwrap().is_empty(), "nothing kept past 30 days");

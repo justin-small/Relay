@@ -129,10 +129,10 @@ pub async fn series(pool: &SqlitePool, hours: f64, now: f64) -> Result<Vec<Value
 }
 
 /// Peaks over the window, for a service report: busiest upload and download, worst latency and loss.
-pub async fn worst(pool: &SqlitePool, hours: f64, now: f64) -> Result<Value, sqlx::Error> {
-    let rows = series(pool, hours, now).await?;
+#[must_use]
+pub fn worst(rows: &[Value]) -> Value {
     let peak = |c: &str| rows.iter().filter_map(|r| r[c].as_f64()).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
     let low = rows.iter().filter_map(|r| r["availability"].as_f64()).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.min(x))));
     let num = |x: Option<f64>| x.map_or(Value::Null, |x| json!(x));
-    Ok(json!({"down_bps": num(peak("down_bps")), "up_bps": num(peak("up_bps")), "latency_ms": num(peak("latency_ms")), "ext_loss": num(peak("ext_loss")), "gw_loss": num(peak("gw_loss")), "availability": num(low), "minutes": rows.len()}))
+    json!({"down_bps": num(peak("down_bps")), "up_bps": num(peak("up_bps")), "latency_ms": num(peak("latency_ms")), "ext_loss": num(peak("ext_loss")), "gw_loss": num(peak("gw_loss")), "availability": num(low), "minutes": rows.len()})
 }
