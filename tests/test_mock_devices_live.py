@@ -45,7 +45,7 @@ def config_for(d: dict) -> dict:
 
     host = "127.0.0.1"
     modules = ["obs", "propresenter", "reaper", "blackmagic", "unifi", "dante", "audio_mixers", "lighting", "wireless_mics",
-               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube"]
+               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube", "cameras"]
     config: dict = {"modules": {m: {"enabled": True} for m in modules}}
     config["obs"] = {"machines": [{"id": "m1", "name": "OBS", "host": host, "port": port("obs")}],
                      "passwords": json.dumps({"m1": at("obs", "Password")})}
@@ -68,6 +68,12 @@ def config_for(d: dict) -> dict:
     config["open_sound_meter"] = {"port": int(at("open_sound_meter"))}
     config["planning_center"] = {"app_id": "mock", "secret": "mock"}
     config["youtube"] = {"client_id": "mock", "client_secret": "mock"}
+    video, preset = at("camera_rtsp", "Address"), [{"number": 1, "name": "Wide", "token": "p1"}]
+    config["cameras"] = {"cameras": [
+        {"id": "c1", "name": "Door", "url": video},
+        {"id": "c2", "name": "Balcony", "url": video, "ptz": "onvif", "ptz_address": at("camera_onvif", "ONVIF address"), "presets": preset},
+        {"id": "c3", "name": "Stage", "url": video, "ptz": "visca", "ptz_address": at("camera_visca", "PTZ address"), "presets": preset},
+    ]}
     return config
 
 
@@ -94,6 +100,12 @@ with section("relay-mock and Relay together"):
             eq("Planning Center's connection test reads the mock's service types", [t["name"] for t in tested.get("service_types", [])], ["Sunday Morning"])
             connect = owner.post("/api/admin/youtube/account/connect", json={})
             eq("YouTube's sign-in starts", connect.status_code, 200)
+            # A camera is connected to only while it is watched or moved.
+            with owner.stream("GET", "/cameras/stream/c1") as picture:
+                eq("the fake camera's picture arrives", (picture.status_code, next(picture.iter_bytes())[4:8]), (200, b"ftyp"))
+            for camera in ("c2", "c3"):
+                moved = owner.post(f"/api/admin/cameras/{camera}/ptz", json={"action": "recall", "preset": 1})
+                eq(f"camera {camera} is moved", (moved.status_code, moved.json().get("ok")), (200, True))
             for name in talked_to:
                 check(f"Relay talks to the fake {name}", wait_for(lambda: devices()[name]["heard"] > 0, timeout=5),
                       relay.log.read_text(encoding="utf-8", errors="replace")[-2000:])

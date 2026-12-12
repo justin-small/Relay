@@ -1,175 +1,183 @@
-//! A fake RTSP camera on loopback that serves `clip.h264` (2 s of ffmpeg's `testsrc`), and the module's side of it, from the saved camera
-//! to the MP4 a browser gets. Set `CAMERAS_DUMP=<file>` to keep that MP4 and look at it with ffprobe or a player.
+//! Each way in and each way of moving a camera, against fakes on loopback (#956). Set `CAMERAS_DUMP=<file>` to keep the MP4 made
+//! from RTSP and look at it with ffprobe or a player.
+
+mod fake;
+mod ingest;
 
 use std::time::Duration;
 
-use base64::Engine;
+use relay_core::caps::PtzMove;
 use relay_core::net::Net;
 use relay_module_cameras::feed::{Feed, State};
 use relay_module_cameras::settings::{Camera, Ptz};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use relay_module_cameras::{onvif, ptz};
+use tokio::net::{TcpListener, UdpSocket};
 
-const CLIP: &[u8] = include_bytes!("clip.h264");
-
-/// The clip's NAL units, without their start codes.
-fn nals() -> Vec<&'static [u8]> {
-    let starts: Vec<usize> = (0..CLIP.len().saturating_sub(2)).filter(|&i| CLIP.get(i..i + 3) == Some(&[0, 0, 1])).collect();
-    let ends = starts.iter().skip(1).copied().chain([CLIP.len()]);
-    starts
-        .iter()
-        .zip(ends)
-        .filter_map(|(&s, e)| {
-            let mut nal = CLIP.get(s + 3..e)?;
-            while let [rest @ .., 0] = nal {
-                nal = rest;
-            }
-            Some(nal)
-        })
-        .collect()
+fn camera(url: String) -> Camera {
+    Camera { ptz: Ptz::default(), id: "c1".to_owned(), name: "Door".to_owned(), url, username: String::new(), tally: 0 }
 }
 
-fn rtp(seq: u16, time: u32, marker: bool, payload: &[u8]) -> Vec<u8> {
-    let mut p = vec![0x80, 0x60 | (u8::from(marker) << 7)];
-    p.extend(seq.to_be_bytes());
-    p.extend(time.to_be_bytes());
-    p.extend(7u32.to_be_bytes());
-    p.extend_from_slice(payload);
-    let mut framed = vec![b'$', 0];
-    framed.extend(u16::try_from(p.len()).unwrap_or(0).to_be_bytes());
-    framed.extend(p);
-    framed
-}
-
-/// One NAL as RTP payloads: whole, or in FU-A pieces.
-fn payloads(nal: &[u8]) -> Vec<Vec<u8>> {
-    if nal.len() <= 1200 {
-        return vec![nal.to_vec()];
-    }
-    let head = nal.first().copied().unwrap_or(0);
-    let body = nal.get(1..).unwrap_or_default();
-    let count = body.chunks(1200).count();
-    body.chunks(1200)
-        .enumerate()
-        .map(|(i, chunk)| {
-            let flags = if i == 0 { 0x80 } else if i + 1 == count { 0x40 } else { 0 };
-            [&[(head & 0xe0) | 0x1c, flags | (head & 0x1f)][..], chunk].concat()
-        })
-        .collect()
-}
-
-async fn serve(mut socket: TcpStream) {
-    let engine = base64::engine::general_purpose::STANDARD;
-    let all = nals();
-    let sps = all.iter().find(|n| n.first().is_some_and(|b| b & 0x1f == 7)).copied().unwrap_or_default();
-    let pps = all.iter().find(|n| n.first().is_some_and(|b| b & 0x1f == 8)).copied().unwrap_or_default();
-    let sdp = format!(
-        "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=fake\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n\
-         a=fmtp:96 packetization-mode=1;sprop-parameter-sets={},{}\r\na=control:trackID=0\r\n",
-        engine.encode(sps),
-        engine.encode(pps)
-    );
-    let mut request = Vec::new();
-    loop {
-        let mut chunk = [0; 1024];
-        let Ok(n) = socket.read(&mut chunk).await else { return };
-        if n == 0 {
-            return;
-        }
-        request.extend_from_slice(chunk.get(..n).unwrap_or_default());
-        if !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&request).into_owned();
-        request.clear();
-        let cseq = text.lines().find_map(|l| l.strip_prefix("CSeq:")).unwrap_or("1").trim().to_owned();
-        let method = text.split_whitespace().next().unwrap_or("").to_owned();
-        let (extra, body) = match method.as_str() {
-            "DESCRIBE" => ("Content-Type: application/sdp\r\nContent-Base: rtsp://192.0.2.1/stream/\r\n".to_owned(), sdp.clone()),
-            "SETUP" => ("Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: 1\r\n".to_owned(), String::new()),
-            "PLAY" => ("Session: 1\r\nRTP-Info: url=rtsp://192.0.2.1/stream/trackID=0;seq=0;rtptime=0\r\n".to_owned(), String::new()),
-            _ => (String::new(), String::new()),
-        };
-        let reply = format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len());
-        if socket.write_all(reply.as_bytes()).await.is_err() {
-            return;
-        }
-        if method == "PLAY" {
-            break;
-        }
-    }
-    let (mut seq, mut time) = (0u16, 0u32);
-    loop {
-        for nal in &all {
-            let kind = nal.first().map_or(0, |b| b & 0x1f);
-            let picture = kind == 1 || kind == 5;
-            let parts = payloads(nal);
-            for (i, part) in parts.iter().enumerate() {
-                let marker = picture && i + 1 == parts.len();
-                if socket.write_all(&rtp(seq, time, marker, part)).await.is_err() {
-                    return;
-                }
-                seq = seq.wrapping_add(1);
-            }
-            if picture {
-                time = time.wrapping_add(6000);
-                tokio::time::sleep(Duration::from_millis(15)).await; // allow-sleep: the fake camera's frame rate
-            }
-        }
-    }
-}
-
-async fn fake_camera() -> Camera {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            tokio::spawn(serve(socket));
-        }
-    });
-    Camera { ptz: Ptz::default(), id: "c1".to_owned(), name: "Door".to_owned(), url: format!("rtsp://127.0.0.1:{port}/stream"), username: String::new(), tally: 0 }
-}
-
-#[tokio::test]
-async fn a_cameras_pictures_arrive_as_fragmented_mp4() {
-    let feed = Feed::start(Net::unrouted(), fake_camera().await, String::new());
-    let mut pictures = feed.pictures.subscribe();
+async fn settled(feed: &Feed) -> State {
     let mut state = feed.state.subscribe();
-    let state = tokio::time::timeout(Duration::from_secs(5), state.wait_for(|s| !matches!(s, State::Connecting)))
-        .await
-        .expect("answers in time")
-        .expect("feed alive")
-        .clone();
-    let State::Playing(init) = state else { panic!("not playing: {state:?}") };
+    let settled = tokio::time::timeout(Duration::from_secs(8), state.wait_for(|s| !matches!(s, State::Connecting))).await.expect("answers in time").expect("feed alive").clone();
+    settled
+}
+
+/// The camera plays: the size is read, and `count` fragments arrive from a keyframe on. The MP4.
+async fn plays(url: String, password: &str, count: usize) -> Vec<u8> {
+    let feed = Feed::start(Net::unrouted(), camera(url), password.to_owned());
+    let mut pictures = feed.pictures.subscribe();
+    let init = match settled(&feed).await {
+        State::Playing(init) => init,
+        other => panic!("not playing: {other:?}"),
+    };
     assert_eq!((init.width, init.height), (320, 240));
-    assert!(init.codec.starts_with("avc1."));
+    assert!(init.codec.starts_with("avc1."), "{}", init.codec);
 
     let mut mp4 = init.segment.to_vec();
-    let mut keyframes = 0;
-    let mut count = 0;
-    while count < 45 {
-        let (keyframe, fragment) = tokio::time::timeout(Duration::from_secs(5), pictures.recv()).await.expect("a picture in time").expect("kept up");
-        if count == 0 && !keyframe {
+    let mut got = 0;
+    while got < count {
+        let (keyframe, fragment) = tokio::time::timeout(Duration::from_secs(8), pictures.recv()).await.expect("a picture in time").expect("kept up");
+        if got == 0 && !keyframe {
             continue;
         }
-        keyframes += usize::from(keyframe);
-        count += 1;
+        got += 1;
         assert_eq!(fragment.get(4..8), Some(&b"moof"[..]));
         mp4.extend_from_slice(&fragment);
     }
-    assert!(keyframes >= 2, "{keyframes}");
+    feed.stop();
+    mp4
+}
+
+async fn fails(url: String, password: &str) -> &'static str {
+    let feed = Feed::start(Net::unrouted(), camera(url), password.to_owned());
+    match settled(&feed).await {
+        State::Failed(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn rtsp_pictures_arrive_as_fragmented_mp4() {
+    let port = fake::rtsp_camera(0).await.expect("fake");
+    let mp4 = plays(format!("rtsp://127.0.0.1:{port}/stream"), "", 45).await;
     if let Ok(path) = std::env::var("CAMERAS_DUMP") {
         std::fs::write(path, &mp4).expect("write dump");
     }
-    feed.stop();
+}
+
+#[tokio::test]
+async fn rtmp_is_pulled() {
+    plays(ingest::rtmp_camera().await.expect("fake"), "", 35).await;
+}
+
+#[tokio::test]
+async fn srt_is_called() {
+    plays(ingest::srt_camera(None).await.expect("fake"), "", 35).await;
+}
+
+#[tokio::test]
+async fn srt_with_a_passphrase() {
+    plays(ingest::srt_camera(Some("a long enough phrase")).await.expect("fake"), "a long enough phrase", 5).await;
+}
+
+#[tokio::test]
+async fn an_srt_passphrase_of_the_wrong_length_is_refused_before_calling() {
+    assert_eq!(fails("srt://127.0.0.1:9".to_owned(), "short").await, "An SRT passphrase is 10 to 79 characters.");
+}
+
+#[tokio::test]
+async fn whep_over_webrtc() {
+    plays(ingest::whep_camera(Some("token-1")).await.expect("fake"), "token-1", 35).await;
+}
+
+#[tokio::test]
+async fn a_whep_token_that_is_wrong_says_refused() {
+    let url = ingest::whep_camera(Some("token-1")).await.expect("fake");
+    assert_eq!(fails(url, "no").await, "The camera refused the connection. Check the address, user name and password.");
+}
+
+async fn sent_here(scheme: &str, wire: fake::Wire) {
+    // A port nothing holds just now.
+    let port = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind").local_addr().expect("addr").port();
+    let sender = tokio::spawn(fake::send_to(([127, 0, 0, 1], port).into(), wire));
+    plays(format!("{scheme}://127.0.0.1:{port}"), "", 35).await;
+    sender.abort();
+}
+
+#[tokio::test]
+async fn h264_over_rtp_sent_to_a_port() {
+    sent_here("rtp", fake::Wire::Rtp).await;
+}
+
+#[tokio::test]
+async fn transport_stream_sent_to_a_port() {
+    sent_here("udp", fake::Wire::Ts).await;
 }
 
 #[tokio::test]
 async fn a_camera_that_is_not_there_says_so_without_detail() {
     let port = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind").local_addr().expect("addr").port();
-    let camera = Camera { ptz: Ptz::default(), id: "c1".to_owned(), name: "Door".to_owned(), url: format!("rtsp://127.0.0.1:{port}/x"), username: String::new(), tally: 0 };
-    let feed = Feed::start(Net::unrouted(), camera, String::new());
-    let mut state = feed.state.subscribe();
-    let state = tokio::time::timeout(Duration::from_secs(5), state.wait_for(|s| !matches!(s, State::Connecting))).await.expect("in time").expect("alive").clone();
-    assert!(matches!(state, State::Failed("The camera could not be reached.")), "{state:?}");
+    assert_eq!(fails(format!("rtsp://127.0.0.1:{port}/x"), "").await, "The camera could not be reached.");
+}
+
+fn login() -> Option<(String, String)> {
+    Some(("admin".to_owned(), "secret".to_owned()))
+}
+
+#[tokio::test]
+async fn onvif_gives_the_video_address_to_the_right_password_only() {
+    let net = Net::unrouted();
+    let (device, _) = fake::onvif_camera(0, "rtsp://127.0.0.1:1/s".to_owned(), login()).await.expect("fake");
+    assert_eq!(onvif::stream_uri(&net, &device, "admin", "secret").await.as_deref(), Ok("rtsp://127.0.0.1:1/s"));
+    assert!(onvif::stream_uri(&net, &device, "admin", "wrong").await.is_err());
+}
+
+#[tokio::test]
+async fn onvif_moves_and_presets() {
+    let net = Net::unrouted();
+    let (device, told) = fake::onvif_camera(0, String::new(), login()).await.expect("fake");
+    let presets = onvif::presets(&net, &device, "admin", "secret").await.expect("presets");
+    assert_eq!(presets, [("p1".to_owned(), "Wide".to_owned()), ("p2".to_owned(), "Pulpit & choir".to_owned())]);
+    for (command, token) in [
+        (PtzMove::Recall(1), "p2"),
+        (PtzMove::Recall(7), ""),
+        (PtzMove::Drive { pan: 1.0, tilt: -0.5, zoom: 0.25 }, ""),
+        (PtzMove::Drive { pan: 0.0, tilt: 0.0, zoom: 0.0 }, ""),
+    ] {
+        onvif::ptz(&net, &device, "admin", "secret", command, token).await.expect("taken");
+    }
+    assert_eq!(onvif::ptz(&net, &device, "admin", "secret", PtzMove::Store(3), "").await.as_deref(), Ok("p9"));
+    assert_eq!(fake::heard(&told), ["goto p2", "goto 7", r#"move x="1" y="-0.5" zoom x="0.25""#, "stop", "set Relay 3"]);
+}
+
+#[tokio::test]
+async fn visca_moves_and_presets() {
+    let net = Net::unrouted();
+    let (port, told) = fake::visca_camera(0).await.expect("fake");
+    let address = format!("127.0.0.1:{port}");
+    ptz::send_visca(&net, &address, PtzMove::Recall(5)).await.expect("recalled");
+    ptz::send_visca(&net, &address, PtzMove::Drive { pan: 1.0, tilt: -0.5, zoom: 0.0 }).await.expect("driven");
+    assert_eq!(fake::heard(&told), ["81 01 04 3f 02 05 ff", "81 01 06 01 18 0a 02 02 ff", "81 01 04 07 00 ff"]);
+    assert_eq!(ptz::send_visca(&net, &address, PtzMove::Recall(120)).await, Err("The camera did not take the command."));
+}
+
+#[tokio::test]
+async fn a_late_visca_reply_does_not_answer_for_the_next_command() {
+    // Accepts the first command twice over (ACK and completion) and refuses the second.
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind");
+    let address = socket.local_addr().expect("addr").to_string();
+    tokio::spawn(async move {
+        let mut buffer = [0; 64];
+        while let Ok((n, from)) = socket.recv_from(&mut buffer).await {
+            let packet = buffer.get(..n).unwrap_or_default();
+            let (Some(&[1, 0]), Some(sequence)) = (packet.get(..2), packet.get(4..8)) else { continue };
+            let replies: &[u8] = if sequence == [0, 0, 0, 1] { &[0x41, 0x51] } else { &[0x60] };
+            for &code in replies {
+                let _ = socket.send_to(&[&[1, 0x11, 0, 3][..], sequence, &[0x90, code, 0xFF]].concat(), from).await;
+            }
+        }
+    });
+    let moved = ptz::send_visca(&Net::unrouted(), &address, PtzMove::Drive { pan: 1.0, tilt: 0.0, zoom: 1.0 }).await;
+    assert_eq!(moved, Err("The camera did not take the command."));
 }

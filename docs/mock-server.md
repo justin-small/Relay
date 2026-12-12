@@ -34,7 +34,9 @@ be sent elsewhere by it.
 
 OBS, ProPresenter, REAPER, Blackmagic (ATEM, HyperDeck, Videohub), UniFi, Dante, audio mixers (Allen & Heath, Yamaha, X32,
 WING), lighting (TheLightingController, QLC+, Lightkey, Vista), wireless mics (Shure), Tally Arbiter, ProdMesh RTA, Open Sound
-Meter, Alert events out (a webhook receiver), Planning Center and YouTube.
+Meter, Alert events out (a webhook receiver), Planning Center, YouTube and cameras (RTSP video, ONVIF PTZ, VISCA over IP).
+The cameras module's other inputs (RTMP, SRT, RTP, MPEG-TS, WebRTC) and NDI PTZ have fakes only in its tests
+(`native/modules/cameras/tests/`).
 
 Not covered, because they are not a device Relay speaks a protocol to or need the real thing: NDI, Talkback and the RF dongle
 (video and audio hardware), Intercom (it runs LiveKit itself), Remote access and Intercom remote (Cloudflare), and Crew's push

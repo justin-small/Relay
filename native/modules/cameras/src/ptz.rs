@@ -103,7 +103,11 @@ fn visca_address(text: &str) -> Option<(&str, u16)> {
     }
 }
 
-async fn send_visca(net: &Net, address: &str, command: PtzMove) -> Result<(), &'static str> {
+/// Send a move to a VISCA-over-IP camera at `host[:port]` and wait for it to take each command.
+///
+/// # Errors
+/// A fixed sentence.
+pub async fn send_visca(net: &Net, address: &str, command: PtzMove) -> Result<(), &'static str> {
     const SILENT: &str = "The camera did not answer.";
     let (host, port) = visca_address(address).ok_or(NOT_TAKEN)?;
     let target = resolve_v4(host, port).await.map_err(|_| SILENT)?;
@@ -116,6 +120,11 @@ async fn send_visca(net: &Net, address: &str, command: PtzMove) -> Result<(), &'
         let deadline = tokio::time::Instant::now() + ANSWER;
         loop {
             let Ok(Ok((n, _))) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buffer)).await else { return Err(SILENT) };
+            // A command gets an ACK and then a completion, so one may still be on its way when the next is sent: it carries the
+            // old number. A camera that numbers nothing sends zero.
+            if buffer.get(4..8).is_some_and(|s| s != sequence.to_be_bytes() && s != [0; 4]) {
+                continue;
+            }
             // `90 4y`/`90 5y` accept, `90 6y` refuses; the reset's own reply is shorter.
             match buffer.get(8..n).and_then(|p| p.get(1)).map(|b| b >> 4) {
                 Some(4 | 5) => break,
@@ -227,10 +236,15 @@ pub async fn drive(service: &Arc<Service>, id: &str, pan: f32, tilt: f32, zoom: 
 }
 
 fn keep(service: &Service, id: &str, presets: &[Preset]) -> Result<(), &'static str> {
-    let mut saved = service.saved();
-    let entry = saved["cameras"].as_array_mut().and_then(|all| all.iter_mut().find(|c| c["id"] == id)).ok_or(NO_CAMERA)?;
-    entry["presets"] = presets.iter().map(|p| json!({"number": p.number, "name": p.name, "token": p.token})).collect::<Value>();
-    service.host.replace_settings(KEY, &settings::clean(&saved)).map_err(|_| "The settings could not be saved.")
+    let presets = presets.iter().map(|p| json!({"number": p.number, "name": p.name, "token": p.token})).collect::<Value>();
+    // One step, so a camera added or changed meanwhile is not undone.
+    let change = |saved: &mut Value| {
+        let entry = saved["cameras"].as_array_mut().and_then(|all| all.iter_mut().find(|c| c["id"] == id)).ok_or(NO_CAMERA)?;
+        entry["presets"] = presets;
+        *saved = settings::clean(saved);
+        Ok(())
+    };
+    service.host.update_settings(KEY, change).map_err(|_| "The settings could not be saved.")?
 }
 
 /// Save where the camera points now as preset `number`.
