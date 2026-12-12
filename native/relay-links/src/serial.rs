@@ -240,7 +240,10 @@ impl Inner {
                 Ok((In::Stream(Box::new(r)), Out::Stream(Box::new(w))))
             }
             Settings::Udp { host, port } => {
-                let to = resolve_v4(host, *port).await.map_err(|e| e.message)?;
+                let to = tokio::time::timeout(CONNECT_TIMEOUT, resolve_v4(host, *port))
+                    .await
+                    .map_err(|_| "The serial server could not be reached.".to_owned())?
+                    .map_err(|e| e.message)?;
                 let sock = self.net.udp(&self.traffic, &UdpOptions::default()).map_err(|e| e.message)?;
                 sock.connect(to).await.map_err(|_| "The serial server could not be reached.".to_owned())?;
                 let sock = Arc::new(sock);

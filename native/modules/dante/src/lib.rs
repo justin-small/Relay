@@ -12,6 +12,9 @@
 
 pub const KEY: &str = "dante";
 
+/// After a socket error, so one that fails at once every time does not spin.
+const ERROR_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
 pub mod arc;
 pub mod clock;
 pub mod heartbeat;

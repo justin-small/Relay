@@ -16,6 +16,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use relay_core::backoff::Backoff;
 use relay_core::Net;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -193,15 +194,15 @@ impl Receiver {
     }
 
     async fn run(self: Arc<Self>, net: Net, host: String, port: u16) {
-        let mut attempt = 0;
+        let mut backoff = Backoff::default();
+        let waits = BACKOFF.map(Duration::from_secs);
         loop {
-            match self.session(&net, &host, port).await {
-                Ok(()) => attempt = 0,
-                Err(why) => self.lock().error = why,
+            let began = Instant::now();
+            if let Err(why) = self.session(&net, &host, port).await {
+                self.lock().error = why;
             }
             self.drop_link();
-            tokio::time::sleep(Duration::from_secs(BACKOFF[attempt.min(BACKOFF.len() - 1)])).await;
-            attempt += 1;
+            tokio::time::sleep(backoff.pause(&waits, began.elapsed())).await;
         }
     }
 
@@ -215,7 +216,7 @@ impl Receiver {
         out
     }
 
-    /// One connection, until it ends. `Ok` when it was up and the receiver ended it quietly; `Err` is the sentence for the page.
+    /// One connection, until it ends; `Err` is the sentence for the page.
     async fn session(&self, net: &Net, host: &str, port: u16) -> Result<(), String> {
         let tcp = net.connect_tcp(TRAFFIC, host, port, CONNECT).await.map_err(|e| if e.message == "The connection could not be made." { "Could not reach the receiver".to_owned() } else { e.message })?;
         let (mut reader, mut writer) = tokio::io::split(tcp);
@@ -225,7 +226,7 @@ impl Receiver {
             st.error.clear();
         }
         for line in self.ask() {
-            writer.write_all(format!("< {line} >").as_bytes()).await.map_err(|_| "Lost the connection".to_owned())?;
+            say(&mut writer, format!("< {line} >").as_bytes()).await?;
         }
         let mut heard = Instant::now();
         let mut last_poll = heard;
@@ -257,8 +258,16 @@ impl Receiver {
             }
             if now.duration_since(last_poll) >= POLL {
                 last_poll = now;
-                writer.write_all(b"< GET 1 TX_TYPE >").await.map_err(|_| "Lost the connection".to_owned())?;
+                say(&mut writer, b"< GET 1 TX_TYPE >").await?;
             }
         }
+    }
+}
+
+/// One command to the receiver; a receiver that stops taking them must not hold the link open.
+async fn say<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, data: &[u8]) -> Result<(), String> {
+    match tokio::time::timeout(CONNECT, writer.write_all(data)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err("Lost the connection".to_owned()),
     }
 }

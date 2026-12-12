@@ -19,6 +19,7 @@ pub const LABEL: &str = "Open Sound Meter";
 const MAX_UNKNOWN: usize = 5;
 const SAMPLE_BYTES: usize = 200;
 const HEARD: Duration = Duration::from_secs(5);
+const ERROR_PAUSE: Duration = Duration::from_millis(50);
 
 struct State {
     settings: Value,
@@ -97,7 +98,8 @@ impl Service {
                         Some(s) => s.packet(&buf[..n]),
                         None => return,
                     },
-                    Err(_) => return,
+                    // A UDP error says nothing about the next packet: keep listening, without spinning.
+                    Err(_) => tokio::time::sleep(ERROR_PAUSE).await,
                 }
             }
         }));
@@ -151,7 +153,7 @@ impl Service {
     pub fn snapshot(&self) -> Value {
         let st = self.lock();
         let mut out = st.settings.clone();
-        out["listening"] = json!(st.task.is_some());
+        out["listening"] = json!(st.task.as_ref().is_some_and(|t| !t.is_finished()));
         out["error"] = json!(st.error);
         out["packets"] = json!(st.packets);
         out["unknown"] = json!(st.unknown);

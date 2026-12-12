@@ -216,12 +216,18 @@ pub fn failure(route: Option<&relay_core::net::RouteError>, default: &str) -> Ba
     BackendError::new(route.map_or_else(|| default.to_owned(), |e| e.message.clone()))
 }
 
+/// The longest a name lookup or one datagram may take.
+const SEND_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Send each packet, then wait its delay, on one UDP socket through the lighting network port. Sent once, never retried: UDP has no answer to wait for.
 pub async fn send_udp(net: &Net, host: &str, port: u16, packets: &[(Vec<u8>, Duration)], unreachable: &str) -> Result<(), BackendError> {
-    let peer: SocketAddr = resolve_v4(host, port).await.map_err(|_| BackendError::new(unreachable))?;
+    let Ok(Ok(peer)) = tokio::time::timeout(SEND_TIMEOUT, resolve_v4(host, port)).await else { return Err(BackendError::new(unreachable)) };
+    let peer: SocketAddr = peer;
     let sock = net.udp(TRAFFIC, &UdpOptions::default()).map_err(|e| failure(Some(&e), unreachable))?;
     for (data, delay) in packets {
-        sock.send_to(data, peer).await.map_err(|_| BackendError::new(unreachable))?;
+        if !matches!(tokio::time::timeout(SEND_TIMEOUT, sock.send_to(data, peer)).await, Ok(Ok(_))) {
+            return Err(BackendError::new(unreachable));
+        }
         if !delay.is_zero() {
             tokio::time::sleep(*delay).await;
         }

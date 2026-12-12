@@ -295,7 +295,10 @@ pub async fn exchange(net: &Net, ip: &str, port: u16, data: &[u8], command: u16,
     let mut buf = vec![0u8; 4096];
     loop {
         let Ok(got) = tokio::time::timeout_at(end, sock.recv_from(&mut buf)).await else { return Ok(None) };
-        let Ok((n, from)) = got else { continue };
+        let Ok((n, from)) = got else {
+            tokio::time::sleep(crate::ERROR_PAUSE).await;
+            continue;
+        };
         let got = &buf[..n];
         if from.ip() != addr || n < HEADER {
             continue;

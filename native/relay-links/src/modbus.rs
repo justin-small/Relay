@@ -201,6 +201,10 @@ fn request(function: u8, a: u16, b: u16) -> Vec<u8> {
     pdu
 }
 
+/// Answers to earlier requests skipped while waiting for one.
+const MAX_STALE: usize = 64;
+const SILENT: &str = "The device did not answer in time.";
+
 /// Modbus over one Link. A request that times out or comes back damaged is sent again `retries` times.
 pub struct Client {
     link: Arc<Link>,
@@ -225,8 +229,13 @@ impl Client {
         self.link.read_exactly(n, self.limit()).await.map_err(|e| fail(&e.0))
     }
 
+    /// One deadline for the whole answer: late replies to other requests must not put it off.
     async fn read_tcp(&self, tid: u16, unit: u8) -> Result<Vec<u8>, Failure> {
-        loop {
+        tokio::time::timeout(self.limit(), self.read_tcp_frames(tid, unit)).await.map_err(|_| fail(SILENT))?
+    }
+
+    async fn read_tcp_frames(&self, tid: u16, unit: u8) -> Result<Vec<u8>, Failure> {
+        for _ in 0..=MAX_STALE {
             let head: [u8; 7] = self.exactly(7).await?.try_into().map_err(|_| fail(WRONG_SIZE))?;
             let (got, length, from) = match tcp_header(head) {
                 Ok(h) => h,
@@ -244,6 +253,7 @@ impl Client {
             }
             return Ok(pdu);
         }
+        Err(fail(SILENT))
     }
 
     async fn read_rtu(&self, unit: u8) -> Result<Vec<u8>, Failure> {

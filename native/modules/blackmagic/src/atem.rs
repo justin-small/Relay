@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use relay_core::backoff::Backoff;
 use relay_core::net::{resolve_v4, Net, UdpOptions};
 use tokio::task::JoinHandle;
 
@@ -361,16 +362,14 @@ impl AtemClient {
     }
 
     async fn run(self: Arc<Self>) {
-        let mut attempt = 0usize;
+        let mut backoff = Backoff::default();
         while !self.closed.load(Ordering::SeqCst) {
-            match self.session_once().await {
-                Ok(()) => attempt = 0,
-                Err(sentence) => lock(&self.core).error = sentence,
+            let began = std::time::Instant::now();
+            if let Err(sentence) = self.session_once().await {
+                lock(&self.core).error = sentence;
             }
             self.drop_connection();
-            let wait = self.timing.backoff[attempt.min(self.timing.backoff.len() - 1)];
-            attempt += 1;
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(backoff.pause(&self.timing.backoff, began.elapsed())).await;
         }
     }
 
@@ -392,9 +391,12 @@ impl AtemClient {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         loop {
             tokio::select! {
-                got = sock.recv(&mut buf) => match got {
-                    Ok(n) => self.datagram(&buf[..n]),
-                    Err(_) => "Could not reach the switcher".clone_into(&mut lock(&self.core).error),
+                got = sock.recv(&mut buf) => if let Ok(n) = got {
+                    self.datagram(&buf[..n]);
+                } else {
+                    "Could not reach the switcher".clone_into(&mut lock(&self.core).error);
+                    // An error that comes back at once every time must not spin.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 },
                 _ = tick.tick() => {
                     let now = mono();

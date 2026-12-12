@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use relay_core::backoff::Backoff;
 use relay_core::Net;
 use serde_json::{json, Value};
 use tokio::net::TcpStream; // allow-socket: the type of the stream Host::net() hands back, never opened here
@@ -20,6 +21,7 @@ use crate::proto::{cameras_from, decode, encode_event, Frame, MAX_BUSES, MAX_DEV
 /// The traffic class its connection leaves by (the port the operator assigned).
 pub const TRAFFIC: &str = "tally_arbiter";
 const MAX_FRAME: usize = 1_000_000;
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const UNREACHABLE: &str = "Could not reach Tally Arbiter";
 pub const CLOSED: &str = "Tally Arbiter closed the connection";
@@ -129,22 +131,14 @@ impl Listener {
     }
 
     async fn run(&self) {
-        let mut attempt = 0usize;
+        let mut backoff = Backoff::default();
         loop {
-            let error = match self.once().await {
-                Ok(()) => {
-                    attempt = 0;
-                    None
-                }
-                Err(why) => Some(why),
-            };
-            if let Some(why) = error {
+            let began = Instant::now();
+            if let Err(why) = self.once().await {
                 lock(&self.state).error = why;
             }
             self.lost();
-            let wait = self.timing.backoff.get(attempt.min(self.timing.backoff.len().saturating_sub(1))).copied().unwrap_or(Duration::from_secs(1));
-            attempt += 1;
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(backoff.pause(&self.timing.backoff, began.elapsed())).await;
         }
     }
 
@@ -239,7 +233,7 @@ impl Listener {
 type Ws = WebSocketStream<TcpStream>;
 
 async fn send(ws: &mut Ws, text: String) -> Result<(), &'static str> {
-    ws.send(Message::text(text)).await.map_err(|_| CLOSED)
+    tokio::time::timeout(SEND_TIMEOUT, ws.send(Message::text(text))).await.map_err(|_| LOST)?.map_err(|_| CLOSED)
 }
 
 /// Python's truth of a JSON value.

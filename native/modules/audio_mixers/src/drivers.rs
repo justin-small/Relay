@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use relay_core::backoff::Backoff;
 use relay_core::net::{resolve_v4, Net, UdpOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -132,8 +133,9 @@ trait Family: Send + Sync {
         Vec::new()
     }
     /// Bytes from the desk: apply them, and say what to send back.
-    fn tcp_feed(&self, _d: &Driver, _data: &[u8]) -> Vec<Vec<u8>> {
-        Vec::new()
+    /// `Err` drops the connection: the desk sent something that cannot be its protocol.
+    fn tcp_feed(&self, _d: &Driver, _data: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
+        Ok(Vec::new())
     }
     /// `(period, restarts after any data)`.
     fn tick_mode(&self, _d: &Driver) -> Option<(Duration, bool)> {
@@ -234,8 +236,9 @@ impl Driver {
     }
 
     async fn run(self: Arc<Self>) {
-        let mut tries = 0usize;
+        let mut backoff = Backoff::default();
         while !self.stopping.load(Ordering::SeqCst) {
+            let began = Instant::now();
             let said = match self.session().await {
                 Err(SessErr::Route(m)) => m,
                 Ok(()) | Err(SessErr::Io) => format!("Could not reach the desk at {}:{}.", self.cfg.host, self.cfg.port),
@@ -246,8 +249,7 @@ impl Driver {
             if self.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            tokio::time::sleep(self.tuning.backoff[tries.min(self.tuning.backoff.len() - 1)]).await;
-            tries += 1;
+            tokio::time::sleep(backoff.pause(&self.tuning.backoff, began.elapsed())).await;
         }
     }
 
@@ -373,7 +375,7 @@ impl Driver {
                         return Err(SessErr::Io);
                     }
                     last = Instant::now();
-                    for reply in self.family.tcp_feed(self, &buf[..n]) {
+                    for reply in self.family.tcp_feed(self, &buf[..n]).map_err(|()| SessErr::Io)? {
                         wr.write_all(&reply).await.map_err(|_| SessErr::Io)?;
                     }
                     if let (Some((d, true)), Some(_)) = (mode, next_tick) {
@@ -586,12 +588,12 @@ impl Family for AllenHeath {
         self.ask_names(d)
     }
 
-    fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Vec<Vec<u8>> {
+    fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
         let mut st = lock(&self.state);
         for ev in st.parser.feed(data) {
             self.apply(d, &mut st, &ev);
         }
-        Vec::new()
+        Ok(Vec::new())
     }
 
     fn tick_mode(&self, d: &Driver) -> Option<(Duration, bool)> {
@@ -652,6 +654,8 @@ impl Family for AllenHeath {
     }
 }
 
+const MAX_HELLO_READS: usize = 256;
+
 /// AH-Net: every input fader and the scene names (Avantis, when the operator turned it on).
 async fn ahnet_loop(d: Arc<Driver>) {
     let mut first = true;
@@ -668,23 +672,24 @@ async fn ahnet_session(d: &Arc<Driver>, read_scenes: bool) -> Result<(), ()> {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let mut buf: Vec<u8> = Vec::new();
     wr.write_all(&ah::ahnet_hello()).await.map_err(|_| ())?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut ok = false;
-    while !ok {
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
+    // One deadline for the whole answer, so a desk that keeps talking about other things cannot hold this open.
+    let hello = async {
         let mut chunk = vec![0u8; 4096];
-        let n = tokio::time::timeout(left, rd.read(&mut chunk)).await.map_err(|_| ())?.map_err(|_| ())?;
-        if n == 0 {
-            return Err(());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        while let Some(f) = ah::ahnet_next(&mut buf) {
-            if ah::ahnet_hello_ok(&f) {
-                ok = true;
-                break;
+        for _ in 0..MAX_HELLO_READS {
+            let n = rd.read(&mut chunk).await.map_err(|_| ())?;
+            if n == 0 {
+                return Err(());
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            while let Some(f) = ah::ahnet_next(&mut buf) {
+                if ah::ahnet_hello_ok(&f) {
+                    return Ok(());
+                }
             }
         }
-    }
+        Err(())
+    };
+    tokio::time::timeout(Duration::from_secs(2), hello).await.map_err(|_| ())??;
     "ready".clone_into(&mut lock(&d.ahnet_state));
     for n in 1..=d.mirror.model.count("in") {
         wr.write_all(&ah::ahnet_fader_subscribe(n)).await.map_err(|_| ())?;
@@ -764,7 +769,7 @@ impl Family for SqDesk {
         self.codec.ask_all().chunks(9).map(<[u8]>::to_vec).collect()
     }
 
-    fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Vec<Vec<u8>> {
+    fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
         let mut st = lock(&self.state);
         for ev in st.parser.feed(data) {
             match ev {
@@ -793,7 +798,7 @@ impl Family for SqDesk {
                 _ => {}
             }
         }
-        Vec::new()
+        Ok(Vec::new())
     }
 
     fn mute(&self, d: &Driver, key: &str, on: bool) -> String {
@@ -828,6 +833,9 @@ impl Family for SqDesk {
 // ===================================================================================================================================
 // Yamaha CL, QL, TF and DM over RCP
 // ===================================================================================================================================
+/// The longest unfinished RCP line kept; real ones are under a hundred bytes.
+const MAX_LINE: usize = 64 * 1024;
+
 struct Yamaha {
     lib: &'static str,
     lines: Mutex<Vec<u8>>,
@@ -898,7 +906,7 @@ impl Family for Yamaha {
         asks.into_iter().map(String::into_bytes).collect()
     }
 
-    fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Vec<Vec<u8>> {
+    fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
         let mut buf = lock(&self.lines);
         buf.extend_from_slice(data);
         let mut replies = Vec::new();
@@ -906,7 +914,11 @@ impl Family for Yamaha {
             let line: Vec<u8> = buf.drain(..=end).collect();
             replies.extend(self.apply(d, &String::from_utf8_lossy(&line)));
         }
-        replies
+        if buf.len() > MAX_LINE {
+            buf.clear();
+            return Err(());
+        }
+        Ok(replies)
     }
 
     fn tick_mode(&self, d: &Driver) -> Option<(Duration, bool)> {
