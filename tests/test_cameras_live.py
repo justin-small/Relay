@@ -17,7 +17,7 @@ skip_without_server()
 
 A = "/api/admin/cameras"
 
-with FakeCamera() as fake, Live(config={"modules": {"cameras": {"enabled": True}}}) as relay:
+with FakeCamera() as fake, Live(config={"modules": {"cameras": {"enabled": True}, "signage": {"enabled": True}}}) as relay:
     admin = relay.owner()
 
     with section("adding a camera by its address"):
@@ -52,6 +52,47 @@ with FakeCamera() as fake, Live(config={"modules": {"cameras": {"enabled": True}
     with section("ONVIF"):
         r = admin.post(A + "/onvif", json={"address": fake.onvif, "name": "By ONVIF"})
         eq("added with the address the camera gave", (r.status_code, r.json()["cameras"][-1]["url"]), (200, fake.url))
+
+    with section("the board tile's page"):
+        r = admin.get(f"/cameras/view/{cam['id']}")
+        eq("a page that plays it, framed only by Relay", (r.status_code, "frame-ancestors 'self'" in r.headers["content-security-policy"]),
+           (200, True))
+        eq("its player", admin.get("/cameras/player.js").status_code, 200)
+        eq("signed out, no page", relay.anonymous().get(f"/cameras/view/{cam['id']}").status_code, 401)
+
+    with section("share links"):
+        outside = relay.client(f"http://127.0.0.1:{relay.listener_port('cameras')}")
+        eq("off until made", admin.get(A + "/shares").json()["links"], {})
+        r = admin.put(f"{A}/{cam['id']}/share")
+        eq("made", (r.status_code, r.json()["cameras"][0]["shared"]), (200, True))
+        link = admin.get(A + "/shares").json()["links"][cam["id"]]
+        check("the list never carries the link", link.rsplit("/", 1)[1] not in admin.get(A).text, "leaked")
+        eq("a viewer does not get the links", watcher.get(A + "/shares").status_code, 403)
+        r = outside.get(link)
+        eq("the page, with no sign-in, to be framed anywhere",
+           (r.status_code, r.headers["referrer-policy"], "frame-ancestors *" in r.headers["content-security-policy"]), (200, "no-referrer", True))
+        eq("its styles are served there too",
+           [outside.get("/camera-share/" + f).status_code for f in ("tokens.css", "view.css", "player.js", "view.js")], [200] * 4)
+        with outside.stream("GET", link + "/stream") as s:
+            first = next(s.iter_bytes())
+        eq("and the picture", (s.status_code, first[4:8]), (200, b"ftyp"))
+        eq("a guess", outside.get("/camera-share/" + "0" * 32).status_code, 404)
+        eq("not through Remote access", outside.get(link, headers={"cf-ray": "x"}).status_code, 404)
+        eq("nothing else on that port", outside.get(A).status_code, 404)
+
+    with section("on signage"):
+        r = admin.get("/api/admin/signage/sources/camera")
+        check("offered once it has a link", cam["id"] in r.text, f"{r.status_code} {r.text[:600]}")
+        playlist = admin.post("/api/admin/signage/playlists", json={"name": "Lobby"}).json()
+        admin.put(f"/api/admin/signage/playlists/{playlist['id']}/items", json={"items": [{"source": "camera", "ref": cam["id"]}]})
+        admin.post("/api/admin/signage/screens", json={"name": "Lobby", "slug": "lobby", "playlist_id": playlist["id"]})
+        screens = relay.client(f"http://127.0.0.1:{relay.listener_port('signage')}")
+        item = screens.get("/signage/_/state/lobby").json()["items"][0]
+        eq("the screen is sent the share page and its port", (item["type"], item["url"], item.get("port")),
+           ("page", link, relay.listener_port("cameras")))
+        policy = screens.get("/signage/lobby").headers.get("content-security-policy", "")
+        check("a screen may frame the share port", "frame-src 'self' http: https:;" in policy, policy)
+        eq("off again", (admin.delete(f"{A}/{cam['id']}/share").status_code, outside.get(link).status_code), (200, 404))
 
     with section("removing"):
         r = admin.delete(f"{A}/{cam['id']}")

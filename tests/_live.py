@@ -37,7 +37,7 @@ PASSWORD = "correct horse battery"
 TEMPORARY = "temporary pass 2468"
 BINARY = NATIVE / "target" / "debug" / ("relay-server.exe" if os.name == "nt" else "relay-server")
 # The modules with a port of their own, and the setting that holds it.
-LISTENERS = {"crew": "join_port", "signage": "port"}
+LISTENERS = {"crew": "join_port", "signage": "port", "cameras": "share_port"}
 
 
 def skip_without_server() -> None:

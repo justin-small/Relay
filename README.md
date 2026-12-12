@@ -58,8 +58,15 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 Watch security and other network cameras that are not NDI. Switch **Cameras** on in the Modules page, then add a camera by
 its RTSP address (`rtsp://192.168.1.20:554/stream1`, with the user name and password in their own boxes) or find it with
 **Search the network** (ONVIF). Set the camera's stream to **H.264**: Relay passes its video to your browser without
-converting it, so H.265 and MJPEG streams are not shown. Sound is not played. Up to 8 cameras are watched at once, on the
-HTTPS operator panel only.
+converting it, so H.265 and MJPEG streams are not shown. Sound is not played. Up to 8 cameras are watched at once.
+
+- **Boards:** the **Camera picture** widget shows a camera to people signed in on the HTTPS panel. Give the camera its
+  switcher input number for a red or green tally border.
+- **Share links:** **Make a share link** gives an address on port 8096 (plain HTTP, `share_port`) that plays one camera
+  with no sign-in, to anyone on your network who has it. It can be embedded in another page. Remote access does not
+  reach it, and turning it off ends it at once. The port opens when Relay starts, so restart after switching Cameras on.
+- **Signage:** a screen can show a camera that has a share link (the **Camera** source). The admin preview over HTTPS
+  does not draw it; the screen itself does.
 
 ---
 

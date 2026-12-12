@@ -239,7 +239,12 @@ async fn with_policy(resp: Response) -> Response {
         return refuse(StatusCode::BAD_GATEWAY, "That page could not be read.");
     };
     let html = String::from_utf8_lossy(&bytes);
-    let policy = csp::policy(&csp::inline_scripts(&html));
+    // A page that shows other sites (a signage screen) says so with this header, which stays inside the server.
+    let frames_any = parts.headers.remove("x-relay-frames").is_some_and(|v| v == "any");
+    let mut policy = csp::policy(&csp::inline_scripts(&html));
+    if frames_any {
+        policy = policy.replacen("frame-src 'self';", "frame-src 'self' http: https:;", 1);
+    }
     if let Ok(v) = HeaderValue::from_str(&policy) {
         parts.headers.insert(HeaderName::from_static("content-security-policy"), v);
     }

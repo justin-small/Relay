@@ -136,7 +136,8 @@
       const i = document.createElement('img'); i.alt = it.title || ''; i.hidden = true;
       i.onerror = function () { i.removeAttribute('data-src'); };   // the next data tick starts it again
       const n = el('div', 'rl-fnote');
-      w.appendChild(i); w.appendChild(n); w._rl.frame = { i: i, n: n };
+      // {"page": "/path"} is a page on this site that draws the picture itself (a video), made only when one is sent.
+      w.appendChild(i); w.appendChild(n); w._rl.frame = { i: i, n: n, p: null };
     }
   };
 
@@ -173,6 +174,12 @@
         if (ok && f.i.getAttribute('data-src') !== d.image) { f.i.setAttribute('data-src', d.image); f.i.src = d.image; }
         f.i.hidden = !ok;
         if (!ok) { f.i.removeAttribute('data-src'); f.i.removeAttribute('src'); }
+      }
+      if (typeof d.page === 'string') {
+        const ok = d.page.charAt(0) === '/' && d.page.charAt(1) !== '/';
+        if (!ok && f.p) { f.p.remove(); f.p = null; }
+        if (ok && !f.p) { f.p = document.createElement('iframe'); f.p.title = f.i.alt; w.insertBefore(f.p, f.n); }
+        if (ok && f.p.getAttribute('src') !== d.page) f.p.setAttribute('src', d.page);
       }
       if (typeof d.note === 'string') f.n.textContent = d.note;
       if (typeof d.tally === 'string') w.dataset.tally = d.tally;
