@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [dependencies]
 relay-core = { path = "../../relay-core" }
 axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 http-body-util = "0.1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }

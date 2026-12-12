@@ -715,8 +715,8 @@ async fn ahnet_session(d: &Arc<Driver>, read_scenes: bool) -> Result<(), ()> {
 /// Read frames for up to `timeout`, applying fader values; the first scene name seen ends the wait.
 async fn ahnet_wait<R: tokio::io::AsyncRead + Unpin>(d: &Driver, rd: &mut R, buf: &mut Vec<u8>, timeout: Duration) -> Result<Option<String>, ()> {
     let end = Instant::now() + timeout.max(Duration::from_millis(50));
+    let mut chunk = vec![0u8; 4096];
     while Instant::now() < end {
-        let mut chunk = vec![0u8; 4096];
         let left = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(50));
         let Ok(read) = tokio::time::timeout(left, rd.read(&mut chunk)).await else { return Ok(None) };
         let n = read.map_err(|_| ())?;

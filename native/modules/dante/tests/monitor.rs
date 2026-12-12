@@ -62,7 +62,7 @@ async fn a_fake_device_is_read_over_real_sockets() {
     assert_eq!((d["clock"]["leader"].clone(), d["clock"]["locked"].clone()), (json!(true), json!(true)), "clock");
     assert_eq!(d["subscriptions"], json!([{"channel": 1, "source": "Lead Vox@STAGE", "status": "ok"}]), "subscriptions");
     boxed.lock().up = false;
-    let got = arc::ask(r.host.net(), "127.0.0.1", boxed.port, arc::CMD_CLOCK, 9, Duration::from_millis(300)).await.unwrap();
+    let got = arc::ask(&arc::socket(r.host.net()).unwrap(),"127.0.0.1", boxed.port, arc::CMD_CLOCK, 9, Duration::from_millis(300)).await.unwrap();
     assert!(got.is_none(), "a silent device leaves no reading");
 }
 
@@ -222,6 +222,7 @@ async fn levels_for_starred_channels() {
     assert_eq!(got, [("Pastor".to_owned(), -20)], "levels by channel name");
     // A device on this computer is watched whole.
     r.board.local.lock().unwrap()[0].addresses = vec!["127.0.0.1".into()];
+    s.forget_local_addresses();
     assert_eq!(s.meter_targets().await, want(&[0, 1, 2]), "a device on this computer is watched whole");
     s.heartbeats.stop();
     s.read_levels().await;

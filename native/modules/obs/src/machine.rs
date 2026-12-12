@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use futures_util::StreamExt;
 use relay_core::caps::{AlertButtonsCap, StreamEntry, StreamsCap, TallyCap, ALERT_BUTTONS, STREAMS, TALLY};
 use relay_core::text::same_name;
 use relay_core::Host;
@@ -36,6 +37,8 @@ pub const MAX_INPUTS: usize = 64;
 pub const CAPTION_QUEUE: usize = 20;
 /// Lines that may be waiting out the caption delay at once.
 const DELAYED_LINES: usize = 200;
+/// How many inputs are asked for their mute at once.
+const INPUTS_AT_ONCE: usize = 8;
 pub const PREVIEW_WIDTH: u32 = 480;
 pub const HISTORY_S: f64 = 15.0 * 60.0;
 pub const METER_HOLD_S: f64 = 1.0;
@@ -497,8 +500,13 @@ impl Machine {
         let d = conn.request("GetInputList", None).await?;
         let names: Vec<String> = d["inputs"].as_array().into_iter().flatten().filter_map(|i| i["inputName"].as_str().map(str::to_owned)).take(MAX_INPUTS).collect();
         let (mut audio, mut muted) = (Vec::new(), HashMap::new());
-        for n in names {
-            if let Ok(m) = conn.request("GetInputMute", Some(json!({"inputName": n}))).await {
+        let asked = names.into_iter().map(|n| async move {
+            let got = conn.request("GetInputMute", Some(json!({"inputName": n}))).await;
+            (n, got)
+        });
+        let answers: Vec<_> = futures_util::stream::iter(asked).buffered(INPUTS_AT_ONCE).collect().await;
+        for (n, got) in answers {
+            if let Ok(m) = got {
                 muted.insert(n.clone(), flag(&m["inputMuted"]));
                 audio.push(n);
             }
@@ -510,9 +518,7 @@ impl Machine {
     }
 
     async fn poll(&self, conn: &Connection) -> Result<(), ObsError> {
-        let st_ = conn.request("GetStreamStatus", None).await?;
-        let rec = conn.request("GetRecordStatus", None).await?;
-        let stats = conn.request("GetStats", None).await?;
+        let (st_, rec, stats) = tokio::try_join!(conn.request("GetStreamStatus", None), conn.request("GetRecordStatus", None), conn.request("GetStats", None))?;
         let (now, mono) = (epoch(), self.mono());
         let mut st = lock(&self.state);
         st.stream = st_.clone();

@@ -4329,6 +4329,7 @@ name = "relay-module-dante"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "http-body-util",
  "quickcheck",
  "relay-core",
@@ -4468,6 +4469,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "futures-util",
  "http-body-util",
  "jiff",
  "quickcheck",

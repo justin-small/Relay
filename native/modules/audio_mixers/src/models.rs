@@ -131,6 +131,12 @@ pub fn round_to(x: f64, places: usize) -> f64 {
     if !x.is_finite() {
         return x;
     }
+    let scale = 10f64.powi(i32::try_from(places).unwrap_or(i32::MAX));
+    let y = x * scale;
+    // Arithmetic is enough unless the value is all but half way, where only the text knows the double's exact side.
+    if y.abs() < 1e12 && ((y - y.floor()) - 0.5).abs() > 1e-3 {
+        return y.round() / scale;
+    }
     format!("{x:.places$}").parse().unwrap_or(x)
 }
 

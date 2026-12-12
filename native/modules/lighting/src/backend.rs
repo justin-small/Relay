@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,6 +23,28 @@ pub struct BackendError(pub String);
 impl BackendError {
     pub fn new(s: impl Into<String>) -> Self {
         Self(s.into())
+    }
+}
+
+/// One read at a time: callers that arrive while it is being made share its answer, so three readings of an unreachable
+/// program cost one wait.
+#[derive(Default)]
+pub struct Flight {
+    done: AtomicU64,
+    last: tokio::sync::Mutex<Option<Result<(), BackendError>>>,
+}
+
+impl Flight {
+    pub async fn run(&self, read: impl std::future::Future<Output = Result<(), BackendError>>) -> Result<(), BackendError> {
+        let seen = self.done.load(Ordering::SeqCst);
+        let mut last = self.last.lock().await;
+        if let Some(shared) = last.as_ref().filter(|_| self.done.load(Ordering::SeqCst) != seen) {
+            return shared.clone();
+        }
+        let got = read.await;
+        *last = Some(got.clone());
+        self.done.fetch_add(1, Ordering::SeqCst);
+        got
     }
 }
 

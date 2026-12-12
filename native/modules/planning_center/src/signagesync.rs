@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
+use futures_util::{StreamExt, TryStreamExt};
 use relay_core::caps::{ContentCap, SignageContent, SIGNAGE_CONTENT};
 use relay_core::screens::SignageSource;
 use relay_core::Host;
@@ -34,6 +35,8 @@ pub const PLAYLIST_NAME: &str = "Planning Center plan";
 pub const KIND: &str = "pc_text";
 pub const CHECK_S: f64 = 300.0;
 pub const ITEMS_MAX: usize = 60;
+/// How many attachment lists or files a sync asks Planning Center for at once.
+const AT_ONCE: usize = 4;
 pub const SLIDES_MAX: usize = 150;
 pub const DURATION_DEFAULT_S: i64 = 10;
 pub const TEXT_DURATION_S: i64 = 12;
@@ -306,10 +309,18 @@ impl PlanSync {
         };
         let pid = s(plan, "id");
         if settings["item_files"] == Value::Bool(true) {
-            for it in wanted.iter().take(ITEMS_MAX) {
-                let found = client.call(Op::ItemAttachments { st: st.to_owned(), plan: pid.clone(), item: s(it, "id") }).await?;
+            let asked: Vec<_> = wanted
+                .iter()
+                .take(ITEMS_MAX)
+                .map(|it| {
+                    let (title, op) = (s(it, "title"), Op::ItemAttachments { st: st.to_owned(), plan: pid.clone(), item: s(it, "id") });
+                    async move { client.call(op).await.map(|found| (title, found)) }
+                })
+                .collect();
+            let mut read = futures_util::stream::iter(asked).buffered(AT_ONCE);
+            while let Some((title, found)) = read.try_next().await? {
                 for a in found.as_array().into_iter().flatten() {
-                    out.push(merge(&s(it, "title"), a));
+                    out.push(merge(&title, a));
                 }
             }
         }
@@ -396,6 +407,17 @@ impl PlanSync {
         let mut refs: Vec<(String, String)> = Vec::new();
         let mut files = Map::new();
         let mut texts = Map::new();
+        // The files not already in the library are fetched a few at a time, then added in the plan's order.
+        let held = |x: &Value| known.get(&s(x, "id")).filter(|k| s(k, "updated") == s(x, "updated_at") && rows.contains_key(&s(k, "media")));
+        let fetch: Vec<_> = keep
+            .iter()
+            .filter(|x| x["kind"] != "text" && held(x).is_none())
+            .map(|x| {
+                let x = x.clone();
+                async move { self.download(client, content, &x).await.map(|got| (s(&x, "id"), got)) }
+            })
+            .collect();
+        let fetched: BTreeMap<String, Option<(String, String, u64)>> = futures_util::stream::iter(fetch).buffered(AT_ONCE).try_collect().await?;
         for x in keep {
             if x["kind"] == "text" {
                 texts.insert(s(x, "key"), json!({"title": x["title"], "body": x["body"]}));
@@ -409,7 +431,7 @@ impl PlanSync {
                 continue;
             }
             // A type signage does not play, or too big: skipped.
-            let Some((sha, ext, size)) = self.download(client, content, x).await? else { continue };
+            let Some((sha, ext, size)) = fetched.get(&id).cloned().flatten() else { continue };
             let row = if let Some(r) = by_sha.get(&sha) { r.clone() } else {
                 let name = format!("{PREFIX}{} {}", s(x, "label"), s(x, "name")).trim().to_owned();
                 let r = content.media_add(&name, &sha, &ext, size).await.map_err(store)?;

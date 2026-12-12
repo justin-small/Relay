@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine as _;
+use bytes::Bytes;
 use relay_core::caps::{OnMerge, OnTurn};
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
@@ -49,7 +50,7 @@ pub struct WsRequest {
 #[derive(Debug, PartialEq)]
 pub enum Outgoing {
     Text(String),
-    Binary(Vec<u8>),
+    Binary(Bytes),
 }
 
 /// Something coming down. `Closed(Some(why))` is a socket that failed; `Closed(None)` is one that ended cleanly.
@@ -71,7 +72,7 @@ pub trait Connect: Send + Sync + 'static {
 }
 
 struct Queue {
-    frames: Mutex<VecDeque<Vec<u8>>>,
+    frames: Mutex<VecDeque<Bytes>>,
     wake: Notify,
     closed: AtomicBool,
     capacity: usize,
@@ -83,7 +84,8 @@ struct Queue {
 pub struct AudioSender(Arc<Queue>);
 
 impl AudioSender {
-    pub fn push(&self, pcm: Vec<u8>) {
+    pub fn push(&self, pcm: impl Into<Bytes>) {
+        let pcm = pcm.into();
         {
             let mut frames = lock(&self.0.frames);
             if frames.len() >= self.0.capacity {
@@ -119,7 +121,7 @@ impl AudioFeed {
     }
 
     /// The next frame, or `None` once the sender is gone and the queue is empty.
-    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+    pub async fn recv(&mut self) -> Option<Bytes> {
         loop {
             if let Some(f) = lock(&self.0.frames).pop_front() {
                 return Some(f);
@@ -508,9 +510,9 @@ async fn connection(
     }
 }
 
-async fn send_binary(out: &mpsc::Sender<Outgoing>, pcm: &[u8]) -> bool {
+async fn send_binary(out: &mpsc::Sender<Outgoing>, pcm: &Bytes) -> bool {
     for chunk in pcm.chunks(MAX_AUDIO_FRAME_BYTES) {
-        if out.send(Outgoing::Binary(chunk.to_vec())).await.is_err() {
+        if out.send(Outgoing::Binary(pcm.slice_ref(chunk))).await.is_err() {
             return false;
         }
     }

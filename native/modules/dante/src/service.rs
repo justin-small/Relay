@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use relay_core::caps::{InterfacesCap, LocalPort, INTERFACES};
 use relay_core::{Host, RouteError, UdpOptions};
 use serde_json::{json, Map, Value};
+use tokio::net::UdpSocket; // allow-socket: the type of the sockets Host::net() opens
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -29,6 +31,10 @@ use crate::routing::Routing;
 pub const SCAN_EVERY: Duration = Duration::from_secs(30);
 pub const METER_EVERY: Duration = Duration::from_secs(1);
 pub const PROBE_WAIT: Duration = Duration::from_millis(600);
+/// How many devices a scan asks at once.
+const SCAN_AT_ONCE: usize = 8;
+/// How long a list of this computer's addresses is used before it is made again.
+const LOCAL_FOR: Duration = Duration::from_secs(10);
 
 /// Everything a test turns down: waits, and where the module listens and asks.
 #[derive(Clone, Debug)]
@@ -83,7 +89,7 @@ fn text(v: &Value) -> &str {
 
 #[derive(Default)]
 struct State {
-    devices: Vec<Value>,
+    devices: Arc<Vec<Value>>,
     error: String,
     /// `(device key, {"device", "channels"})`, in the order the devices were checked.
     levels: Vec<(String, Value)>,
@@ -100,6 +106,8 @@ pub struct Service {
     pub meters: Arc<Meters>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wake: Notify,
+    /// This computer's addresses and when they were listed: listing them is a system call the meter loop need not make every second.
+    local: Mutex<Option<(Instant, Arc<BTreeSet<String>>)>>,
     running: AtomicBool,
     /// Held across a stop and a restart, so one never undoes the other.
     life: tokio::sync::Mutex<()>,
@@ -117,6 +125,7 @@ impl Service {
             meters: Meters::new(),
             tasks: Mutex::new(Vec::new()),
             wake: Notify::new(),
+            local: Mutex::new(None),
             running: AtomicBool::new(false),
             life: tokio::sync::Mutex::default(),
         });
@@ -154,8 +163,11 @@ impl Service {
     // ---------------------------------------------------------------------------------------------- scanning
     /// Whether something at `ip:port` sent a datagram back. Errors only when the Dante network is not there.
     pub async fn probe(&self, ip: &str, port: u16, sequence: u16, wait: Duration) -> Result<bool, RouteError> {
+        Self::probe_on(&arc::socket(self.host.net())?, ip, port, sequence, wait).await
+    }
+
+    async fn probe_on(sock: &UdpSocket, ip: &str, port: u16, sequence: u16, wait: Duration) -> Result<bool, RouteError> {
         let Ok(addr) = ip.parse::<IpAddr>() else { return Ok(false) };
-        let sock = self.host.net().udp(CLASS_ID, &UdpOptions::default())?;
         if sock.send_to(&probe_packet(sequence), SocketAddr::new(addr, port)).await.is_err() {
             return Err(RouteError::new("The Dante network could not be reached."));
         }
@@ -178,52 +190,66 @@ impl Service {
             return;
         }
         let found = mdns::scan(self.host.net(), &self.scan_addresses(), &SERVICES, &self.tuning.mdns).await;
-        let mut devices = inventory(&found);
-        for (i, d) in devices.iter_mut().enumerate() {
-            let seq = u16::try_from(i + 1).unwrap_or(u16::MAX);
-            d["reachable"] = Value::Null;
-            let ip = d["ips"][0].as_str().unwrap_or("").to_owned();
-            let port = d["ports"]["arc"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_ARC);
-            d["arc_port"] = json!(port);
-            if ip.is_empty() {
-                continue;
-            }
-            d["reachable"] = match self.probe(&ip, port, seq, self.tuning.probe_wait).await {
-                Ok(b) => json!(b),
-                Err(_) => Value::Null,
-            };
-            d["clock"] = Value::Null;
-            d["subscriptions"] = Value::Null;
-            d["info"] = json!({});
-            let ips = ips_of(d);
-            let beat = self.heartbeats.seen(&ips, Instant::now());
-            d["heartbeat"] = json!(beat);
-            d["online"] = json!(d["reachable"] == json!(true) || beat);
-            if d["reachable"] == json!(true) {
-                self.read_state(d, &ip, port).await;
-            }
-        }
+        // A few devices are asked at once, so one that does not answer holds up none of the others, and a socket is handed on
+        // from one device to the next.
+        let idle = Mutex::new(Vec::new());
+        let devices: Vec<Value> = futures_util::stream::iter(inventory(&found).into_iter().enumerate()).map(|(i, d)| self.look_at(i, d, &idle)).buffered(SCAN_AT_ONCE).collect().await;
         self.record(devices.clone());
         self.monitor.observe(&devices).await;
+    }
+
+    /// One device of a scan: probed and, when it answers, read.
+    async fn look_at(&self, i: usize, mut d: Value, idle: &Mutex<Vec<UdpSocket>>) -> Value {
+        let seq = u16::try_from(i + 1).unwrap_or(u16::MAX);
+        d["reachable"] = Value::Null;
+        let ip = d["ips"][0].as_str().unwrap_or("").to_owned();
+        let port = d["ports"]["arc"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_ARC);
+        d["arc_port"] = json!(port);
+        if ip.is_empty() {
+            return d;
+        }
+        let taken = idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let sock = taken.or_else(|| arc::socket(self.host.net()).ok());
+        if let Some(sock) = &sock {
+            d["reachable"] = Self::probe_on(sock, &ip, port, seq, self.tuning.probe_wait).await.map_or(Value::Null, |b| json!(b));
+        }
+        d["clock"] = Value::Null;
+        d["subscriptions"] = Value::Null;
+        d["info"] = json!({});
+        let beat = self.heartbeats.seen(&ips_of(&d), Instant::now());
+        d["heartbeat"] = json!(beat);
+        d["online"] = json!(d["reachable"] == json!(true) || beat);
+        if let Some(sock) = sock {
+            if d["reachable"] == json!(true) {
+                self.read_state_on(&sock, &mut d, &ip, port).await;
+            }
+            idle.lock().unwrap_or_else(PoisonError::into_inner).push(sock);
+        }
+        d
     }
 
     /// The clock and the subscriptions of one device that answered. A device that answers in a way Relay cannot read keeps `null`, which is "no reading",
     /// never a made-up one.
     pub async fn read_state(&self, d: &mut Value, ip: &str, port: u16) {
-        let net = self.host.net();
+        if let Ok(sock) = arc::socket(self.host.net()) {
+            self.read_state_on(&sock, d, ip, port).await;
+        }
+    }
+
+    async fn read_state_on(&self, sock: &UdpSocket, d: &mut Value, ip: &str, port: u16) {
         let wait = self.tuning.arc_wait;
-        let Ok(info) = arc::read_info(net, ip, port, 10, wait).await else { return };
+        let Ok(info) = arc::read_info(sock, ip, port, 10, wait).await else { return };
         d["info"] = Value::Object(info);
-        let Ok(clock) = arc::ask(net, ip, port, arc::CMD_CLOCK, 2, wait).await else { return };
+        let Ok(clock) = arc::ask(sock, ip, port, arc::CMD_CLOCK, 2, wait).await else { return };
         d["clock"] = arc::parse_clock(clock.as_deref()).unwrap_or(Value::Null);
-        let Ok(subs) = arc::read_subscriptions(net, ip, port, 3, wait).await else { return };
+        let Ok(subs) = arc::read_subscriptions(sock, ip, port, 3, wait).await else { return };
         d["subscriptions"] = subs.map_or(Value::Null, Value::Array);
     }
 
     /// Keep what a scan found.
     pub fn record(&self, devices: Vec<Value>) {
         let mut s = self.state();
-        s.devices = devices;
+        s.devices = Arc::new(devices);
         s.error.clear();
         s.scanned = clock::epoch();
     }
@@ -231,11 +257,29 @@ impl Service {
     // ---------------------------------------------------------------------------------------------- levels
     /// Per device key, the channel numbers worth metering: Relay's own computer's channels and the starred ones.
     pub async fn meter_targets(&self) -> BTreeMap<String, BTreeSet<usize>> {
-        let local = self.local_addresses();
+        self.targets_in(&self.devices_shared()).await
+    }
+
+    /// Ask the computer for its addresses again at the next read, instead of in up to [`LOCAL_FOR`].
+    pub fn forget_local_addresses(&self) {
+        *self.local.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn recent_local_addresses(&self) -> Arc<BTreeSet<String>> {
+        let mut local = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, known)) = local.as_ref().filter(|(at, _)| at.elapsed() < LOCAL_FOR) {
+            return Arc::clone(known);
+        }
+        let now = Arc::new(self.local_addresses());
+        *local = Some((Instant::now(), Arc::clone(&now)));
+        now
+    }
+
+    async fn targets_in(&self, devices: &[Value]) -> BTreeMap<String, BTreeSet<usize>> {
+        let local = self.recent_local_addresses();
         let starred = self.monitor.starred().await;
-        let devices = self.devices_copy();
         let mut out = BTreeMap::new();
-        for d in &devices {
+        for d in devices {
             let names: Vec<&str> = d["transmit"].as_array().into_iter().flatten().map(text).collect();
             let own = ips_of(d).iter().any(|ip| local.contains(ip));
             let want: BTreeSet<usize> = names.iter().enumerate().filter(|(_, c)| own || starred.contains(&(text(&d["name"]).to_owned(), (**c).to_owned()))).map(|(i, _)| i).collect();
@@ -248,15 +292,16 @@ impl Service {
 
     /// One meter reading of every device with a channel worth watching.
     pub async fn read_levels(&self) {
-        let targets = self.meter_targets().await;
+        let shared = self.devices_shared();
+        let targets = self.targets_in(&shared).await;
         if targets.is_empty() {
             self.state().levels.clear();
             return;
         }
-        let devices: BTreeMap<String, Value> = self.devices_copy().into_iter().map(|d| (text(&d["key"]).to_owned(), d)).collect();
+        let devices: BTreeMap<&str, &Value> = shared.iter().map(|d| (text(&d["key"]), d)).collect();
         let mut out: Vec<(String, Value)> = Vec::new();
         for (key, want) in targets {
-            let Some(d) = devices.get(&key) else { continue };
+            let Some(d) = devices.get(key.as_str()) else { continue };
             let ips = ips_of(d);
             let now = Instant::now();
             let mut got = self.heartbeats.levels(&ips, now);
@@ -394,7 +439,7 @@ impl Service {
     pub fn snapshot(&self) -> Value {
         let (devices, error, scanned, levels) = {
             let s = self.state();
-            (s.devices.clone(), s.error.clone(), s.scanned, s.levels.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+            (Arc::clone(&s.devices), s.error.clone(), s.scanned, s.levels.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
         };
         let count = |f: &dyn Fn(&Value) -> bool| devices.iter().filter(|d| f(d)).count();
         json!({
@@ -412,12 +457,16 @@ impl Service {
     }
 
     pub fn devices_copy(&self) -> Vec<Value> {
-        self.state().devices.clone()
+        self.state().devices.to_vec()
+    }
+
+    fn devices_shared(&self) -> Arc<Vec<Value>> {
+        Arc::clone(&self.state().devices)
     }
 
     /// Routing wrote and read back a device: keep what it now shows, so the page does not wait for the next scan.
     pub fn keep_subscriptions(&self, key: &str, subs: &Value) {
-        if let Some(d) = self.state().devices.iter_mut().find(|d| d["key"] == json!(key)) {
+        if let Some(d) = Arc::make_mut(&mut self.state().devices).iter_mut().find(|d| d["key"] == json!(key)) {
             d["subscriptions"] = subs.clone();
         }
     }
@@ -430,11 +479,11 @@ impl Service {
             if s.scanned == 0.0 {
                 return None;
             }
-            s.devices.clone()
+            Arc::clone(&s.devices)
         };
         let mut out_devices = Vec::new();
         let mut groups = Vec::new();
-        for d in &devices {
+        for d in devices.iter() {
             let via = d["via"] == json!(true);
             out_devices.push(json!({"ips": d["ips"], "host": d["host"], "name": d["name"], "kind": "av", "dante": true, "tags": if via { json!(["Dante", "Dante Via"]) } else { json!(["Dante"]) }}));
             let key = text(&d["key"]);

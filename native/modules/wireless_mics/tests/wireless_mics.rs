@@ -55,24 +55,31 @@ fn framing() {
     assert_eq!(parse(b"< A\x1cB\xffC >").0, [vec!["A".to_owned(), "B\u{fffd}C".to_owned()]], "a byte past 127 is one replacement character");
 }
 
+fn changes(chans: &mut [Chan], message: &str) -> bool {
+    let before = chans.to_vec();
+    apply(chans, &words(message));
+    chans != before
+}
+
 #[test]
 fn state_from_messages() {
     let mut chans = vec![Chan::default(); 2];
-    assert!(apply(&mut chans, &words("REP 1 TX_TYPE QLXD2")) && chans[0].present, "a transmitter type marks it present");
+    apply(&mut chans, &words("REP 1 TX_TYPE QLXD2"));
+    assert!(chans[0].present, "a transmitter type marks it present");
     for m in ["REP 1 BATT_CHARGE 085", "REP 1 BATT_RUN_TIME 00240", "REP 1 AUDIO_MUTE ON", "REP 1 CHAN_NAME {Pastor}"] {
         apply(&mut chans, &words(m));
     }
     assert_eq!((chans[0].battery, chans[0].minutes, chans[0].muted, chans[0].name.as_str()), (Some(85), Some(240), true, "Pastor"), "battery, run time, mute and name");
-    assert!(apply(&mut chans, &words("SAMPLE 1 ALL AX 090 030")), "a meter sample");
+    assert!(changes(&mut chans, "SAMPLE 1 ALL AX 090 030"), "a meter sample");
     assert_eq!((chans[0].rf_dbm, chans[0].audio, chans[0].antenna.as_str()), (Some(-38), Some(30), "AX"), "RF is n - 128 dBm, audio is 0-50");
-    assert!(!apply(&mut chans, &words("SAMPLE 1 ALL AX 090 030")), "the same sample changes nothing");
+    assert!(!changes(&mut chans, "SAMPLE 1 ALL AX 090 030"), "the same sample changes nothing");
     apply(&mut chans, &words("REP 2 BATT_CHARGE 255"));
     assert_eq!(chans[1].battery, None, "255 is an unknown battery");
     apply(&mut chans, &words("REP 2 BATT_RUN_TIME 65535"));
     assert_eq!(chans[1].minutes, None, "65535 is an unknown run time");
-    assert!(!apply(&mut chans, &words("REP 9 AUDIO_MUTE ON")), "a channel the receiver does not have is ignored");
-    assert!(!apply(&mut chans, &words("REP 0 AUDIO_MUTE ON")), "so is channel 0");
-    assert!(!apply(&mut chans, &words("REP x AUDIO_MUTE ON")) && !apply(&mut chans, &words("GET 1 AUDIO_MUTE ON")) && !apply(&mut chans, &words("REP 1")), "and what is not a report");
+    assert!(!changes(&mut chans, "REP 9 AUDIO_MUTE ON"), "a channel the receiver does not have is ignored");
+    assert!(!changes(&mut chans, "REP 0 AUDIO_MUTE ON"), "so is channel 0");
+    assert!(!changes(&mut chans, "REP x AUDIO_MUTE ON") && !changes(&mut chans, "GET 1 AUDIO_MUTE ON") && !changes(&mut chans, "REP 1"), "and what is not a report");
     apply(&mut chans, &words("SAMPLE 1 ALL ZZ 200 99"));
     assert_eq!((chans[0].antenna.as_str(), chans[0].rf_dbm, chans[0].audio), ("", Some(-13), Some(50)), "an unknown antenna is none and the meters are capped");
     apply(&mut chans, &words("REP 1 TX_TYPE UNKN"));

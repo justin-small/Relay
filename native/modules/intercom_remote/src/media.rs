@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::cloud::{self, Realtime};
-use crate::mixbus::{MixBus, FRAME, RATE};
+use crate::mixbus::{Mix, MixBus, FRAME, RATE};
 
 /// Waiting for the bridge's own connection to Cloudflare: 10 s.
 const CONNECT_TRIES: u32 = 50;
@@ -300,11 +300,12 @@ impl LiveMedia {
         let mix = self.mixer();
         let feeder = tokio::spawn(async move {
             let mut every = tokio::time::interval(Duration::from_millis(20));
+            let mut buffers = Mix::new(channel);
             loop {
                 every.tick().await;
-                let samples = mix.pull(channel);
+                let samples = mix.pull_into(&mut buffers);
                 debug_assert_eq!(samples.len(), FRAME);
-                if feed.capture_frame(&frame(&samples)).await.is_err() {
+                if feed.capture_frame(&frame(samples)).await.is_err() {
                     return;
                 }
             }

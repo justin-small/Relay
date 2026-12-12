@@ -53,7 +53,7 @@ struct State {
     running: bool,
     receivers: HashMap<String, Arc<Receiver>>,
     people_at: Option<Instant>,
-    people: Vec<Value>,
+    people: Arc<Vec<Value>>,
 }
 
 pub struct Wireless {
@@ -123,23 +123,23 @@ impl Wireless {
 
     // ------------------------------------------------------------------ who is scheduled
     /// The people on the followed Planning Center plan (read at most every few seconds); none without it.
-    fn scheduled(&self) -> Vec<Value> {
+    fn scheduled(&self) -> Arc<Vec<Value>> {
         let mut st = self.lock();
         if st.people_at.is_some_and(|at| at.elapsed() < PERSON_CACHE) {
-            return st.people.clone();
+            return Arc::clone(&st.people);
         }
         st.people_at = Some(Instant::now());
         drop(st);
-        let people = self.host.using::<RundownNow>(RUNDOWN_NOW).map_or_default(|f| (f.0)("", "")["people"].as_array().cloned().unwrap_or_default());
-        self.lock().people.clone_from(&people);
+        let people = Arc::new(self.host.using::<RundownNow>(RUNDOWN_NOW).map_or_default(|f| (f.0)("", "")["people"].as_array().cloned().unwrap_or_default()));
+        self.lock().people = Arc::clone(&people);
         people
     }
 
-    fn person_for(&self, position: &str) -> Value {
+    fn person_for(people: &[Value], position: &str) -> Value {
         if position.is_empty() {
             return Value::Null;
         }
-        for p in self.scheduled() {
+        for p in people {
             let name = p["name"].as_str().unwrap_or("");
             if !name.is_empty() && p["status"] != "declined" && same_name(p["position"].as_str().unwrap_or(""), position) {
                 return json!({"name": name, "photo": p["photo"].as_str().unwrap_or("")});
@@ -149,17 +149,18 @@ impl Wireless {
     }
 
     // ------------------------------------------------------------------ what the page shows
-    fn place(&self, s: &Value, key: &str) -> Value {
+    fn place(&self, s: &Value, people: &[Value], key: &str) -> Value {
         let Some(a) = s["assign"].get(key) else { return json!({"position_ref": "", "position": "", "missing": false, "unmatched": false, "person": null}) };
         let (reference, saved) = (a["position_ref"].as_str().unwrap_or(""), a["position_name"].as_str().unwrap_or(""));
         let d = self.host.using::<DirectoryCap>(DIRECTORY).map(|d| d.0.describe(reference, saved));
         let (name, missing, unmatched) = d.map_or((saved.to_owned(), false, false), |d| (d.name, d.missing, d.unmatched));
-        json!({"position_ref": reference, "position": name, "missing": missing, "unmatched": unmatched, "person": self.person_for(&name)})
+        json!({"position_ref": reference, "position": name, "missing": missing, "unmatched": unmatched, "person": Self::person_for(people, &name)})
     }
 
     pub fn cards(&self) -> Vec<Value> {
         let s = self.settings();
         let (low, weak) = (s["low_battery"].as_i64().unwrap_or(LOW_BATTERY), s["weak_rf_dbm"].as_i64().unwrap_or(-85));
+        let people = self.scheduled();
         let mut out = Vec::new();
         for r in s["receivers"].as_array().into_iter().flatten() {
             let rx = self.receiver(r["id"].as_str().unwrap_or(""));
@@ -180,7 +181,7 @@ impl Wireless {
                                       "tx": c.as_ref().map_or("", |c| c.tx.as_str()), "battery": shown.and_then(|c| c.battery), "minutes": shown.and_then(|c| c.minutes),
                                       "rf_dbm": shown.and_then(|c| c.rf_dbm), "rf": shown.and_then(|c| rf_percent(c.rf_dbm)), "audio": shown.and_then(|c| audio_percent(c.audio)),
                                       "muted": shown.is_some_and(|c| c.muted), "antenna": shown.map_or("", |c| c.antenna.as_str()), "warnings": warn, "level": level});
-                if let (Some(o), Value::Object(p)) = (card.as_object_mut(), self.place(&s, &key)) {
+                if let (Some(o), Value::Object(p)) = (card.as_object_mut(), self.place(&s, &people, &key)) {
                     o.extend(p);
                 }
                 out.push(card);
@@ -190,7 +191,7 @@ impl Wireless {
             let key = format!("manual:{}", m["id"].as_str().unwrap_or(""));
             let mut card = json!({"key": key, "source": "manual", "kind": m["kind"], "receiver": "", "channel": 0, "name": m["name"], "online": null, "present": false, "tx": "",
                                   "battery": null, "minutes": null, "rf_dbm": null, "rf": null, "audio": null, "muted": false, "antenna": "", "warnings": [], "level": "ok"});
-            if let (Some(o), Value::Object(p)) = (card.as_object_mut(), self.place(&s, &key)) {
+            if let (Some(o), Value::Object(p)) = (card.as_object_mut(), self.place(&s, &people, &key)) {
                 o.extend(p);
             }
             out.push(card);

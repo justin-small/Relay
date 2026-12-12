@@ -293,7 +293,7 @@ async fn a_dropped_sender_ends_the_feed_once_it_is_drained() {
     let (tx, mut feed) = AudioFeed::channel(4);
     tx.push(vec![1]);
     drop(tx);
-    assert_eq!(feed.recv().await, Some(vec![1]));
+    assert_eq!(feed.recv().await.as_deref(), Some(&[1][..]));
     let end = tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.expect("the feed ends when its sender is gone");
     assert_eq!(end, None);
 }

@@ -128,7 +128,7 @@ async fn what_a_device_says_about_itself() {
             sock.send_to(&arc::reply(cmd, seq, payload, 1, arc::PROTOCOL), from).await.unwrap();
         }
     });
-    let got = arc::read_info(r.host.net(), "127.0.0.1", port, 10, std::time::Duration::from_secs(1)).await.unwrap();
+    let got = arc::read_info(&arc::socket(r.host.net()).unwrap(),"127.0.0.1", port, 10, std::time::Duration::from_secs(1)).await.unwrap();
     device.await.unwrap();
     assert_eq!(Value::Object(got), json!({"tx": 16, "rx": 8, "board": "Audinate DCM", "name": "Test-Box", "hostname": "TB-123456", "sample_rate": 96000}), "read_info asks a device and keeps what it can read");
 }

@@ -22,7 +22,7 @@ pub struct Message {
 /// ends the search at that level, as it does in Python.
 fn find<'a>(obj: &'a Value, names: &[&str], depth: usize) -> Option<&'a Value> {
     let map = obj.as_object().filter(|_| depth <= MAX_DEPTH)?;
-    if let Some((_, v)) = map.iter().find(|(k, _)| names.contains(&k.to_lowercase().as_str())) {
+    if let Some((_, v)) = map.iter().find(|(k, _)| names.iter().any(|n| k.eq_ignore_ascii_case(n))) {
         return Some(v);
     }
     map.values().find_map(|v| find(v, names, depth + 1).filter(|got| !got.is_null()))

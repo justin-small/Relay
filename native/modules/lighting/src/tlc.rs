@@ -29,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream; // allow-socket: the stream type a routed connection is
 use tokio::task::JoinHandle;
 
-use crate::backend::{failure, Backend, BackendError, Caps, Cue, Fut, Kind, Program, Timing, TRAFFIC};
+use crate::backend::{failure, Backend, BackendError, Caps, Cue, Flight, Fut,Kind, Program, Timing, TRAFFIC};
 
 pub const DEFAULT_PORT: u16 = 7348;
 const APP: &str = "thelightingcontrollerclient";
@@ -407,6 +407,7 @@ pub struct TheLightingController {
     t: Timing,
     copy: Arc<Mutex<Copy>>,
     task: Mutex<Option<JoinHandle<()>>>,
+    reading: Flight,
     /// Set by `close`: a call still running on a replaced backend must not start the held connection again.
     closed: AtomicBool,
 }
@@ -425,7 +426,7 @@ fn login_error(f: Fail, route_msg: Option<&str>) -> BackendError {
 
 impl TheLightingController {
     pub fn new(p: Program, net: Net, t: Timing) -> Self {
-        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None), closed: AtomicBool::new(false) }
+        Self { p, net, t, copy: Arc::default(), task: Mutex::new(None), reading: Flight::default(),closed: AtomicBool::new(false) }
     }
 
     async fn open(&self) -> Result<Link, BackendError> {
@@ -479,11 +480,16 @@ impl TheLightingController {
     }
 
     async fn fresh(&self) -> Result<(), BackendError> {
-        if !lock(&self.copy).live {
-            self.read_once().await?;
-            self.start_live();
+        if lock(&self.copy).live {
+            return Ok(());
         }
-        Ok(())
+        self.reading
+            .run(Box::pin(async {
+                self.read_once().await?;
+                self.start_live();
+                Ok(())
+            }))
+            .await
     }
 }
 
