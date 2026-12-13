@@ -68,7 +68,14 @@ impl View {
 
     fn media(&self, at: f64) -> Option<Value> {
         let m = self.f.media().filter(|_| self.f.is_up())?;
-        media_row(&m, at)
+        let mut row = media_row(&m, at)?;
+        // What the countdown turns amber and red at: the timers' own thresholds.
+        let cfg = &self.f.settings()["timers"];
+        row["amber_s"] = cfg["amber_s"].clone();
+        row["red_s"] = cfg["red_s"].clone();
+        // A sound, or a reading too old to count from, is shown on the bar but never counted down.
+        row["countdown"] = json!(m["playing"] == true && m["audio_only"] != true && at - m["read_at"].as_f64().unwrap_or(0.0) <= CARRY_MAX_S);
+        Some(row)
     }
 
     /// What the page draws. `base` is the URL prefix of the image route (admin or public).

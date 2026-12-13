@@ -41,7 +41,7 @@ use axum::response::Response;
 use axum::Router;
 use relay_core::caps::{BoardFollow, BOARD_FOLLOW, ProMessages, PRO_MESSAGES, FeedExtra, ProOffers, FEED_EXTRA, PLAN_CHANGED, SignageLayer, ALERT_STAGE, PANEL_TIMERS_CHANGED, PRO_OFFERS, SIGNAGE_LAYER};
 use relay_core::future::BoxFuture;
-use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
+use relay_core::{AdminPage, AppError, CrewTab, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
 use crate::client::Client;
@@ -246,6 +246,18 @@ impl Module for ProPresenter {
 
     fn admin_tabbed(&self) -> bool {
         true
+    }
+
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        &[CrewTab { id: "ppslides", title: "Slides", template: "crew.html", permission: "propresenter.view" }]
+    }
+
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["slideview.js", "crew.js"]
+    }
+
+    fn crew_styles(&self) -> &'static [&'static str] {
+        &["slideview.css"]
     }
 
     fn admin_scripts(&self) -> &'static [&'static str] {

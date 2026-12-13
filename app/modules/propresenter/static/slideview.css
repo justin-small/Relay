@@ -23,6 +23,7 @@
 .sv-timer.amber { color:#ffb020; }
 .sv-timer.red { color:#ff5a4f; }
 .sv-timer.idle { opacity:.7; }
+.sv-video { right:auto; left:8px; }
 .sv-media { position:absolute; left:0; right:0; bottom:0; padding:14px 10px 6px; display:flex; gap:10px; align-items:center;
             background:linear-gradient(transparent, rgba(0,0,0,.78)); color:#fff;
             font:500 12px/1 var(--mono); }
