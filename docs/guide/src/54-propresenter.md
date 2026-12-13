@@ -297,7 +297,7 @@ why. Anything unmatched is listed with a red row.
 **Make missing songs.** Press **Make missing songs** to add the plan's songs
 that ProPresenter does not have. Relay builds each one from the lyrics on its
 Planning Center arrangement, with its order, key and CCLI number, and the
-[Relay Helper](#helper) on the ProPresenter computer opens it. A song
+Relay Helper on the ProPresenter computer opens it. A song
 ProPresenter already has is not made again. The message under the button lists
 songs you must pair by hand and songs with no lyrics. Relay cannot delete a song
 from ProPresenter.
