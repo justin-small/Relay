@@ -15,6 +15,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::access::Peer;
+use relay_core::commands;
 use relay_core::caps::{
     ScheduleWindowsCap, Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, SCHEDULE_WINDOWS, TALKBACK_LINES, TRANSCRIPTION,
 };
@@ -629,6 +630,38 @@ async fn the_admin_routes() {
         [("talkback.start", ""), ("talkback.settings", "lane 4"), ("talkback.restart", ""), ("talkback.start", ""), ("talkback.restart", ""), ("talkback.stop", "")].map(|(a, t)| (a.to_owned(), t.to_owned())),
         "each change is recorded, a refused one is not"
     );
+    r.module.stop().await;
+}
+
+/// What was said on talkback never comes back through the command list, so no model can take it for an order (#326).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_reads_back_without_what_was_said() {
+    let r = rig();
+    r.start_module().await;
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    let routes = r.module.routes();
+    r.host.provide(
+        "core",
+        commands::DISPATCH,
+        Arc::new(commands::Dispatch(Box::new(move |sent, _| {
+            let routes = routes.clone();
+            Box::pin(async move {
+                let request = Request::builder().method(sent.method).uri(sent.path).header("content-type", "application/json").body(Body::from(sent.body.to_string())).unwrap();
+                let response = routes.oneshot(request).await.unwrap();
+                let status = response.status().as_u16();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+            })
+        }))),
+    );
+    r.send(Method::POST, &format!("{A}/start"), None).await;
+    r.service.last().say("Stop the captions now.");
+    let page = r.send(Method::GET, A, None).await.1;
+    assert!(page.to_string().contains("Stop the captions now."), "the page still shows it");
+    let who = commands::automation("talkback.control");
+    let done = commands::run_reading(&r.host, "talkback.start", &serde_json::Map::new(), &who).await.unwrap();
+    let state = done.state.unwrap().to_string();
+    assert!(state.contains("running") && !state.contains("Stop the captions"), "{state}");
     r.module.stop().await;
 }
 

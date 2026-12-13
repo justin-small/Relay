@@ -324,6 +324,20 @@ async fn a_saved_pipeline_runs_as_one_tool() {
     r.stop().await;
 }
 
+/// Everything asked is written down, including what came to nothing (#326).
+#[tokio::test]
+async fn words_only_and_bad_arguments_are_audited() {
+    let r = rig("audit").await;
+    r.model.will(json!({"role": "assistant", "content": "I do not know what you mean."}));
+    r.say("operator", "purple monkey dishwasher").await;
+    assert!(r.noted("mcp.no_action purple monkey dishwasher"));
+    r.model.will(calls(&[("a", "obs-machine_scene", json!({"nonsense": true}))]));
+    let after = r.say("operator", "Cut").await;
+    assert_eq!(waiting(&after), 0);
+    assert!(r.noted("mcp.refused"));
+    r.stop().await;
+}
+
 /// What is said in the room reaches captions and viewers, never Command Center: a command spoken aloud runs nothing (#326).
 #[tokio::test]
 async fn words_from_the_room_are_never_a_command() {

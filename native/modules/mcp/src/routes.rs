@@ -58,6 +58,8 @@ pub struct Inner {
     pub approvals: Approvals,
     chats: Limit,
     pub calls: Limit,
+    /// A person over their limit is written to the audit log once a minute, so a looping client cannot fill it.
+    over: Limit,
     sessions: Mutex<VecDeque<Session>>,
     /// What this server has asked a client and awaits, by `session` and request id.
     asked: Mutex<BTreeMap<(String, String), oneshot::Sender<Value>>>,
@@ -92,6 +94,7 @@ impl Inner {
             approvals: Approvals::default(),
             chats: Limit::new(20),
             calls: Limit::new(120),
+            over: Limit::new(1),
             sessions: Mutex::default(),
             asked: Mutex::default(),
             busy: Mutex::default(),
@@ -116,6 +119,13 @@ impl Inner {
         self.approvals.clear();
         lock(&self.sessions).clear();
         lock(&self.asked).clear();
+    }
+
+    /// Record that someone was turned away for asking too often.
+    pub async fn too_often(&self, parts: &Parts, user: i64, what: &str) {
+        if self.over.allow(user) {
+            run::refused(&self.host, parts, what, "Too many requests in a minute.").await;
+        }
     }
 
     fn number(&self) -> u64 {
@@ -272,6 +282,7 @@ async fn call(ctx: &Ctx, parts: Parts, session: Option<Session>, id: Value, para
         _ => return Json(protocol::error(&id, protocol::INVALID_PARAMS, "Arguments are a JSON object.")).into_response(),
     };
     if !ctx.calls.allow(who.id) {
+        ctx.too_often(&parts, who.id, name).await;
         return answer(&Ran::not("Too many calls in a minute. Wait a moment."));
     }
     let Some(tool) = tools::find(&ctx.host, &ctx.settings(), &who, name) else {
@@ -279,6 +290,7 @@ async fn call(ctx: &Ctx, parts: Parts, session: Option<Session>, id: Value, para
         return answer(&Ran::not("There is no tool of that name, or this key cannot use it."));
     };
     if let Err(why) = tools::check(&tool, &args) {
+        run::refused(&ctx.host, &parts, name, &why).await;
         return answer(&Ran::not(why));
     }
     if !run::asks(&ctx.host, &tool) {
@@ -488,6 +500,7 @@ async fn turn(ctx: Ctx, req: Request, deciding: bool) -> Response {
         Err(r) => return r,
     };
     if !ctx.chats.allow(who.id) {
+        ctx.too_often(&parts, who.id, payload["message"].as_str().unwrap_or("A chat request")).await;
         return error(StatusCode::TOO_MANY_REQUESTS, "That is a lot at once. Wait a minute.");
     }
     let Some(pool) = ctx.pool() else { return no_database() };
