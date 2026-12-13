@@ -261,12 +261,18 @@ impl Auth {
         }
         let pw = self.hash(new).await;
         let mut tx = self.pool.begin().await?;
-        sqlx::query("update users set password_hash = ?, must_change_password = 0, updated_at = ? where id = ?")
+        // Only over the password that was just proved: an admin's reset made meanwhile wins.
+        let changed = sqlx::query("update users set password_hash = ?, must_change_password = 0, updated_at = ? where id = ? and password_hash = ?")
             .bind(pw)
             .bind(now())
             .bind(user.id)
+            .bind(&stored)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
+        if changed == 0 {
+            return Err(Refusal::WrongPassword.into());
+        }
         crate::sessions::end_sessions_in(&mut tx, user.id, keep_token).await?;
         tx.commit().await?;
         self.signed_out(user.id);
@@ -282,12 +288,18 @@ impl Auth {
             return Err(Refusal::WrongPassword.into());
         }
         let h = self.hash(pin).await;
-        sqlx::query("update users set pin_hash = ?, pin_failures = 0, updated_at = ? where id = ?")
+        // As above: no PIN is left behind by a password that was reset while this one was being made.
+        let changed = sqlx::query("update users set pin_hash = ?, pin_failures = 0, updated_at = ? where id = ? and password_hash = ?")
             .bind(h)
             .bind(now())
             .bind(user.id)
+            .bind(&stored)
             .execute(&self.pool)
-            .await?;
+            .await?
+            .rows_affected();
+        if changed == 0 {
+            return Err(Refusal::WrongPassword.into());
+        }
         Ok(())
     }
 
@@ -364,28 +376,38 @@ impl Auth {
         if user.disabled {
             return Err(Refusal::Disabled.into());
         }
-        if pin.len() <= 16 && self.verify(pin, Some(&stored)).await {
-            sqlx::query("update users set pin_failures = 0, last_login = ? where id = ?")
-                .bind(now())
-                .bind(user.id)
-                .execute(&self.pool)
-                .await?;
-            return Ok(user);
-        }
-        let mut tx = self.pool.begin().await?;
-        let failures: Option<i64> = sqlx::query_scalar(
-            "update users set pin_failures = pin_failures + 1 where id = ? and pin_hash is not null returning pin_failures",
+        // Count the try before checking it, so tries in flight together cannot outrun the limit.
+        let tries: Option<i64> = sqlx::query_scalar(
+            "update users set pin_failures = pin_failures + 1 where id = ? and pin_hash = ? and pin_failures < ? returning pin_failures",
         )
         .bind(user.id)
-        .fetch_optional(&mut *tx)
+        .bind(&stored)
+        .bind(PIN_ATTEMPTS)
+        .fetch_optional(&self.pool)
         .await?;
-        let locked = failures.is_some_and(|n| n >= PIN_ATTEMPTS);
-        if locked {
-            sqlx::query("update users set pin_hash = null, pin_failures = 0 where id = ?").bind(user.id).execute(&mut *tx).await?;
-            sqlx::query("delete from sessions where user_id = ? and via = 'pin'").bind(user.id).execute(&mut *tx).await?;
+        let Some(tries) = tries else { return Err(Refusal::PinCleared.into()) };
+        if pin.len() <= 16 && self.verify(pin, Some(&stored)).await {
+            let kept = sqlx::query("update users set pin_failures = 0, last_login = ? where id = ? and pin_hash = ?")
+                .bind(now())
+                .bind(user.id)
+                .bind(&stored)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+            return if kept == 0 { Err(Refusal::PinCleared.into()) } else { Ok(user) };
         }
+        if tries < PIN_ATTEMPTS {
+            return Err(Refusal::WrongPin.into());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("update users set pin_hash = null, pin_failures = 0 where id = ? and pin_hash = ?")
+            .bind(user.id)
+            .bind(&stored)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("delete from sessions where user_id = ? and via = 'pin'").bind(user.id).execute(&mut *tx).await?;
         tx.commit().await?;
-        Err(if locked { Refusal::PinCleared } else { Refusal::WrongPin }.into())
+        Err(Refusal::PinCleared.into())
     }
 
     /// People who can pick their name and type a PIN on a trusted device.

@@ -116,6 +116,26 @@ fn an_empty_delta_and_an_empty_final_publish_nothing() {
 }
 
 #[test]
+fn an_open_segment_settled_as_nothing_is_taken_back() {
+    let (hub, _) = hub_with_clock();
+    let mut live = hub.subscribe("translation", "SPANISH", None, false);
+    let mut finals = hub.subscribe("translation", "SPANISH", None, true);
+    frames(&mut live);
+    frames(&mut finals);
+    hub.publish_delta("translation", "SPANISH", "um"); // seq 1
+    assert_eq!(hub.publish_final("translation", "SPANISH", Some("")), "");
+    let got = frames(&mut live);
+    assert_eq!((data(&got[1])["final"].clone(), data(&got[1])["text"].clone(), id(&got[1])), (json!(false), json!(""), Some(2)));
+    assert!(frames(&mut finals).is_empty(), "a finals-only viewer never saw it");
+    // One who was away hears of it on the way back, once.
+    let mut back = hub.subscribe("translation", "SPANISH", Some(1), false);
+    let got = frames(&mut back);
+    assert_eq!(got.iter().map(|f| id(f)).collect::<Vec<_>>(), [Some(2)]);
+    assert_eq!(data(&got[0])["text"], "");
+    assert!(frames(&mut hub.subscribe("translation", "SPANISH", Some(2), false)).is_empty());
+}
+
+#[test]
 fn history_keeps_only_the_newest_lines() {
     let (hub, _) = hub_with_clock();
     hub.set_history_lines(3);
