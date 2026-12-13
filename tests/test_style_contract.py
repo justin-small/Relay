@@ -86,7 +86,9 @@ STACK_ALLOWED = {"app/modules/crew/templates/join.html", "app/modules/crew/templ
                  "app/modules/intercom_remote/static/phone.html", "app/modules/parent_paging/templates/room.html",
                  # The viewer pages and the overlay: tokens.css sets color-scheme, which paints the overlay's
                  # transparent page dark in a browser source, so viewer.html does not load it.
-                 "app/static/viewer.css"}
+                 "app/static/viewer.css",
+                 # The signage player is served on the signage port, which has no tokens.css.
+                 "app/modules/signage/static/player.js"}
 # The caption fonts the operator picks for the overlay (body.ov-font-*) are looks, not the interface's type.
 LOOK_RULE = re.compile(r"\.ov-font-[\w-]+[^{]*\{[^}]*\}")
 

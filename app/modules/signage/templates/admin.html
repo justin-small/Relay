@@ -34,6 +34,9 @@
           <div class="row">
             <div class="field"><label for="sgScreenGroup">Group</label><select id="sgScreenGroup"></select></div>
             <div class="field"><label for="sgScreenPlaylist">Default playlist</label><select id="sgScreenPlaylist"></select></div>
+            <div class="field"><label for="sgScreenRotation">Turn the picture</label>
+              <select id="sgScreenRotation"><option value="0">Not turned</option><option value="90">90° (portrait)</option><option value="180">180° (upside down)</option><option value="270">270° (portrait)</option></select>
+              <span class="hint">For a TV mounted on its side that cannot turn its own picture. Degrees are clockwise.</span></div>
           </div>
           <label class="check"><input type="checkbox" id="sgScreenSound"> Play video sound on this screen</label>
           <p class="note">A group's playlist takes the place of the screen's default while the group has one.</p>
@@ -82,7 +85,8 @@
         <div class="sg-items" id="sgItems"></div>
         <p class="note" id="sgNoItems" hidden>This playlist is empty. Add images or videos from the library below.</p>
         <p class="note">Images show for their duration. Videos play to the end; a duration above 0 stops them sooner.
-          Dates turn an item on and off by themselves (both are included).</p>
+          Dates turn an item on and off by themselves (both are included). Days and a time window limit it further;
+          nothing chosen means always, and an end time earlier than the start runs into the next day.</p>
         <div class="ctl sg-manage">
           <button type="button" class="primary" id="sgItemsSave" disabled>Save playlist</button>
           <span class="muted" id="sgItemsState"></span>

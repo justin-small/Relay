@@ -1362,6 +1362,12 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
             return 0;
         }
         resume_id = 0;
+    } else if (stream == 12) {
+        // A signage screen's pictures (#211): the whole list per message, nothing to resume.
+        if (!feed_screen_ok(lang) || !add("stream=signage&screen=") || !add(lang)) {
+            return 0;
+        }
+        resume_id = 0;
     } else {
         return 0;
     }

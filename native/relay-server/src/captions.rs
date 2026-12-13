@@ -272,10 +272,18 @@ impl ServerOutside {
 /// The most of each a panel's menu is offered: its `targets` buffer is 4 KB.
 const PANEL_PAGES_MAX: usize = 8;
 const PANEL_CAMERAS_MAX: usize = 12;
+const PANEL_SCREENS_MAX: usize = 8;
 
-/// What else a panel's menu may pick: modules' button pages (#380), the cameras with a tally (#246) and a private pane (#313).
+/// What else a panel's menu may pick: modules' button pages (#380), the cameras with a tally (#246), a private pane (#313) and signage
+/// screens (#211).
 fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
     use relay_core::caps;
+    if let Some(screens) = host.using::<caps::PanelScreens>(caps::PANEL_SCREENS) {
+        let screens: Vec<Value> = (screens.0)().into_iter().take(PANEL_SCREENS_MAX).map(|(id, name)| json!({"screen": id, "name": name})).collect();
+        if !screens.is_empty() {
+            out.insert("signage".to_owned(), Value::Array(screens));
+        }
+    }
     let pages: Vec<Value> = host
         .using_all::<caps::PanelPages>(caps::PANEL_PAGES)
         .iter()

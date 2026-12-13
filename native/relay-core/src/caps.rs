@@ -62,6 +62,18 @@ pub struct PlanCap {
     pub zone: Box<dyn Fn() -> String + Send + Sync>,
 }
 
+/// `Arc<PlanStartsCap>` provided as `core.plan_starts` with the captions engine: the followed plan's service starts in `[from, to)` as
+/// UTC epoch seconds, for a module that reads a named schedule's openings (`schedules::PlanSource`), such as signage's countdown.
+pub const PLAN_STARTS: &str = "core.plan_starts";
+
+/// `Arc<PanelScreens>`: the signage screens a panel may show (#211), as `(id, name)`, while signage is on.
+pub const PANEL_SCREENS: &str = "signage.panel_screens";
+pub struct PanelScreens(pub Box<dyn Fn() -> Vec<(i64, String)> + Send + Sync>);
+
+pub struct PlanStartsCap(pub PlanStartsOf);
+
+pub type PlanStartsOf = Box<dyn Fn(i64, i64) -> Vec<i64> + Send + Sync>;
+
 /// `Arc<PlanItemLeftCap>` provided as `plan.item_left` while Planning Center is on: the time left of the item that is LIVE, for the
 /// panels' speaker timer (#222). The argument is the service type a panel is set to, `""` for whichever followed one has an item up.
 pub const PLAN_ITEM_LEFT: &str = "plan.item_left";

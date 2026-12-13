@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use relay_core::caps::{PlanStartsCap, PLAN_STARTS};
 use relay_core::schedules;
 use relay_core::screens::{ScreenDirectory, ScreenError, SignageSource, SIGNAGE_SOURCE};
 use relay_core::timewin::{self, Date};
@@ -15,6 +16,7 @@ use serde_json::{json, Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Column, Row, SqlitePool};
 
+use crate::item::{self, Item};
 use crate::live::Live;
 use crate::media::{self, Media};
 use crate::schedule;
@@ -23,11 +25,12 @@ pub const NAME_MAX: usize = 80;
 pub const ITEMS_MAX: usize = 500;
 pub const SCREEN_KEY: &str = "signage:";
 
-const MIGRATIONS: [(&str, &str); 4] = [
+const MIGRATIONS: [(&str, &str); 5] = [
     ("0001_signage", include_str!("../../../../app/modules/signage/migrations/0001_signage.sql")),
     ("0002_schedule", include_str!("../../../../app/modules/signage/migrations/0002_schedule.sql")),
     ("0003_takeover", include_str!("../../../../app/modules/signage/migrations/0003_takeover.sql")),
     ("0004_slot_schedule_ref", include_str!("../../../../app/modules/signage/migrations/0004_slot_schedule_ref.sql")),
+    ("0005_rotation_windows_countdown", include_str!("../../../../app/modules/signage/migrations/0005_rotation_windows_countdown.sql")),
 ];
 
 /// What a request signage refuses (the text is a fixed sentence for the admin page), or a database that is down.
@@ -115,7 +118,7 @@ fn clean_name(v: &Value, what: &str) -> Result<String> {
     Ok(text.chars().take(NAME_MAX).collect())
 }
 
-fn clean_date(v: &Value) -> Result<String> {
+pub(crate) fn clean_date(v: &Value) -> Result<String> {
     let text = v.as_str().unwrap_or("").trim().to_owned();
     if text.is_empty() {
         return Ok(text);
@@ -231,6 +234,11 @@ impl Store {
         self.media.receive(body).await
     }
 
+    /// Where the panel picture `name` is kept once made.
+    pub fn panel_file(&self, name: &str) -> std::path::PathBuf {
+        self.media.panel_dir().join(name)
+    }
+
     /// (bytes free, bytes the library uses).
     pub async fn disk_use(&self) -> (u64, i64) {
         self.on_disk(media::Media::disk).await
@@ -275,7 +283,7 @@ impl Store {
         schedules::clean_zone(self.host.settings("timezone").as_ref().and_then(Value::as_str).unwrap_or("")).to_owned()
     }
 
-    fn named_schedules(&self) -> Value {
+    pub(crate) fn named_schedules(&self) -> Value {
         self.host.settings("schedules").filter(Value::is_array).unwrap_or_else(|| json!([]))
     }
 
@@ -404,6 +412,9 @@ impl Store {
     }
 
     async fn source_describe(&self, kind: &str, reference: &str) -> Result<Value> {
+        if kind == item::COUNTDOWN {
+            return Ok(crate::countdown::describe(&self.named_schedules(), reference));
+        }
         if kind != "media" {
             return Ok(match self.host.using::<SignageSource>(&format!("{SIGNAGE_SOURCE}{kind}")) {
                 None => json!({"name": reference, "thumb": "", "missing": true}),
@@ -425,12 +436,15 @@ impl Store {
         if kind == "media" {
             return "Uploaded image or video".to_owned();
         }
+        if kind == item::COUNTDOWN {
+            return "Countdown".to_owned();
+        }
         self.host.using::<SignageSource>(&format!("{SIGNAGE_SOURCE}{kind}")).map_or_else(|| kind.to_owned(), |s| s.label.clone())
     }
 
     /// Every kind of item that can be added now: uploads, then each module's source that is on.
     pub fn source_kinds(&self) -> Vec<Value> {
-        let mut out = vec![json!({"kind": "media", "label": "Uploaded image or video"})];
+        let mut out = vec![json!({"kind": "media", "label": "Uploaded image or video"}), json!({"kind": item::COUNTDOWN, "label": "Countdown to a schedule"})];
         let mut more: Vec<(String, std::sync::Arc<SignageSource>)> = self.host.using_all::<SignageSource>(SIGNAGE_SOURCE);
         more.sort_by(|a, b| a.0.cmp(&b.0));
         out.extend(more.into_iter().map(|(k, s)| json!({"kind": k, "label": s.label})));
@@ -438,56 +452,14 @@ impl Store {
     }
 
     // ------------------------------------------------------------------ playlists
-    fn clean_item(&self, raw: &Value, position: usize, media_ids: &[String]) -> Result<(i64, String, String, f64, String, String, String, String)> {
-        let Some(raw) = raw.as_object() else { return invalid("Each item must be an object.") };
-        let source = match raw.get("source") {
-            None | Some(Value::Null) => "media".to_owned(),
-            Some(Value::String(s)) if s.is_empty() => "media".to_owned(),
-            Some(v) => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-        };
-        let reference = raw.get("ref").map_or_default(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned));
-        let source_ok = {
-            let b = source.as_bytes();
-            !b.is_empty() && b.len() <= 41 && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
-        };
-        if !source_ok || reference.is_empty() || reference.chars().count() > 500 {
-            return invalid("An item has no file or source.");
-        }
-        if source == "media" && !media_ids.contains(&reference) {
-            return invalid("An item names a file that is not in the library.");
-        }
-        let duration = match raw.get("duration_s") {
-            None => 10.0,
-            Some(Value::Null | Value::Bool(false)) => 0.0,
-            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-            Some(Value::String(s)) => s.trim().parse::<f64>().or_else(|_| invalid("A duration must be a number of seconds.").map(|(): ()| 0.0))?,
-            Some(_) => return invalid("A duration must be a number of seconds."),
-        };
-        if !(0.0..=86400.0).contains(&duration) || duration.is_nan() {
-            return invalid("A duration must be between 0 seconds and a day.");
-        }
-        let (start, end) = (clean_date(raw.get("start_date").unwrap_or(&Value::Null))?, clean_date(raw.get("end_date").unwrap_or(&Value::Null))?);
-        if !start.is_empty() && !end.is_empty() && end < start {
-            return invalid("An item ends before it starts.");
-        }
-        let pick = |k: &str, default: &str| match raw.get(k) {
-            None | Some(Value::Null) => default.to_owned(),
-            Some(v) => v.as_str().unwrap_or("?").to_owned(),
-        };
-        let (transition, fit) = (pick("transition", "fade"), pick("fit", "fit"));
-        let (transition, fit) = (if transition.is_empty() { "fade".to_owned() } else { transition }, if fit.is_empty() { "fit".to_owned() } else { fit });
-        if !["cut", "fade"].contains(&transition.as_str()) || !["fit", "fill"].contains(&fit.as_str()) {
-            return invalid("Transition is cut or fade, and fit is fit or fill.");
-        }
-        Ok((position as i64, source, reference, duration, start, end, transition, fit))
-    }
-
     pub async fn playlists(&self) -> Result<Vec<Value>> {
         let mut lists = rows_json(&sqlx::query("select * from signage_playlists order by name collate nocase, id").fetch_all(&self.pool).await?);
         let items = rows_json(&sqlx::query("select * from signage_items order by playlist_id, position").fetch_all(&self.pool).await?);
         let mut by: std::collections::HashMap<i64, Vec<Value>> = std::collections::HashMap::default();
+        let now = epoch_secs();
         for mut it in items {
             let described = self.source_describe(it["source"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or("")).await?;
+            it["not_showing"] = json!(self.not_showing(&it, now));
             if let (Some(o), Some(d)) = (it.as_object_mut(), described.as_object()) {
                 o.extend(d.clone());
             }
@@ -531,7 +503,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         sqlx::query("insert into signage_playlists (name, created_at, updated_at) values (?, ?, ?)").bind(clean_name(&json!(label), "playlist")?).bind(&now).bind(&now).execute(&mut *tx).await?;
         let new = row_json(&sqlx::query("select * from signage_playlists where id = last_insert_rowid()").fetch_one(&mut *tx).await?);
-        sqlx::query("insert into signage_items (playlist_id, position, source, ref, duration_s, start_date, end_date, transition, fit) select ?, position, source, ref, duration_s, start_date, end_date, transition, fit from signage_items where playlist_id = ? order by position")
+        sqlx::query("insert into signage_items (playlist_id, position, source, ref, duration_s, start_date, end_date, transition, fit, schedule_ref, heading, zero_text, window_min) select ?, position, source, ref, duration_s, start_date, end_date, transition, fit, schedule_ref, heading, zero_text, window_min from signage_items where playlist_id = ? order by position")
             .bind(id_of(&new))
             .bind(pid)
             .execute(&mut *tx)
@@ -556,20 +528,24 @@ impl Store {
         }
         let Some(items) = items.as_array().filter(|a| a.len() <= ITEMS_MAX) else { return invalid(&format!("A playlist holds up to {ITEMS_MAX} items.")) };
         let media_ids: Vec<String> = sqlx::query_scalar("select id from signage_media").fetch_all(&self.pool).await?;
-        let rows: Vec<_> = items.iter().enumerate().map(|(i, raw)| self.clean_item(raw, i, &media_ids)).collect::<Result<_>>()?;
+        let rows: Vec<Item> = items.iter().map(|raw| item::clean(raw, &media_ids)).collect::<Result<_>>()?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("delete from signage_items where playlist_id = ?").bind(pid).execute(&mut *tx).await?;
-        for r in rows {
-            sqlx::query("insert into signage_items (playlist_id, position, source, ref, duration_s, start_date, end_date, transition, fit) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        for (position, r) in (0_i64..).zip(rows) {
+            sqlx::query("insert into signage_items (playlist_id, position, source, ref, duration_s, start_date, end_date, transition, fit, schedule_ref, heading, zero_text, window_min) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(pid)
-                .bind(r.0)
-                .bind(r.1)
-                .bind(r.2)
-                .bind(r.3)
-                .bind(r.4)
-                .bind(r.5)
-                .bind(r.6)
-                .bind(r.7)
+                .bind(position)
+                .bind(r.source)
+                .bind(r.reference)
+                .bind(r.duration_s)
+                .bind(r.start_date)
+                .bind(r.end_date)
+                .bind(r.transition)
+                .bind(r.fit)
+                .bind(r.schedule_ref)
+                .bind(r.heading)
+                .bind(r.zero_text)
+                .bind(r.window_min)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -719,6 +695,15 @@ impl Store {
                 Some(g)
             }
         };
+        // Left out, a screen keeps how it is turned.
+        let rotation = match raw.get("rotation") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let turn = v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+                let Some(turn) = turn.filter(|t| [0, 90, 180, 270].contains(t)) else { return invalid("A screen turns 0, 90, 180 or 270 degrees.") };
+                Some(turn)
+            }
+        };
         let sound = i64::from(matches!(raw.get("sound"), Some(Value::Bool(true))) || raw.get("sound").and_then(Value::as_i64).is_some_and(|n| n != 0));
         if let Some(clash) = sqlx::query("select id from signage_screens where slug = ?").bind(&slug).fetch_optional(&self.pool).await? {
             if Some(clash.get::<i64, _>("id")) != sid {
@@ -732,24 +717,26 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let row = match sid {
             None => {
-                sqlx::query("insert into signage_screens (slug, name, sound, playlist_id, group_id, created_at) values (?, ?, ?, ?, ?, ?)")
+                sqlx::query("insert into signage_screens (slug, name, sound, playlist_id, group_id, created_at, rotation) values (?, ?, ?, ?, ?, ?, ?)")
                     .bind(&slug)
                     .bind(&name)
                     .bind(sound)
                     .bind(pid)
                     .bind(gid)
                     .bind(now_iso())
+                    .bind(rotation.unwrap_or(0))
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("select * from signage_screens where id = last_insert_rowid()").fetch_one(&mut *tx).await?
             }
             Some(s) => {
-                if sqlx::query("update signage_screens set slug = ?, name = ?, sound = ?, playlist_id = ?, group_id = ? where id = ?")
+                if sqlx::query("update signage_screens set slug = ?, name = ?, sound = ?, playlist_id = ?, group_id = ?, rotation = coalesce(?, rotation) where id = ?")
                     .bind(&slug)
                     .bind(&name)
                     .bind(sound)
                     .bind(pid)
                     .bind(gid)
+                    .bind(rotation)
                     .bind(s)
                     .execute(&mut *tx)
                     .await?
@@ -814,9 +801,15 @@ impl Store {
         Ok(rows)
     }
 
-    /// The slots that pick named schedule `ref`, for the Schedules page's "used by".
+    /// The slots and playlist items that pick named schedule `ref`, for the Schedules page's "used by".
     pub async fn schedule_users(&self, named: &str) -> Result<Vec<Value>> {
         let mut out = Vec::new();
+        let lists: Vec<String> = sqlx::query_scalar("select distinct p.name from signage_items i join signage_playlists p on p.id = i.playlist_id where i.schedule_ref = ?1 or (i.source = ?2 and i.ref = ?1) order by p.name")
+            .bind(named)
+            .bind(item::COUNTDOWN)
+            .fetch_all(&self.pool)
+            .await?;
+        out.extend(lists.into_iter().map(|name| json!({"where": "Signage", "what": format!("Item in playlist {name}")})));
         for r in self.slots().await? {
             if r["schedule_ref"] == named {
                 out.push(json!({"where": "Signage", "what": format!("Slot on {}", self.target_label(&r).await?)}));
@@ -1012,15 +1005,41 @@ impl Store {
         Ok(json!({"playlist_id": pid, "layer": if why.is_empty() { "none" } else { why }, "why": label, "until": ""}))
     }
 
-    /// The items of playlist `pid` that play on `day`, as the player wants them. Items whose source is off or whose file is gone are left out.
-    pub async fn playable_items(&self, pid: i64, day: &str) -> Result<Vec<Value>> {
+    /// Why `it` is not on screens at `now`, for the playlist editor, or `None` when it is.
+    pub fn not_showing(&self, it: &Value, now_secs: i64) -> Option<String> {
+        let (date, _) = schedules::local_of_utc(now_secs.div_euclid(60), &self.tz_name());
+        item::outside_dates(it, date)
+            .or_else(|| self.schedule_closed(it["schedule_ref"].as_str().unwrap_or(""), now_secs))
+            .or_else(|| (it["source"] == item::COUNTDOWN).then(|| crate::countdown::resolve(self, it, now_secs).err()).flatten())
+    }
+
+    /// Why the named schedule `named` is not open at `now`, or `None` when it is or none is named.
+    fn schedule_closed(&self, named: &str, now_secs: i64) -> Option<String> {
+        if named.is_empty() {
+            return None;
+        }
+        let all = self.named_schedules();
+        let Some(sched) = schedules::find(&all, named) else { return Some("Its schedule was deleted".to_owned()) };
+        if sched["enabled"] != true {
+            return Some("Its schedule is switched off".to_owned());
+        }
+        let planned = self.host.using::<PlanStartsCap>(PLAN_STARTS);
+        let plan = |from: i64, to: i64| planned.as_ref().map_or_default(|p| (p.0)(from, to));
+        (!schedules::is_open(sched, now_secs, &self.tz_name(), Some(&plan))).then(|| format!("Outside the schedule {}", sched["name"].as_str().unwrap_or("")))
+    }
+
+    /// The items of playlist `pid` that play at `now`, as the player wants them. Items outside their dates or schedule, whose source
+    /// is off or whose file is gone are left out.
+    pub async fn playable_items(&self, pid: i64, now_secs: i64) -> Result<Vec<Value>> {
+        let (date, _) = schedules::local_of_utc(now_secs.div_euclid(60), &self.tz_name());
         let mut out = Vec::new();
         for it in rows_json(&sqlx::query("select * from signage_items where playlist_id = ? order by position").bind(pid).fetch_all(&self.pool).await?) {
-            let (from, to) = (it["start_date"].as_str().unwrap_or(""), it["end_date"].as_str().unwrap_or(""));
-            if !((from.is_empty() || from <= day) && (to.is_empty() || day <= to)) {
+            if item::outside_dates(&it, date).is_some() || self.schedule_closed(it["schedule_ref"].as_str().unwrap_or(""), now_secs).is_some() {
                 continue;
             }
-            let Some(target) = self.source_resolve(it["source"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or("")).await? else { continue };
+            let (kind, reference) = (it["source"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or(""));
+            let target = if kind == item::COUNTDOWN { crate::countdown::resolve(self, &it, now_secs).ok() } else { self.source_resolve(kind, reference).await? };
+            let Some(target) = target else { continue };
             let mut item = json!({"id": it["id"]});
             if let (Some(o), Some(t)) = (item.as_object_mut(), target.as_object()) {
                 o.extend(t.clone());
@@ -1042,10 +1061,10 @@ impl Store {
             None => None,
         };
         let items = match &playlist {
-            Some(p) => self.playable_items(id_of(p), &day).await?,
+            Some(p) => self.playable_items(id_of(p), now_secs).await?,
             None => vec![],
         };
-        Ok(json!({"screen": {"slug": screen["slug"], "name": screen["name"], "sound": screen["sound"] == true},
+        Ok(json!({"screen": {"slug": screen["slug"], "name": screen["name"], "sound": screen["sound"] == true, "rotation": screen["rotation"].as_i64().unwrap_or(0)},
             "playlist": playlist.map(|p| json!({"id": p["id"], "name": p["name"], "from": plan["layer"]})),
             "items": items, "today": day}))
     }

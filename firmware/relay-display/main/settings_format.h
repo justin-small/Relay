@@ -90,8 +90,25 @@ constexpr uint8_t kFeedButtons = 9;
 constexpr uint8_t kFeedTally = 10;
 // Parent paging for a kids room (#313): `feed_lang` is empty; Relay knows which room this panel is paired to.
 constexpr uint8_t kFeedPaging = 11;
+// A signage screen's pictures (#211), on the 10.1" panel: `feed_lang` is the screen's number.
+constexpr uint8_t kFeedSignage = 12;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = kFeedPaging;
+constexpr uint8_t kFeedLast = kFeedSignage;
+
+// A signage screen as Relay numbers it: 1 to 999999999, no leading zero.
+inline bool feed_screen_ok(const char *s)
+{
+    if (s == nullptr || s[0] < '1' || s[0] > '9') {
+        return false;
+    }
+    int n = 1;
+    for (; s[n] != '\0'; ++n) {
+        if (n >= 9 || s[n] < '0' || s[n] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
 
 // A page of buttons as Relay names it: exactly 16 lower-case hex digits.
 inline bool feed_page_ok(const char *s)
