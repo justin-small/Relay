@@ -123,6 +123,10 @@ once it is past zero. A timer that is stopped is grey, and a timer that counts
 up (an elapsed timer) has no colours. If the panel loses Relay, the digits go
 grey and say **not updating**.
 
+While ProPresenter plays a video, a timer named **Video** is first in the list
+and counts down the time left. It has the same amber and red times. The slide
+view and the crew page's **Slides** tab say **Video ends in** too.
+
 Under **Timers on panels** you choose the two times, and which timers panels
 show (up to four; with none ticked, the first four ProPresenter has). A panel
 can use its own: in its settings, under **ProPresenter timers**, tick **Use
@@ -181,6 +185,19 @@ sign-in, and every button is off while ProPresenter is down or view-only is on.
   by Relay even if someone asks for it directly.
 - **Messages.** Fill in a prepared message's text and tap Show; Clear hides it.
 - **Media position.** Type a time in seconds and tap Go to time.
+- **Stage layouts.** On the **Screens** tab, pick the layout each stage screen
+  shows.
+- **Props and video.** Show and clear props, and switch video inputs. A caption
+  panel's button pages offer the same, and stage layouts.
+- **Check.** Before a service, press **Run the check**. It reads ProPresenter
+  and marks each row **Pass**, **Fail** or **Not applicable**, with what to fix.
+  **Choose what to expect** names the macros, looks, timers and playlist your
+  service needs. The check changes nothing.
+- **Edit.** For people who can change ProPresenter settings: create, change and
+  delete looks, timers and messages, and rename or delete props. A new look
+  starts from what is on the screens now. ProPresenter cannot create a prop or
+  a macro from outside, so make those in ProPresenter. **Delete** cannot be
+  undone.
 
 ## Slide-note tags {#propresenter-tags}
 
@@ -206,6 +223,9 @@ matter, and anything else in the notes is ignored.
 | `[relay:light=Walk-in]` | Fires the lighting cue with that name (not case-sensitive) from your lighting cue pages, once, like a tap on it. Needs the **Lighting** module on and the cue placed on a page; a cue that is not on a page, or a lighting program that does not answer, is listed as a warning and nothing is retried. The audit trail records it as "from a ProPresenter slide tag". If two pages hold a cue with the same name, the first page's wins. |
 | `[relay:obs=Message]` | Switches every connected OBS computer that has a scene with that name (not case-sensitive) to it, once. Needs the **OBS Studio** module on; a scene no OBS computer has, or an OBS that does not answer, is listed as a warning and nothing is retried. The audit trail records it as "from a ProPresenter slide tag". |
 | `[relay:reaper=record]` | Tells every REAPER computer that answers to start recording (`record`), stop (`stop`), add a marker at the play cursor (`marker`, or `marker=Sermon` to name it) or run a REAPER action by its number (`action=40157`). Needs the **REAPER** module on. A computer already recording is left alone; a REAPER that does not answer is listed as a warning and nothing is retried. The audit trail records it as "from a ProPresenter slide tag". |
+| `[relay:stage=Sermon]` | Shows the stage layout with that name on every stage screen. `[relay:stage=Front: Sermon]` changes only the screen named Front. |
+| `[relay:prop=Logo]` | Shows the prop with that name. |
+| `[relay:video-input=Camera 1]` | Switches to the video input with that name. |
 | `[relay-deck:action]` | Any of the above, written in **any** slide's notes, as a default for every slide of that presentation that has no `[relay:...]` tag of its own. |
 
 **`capture-start` and `capture-stop` are Relay's captioning, not ProPresenter's
@@ -233,8 +253,9 @@ front of it (`\]`).
   once, when the presentation goes live, not for every slide. A
   `[relay-deck:...]` you add to another slide while the presentation is up is
   not seen until it goes live again.
-- **View-only does not stop them.** View-only is about writing to ProPresenter,
-  and tags only change Relay.
+- **View-only** is about writing to ProPresenter. It stops the `stage`, `prop`
+  and `video-input` tags, which change ProPresenter. The others only change
+  Relay and still run.
 
 The admin section shows the slide that is up, the tags on it and the deck's,
 what runs for it, what ran lately with the time and the result, and a warning
@@ -272,6 +293,14 @@ and libraries (it only reads) and pairs each plan item with a presentation:
 
 Headers have no presentation. Every row says how it was matched, so you can see
 why. Anything unmatched is listed with a red row.
+
+**Make missing songs.** Press **Make missing songs** to add the plan's songs
+that ProPresenter does not have. Relay builds each one from the lyrics on its
+Planning Center arrangement, with its order, key and CCLI number, and the
+[Relay Helper](#helper) on the ProPresenter computer opens it. A song
+ProPresenter already has is not made again. The message under the button lists
+songs you must pair by hand and songs with no lyrics. Relay cannot delete a song
+from ProPresenter.
 
 **Build the Relay playlist.** Press **Build the Relay playlist** to put the
 matched presentations in the plan's order into one ProPresenter playlist named
