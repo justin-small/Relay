@@ -120,6 +120,31 @@
     })));
     link();
   }
+  // Which plan note categories are shown (#815). Each tick is saved at once.
+  let catsShown = '';
+  function renderCategories() {
+    const cats = data.note_categories || [], chosen = data.chosen_note_categories || [];
+    const manage = can('planning_center.manage'), sig = JSON.stringify([cats, chosen, manage]);
+    if (sig === catsShown) return;
+    catsShown = sig;
+    const box = $('rdCats');
+    box.textContent = '';
+    if (!cats.length) box.appendChild(el('div', 'muted', 'The followed service types have no plan note categories.'));
+    cats.forEach(function (c) {
+      const label = el('label', 'check'), tick = el('input');
+      tick.type = 'checkbox'; tick.value = c.id; tick.checked = chosen.indexOf(c.id) >= 0; tick.disabled = !manage;
+      tick.addEventListener('change', async function () {
+        const ids = [...box.querySelectorAll('input:checked')].map(function (n) { return n.value; });
+        try {
+          data.chosen_note_categories = (await post('/api/admin/planning-center/note-categories', { ids: ids })).chosen;
+          say('rdCatMsg', '');
+        } catch (e) { tick.checked = !tick.checked; say('rdCatMsg', e.message, true); }
+      });
+      label.appendChild(tick);
+      label.appendChild(el('span', '', c.name + ' (' + c.service_type + ')'));
+      box.appendChild(label);
+    });
+  }
   // The view, order and people picks are drawn as cards and segmented buttons; the selects behind them hold the value.
   const VIEWS = {
     full: ['Order of service and people. Replaces the captions on that screen.', ['', '', '']],
@@ -198,6 +223,7 @@
     } catch (e) { return; }
     renderRundown();
     renderSettings();
+    renderCategories();
     document.dispatchEvent(new CustomEvent('pc:rundown', { detail: data }));
   }
   $('rdType').addEventListener('change', function () { $('rdTime').value = ''; load(); });

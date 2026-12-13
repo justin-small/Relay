@@ -66,6 +66,9 @@ pub struct Track {
     /// Every team with its positions and ids (#525).
     pub catalog: Vec<Value>,
     pub catalog_due: f64,
+    /// The service type's plan note categories, and this plan's notes in the categories the operator chose (#815). Others are not kept.
+    pub note_categories: Vec<Value>,
+    pub notes: Vec<Value>,
     pub live: Option<Value>,
     pub day: Option<Date>,
     pub plan_due: f64,
@@ -450,6 +453,7 @@ impl Follower {
                 t.team.clear();
                 t.needed.clear();
                 t.team_due = 0.0;
+                t.notes.clear();
                 t.fast = false;
             });
         }
@@ -457,6 +461,10 @@ impl Follower {
         let catalog_due = self.track(st).map_or(0.0, |t| t.catalog_due);
         if now >= catalog_due {
             self.upd(st, |t| t.catalog_due = now + CATALOG_CHECK_S);
+            // Only for the choice on the admin page, so a failure leaves the plan working.
+            if let Ok(v) = client.call(Op::NoteCategories { st: st.to_owned() }).await {
+                self.upd(st, |t| t.note_categories = v.as_array().cloned().unwrap_or_default());
+            }
             match client.call(Op::Teams { st: st.to_owned() }).await {
                 Ok(v) => {
                     let teams = v.as_array().cloned().unwrap_or_default();
@@ -473,6 +481,7 @@ impl Follower {
         let pid = s(&chosen, "id");
         let items = client.call(Op::Items { st: st.to_owned(), plan: pid.clone() }).await?;
         self.upd(st, |t| t.items = items.as_array().cloned().unwrap_or_default());
+        self.read_notes(client, st, &pid).await?;
         let team_due = self.track(st).map_or(0.0, |t| t.team_due);
         if now >= team_due {
             self.upd(st, |t| t.team_due = now + TEAM_CHECK_S);
@@ -494,6 +503,24 @@ impl Follower {
                 Err(exc) if exc.kind == Kind::Network => return Err(exc),
                 Err(exc) => tracing::info!("Planning Center, service type {st}: team members not read ({:?})", exc.kind),
             }
+        }
+        Ok(())
+    }
+
+    /// The plan's notes, asked for only while a category is chosen (#815).
+    async fn read_notes(&self, client: &dyn Services, st: &str, plan_id: &str) -> Result<(), PcError> {
+        let chosen = self.settings()["note_categories"].clone();
+        let Some(chosen) = chosen.as_array().filter(|a| !a.is_empty()) else {
+            self.upd(st, |t| t.notes.clear());
+            return Ok(());
+        };
+        match client.call(Op::PlanNotes { st: st.to_owned(), plan: plan_id.to_owned() }).await {
+            Ok(v) => {
+                let notes: Vec<Value> = v.as_array().into_iter().flatten().filter(|n| chosen.contains(&n["category_id"])).cloned().collect();
+                self.upd(st, |t| t.notes = notes);
+            }
+            Err(exc) if exc.kind == Kind::Network => return Err(exc),
+            Err(exc) => tracing::info!("Planning Center, service type {st}: plan notes not read ({:?})", exc.kind),
         }
         Ok(())
     }
@@ -586,7 +613,7 @@ impl Follower {
                 .tracks
                 .iter()
                 .map(|t| {
-                    json!([t.st, t.plan, t.items, t.team, t.needed, t.catalog, t.live, t.error, t.override_plan, t.plans.iter().map(|p| p["id"].clone()).collect::<Vec<_>>()])
+                    json!([t.st, t.plan, t.items, t.notes, t.team, t.needed, t.catalog, t.live, t.error, t.override_plan, t.plans.iter().map(|p| p["id"].clone()).collect::<Vec<_>>()])
                 })
                 .collect();
             json!([st.me_id, rows]).to_string()

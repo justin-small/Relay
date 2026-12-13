@@ -8,6 +8,7 @@
       <button type="button" role="tab" data-pctab="channels" aria-selected="false">Team and inputs</button>
       <button type="button" role="tab" data-pctab="rundown" aria-selected="false">Rundown</button>
       <button type="button" role="tab" data-pctab="signage" aria-selected="false">Signage</button>
+      <button type="button" role="tab" data-pctab="timing" aria-selected="false">Timing</button>
       <button type="button" role="tab" data-pctab="connection" aria-selected="false">Connection</button>
     </div>
 
@@ -148,6 +149,12 @@
           </div>
           <div class="ctl"><button type="button" class="primary" id="rdSetSave">Save</button><span class="muted" id="rdSetMsg"></span></div>
         </div>
+        <div class="pcbox">
+          <h3>Plan notes</h3>
+          <p class="note">Notes written on the plan itself. The ones in the categories you tick appear on the rundown and on crew phones; a note tied to a team is shown on the phones of that team only. None are shown until you tick one, as notes can be private.</p>
+          <div class="plist" id="rdCats"></div>
+          <div class="note" id="rdCatMsg"></div>
+        </div>
       </section>
     </div>
 
@@ -175,6 +182,26 @@
         </div>
         <div class="note" id="sgState"></div>
         <div class="note" id="sgMsg"></div>
+      </section>
+    </div>
+
+    {# Planned against actual length of past services (#816, pcreport.js). #}
+    <div data-pcpane="timing" hidden>
+      <section id="tmBox" hidden>
+        <h3>Service timing</h3>
+        <p class="note">How long each item ran against what was planned, kept for services run in Services LIVE while Relay is on. Only titles and times are kept, for the last 400 service times.</p>
+        <p class="note" id="tmEmpty" hidden>Nothing yet. A service appears here once LIVE runs it.</p>
+        <div id="tmBody" hidden>
+          <div class="pcopts">
+            <div class="field"><label for="tmService">Service</label><select id="tmService"></select></div>
+            <div class="field"><label for="tmItem">Compare one item across services</label><select id="tmItem"></select></div>
+          </div>
+          <div class="pcbox">
+            <div class="tablescroll"><table class="rdtable dt" id="tmTable"></table></div>
+          </div>
+          <div class="ctl"><a id="tmCsv" href="/api/admin/planning-center/report.csv" download>Download CSV</a></div>
+        </div>
+        <div class="note" id="tmMsg"></div>
       </section>
     </div>
 

@@ -658,7 +658,9 @@ impl Link {
                     "presentation_info": {"presentation_uuid": u, "arrangement_name": "", "arrangement_uuid": ""}, "target_uuid": u,
                 }));
             } else {
+                // Keeps the item's place in the order, for the operator to fill in ProPresenter (#631).
                 left_out.push(text(r, "title"));
+                list.push(json!({"id": {"uuid": "", "name": r["title"], "index": list.len()}, "type": "placeholder", "is_hidden": false, "is_pco": false}));
             }
         }
         if !list.iter().any(|e| e["type"] == "presentation") {
@@ -693,11 +695,24 @@ impl Link {
             return Err(LinkFail::Told("not_ours"));
         }
         let path = seg(&uuid).map_err(|_| LinkFail::Invalid)?;
-        client.put(&format!("/v1/playlist/{path}"), &Value::Array(list.clone())).await?;
+        let target = format!("/v1/playlist/{path}");
+        let mut placeholders = std::mem::take(&mut left_out);
+        if let Err(e) = client.put(&target, &Value::Array(list.clone())).await {
+            if placeholders.is_empty() {
+                return Err(e.into());
+            }
+            // A ProPresenter that refuses placeholders still gets the playlist, without them.
+            list.retain(|e| e["type"] != "placeholder");
+            for (index, entry) in list.iter_mut().enumerate() {
+                entry["id"]["index"] = json!(index);
+            }
+            client.put(&target, &Value::Array(list.clone())).await?;
+            left_out = std::mem::take(&mut placeholders);
+        }
         let back = client.read(&format!("/v1/playlist/{path}")).await?;
         let got: Vec<String> = entries(&back).iter().filter(|e| e["type"] == "presentation").map(|e| text(e, "uuid")).collect();
         let want: Vec<String> = list.iter().filter(|e| e["type"] == "presentation").map(|e| text(e, "target_uuid")).collect();
-        Ok(json!({"playlist": {"uuid": uuid, "name": name}, "items": list.len(), "presentations": want.len(), "verified": got == want, "left_out": left_out}))
+        Ok(json!({"playlist": {"uuid": uuid, "name": name}, "items": list.len(), "presentations": want.len(), "verified": got == want, "placeholders": placeholders, "left_out": left_out}))
     }
 
     // -- what admin shows ------------------------------------------------------------------------------------------------------

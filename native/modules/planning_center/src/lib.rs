@@ -9,12 +9,14 @@
 
 pub const KEY: &str = "planning_center";
 
+pub mod chart;
 pub mod client;
 pub mod control;
 pub mod feed;
 pub mod follower;
 pub mod plan;
 pub mod publishing;
+pub mod report;
 pub mod routes;
 pub mod rundown;
 pub mod settings;
@@ -29,7 +31,7 @@ use axum::Router;
 use relay_core::caps::{PlanSongs, PLAN_SONGS, ItemLeft,PlanItemLeftCap, PLAN_ITEM_LEFT, PlanApi,PlanCheckins, CUE_HEARD, PLAN_API,PLAN_CHECKINS, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
-use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
+use relay_core::{AdminPage, AppError, CrewTab, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
 use crate::client::{Client, Services};
@@ -49,18 +51,19 @@ pub const RUNDOWN_STREAM: &str = "rundown";
 pub const MANIFEST: Manifest = Manifest {
     id: "planning_center",
     name: "Planning Center",
-    version: "1.4.0",
+    version: "1.5.0",
     summary: "Shows today's service plan and its LIVE item on caption panels, lets chosen panels move Services LIVE on, and puts the full rundown (clock times, teams, song leaders and mics) on /screen.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#planning-center-services-live",
     uses: &["signage"],
-    route_prefixes: &["/api/admin/planning-center", "/api/panels"],
+    route_prefixes: &["/api/admin/planning-center", "/api/crew/planning-center", "/api/panels"],
     renamed_from: "",
     section: "Show",
 };
 
 pub const PERMISSIONS: &[Permission] = &[
     Permission { id: "planning_center.view", label: "See the Planning Center setup and plan", group: "Planning Center", min_role: "viewer" },
+    Permission { id: "planning_center.chart", label: "See chord charts and lyrics on crew pages", group: "Planning Center", min_role: "viewer" },
     Permission { id: "planning_center.control", label: "Choose which plan Relay follows today", group: "Planning Center", min_role: "operator" },
     Permission { id: "planning_center.manage", label: "Change the Planning Center setup", group: "Planning Center", min_role: "admin" },
 ];
@@ -199,8 +202,20 @@ impl Module for PlanningCenter {
         PAGES
     }
 
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        &[CrewTab { id: "pcchart", title: "Chart", template: "crew.html", permission: "planning_center.chart" }]
+    }
+
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["pccrew.js"]
+    }
+
+    fn crew_styles(&self) -> &'static [&'static str] {
+        &["pccrew.css"]
+    }
+
     fn admin_scripts(&self) -> &'static [&'static str] {
-        &["planningcenter.js", "pcrundown.js", "pcchannels.js", "pcsignage.js"]
+        &["planningcenter.js", "pcrundown.js", "pcchannels.js", "pcsignage.js", "pcreport.js"]
     }
 
     fn admin_styles(&self) -> &'static [&'static str] {
@@ -237,7 +252,14 @@ impl Module for PlanningCenter {
         let feed = ServiceFeed::new(host.clone(), Arc::clone(&follower));
         let control = Control::new(host.clone(), Arc::clone(&follower), Arc::clone(&feed));
         let sync = PlanSync::new(host.clone(), Arc::clone(&follower), Arc::clone(&maker), Arc::clone(&memory));
-        let ctx = Ctx { host: host.clone(), follower, feed, control, sync, make_client: maker };
+        let ctx = Ctx { host: host.clone(), follower, feed, control, sync, make_client: maker, sheets: Arc::default(), report: Arc::default() };
+        // The timing report is written from what the follower holds, each time that changes (#816).
+        let report = Arc::downgrade(&ctx.report);
+        ctx.follower.on_change(Arc::new(move || {
+            if let Some(report) = report.upgrade() {
+                report.changed.notify_one();
+            }
+        }));
         let (f1, f2, f3, f4, f5, f6) = (std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower));
         let feed = Arc::clone(&ctx.feed);
         let zoned = std::sync::Arc::clone(&ctx.follower);
@@ -348,7 +370,22 @@ impl Module for PlanningCenter {
             );
             let source = signagesync::source(Arc::clone(&p.memory));
             host.provide(MANIFEST.id, &format!("{SIGNAGE_SOURCE}{}", signagesync::KIND), Arc::new(source));
+            // Without a database the rest of the module works and the report says it is not available.
+            let opened = match host.using::<sqlx::SqlitePool>(relay_core::screens::DB) {
+                Some(pool) => p.ctx.report.open((*pool).clone()).await,
+                None => Ok(()),
+            };
+            if let Err(e) = opened {
+                tracing::warn!("Planning Center: the service timing report has no database: {e}");
+            }
             let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (report, follower) = (Arc::clone(&p.ctx.report), Arc::clone(&p.ctx.follower));
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    report.record(&follower).await;
+                    report.changed.notified().await;
+                }
+            }));
             // Idle until a token is saved and a service type followed, and until plan files for signage are switched on.
             tasks.push(tokio::spawn(Arc::clone(&p.ctx.follower).run()));
             tasks.push(tokio::spawn(Arc::clone(&p.ctx.sync).run()));

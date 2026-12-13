@@ -168,6 +168,31 @@ Anyone on your network can open what panels show, without signing in. Leave
 item notes off unless you are sure nothing private is in them.
 :::
 
+## Plan notes
+
+Notes written on the plan itself (parking, what to bring, a change of running
+order) can appear on the rundown and on crew phones. In **Planning Center** →
+**Rundown** → **Plan notes**, tick the categories to show. None are shown until
+you tick one. A note tied to a team is shown on the phones of that team only.
+
+## Chord charts and lyrics on crew phones
+
+Crew pages have a **Chart** tab. It shows the chord chart or lyrics of the song
+that is live in Services LIVE, and moves with it. Choose another item to look
+ahead, then tap **Back to live**. Chart PDFs attached to the song or the plan
+item open from the same tab, so musicians need no Planning Center login. A chart
+is shown as it is stored; when the service is in another key, the tab says so.
+Only signed-in crew can read charts.
+
+## Service timing
+
+**Planning Center** → **Timing** lists each service run in LIVE: how long every
+item ran against what was planned, and how one item (such as the sermon) compares
+across weeks. An item that was skipped or never timed says so instead of showing
+zero. **Download CSV** gives the same figures for a spreadsheet. Relay records a
+service only while it is running and following that service type, keeps the last
+400 service times, and stores titles and times, never people.
+
 ## When it says "Not live"
 
 "Not live" means nobody is running the plan in **Services LIVE** in Planning

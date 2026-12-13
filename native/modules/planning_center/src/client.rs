@@ -151,6 +151,14 @@ pub enum Op {
     TeamMembers { st: String, plan: String },
     NeededPositions { st: String, plan: String },
     Teams { st: String },
+    /// The service type's plan note categories, and one plan's notes (#815).
+    NoteCategories { st: String },
+    PlanNotes { st: String, plan: String },
+    /// One arrangement's chart and lyrics, its files, and the address of one file (#814). `base` is the attachment list the file is in,
+    /// built by the caller from ids.
+    Arrangement { song: String, arrangement: String },
+    ArrangementAttachments { song: String, arrangement: String },
+    OpenAttachment { base: String, id: String },
     /// Publishing (#411): the Church Center channels, a channel's episodes, and a video link on an episode's times.
     Channels,
     Episodes { channel: String },
@@ -557,6 +565,8 @@ impl Client {
                 let seq_src = [&a["custom_arrangement_sequence"], &arr["sequence"]].into_iter().find(|v| v.as_array().is_some_and(|x| !x.is_empty())).cloned().unwrap_or(json!([]));
                 out.push(json!({
                     "id": iid,
+                    "song_id": rel_id(row, "song").unwrap_or_default(),
+                    "arrangement_id": rel_id(row, "arrangement").unwrap_or_default(),
                     "title": text(&a["title"]),
                     "type": or_text(text(&a["item_type"]), "item"),
                     "length": i(&a, "length"),
@@ -792,6 +802,58 @@ impl Client {
         Ok(Value::Array(out))
     }
 
+    /// The service type's plan note categories, in Planning Center's order (#815).
+    pub async fn note_categories(&self, st: &str) -> Result<Value, PcError> {
+        let st = pid(st)?;
+        let doc = self.get(&format!("/services/v2/service_types/{st}/plan_note_categories"), &[("per_page", PAGE_SIZE.to_string())]).await?;
+        let mut rows: Vec<(i64, Value)> = data(&doc)
+            .iter()
+            .filter(|row| !truthy(&attrs(Some(row))["deleted_at"]))
+            .map(|row| {
+                let a = attrs(Some(row));
+                (i(&a, "sequence"), json!({"id": id_of(row), "name": text(&a["name"]).trim().chars().take(80).collect::<String>()}))
+            })
+            .collect();
+        rows.sort_by_key(|r| r.0);
+        Ok(Value::Array(rows.into_iter().map(|r| r.1).collect()))
+    }
+
+    /// The notes on the plan itself, each with its category and the teams it is tied to (#815).
+    pub async fn plan_notes(&self, st: &str, plan_id: &str) -> Result<Value, PcError> {
+        let (st, plan_id) = (pid(st)?, pid(plan_id)?);
+        let doc = self
+            .get(&format!("/services/v2/service_types/{st}/plans/{plan_id}/notes"), &[("include", "plan_note_category,teams".into()), ("per_page", PAGE_SIZE.to_string())])
+            .await?;
+        Ok(Value::Array(
+            data(&doc)
+                .iter()
+                .map(|row| {
+                    let a = attrs(Some(row));
+                    json!({"category_id": rel_id(row, "plan_note_category").unwrap_or_default(), "category": text(&a["category_name"]).trim(),
+                           "content": text(&a["content"]).trim(), "team_ids": rel_ids(row, "teams")})
+                })
+                .collect(),
+        ))
+    }
+
+    /// One arrangement's chart, the key it is written in, and its lyrics (#814).
+    pub async fn arrangement(&self, song: &str, arrangement: &str) -> Result<Value, PcError> {
+        let doc = self.get(&format!("/services/v2/songs/{}/arrangements/{}", pid(song)?, pid(arrangement)?), &[]).await?;
+        let a = attrs(doc.get("data"));
+        Ok(json!({"name": text(&a["name"]), "chord_chart": text(&a["chord_chart"]), "chord_chart_key": text(&a["chord_chart_key"]), "lyrics": text(&a["lyrics"])}))
+    }
+
+    /// The short-lived address of one attachment (#814). A rendered chart's id is a word and a number, so it is checked for what may go
+    /// into a path.
+    async fn open_attachment(&self, base: &str, id: &str) -> Result<Value, PcError> {
+        let plain = |t: &str, more: &[u8]| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+        if !base.starts_with("/services/v2/") || !plain(base, b"/_") || !plain(id, b"_-") {
+            return Err(PcError::new(Kind::Http, "That is not a Planning Center file."));
+        }
+        let doc = self.post(&format!("{base}/{id}/open"), &[]).await?;
+        Ok(json!(text(&doc["data"]["attributes"]["attachment_url"])))
+    }
+
     /// The bytes of an attachment, in chunks, never more than `limit`. The address comes from Planning Center's own answer, so only https to
     /// a named host is followed; the token goes only to Planning Center's hosts and is dropped when a redirect leaves them (the file itself is
     /// usually on a signed storage address).
@@ -915,6 +977,11 @@ impl Services for Client {
                 Op::TeamMembers { st, plan } => self.team_members(&st, &plan).await,
                 Op::NeededPositions { st, plan } => self.needed_positions(&st, &plan).await,
                 Op::Teams { st } => self.teams(&st).await,
+                Op::NoteCategories { st } => self.note_categories(&st).await,
+                Op::PlanNotes { st, plan } => self.plan_notes(&st, &plan).await,
+                Op::Arrangement { song, arrangement } => self.arrangement(&song, &arrangement).await,
+                Op::ArrangementAttachments { song, arrangement } => self.attachments(&format!("/services/v2/songs/{}/arrangements/{}/attachments", pid(&song)?, pid(&arrangement)?)).await,
+                Op::OpenAttachment { base, id } => self.open_attachment(&base, &id).await,
                 Op::Channels => self.channels().await,
                 Op::Episodes { channel } => self.episodes(&channel).await,
                 Op::SetEpisodeVideo { episode, url } => self.set_episode_video(&episode, &url).await,

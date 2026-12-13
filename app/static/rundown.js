@@ -318,9 +318,12 @@
   // -- notes and roster ------------------------------------------------------------------------------------------
   function notes() {
     const n = msg.notes, box = $('notes');
+    // The plan's own notes follow the item's, each under its category and, when tied to teams, their names.
+    const plan = (msg.plan_notes || []).filter((p) => !wantTeam || !p.teams.length || p.teams.some((t) => t.toLowerCase() === wantTeam))
+      .map((p) => `${p.category}${p.teams.length ? ' · ' + p.teams.join(', ') : ''}\n${p.text}`);
     $('notesH').textContent = n ? `${n.item} · at ${clock(n.projected || n.planned)}` : 'Notes';
-    box.className = 'notes' + (n ? '' : ' none');
-    box.textContent = n ? n.text : 'No sermon notes on this plan.';
+    box.className = 'notes' + (n || plan.length ? '' : ' none');
+    box.textContent = (n ? [n.text] : []).concat(plan).join('\n\n') || 'No sermon notes on this plan.';
     shrink(box, 18, 11);
   }
   // Everyone serving who is not on a mic (the mics are on the micboard and in the list beside the clock), and the

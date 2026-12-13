@@ -1,0 +1,6 @@
+/* The crew page's Chart tab (#814). A chart keeps its columns: chords sit over the words they belong to. */
+.pcchart { display: flex; flex-direction: column; gap: var(--sp-3); }
+.pcchart-pick { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.pcchart-pick select { flex: 1 1 12rem; min-height: 44px; }
+.pcchart-files { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.pcchart-text { margin: 0; overflow-x: auto; white-space: pre; font-family: var(--mono); font-size: var(--fs-lg); line-height: 1.5; }

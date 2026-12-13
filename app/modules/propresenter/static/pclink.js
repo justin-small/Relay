@@ -197,7 +197,8 @@
     try {
       const r = await post(BASE + '/playlist');
       render(r.state);
-      say('plkMsg', 'Playlist "' + r.playlist.name + '": ' + r.presentations + ' presentations' + (r.left_out.length ? '; left out: ' + r.left_out.join(', ') : '')
+      say('plkMsg', 'Playlist "' + r.playlist.name + '": ' + r.presentations + ' presentations' + (r.placeholders.length ? '; placeholders for: ' + r.placeholders.join(', ') : '')
+        + (r.left_out.length ? '; left out: ' + r.left_out.join(', ') : '')
         + (r.verified ? '. Read back and it matches.' : '. ProPresenter did not give back the same list: check it in ProPresenter.'), !r.verified);
     } catch (e) { say('plkMsg', e.message, true); }
     busy = false;

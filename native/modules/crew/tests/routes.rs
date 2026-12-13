@@ -996,7 +996,9 @@ async fn the_crew_page_shows_the_plan_without_the_people_mics_and_notes() {
         Arc::new(RundownNow(Box::new(|st, want| {
             assert_eq!((st, want), ("", ""));
             json!({"plan": {"title": "Sunday", "dates": "Nov 29", "id": "700"}, "time": {"hhmm": "10:00"}, "zone": "America/New_York", "header": {"current": "Welcome", "mic": "A"},
-                   "items": [{"title": "Welcome", "kind": "item", "planned": 300, "state": "live", "mics": ["x"], "notes": "secret"}], "people": [{"name": "Ben"}], "notes": "private"})
+                   "items": [{"title": "Welcome", "kind": "item", "planned": 300, "state": "live", "mics": ["x"], "notes": "secret"}], "people": [{"name": "Ben"}], "notes": "private",
+                   "plan_notes": [{"category": "Parking", "text": "Use lot B", "teams": [], "team_ids": []},
+                                  {"category": "Band", "text": "Bring in-ears", "teams": ["Worship"], "team_ids": ["31"]}]})
         }))),
     );
     let (code, body) = r.as_user(Method::GET, uri, "2", MEMBER, None).await;
@@ -1004,8 +1006,9 @@ async fn the_crew_page_shows_the_plan_without_the_people_mics_and_notes() {
     assert_eq!(
         body,
         json!({"available": true, "plan": {"title": "Sunday", "dates": "Nov 29", "time": "10:00", "zone": "America/New_York", "current": "Welcome",
-                                            "items": [{"title": "Welcome", "kind": "item", "planned": 300, "state": "live"}]}}),
-        "titles and times only"
+                                            "items": [{"title": "Welcome", "kind": "item", "planned": 300, "state": "live"}],
+                                            "notes": [{"category": "Parking", "teams": [], "text": "Use lot B"}]}}),
+        "titles, times and the plan's notes, but none tied to a team this account is not on"
     );
     r.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(json!({"name": "Crew", "show_plan": false}))).await;
     assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await.1["available"], false, "the operator turned the plan off");

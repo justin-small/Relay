@@ -1,0 +1,15 @@
+{# The Chart tab of the crew page (#814): the live item's chart and lyrics. pccrew.js fills it. #}
+<div id="pcChart" class="pcchart">
+  <div class="pcchart-pick">
+    <select id="pcChartType" aria-label="Service type" hidden></select>
+    <select id="pcChartItem" aria-label="Item"></select>
+    <button type="button" class="primary" id="pcChartLive" hidden>Back to live</button>
+  </div>
+  <p class="cr-note" id="pcChartState" role="status" aria-live="polite"></p>
+  <section class="cr-card" id="pcChartBox" hidden>
+    <h2><span id="pcChartTitle"></span> <small id="pcChartKey"></small></h2>
+    <p class="cr-note" id="pcChartNote"></p>
+    <div class="pcchart-files" id="pcChartFiles"></div>
+    <pre class="pcchart-text" id="pcChartText"></pre>
+  </section>
+</div>

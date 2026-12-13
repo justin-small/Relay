@@ -27,7 +27,16 @@ pub fn clean_stored(raw: &Value) -> Value {
         }
     }
     ids.truncate(200);
+    // The plan note categories shown on the rundown and crew pages (#815). None until the operator picks: notes can be private.
+    let mut categories: Vec<String> = Vec::new();
+    for v in raw.get("note_categories").and_then(Value::as_array).into_iter().flatten() {
+        let c = text(v).trim().to_owned();
+        if is_id(&c) && !categories.contains(&c) && categories.len() < 100 {
+            categories.push(c);
+        }
+    }
     json!({
+        "note_categories": categories,
         // Plan files and announcements as signage items (#209, signagesync.rs).
         "signage": clean_signage_settings(raw.get("signage").unwrap_or(&Value::Null), &json!({})),
         "app_id": text(raw.get("app_id").unwrap_or(&Value::Null)).trim(),

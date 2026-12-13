@@ -438,13 +438,17 @@ async fn the_setlist_swap_builds_one_playlist_of_its_own_and_only_writes_to_that
     assert_eq!(puts.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["/v1/playlist/PL-NEW1"], "one PUT, to the new playlist only");
     let body: Vec<Value> = serde_json::from_slice(&puts[0].2).unwrap();
     let order: Vec<(Value, Value)> = body.iter().map(|o| (o["type"].clone(), o["target_uuid"].clone())).collect();
-    assert_eq!(order, ["SYN-GOG", "SYN-WM", "LIB-SERM", "LIB-AG"].map(|u| (json!("presentation"), json!(u))), "the order is the plan's");
+    let kept: Vec<(Value, Value)> = order.iter().filter(|(kind, _)| kind == "presentation").cloned().collect();
+    assert_eq!(kept, ["SYN-GOG", "SYN-WM", "LIB-SERM", "LIB-AG"].map(|u| (json!("presentation"), json!(u))), "the order is the plan's");
+    let held: Vec<&Value> = body.iter().filter(|o| o["type"] == "placeholder").map(|o| &o["id"]["name"]).collect();
+    assert_eq!(held, ["Welcome", "Closing Prayer"], "what has no presentation keeps its place");
+    assert!(body.iter().enumerate().all(|(n, o)| o["id"]["index"] == n));
     assert_eq!(res["verified"], true, "read back and verified");
     let by_uuid = |u: &str| body.iter().find(|o| o["target_uuid"] == u).unwrap().clone();
     assert_eq!(by_uuid("LIB-AG")["id"]["name"], "Amazing Grace ", "a name with a trailing space is sent exactly as ProPresenter holds it");
     assert_eq!(by_uuid("SYN-GOG")["id"]["name"], "Goodness of God", "a song only in a playlist gets its own presentation's name");
     assert!(body.iter().filter(|o| o["type"] == "presentation").all(|o| o["presentation_info"]["arrangement_name"] == "" && o["presentation_info"]["arrangement_uuid"] == ""), "every presentation item carries both arrangement fields");
-    assert_eq!(res["left_out"], json!(["Welcome", "Closing Prayer"]), "what was left out is named");
+    assert_eq!((res["placeholders"].clone(), res["left_out"].clone()), (json!(["Welcome", "Closing Prayer"]), json!([])));
     assert_eq!(b.r.ctx().follower.settings()["link"]["owned"], json!({"uuid": "PL-NEW1", "name": "Relay \u{2013} 2026-11-15"}), "the owned playlist is remembered");
     assert!(written.iter().all(|w| !w.1.ends_with("PL-SUN") && !w.1.ends_with("PL-OLD")), "the church's playlists were never written");
     let (sun, old) = {
