@@ -173,6 +173,7 @@ impl Turn<'_> {
         let words = tools::words(&tool, &args);
         self.proposed.push(words.clone());
         if let Err(why) = tools::check(&tool, &args) {
+            run::refused(&self.ctx.host, self.parts, &words, &why).await;
             answer_call(conversation, &call, &Ran::not(why));
         } else if run::asks(&self.ctx.host, &tool) {
             conversation.pending.push(json!({"call": call, "name": tool.name, "args": args, "words": words}));
@@ -226,7 +227,13 @@ pub async fn send(ctx: &Ctx, parts: &Parts, who: &Caller, mut conversation: Conv
     if !conversation.pending.is_empty() {
         return Err((StatusCode::CONFLICT, "Answer the waiting question first."));
     }
-    let route = ready(ctx)?;
+    let route = match ready(ctx) {
+        Ok(route) => route,
+        Err((status, why)) => {
+            run::refused(&ctx.host, parts, text, why).await;
+            return Err((status, why));
+        }
+    };
     if conversation.title.is_empty() {
         conversation.title = text.chars().take(80).collect();
     }

@@ -190,12 +190,14 @@ pub struct Command {
     pub handler: Handler,
     /// The route that shows the state this command changes, read after it runs.
     pub read_back: Option<&'static str>,
+    /// The fields of its answers that hold words heard in the room.
+    heard: &'static [&'static str],
     available: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Command {
     fn new(label: &'static str, about: &'static str, permission: &'static str, risk: Risk, handler: Handler) -> Self {
-        Self { label, about, permission, risk, args: Vec::new(), handler, read_back: None, available: None }
+        Self { label, about, permission, risk, args: Vec::new(), handler, read_back: None, heard: &[], available: None }
     }
 
     fn request(label: &'static str, about: &'static str, permission: &'static str, risk: Risk, method: &'static str, path: &'static str) -> Self {
@@ -230,6 +232,14 @@ impl Command {
         if !self.reads_only() {
             self.read_back = Some(path);
         }
+        self
+    }
+
+    /// Name the fields of its answers that hold words heard in the room (#326). They are taken out, at any depth, before anything
+    /// that runs commands sees the answer: what was said must never reach a model as something it might act on.
+    #[must_use]
+    pub fn heard(mut self, fields: &'static [&'static str]) -> Self {
+        self.heard = fields;
         self
     }
 
@@ -441,7 +451,7 @@ pub async fn run_reading(host: &Host, id: &str, args: &Map<String, Value>, who: 
     if let (Some(path), Some(dispatch)) = (command.read_back, host.using::<Dispatch>(DISPATCH)) {
         tokio::time::sleep(SETTLE).await;
         let (status, body) = (dispatch.0)(Sent { method: "GET", path: path.to_owned(), body: Value::Null }, who.clone()).await;
-        done.state = (200..300).contains(&status).then_some(body);
+        done.state = (200..300).contains(&status).then(|| without(body, command.heard));
     }
     Ok(done)
 }
@@ -464,6 +474,20 @@ pub fn allowed(host: &Host, id: &str, who: &Caller) -> Result<Arc<Command>, Stri
     Ok(command)
 }
 
+/// `value` with every member named in `fields` removed, however deep.
+fn without(mut value: Value, fields: &[&str]) -> Value {
+    match &mut value {
+        _ if fields.is_empty() => {}
+        Value::Object(o) => {
+            o.retain(|k, _| !fields.contains(&k.as_str()));
+            o.values_mut().for_each(|v| *v = without(v.take(), fields));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| *v = without(v.take(), fields)),
+        _ => {}
+    }
+    value
+}
+
 async fn perform(host: &Host, command: &Command, args: &Map<String, Value>, who: &Caller) -> Result<Done, String> {
     let args = command.check(args)?;
     match &command.handler {
@@ -473,11 +497,11 @@ async fn perform(host: &Host, command: &Command, args: &Map<String, Value>, who:
             let Some(dispatch) = host.using::<Dispatch>(DISPATCH) else { return Err("Commands cannot be run here.".to_owned()) };
             let (status, body) = (dispatch.0)(sent, who.clone()).await;
             if *method == "GET" && (200..300).contains(&status) {
-                return Ok(Done { said: "Read.".to_owned(), state: Some(body) });
+                return Ok(Done { said: "Read.".to_owned(), state: Some(without(body, command.heard)) });
             }
             // A route that knows better than a second read what the change left behind says it in `state`.
             let said = outcome(status, &body)?;
-            Ok(Done { said, state: body.get("state").filter(|s| !s.is_null()).cloned() })
+            Ok(Done { said, state: body.get("state").filter(|s| !s.is_null()).map(|s| without(s.clone(), command.heard)) })
         }
     }
 }

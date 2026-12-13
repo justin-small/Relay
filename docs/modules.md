@@ -1226,7 +1226,9 @@ on("lighting.press", Command::post(…).reads("/api/admin/lighting"));
 
 or have the route answer `{"ok": true, "state": …}` with exactly what it left behind (as OBS's source and volume routes
 do). Write the description for a model that has never seen the gear: what it does, and what the room sees. Do not offer
-a read of words spoken or typed by the audience (captions text, talkback): they must never reach the model.
+a read of words spoken or typed by the audience (captions text, talkback): they must never reach the model. If a
+command's route also answers with such words, name those fields with `.heard(&["lines"])`: they are removed, at any
+depth, from everything the command hands back.
 
 The tests that fail when this is skipped: `tests/test_commands.py` (description, risk, permission, argument types) and
 `tests/test_mcp.py` (the served tools).

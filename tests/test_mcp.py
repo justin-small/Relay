@@ -166,6 +166,10 @@ with Live(config={"modules": {"mcp": {"enabled": True}, "propresenter": {"enable
         eq("a blocked step is refused", stopping.status_code, 400)
 
     with section("the audit log and no key for the model"):
+        eq("a bad argument is refused", mcp.call("captions-status", {"nonsense": 1})[0], True)
+        eq("a chat with no model is refused", owner.post(f"{API}/chat", json={"message": "purple monkey"}).status_code, 409)
+        summaries = [e["summary"] for e in owner.get("/api/admin/audit").json()["entries"] if e["action"] == "mcp.refused"]
+        check("both are written down", {"Not run: purple monkey", "Not run: captions-status"} <= set(summaries), summaries)
         entries = owner.get("/api/admin/audit").json()["entries"]
         actions = {e["action"] for e in entries}
         check("calls, refusals, approvals and settings are recorded", {"mcp.call", "mcp.refused", "mcp.approve", "mcp.settings"} <= actions, sorted(actions))
