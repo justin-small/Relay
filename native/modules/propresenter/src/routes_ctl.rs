@@ -85,6 +85,11 @@ fn int_path(v: &str) -> Result<i64, Response> {
 }
 
 // ------------------------------------------------------------------------------------------------------------------ control
+/// The pre-service check (#812). Reads only.
+async fn check(State(c): State<Ctx>) -> Response {
+    Json(crate::check::run(&c).await).into_response()
+}
+
 async fn slides(State(c): State<Ctx>, RawQuery(q): RawQuery) -> Response {
     let uuid = query_param(&q, "uuid");
     run_value(c.control.slides(Some(&uuid)).await)
@@ -515,6 +520,7 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/link/refresh"), manage(post(link_refresh)))
         .route(&format!("{b}/link/mapping"), manage(post(link_mapping)))
         .route(&format!("{b}/link/playlist"), manage(post(link_playlist)))
+        .route(&format!("{b}/check"), view(get(check)))
         .route(&format!("{b}/slides"), view(get(slides)))
         .route(&format!("{b}/thumbnail/{{uuid}}/{{index}}"), view(get(thumbnail)))
         .route(&format!("{b}/step"), control(post(step)))

@@ -10,6 +10,7 @@
 
 pub const KEY: &str = "propresenter";
 
+pub mod check;
 pub mod client;
 pub mod control;
 pub mod discover;

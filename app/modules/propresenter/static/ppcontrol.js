@@ -64,6 +64,8 @@
     ['pcPrev', 'pcNext', 'pcPrevPres', 'pcNextPres', 'pcGoTo', 'pcAud', 'pcStageScr'].forEach(function (id) { $(id).disabled = !on; });
     $('pcMacroSave').disabled = !canChoose();
     const choose = can('propresenter.manage');
+    $('pcExpectChoose').hidden = !choose;
+    if (!choose) $('pcExpect').hidden = true;
     $('pcMacroChoose').hidden = !choose;
     if (!choose) $('pcMacroPick').hidden = true;
     $('ppCtlAccessNote').hidden = can('propresenter.control');
@@ -422,6 +424,75 @@
     } catch (e) { box.textContent = e.message; }
   }
 
+  /* ---- the pre-service check ---- */
+  async function runCheck() {
+    const out = $('pcCheckOut');
+    out.textContent = 'Checking...';
+    try {
+      const r = await call(BASE + '/check');
+      out.textContent = '';
+      const words = { pass: 'Pass', fail: 'Fail', na: 'Not applicable' };
+      const kinds = { pass: 'on', fail: 'off err', na: 'off' };
+      r.rows.forEach(function (c) {
+        const row = h('div', 'ppcheck');
+        row.dataset.check = c.id;
+        row.appendChild(relayUI.pill(words[c.status], kinds[c.status]));
+        row.appendChild(h('strong', '', c.label));
+        row.appendChild(h('span', 'muted', c.detail));
+        if (c.items.length) {
+          const list = h('ul');
+          c.items.forEach(function (i) { list.appendChild(h('li', '', i)); });
+          row.appendChild(list);
+        }
+        if (c.fix) row.appendChild(h('div', 'note', c.fix));
+        out.appendChild(row);
+      });
+    } catch (e) { out.textContent = e.message; }
+  }
+  /* What the church expects ProPresenter to have, ticked from what it has now; a saved name it lost stays listed. */
+  async function loadExpect() {
+    const list = $('pcExpectList');
+    list.textContent = 'Loading...';
+    try {
+      const want = body.settings.check;
+      const got = await Promise.all([call(BASE + '/macros?all=true'), call(BASE + '/looks'), call(BASE + '/timers'), call(BASE + '/playlists')]);
+      list.textContent = '';
+      [['macros', 'Macros', got[0].macros], ['looks', 'Looks', got[1].looks], ['timers', 'Timers', got[2].timers]].forEach(function (g) {
+        const names = g[2].map(function (x) { return x.name; });
+        want[g[0]].forEach(function (n) { if (names.indexOf(n) === -1) names.push(n); });
+        list.appendChild(h('h4', 'pph', g[1]));
+        names.forEach(function (n) {
+          const l = h('label', 'check');
+          const box = h('input');
+          box.type = 'checkbox';
+          box.value = n;
+          box.dataset.kind = g[0];
+          box.checked = want[g[0]].indexOf(n) !== -1;
+          l.appendChild(box);
+          l.appendChild(h('span', '', ' ' + n));
+          list.appendChild(l);
+        });
+        if (!names.length) list.appendChild(h('div', 'muted', 'None in ProPresenter.'));
+      });
+      const playlists = [];
+      (function walk(all) { all.forEach(function (p) { if (p.type === 'group') walk(p.children); else playlists.push(p.name); }); })(got[3].playlists);
+      if (want.playlist && playlists.indexOf(want.playlist) === -1) playlists.push(want.playlist);
+      const sel = $('pcExpectPlaylist');
+      sel.textContent = '';
+      [''].concat(playlists).forEach(function (n) {
+        const o = h('option', '', n || 'Any (tags of the active one)');
+        o.value = n;
+        sel.appendChild(o);
+      });
+      sel.value = want.playlist;
+    } catch (e) { list.textContent = e.message; }
+  }
+  function saveExpect() {
+    const check = { playlist: $('pcExpectPlaylist').value, macros: [], looks: [], timers: [] };
+    $('pcExpectList').querySelectorAll('input:checked').forEach(function (b) { check[b.dataset.kind].push(b.value); });
+    act(async function () { body = await send('', { check: check }); }, function () { $('pcExpect').hidden = true; runCheck(); });
+  }
+
   /* What changes with every poll: enabled state, the running timers, which look and playlist item are live. */
   function renderLists() {
     const s = state();
@@ -508,6 +579,13 @@
     act(function () { return send('', { macros_mode: $('pcMacroAll').checked ? 'all' : 'selected', macros_allowed: ids }); },
       function () { $('pcMacroPick').hidden = true; loadMacros(); });
   });
+  $('pcCheckRun').addEventListener('click', runCheck);
+  $('pcExpectChoose').addEventListener('click', function () {
+    const box = $('pcExpect');
+    box.hidden = !box.hidden;
+    if (!box.hidden) loadExpect();
+  });
+  $('pcExpectSave').addEventListener('click', saveExpect);
   window.addEventListener('hashchange', function () {
     if (pageOpen()) { loadedOnce = false; slidesFor = ''; poll(); }
   });

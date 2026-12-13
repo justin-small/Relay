@@ -219,7 +219,7 @@ impl Link {
         self.f.host().using::<PlanLink>(PLAN_LINK)
     }
 
-    fn pc_on(&self) -> bool {
+    pub fn pc_on(&self) -> bool {
         self.plan().is_some_and(|p| (p.connected)())
     }
 
