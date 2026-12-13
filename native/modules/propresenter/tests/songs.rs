@@ -270,6 +270,28 @@ fn a_pdf_lyric_sheet_is_read_and_a_bad_one_is_refused_with_a_sentence() {
 }
 
 #[test]
+fn a_printed_two_column_sheet_reads_in_order_without_its_heading_or_footer() {
+    let at = |x: u32, y: u32, t: &str| format!("BT /F1 12 Tf {x} {y} Td ({t}) Tj ET ");
+    let body = [
+        at(72, 740, "My Song [Lyrics, 72 bpm, 4/4]"),
+        at(72, 724, "V1, C"),
+        at(72, 700, "Verse"),
+        at(72, 684, "one even- ing"),
+        at(72, 668, "two"),
+        at(72, 640, "Chorus"),
+        at(72, 624, "three"),
+        at(330, 700, "four"),
+        at(330, 684, "five"),
+        at(330, 668, "six"),
+        at(72, 60, "CCLI Song 123"),
+        at(300, 44, "1"),
+    ]
+    .concat();
+    let text = sp::pdf_text(&tiny_pdf(body.as_bytes())).unwrap();
+    assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["Verse", "one", "evening", "two", "Chorus", "three", "four", "five", "six"], "{text:?}");
+}
+
+#[test]
 fn a_song_with_inline_chords_is_built_and_an_opened_file_shows_them() {
     let song = songs::song_from_payload(&json!({"name": "T", "sections": [{"name": "Verse 1", "slides": [{"text": "I [G]love You"}]}]})).unwrap();
     let s = &song.sections[0].slides[0];

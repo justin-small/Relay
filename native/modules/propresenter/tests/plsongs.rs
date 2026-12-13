@@ -23,6 +23,11 @@ fn a_song_keeps_sections_arrangement_and_ccli() {
     unknown["sequence"] = json!(["V1", "Vamp"]);
     assert!(song_of(&unknown).unwrap().get("arrangements").is_none(), "a label with no section: no arrangement, so nothing is dropped");
     assert!(song_of(&plan_song("1", "Bare", "  ")).is_none());
+
+    // a sheet that cannot be read falls back to the typed lyrics
+    let mut unreadable = plan_song("1", "New Song", LYRICS);
+    unreadable["pdf"] = json!("aGVsbG8=");
+    assert_eq!(song_of(&unreadable).unwrap()["sections"].as_array().unwrap().len(), 2);
 }
 
 #[test]

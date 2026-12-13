@@ -43,17 +43,23 @@ fn section_for<'a>(label: &str, sections: &'a [String]) -> Option<&'a String> {
         _ => return None,
     };
     let full = format!("{word}{digits}");
-    sections.iter().find(|s| flat(s) == full).or_else(|| sections.iter().find(|s| digits.is_empty() && flat(s) == format!("{word}1")))
+    // "C" may be printed as "Chorus 1", and "V1" as a bare "Verse".
+    let other = match digits {
+        "" => format!("{word}1"),
+        "1" => word.to_owned(),
+        _ => full.clone(),
+    };
+    sections.iter().find(|s| flat(s) == full).or_else(|| sections.iter().find(|s| flat(s) == other))
 }
 
 /// One song as the song files take it, or `None` when it has no lyrics to make slides from.
 pub fn song_of(s: &Value) -> Option<Value> {
-    let lyrics = said(s, "lyrics");
-    if lyrics.is_empty() {
-        return None;
-    }
-    let read = songs::parse_text(&json!({"text": lyrics, "translation": false})).ok()?;
-    let sections = read["sections"].as_array().filter(|l| !l.is_empty())?.clone();
+    // The printed lyric sheet first; the arrangement's typed lyrics when there is none, or it cannot be read.
+    let from = |payload: Value| songs::parse_text(&payload).ok().and_then(|r| r["sections"].as_array().filter(|l| !l.is_empty()).cloned());
+    let (pdf, lyrics) = (said(s, "pdf"), said(s, "lyrics"));
+    let sheet = (!pdf.is_empty()).then(|| from(json!({"pdf_b64": pdf, "translation": false}))).flatten();
+    let typed = || (!lyrics.is_empty()).then(|| from(json!({"text": lyrics, "translation": false}))).flatten();
+    let sections = sheet.or_else(typed)?;
     let names: Vec<String> = sections.iter().map(|x| said(x, "name")).collect();
     // An arrangement only when every label in the sequence names a section; a partial one would drop lyrics.
     let labels: Vec<&str> = s["sequence"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();

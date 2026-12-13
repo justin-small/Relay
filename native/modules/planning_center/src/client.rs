@@ -34,6 +34,9 @@ pub const MAX_WAIT_S: f64 = 60.0;
 pub const DEFAULT_WAIT_S: f64 = 20.0;
 pub const PAGE_SIZE: usize = 100;
 pub const MAX_PAGES: usize = 20;
+/// Lyric sheets fetched for one plan, and the largest one read (a printed sheet is well under a tenth of this).
+const MAX_LYRIC_SHEETS: usize = 40;
+const MAX_LYRIC_BYTES: u64 = 2 * 1024 * 1024;
 pub const PLANS_PER_CHECK: usize = 25;
 /// A channel's newest episodes offered for linking (#411).
 pub const EPISODES: usize = 25;
@@ -621,7 +624,33 @@ impl Client {
             offset += PAGE_SIZE;
         }
         out.sort_by_key(|x| x.0);
-        Ok(Value::Array(out.into_iter().map(|x| x.1).collect()))
+        let mut out: Vec<Value> = out.into_iter().map(|x| x.1).collect();
+        for song in out.iter_mut().take(MAX_LYRIC_SHEETS) {
+            let item = text(&song["id"]);
+            // Without a sheet the arrangement's typed lyrics are used, so a failure here is not one of the whole list.
+            if let Some(pdf) = self.lyric_sheet(&format!("/services/v2/service_types/{st}/plans/{plan_id}/items/{}/attachments", pid(&item)?)).await {
+                song["pdf"] = json!(base64::engine::general_purpose::STANDARD.encode(pdf));
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// The bytes of the lyric sheet attached to a plan item: a PDF with "lyric" in its name (a chord chart is not one).
+    async fn lyric_sheet(&self, path: &str) -> Option<Vec<u8>> {
+        let rows = self.attachments(path).await.ok()?;
+        let sheet = rows.as_array()?.iter().find(|r| {
+            let name = format!("{} {}", text(&r["name"]), text(&r["filename"])).to_lowercase();
+            name.contains("lyric") && (text(&r["content_type"]) == "application/pdf" || text(&r["filename"]).to_lowercase().ends_with(".pdf"))
+        })?;
+        // `open` answers with the address to fetch; an attachment that already carries one does not need it.
+        let opened = self.post(&format!("{path}/{}/open", pid(&text(&sheet["id"])).ok()?), &[]).await.ok();
+        let url = opened.map(|d| text(&d["data"]["attributes"]["attachment_url"])).filter(|u| !u.is_empty()).unwrap_or_else(|| text(&sheet["url"]));
+        let mut chunks = self.stream_file(&url, MAX_LYRIC_BYTES).await.ok()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.recv().await {
+            bytes.extend_from_slice(&chunk.ok()?);
+        }
+        Some(bytes)
     }
 
     async fn attachments(&self, path: &str) -> Result<Value, PcError> {

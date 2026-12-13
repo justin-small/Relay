@@ -547,7 +547,8 @@ pub struct FeedExtra(pub Box<FeedExtraFn>);
 /// Center while it is on.
 pub const PLAN_LINK: &str = "plan.link";
 
-/// The songs of one plan, in order: `[{"id", "title", "key", "arrangement", "sequence": [labels], "lyrics", "author", "copyright", "ccli_number"}]`.
+/// The songs of one plan, in order: `[{"id", "title", "key", "arrangement", "sequence": [labels], "lyrics", "author", "copyright", "ccli_number", "pdf"}]`.
+/// `pdf` is the item's lyric sheet in base64, there only when it has one.
 pub const PLAN_SONGS: &str = "plan.songs";
 
 pub struct PlanSongs(pub Box<PlanSongsOf>);
