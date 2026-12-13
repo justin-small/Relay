@@ -139,7 +139,9 @@ async fn a_database_python_made_opens_unchanged_and_its_scrypt_hashes_verify() {
     assert!(stored.starts_with("$argon2id$"), "{stored}");
     auth.authenticate("alice", &fixture_password()).await.unwrap();
     let after: Vec<String> = sqlx::query_scalar("select version from schema_migrations order by namespace, version").fetch_all(auth.pool()).await.unwrap();
-    assert_eq!(before, after, "no migration is added or replayed");
+    // Python's sixteen are never replayed; only the migrations written since are added.
+    assert_eq!(after.get(..before.len()), Some(&before[..]), "Python's migrations stand");
+    assert_eq!(after.len(), relay_auth::MIGRATIONS.len());
     assert!(before.len() >= 16);
 }
 

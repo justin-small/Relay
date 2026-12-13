@@ -133,7 +133,8 @@ async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
         serving: Arc::default(),
     });
     let connections = connections_routes::routes(Connections { acc, pool, net: host.net().clone(), modules: registry, settings });
-    Site { dir: Dir(dir), auth, router: network.merge(connections), renamed, sync, host }
+    let netops = relay_server::netops_routes::routes(Arc::clone(&sync));
+    Site { dir: Dir(dir), auth, router: network.merge(netops).merge(connections), renamed, sync, host }
 }
 
 impl Site {
@@ -527,4 +528,56 @@ async fn a_channel_group_makes_its_gear_and_one_silent_device_leaves_the_others_
     let ends: Vec<_> = list.iter().flat_map(|c| &c.ends).map(|e| (e.key.clone(), e.gear, e.missing)).collect();
     assert!(ends.contains(&("a:in1".to_owned(), Some(a.id), false)), "{ends:?}");
     assert!(ends.contains(&("b:in1".to_owned(), Some(b.id), false)), "{ends:?}");
+}
+
+#[tokio::test]
+async fn racks_lists_snapshots_and_checks_work_over_http() {
+    let feed = Arc::new(Mutex::new(devices()));
+    let s = site_with("netops", Arc::clone(&feed), false).await;
+    let admin = s.cookie("pat", "admin").await;
+    let viewer = s.cookie("view1", "viewer").await;
+    for uri in ["docs", "docs/cables.csv", "racks", "alerts", "snapshots", "checks"] {
+        let uri = format!("/api/admin/network/{uri}");
+        assert_eq!(s.send(Method::GET, &uri, "", None).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    for uri in ["racks", "racks/1/gear", "alerts", "snapshots", "snapshots/ignore", "checks"] {
+        let uri = format!("/api/admin/network/{uri}");
+        assert_eq!(s.post(&uri, &viewer, json!({})).await.0, StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    // A rack, a switch added by hand, and nothing on top of it.
+    let (status, made) = s.post("/api/admin/network/racks", &admin, json!({"name": "FOH", "place": "Booth", "height": 12})).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let rack = made["racks"][0]["id"].as_i64().unwrap();
+    let put = format!("/api/admin/network/racks/{rack}/gear");
+    let library = made["library"][0]["kind"].as_str().unwrap().to_owned();
+    let (status, filled) = s.post(&put, &admin, json!({"kind": library, "unit": 3})).await;
+    assert_eq!(status, StatusCode::OK, "{filled}");
+    let by_hand = filled["gear"].as_array().unwrap().iter().find(|g| g["manual"] == true).unwrap().clone();
+    assert_eq!((by_hand["unit"].as_i64(), by_hand["rack"].as_i64()), (Some(3), Some(rack)));
+    let (status, _) = s.post(&put, &admin, json!({"kind": library, "unit": 3})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "that space is taken");
+    assert_eq!(s.get("/api/admin/network/racks", &admin).await["gear"].as_array().unwrap().len(), filled["gear"].as_array().unwrap().len(), "nothing is left behind");
+
+    // The printed lists name the cables the map reports.
+    s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let docs = s.get("/api/admin/network/docs", &viewer).await;
+    assert!(docs["cables"].as_array().is_some_and(|c| !c.is_empty()), "{docs}");
+
+    // A snapshot, then a device goes: the comparison says so.
+    let (status, saved) = s.post("/api/admin/network/snapshots", &admin, json!({"name": "Sunday"})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let id = saved["snapshots"][0]["id"].as_i64().unwrap();
+    feed.lock().unwrap()["devices"].as_array_mut().unwrap().pop();
+    s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let differs = s.get(&format!("/api/admin/network/snapshots/{id}/compare"), &viewer).await;
+    assert_eq!(differs["missing"][0]["name"], "camera", "{differs}");
+
+    // Alerts save and the check page answers with nothing chosen.
+    let (status, alerts) = s.post("/api/admin/network/alerts", &admin, json!({"kinds": ["offline"], "after_s": 1})).await;
+    assert_eq!((status, alerts["settings"]["after_s"].as_i64()), (StatusCode::OK, Some(10)), "{alerts}");
+    relay_server::netops_routes::watch(&s.sync).await;
+    s.get("/api/admin/network/checks", &viewer).await;
+    let done = s.audited().await;
+    assert!(["network.rack", "network.rack_gear", "network.snapshot", "network.alerts"].iter().all(|a| done.iter().any(|d| d == a)), "{done:?}");
 }

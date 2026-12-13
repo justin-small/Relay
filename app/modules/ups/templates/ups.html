@@ -1,0 +1,29 @@
+{# The UPS monitoring page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">UPS <span class="sumstate" id="upsSum"></span></h2>
+    <p class="sub">Relay asks each UPS over SNMP (v2c) how it is doing, and flashes an alert button when it runs on
+      battery, its battery is low or it stops answering. Relay only reads: it never shuts anything down.</p>
+
+    <section>
+      <h3>Now</h3>
+      <div id="upsNow"></div>
+      <div class="note err" id="upsErr" hidden></div>
+    </section>
+
+    <section>
+      <h3>What is watched</h3>
+      <div id="upsUnits"></div>
+      <div class="ctl"><button type="button" id="upsAdd">Add a UPS</button></div>
+      <div class="row">
+        <div class="field"><label for="upsCommunity">Community string</label>
+          <input id="upsCommunity" type="password" autocomplete="new-password" maxlength="64"></div>
+        <div class="field"><label for="upsEvery">Ask every (seconds)</label><input id="upsEvery" type="number" min="5" max="300"></div>
+        <div class="field"><label for="upsLow">Low battery at (%)</label><input id="upsLow" type="number" min="5" max="95"></div>
+        <div class="field"><label for="upsButton">Alert button to flash</label><input id="upsButton" maxlength="40"></div>
+      </div>
+      <div class="ctl"><button type="button" class="primary" id="upsSave">Save</button></div>
+    </section>
+
+    <section>
+      <h3>What happened</h3>
+      <div id="upsEvents"></div>
+    </section>

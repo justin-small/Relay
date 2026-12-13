@@ -150,6 +150,8 @@ with Live() as relay:
             "audio_mixers.view": "viewer", "audio_mixers.control": "operator", "audio_mixers.manage": "admin",
             "youtube.view": "viewer", "youtube.publish": "operator", "youtube.manage": "admin",
             "unifi.view": "viewer", "unifi.manage": "admin",
+            "ups.view": "viewer", "ups.manage": "admin",
+            "network_discovery.view": "operator", "network_discovery.manage": "admin",
             "tally_arbiter.view": "viewer", "tally_arbiter.manage": "admin",
             "wireless_mics.view": "viewer", "wireless_mics.manage": "admin",
             "open_sound_meter.view": "viewer", "open_sound_meter.manage": "admin",

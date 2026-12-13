@@ -41,6 +41,11 @@ pub fn sentence(key: &str) -> &'static str {
         "exists" => "Those two ports are already cabled.",
         "too_many_cables" => "That is as many cables as Relay keeps.",
         "reported" => "That cable is reported by a module. Add a note to it, or remove it where it is reported.",
+        "rack_exists" => "There is already a rack with that name.",
+        "height" => "A rack is 12, 24, 42 or 48 units high.",
+        "too_short" => "Gear sits above that height. Move it down first.",
+        "no_room" => "Those units are taken or off the rack.",
+        "not_manual" => "Only gear added by hand can be deleted; this one is reported by a source.",
         _ => "That cannot be done.",
     }
 }
@@ -334,6 +339,11 @@ impl Registry {
         &self.pool
     }
 
+    /// One change at a time, for the changes made outside this file.
+    pub(crate) async fn lock_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.write.lock().await
+    }
+
     // -- gear ------------------------------------------------------------------------------------------------
     /// The gear these keys stand for, made the first time they are seen. Keys that two records hold merge them. `name` is what the
     /// source calls it and follows the source until an operator names it; `heard` marks it as heard from now.
@@ -427,7 +437,7 @@ impl Registry {
 
     /// Out of any rack, and straight in `place` (or in none).
     pub async fn set_place(&self, gid: i64, place: Option<i64>) -> Result<()> {
-        let done = sqlx::query("update gear set place_id = ?, rack_id = null where id = ?").bind(place).bind(gid).execute(&self.pool).await?;
+        let done = sqlx::query("update gear set place_id = ?, rack_id = null, unit = null where id = ?").bind(place).bind(gid).execute(&self.pool).await?;
         if done.rows_affected() == 0 {
             return Err(Error::Refused("no_gear"));
         }
@@ -522,13 +532,14 @@ impl Registry {
 
     /// Remove a rack; its gear stays in the place, out of any rack.
     pub async fn rack_delete(&self, rid: i64) -> Result<()> {
+        sqlx::query("update gear set unit = null where rack_id = ?").bind(rid).execute(&self.pool).await?;
         sqlx::query("delete from racks where id = ?").bind(rid).execute(&self.pool).await?;
         Ok(())
     }
 
     /// Put gear in a rack, which is also its place, at this position.
     pub async fn set_rack(&self, gid: i64, rack: i64, position: i64) -> Result<()> {
-        sqlx::query("update gear set rack_id = ?1, place_id = (select place_id from racks where id = ?1), position = ?2 where id = ?3 and exists (select 1 from racks where id = ?1)")
+        sqlx::query("update gear set unit = case when rack_id = ?1 then unit else null end, rack_id = ?1, place_id = (select place_id from racks where id = ?1), position = ?2 where id = ?3 and exists (select 1 from racks where id = ?1)")
             .bind(rack)
             .bind(position)
             .bind(gid)

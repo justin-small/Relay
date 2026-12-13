@@ -1,0 +1,56 @@
+//! The admin routes; each answers 404 while the module is off.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::request::Parts;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, put};
+use axum::{Json, Router};
+use relay_core::gate::gate;
+use serde_json::{json, Value};
+
+use crate::service::Service;
+use crate::{settings, KEY};
+
+fn refuse(text: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"detail": text}))).into_response()
+}
+
+async fn view(State(s): State<Arc<Service>>) -> Json<Value> {
+    Json(s.view())
+}
+
+async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(mut payload): Json<Value>) -> Response {
+    let asked = payload["units"].as_array().map_or(0, Vec::len);
+    if asked > settings::MOST_UNITS {
+        return refuse("Relay watches at most 16 UPSs.");
+    }
+    let stored = s.settings();
+    // An empty box keeps the stored community string, which the page is never sent.
+    if payload["community"].as_str().is_none_or(str::is_empty) {
+        if let Some(map) = payload.as_object_mut() {
+            map.insert("community".to_owned(), stored["community"].clone());
+        }
+    }
+    let cleaned = settings::clean(&payload);
+    if cleaned["units"].as_array().map_or(0, Vec::len) != asked {
+        return refuse("Each UPS needs an address: an IP address or a host name.");
+    }
+    let host = s.host();
+    if host.replace_settings(KEY, &cleaned).is_err() {
+        return refuse("The settings could not be saved.");
+    }
+    s.wake();
+    host.note(&parts, "ups.settings", "Changed which UPSs are watched", &asked.to_string(), None).await;
+    Json(s.view()).into_response()
+}
+
+pub fn router(s: Arc<Service>) -> Router {
+    let host = s.host().clone();
+    Router::new()
+        .route("/api/admin/ups", gate(&host, "ups.view", get(view)))
+        .route("/api/admin/ups/settings", gate(&host, "ups.manage", put(save)))
+        .with_state(s)
+}

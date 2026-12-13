@@ -37,7 +37,8 @@ OWN_HELPERS_ALLOWED = {"app/modules/intercom_remote/static/phone.js"}
 PICKER_ROUTES = {
     "/api/admin/routes": set(),
     "/api/admin/network/channels": {"app/static/network_channels.js"},
-    "/api/admin/network/cables": {"app/static/network_map.js"},
+    # The Racks page records and removes cables between the ports drawn on its rack (#706).
+    "/api/admin/network/cables": {"app/static/network_map.js", "app/static/racks.js"},
 }
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

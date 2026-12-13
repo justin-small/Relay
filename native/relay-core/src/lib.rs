@@ -30,6 +30,7 @@ pub mod paths;
 pub mod registry;
 pub mod remote;
 pub mod shutdown;
+pub mod snmp;
 pub mod store;
 pub mod text;
 pub mod timers;

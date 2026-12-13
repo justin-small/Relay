@@ -420,13 +420,16 @@ impl App {
                                 discovery: true,
                                 serving: Arc::clone(&serving),
                             });
-                            routes = routes.merge(network);
+                            routes = routes.merge(network).merge(crate::netops_routes::routes(Arc::clone(&sync)));
                             let stop = shutdown.clone();
                             tokio::spawn(async move {
                                 loop {
                                     tokio::select! {
                                         () = stop.wait() => break,
-                                        () = tokio::time::sleep(crate::network_routes::SYNC_EVERY) => sync.sync_gear().await,
+                                        () = tokio::time::sleep(crate::network_routes::SYNC_EVERY) => {
+                                            sync.sync_gear().await;
+                                            crate::netops_routes::watch(&sync).await;
+                                        }
                                     }
                                 }
                             });

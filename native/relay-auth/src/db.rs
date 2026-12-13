@@ -24,7 +24,7 @@ pub const AUTH_VERSIONS: [&str; 6] =
 const SCHEMA: &str = include_str!("../schema.sql");
 
 /// Every core migration, in the order they run. A new file in `app/migrations` is added here (`tests/auth.rs` checks).
-pub const MIGRATIONS: [(&str, &str); 16] = [
+pub const MIGRATIONS: [(&str, &str); 18] = [
     ("0001_users", include_str!("../../../app/migrations/0001_users.sql")),
     ("0002_api_tokens", include_str!("../../../app/migrations/0002_api_tokens.sql")),
     ("0003_audit_log", include_str!("../../../app/migrations/0003_audit_log.sql")),
@@ -41,6 +41,8 @@ pub const MIGRATIONS: [(&str, &str); 16] = [
     ("0014_channels", include_str!("../../../app/migrations/0014_channels.sql")),
     ("0015_routes", include_str!("../../../app/migrations/0015_routes.sql")),
     ("0016_connections", include_str!("../../../app/migrations/0016_connections.sql")),
+    ("0017_racks", include_str!("../../../app/migrations/0017_racks.sql")),
+    ("0018_netwatch", include_str!("../../../app/migrations/0018_netwatch.sql")),
 ];
 
 async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, version: &str) -> Result<(), sqlx::Error> {

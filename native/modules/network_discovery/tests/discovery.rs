@@ -1,0 +1,105 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "a test panics to fail")]
+//! Network discovery (#709): what it will search, how it joins what it hears, and a search of a device played here.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use quickcheck::quickcheck;
+use relay_core::snmp::{self, Value};
+use relay_core::store::PlainStore;
+use relay_core::{Config, Host, Shutdown};
+use relay_module_network_discovery::found::{self, Seen};
+use relay_module_network_discovery::service::Service;
+use relay_module_network_discovery::{scope, settings};
+use serde_json::json;
+use tokio::net::UdpSocket;
+
+#[test]
+fn only_private_ranges_are_searched() {
+    assert_eq!(scope::addresses(&["192.168.1.0/30".to_owned()]).len(), 2);
+    assert_eq!(scope::addresses(&["10.0.0.5".to_owned(), "10.0.0.5/32".to_owned()]).len(), 1);
+    assert!(["8.8.8.8", "10.0.0.0/8", "10.0.0.0/33", "switch", "::1", ""].iter().all(|r| scope::range(r).is_none()));
+    let wide: Vec<String> = (0..8).map(|n| format!("10.{n}.0.0/22")).collect();
+    assert_eq!(scope::addresses(&wide).len(), scope::MOST);
+}
+
+quickcheck! {
+    fn any_range_text_is_safe_and_bounded(text: String) -> bool {
+        scope::addresses(&[text]).len() <= scope::MOST
+    }
+}
+
+fn seen(ip: &str, name: &str, mac: &str) -> Seen {
+    Seen { ip: ip.to_owned(), name: name.to_owned(), macs: if mac.is_empty() { Vec::new() } else { vec![mac.to_owned()] }, ..Seen::default() }
+}
+
+#[test]
+fn one_device_is_one_entry_and_a_silent_one_stays() {
+    let mut known = Vec::new();
+    found::merge(&mut known, &[seen("10.0.0.1", "core", "aa:00:00:00:00:01"), seen("10.0.1.1", "core", "aa:00:00:00:00:01")], 100);
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0]["ips"], json!(["10.0.0.1", "10.0.1.1"]), "two addresses, one device");
+
+    // The address moves to another box; the switch did not answer this time.
+    found::merge(&mut known, &[seen("10.0.0.1", "desk", "aa:00:00:00:00:02")], 200);
+    assert_eq!(known.len(), 2);
+    let core = known.iter().find(|d| d["name"] == "core").unwrap();
+    assert_eq!((core["last"].as_u64(), &core["ips"]), (Some(100), &json!(["10.0.1.1"])));
+    assert_eq!(core["note"], "Its address 10.0.0.1 now belongs to desk.");
+}
+
+#[test]
+fn a_switch_neighbour_is_joined_to_its_port() {
+    let mut switch = seen("10.0.0.2", "sw", "aa:00:00:00:00:03");
+    switch.services = 2;
+    switch.neighbours = vec![(7, "desk".to_owned(), "eth0".to_owned())];
+    let mut known = Vec::new();
+    found::merge(&mut known, &[switch, seen("10.0.0.3", "desk", "aa:00:00:00:00:04")], 1);
+    let gear = found::gear(&known);
+    let desk = gear.iter().find(|d| d["name"] == "desk").unwrap();
+    assert_eq!((&desk["uplink_mac"], &desk["uplink_port"]), (&json!("aa:00:00:00:00:03"), &json!(7)));
+    assert_eq!(gear.iter().find(|d| d["name"] == "sw").unwrap()["kind"], "switch");
+}
+
+#[tokio::test]
+async fn a_search_finds_a_device_and_keeps_it() {
+    let dir = std::env::temp_dir().join(format!("relay-discovery-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    let config = Arc::new(Config::load(Path::new(&dir.join("config.json"))).unwrap());
+
+    let device = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = device.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut buffer = vec![0; snmp::DATAGRAM_MAX];
+        loop {
+            let (len, from) = device.recv_from(&mut buffer).await.unwrap();
+            let (next, community, id, oids) = snmp::read_request(&buffer[..len]).unwrap();
+            let name = Value::Bytes(b"stage-switch".to_vec());
+            let mac = Value::Bytes(vec![0xAA, 0, 0, 0, 0, 9]);
+            let binds: Vec<(Vec<u32>, &Value)> = if next {
+                // One row in the address table, nothing anywhere else.
+                let table = [1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
+                if oids[0] == table { vec![([table.as_slice(), &[1]].concat(), &mac)] } else { vec![(oids[0].clone(), &Value::Missing)] }
+            } else {
+                vec![(oids[1].clone(), &name)]
+            };
+            let binds: Vec<(&[u32], &Value)> = binds.iter().map(|(o, v)| (o.as_slice(), *v)).collect();
+            let _ = device.send_to(&snmp::response(&community, id, &binds), from).await;
+        }
+    });
+
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(PlainStore(Arc::clone(&config))));
+    host.replace_settings("network_discovery", &json!({"ranges": ["127.0.0.1"], "community": "secret"})).unwrap();
+    let service = Service::on_port(host, port);
+    assert_eq!(service.gear(), None, "nothing to say before the first search");
+    service.search().await;
+
+    let view = service.view();
+    assert_eq!(view["found"][0]["name"], "stage-switch");
+    assert_eq!(view["found"][0]["macs"], json!(["aa:00:00:00:00:09"]));
+    assert!(!view.to_string().contains("secret"));
+    assert_eq!(service.gear().unwrap()["devices"][0]["ips"], json!(["127.0.0.1"]));
+    assert!(settings::public(&service.settings()).get("found").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

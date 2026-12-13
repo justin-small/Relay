@@ -62,7 +62,7 @@ struct Cache {
 }
 
 pub struct Ctx {
-    n: Network,
+    pub(crate) n: Network,
     cache: Mutex<Cache>,
     /// One change to routes, labels or places at a time.
     write: tokio::sync::Mutex<()>,
@@ -81,12 +81,12 @@ fn epoch() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-fn said(status: u16, sentence: &str) -> Response {
+pub(crate) fn said(status: u16, sentence: &str) -> Response {
     (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"error": sentence}))).into_response()
 }
 
 /// A database that cannot be read or written: the fixed sentence for what was being done.
-fn failed(e: Error, status: u16, what: &str) -> Response {
+pub(crate) fn failed(e: Error, status: u16, what: &str) -> Response {
     match e {
         Error::Refused(key) => said(status, gear::sentence(key)),
         Error::Unavailable(why) => {
@@ -96,11 +96,11 @@ fn failed(e: Error, status: u16, what: &str) -> Response {
     }
 }
 
-async fn guard(ctx: &Ctx, conn: Peer, headers: &HeaderMap, perm: &'static str) -> Result<Caller, Response> {
+pub(crate) async fn guard(ctx: &Ctx, conn: Peer, headers: &HeaderMap, perm: &'static str) -> Result<Caller, Response> {
     ctx.n.acc.caller(headers, conn.map(|c| c.0), Some(perm)).await
 }
 
-async fn manage(ctx: &Ctx, conn: Peer, headers: &HeaderMap) -> Result<Caller, Response> {
+pub(crate) async fn manage(ctx: &Ctx, conn: Peer, headers: &HeaderMap) -> Result<Caller, Response> {
     guard(ctx, conn, headers, "network.manage").await
 }
 
@@ -210,7 +210,7 @@ impl Ctx {
     }
 
     // -- the map ----------------------------------------------------------------------------------------------
-    async fn snapshot(&self, force: bool) -> Result<Value, Error> {
+    pub(crate) async fn snapshot(&self, force: bool) -> Result<Value, Error> {
         let held = lock(&self.cache).map.clone();
         if let Some((at, map)) = held {
             if !force && at.elapsed() < FRESH {
