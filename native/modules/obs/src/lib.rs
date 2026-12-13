@@ -10,6 +10,7 @@
 
 pub const KEY: &str = "obs";
 
+mod commands;
 pub mod machine;
 pub mod proto;
 pub mod routes;
@@ -20,7 +21,8 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, TagAction, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
+use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, TagAction, TagActionFn, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
+use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -89,23 +91,20 @@ impl Obs {
 /// What automation rules (#933) may do with OBS while it is on.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
     let service = Arc::clone(service);
-    relay_core::automation::offer_action(host, MANIFEST.id, "obs.scene", relay_core::automation::Action {
-        label: "Switch OBS to a scene",
-        permission: "obs.control",
-        takes: "Scene name",
-        choices: Box::new(Vec::new),
-        run: Box::new(move |value| {
-            let service = Arc::clone(&service);
-            Box::pin(async move {
-                let name = value.unwrap_or_default();
-                let name = name.trim();
-                if name.is_empty() {
-                    return Err("Name the OBS scene.".to_owned());
-                }
-                service.switch_scene(name, "automation").await.map(|()| format!("OBS switched to {name}."))
-            })
-        }),
+    let run: Box<TagActionFn> = Box::new(move |value| {
+        let service = Arc::clone(&service);
+        Box::pin(async move {
+            let name = value.unwrap_or_default();
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("Name the OBS scene.".to_owned());
+            }
+            service.switch_scene(name, "automation").await.map(|()| format!("OBS switched to {name}."))
+        })
     });
+    let scene = Command::call("Switch OBS to a scene", "Switch every connected OBS computer that has the scene to it.", "obs.control", Risk::Confirm, run).arg(Arg::text("scene", "Scene name"));
+    relay_core::commands::offer(host, MANIFEST.id, "obs.scene", scene);
+    commands::offer(host);
 }
 
 impl Module for Obs {

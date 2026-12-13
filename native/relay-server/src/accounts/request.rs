@@ -21,6 +21,8 @@ pub(super) struct Who {
     pub(super) headers: HeaderMap,
     pub(super) ip: String,
     pub(super) https: bool,
+    /// It came off no socket: this server asking itself (a command, #324).
+    pub(super) own: bool,
 }
 
 pub(super) fn loopback(peer: IpAddr) -> bool {
@@ -35,7 +37,7 @@ impl Who {
         let ip = peer.map_or_else(|| "unknown".into(), |p| relay_core::access::client_ip(p, headers).to_string());
         let https = conn.is_some_and(|c| c.secure)
             || (trusted && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim().eq_ignore_ascii_case("https")));
-        Self { headers: headers.clone(), ip, https }
+        Self { headers: headers.clone(), ip, https, own: conn.is_none() }
     }
 
     pub(super) fn cookie(&self, name: &str) -> String {

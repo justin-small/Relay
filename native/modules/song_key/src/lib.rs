@@ -6,6 +6,7 @@
 
 pub const KEY: &str = "song_key";
 
+mod commands;
 pub mod key;
 pub mod midiport;
 pub mod routes;
@@ -131,6 +132,7 @@ impl Module for SongKey {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
                 c.service.start();
+                commands::offer(&host);
                 let service = Arc::clone(&c.service);
                 let runtime = tokio::runtime::Handle::current();
                 host.listen(

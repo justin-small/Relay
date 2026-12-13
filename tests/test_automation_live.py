@@ -1,5 +1,7 @@
 """Automation rules (#933) over HTTP: who may read and change them, what is saved, and the dry-run preview."""
-from _harness import check, done, eq, section
+import json
+
+from _harness import check, done, eq, section, wait_for
 from _live import Live
 
 API = "/api/admin/automation"
@@ -40,5 +42,22 @@ with Live() as relay:
         r = viewer.post(f"{API}/rules/{first['id']}/preview")
         check("a preview says what would run", r.json()["detail"].startswith("Would: "), r.text)
         eq("an unknown rule", viewer.post(f"{API}/rules/nope/preview").status_code, 404)
+
+    with section("a rule runs a command through its own route"):
+        # A raised alert runs `captions.history_lines` (#324), which posts to /api/admin/config as the Automation user.
+        owner.post(f"{API}/rehearsal", json={"on": False})
+        panel = f"{1:032x}"
+        relay.viewer().post("/api/panels/checkin", json={"id": panel, "name": "Booth", "version": "0.5.0",
+                                                         "scripts": ["latin"], "feeds": [{"stream": "alert"}]})
+        saved = owner.post("/api/admin/alerts", json={"buttons": [{"name": "A", "panels": [panel]}]})
+        check("the button is saved", saved.status_code == 200, saved.text)
+        button = saved.json()["alerts"]["buttons"][0]["id"]
+        owner.put(f"{API}/rules", json={"rules": [{"name": "Fewer lines", "enabled": True,
+                                                   "trigger": {"kind": "alert.raised", "value": ""},
+                                                   "actions": [{"action": "captions.history_lines", "value": "7"}]}]})
+        eq("the alert is raised", owner.post(f"/api/alerts/{button}/send", json={}).status_code, 200)
+        lines = lambda: json.loads(relay.config_path.read_text(encoding="utf-8")).get("history_lines")
+        wait_for(lambda: lines() == 7)
+        eq("the setting changed", lines(), 7)
 
 done()

@@ -15,6 +15,7 @@ pub const KEY: &str = "audio_mixers";
 pub mod ah;
 pub mod behringer;
 pub mod board;
+mod commands;
 pub mod drivers;
 pub mod mirror;
 pub mod models;
@@ -31,6 +32,8 @@ use std::sync::{Arc, OnceLock};
 
 use axum::Router;
 use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
+use relay_core::caps::TagActionFn;
+use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -128,16 +131,14 @@ const AUTOMATION_OWNER: &str = "audio_mixers.automation";
 /// What automation rules (#933) may do with the desks while the module is on.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
     let (names, service) = (Arc::clone(service), Arc::clone(service));
-    relay_core::automation::offer_action(host, AUTOMATION_OWNER, "audio_mixers.scene", relay_core::automation::Action {
-        label: "Recall a mixer scene",
-        permission: "audio_mixers.control",
-        takes: "Scene number, or Desk=number",
-        choices: Box::new(move || names.desks().iter().map(|d| format!("{}=1", d.cfg.name)).collect()),
-        run: Box::new(move |value| {
-            let service = Arc::clone(&service);
-            Box::pin(async move { recall(&service, value.as_deref().unwrap_or("")) })
-        }),
+    let run: Box<TagActionFn> = Box::new(move |value| {
+        let service = Arc::clone(&service);
+        Box::pin(async move { recall(&service, value.as_deref().unwrap_or("")) })
     });
+    let arg = Arg::text("scene", "Scene number, or Desk=number").choices(Box::new(move || names.desks().iter().map(|d| format!("{}=1", d.cfg.name)).map(|v| (v.clone(), v)).collect()));
+    let command = Command::call("Recall a mixer scene", "Recall a saved scene on a sound desk by its number.", "audio_mixers.control", Risk::Confirm, run).arg(arg);
+    relay_core::commands::offer(host, AUTOMATION_OWNER, "audio_mixers.scene", command);
+    commands::offer(host);
 }
 
 fn recall(service: &Arc<Service>, value: &str) -> Result<String, String> {

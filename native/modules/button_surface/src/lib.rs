@@ -8,6 +8,7 @@
 
 pub const KEY: &str = "button_surface";
 
+mod commands;
 pub mod http;
 pub mod press;
 pub mod routes;
@@ -135,6 +136,7 @@ impl Module for ButtonSurface {
                 let presser = Arc::clone(&c.presser);
                 host.provide(MANIFEST.id, PANEL_BUTTONS, Arc::new(PanelButtons(Box::new(move || settings::offered(&presser.settings())))));
                 host.announce(OFFERED_CHANGED, "");
+                commands::offer(&host);
             }
             Ok(())
         })

@@ -13,7 +13,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use relay_core::automation::{self, Action, Limiter, Moment, Trigger};
+use relay_core::automation::{self, Limiter, Moment, Trigger};
+use relay_core::commands::{self, Command, Risk};
 use relay_core::schedules;
 use relay_core::Host;
 use relay_config::Settings;
@@ -263,16 +264,17 @@ impl Engine {
         let mut failed = Vec::new();
         let mut done = Vec::new();
         for (id, value) in &fired.steps {
-            let Some(action) = self.host.using::<Action>(&format!("{}{id}", automation::ACTION)) else {
+            let Some(command) = commands::find(&self.host, id) else {
                 failed.push(format!("{id} is not available: its module is off."));
                 continue;
             };
-            let value = Some(value.clone()).filter(|v| !v.is_empty());
-            let run = HOP.scope(heard.hop + 1, async { (action.run)(value).await });
+            let args = rule_args(&command, value);
+            let who = commands::automation(command.permission);
+            let run = HOP.scope(heard.hop + 1, commands::run(&self.host, id, &args, &who));
             match tokio::time::timeout(ACTION_TIMEOUT, run).await {
                 Ok(Ok(said)) => done.push(said),
                 Ok(Err(why)) => failed.push(why),
-                Err(_) => failed.push(format!("{}: no answer in time.", action.label)),
+                Err(_) => failed.push(format!("{}: no answer in time.", command.label)),
             }
         }
         let (outcome, said) = if failed.is_empty() { ("ran", done.join(" ")) } else { ("failed", failed.join(" ")) };
@@ -287,7 +289,7 @@ impl Engine {
             .steps
             .iter()
             .map(|(id, value)| {
-                let what = self.host.using::<Action>(&format!("{}{id}", automation::ACTION)).map_or_else(|| format!("{id} (its module is off)"), |a| a.label.to_owned());
+                let what = commands::find(&self.host, id).map_or_else(|| format!("{id} (its module is off)"), |c| c.label.to_owned());
                 if value.is_empty() { what } else { format!("{what} ({value})") }
             })
             .collect();
@@ -297,11 +299,16 @@ impl Engine {
     fn view(&self, can: &dyn Fn(&str) -> bool) -> Value {
         let cfg = self.config();
         let triggers: Vec<Value> = self.host.using_all::<Trigger>(automation::TRIGGER).into_iter().map(|(kind, t)| json!({"kind": kind, "label": t.label, "values": (t.values)()})).collect();
-        let actions: Vec<Value> = self
-            .host
-            .using_all::<Action>(automation::ACTION)
-            .into_iter()
-            .map(|(id, a)| json!({"id": id, "label": a.label, "takes": a.takes, "choices": (a.choices)(), "allowed": can(a.permission)}))
+        let actions: Vec<Value> = rule_commands(&self.host)
+            .map(|(id, c)| {
+                let arg = c.args.first();
+                let choices: Vec<Value> = arg.map_or_default(|a| match &a.kind {
+                    commands::Kind::OneOf(allowed) => allowed.iter().map(|v| json!(v)).collect(),
+                    commands::Kind::Bool => vec![json!("on"), json!("off")],
+                    _ => a.choices.as_ref().map_or_default(|f| f().into_iter().map(|(value, name)| if value == name { json!(value) } else { json!({"value": value, "name": name}) }).collect()),
+                });
+                json!({"id": id, "label": c.label, "takes": arg.map_or("", |a| a.about), "choices": choices, "allowed": can(c.permission)})
+            })
             .collect();
         let log: Vec<Value> = self.memory().log.iter().cloned().collect();
         json!({
@@ -316,8 +323,18 @@ impl Engine {
 
     /// Whether the person saving may have every action of every rule they added or changed.
     fn allowed_actions(&self, can: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
-        self.host.using_all::<Action>(automation::ACTION).into_iter().filter(|(_, a)| can(a.permission)).map(|(id, _)| id).collect()
+        rule_commands(&self.host).filter(|(_, c)| can(c.permission)).map(|(id, _)| id).collect()
     }
+}
+
+/// The commands a rule can run: a rule keeps one value, so no command that needs two, and nothing a person alone may do.
+fn rule_commands(host: &Host) -> impl Iterator<Item = (String, Arc<Command>)> {
+    commands::all(host).into_iter().filter(|(_, c)| c.risk != Risk::Blocked && c.args.len() <= 1)
+}
+
+/// A rule's one value, as the arguments of its command.
+fn rule_args(command: &Command, value: &str) -> serde_json::Map<String, Value> {
+    command.args.first().filter(|_| !value.is_empty()).map(|a| (a.name.to_owned(), json!(value))).into_iter().collect()
 }
 
 impl Fired {

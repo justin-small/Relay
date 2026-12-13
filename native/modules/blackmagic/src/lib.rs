@@ -16,6 +16,7 @@ pub const TRAFFIC: &str = "blackmagic";
 
 pub mod atem;
 pub mod book;
+mod commands;
 pub mod discovery;
 pub mod drawings;
 pub mod hyperdeck;
@@ -30,7 +31,8 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{GearFeed, GearRename, TraceSource, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX, TRACE_PREFIX};
+use relay_core::caps::{GearFeed, GearRename, TagActionFn, TraceSource, GEAR_BLACKMAGIC, GEAR_RENAME_PREFIX, TRACE_PREFIX};
+use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -123,16 +125,16 @@ fn connected_to(d: &Value, word: &str) -> String {
 /// What automation rules (#933) may do with the switchers while it is on: run a macro, `3` on the only ATEM or `Name=3` on one of several.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
     let (names, service) = (Arc::clone(service), Arc::clone(service));
-    relay_core::automation::offer_action(host, MANIFEST.id, "blackmagic.macro", relay_core::automation::Action {
-        label: "Run an ATEM macro",
-        permission: "blackmagic.control",
-        takes: "Macro number, or Switcher=number",
-        choices: Box::new(move || switchers(&names).into_iter().map(|d| format!("{}=1", d["name"].as_str().unwrap_or(""))).collect()),
-        run: Box::new(move |value| {
-            let service = Arc::clone(&service);
-            Box::pin(async move { run_macro(&service, value.as_deref().unwrap_or("")) })
-        }),
+    let run: Box<TagActionFn> = Box::new(move |value| {
+        let service = Arc::clone(&service);
+        Box::pin(async move { run_macro(&service, value.as_deref().unwrap_or("")) })
     });
+    let arg = Arg::text("macro", "Macro number, or Switcher=number").choices(Box::new(move || {
+        switchers(&names).into_iter().map(|d| format!("{}=1", d["name"].as_str().unwrap_or(""))).map(|v| (v.clone(), v)).collect()
+    }));
+    let command = Command::call("Run an ATEM macro", "Run an ATEM switcher macro by its number.", "blackmagic.control", Risk::Confirm, run).arg(arg);
+    relay_core::commands::offer(host, MANIFEST.id, "blackmagic.macro", command);
+    commands::offer(host);
 }
 
 fn switchers(service: &Service) -> Vec<Value> {

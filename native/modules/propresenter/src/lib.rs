@@ -12,6 +12,7 @@ pub const KEY: &str = "propresenter";
 
 pub mod check;
 pub mod client;
+mod commands;
 pub mod control;
 pub mod discover;
 pub mod extras;
@@ -385,6 +386,7 @@ impl Module for ProPresenter {
             }
             let signage = Arc::clone(&c.signage);
             host.provide(MANIFEST.id, &format!("{SIGNAGE_LAYER}tag"), Arc::new(SignageLayer(Box::new(move |screen: &Value, _now: i64| signage.layer(screen)))));
+            commands::offer(&host);
             Ok(())
         })
     }

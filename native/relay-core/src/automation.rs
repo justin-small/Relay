@@ -1,36 +1,20 @@
-//! Automation (#933): trigger, condition, action rules. What a module can be told to do and what it can report are offered as capabilities
-//! (`automation.action.<id>`, `automation.trigger.<kind>`), so core runs them without naming a module. This file holds those two offers,
-//! the event a module announces, and the parts of a rule that decide without touching anything: reading a saved rule, whether an event
+//! Automation (#933): trigger, condition, action rules. A rule's actions are the commands of [`crate::commands`] (#324); what a module
+//! can report is offered as `automation.trigger.<kind>`, so core runs rules without naming a module. This file holds that offer, the
+//! event a module announces, and the parts of a rule that decide without touching anything: reading a saved rule, whether an event
 //! matches it, and the limits that stop rules setting each other off for ever. The server runs them (`relay-server`'s `automation`).
 
 use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{json, Value};
 
-use crate::caps::TagActionFn;
 use crate::timewin;
 
 /// Announced with `{"kind": "<trigger>", "value": "<what>"}` when something a rule may watch happens.
 pub const EVENT: &str = "automation.event";
-/// Prefix of the capability a part of Relay provides for one thing a rule can do: `automation.action.<id>`.
-pub const ACTION: &str = "automation.action.";
 /// Prefix of the capability a part of Relay provides for one thing a rule can watch: `automation.trigger.<kind>`.
 pub const TRIGGER: &str = "automation.trigger.";
 
 pub type ChoicesFn = dyn Fn() -> Vec<String> + Send + Sync;
-
-/// One thing a rule can do, offered while it can be done.
-pub struct Action {
-    /// What the page calls it.
-    pub label: &'static str,
-    /// The permission a person needs to put it in a rule.
-    pub permission: &'static str,
-    /// What its value is, for the page; empty when it takes none.
-    pub takes: &'static str,
-    /// Values to offer; other text may still be typed.
-    pub choices: Box<ChoicesFn>,
-    pub run: Box<TagActionFn>,
-}
 
 /// One thing a rule can watch, offered while it can happen.
 pub struct Trigger {
@@ -45,11 +29,6 @@ impl Trigger {
     pub fn plain(label: &'static str) -> Self {
         Self { label, values: Box::new(Vec::new) }
     }
-}
-
-/// Offer an action as `automation.action.<id>` under `owner`, who withdraws it.
-pub fn offer_action(host: &crate::Host, owner: &str, id: &str, action: Action) {
-    host.provide(owner, &format!("{ACTION}{id}"), std::sync::Arc::new(action));
 }
 
 /// Offer a trigger as `automation.trigger.<kind>` under `owner`.

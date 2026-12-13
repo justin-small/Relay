@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use relay_core::automation::{self, Action};
+use relay_core::automation;
+use relay_core::caps::TagActionFn;
+use relay_core::commands::{self, Arg, Command, Risk};
 use relay_core::{Host, Shutdown};
 use relay_server::automation::Engine;
 use serde_json::{json, Value};
@@ -39,23 +41,18 @@ fn rig(name: &str, settings: Value) -> Rig {
     let (tx, ran) = unbounded_channel();
     for (id, emits) in [("test.say", false), ("test.emit", true)] {
         let (tx, told) = (tx.clone(), host.clone());
-        automation::offer_action(&host, "test", id, Action {
-            label: "Test",
-            permission: "admin.open",
-            takes: "Value",
-            choices: Box::new(Vec::new),
-            run: Box::new(move |value| {
-                let (tx, host) = (tx.clone(), told.clone());
-                Box::pin(async move {
-                    let value = value.unwrap_or_default();
-                    if emits {
-                        automation::event(&host, &value, "");
-                    }
-                    tx.send(value.clone()).ok();
-                    Ok(value)
-                })
-            }),
+        let run: Box<TagActionFn> = Box::new(move |value| {
+            let (tx, host) = (tx.clone(), told.clone());
+            Box::pin(async move {
+                let value = value.unwrap_or_default();
+                if emits {
+                    automation::event(&host, &value, "");
+                }
+                tx.send(value.clone()).ok();
+                Ok(value)
+            })
         });
+        commands::offer(&host, "test", id, Command::call("Test", "A test action.", "admin.open", Risk::Safe, run).arg(Arg::text("value", "Value")));
     }
     let engine = Engine::start(host.clone(), Arc::new(relay_config::Settings::new(&config)), None, false, shutdown.clone());
     Rig { engine, host, ran, shutdown, dir }

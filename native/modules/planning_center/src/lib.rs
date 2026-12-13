@@ -11,6 +11,7 @@ pub const KEY: &str = "planning_center";
 
 pub mod chart;
 pub mod client;
+mod commands;
 pub mod control;
 pub mod feed;
 pub mod follower;
@@ -389,6 +390,7 @@ impl Module for PlanningCenter {
             // Idle until a token is saved and a service type followed, and until plan files for signage are switched on.
             tasks.push(tokio::spawn(Arc::clone(&p.ctx.follower).run()));
             tasks.push(tokio::spawn(Arc::clone(&p.ctx.sync).run()));
+            commands::offer(&host);
             Ok(())
         })
     }

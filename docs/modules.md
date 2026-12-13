@@ -1174,6 +1174,40 @@ in a variable that lives past the call, since the provider can be switched off i
 **When two modules are one feature** (the remote intercom and the intercom), they still do not depend on each other:
 the shared seam is a capability in `relay-core` (`remote.rs`).
 
+## Commands: what can be done to Relay
+
+`relay_core::commands` is the one list of actions Relay can take (#324). Automation rules run from it, Command Center
+(#494) is built on it, and an AI layer reads it instead of reaching into code. A module that can *do* something offers
+it in `start()`, in its `src/commands.rs`:
+
+```rust
+commands::offer(host, "obs", "obs.stream", Command::post(
+    "Start or stop the stream", "Start or stop OBS streaming.", "obs.control", Risk::Confirm, "/api/obs/stream",
+).arg(Arg::boolean("on", "Whether to stream")));
+```
+
+`withdraw_all(owner)` removes them, so a switched-off module's commands vanish. Each command has an id
+(`<module>.<verb>`), a label, a one-sentence description written for a model, typed arguments, a permission from
+`relay-auth` and a risk:
+
+| Risk | Meaning |
+| --- | --- |
+| `Safe` | Reads, or is easily undone without the room noticing. |
+| `Confirm` | The room, a stream or a recording sees or hears it: ask a person first. |
+| `Blocked` | Never run from here: accounts, keys, config import, anything that sends credentials or cannot be undone. |
+
+- **Point it at the route you have** (`Command::post` / `put` / `delete`): the route keeps its permission check,
+  validation and audit entry. `{name}` in the path takes that argument; `.with(..)` fixes a value; the rest go in the
+  body. The permission on the command must be the route's own.
+- **`Command::call`** is for something with no route; it gets one text argument.
+- `.when(..)` says whether it can run now; `Arg::choices(..)` lists the values to offer (`commands::saved` reads them
+  from settings).
+- Settings screens (adding and removing devices, keys, tests and scans) are not commands.
+
+`commands::run` checks the permission, the arguments and the risk, then runs it; `GET /api/admin/commands` lists what
+is offered now and which the caller may run. `tests/test_commands.py` checks that every command is described, has a
+permission and a risk, and that its route refuses the roles the list says it refuses; add a new module's command there.
+
 ## Rules
 
 1. **Dependencies go one way, and never sideways.** A module crate may depend on `relay-core`, `relay-bus` and

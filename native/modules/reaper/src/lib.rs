@@ -10,6 +10,7 @@
 pub const KEY: &str = "reaper";
 
 pub mod client;
+mod commands;
 pub mod machine;
 pub mod osc;
 pub mod projects;
@@ -22,6 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
 use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, RecordingCap, TagAction, BOARD_WIDGETS, GEAR_REAPER, MESSAGE_SENT, PRESENTATION_UP, RECORDING, TAG_ACTION};
+use relay_core::caps::TagActionFn;
+use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -299,16 +302,14 @@ impl Module for Reaper {
 /// What automation rules (#933) may do with REAPER while it is on, in the words of its slide tag.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
     let service = Arc::clone(service);
-    relay_core::automation::offer_action(host, MANIFEST.id, "reaper.command", relay_core::automation::Action {
-        label: "Tell REAPER",
-        permission: "reaper.control",
-        takes: "record, stop, marker=Name or action=40157",
-        choices: Box::new(|| ["record", "stop", "marker"].map(str::to_owned).to_vec()),
-        run: Box::new(move |value| {
-            let service = Arc::clone(&service);
-            Box::pin(async move { command(&service, value.as_deref().unwrap_or(""), "automation").await })
-        }),
+    let run: Box<TagActionFn> = Box::new(move |value| {
+        let service = Arc::clone(&service);
+        Box::pin(async move { command(&service, value.as_deref().unwrap_or(""), "automation").await })
     });
+    let arg = Arg::text("command", "record, stop, marker=Name or action=40157").choices(Box::new(|| ["record", "stop", "marker"].map(|v| (v.to_owned(), v.to_owned())).to_vec()));
+    let told = Command::call("Tell REAPER", "Tell every REAPER computer to record, stop, drop a marker or run an action.", "reaper.control", Risk::Confirm, run).arg(arg);
+    relay_core::commands::offer(host, MANIFEST.id, "reaper.command", told);
+    commands::offer(host);
 }
 
 /// The slide tag `[relay:reaper=...]`: `record`, `stop`, `marker`, `marker=Sermon` or `action=40157`.

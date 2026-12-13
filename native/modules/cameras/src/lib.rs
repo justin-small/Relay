@@ -4,6 +4,7 @@
 
 pub const KEY: &str = "cameras";
 
+mod commands;
 pub mod feed;
 pub mod forward;
 pub mod mp4;
@@ -21,7 +22,7 @@ pub mod widgets;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use relay_core::automation::{offer_action, Action};
+use relay_core::commands::{Arg, Command, Risk};
 use relay_core::caps::{BoardPress, BoardWidgets, Pictures, Pressing, TagAction, TagActionFn, TallyCap, BOARD_PRESS, BOARD_WIDGETS, PICTURES, TAG_ACTION, TALLY};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
@@ -69,12 +70,10 @@ fn offer_moves(host: &Host, service: &Arc<Service>) {
     }
     host.provide(MANIFEST.id, &format!("{TAG_ACTION}camera"), Arc::new(TagAction(run(service))));
     let listed = Arc::clone(service);
-    offer_action(
-        host,
-        MANIFEST.id,
-        "cameras.preset",
-        Action { label: "Move a camera to a preset", permission: "cameras.control", takes: "Camera / preset", choices: Box::new(move || ptz::choices(&listed.cameras())), run: run(service) },
-    );
+    let arg = Arg::text("preset", "Camera / preset").choices(Box::new(move || ptz::choices(&listed.cameras()).into_iter().map(|v| (v.clone(), v)).collect()));
+    let recall = Command::call("Move a camera to a preset", "Move a PTZ camera to a saved preset.", "cameras.control", Risk::Confirm, run(service)).arg(arg);
+    relay_core::commands::offer(host, MANIFEST.id, "cameras.preset", recall);
+    commands::offer(host);
     let pressed = Arc::clone(service);
     let press = BoardPress(Box::new(move |p: Pressing| {
         let service = Arc::clone(&pressed);

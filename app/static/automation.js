@@ -106,7 +106,10 @@
 
   function suggest(list, values) {
     list.textContent = '';
-    (values || []).forEach(function (v) { list.appendChild(ui.el('option', { value: v })); });
+    // A choice is its value, or {value, name} when the value alone (an id) says nothing.
+    (values || []).forEach(function (v) {
+      list.appendChild(typeof v === 'string' ? ui.el('option', { value: v }) : ui.el('option', { value: v.value }, v.name));
+    });
   }
 
   function triggerChanged() {
