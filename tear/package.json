@@ -1,0 +1,6 @@
+{
+  "name": "relay-tear",
+  "private": true,
+  "scripts": { "test": "./run.sh" },
+  "devDependencies": { "@anomaly/tear": "0.3.1" }
+}

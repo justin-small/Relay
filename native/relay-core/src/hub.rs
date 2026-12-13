@@ -127,6 +127,8 @@ pub struct Channel {
     /// The hub's seq when this channel was last reset. A viewer whose last id is at or below it saw nothing since, so its screen is
     /// from before the reset.
     reset_seq: u64,
+    /// The seq of the last open segment that was dropped without becoming a line.
+    cleared_seq: u64,
     open_started_ts: Option<f64>,
 }
 
@@ -141,6 +143,11 @@ impl Channel {
             "open": if finals_only { "" } else { self.open_text.as_str() },
             "ts": now,
         })
+    }
+
+    fn cleared_frame(&self, now: f64) -> Frame {
+        let msg = json!({"stream": self.stream, "lang": self.lang, "seq": self.cleared_seq, "delta": "", "text": "", "final": false, "ts": now});
+        sse_frame(&msg, Some(self.cleared_seq))
     }
 
     fn push(subs: &mut Vec<Sub>, frame: &Frame) {
@@ -302,6 +309,7 @@ impl Hub {
             final_subscribers: Vec::new(),
             last_delta_ts: None,
             reset_seq: 0,
+            cleared_seq: 0,
             open_started_ts: None,
         });
         inner.channels.len() - 1
@@ -377,12 +385,22 @@ impl Hub {
                 None => format!("{}{}", ch.open_text, tail).trim().to_owned(),
             };
             let started = ch.open_started_ts;
+            let shown = !ch.open_text.is_empty();
             ch.redactor.reset();
             ch.open_text.clear();
             ch.open_seq = 0;
             ch.delta_count = 0;
             ch.open_started_ts = None;
             if final_text.is_empty() {
+                // No line to show, so viewers are told to take back the unfinished one.
+                if shown {
+                    inner.seq += 1;
+                    let seq = inner.seq;
+                    let ch = &mut inner.channels[i];
+                    ch.cleared_seq = seq;
+                    let frame = ch.cleared_frame(now);
+                    ch.fanout(&frame, false);
+                }
                 return String::new();
             }
             inner.seq += 1;
@@ -455,6 +473,10 @@ impl Hub {
                     if !finals_only && !ch.open_text.is_empty() && ch.open_seq > last {
                         let msg = json!({"stream": ch.stream, "lang": ch.lang, "seq": ch.open_seq, "delta": "", "text": ch.open_text, "final": false, "ts": ch.last_delta_ts});
                         frames.push(sse_frame(&msg, Some(ch.open_seq)));
+                    }
+                    // A replayed line already replaces the unfinished one; with none, say it went.
+                    if !finals_only && frames.is_empty() && ch.open_text.is_empty() && ch.cleared_seq > last {
+                        frames.push(ch.cleared_frame(now));
                     }
                     return frames;
                 }

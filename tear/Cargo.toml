@@ -1,0 +1,22 @@
+# tear (https://github.com/anomalyco/tear) model and property tests for Relay's core crates.
+# Its own workspace on purpose: tear is only published as a git dependency, and native/deny.toml allows none. Nothing here ships.
+[package]
+name = "relay-tear"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+relay-auth = { path = "../native/relay-auth" }
+relay-config = { path = "../native/relay-config" }
+relay-core = { path = "../native/relay-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tear-host = { git = "https://github.com/anomalyco/tear", tag = "v0.3.1" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.3.1" }

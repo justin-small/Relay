@@ -278,6 +278,13 @@
   };
 
   Pane.prototype.apply = function (msg) {
+    // The unfinished line was taken back and will never be a caption.
+    if (!msg.final && msg.text === '') {
+      if (msg.seq <= this.lastSeq) return;
+      this.lastSeq = msg.seq;
+      if (this.openEl) { this.openEl.remove(); this.openEl = null; }
+      return;
+    }
     this.dropPlaceholder();
     if (msg.type === 'snapshot') {
       this.clear();

@@ -2899,6 +2899,11 @@
     }
     if (msg.seq && msg.seq <= feedLast) return;
     feedLast = msg.seq || feedLast;
+    // The unfinished line was taken back and will never be a caption.
+    if (!msg.final && msg.text === '') {
+      if (feedOpenEl) { feedOpenEl.remove(); feedOpenEl = null; }
+      return;
+    }
     const empty = box.querySelector('.empty');
     if (empty) empty.remove();
     if (!feedOpenEl) feedOpenEl = feedLine('', true);

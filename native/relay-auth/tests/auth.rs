@@ -312,6 +312,46 @@ async fn a_pin_signs_in_only_from_a_trusted_device_and_the_fifth_miss_clears_it(
     assert_eq!(refused(auth.authenticate_pin(u.id, "4321", Some(dev.id)).await), Refusal::WrongPin);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admins_reset_wins_over_the_users_own_change_made_at_the_same_moment() {
+    let dir = Dir::new("reset-race");
+    let auth = open(&dir).await;
+    let u = make(&auth, "hana", "operator").await;
+    let boss = make(&auth, "boss", "owner").await;
+    let (old, mine, temp) = (secret("good"), secret("mine"), secret("temp"));
+    let (_, reset) = tokio::join!(auth.change_own_password(&u, &old, &mine, None), auth.set_password(u.id, &temp, true, Some(&boss)));
+    reset.unwrap();
+    auth.authenticate("hana", &temp).await.unwrap();
+    assert_eq!(refused(auth.authenticate("hana", &mine).await), Refusal::BadLogin);
+
+    // The same for a PIN being set: the reset leaves none behind.
+    let v = make(&auth, "ivy", "operator").await;
+    let (_, reset) = tokio::join!(auth.set_pin(&v, &old, "7263"), auth.set_password(v.id, &temp, true, Some(&boss)));
+    reset.unwrap();
+    assert!(!auth.get_user(v.id).await.unwrap().unwrap().pin_set);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pin_tries_sent_together_do_not_get_past_the_limit() {
+    let dir = Dir::new("pin-burst");
+    let auth = open(&dir).await;
+    let boss = make(&auth, "boss", "owner").await;
+    let u = make(&auth, "june", "operator").await;
+    auth.set_pin(&u, &secret("good"), "4321").await.unwrap();
+    let (_, dev) = auth.trust_device("Booth iPad", &boss, "Mozilla/5.0 (iPad)").await.unwrap();
+    let guess = |pin: String| {
+        let (auth, id, device) = (auth.clone(), u.id, dev.id);
+        tokio::spawn(async move { auth.authenticate_pin(id, &pin, Some(device)).await.is_ok() })
+    };
+    let wrong: Vec<_> = (0..30).map(|n| guess(format!("{}", 1000 + n))).collect();
+    let right = guess("4321".to_owned());
+    for t in wrong {
+        assert!(!t.await.unwrap());
+    }
+    assert!(!right.await.unwrap(), "the right PIN, sent after thirty wrong ones, was still checked");
+    assert!(!auth.get_user(u.id).await.unwrap().unwrap().pin_set);
+}
+
 #[tokio::test]
 async fn trusting_and_forgetting_a_device() {
     let dir = Dir::new("devices");
