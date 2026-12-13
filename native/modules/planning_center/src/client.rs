@@ -606,6 +606,8 @@ impl Client {
                 out.push((
                     i(&a, "sequence"),
                     json!({
+                        "song_id": rel_id(row, "song").unwrap_or_default(),
+                        "arrangement_id": rel_id(row, "arrangement").unwrap_or_default(),
                         "id": id_of(row),
                         "title": text(&a["title"]),
                         "key": key_name,
@@ -626,24 +628,44 @@ impl Client {
         out.sort_by_key(|x| x.0);
         let mut out: Vec<Value> = out.into_iter().map(|x| x.1).collect();
         for song in out.iter_mut().take(MAX_LYRIC_SHEETS) {
-            let item = text(&song["id"]);
+            // Planning Center renders its lyric sheet among the arrangement's files; one a person uploaded may be on the plan item instead.
+            let mut paths = Vec::new();
+            if let (Ok(s), Ok(a)) = (pid(&text(&song["song_id"])), pid(&text(&song["arrangement_id"]))) {
+                paths.push(format!("/services/v2/songs/{s}/arrangements/{a}/attachments"));
+            }
+            if let Ok(item) = pid(&text(&song["id"])) {
+                paths.push(format!("/services/v2/service_types/{st}/plans/{plan_id}/items/{item}/attachments"));
+            }
             // Without a sheet the arrangement's typed lyrics are used, so a failure here is not one of the whole list.
-            if let Some(pdf) = self.lyric_sheet(&format!("/services/v2/service_types/{st}/plans/{plan_id}/items/{}/attachments", pid(&item)?)).await {
-                song["pdf"] = json!(base64::engine::general_purpose::STANDARD.encode(pdf));
+            for path in paths {
+                if let Some(pdf) = self.lyric_sheet(&path).await {
+                    song["pdf"] = json!(base64::engine::general_purpose::STANDARD.encode(pdf));
+                    break;
+                }
             }
         }
         Ok(Value::Array(out))
     }
 
-    /// The bytes of the lyric sheet attached to a plan item: a PDF with "lyric" in its name (a chord chart is not one).
+    /// The bytes of the lyric sheet in one attachment list: Planning Center's own render (`AttachmentChart::Lyric`), else a PDF with "lyric"
+    /// in its name. A chord chart is neither.
     async fn lyric_sheet(&self, path: &str) -> Option<Vec<u8>> {
         let rows = self.attachments(path).await.ok()?;
-        let sheet = rows.as_array()?.iter().find(|r| {
-            let name = format!("{} {}", text(&r["name"]), text(&r["filename"])).to_lowercase();
-            name.contains("lyric") && (text(&r["content_type"]) == "application/pdf" || text(&r["filename"]).to_lowercase().ends_with(".pdf"))
+        let rows = rows.as_array()?;
+        let rendered = rows.iter().find(|r| r["pco_type"] == "AttachmentChart::Lyric");
+        let sheet = rendered.or_else(|| {
+            rows.iter().find(|r| {
+                let name = format!("{} {}", text(&r["name"]), text(&r["filename"])).to_lowercase();
+                name.contains("lyric") && (text(&r["content_type"]) == "application/pdf" || text(&r["filename"]).to_lowercase().ends_with(".pdf"))
+            })
         })?;
+        // A rendered chart's id is a word and a number (`lyric_chart-123`), so it is checked for what may go into a path.
+        let id = text(&sheet["id"]);
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return None;
+        }
         // `open` answers with the address to fetch; an attachment that already carries one does not need it.
-        let opened = self.post(&format!("{path}/{}/open", pid(&text(&sheet["id"])).ok()?), &[]).await.ok();
+        let opened = self.post(&format!("{path}/{id}/open"), &[]).await.ok();
         let url = opened.map(|d| text(&d["data"]["attributes"]["attachment_url"])).filter(|u| !u.is_empty()).unwrap_or_else(|| text(&sheet["url"]));
         let mut chunks = self.stream_file(&url, MAX_LYRIC_BYTES).await.ok()?;
         let mut bytes = Vec::new();
@@ -669,6 +691,7 @@ impl Client {
                     "size": i(&a, "file_size"),
                     "url": text(&a["url"]),
                     "linked": truthy(&a["linked_url"]),
+                    "pco_type": text(&a["pco_type"]),
                     "updated_at": text(&a["updated_at"]),
                 }));
             }

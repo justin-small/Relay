@@ -75,12 +75,13 @@ fn answer(method: &str, path: &str, body: &Value) -> String {
         json!({"data": [{"type": "EpisodeTime", "id": "100", "attributes": {"video_url": "https://www.youtube.com/watch?v=old"}},
                         {"type": "EpisodeTime", "id": "101", "attributes": {"video_url": "https://www.youtube.com/watch?v=new"}}]})
     } else if path.starts_with("/services/v2/service_types/1/plans/2/items?") {
-        json!({"data": [{"id": "5", "type": "Item", "attributes": {"item_type": "song", "title": "New Song", "sequence": 1}}]})
-    } else if path.starts_with("/services/v2/service_types/1/plans/2/items/5/attachments?") {
+        json!({"data": [{"id": "5", "type": "Item", "attributes": {"item_type": "song", "title": "New Song", "sequence": 1},
+                         "relationships": {"song": {"data": {"type": "Song", "id": "30"}}, "arrangement": {"data": {"type": "Arrangement", "id": "40"}}}}]})
+    } else if path.starts_with("/services/v2/songs/30/arrangements/40/attachments?") {
         json!({"data": [
             {"id": "8", "attributes": {"filename": "New Song Chord Chart.pdf", "content_type": "application/pdf"}},
-            {"id": "9", "attributes": {"filename": "New Song - lyrics.pdf", "content_type": "application/pdf"}}]})
-    } else if path.ends_with("/attachments/9/open") {
+            {"id": "lyric_chart-40", "attributes": {"pco_type": "AttachmentChart::Lyric"}}]})
+    } else if path.ends_with("/attachments/lyric_chart-40/open") {
         json!({"data": {"type": "AttachmentActivity", "attributes": {"attachment_url": "AT/sheet.pdf"}}})
     } else {
         json!({"data": []})
@@ -194,5 +195,5 @@ async fn a_plan_song_comes_with_its_lyric_sheet_and_not_its_chord_chart() {
     assert_eq!(got[0]["title"], "New Song");
     assert_eq!(got[0]["pdf"], "eyJkYXRhIjpbXX0=", "the bytes at the address `open` answered with");
     let asked: Vec<(String, String)> = seen.lock().unwrap().iter().map(|r| (r.0.clone(), r.1.clone())).collect();
-    assert!(asked.iter().any(|(m, p)| m == "POST" && p.ends_with("/items/5/attachments/9/open")), "{asked:?}");
+    assert!(asked.iter().any(|(m, p)| m == "POST" && p.ends_with("/arrangements/40/attachments/lyric_chart-40/open")), "{asked:?}");
 }
