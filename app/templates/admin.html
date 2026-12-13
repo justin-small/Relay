@@ -57,6 +57,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       ["credentials", "Credentials"] if 'credentials.manage' in perms else none,
       ["aimodels", "AI models"] if 'settings.manage' in perms else none,
       ["network", "Network"] if 'network.view' in perms else none,
+      ["racks", "Racks"] if 'network.view' in perms else none,
       ["connections", "Connections"] if 'connections.view' in perms else none,
       ["appearance", "Appearance & tuning"] if 'settings.manage' in perms else none,
       ["helpers", "Helpers"] if 'helpers.view' in perms else none,
@@ -858,6 +859,33 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
   </div>
 {% endif %}
 {% if 'network.view' in perms %}
+  <div class="page" id="page-racks" data-page="racks" hidden>
+    <h2 class="title">Racks</h2>
+    <p class="sub">Draw each rack to scale, fill it and record the cables. The same gear and cables show on <a href="#network">Network</a>.</p>
+    {{ viewonly('network.manage') }}
+    <div class="ctl">
+      <select id="rkRack" aria-label="Rack"></select>
+      <div class="seg" id="rkFace" role="group" aria-label="Side"><button type="button" class="on" data-v="front">Front</button><button type="button" data-v="back">Back (power)</button></div>
+      <button type="button" id="rkIn" aria-label="Zoom in">+</button><button type="button" id="rkOut" aria-label="Zoom out">−</button><button type="button" id="rkFit">Fit</button>
+      {% if 'network.manage' in perms %}<button type="button" id="rkUndo" disabled>Undo</button><button type="button" id="rkRedo" disabled>Redo</button>
+      <button type="button" id="rkCabling" aria-pressed="false">Cabling mode</button><button type="button" id="rkEdit">Edit rack</button><button type="button" class="danger" id="rkDelete">Delete rack</button><button type="button" class="primary" id="rkNew">New rack</button>{% endif %}
+    </div>
+    <section id="rkForm" hidden></section>
+    <div class="err" id="rkErr" hidden></div>
+    <div class="rk-app">
+      <section class="rk-lib">
+        <h3>Devices</h3>
+        <p class="note">Drag one to a unit, or click it and then the unit.</p>
+        <input type="search" id="rkFind" placeholder="Search" aria-label="Search devices">
+        <div id="rkLib"></div>
+        <h4>Gear not placed</h4>
+        <div id="rkLoose"></div>
+      </section>
+      <section class="rk-stage"><div id="rkFrame"></div><p class="note" id="rkStat" aria-live="polite"></p></section>
+      <section class="rk-side" id="rkSide"></section>
+    </div>
+  </div>
+
   {# The Network page (the closets redesign, docs/mockups/network/b-closet.html): every switch drawn where it hangs,
      the map, every device with the name Relay shows and a note, this computer's ports and traffic, and the sources
      and closets. Modules add tabs after core's (AdminPage.tab_of). network_map.js draws the first three and the
@@ -871,8 +899,63 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <button type="button" role="tab" data-tab="ports" aria-selected="false">Ports and notes</button>
       <button type="button" role="tab" data-tab="computer" aria-selected="false">This computer</button>
       <button type="button" role="tab" data-tab="find" aria-selected="false">Find and add</button>
+      <button type="button" role="tab" data-tab="print" aria-selected="false">Print and labels</button>
+      <button type="button" role="tab" data-tab="watch" aria-selected="false">Alerts and snapshots</button>
+      <button type="button" role="tab" data-tab="checks" aria-selected="false">Pre-service check</button>
       {% for t in module_tabs.get('network', []) %}<button type="button" role="tab" data-tab="{{ t.id }}" aria-selected="false">{{ t.title }}</button>
       {% endfor %}
+    </div>
+
+    <div class="nmpane" data-pane="print" role="tabpanel">
+      <section>
+        <h3>Cable list, patch sheet and labels</h3>
+        <p class="note">Taken from the cables and ports Relay keeps. Each cable has an ID that never changes. <span id="nkDocSum" aria-live="polite"></span></p>
+        <div class="ctl"><button type="button" id="nkPrintCables">Print cable list</button><a href="/api/admin/network/docs/cables.csv" download>Cable list CSV</a></div>
+        <div class="ctl"><select id="nkDevice" aria-label="Which devices"></select><button type="button" id="nkPrintPatch">Print patch sheet</button><a href="/api/admin/network/docs/patch.csv" download>Patch sheet CSV</a></div>
+        <div class="ctl"><select id="nkLabel" aria-label="Label sheet"><option value="a5160">Avery 5160 (Letter, 30 to a sheet)</option><option value="l7160">Avery L7160 (A4, 21 to a sheet)</option></select><button type="button" id="nkPrintLabels">Print labels</button><a href="/api/admin/network/docs/labels.csv" download>Labels CSV</a></div>
+        <p class="note">Print labels at actual size (100%), with no page margins added by the browser.</p>
+        <div class="err" id="nkDocErr" hidden></div>
+      </section>
+      <div id="nkPrint"></div>
+    </div>
+
+    <div class="nmpane" data-pane="watch" role="tabpanel">
+      <section>
+        <h3>Alerts</h3>
+        <p class="note">Problems the map finds, raised as an alert button you name, whether or not this page is open. All are off until you tick one. Make the button under <a href="#alerts">Alerts</a>.</p>
+        <div id="nkKinds"></div>
+        <div class="field"><label for="nkAfter">Alert after a problem has lasted (seconds)</label><input type="number" id="nkAfter" min="10" max="3600"></div>
+        <div class="field"><label for="nkButton">Alert button</label><select id="nkButton"></select></div>
+        <div class="field"><label for="nkDevices">Only these devices (IDs, one to a line; empty for all)</label><textarea id="nkDevices" rows="3"></textarea></div>
+        {% if 'network.manage' in perms %}<div class="ctl"><button type="button" class="primary" id="nkAlertSave">Save</button></div>{% endif %}
+        <div class="tablescroll"><table class="dt"><thead><tr><th>Problem</th><th>Detail</th><th></th></tr></thead><tbody id="nkOpen"></tbody></table></div>
+        <div class="err" id="nkAlertErr" hidden></div>
+      </section>
+      <section>
+        <h3>Known-good snapshots</h3>
+        <p class="note">Save the network and settings when everything works, then see what moved. The newest 20 are kept.</p>
+        {% if 'network.manage' in perms %}<div class="ctl"><input type="text" id="nkSnapName" maxlength="60" placeholder="Sunday 9am" aria-label="Snapshot name"><button type="button" class="primary" id="nkSnapSave">Save snapshot</button></div>{% endif %}
+        <div class="tablescroll"><table class="dt"><thead><tr><th>Name</th><th>Saved</th><th></th></tr></thead><tbody id="nkSnaps"></tbody></table></div>
+        <div id="nkDiff"></div>
+        <label class="check"><input type="checkbox" id="nkClients"{% if 'network.manage' not in perms %} disabled{% endif %}> Ignore phones and laptops</label>
+        <div class="field"><label for="nkIgnore">Also ignore these devices (IDs, one to a line)</label><textarea id="nkIgnore" rows="2"></textarea></div>
+        {% if 'network.manage' in perms %}<div class="ctl"><button type="button" id="nkIgnoreSave">Save what is ignored</button></div>{% endif %}
+        <div class="err" id="nkSnapErr" hidden></div>
+      </section>
+    </div>
+
+    <div class="nmpane" data-pane="checks" role="tabpanel">
+      <section>
+        <h3>Routes against their expected presets</h3>
+        <p class="note">Choose the preset each kind of route should match. Checking changes nothing.</p>
+        <div class="ctl"><button type="button" id="nkRun">Check now</button><span class="muted" id="nkChecked" aria-live="polite"></span></div>
+        <div id="nkRoutes"></div>
+        <div class="err" id="nkCheckErr" hidden></div>
+      </section>
+      <section>
+        <h3>Modules that are on</h3>
+        <div id="nkModules"></div>
+      </section>
     </div>
 
     <div class="nmpane on" data-pane="racks" role="tabpanel">
@@ -1299,6 +1382,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 <script src="{{ static('network_map.js') }}"></script>
 <script src="{{ static('network_channels.js') }}"></script>
 <script src="{{ static('signal_trace.js') }}"></script>
+<script src="{{ static('netops.js') }}"></script>
+<script src="{{ static('racks.js') }}"></script>
 <script src="{{ static('audiobus.js') }}"></script>
 <script src="{{ static('aimodels.js') }}"></script>
 <script src="{{ static('overlay-builder.js') }}"></script>

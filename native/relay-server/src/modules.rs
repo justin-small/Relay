@@ -22,6 +22,8 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(relay_module_blackmagic::Blackmagic::new()),
         Arc::new(relay_module_lighting::Lighting::new()),
         Arc::new(relay_module_unifi::UniFi::new()),
+        Arc::new(relay_module_ups::Ups::new()),
+        Arc::new(relay_module_network_discovery::NetworkDiscovery::new()),
         Arc::new(relay_module_youtube::YouTube::new()),
         Arc::new(relay_module_parent_paging::ParentPaging::new()),
         Arc::new(relay_module_audio_mixers::AudioMixers::new()),

@@ -32,7 +32,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{DeviceList, GearFeed, InputLabels, NoSoundSteps, DANTE_ROUTING, GEAR_DANTE, INPUT_LABELS, NOSOUND_DANTE};
+use relay_core::caps::{DeviceList, GearFeed, InputLabels, NetCovers, NoSoundSteps, Preflight, DANTE_ROUTING, GEAR_DANTE, INPUT_LABELS, NETWATCH_COVERS_PREFIX, NOSOUND_DANTE, PREFLIGHT_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -254,6 +254,17 @@ impl Module for Dante {
     }
 }
 
+/// A preset comparison as the pre-service check lists it: a channel Relay cannot read or find is unknown, not different.
+fn preflight_rows(compared: &Value) -> Vec<Value> {
+    let rows = |key: &str, state: &'static str| {
+        compared[key].as_array().into_iter().flatten().map(move |e| {
+            let name = format!("{} receive channel {}", e["device"].as_str().unwrap_or(""), e["channel"]);
+            json!({"name": name, "expected": e["to"], "actual": e["from"], "state": state})
+        })
+    };
+    rows("changes", "differs").chain(rows("locked", "differs")).chain(rows("missing", "unknown")).collect()
+}
+
 impl Dante {
     /// What the module offers the rest of Relay while it is on: the gear for the network map, the input picker's labels, the devices read-only for the
     /// signal map, and the Dante steps of the "No sound?" walk.
@@ -266,5 +277,23 @@ impl Dante {
         host.provide(MANIFEST.id, DANTE_ROUTING, Arc::new(DeviceList(Box::new(move || list.devices_copy()))));
         let walk = Arc::clone(s);
         host.provide(MANIFEST.id, NOSOUND_DANTE, Arc::new(NoSoundSteps { order: 10, steps: Box::new(move |audio: &Value| walk::steps(audio, &walk.devices_copy(), &walk.local_addresses())) }));
+        // The monitor's stage alert already covers Dante devices, and the presets join the pre-service check.
+        host.provide(MANIFEST.id, &format!("{NETWATCH_COVERS_PREFIX}{}", MANIFEST.id), Arc::new(NetCovers(&["dante"])));
+        let (list, check) = (Arc::clone(s), Arc::clone(s));
+        host.provide(
+            MANIFEST.id,
+            &format!("{PREFLIGHT_PREFIX}{}", MANIFEST.id),
+            Arc::new(Preflight {
+                label: "Dante subscriptions",
+                presets: Box::new(move || {
+                    let s = Arc::clone(&list);
+                    Box::pin(async move { s.routing.presets(&s).await.into_iter().map(|p| json!({"id": p["id"], "name": p["name"]})).collect() })
+                }),
+                check: Box::new(move |id| {
+                    let s = Arc::clone(&check);
+                    Box::pin(async move { s.routing.compare(&s, id).await.map_or_default(|c| preflight_rows(&c)) })
+                }),
+            }),
+        );
     }
 }

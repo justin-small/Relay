@@ -49,7 +49,7 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 | **Plan & Slides** | ProPresenter (slides, lyrics, timers, slide-tag triggers, looks & songs), Planning Center Services LIVE & Check-Ins (parent paging) |
 | **Sound & Comms** | 32-lane 48 kHz audio bus (`cpal`), Mixing consoles (Audio Mixers), Dante, Wireless mics (Shure), REAPER, Open Sound Meter, ProdMesh RTA, Intercom (local & remote), Talkback (live crew captions, voice matching & keyword alerts) |
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
-| **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), Remote viewer access |
+| **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Network discovery](#network-discovery), Remote viewer access |
 
 *Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management, Q-SYS, and chat-driven Command Center.
 
@@ -84,6 +84,28 @@ cameras are watched at once.
   reach it, and turning it off ends it at once. The port opens when Relay starts, so restart after switching Cameras on.
 - **Signage:** a screen can show a camera that has a share link (the **Camera** source). The admin preview over HTTPS
   does not draw it; the screen itself does.
+
+### UPS monitoring
+
+Switch **UPS monitoring** on, then add each UPS by its address on the **UPS** page. Relay asks it over **SNMP v2c**
+(UPS-MIB, or APC PowerNet) for its power source, battery, run time and load, records what changes, and flashes the
+alert button you name (default "Power") while one is on battery, low or not answering. It only reads: nothing is shut
+down or switched. Turn SNMP v2c on in the UPS's network card and use a read-only community string. SNMP v3 is not
+supported.
+
+### Network discovery
+
+Switch **Network discovery** on and give it private address ranges (no wider than /22, at most 1,024 addresses) on the
+**Discovery** page. Relay asks every address over SNMP v2c, reads hardware addresses and LLDP neighbours from those that
+answer, and adds them to the Network map with when each was last seen. It searches nothing until a range is set.
+
+### Racks and the network's paperwork
+
+- **Racks** (under System): lay gear out in each rack to scale, front and back, and cable port to port.
+- **Network → Print and labels:** patch sheet, cable list and cable labels, on screen, as CSV or on label sheets.
+- **Network → Alerts and snapshots:** choose which problems flash an alert button; save a known-good snapshot and see
+  what differs from it.
+- **Network → Pre-service check:** pick the expected route preset for each kind of route and see what differs.
 
 ---
 

@@ -19,6 +19,7 @@ pub mod launch;
 pub mod modules;
 pub mod upgrade;
 pub mod connections_routes;
+pub mod netops_routes;
 pub mod network_routes;
 pub mod captions;
 pub mod gate;

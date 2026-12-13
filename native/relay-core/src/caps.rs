@@ -775,6 +775,27 @@ pub const GEAR_DANTE: &str = "gear.dante";
 
 pub struct GearFeed(pub Box<dyn Fn() -> Option<Value> + Send + Sync>);
 
+/// `Arc<Preflight>` provided as `preflight.<module id>`: a module's own presets on the pre-service check. `check` compares a
+/// preset with the gear and changes nothing; each row is `{"name", "expected", "actual", "state": "differs" | "unknown"}`,
+/// and an empty list is all as expected.
+pub const PREFLIGHT_PREFIX: &str = "preflight.";
+
+pub type PreflightPresets = dyn Fn() -> BoxFuture<'static, Vec<Value>> + Send + Sync;
+pub type PreflightCheck = dyn Fn(i64) -> BoxFuture<'static, Vec<Value>> + Send + Sync;
+
+pub struct Preflight {
+    pub label: &'static str,
+    /// `[{"id", "name"}]`.
+    pub presets: Box<PreflightPresets>,
+    pub check: Box<PreflightCheck>,
+}
+
+/// `Arc<NetCovers>` provided as `netwatch.covers.<module id>`: flags of network-map devices (`"dante"`) the module already
+/// alerts for, so core does not alert for them a second time.
+pub const NETWATCH_COVERS_PREFIX: &str = "netwatch.covers.";
+
+pub struct NetCovers(pub &'static [&'static str]);
+
 /// `Arc<InputLabels>` provided as `audio.input_labels`: given the audio input devices (`[{"index", "name", ...}]`), `{"<index>": {"kind", "feeds"}}`
 /// for the ones that are Dante sound cards.
 pub const INPUT_LABELS: &str = "audio.input_labels";

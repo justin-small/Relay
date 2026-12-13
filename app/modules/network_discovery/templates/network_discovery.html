@@ -1,0 +1,24 @@
+{# The network discovery page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Discovery <span class="sumstate" id="ndSum"></span></h2>
+    <p class="sub">Ask every address in these ranges over SNMP (v2c) and LLDP, and add what answers to the Network map.
+      Relay only reads, searches private addresses only, and does nothing until you give it a range.</p>
+
+    <section>
+      <h3>What is searched</h3>
+      <div class="field"><label for="ndRanges">Ranges, one per line (10.0.1.0/24 or a single address)</label>
+        <textarea id="ndRanges" rows="4" spellcheck="false"></textarea></div>
+      <div class="row">
+        <div class="field"><label for="ndCommunity">Community string</label>
+          <input id="ndCommunity" type="password" autocomplete="new-password" maxlength="64"></div>
+        <div class="field"><label for="ndEvery">Search every (minutes)</label><input id="ndEvery" type="number" min="5" max="1440"></div>
+      </div>
+      <div class="ctl"><button type="button" class="primary" id="ndSave">Save and search</button>
+        <button type="button" id="ndSearch">Search now</button></div>
+      <div class="note err" id="ndErr" hidden></div>
+    </section>
+
+    <section>
+      <h3>What answered</h3>
+      <div id="ndFound"></div>
+      <div class="ctl"><button type="button" id="ndForget">Forget these</button></div>
+    </section>

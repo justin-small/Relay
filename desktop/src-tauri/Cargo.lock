@@ -6714,6 +6714,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-network_discovery"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-obs"
 version = "0.1.0"
 dependencies = [
@@ -6952,6 +6963,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-ups"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-wireless_mics"
 version = "0.1.0"
 dependencies = [
@@ -7022,6 +7044,7 @@ dependencies = [
  "relay-module-intercom_remote",
  "relay-module-lighting",
  "relay-module-ndi",
+ "relay-module-network_discovery",
  "relay-module-obs",
  "relay-module-open_sound_meter",
  "relay-module-parent_paging",
@@ -7036,6 +7059,7 @@ dependencies = [
  "relay-module-talkback",
  "relay-module-tally_arbiter",
  "relay-module-unifi",
+ "relay-module-ups",
  "relay-module-wireless_mics",
  "relay-module-youtube",
  "relay-show",

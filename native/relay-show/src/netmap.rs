@@ -374,12 +374,12 @@ pub fn issues(devices: &[Value], sources: &[Value]) -> Vec<Value> {
             let Some(warn) = p["warn"].as_str().filter(|w| !w.is_empty()) else { continue };
             let who = by_mac.get(p["client_mac"].as_str().unwrap_or("")).copied();
             let named = who.map(&name).or_else(|| p["client"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).unwrap_or_else(|| format!("Port {}", p["port"]));
-            out.push(json!({"level": "warn", "title": format!("{named}: {} port {}", name(g), p["port"]), "detail": warn,
+            out.push(json!({"level": "warn", "kind": "port", "title": format!("{named}: {} port {}", name(g), p["port"]), "detail": warn,
                 "device": who.map_or(&g["id"], |w| &w["id"]), "port": p["port"], "switch": g["id"]}));
         }
         if let (Some(budget), Some(used)) = (g["poe_budget_w"].as_f64(), g["poe_w"].as_f64()) {
             if budget != 0.0 && used != 0.0 && used >= POE_NEAR * budget {
-                out.push(json!({"level": "warn", "title": format!("{} is near its PoE limit", name(g)),
+                out.push(json!({"level": "warn", "kind": "poe", "title": format!("{} is near its PoE limit", name(g)),
                     "detail": format!("{} of {} W in use. Another powered device on it may not start.", number(used), number(budget)),
                     "device": g["id"], "port": null, "switch": g["id"]}));
             }
@@ -389,16 +389,16 @@ pub fn issues(devices: &[Value], sources: &[Value]) -> Vec<Value> {
         let seen = strings(&d["seen_by"]);
         let stale = strings(&d["stale_by"]);
         if (d["ndi"] == json!(true) || d["dante"] == json!(true)) && !seen.is_empty() && seen.iter().all(|s| stale.contains(s)) {
-            out.push(json!({"level": "err", "title": format!("{} is not answering", name(d)),
+            out.push(json!({"level": "err", "kind": "offline", "title": format!("{} is not answering", name(d)),
                 "detail": "Every source that saw it is showing an older read.", "device": d["id"], "port": null, "switch": d["parent"]}));
         }
         for n in d["notes"].as_array().into_iter().flatten() {
-            out.push(json!({"level": "info", "title": name(d), "detail": n, "device": d["id"], "port": null, "switch": d["parent"]}));
+            out.push(json!({"level": "info", "kind": "note", "title": name(d),"detail": n, "device": d["id"], "port": null, "switch": d["parent"]}));
         }
     }
     for src in sources {
         if src["on"] == json!(true) && src["error"].as_str().is_some_and(|e| !e.is_empty()) {
-            out.push(json!({"level": "err", "title": format!("{} is not answering", src["label"].as_str().unwrap_or("")),
+            out.push(json!({"level": "err", "kind": "source", "title": format!("{} is not answering", src["label"].as_str().unwrap_or("")),
                 "detail": src["error"], "device": "", "port": null, "switch": ""}));
         }
     }

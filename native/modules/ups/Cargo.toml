@@ -1,0 +1,24 @@
+[package]
+name = "relay-module-ups"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "UPS monitoring (#710): reads each UPS over SNMP (UPS-MIB and APC PowerNet), shows its battery and load, and raises an alert when the mains go. Read only."
+
+[lib]
+name = "relay_module_ups"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+
+[lints]
+workspace = true
