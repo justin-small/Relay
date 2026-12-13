@@ -1,0 +1,50 @@
+{# The Song key out admin page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Song key out <span class="sumstate" id="skSum"></span></h2>
+    <p class="sub">When a song goes live, send its key to the front-of-house rig. The key is the one on the Planning
+      Center plan; ProPresenter can say which song is up before LIVE moves.</p>
+
+    <section>
+      <h3>Last sent</h3>
+      <div class="note" id="skLast"></div>
+      <div class="row">
+        <div class="field"><label for="skKey">Key (empty sends the last one again)</label><input id="skKey" maxlength="12" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="ctl"><button type="button" id="skSend">Send key</button></div>
+    </section>
+
+    <section>
+      <h3>When to send</h3>
+      <div class="row">
+        <label><input type="checkbox" id="skPc"> When a song goes LIVE in Planning Center</label>
+        <label><input type="checkbox" id="skPro"> When ProPresenter puts the song up</label>
+      </div>
+      <div class="row">
+        <div class="field"><label for="skType">Only this service type (empty for all)</label><input id="skType" maxlength="128"></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>OSC</h3>
+      <p class="note">Sends <code>/key</code> (name and number) and <code>/key/pc</code> (number, C = 0).</p>
+      <div class="row">
+        <div class="field"><label for="skOscHost">Host (empty for none)</label><input id="skOscHost" autocomplete="off" spellcheck="false" maxlength="128"></div>
+        <div class="field"><label for="skOscPort">Port</label><input id="skOscPort" type="number" min="1" max="65535"></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>MIDI</h3>
+      <p class="note">Sends Program Change 0 to 11 (C = 0), and the same value on a Control Change if you set one.</p>
+      <div class="row">
+        <div class="field"><label for="skMidi">Port on this computer</label><select id="skMidi"></select></div>
+        <div class="field"><label for="skRtpHost">rtpMIDI host (empty for none)</label><input id="skRtpHost" autocomplete="off" spellcheck="false" maxlength="128"></div>
+        <div class="field"><label for="skRtpPort">rtpMIDI port</label><input id="skRtpPort" type="number" min="1" max="65534"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="skChannel">Channel</label><input id="skChannel" type="number" min="1" max="16"></div>
+        <div class="field"><label for="skCc">Control Change number (empty for none)</label><input id="skCc" type="number" min="0" max="119"></div>
+      </div>
+      <div class="ctl"><button type="button" class="primary" id="skSave">Save</button></div>
+      <div class="note" id="skLink"></div>
+    </section>
+    <div class="note err" id="skErr" hidden></div>

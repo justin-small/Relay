@@ -13,6 +13,7 @@ use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::machine::Machine;
+use crate::projects;
 use crate::service::{action_number, Service};
 use crate::settings::{clean_marker, clean_settings, new_id, MAX_MACHINES};
 use crate::web::{error, object};
@@ -20,6 +21,8 @@ use crate::KEY;
 
 #[derive(Clone)]
 pub struct Ctx {
+    /// Why the last automatic run could not make projects, `""` when it could.
+    pub projects_error: std::sync::Arc<std::sync::Mutex<String>>,
     pub host: Host,
     pub service: Arc<Service>,
 }
@@ -83,7 +86,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if ports.iter().enumerate().any(|(i, p)| ports[..i].contains(p)) {
         return error(400, "Give each REAPER computer its own listen port.");
     }
-    let new = clean_settings(&json!({"machines": machines}));
+    let new = clean_settings(&json!({"machines": machines, "projects": c.service.settings()["projects"]}));
     if c.host.replace_settings(KEY, &new).is_err() {
         return error(500, "The settings could not be saved.");
     }
@@ -227,6 +230,81 @@ async fn admin_track(State(c): State<Ctx>, req: Request) -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
+fn project_settings(c: &Ctx) -> Value {
+    projects::clean(&c.service.settings()["projects"])
+}
+
+fn days(c: &Ctx) -> i64 {
+    project_settings(c)["days"].as_i64().unwrap_or(1)
+}
+
+/// The coming services and which of them have a project.
+async fn projects_page(c: &Ctx) -> Response {
+    let mut out = project_settings(c);
+    let made = projects::made(&c.host).await;
+    out["helper"] = json!(projects::helper(&c.host));
+    out["services"] = projects::coming(&c.host, days(c))
+        .iter()
+        .map(|s| json!({"start": s.start, "name": s.name, "schedule": s.schedule, "created": made.as_ref().is_ok_and(|m| m.contains(&s.name))}))
+        .collect();
+    let auto = c.projects_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    out["error"] = json!(made.err().unwrap_or(auto));
+    Json(out).into_response()
+}
+
+async fn admin_projects(State(c): State<Ctx>) -> Response {
+    projects_page(&c).await
+}
+
+async fn admin_projects_settings(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let mut new = c.service.settings();
+    new["projects"] = projects::clean(&payload);
+    if c.host.replace_settings(KEY, &new).is_err() {
+        return error(500, "The settings could not be saved.");
+    }
+    c.host.note(&parts, "reaper.projects", "Changed how REAPER project folders are made", "", None).await;
+    projects_page(&c).await
+}
+
+async fn admin_project_create(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(start) = payload["start"].as_i64() else { return error(400, projects::NO_SERVICE) };
+    match projects::create(&c.host, days(&c), start, payload["replace"] == true).await {
+        Ok(out) => {
+            if out["created"] == true {
+                c.host.note(&parts, "reaper.project_create", "Made a REAPER project", out["name"].as_str().unwrap_or(""), None).await;
+            }
+            Json(out).into_response()
+        }
+        Err(e) => error(502, &e),
+    }
+}
+
+async fn admin_project_open(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(start) = payload["start"].as_i64() else { return error(400, projects::NO_SERVICE) };
+    match projects::open(&c.host, days(&c), start).await {
+        Ok(name) => {
+            c.host.note(&parts, "reaper.project_open", "Opened a REAPER project", &name, None).await;
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => error(502, &e),
+    }
+}
+
 pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "reaper.view", r);
@@ -242,5 +320,9 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/marker"), control(post(admin_marker)))
         .route(&format!("{base}/action"), control(post(admin_action)))
         .route(&format!("{base}/track"), control(post(admin_track)))
+        .route(&format!("{base}/projects"), view(get(admin_projects)))
+        .route(&format!("{base}/projects/settings"), manage(put(admin_projects_settings)))
+        .route(&format!("{base}/projects/create"), control(post(admin_project_create)))
+        .route(&format!("{base}/projects/open"), control(post(admin_project_open)))
         .with_state(c)
 }

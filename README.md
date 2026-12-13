@@ -107,6 +107,25 @@ answer, and adds them to the Network map with when each was last seen. It search
   what differs from it.
 - **Network → Pre-service check:** pick the expected route preset for each kind of route and see what differs.
 
+### Sound log and alerts
+
+On the Audio input page, Relay can save each sound meter's level once a second for every service, with the Planning
+Center item that was live. The page shows each service's A and C averages (averaged as energy), peaks and time over your
+marks, the same by plan item, recent services side by side, and CSV downloads. It can flash an alert button when a
+calibrated room meter stays over its limit, or the stream mix is too quiet or clips. Rehearsals are left out.
+
+### Song key out
+
+Switch on **Song key out** to send the live song's key to the front-of-house rig, for a tuner or effects preset. The key
+comes from the Planning Center plan and is sent once when a song goes live (or ProPresenter shows it), as OSC
+(`/key <name> <pitch class>` and `/key/pc <pitch class>`), as a MIDI program change on a port of the Relay computer, or
+over network MIDI (rtpMIDI). A key that cannot be read as one key, such as `G/B`, sends nothing.
+
+### REAPER service projects
+
+With the Relay Helper on a REAPER computer, Relay can make a project folder and `.RPP` file for each coming service and
+open it. An existing project is never overwritten without asking. Setup is in [docs/helper.md](docs/helper.md).
+
 ---
 
 ## Live Captions & Translation

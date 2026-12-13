@@ -988,6 +988,54 @@ fn the_no_sound_walk_stops_at_the_first_fault_upstream() {
 }
 
 #[tokio::test]
+async fn the_sound_log_and_its_alerts_are_set_read_and_downloaded() {
+    let s = site_with("levels", config(false), vec![], false).await;
+    let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));
+    let channels = relay_audio::Channels::new(s.auth.pool().clone());
+    let routing = relay_audio::Routing::new(std::sync::Arc::clone(&channels), s.auth.pool().clone());
+    let bus = relay_audio::AudioBus::new(relay_audio::Backing::fake(), Arc::<relay_server::audio::ConfigStore>::clone(&store), channels, routing);
+    let mix = relay_server::system_routes::recorder(&s.api, &bus, &s.dir);
+    let metering = relay_audio::metering::Metering::new(Arc::clone(&bus), store);
+    let routes = relay_server::levels_routes::routes(relay_server::levels_routes::start(&s.api, &metering, &mix, &s.dir));
+    let folder = s.dir.join("spllog");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("20261201-100000.jsonl"),
+        "{\"started\":5,\"label\":\"Captions session\"}\n{\"t\":10,\"it\":\"Welcome\",\"m\":{\"m1\":[80.0,86.0,1]}}\n{\"t\":11,\"it\":\"\",\"m\":{\"m1\":[90.0,96.0,1]},\"r\":1}\n",
+    )
+    .unwrap();
+    let viewer = s.cookie("view1", "viewer").await;
+    let admin = s.cookie("pat", "admin").await;
+    let call = |method: Method, uri: &str, cookie: String, body: Option<Value>| {
+        let routes = routes.clone();
+        let mut req = Request::builder().method(method).uri(uri).header("cookie", cookie).header("content-type", "application/json").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+        req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+        async move {
+            let (parts, body) = routes.oneshot(req).await.unwrap().into_parts();
+            (parts.status, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        }
+    };
+    let json_of = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(call(Method::GET, "/api/admin/levels", String::new(), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(Method::POST, "/api/admin/levels", viewer.clone(), Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+    let (status, text) = call(Method::POST, "/api/admin/levels", admin.clone(), Some(json!({"log": true, "after_s": 9999}))).await;
+    assert_eq!((status, json_of(&text)["config"]["after_s"].clone()), (StatusCode::OK, json!(600)), "{text}");
+    assert_eq!(s.audited("audio.levels").await.len(), 1);
+    let (status, text) = call(Method::GET, "/api/admin/levels", viewer.clone(), None).await;
+    let page = json_of(&text);
+    assert_eq!((status, page["config"]["log"].clone(), page["sessions"][0]["meters"][0]["seconds"].clone()), (StatusCode::OK, json!(true), json!(1)), "{page}");
+
+    let (_, text) = call(Method::GET, "/api/admin/levels/sessions/20261201-100000", viewer.clone(), None).await;
+    let one = json_of(&text);
+    assert_eq!((one["rehearsal_seconds"].clone(), one["report"]["items"][0]["item"].clone()), (json!(1), json!("Welcome")), "{one}");
+    let (status, text) = call(Method::GET, "/api/admin/levels/sessions/20261201-100000/csv?by=item&rehearsal=1", viewer.clone(), None).await;
+    assert_eq!((status, text.lines().count()), (StatusCode::OK, 3), "{text}");
+    for uri in ["/api/admin/levels/sessions/nope", "/api/admin/levels/sessions/..%2Fconfig/csv"] {
+        assert_eq!(call(Method::GET, uri, viewer.clone(), None).await.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn the_stream_mix_report_is_set_read_and_downloaded() {
     let s = site_with("mixreport", config(false), vec![], false).await;
     let store = Arc::new(relay_server::audio::ConfigStore(Arc::new(relay_config::Settings::new(&s.dir.join("config.json")))));

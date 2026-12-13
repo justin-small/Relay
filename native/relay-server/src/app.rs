@@ -386,7 +386,10 @@ impl App {
                             )))),
                         );
                         routes = routes.merge(crate::viewer::routes(crate::viewer::Viewer { api: Arc::clone(&api), alerts: show_api.clone(), admin_port: Arc::clone(&panel_port) }));
-                        routes = routes.merge(crate::system_routes::routes(crate::system_routes::Ctx { api: Arc::clone(&api), bus: Arc::clone(&audio.bus), serving: Arc::clone(&serving), mix: crate::system_routes::recorder(&api, &audio.bus, &opts.config_path.parent().map_or_default(std::path::Path::to_path_buf)) }));
+                        let state_dir = opts.config_path.parent().map_or_default(std::path::Path::to_path_buf);
+                        let mix = crate::system_routes::recorder(&api, &audio.bus, &state_dir);
+                        routes = routes.merge(crate::levels_routes::routes(crate::levels_routes::start(&api, &audio.metering, &mix, &state_dir)));
+                        routes = routes.merge(crate::system_routes::routes(crate::system_routes::Ctx { api: Arc::clone(&api), bus: Arc::clone(&audio.bus), serving: Arc::clone(&serving), mix }));
                         if let Some(show) = &show_api {
                             routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
                         }

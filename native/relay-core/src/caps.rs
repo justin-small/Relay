@@ -566,7 +566,7 @@ pub struct LinkTrack {
     pub plan: Option<Value>,
     /// The plan's day as `YYYY-MM-DD`.
     pub day: String,
-    /// The plan's items in order: `[{"id", "title", "type"}]`.
+    /// The plan's items in order: `[{"id", "title", "type", "key"}]` (`key` as typed on the plan, for songs).
     pub items: Vec<Value>,
     /// Planning Center's LIVE answer: `{"current": {"item"}, "controller": {"id", "name"}}`.
     pub live: Option<Value>,

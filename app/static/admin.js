@@ -2520,6 +2520,18 @@
       g.fillStyle = getComputedStyle(document.body).color; g.font = '11px system-ui,sans-serif';
       (st.labels || []).forEach(function (t, i) { if (i % 3 === 1) g.fillText(t, i * bw, c.height - 2); });
     }
+    // One column a reading, the older ones moved left; louder is more solid.
+    function drawFall(c, st) {
+      const g = c.getContext('2d'), col = 4, row = c.height / 31;
+      g.drawImage(c, -col, 0);
+      g.clearRect(c.width - col, 0, col, c.height);
+      g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ok').trim();
+      st.bands.forEach(function (db, i) {
+        g.globalAlpha = Math.max(0, Math.min(1, (db - 20) / 80));
+        g.fillRect(c.width - col, c.height - (i + 1) * row, col, row);
+      });
+      g.globalAlpha = 1;
+    }
     function card(m) {
       const f = {
         on: input('checkbox', ''), name: input('text', m.name, { maxLength: 40 }), lane: input('number', m.lane, { min: 1, max: 32 }),
@@ -2532,6 +2544,18 @@
       const dot = el('span', 'dot'), state = el('span', '', 'Off'), read = el('div', 'meterread', '—');
       const canvas = el('canvas'); canvas.width = 620; canvas.height = 140; canvas.className = 'mtrta';
       canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', 'Spectrum in third-octave bands');
+      const fall = el('canvas'); fall.width = 620; fall.height = 93; fall.className = 'mtfall';
+      fall.setAttribute('role', 'img'); fall.setAttribute('aria-label', 'Spectrogram: low frequencies at the bottom, newest on the right');
+      const avg = el('select', '', el('option', { value: '0', text: 'Off' }), el('option', { value: '5', text: '5 s' }), el('option', { value: '20', text: '20 s' }));
+      let smoothed = null;
+      avg.addEventListener('change', function () { smoothed = null; });
+      // Levels are averaged as energy, one reading a second.
+      function averaged(bands) {
+        const n = +avg.value;
+        if (!n || !smoothed) { smoothed = bands.map(function (b) { return Math.pow(10, b / 10); }); return bands; }
+        smoothed = smoothed.map(function (e, i) { return e + (Math.pow(10, bands[i] / 10) - e) / n; });
+        return smoothed.map(function (e) { return 10 * Math.log10(e); });
+      }
       const note = el('div', 'note');
       const node = el('div', 'mtcard', el('h4', '', m.name),
         el('div', 'row', lbl('On', f.on), lbl('Name', f.name), lbl('Lane', f.lane), lbl('Input is', f.kind)),
@@ -2544,7 +2568,7 @@
             } catch (e) { alertMsg(e.message); }
           }),
           relayUI.button('Remove', function () { meters = collect().filter(function (x) { return x.id !== m.id; }); render([]); }, 'sm')),
-        el('div', 'pill', dot, state), read, canvas, note);
+        el('div', 'pill', dot, state), read, el('div', 'row', lbl('Average the spectrum over', avg)), canvas, fall, note);
       node._get = function () {
         return { id: m.id, name: f.name.value, enabled: f.on.checked, lane: +f.lane.value, kind: f.kind.value,
           warn_db: +f.warn.value, limit_db: +f.limit.value, calibration_db: +f.cal.value };
@@ -2553,13 +2577,18 @@
         const on = st.state === 'ok';
         dot.className = 'dot' + (on ? ' ok' : '');
         state.textContent = st.state === 'off' ? 'Off' : (on ? 'Measuring' : 'No signal on lane ' + st.lane);
-        read.textContent = on ? 'A ' + num(st.a_slow) + ' slow · ' + num(st.a_fast) + ' fast   C ' + num(st.c_slow) + ' slow   Leq(A) 1 min ' + num(st.leq_a) + ' dB' : '—';
+        // Only a calibrated meter is a sound level: the words SPL and Leq are kept for it.
+        read.textContent = !on ? '—' : 'A ' + num(st.a_slow) + ' slow · ' + num(st.a_fast) + ' fast   C ' + num(st.c_slow) + ' slow   ' +
+          (st.calibrated ? 'Leq(A) 1 min ' : 'A average 1 min ') + num(st.leq_a) + '   RMS ' + num(st.rms) + ' · peak ' + num(st.peak) +
+          (st.calibrated ? ' dB SPL' : ' dB (relative)');
         const notes = [];
         if (st.state !== 'off' && st.kind === 'mix') notes.push('This is the mix level, not the SPL in the room.');
         if (st.state !== 'off' && !st.calibrated) notes.push('Not calibrated: levels are relative until you set the calibration.');
         if (st.dropped) notes.push(st.dropped + ' blocks of audio were skipped because the analysis fell behind.');
         note.textContent = notes.join(' ');
-        drawBands(canvas, st);
+        const heard = on && Array.isArray(st.bands);
+        drawBands(canvas, heard ? Object.assign({}, st, { bands: averaged(st.bands) }) : st);
+        if (heard) drawFall(fall, st);
       };
       node._id = m.id;
       return node;
@@ -2671,6 +2700,94 @@
       if (document.hidden || !pg || pg.hidden) return;
       try { state((await api('/api/admin/mixreport')).status); } catch (e) { /* the next tick tries again */ }
     }, 3000);
+  })();
+
+  /* ---- sound log and alerts (#149): the setting, each service's figures and the recent services side by side ---- */
+  (function levels() {
+    if (!$('lvLog')) return;
+    const el = relayUI.el, base = '/api/admin/levels';
+    const num = function (v) { return typeof v === 'number' ? v.toFixed(1) : '—'; };
+    function fill(c) {
+      $('lvLog').checked = !!c.log; $('lvSpl').checked = !!c.spl; $('lvQuiet').checked = !!c.quiet; $('lvClip').checked = !!c.clip;
+      $('lvWeight').value = c.weighting; $('lvLufs').value = c.quiet_lufs; $('lvAfter').value = c.after_s; $('lvButton').value = c.button;
+    }
+    function buttons(list, chosen) {
+      $('lvButton').replaceChildren.apply($('lvButton'), [el('option', { value: '', text: 'None (only note it here)' })]
+        .concat(list.map(function (b) { return el('option', { value: b.id, text: b.name }); })));
+      $('lvButton').value = chosen;
+    }
+    function state(st) {
+      const a = st.alert;
+      $('lvState').textContent = st.error || [st.rows ? st.rows + ' seconds saved for this service.' : '',
+        a ? 'Last alert ' + new Date(a.t * 1000).toLocaleTimeString() + ': ' + a.why + '.' : ''].join(' ').trim();
+    }
+    const when = function (s) { return s.started ? new Date(s.started * 1000).toLocaleString() : s.id; };
+    function row(cells, tag) { return el.apply(null, ['tr', ''].concat(cells.map(function (c) { return el(tag || 'td', '', c); }))); }
+    function table(head, rows) { return el.apply(null, ['table', '', row(head, 'th')].concat(rows.map(function (r) { return row(r); }))); }
+    const HEAD = ['Meter', 'Average A', 'Average C', 'Loudest A', 'Seconds over warn', 'Seconds over limit'];
+    function figures(m) {
+      return [m.name + (m.calibrated ? '' : ' (not calibrated)'), num(m.leq_a), num(m.leq_c), num(m.max_a), String(m.over_warn_s), String(m.over_limit_s)];
+    }
+    function sessions(list) {
+      const sel = $('lvSessions'), keep = sel.value;
+      sel.replaceChildren.apply(sel, list.map(function (s) { return el('option', { value: s.id, text: when(s) + ' · ' + s.seconds + ' s' }); }));
+      if (list.some(function (s) { return s.id === keep; })) sel.value = keep;
+      const rows = [];
+      list.forEach(function (s) { (s.meters || []).forEach(function (m) { rows.push([when(s)].concat(figures(m))); }); });
+      $('lvTrend').replaceChildren(rows.length ? table(['Service'].concat(HEAD), rows) : el('p', 'note', 'Nothing saved yet.'));
+    }
+    function graph(series) {
+      const c = $('lvGraph'), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height);
+      c.hidden = series.length < 2;
+      if (c.hidden) return;
+      const ids = [];
+      series.forEach(function (p) { Object.keys(p.a || {}).forEach(function (k) { if (ids.indexOf(k) < 0) ids.push(k); }); });
+      const x = function (i) { return i / (series.length - 1) * (c.width - 2) + 1; };
+      const y = function (v) { return c.height - 4 - Math.max(0, Math.min(1, (v - 30) / 90)) * (c.height - 8); };
+      g.strokeStyle = getComputedStyle(document.body).color; g.lineWidth = 1;
+      ids.forEach(function (id, n) {
+        g.globalAlpha = n ? 0.5 : 1; g.beginPath();
+        let down = false;
+        series.forEach(function (p, i) {
+          const v = (p.a || {})[id];
+          if (typeof v !== 'number') { down = false; return; }
+          if (down) g.lineTo(x(i), y(v)); else g.moveTo(x(i), y(v));
+          down = true;
+        });
+        g.stroke();
+      });
+      g.globalAlpha = 1;
+    }
+    async function load() { const r = await api(base); buttons(r.buttons, r.config.button); fill(r.config); state(r.status); sessions(r.sessions); }
+    $('lvSave').addEventListener('click', async function () {
+      try {
+        const r = await post(base, { log: $('lvLog').checked, spl: $('lvSpl').checked, quiet: $('lvQuiet').checked, clip: $('lvClip').checked,
+          weighting: $('lvWeight').value, quiet_lufs: +$('lvLufs').value, after_s: +$('lvAfter').value, button: $('lvButton').value });
+        fill(r.config); state(r.status);
+      } catch (e) { alertMsg(e.message); }
+    });
+    $('lvShow').addEventListener('click', async function () {
+      const id = $('lvSessions').value; if (!id) return;
+      const box = $('lvReport'), at = base + '/sessions/' + encodeURIComponent(id), incl = '?rehearsal=' + ($('lvIncl').checked ? 1 : 0);
+      box.textContent = '';
+      try {
+        const r = await api(at + incl), rep = r.report;
+        if (r.rehearsal_seconds && !$('lvIncl').checked) box.appendChild(el('p', 'note', r.rehearsal_seconds + ' s of rehearsal left out.'));
+        box.appendChild(table(HEAD, rep.meters.map(figures)));
+        const items = [];
+        rep.items.forEach(function (i) { i.meters.forEach(function (m) { items.push([i.item || '(no plan item)'].concat(figures(m))); }); });
+        box.appendChild(table(['Plan item'].concat(HEAD), items));
+        graph(rep.series);
+        $('lvCsv').href = at + '/csv' + incl; $('lvCsvItems').href = at + '/csv' + incl + '&by=item';
+        $('lvCsv').hidden = $('lvCsvItems').hidden = false;
+      } catch (e) { box.textContent = e.message; }
+    });
+    load().catch(function () {});
+    setInterval(async function () {
+      const pg = $('page-audio');
+      if (document.hidden || !pg || pg.hidden) return;
+      try { state((await api(base)).status); } catch (e) { /* the next tick tries again */ }
+    }, 5000);
   })();
 
   const PAGES = Array.prototype.map.call(document.querySelectorAll('.page[data-page]'), function (n) { return n.dataset.page; });

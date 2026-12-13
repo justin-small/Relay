@@ -123,7 +123,12 @@ pub fn clean_settings(raw: &Value) -> Value {
             m["silent_s"] = json!(SILENT_MIN);
         }
     }
-    json!({"machines": machines})
+    let mut out = json!({"machines": machines});
+    // Only once the operator has saved it, so an install that never did keeps the block it had.
+    if raw["projects"].is_object() {
+        out["projects"] = crate::projects::clean(&raw["projects"]);
+    }
+    out
 }
 
 pub fn default_settings() -> Value {

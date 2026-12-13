@@ -37,6 +37,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(relay_module_alert_events::AlertEvents::new()),
         Arc::new(relay_module_button_surface::ButtonSurface::new()),
         Arc::new(relay_module_open_sound_meter::OpenSoundMeter::new()),
+        Arc::new(relay_module_song_key::SongKey::new()),
         Arc::new(relay_module_prodmesh_rta::ProdMeshRta::new()),
         Arc::new(relay_module_talkback::Talkback::new()),
     ]

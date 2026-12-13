@@ -95,6 +95,10 @@ pub struct SplReading {
     pub c_fast: f64,
     pub c_slow: f64,
     pub leq_a: f64,
+    /// Unweighted RMS, Slow.
+    pub rms: f64,
+    /// The highest sample, falling back over about a second. Not true peak.
+    pub peak: f64,
     pub bands: [f64; BAND_N],
 }
 
@@ -120,6 +124,9 @@ pub struct SplAnalyzer {
     pending: Vec<f64>,
     tail: Vec<f64>,
     ms: [f64; 4],
+    /// Mean square and held peak square of the samples, unweighted.
+    flat_ms: f64,
+    peak_sq: f64,
     bands: [f64; BAND_N],
     leq: VecDeque<f64>,
     leq_sum: f64,
@@ -156,6 +163,8 @@ impl SplAnalyzer {
             pending: Vec::new(),
             tail: vec![0.0; WINDOW],
             ms: [0.0; 4],
+            flat_ms: 0.0,
+            peak_sq: 0.0,
             bands: [0.0; BAND_N],
             leq: VecDeque::new(),
             leq_sum: 0.0,
@@ -167,6 +176,8 @@ impl SplAnalyzer {
         self.pending.clear();
         self.tail.iter_mut().for_each(|x| *x = 0.0);
         self.ms = [0.0; 4];
+        self.flat_ms = 0.0;
+        self.peak_sq = 0.0;
         self.bands = [0.0; BAND_N];
         self.leq.clear();
         self.leq_sum = 0.0;
@@ -214,6 +225,10 @@ impl SplAnalyzer {
             let k = 1.0 - (-dt / tau).exp();
             self.ms[i] += (ms - self.ms[i]) * k;
         }
+        let flat = hop.iter().map(|x| x * x).sum::<f64>() / HOP as f64;
+        self.flat_ms += (flat - self.flat_ms) * (1.0 - (-dt / SLOW_S).exp());
+        let top = hop.iter().fold(0.0_f64, |m, x| m.max(x * x));
+        self.peak_sq = top.max(self.peak_sq * (-dt / SLOW_S).exp());
         self.leq.push_back(ms_a);
         self.leq_sum += ms_a;
         while self.leq.len() as f64 * dt > LEQ_S {
@@ -244,6 +259,8 @@ impl SplAnalyzer {
             c_fast: level_db(self.ms[2], cal),
             c_slow: level_db(self.ms[3], cal),
             leq_a: level_db(leq.max(0.0), cal),
+            rms: level_db(self.flat_ms, cal),
+            peak: level_db(self.peak_sq, cal),
             bands,
         }
     }

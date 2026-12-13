@@ -454,7 +454,7 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
             service_type: t.st,
             plan: t.plan.as_ref().map(|p| json!({"id": p["id"], "title": p["title"], "dates": p["dates"]})),
             day: t.day.map_or_default(|d| d.to_string()),
-            items: t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"]})).collect(),
+            items: t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"], "key": i["key"]})).collect(),
             live: t.live,
             team: t.team,
             times: t.plan.as_ref().and_then(|p| p["times"].as_array().cloned()).unwrap_or_default(),
