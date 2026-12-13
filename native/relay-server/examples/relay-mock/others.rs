@@ -507,6 +507,14 @@ fn hours_from_now(hours: i64) -> String {
     jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(hours)).map_or_default(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
+/// One item's LIVE times, as minutes from now.
+fn item_time(id: &str, item: &str, from: i64, to: Option<i64>) -> Value {
+    let at = |minutes: i64| jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_mins(minutes)).map_or_default(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string());
+    let mut time = resource(id, "ItemTime", json!({"live_start_at": at(from), "live_end_at": to.map(at), "exclude": false}));
+    time["relationships"] = json!({"item": {"data": {"id": item, "type": "Item"}}, "plan_time": {"data": {"id": "901", "type": "PlanTime"}}});
+    time
+}
+
 fn planning_center_answer(path: &str) -> (u16, Value) {
     let path = path.split('?').next().unwrap_or("");
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
@@ -522,7 +530,27 @@ fn planning_center_answer(path: &str) -> (u16, Value) {
         ["services", "v2", "service_types", _, "plans"] => listing(vec![plan]),
         ["services", "v2", "service_types", _, "plans", _] => json!({"data": plan, "included": [time]}),
         ["services", "v2", "service_types", _, "plans", _, "plan_times"] => listing(vec![time]),
-        ["services", "v2", "service_types", _, "plans", _, "items"] => listing(vec![item("1", 1, "header", "Worship", 0), item("2", 2, "song", "Great Song", 300), item("3", 3, "item", "Message", 1800)]),
+        // The song has run and the message is LIVE, for the crew chart and the timing report.
+        ["services", "v2", "service_types", _, "plans", _, "items"] => {
+            let mut song = item("2", 2, "song", "Great Song", 300);
+            song["relationships"] = json!({"song": {"data": {"id": "20", "type": "Song"}}, "arrangement": {"data": {"id": "21", "type": "Arrangement"}}});
+            let mut doc = listing(vec![item("1", 1, "header", "Worship", 0), song, item("3", 3, "item", "Message", 1800)]);
+            doc["included"] = json!([item_time("32", "2", -10, Some(-4)), item_time("33", "3", -4, None)]);
+            doc
+        }
+        ["services", "v2", "service_types", _, "plans", _, "live"] => json!({
+            "data": {"id": "900", "type": "Live", "attributes": {}, "relationships": {"current_item_time": {"data": {"id": "33", "type": "ItemTime"}}}},
+            "included": [item_time("33", "3", -4, None)]
+        }),
+        ["services", "v2", "service_types", _, "plan_note_categories"] => listing(vec![resource("30", "PlanNoteCategory", json!({"name": "Parking", "sequence": 1}))]),
+        ["services", "v2", "service_types", _, "plans", _, "notes"] => {
+            let mut note = resource("31", "PlanNote", json!({"category_name": "Parking", "content": "Band parks in lot B."}));
+            note["relationships"] = json!({"plan_note_category": {"data": {"id": "30", "type": "PlanNoteCategory"}}});
+            listing(vec![note])
+        }
+        ["services", "v2", "songs", _, "arrangements", _] => json!({"data": resource("21", "Arrangement", json!({
+            "name": "Original", "chord_chart_key": "G", "lyrics": "A great song",
+            "chord_chart": "VERSE 1\nG              C\nA great song for Sunday\n       D              G\nSung the whole way through"}))}),
         ["services", "v2", "service_types", _, "plans", _, "team_members"] => listing(vec![resource("3", "PlanPerson", json!({"name": "Pat Mock", "team_position_name": "Vocals", "status": "C"}))]),
         ["publishing", "v2", "channels"] => listing(vec![resource("200", "Channel", json!({"name": "Live", "activate_episode_times": true, "church_center_url": ""}))]),
         _ => listing(Vec::new()),

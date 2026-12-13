@@ -50,6 +50,10 @@
       <div class="cr-note" id="crInNote" role="status" aria-live="polite"></div>
     </section>
     {% if show_plan %}
+    <section class="cr-card" id="crPlanNotes" hidden>
+      <h2>Plan notes</h2>
+      <ol class="cr-lines cr-plan-notes" id="crPlanNoteList"></ol>
+    </section>
     <details class="cr-card cr-plan" id="crPlan">
       <summary id="crPlanNote">Plan</summary>
       <ol class="cr-lines" id="crItems"></ol>

@@ -132,7 +132,7 @@ with Live() as relay:
             "network.view": "viewer", "network.manage": "admin",
             "automation.view": "viewer", "automation.manage": "admin",
             "users.manage": "admin", "tokens.own": "admin", "tokens.manage": "owner", "audit.view": "admin",
-            "planning_center.view": "viewer", "planning_center.control": "operator", "planning_center.manage": "admin",
+            "planning_center.view": "viewer", "planning_center.chart": "viewer", "planning_center.control": "operator", "planning_center.manage": "admin",
             "propresenter.view": "viewer", "propresenter.control": "operator", "propresenter.manage": "admin",
             "remote_access.view": "viewer", "remote_access.manage": "admin",
             "signage.view": "viewer", "signage.manage": "admin",

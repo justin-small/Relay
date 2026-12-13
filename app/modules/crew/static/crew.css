@@ -26,6 +26,8 @@
 .cr-lines, .cr-items { list-style: none; margin: 0; padding: 0; }
 .cr-line, .cr-lines li { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-height: 44px; }
 .cr-lines li:first-child { border-top: 0; }
+.cr-lines.cr-plan-notes li { flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
+.cr-plan-notes span { white-space: pre-line; overflow-wrap: anywhere; }
 .cr-now .cr-line { margin-top: var(--sp-2); }
 .cr-time { flex: none; min-width: 4.6em; color: var(--muted); font-size: var(--fs-base); font-variant-numeric: tabular-nums; }
 .cr-end { margin-left: auto; color: var(--muted); font-size: var(--fs-md); white-space: nowrap; }

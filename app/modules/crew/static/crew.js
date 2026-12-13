@@ -96,6 +96,16 @@
     if (!data) return;
     day.plan = data.plan; day.zone = data.plan ? data.plan.zone : null;
     if (list) list.textContent = '';
+    const notes = (data.plan && data.plan.notes) || [], noteList = $('crPlanNoteList');
+    if (noteList) {
+      $('crPlanNotes').hidden = !notes.length;
+      noteList.textContent = '';
+      notes.forEach(function (n) {
+        const li = el('li');
+        li.append(el('b', '', n.category + (n.teams.length ? ' · ' + n.teams.join(', ') : '')), el('span', '', n.text));
+        noteList.append(li);
+      });
+    }
     if (!data.plan) {
       if (note) note.textContent = data.available ? 'No plan for today' : 'No plan is connected';
       $('crNow').hidden = true; drawDay(); return;

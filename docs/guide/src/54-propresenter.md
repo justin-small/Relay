@@ -312,6 +312,10 @@ time and remakes only that one after. It **never changes any other playlist**,
 yours included. If a playlist with that name already exists and Relay did not make
 it, Relay stops and tells you. In **View-only** mode the button is off.
 After writing, Relay reads the playlist back and says whether it matches.
+Headers come across, and a plan item with no matched presentation gets a
+placeholder with its title, so the order stays whole. If your ProPresenter
+refuses placeholders, Relay makes the playlist without them and names what it
+left out.
 
 **Follow the plan.** With **Follow the plan** on, Relay keeps the match up to date and
 shows, side by side, the item ProPresenter has up and the item Planning Center

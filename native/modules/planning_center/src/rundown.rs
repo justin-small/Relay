@@ -547,6 +547,24 @@ pub fn pick_ref(refs: &Refs, seed: &str) -> String {
     }
 }
 
+/// The chosen categories' plan notes (#815), with the names of the teams each is tied to. Filtered again here so that a choice just
+/// taken back shows nothing before the next read.
+fn plan_notes(track: &Track, chosen: &[Value]) -> Value {
+    let team = |id: &Value| track.catalog.iter().find(|t| t["id"] == *id).map(|t| s(t, "name"));
+    Value::Array(
+        track
+            .notes
+            .iter()
+            .filter(|n| chosen.contains(&n["category_id"]) && !s(n, "content").is_empty())
+            .map(|n| {
+                let ids = n["team_ids"].as_array().cloned().unwrap_or_default();
+                json!({"category": n["category"], "text": s(n, "content").chars().take(NOTE_MAX).collect::<String>(),
+                       "teams": ids.iter().filter_map(team).collect::<Vec<_>>(), "team_ids": ids})
+            })
+            .collect(),
+    )
+}
+
 // -- the rundown -------------------------------------------------------------------------------------------------------------------
 fn note(item: &Value, category: &str) -> String {
     if category.is_empty() {
@@ -575,7 +593,7 @@ fn mic_sort(mic: Option<&str>) -> (u8, i64, String) {
 
 fn empty_rundown(st: &str, now: f64, zone: &Zone, track: &Track) -> Value {
     json!({"type": "rundown", "service_type": st, "now": now, "zone": zone.name, "plan": null, "items": [], "times": [], "time": null, "header": null,
-           "people": [], "mics": [], "notes": null,
+           "people": [], "mics": [], "notes": null, "plan_notes": [],
            "live": track.live.as_ref().is_some_and(|l| !l["controller"].is_null()),
            "controller": track.live.as_ref().and_then(|l| l["controller"]["name"].as_str().map(str::to_owned))})
 }
@@ -589,6 +607,7 @@ pub fn build(track: &Track, settings: &Value, now: f64, zone: &Zone, want_time: 
     let Some(plan) = plan else { return (out, Value::Object(draws)) };
     let title = [s(plan, "title"), s(plan, "series_title")].into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| "Today's plan".to_owned());
     out["plan"] = json!({"id": plan["id"], "title": title, "dates": plan["dates"]});
+    out["plan_notes"] = plan_notes(track, settings["note_categories"].as_array().map_or(&[], Vec::as_slice));
     out["times"] = Value::Array(service_times(Some(plan), zone).iter().map(|t| json!({"id": t["id"], "hhmm": t["hhmm"], "starts_at": t["starts_at"]})).collect());
     let Some(pt) = pick_time(Some(plan), live, now, zone, want_time) else { return (out, Value::Object(draws)) };
     out["time"] = json!({"id": pt["id"], "hhmm": pt["hhmm"], "starts_at": pt["starts_at"], "chosen": !want_time.is_empty()});

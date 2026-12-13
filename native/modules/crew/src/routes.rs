@@ -1173,8 +1173,16 @@ async fn activity(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Reques
 
 // -------------------------------------------------------------------------------------------------------------------- plan
 /// Today's plan for the page, from Planning Center when that module is on and the setting allows it. Titles and times only: the people, mics and notes stay
-/// on the production team's screen.
-async fn crew_plan(State(ctx): State<Ctx>) -> Response {
+/// on the production team's screen. The plan's notes are the ones the operator chose to show (#815): a note tied to teams goes only to
+/// someone serving on one of them today.
+async fn crew_plan(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let person = match checklists::external_id(&c.pool, c.me.id).await {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    let tracks = tracks(&ctx);
+    let mine: Vec<&str> = crate::plan::held(person.as_deref(), &tracks).iter().filter_map(|m| m["team_id"].as_str()).collect();
     let rundown = ctx.host.using::<RundownNow>(RUNDOWN_NOW);
     let (false, Some(rundown)) = (current_settings(&ctx)["show_plan"] == false, rundown) else { return Json(json!({"available": false, "plan": null})).into_response() };
     let msg = (rundown.0)("", "");
@@ -1183,8 +1191,19 @@ async fn crew_plan(State(ctx): State<Ctx>) -> Response {
     }
     let items: Vec<Value> = msg["items"].as_array().into_iter().flatten().map(|i| json!({"title": i["title"], "kind": i["kind"], "planned": i["planned"], "state": i["state"]})).collect();
     Json(json!({"available": true, "plan": {"title": msg["plan"]["title"], "dates": msg["plan"]["dates"], "time": msg["time"]["hhmm"], "zone": msg["zone"],
-                                           "current": msg["header"]["current"], "items": items}}))
+                                           "current": msg["header"]["current"], "items": items, "notes": notes_for(&msg["plan_notes"], &mine)}}))
     .into_response()
+}
+
+/// The notes for everyone, and those of the teams in `mine`, as category, team names and text.
+fn notes_for(notes: &Value, mine: &[&str]) -> Vec<Value> {
+    notes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["team_ids"].as_array().is_none_or(|t| t.is_empty() || t.iter().any(|id| id.as_str().is_some_and(|id| mine.contains(&id)))))
+        .map(|n| json!({"category": n["category"], "teams": n["teams"], "text": n["text"]}))
+        .collect()
 }
 
 // ----------------------------------------------------------------------------------------------------------------- pages

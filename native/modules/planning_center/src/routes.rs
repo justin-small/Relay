@@ -43,6 +43,8 @@ pub struct Ctx {
     pub control: Arc<Control>,
     pub sync: Arc<PlanSync>,
     pub make_client: crate::signagesync::MakeClient,
+    pub sheets: Arc<crate::chart::Sheets>,
+    pub report: Arc<crate::report::Report>,
 }
 
 fn error(status: u16, text: &str) -> Response {
@@ -162,6 +164,7 @@ async fn save_token(State(c): State<Ctx>, req: Request) -> Response {
         if changed {
             saved["service_types"] = json!([]);
             saved["plan_overrides"] = json!({});
+            saved["note_categories"] = json!([]);
         }
         Ok(changed)
     });
@@ -247,6 +250,38 @@ async fn notes(State(c): State<Ctx>, req: Request) -> Response {
     audit(&c, &parts).await;
     c.feed.refresh();
     Json(body_of(&c)).into_response()
+}
+
+/// Which plan note categories the rundown and crew pages show (#815).
+async fn note_categories(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(ids) = payload["ids"].as_array() else { return error(400, "ids must be a list.") };
+    let done = change(&c, |saved| {
+        saved["note_categories"] = Value::Array(ids.clone());
+        *saved = crate::settings::clean_stored(saved);
+        Ok(())
+    });
+    if let Err(r) = done {
+        return r;
+    }
+    audit(&c, &parts).await;
+    c.follower.poke().await;
+    Json(json!({"chosen": c.follower.settings()["note_categories"]})).into_response()
+}
+
+/// Every followed service type's note categories, for the choice on the admin page.
+fn categories_view(c: &Ctx) -> Value {
+    Value::Array(
+        c.follower
+            .tracks()
+            .iter()
+            .flat_map(|t| t.note_categories.iter().map(|n| json!({"id": n["id"], "name": n["name"], "service_type": c.follower.label(&t.st)})))
+            .collect(),
+    )
 }
 
 async fn disconnect(State(c): State<Ctx>, req: Request) -> Response {
@@ -340,7 +375,7 @@ pub fn rundown_now(c: &Ctx, st: &str, want: &str) -> Value {
     let at = now();
     let Some(tr) = rundown_track(c, st) else {
         return json!({"type": "rundown", "service_type": if st.is_empty() { Value::Null } else { json!(st) }, "now": at, "plan": null, "items": [], "times": [],
-                      "time": null, "header": null, "people": [], "mics": [], "notes": null, "live": false, "controller": null, "heard": c.follower.flagged(at)});
+                      "time": null, "header": null, "people": [], "mics": [], "notes": null, "plan_notes": [], "live": false, "controller": null, "heard": c.follower.flagged(at)});
     };
     let (settings, zone) = (c.follower.settings(), c.follower.zone());
     let (mut msg, draws) = rundown::build(&tr, &settings, at, &zone, want, &mut rundown::rng());
@@ -453,6 +488,7 @@ async fn rundown_get(State(c): State<Ctx>, RawQuery(raw): RawQuery) -> Response 
         "type_positions": rundown::type_positions(&tracks), "catalog": catalog, "catalog_source": source,
         "service_types": followed.iter().map(|id| json!({"id": id, "name": c.follower.label(id)})).collect::<Vec<_>>(),
         "actions": c.control.recent(), "cues": relay_core::caps::Cues::all(&c.host),
+        "note_categories": categories_view(&c), "chosen_note_categories": c.follower.settings()["note_categories"],
     }))
     .into_response()
 }
@@ -729,6 +765,7 @@ pub fn router(c: Ctx) -> Router {
     let view = |r| gate(&h, "planning_center.view", r);
     let control = |r| gate(&h, "planning_center.control", r);
     let manage = |r| gate(&h, "planning_center.manage", r);
+    let crew = |r| gate(&h, "planning_center.chart", r);
     let base = "/api/admin/planning-center";
     Router::new()
         .route(base, manage(post(save_token).delete(disconnect)))
@@ -736,6 +773,7 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/service-types/refresh"), manage(post(test)))
         .route(&format!("{base}/service-types"), manage(post(service_types)))
         .route(&format!("{base}/notes"), manage(post(notes)))
+        .route(&format!("{base}/note-categories"), manage(post(note_categories)))
         .route(&format!("{base}/live"), view(get(live)))
         .route(&format!("{base}/plan"), control(post(pick_plan)))
         .route(&format!("{base}/rundown"), view(get(rundown_get)))
@@ -745,6 +783,10 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/signage"), view(get(signage_get)))
         .route(&format!("{base}/signage/settings"), manage(post(signage_settings)))
         .route(&format!("{base}/signage/sync"), manage(post(signage_sync)))
+        .route(&format!("{base}/report"), view(get(crate::report::list)))
+        .route(&format!("{base}/report.csv"), view(get(crate::report::csv)))
+        .route("/api/crew/planning-center/chart", crew(get(crate::chart::chart)))
+        .route("/api/crew/planning-center/chart/file", crew(get(crate::chart::file)))
         .route("/api/panels/{panel_id}/service/{action}", post(panel_press))
         .with_state(c)
 }
