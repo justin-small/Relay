@@ -141,6 +141,8 @@ pub enum Op {
     Me,
     LiveAction { st: String, plan: String, action: &'static str },
     Items { st: String, plan: String },
+    /// The plan's songs with lyrics and CCLI details, for another module to make song files from (#631).
+    Songs { st: String, plan: String },
     PlanAttachments { st: String, plan: String },
     ItemAttachments { st: String, plan: String, item: String },
     TeamMembers { st: String, plan: String },
@@ -573,6 +575,55 @@ impl Client {
         Ok(Value::Array(out))
     }
 
+    /// The plan's song items in order with what a lyric file needs: the arrangement's lyrics and sequence, the key, and the song's CCLI details.
+    pub async fn songs(&self, st: &str, plan_id: &str) -> Result<Value, PcError> {
+        let (st, plan_id) = (pid(st)?, pid(plan_id)?);
+        let mut out: Vec<(i64, Value)> = Vec::new();
+        let mut offset = 0usize;
+        for _ in 0..MAX_PAGES {
+            let doc = self
+                .get(
+                    &format!("/services/v2/service_types/{st}/plans/{plan_id}/items"),
+                    &[("include", "song,arrangement,key".into()), ("per_page", PAGE_SIZE.to_string()), ("offset", offset.to_string())],
+                )
+                .await?;
+            let rows = data(&doc);
+            let inc = included(&doc);
+            for row in rows {
+                let a = attrs(Some(row));
+                if text(&a["item_type"]) != "song" {
+                    continue;
+                }
+                let arr = attrs(find(&inc, "Arrangement", rel_id(row, "arrangement").as_deref()));
+                let song = attrs(find(&inc, "Song", rel_id(row, "song").as_deref()));
+                let key = attrs(find(&inc, "Key", rel_id(row, "key").as_deref()));
+                let sequence = [&a["custom_arrangement_sequence"], &arr["sequence"]].into_iter().find_map(|v| v.as_array().filter(|x| !x.is_empty()));
+                let key_name = [text(&a["key_name"]), text(&key["name"])].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+                let sequence: Vec<Value> = sequence.into_iter().flatten().map(|v| json!(text(v))).collect();
+                out.push((
+                    i(&a, "sequence"),
+                    json!({
+                        "id": id_of(row),
+                        "title": text(&a["title"]),
+                        "key": key_name,
+                        "arrangement": text(&arr["name"]),
+                        "sequence": sequence,
+                        "lyrics": text(&arr["lyrics"]),
+                        "author": text(&song["author"]),
+                        "copyright": text(&song["copyright"]),
+                        "ccli_number": song["ccli_number"].as_i64().unwrap_or(0),
+                    }),
+                ));
+            }
+            if rows.len() < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
+        }
+        out.sort_by_key(|x| x.0);
+        Ok(Value::Array(out.into_iter().map(|x| x.1).collect()))
+    }
+
     async fn attachments(&self, path: &str) -> Result<Value, PcError> {
         let mut out: Vec<Value> = Vec::new();
         let mut offset = 0usize;
@@ -808,6 +859,7 @@ impl Services for Client {
                 Op::Me => self.me().await,
                 Op::LiveAction { st, plan, action } => self.live_action(&st, &plan, action).await,
                 Op::Items { st, plan } => self.items(&st, &plan).await,
+                Op::Songs { st, plan } => self.songs(&st, &plan).await,
                 Op::PlanAttachments { st, plan } => self.attachments(&format!("/services/v2/service_types/{}/plans/{}/attachments", pid(&st)?, pid(&plan)?)).await,
                 Op::ItemAttachments { st, plan, item } => self.attachments(&format!("/services/v2/service_types/{}/plans/{}/items/{}/attachments", pid(&st)?, pid(&plan)?, pid(&item)?)).await,
                 Op::TeamMembers { st, plan } => self.team_members(&st, &plan).await,

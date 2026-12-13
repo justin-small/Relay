@@ -78,6 +78,7 @@
     const ld = st.loaded;
     $('plkMatch').disabled = busy || !st.pp_connected;
     $('plkBuild').disabled = busy || !st.pp_connected || st.view_only || !st.plan || !(st.counts.matched > 0);
+    $('plkSongs').disabled = busy || !st.pp_connected || st.view_only || !st.plan || !can('propresenter.manage');
     $('plkBuildNote').textContent = st.view_only
       ? 'View-only is on, so Relay will not create or change a playlist.'
       : (st.plan ? 'Makes (or remakes) one playlist named "' + st.playlist_name + '" in the plan\'s order. Relay only ever changes a playlist it made itself; your own playlists are never touched.' : '');
@@ -198,6 +199,19 @@
       render(r.state);
       say('plkMsg', 'Playlist "' + r.playlist.name + '": ' + r.presentations + ' presentations' + (r.left_out.length ? '; left out: ' + r.left_out.join(', ') : '')
         + (r.verified ? '. Read back and it matches.' : '. ProPresenter did not give back the same list: check it in ProPresenter.'), !r.verified);
+    } catch (e) { say('plkMsg', e.message, true); }
+    busy = false;
+  });
+
+  $('plkSongs').addEventListener('click', async function () {
+    if (!(await relayUI.confirm('Open a new song in ProPresenter for each plan song it does not have? ProPresenter cannot delete them from here.'))) return;
+    busy = true;
+    $('plkSongs').disabled = true;
+    say('plkMsg', 'Making songs...');
+    try {
+      const r = await post(BASE + '/songs');
+      const list = function (label, names) { return names.length ? ' ' + label + ': ' + names.join(', ') + '.' : ''; };
+      say('plkMsg', r.sent + ' songs sent to ProPresenter.' + list('Already there', r.already_there) + list('Pair these by hand', r.check_pairing) + list('No lyrics in Planning Center', r.no_lyrics));
     } catch (e) { say('plkMsg', e.message, true); }
     busy = false;
   });

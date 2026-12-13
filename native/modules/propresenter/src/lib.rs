@@ -16,6 +16,7 @@ pub mod control;
 pub mod discover;
 pub mod extras;
 pub mod objects;
+pub mod plsongs;
 pub mod feeds;
 pub mod follower;
 pub mod lobby;

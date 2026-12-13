@@ -92,6 +92,8 @@ pub fn message(key: &str) -> &'static str {
         "name_taken" => "A playlist with today's Relay playlist name is already in ProPresenter and Relay did not create it, so Relay will not change it. Rename or remove it there first.",
         "not_identified" => "ProPresenter made the playlist but Relay could not tell which one it is, so it left it alone.",
         "not_ours" => "Relay will only change a playlist it made itself.",
+        "no_helper" => "No Relay Helper could open the songs. Check that it is running on the ProPresenter computer.",
+        "no_lyrics_read" => "Relay could not read the songs from Planning Center.",
         _ => "The Planning Center link could not do that.",
     }
 }

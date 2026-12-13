@@ -547,6 +547,14 @@ pub struct FeedExtra(pub Box<FeedExtraFn>);
 /// Center while it is on.
 pub const PLAN_LINK: &str = "plan.link";
 
+/// The songs of one plan, in order: `[{"id", "title", "key", "arrangement", "sequence": [labels], "lyrics", "author", "copyright", "ccli_number"}]`.
+pub const PLAN_SONGS: &str = "plan.songs";
+
+pub struct PlanSongs(pub Box<PlanSongsOf>);
+
+/// Service type id and plan id in; the songs, or a sentence for the operator, out.
+pub type PlanSongsOf = dyn Fn(String, String) -> BoxFuture<'static, Result<Vec<Value>, &'static str>> + Send + Sync;
+
 /// One followed service type.
 #[derive(Debug, Clone, Default)]
 pub struct LinkTrack {

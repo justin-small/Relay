@@ -535,6 +535,13 @@ async fn app_quit(State(c): State<Ctx>, req: Request) -> Response {
     }
 }
 
+/// Make the followed plan's missing songs and have the helper open them in ProPresenter (#631).
+async fn link_songs(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = link_run(crate::plsongs::make(&c.host, &c.link).await);
+    audited(&c, &parts, res).await
+}
+
 fn song_answer(done: Result<Value, songs::SongError>) -> Response {
     match done {
         Ok(v) => Json(v).into_response(),
@@ -592,6 +599,7 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/link/refresh"), manage(post(link_refresh)))
         .route(&format!("{b}/link/mapping"), manage(post(link_mapping)))
         .route(&format!("{b}/link/playlist"), manage(post(link_playlist)))
+        .route(&format!("{b}/link/songs"), manage(post(link_songs)))
         .route(&format!("{b}/check"), view(get(check)))
         .route(&format!("{b}/slides"), view(get(slides)))
         .route(&format!("{b}/thumbnail/{{uuid}}/{{index}}"), view(get(thumbnail)))

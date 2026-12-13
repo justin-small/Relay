@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
-use relay_core::caps::{ItemLeft, PlanItemLeftCap, PLAN_ITEM_LEFT, PlanApi,PlanCheckins, CUE_HEARD, PLAN_API,PLAN_CHECKINS, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
+use relay_core::caps::{PlanSongs, PLAN_SONGS, ItemLeft,PlanItemLeftCap, PLAN_ITEM_LEFT, PlanApi,PlanCheckins, CUE_HEARD, PLAN_API,PLAN_CHECKINS, FEED_REFRESH, DriveResult, LinkTrack, PlanCap, PlanLink, RundownNow, PLAN, PLAN_LINK, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
@@ -288,6 +288,20 @@ impl Module for PlanningCenter {
             // What ProPresenter says of itself (which plan item it has up) changed: the Service feed is sent again.
             let feed = Arc::clone(&p.ctx.feed);
             host.listen(MANIFEST.id, FEED_REFRESH, Arc::new(move |_: &str| feed.refresh()));
+            // The plan's songs with their lyrics, for ProPresenter's song files (#631).
+            let follower = Arc::clone(&p.ctx.follower);
+            host.provide(
+                MANIFEST.id,
+                PLAN_SONGS,
+                Arc::new(PlanSongs(Box::new(move |st: String, plan: String| {
+                    let follower = Arc::clone(&follower);
+                    Box::pin(async move {
+                        let client = follower.client().ok_or("Planning Center is not connected.")?;
+                        let got = client.call(client::Op::Songs { st, plan }).await.map_err(|_| "Planning Center did not answer.")?;
+                        Ok(got.as_array().cloned().unwrap_or_default())
+                    })
+                }))),
+            );
             // What ProPresenter's link needs: the followed plans with their items and LIVE state, and the means to move LIVE (never taking control).
             let (f1, f2, c1) = (Arc::clone(&p.ctx.follower), Arc::clone(&p.ctx.follower), Arc::clone(&p.ctx.control));
             host.provide(
