@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::control::{ControlError, Done, THUMB_QUALITY};
 use crate::lobby::LobbyError;
+use crate::objects::Kind;
 use crate::pclink::{message, LinkFail};
 use crate::routes::{audit, pp_error, Ctx};
 use crate::settings::configured;
@@ -226,6 +227,47 @@ async fn looks(State(c): State<Ctx>) -> Response {
 async fn look_trigger(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let res = run(c.control.trigger_look(&id).await);
+    audited(&c, &parts, res).await
+}
+
+fn kind_of(kind: &str) -> Result<Kind, Response> {
+    Kind::parse(kind).ok_or_else(|| run(Err(ControlError::Invalid)))
+}
+
+async fn objects(State(c): State<Ctx>, Path(kind): Path<String>) -> Response {
+    match kind_of(&kind) {
+        Ok(kind) => run_value(c.control.objects(kind).await),
+        Err(r) => r,
+    }
+}
+
+async fn object_create(State(c): State<Ctx>, Path(kind): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (kind, want) = match (kind_of(&kind), object(body).await) {
+        (Ok(k), Ok(w)) => (k, w),
+        (Err(r), _) | (_, Err(r)) => return r,
+    };
+    let res = run(c.control.create(kind, &want).await);
+    audited(&c, &parts, res).await
+}
+
+async fn object_change(State(c): State<Ctx>, Path((kind, id)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (kind, want) = match (kind_of(&kind), object(body).await) {
+        (Ok(k), Ok(w)) => (k, w),
+        (Err(r), _) | (_, Err(r)) => return r,
+    };
+    let res = run(c.control.change(kind, &id, &want).await);
+    audited(&c, &parts, res).await
+}
+
+async fn object_remove(State(c): State<Ctx>, Path((kind, id)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let kind = match kind_of(&kind) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let res = run(c.control.remove(kind, &id).await);
     audited(&c, &parts, res).await
 }
 
@@ -569,6 +611,8 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/macros/{{macro}}/trigger"), control(post(macro_trigger)))
         .route(&format!("{b}/looks"), view(get(looks)))
         .route(&format!("{b}/looks/{{look}}/trigger"), control(post(look_trigger)))
+        .route(&format!("{b}/objects/{{kind}}"), view(get(objects)).merge(manage(post(object_create))))
+        .route(&format!("{b}/objects/{{kind}}/{{id}}"), manage(post(object_change).delete(object_remove)))
         .route(&format!("{b}/stage-layouts"), view(get(stage_layouts)))
         .route(&format!("{b}/stage-layouts/{{screen}}/{{layout}}"), control(post(stage_layout_set)))
         .route(&format!("{b}/props"), view(get(props)))

@@ -396,6 +396,9 @@ impl Inner {
                 return j(json!([{"id": {"uuid": "M1", "name": "Lights up", "index": 0}, "color": {"red": 0, "green": 1, "blue": 0}},
                     {"id": {"uuid": "M2", "name": "Reboot", "index": 1}, "color": {"red": 1, "green": 0, "blue": 0}}]))
             }
+            "/v1/look/current" => {
+                return j(json!({"id": {"uuid": "LIVE", "name": "Default", "index": 0}, "screens": [{"slide": true, "media": true, "video_input": false, "props": true, "messages": true, "announcements": false}]}))
+            }
             "/v1/looks" => {
                 return j(json!([{"id": {"uuid": "L1", "name": "Default", "index": 0}, "screens": []}, {"id": {"uuid": "L2", "name": "Sermon", "index": 1}, "screens": []}]))
             }
@@ -437,6 +440,11 @@ impl Inner {
 
     fn extra_write(&mut self, method: &str, path: &str, raw: &[u8]) -> Option<(u16, Vec<u8>, &'static str)> {
         let empty = Some((204u16, Vec::new(), "application/json"));
+        let made = ["/v1/looks", "/v1/timers", "/v1/messages"].contains(&path);
+        let one = ["/v1/look/", "/v1/timer/", "/v1/message/", "/v1/prop/"].iter().any(|p| path.strip_prefix(p).is_some_and(|rest| !rest.contains('/')));
+        if (method == "POST" && made) || (matches!(method, "PUT" | "DELETE") && one) {
+            return empty;
+        }
         if method == "POST" && path == "/v1/message/MSG1/trigger" {
             self.msg_active = true;
             return empty;
@@ -670,7 +678,7 @@ impl Fake {
                     inner.pending.push("stage/message");
                     return (204, Vec::new(), "application/json");
                 }
-                (404, Vec::new(), "application/json")
+                inner.extra_write(method, path, body).unwrap_or((404, Vec::new(), "application/json"))
             }
             _ => inner.extra_write(method, path, body).unwrap_or((404, Vec::new(), "application/json")),
         }

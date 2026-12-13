@@ -63,6 +63,7 @@
       : s.view_only ? 'connected, view-only' : 'connected';
     ['pcPrev', 'pcNext', 'pcPrevPres', 'pcNextPres', 'pcGoTo', 'pcAud', 'pcStageScr'].forEach(function (id) { $(id).disabled = !on; });
     $('pcMacroSave').disabled = !canChoose();
+    $('pcEditTab').hidden = !canChoose();
     const choose = can('propresenter.manage');
     $('pcExpectChoose').hidden = !choose;
     if (!choose) $('pcExpect').hidden = true;
@@ -486,6 +487,125 @@
     });
   }
 
+  /* ---- making and changing looks, timers, messages and props ---- */
+  const LAYERS = [['slide', 'Slide'], ['media', 'Media'], ['video_input', 'Video'], ['props', 'Props'], ['messages', 'Messages'], ['announcements', 'Announcements']];
+  function input(type, value, label) {
+    const i = h('input');
+    i.type = type;
+    i.value = value;
+    i.setAttribute('aria-label', label);
+    i.autocomplete = 'off';
+    return i;
+  }
+  /* A clock time as seconds of the day, and back. */
+  function clock(seconds) {
+    return [seconds / 3600, seconds / 60 % 60, seconds % 60].map(function (n) { return String(Math.floor(n)).padStart(2, '0'); }).join(':');
+  }
+  function ofClock(text) {
+    return text.split(':').reduce(function (sum, n, i) { return sum + Number(n) * [3600, 60, 1][i]; }, 0);
+  }
+  /* The fields of one object; returns a function giving what to save. */
+  function fields(card, kind, o) {
+    const name = input('text', o.name || '', 'Name');
+    name.maxLength = 100;
+    name.placeholder = 'Name';
+    card.appendChild(name);
+    if (kind === 'messages') {
+      const said = input('text', o.text || '', 'Message text');
+      said.maxLength = 500;
+      said.placeholder = 'Message, with {blanks} to fill in';
+      card.appendChild(said);
+      return function () { return { name: name.value, text: said.value }; };
+    }
+    if (kind === 'timers') {
+      const type = h('select');
+      type.setAttribute('aria-label', 'Timer type');
+      [['countdown', 'Countdown'], ['until', 'Count down to a time'], ['elapsed', 'Count up']].forEach(function (t) {
+        const opt = h('option', '', t[1]);
+        opt.value = t[0];
+        type.appendChild(opt);
+      });
+      type.value = o.type || 'countdown';
+      const at = (o.seconds || 0) + (o.period === 'pm' ? 43200 : 0);
+      const secs = input('number', o.type === 'until' ? 300 : (o.seconds || 0), 'Seconds');
+      secs.min = 0;
+      secs.className = 'ppsecs';
+      const time = input('time', clock(o.type === 'until' ? at : 36000), 'Time of day');
+      time.step = 1;
+      const over = input('checkbox', '', 'Keep running past zero');
+      over.checked = !!o.overrun;
+      const overLabel = h('label', 'check');
+      overLabel.appendChild(over);
+      overLabel.appendChild(h('span', '', ' Run past zero'));
+      function swap() { time.hidden = type.value !== 'until'; secs.hidden = !time.hidden; }
+      type.addEventListener('change', swap);
+      swap();
+      [type, secs, time, overLabel].forEach(function (n) { card.appendChild(n); });
+      return function () {
+        const until = type.value === 'until';
+        return { name: name.value, type: type.value, seconds: until ? ofClock(time.value) : Number(secs.value), period: until ? '24_hour' : undefined, overrun: over.checked };
+      };
+    }
+    if (kind === 'looks' && o.screens) {
+      const boxes = o.screens.map(function (screen, n) {
+        const row = h('div', 'ctl');
+        row.appendChild(h('span', 'muted', 'Screen ' + (n + 1)));
+        const one = LAYERS.map(function (l) {
+          const label = h('label', 'check');
+          const box = input('checkbox', '', l[1]);
+          box.checked = !!screen[l[0]];
+          label.appendChild(box);
+          label.appendChild(h('span', '', ' ' + l[1]));
+          row.appendChild(label);
+          return [l[0], box];
+        });
+        card.appendChild(row);
+        return one;
+      });
+      return function () {
+        return { name: name.value, screens: boxes.map(function (one) {
+          const s = {};
+          one.forEach(function (p) { s[p[0]] = p[1].checked; });
+          return s;
+        }) };
+      };
+    }
+    return function () { return { name: name.value }; };
+  }
+  async function loadEdit() {
+    const kind = $('pcEditKind').value;
+    const list = $('pcEditList');
+    /* What changed shows in the other tabs as well. */
+    const done = function () { loadEdit(); loadLooks(); loadTimers(); loadMessages(); loadExtras(); };
+    try {
+      const r = await call(BASE + '/objects/' + kind);
+      list.textContent = '';
+      const all = kind === 'props' ? r.objects : r.objects.concat([{ fresh: true }]);
+      all.forEach(function (o) {
+        const card = h('div', 'ppmsg');
+        if (o.fresh) card.appendChild(h('div', 'mn', 'New'));
+        const read = fields(card, kind, o);
+        const ctl = h('div', 'ctl');
+        const save = h('button', 'primary', o.fresh ? 'Create' : 'Save');
+        save.type = 'button';
+        const path = '/objects/' + kind + (o.fresh ? '' : '/' + encodeURIComponent(o.uuid));
+        save.addEventListener('click', function () { act(function () { return send(path, read()); }, done); });
+        ctl.appendChild(save);
+        if (!o.fresh) {
+          const del = h('button', '', 'Delete');
+          del.type = 'button';
+          del.addEventListener('click', async function () {
+            if (!await relayUI.confirm('Delete "' + o.name + '" from ProPresenter? This cannot be undone.')) return;
+            act(function () { return request('DELETE', BASE + path); }, done);
+          });
+          ctl.appendChild(del);
+        }
+        card.appendChild(ctl);
+        list.appendChild(card);
+      });
+    } catch (e) { list.textContent = e.message; }
+  }
+
   /* ---- the pre-service check ---- */
   async function runCheck() {
     const out = $('pcCheckOut');
@@ -644,6 +764,9 @@
       function () { $('pcMacroPick').hidden = true; loadMacros(); });
   });
   $('pcCheckRun').addEventListener('click', runCheck);
+  $('pcEditTab').addEventListener('click', loadEdit);
+  $('pcEditKind').addEventListener('change', loadEdit);
+  $('pcEditLoad').addEventListener('click', loadEdit);
   $('pcExpectChoose').addEventListener('click', function () {
     const box = $('pcExpect');
     box.hidden = !box.hidden;
