@@ -295,10 +295,11 @@ Headers have no presentation. Every row says how it was matched, so you can see
 why. Anything unmatched is listed with a red row.
 
 **Make missing songs.** Press **Make missing songs** to add the plan's songs
-that ProPresenter does not have. Relay builds each one from the arrangement's
-lyrics PDF in Planning Center, or a PDF with "lyrics" in its name on the plan
-item (chord charts are not used), or else from the lyrics typed on the
-arrangement. It adds the order, key and CCLI number, and the
+that ProPresenter does not have. Relay builds each one from the lyrics typed on
+the Planning Center arrangement. When there are none, it reads a PDF from the
+arrangement or the plan item: the lyrics PDF, or another sheet whose chords are
+left out. A song with neither is listed, and you make it yourself. It adds the
+order, key and CCLI number, and the
 Relay Helper on the ProPresenter computer opens it. A song
 ProPresenter already has is not made again. The message under the button lists
 songs you must pair by hand and songs with no lyrics. Relay cannot delete a song

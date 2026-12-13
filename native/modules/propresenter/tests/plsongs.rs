@@ -24,10 +24,21 @@ fn a_song_keeps_sections_arrangement_and_ccli() {
     assert!(song_of(&unknown).unwrap().get("arrangements").is_none(), "a label with no section: no arrangement, so nothing is dropped");
     assert!(song_of(&plan_song("1", "Bare", "  ")).is_none());
 
-    // a sheet that cannot be read falls back to the typed lyrics
+    // an unreadable sheet does not matter when the lyrics are typed
     let mut unreadable = plan_song("1", "New Song", LYRICS);
     unreadable["pdf"] = json!("aGVsbG8=");
     assert_eq!(song_of(&unreadable).unwrap()["sections"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn chords_and_band_notes_stay_off_the_slides() {
+    let chart = "Intro\n| Gm /// | Eb /// |\n\nVerse 1\nGm        Eb\nIn\tthe bleak\nb  B   F/A\nA dad and a bee\n\nSequence:\nV1 - solo";
+    let mut song = plan_song("1", "New Song", chart);
+    song["sequence"] = json!(["Intro", "Verse 1 - Solo", "Outro", "V1"]);
+    let song = song_of(&song).unwrap();
+    assert_eq!(song["sections"].as_array().unwrap().len(), 1, "{song}");
+    assert_eq!(song["sections"][0]["slides"][0]["text"], "In the bleak\nA dad and a bee");
+    assert_eq!(song["arrangements"][0]["sections"], json!(["Verse 1", "Verse 1"]));
 }
 
 #[test]

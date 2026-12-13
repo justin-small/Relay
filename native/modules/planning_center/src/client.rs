@@ -653,12 +653,10 @@ impl Client {
         let rows = self.attachments(path).await.ok()?;
         let rows = rows.as_array()?;
         let rendered = rows.iter().find(|r| r["pco_type"] == "AttachmentChart::Lyric");
-        let sheet = rendered.or_else(|| {
-            rows.iter().find(|r| {
-                let name = format!("{} {}", text(&r["name"]), text(&r["filename"])).to_lowercase();
-                name.contains("lyric") && (text(&r["content_type"]) == "application/pdf" || text(&r["filename"]).to_lowercase().ends_with(".pdf"))
-            })
-        })?;
+        let pdfs = || rows.iter().filter(|r| text(&r["content_type"]) == "application/pdf" || text(&r["filename"]).to_lowercase().ends_with(".pdf"));
+        let named = |r: &Value, word: &str| format!("{} {}", text(&r["name"]), text(&r["filename"])).to_lowercase().contains(word);
+        // Many churches upload one unlabelled sheet with chords over the words; the reader drops the chord rows.
+        let sheet = rendered.or_else(|| pdfs().find(|r| named(r, "lyric"))).or_else(|| pdfs().find(|r| !named(r, "chord")))?;
         // A rendered chart's id is a word and a number (`lyric_chart-123`), so it is checked for what may go into a path.
         let id = text(&sheet["id"]);
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {

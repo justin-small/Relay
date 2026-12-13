@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use lopdf::content::Content;
-use lopdf::{Document, Encoding, Object};
+use lopdf::{Dictionary, Document, Encoding, Object};
 use serde_json::{json, Value};
 
 pub const MAX_TEXT: usize = 200_000;
@@ -336,47 +336,89 @@ fn collect(text: &mut String, encoding: &Encoding, operands: &[Object]) {
     }
 }
 
-/// The runs of text on one page with their positions: the text matrix and `Td`, `TD`, `Tm`, `T*`, `'` and `"` move the point, `Tj` and `TJ` draw.
+/// Drawn-inside-drawn objects followed on one page, and how deep.
+const MAX_FORMS: usize = 64;
+const MAX_FORM_DEPTH: usize = 3;
+
 fn page_runs(doc: &Document, page: lopdf::ObjectId) -> Result<Vec<Run>, ParseError> {
     let bad = ParseError { message: "That PDF could not be read." };
     let fonts = doc.get_page_fonts(page).map_err(|_| bad.clone())?;
-    let encodings: BTreeMap<Vec<u8>, Encoding> = fonts.into_iter().filter_map(|(name, font)| font.get_font_encoding(doc).ok().map(|e| (name, e))).collect();
-    let data = doc.get_page_content(page);
-    let content = Content::decode(&data).map_err(|_| bad.clone())?;
-    let (mut line_x, mut line_y, mut x, mut y, mut leading, mut size) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 12.0f64);
-    let mut encoding: Option<&Encoding> = None;
+    let (own, inherited) = doc.get_page_resources(page).map_err(|_| bad.clone())?;
+    let resources: Vec<&Dictionary> = own.into_iter().chain(inherited.into_iter().filter_map(|id| doc.get_dictionary(id).ok())).collect();
     let mut runs = Vec::new();
+    content_runs(doc, &doc.get_page_content(page), &fonts, &resources, 0, &mut 0, &mut runs)?;
+    Ok(runs)
+}
+
+/// The runs of text in one content stream with their positions: the text matrix and `Td`, `TD`, `Tm`, `T*`, `'` and `"` move the point, `Tj` and `TJ`
+/// draw, and `Do` of a form (how macOS prints a page) is followed into it.
+fn content_runs(
+    doc: &Document,
+    data: &[u8],
+    fonts: &BTreeMap<Vec<u8>, &Dictionary>,
+    resources: &[&Dictionary],
+    depth: usize,
+    forms: &mut usize,
+    runs: &mut Vec<Run>,
+) -> Result<(), ParseError> {
+    let bad = ParseError { message: "That PDF could not be read." };
+    let encodings: BTreeMap<&[u8], Encoding> = fonts.iter().filter_map(|(name, font)| font.get_font_encoding(doc).ok().map(|e| (name.as_slice(), e))).collect();
+    let content = Content::decode(data).map_err(|_| bad.clone())?;
+    let (mut line_x, mut line_y, mut x, mut y, mut leading) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    // the type's drawn size is the font's size times the text matrix's scale
+    let (mut font_size, mut scale) = (12.0f64, 1.0f64);
+    let mut encoding: Option<&Encoding> = None;
     for op in &content.operations {
         let o = &op.operands;
         match op.operator.as_str() {
-            "BT" => (line_x, line_y, x, y) = (0.0, 0.0, 0.0, 0.0),
+            "BT" => (line_x, line_y, x, y, scale) = (0.0, 0.0, 0.0, 0.0, 1.0),
             "Tf" => {
                 if let Some(name) = o.first().and_then(|n| n.as_name().ok()) {
                     encoding = encodings.get(name);
                 }
-                size = o.get(1).map_or(size, number).abs().max(1.0);
+                font_size = o.get(1).map_or(font_size, number).abs();
             }
             "TL" => leading = o.first().map_or(leading, number),
             "Td" | "TD" if o.len() >= 2 => {
-                line_x += number(&o[0]);
-                line_y += number(&o[1]);
+                line_x += number(&o[0]) * scale;
+                line_y += number(&o[1]) * scale;
                 if op.operator == "TD" {
                     leading = -number(&o[1]);
                 }
                 (x, y) = (line_x, line_y);
             }
             "Tm" if o.len() >= 6 => {
+                scale = number(&o[2]).hypot(number(&o[3]));
                 line_x = number(&o[4]);
                 line_y = number(&o[5]);
                 (x, y) = (line_x, line_y);
             }
             "T*" => {
-                line_y -= leading;
+                line_y -= leading * scale;
                 (x, y) = (line_x, line_y);
             }
+            "Do" if depth < MAX_FORM_DEPTH && *forms < MAX_FORMS => {
+                let Some(name) = o.first().and_then(|n| n.as_name().ok()) else { continue };
+                let found = resources.iter().find_map(|r| doc.get_dict_in_dict(r, b"XObject").ok()?.get(name).ok());
+                let Some(Ok((_, Object::Stream(form)))) = found.map(|f| doc.dereference(f)) else { continue };
+                if form.dict.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Form".as_slice()) {
+                    continue;
+                }
+                *forms += 1;
+                let inner = doc.get_dict_in_dict(&form.dict, b"Resources").ok();
+                let inner_fonts: BTreeMap<Vec<u8>, &Dictionary> = inner
+                    .and_then(|r| doc.get_dict_in_dict(r, b"Font").ok())
+                    .into_iter()
+                    .flat_map(Dictionary::iter)
+                    .filter_map(|(n, f)| Some((n.clone(), doc.dereference(f).ok()?.1.as_dict().ok()?)))
+                    .collect();
+                let data = form.decompressed_content().unwrap_or_else(|_| form.content.clone());
+                content_runs(doc, &data, &inner_fonts, inner.as_slice(), depth + 1, forms, runs)?;
+            }
             "'" | "\"" | "Tj" | "TJ" => {
+                let size = (font_size * scale).max(1.0);
                 if matches!(op.operator.as_str(), "'" | "\"") {
-                    line_y -= leading;
+                    line_y -= leading * scale;
                     (x, y) = (line_x, line_y);
                 }
                 let mut text = String::new();
@@ -393,7 +435,7 @@ fn page_runs(doc: &Document, page: lopdf::ObjectId) -> Result<Vec<Run>, ParseErr
             _ => {}
         }
     }
-    Ok(runs)
+    Ok(())
 }
 
 /// The text of a PDF lyric or chord sheet, laid out as printed so chords above a line stay above it. A file that makes the reader panic is one that could not
@@ -461,7 +503,7 @@ fn lay_out<'a>(out: &mut String, lines: impl Iterator<Item = Line<'a>>, left: f6
 /// writers when it names none. Only a sheet that says it is one (a tempo or "[Lyrics") loses those lines. Notes to the band are dropped too.
 fn strip_heading(text: &str) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !is_direction(l)).collect();
-    let marked = lines.iter().take(8).rposition(|l| l.contains("bpm") || l.contains("[Lyrics") || l.contains("] by "));
+    let marked = lines.iter().take(8).rposition(|l| l.contains("bpm") || l.contains("[Lyrics") || l.contains("] by ") || l.trim_start().starts_with("Key:"));
     let from = marked.map_or(0, |last| {
         let named = lines.iter().position(|l| !is_header(l).is_empty());
         named.unwrap_or_else(|| lines.iter().enumerate().skip(last + 1).find(|(_, l)| l.trim().is_empty()).map_or(last + 1, |(i, _)| i))

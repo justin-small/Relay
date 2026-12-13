@@ -2,12 +2,14 @@
 //! ProPresenter by the Relay Helper. A song that matches, or might match, one in ProPresenter is left alone, since opening a second copy cannot
 //! be undone over the API. The playlist is then built by the link, as before.
 
+use base64::Engine;
 use relay_core::caps::{PlanSongs, PLAN_SONGS};
 use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::pclink::{Link, LinkFail};
+use crate::songparse;
 use crate::songs::{self, SendError};
 
 /// What came of it: `ready` songs to send, and why the rest were not.
@@ -52,18 +54,51 @@ fn section_for<'a>(label: &str, sections: &'a [String]) -> Option<&'a String> {
     sections.iter().find(|s| flat(s) == full).or_else(|| sections.iter().find(|s| flat(s) == other))
 }
 
+/// A chord row or bar line (`| Gm /// |`), which is for the band. A printed chart can split "Bb" into "b  B", so any row made only of
+/// chord letters counts.
+fn is_chords(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('|')
+        || (!t.is_empty() && t.split_whitespace().all(|w| w.starts_with(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'b', '#', '/']) && w.chars().all(|c| "ABCDEFGmbajdinsuf#0123456789/()|+".contains(c))))
+}
+
+/// The words to sing: the sheet's title, chord rows, "(rep)" and the arranger's "Sequence:" notes are left out, and tabs between words become
+/// one space.
+fn words(text: &str, title: &str) -> String {
+    let flat = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let title = flat(title);
+    text.lines()
+        .take_while(|l| !l.replace("<b>", "").replace("</b>", "").trim().starts_with("Sequence:"))
+        .filter(|l| !is_chords(l) && !l.trim().to_lowercase().starts_with("(rep") && flat(l) != title)
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The sections with words in them.
+fn sections_of(text: &str, title: &str) -> Option<Vec<Value>> {
+    let read = songs::parse_text(&json!({"text": words(text, title), "translation": false})).ok()?;
+    let sung: Vec<Value> = read["sections"].as_array()?.iter().filter(|x| x["slides"].as_array().into_iter().flatten().any(|sl| !said(sl, "text").is_empty())).cloned().collect();
+    (!sung.is_empty()).then_some(sung)
+}
+
 /// One song as the song files take it, or `None` when it has no lyrics to make slides from.
 pub fn song_of(s: &Value) -> Option<Value> {
-    // The printed lyric sheet first; the arrangement's typed lyrics when there is none, or it cannot be read.
-    let from = |payload: Value| songs::parse_text(&payload).ok().and_then(|r| r["sections"].as_array().filter(|l| !l.is_empty()).cloned());
-    let (pdf, lyrics) = (said(s, "pdf"), said(s, "lyrics"));
-    let sheet = (!pdf.is_empty()).then(|| from(json!({"pdf_b64": pdf, "translation": false}))).flatten();
-    let typed = || (!lyrics.is_empty()).then(|| from(json!({"text": lyrics, "translation": false}))).flatten();
-    let sections = sheet.or_else(typed)?;
+    // The arrangement's typed lyrics first: the printed sheet Planning Center makes of them wraps long lines. Else the PDF.
+    let typed = said(s, "lyrics");
+    let sheet = || base64::engine::general_purpose::STANDARD.decode(said(s, "pdf")).ok().and_then(|d| songparse::pdf_text(&d).ok());
+    let title = said(s, "title");
+    let sections = sections_of(&typed, &title).or_else(|| sheet().and_then(|t| sections_of(&t, &title)))?;
     let names: Vec<String> = sections.iter().map(|x| said(x, "name")).collect();
     // An arrangement only when every label in the sequence names a section; a partial one would drop lyrics.
     let labels: Vec<&str> = s["sequence"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let order: Option<Vec<&String>> = labels.iter().map(|l| section_for(l, &names)).collect();
+    // "Bridge - Solo" is the bridge; an intro or instrumental with no words has no slide to play.
+    let order: Option<Vec<&String>> = labels
+        .iter()
+        .map(|l| l.split(" - ").next().unwrap_or(l))
+        .filter(|l| section_for(l, &names).is_some() || !["intro", "interlude", "instrumental", "outro", "turnaround"].contains(&l.trim().to_lowercase().as_str()))
+        .map(|l| section_for(l, &names))
+        .collect();
     let mut song = json!({
         "name": said(s, "title"), "sections": sections, "author": said(s, "author"), "publisher": said(s, "copyright"),
         "music_key": said(s, "key"), "ccli_number": s["ccli_number"].as_i64().unwrap_or(0), "show_ccli": s["ccli_number"].as_i64().unwrap_or(0) > 0,
