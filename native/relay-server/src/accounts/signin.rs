@@ -27,6 +27,13 @@ impl Accounts {
     /// change, or "not allowed"). `permission` is checked when given.
     pub async fn module_gate(acc: &Accounts, parts: &axum::http::request::Parts, permission: Option<&str>) -> Result<relay_core::access::Caller, Response> {
         let who = Who::of(&parts.headers, parts.extensions.get::<crate::serve::Conn>().copied());
+        // A command (#324) asking this server itself carries a pass in place of the session cookie.
+        if let Some(user) = who.own.then(|| who.bearer().and_then(|c| acc.borrowed(&c))).flatten() {
+            if permission.is_some_and(|p| !user.can(p)) {
+                return Err(detail(403, super::NOT_ALLOWED));
+            }
+            return Ok(relay_core::access::Caller { id: user.id, username: user.username.clone(), name: user.name.clone(), role: user.role.clone(), permissions: user.permissions() });
+        }
         match acc.any_users().await {
             Ok(true) => {}
             Ok(false) => return Err(Accounts::login_page(acc, &who, "", 200, "", false, None).await),

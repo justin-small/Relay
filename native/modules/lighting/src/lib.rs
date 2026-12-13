@@ -12,6 +12,7 @@
 pub const KEY: &str = "lighting";
 
 pub mod backend;
+mod commands;
 pub mod layout;
 pub mod lightkey;
 pub mod osc;
@@ -26,7 +27,8 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES, ScreenPage,SCREEN_PAGE_PREFIX, BoardPress, BoardWidgets, Pressing, BOARD_PRESS, TagAction, BOARD_WIDGETS, TAG_ACTION};
+use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES, ScreenPage,SCREEN_PAGE_PREFIX, BoardPress, BoardWidgets, Pressing, BOARD_PRESS, TagAction, TagActionFn, BOARD_WIDGETS, TAG_ACTION};
+use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -212,28 +214,25 @@ pub async fn board_press(c: &Ctx, item: &Value, request: Option<&axum::http::req
 /// What automation rules (#933) may do with the lighting program while it is on.
 fn offer_automation(host: &Host, ctx: &Ctx) {
     let ctx = ctx.clone();
-    relay_core::automation::offer_action(host, MANIFEST.id, "lighting.cue", relay_core::automation::Action {
-        label: "Fire a lighting cue",
-        permission: "lighting.control",
-        takes: "Cue name",
-        choices: Box::new(Vec::new),
-        run: Box::new(move |value| {
-            let ctx = ctx.clone();
-            Box::pin(async move {
-                let name = value.unwrap_or_default();
-                let name = name.trim();
-                if name.is_empty() {
-                    return Err("Name the lighting cue.".to_owned());
-                }
-                let r = fire(&ctx, name, None, true, "automation").await;
-                if r["ok"] == json!(true) {
-                    Ok(format!("Lighting cue {name} fired."))
-                } else {
-                    Err(r["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("The cue was not fired.").to_owned())
-                }
-            })
-        }),
+    let run: Box<TagActionFn> = Box::new(move |value| {
+        let ctx = ctx.clone();
+        Box::pin(async move {
+            let name = value.unwrap_or_default();
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("Name the lighting cue.".to_owned());
+            }
+            let r = fire(&ctx, name, None, true, "automation").await;
+            if r["ok"] == json!(true) {
+                Ok(format!("Lighting cue {name} fired."))
+            } else {
+                Err(r["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("The cue was not fired.").to_owned())
+            }
+        })
     });
+    let command = Command::call("Fire a lighting cue", "Fire the lighting cue of this name on a cue page.", "lighting.control", Risk::Confirm, run).arg(Arg::text("cue", "Cue name"));
+    relay_core::commands::offer(host, MANIFEST.id, "lighting.cue", command);
+    commands::offer(host);
 }
 
 impl Module for Lighting {

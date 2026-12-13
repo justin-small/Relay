@@ -200,6 +200,8 @@ impl App {
         // `/stream` is the caption engine's when it starts here, and `tally.rs`'s otherwise.
         let (mut captions_stream, mut feed_alerts) = (false, None);
         let mut engine_here = None;
+        // Where a command sends its request: these routes, once they are all here.
+        let mut command_router = None;
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
         // (an older file than this server reads, a disk problem) the server says why and serves without them.
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
@@ -232,6 +234,9 @@ impl App {
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
+                // The command registry (#324): what can be done to Relay, sent to these same routes when one is run.
+                command_router = Some(crate::commands::provide_dispatch(&host, Arc::clone(&accounts)));
+                routes = routes.merge(crate::commands::routes(host.clone(), Arc::clone(&accounts)));
                 // One registry for the Network page and the modules, so "one change to gear at a time" holds across both.
                 let gear_registry = Arc::new(relay_show::gear::Registry::new(auth_pool.clone()));
                 provide_core(&host, &auth_pool, &gear_registry, &opts);
@@ -250,6 +255,7 @@ impl App {
                         host.provide("core", relay_core::caps::METERING, Arc::new(relay_core::caps::MeteringCap(Arc::new(crate::modcaps::MeteringForModules(Arc::clone(&api.metering))))));
                         audio_api = Some(Arc::clone(&api));
                         routes = routes.merge(crate::audio::routes(api));
+                        crate::commands::offer_routes(&host);
                     }
                 }
                 let mut show_api = None;
@@ -280,6 +286,7 @@ impl App {
                             }
                         }));
                         crate::tagacts::provide_show(&host, &api);
+                        crate::commands::offer_show(&host);
                         let planned = host.clone();
                         api.set_followed_service_types(Box::new(move || planned.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map_or_else(Vec::new, |p| (p.service_types)())));
                         show_api = Some(Arc::clone(&api));
@@ -321,6 +328,10 @@ impl App {
                             host: Some(host.clone()),
                         });
                         crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                        crate::commands::offer_captions(&host);
+                        if show_api.is_some() {
+                            crate::commands::offer_screens(&host);
+                        }
                         scheduler_here = Some(Arc::clone(&api.scheduler));
                         let starts = Arc::clone(&api.scheduler);
                         host.provide("core", relay_core::caps::PLAN_STARTS, Arc::new(relay_core::caps::PlanStartsCap(Box::new(move |from, to| starts.with_plan(|plan| plan.map_or_default(|p| p(from, to)))))));
@@ -473,6 +484,9 @@ impl App {
         }
         if !captions_stream {
             routes = routes.merge(crate::tally::routes(tally, feed_alerts, shutdown.clone()));
+        }
+        if let Some(own) = command_router {
+            let _ = own.set(routes.clone());
         }
         // The modules' own panel-only prefixes (`/paging`: a room page lists children's names).
         let panel_prefixes = registry.all_panel_prefixes().into_iter().fold(Vec::new(), |mut all, p| {

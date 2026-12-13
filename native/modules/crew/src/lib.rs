@@ -14,6 +14,7 @@ pub mod calltimes;
 pub mod chat;
 pub mod checkin;
 pub mod checklists;
+mod commands;
 pub mod devices;
 pub mod notifications;
 pub mod pager;
@@ -281,6 +282,7 @@ impl Module for Crew {
             *c.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&sender));
             let handle = tokio::spawn(pager::run(host.clone(), (*pool).clone(), sender));
             *self.pager.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+            commands::offer(&host);
             Ok(())
         })
     }

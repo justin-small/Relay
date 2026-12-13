@@ -11,6 +11,7 @@
 pub const KEY: &str = "parent_paging";
 
 pub mod checkins;
+mod commands;
 pub mod pager;
 pub mod panels;
 pub mod routes;
@@ -164,6 +165,7 @@ impl Module for ParentPaging {
             if let Some(old) = self.task.lock().unwrap_or_else(PoisonError::into_inner).replace(worker) {
                 old.abort();
             }
+            commands::offer(&host);
             Ok(())
         })
     }

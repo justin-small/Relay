@@ -536,11 +536,17 @@ impl Control {
     pub async fn trigger_message(&self, message: &str, tokens: &Value) -> Done {
         let mut body = Vec::new();
         for t in tokens.as_array().into_iter().flatten() {
-            if !t.is_object() || text(t, "name").trim().is_empty() {
+            // `{name, text}` from the page, or `Name=words` from a command.
+            let (name, words) = match t.as_str().and_then(|s| s.split_once('=')) {
+                Some((name, words)) => (name.to_owned(), words.to_owned()),
+                None if t.is_object() => (text(t, "name"), text(t, "text")),
+                None => return Err(ControlError::Invalid),
+            };
+            if name.trim().is_empty() {
                 return Err(ControlError::Invalid);
             }
-            let words: String = relay_core::text::squeeze(&text(t, "text")).chars().take(TOKEN_TEXT_MAX).collect();
-            body.push(json!({"name": text(t, "name").trim().chars().take(64).collect::<String>(), "text": {"text": words}}));
+            let words: String = relay_core::text::squeeze(&words).chars().take(TOKEN_TEXT_MAX).collect();
+            body.push(json!({"name": name.trim().chars().take(64).collect::<String>(), "text": {"text": words}}));
         }
         let path = format!("/v1/message/{}/trigger", seg(message)?);
         self.client()?.post(&path, Some(&Value::Array(body))).await?;

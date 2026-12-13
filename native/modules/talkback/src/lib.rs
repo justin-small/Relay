@@ -15,6 +15,7 @@ pub const KEY: &str = "talkback";
 
 pub mod access;
 pub mod alerts;
+mod commands;
 pub mod cues;
 pub mod feed;
 pub mod follow;
@@ -182,6 +183,7 @@ impl Module for Talkback {
                 c.service.bind();
                 // Lanes that follow the schedule start and stop with its services (#841).
                 c.service.follow(std::sync::Arc::new(follow::wall));
+                commands::offer(&c.host);
             }
             Ok(())
         })
@@ -190,6 +192,7 @@ impl Module for Talkback {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(commands::OWNER);
                 c.service.shutdown().await;
             }
         })

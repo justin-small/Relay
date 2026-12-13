@@ -337,9 +337,10 @@ fn signin_required(api: &Api) -> bool {
 }
 
 /// With sign-in required, a phone sends only as an account holding `alerts.send`, and only over the operator port (HTTPS), where
-/// the session cookie lives (#175). The account's name is what the sender is called.
+/// the session cookie lives (#175). The account's name is what the sender is called. A request off no socket is a command's (#324),
+/// which only its lent pass gets through `caller`.
 async fn account(api: &Api, conn: &Ext, headers: &HeaderMap) -> Result<String, Response> {
-    if !conn.as_ref().is_some_and(|c| c.0.secure) {
+    if conn.as_ref().is_some_and(|c| !c.0.secure) {
         return Err(detail(401, SIGN_IN));
     }
     let caller = api.acc.caller(headers, conn.as_ref().map(|c| c.0), Some("alerts.send")).await?;

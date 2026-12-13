@@ -6,6 +6,7 @@
 
 
 pub mod arbiter;
+mod commands;
 pub mod devices;
 pub mod download;
 pub mod jwt;
@@ -392,6 +393,7 @@ impl Module for Intercom {
                     }
                 }
             }));
+            commands::offer(&host);
             Ok(())
         })
     }

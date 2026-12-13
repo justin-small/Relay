@@ -9,6 +9,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity, reason = "the store functions take the columns of one row, as the Python they port did")]
 
+mod commands;
 pub mod content;
 mod countdown;
 mod item;
@@ -257,6 +258,7 @@ impl Module for Signage {
             if let Ok(mut t) = self.tasks.lock() {
                 t.extend([offering, handle, listed]);
             }
+            commands::offer(&host);
             Ok(())
         })
     }

@@ -8,6 +8,7 @@ pub mod access;
 pub mod automation;
 pub mod backoff;
 pub mod caps;
+pub mod commands;
 pub mod gate;
 pub mod gear;
 pub mod schedules;

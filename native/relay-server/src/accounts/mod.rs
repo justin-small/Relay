@@ -78,6 +78,26 @@ pub struct Accounts {
     /// `RELAY_SETUP_CODE=1`, unless the server says otherwise.
     setup_code: std::sync::OnceLock<bool>,
     first_run_lock: tokio::sync::Mutex<()>,
+    /// The passes out to commands being run now.
+    lent: std::sync::Mutex<std::collections::HashMap<String, User>>,
+}
+
+/// What [`Accounts::lend`] gives: the credential is worth nothing once this is dropped.
+pub struct Pass<'a> {
+    accounts: &'a Accounts,
+    credential: String,
+}
+
+impl Pass<'_> {
+    pub fn credential(&self) -> &str {
+        &self.credential
+    }
+}
+
+impl Drop for Pass<'_> {
+    fn drop(&mut self) {
+        self.accounts.lent().remove(&self.credential);
+    }
 }
 
 pub type Shared = Arc<Accounts>;
@@ -100,7 +120,7 @@ impl Accounts {
             Some(dir) => Lockout::persisted(dir.join("lockouts.json")),
             None => Lockout::new(),
         };
-        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new(), host: std::sync::OnceLock::new(), settings: std::sync::OnceLock::new(), setup_code: std::sync::OnceLock::new(), first_run_lock: tokio::sync::Mutex::new(()) })
+        Arc::new(Self { auth, lockout, pages, config_path, fail_delay, rejections: std::sync::OnceLock::new(), host: std::sync::OnceLock::new(), settings: std::sync::OnceLock::new(), setup_code: std::sync::OnceLock::new(), first_run_lock: tokio::sync::Mutex::new(()), lent: std::sync::Mutex::default() })
     }
 
     /// Hand over the settings store, which knows the modules' secrets too; without it one is opened beside config.json.
@@ -162,6 +182,25 @@ impl Accounts {
 }
 
 impl Accounts {
+    /// A pass to ask this server's own routes as `who`, good until it is dropped and only for a request that came off no socket
+    /// (a command, #324).
+    pub fn lend(&self, who: relay_core::access::Caller) -> Pass<'_> {
+        use std::hash::{BuildHasher, Hasher};
+        let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+        let credential = format!("own-{:016x}{:016x}", random(), random());
+        let user = User { id: who.id, username: who.username, name: who.name, role: who.role, disabled: false, must_change_password: false, pin_set: false, token_id: 0 };
+        self.lent().insert(credential.clone(), user);
+        Pass { accounts: self, credential }
+    }
+
+    fn lent(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, User>> {
+        self.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn borrowed(&self, credential: &str) -> Option<User> {
+        self.lent().get(credential).cloned()
+    }
+
     async fn any_users(&self) -> Result<bool, Error> {
         Ok(self.auth.count_users().await? > 0)
     }
@@ -169,11 +208,15 @@ impl Accounts {
     async fn user_for(&self, who: &Who, need: &Need) -> Result<User, Response> {
         let user = match who.bearer() {
             Some(cred) => {
-                let Some(user) = self.auth.token_user(&cred).await.map_err(failure)? else { return Err(detail(401, BAD_API_TOKEN)) };
-                if !need.tokens {
-                    return Err(detail(403, NOT_ALLOWED));
+                if let Some(user) = who.own.then(|| self.borrowed(&cred)).flatten() {
+                    Some(user)
+                } else {
+                    let Some(user) = self.auth.token_user(&cred).await.map_err(failure)? else { return Err(detail(401, BAD_API_TOKEN)) };
+                    if !need.tokens {
+                        return Err(detail(403, NOT_ALLOWED));
+                    }
+                    Some(user)
                 }
-                Some(user)
             }
             None => self.auth.session_user(&who.cookie(ADMIN_COOKIE)).await.map_err(failure)?,
         };

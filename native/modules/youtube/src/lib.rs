@@ -11,6 +11,7 @@
 pub const KEY: &str = "youtube";
 
 pub mod account;
+mod commands;
 pub mod http;
 pub mod routes;
 pub mod schedule;
@@ -195,6 +196,7 @@ impl Module for YouTube {
             if let Some(c) = self.ctx.get() {
                 c.service.start();
                 c.planner.start();
+                commands::offer(&c.host);
             }
             Ok(())
         })
@@ -203,6 +205,7 @@ impl Module for YouTube {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(commands::OWNER);
                 c.planner.stop().await;
                 c.service.stop().await;
             }

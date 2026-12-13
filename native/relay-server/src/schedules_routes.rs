@@ -257,6 +257,31 @@ pub async fn update(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, 
     answer
 }
 
+/// `{"enabled": false}`: turn one schedule on or off and change nothing else about it (the `schedules.enable` command, #324).
+pub async fn enabled(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, req: Request) -> Response {
+    let who = match guard(&api, conn, req.headers(), "schedules.manage").await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let payload = match body_of(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(on) = payload["enabled"].as_bool() else { return detail(422, "That request is not valid.") };
+    let id = sid.clone();
+    let answer = save(&api, move |cfg| {
+        let found = cfg["schedules"].as_array_mut().into_iter().flatten().find(|s| s["id"].as_str() == Some(&id));
+        let Some(schedule) = found else { return Err(detail(404, "unknown schedule")) };
+        schedule["enabled"] = Value::Bool(on);
+        Ok(())
+    })
+    .await;
+    if answer.status().is_success() {
+        api.acc.record(&who, "schedules.change", if on { "Turned a schedule on" } else { "Turned a schedule off" }, &sid, None).await;
+    }
+    answer
+}
+
 pub async fn remove(State(api): State<Api>, Path(sid): Path<String>, conn: Ext, req: Request) -> Response {
     let who = match guard(&api, conn, req.headers(), "schedules.manage").await {
         Ok(w) => w,

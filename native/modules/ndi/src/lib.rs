@@ -7,6 +7,7 @@
 
 
 pub mod bridge;
+mod commands;
 pub mod hooks;
 pub mod listen;
 pub mod viewer;
@@ -178,6 +179,7 @@ impl Module for Ndi {
             if let Ok(mut s) = self.slot.lock() {
                 *s = Some(Arc::clone(&service));
             }
+            commands::offer(&host);
             started
         })
     }
@@ -185,6 +187,9 @@ impl Module for Ndi {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let service = self.slot.lock().ok().and_then(|mut s| s.take());
+            if let Some(host) = self.host.get() {
+                host.withdraw_all(commands::OWNER);
+            }
             if let Some(service) = service {
                 service.stop().await;
             }

@@ -336,6 +336,11 @@ async fn stage_messages_and_signed_in_sending() {
     let r = s.viewer(Method::POST, &format!("/api/alerts/{id}/send"), Some(json!({"panel": pid(1)}))).await;
     assert_eq!(r.status, StatusCode::OK, "a panel still sends by its id");
     assert_eq!(s.viewer(Method::POST, &format!("/api/alerts/{id}/send"), Some(json!({"panel": pid(9)}))).await.status, StatusCode::NOT_FOUND);
+
+    // a command (#324) comes off no socket, on a pass lent for it
+    let pass = s.api.acc.lend(relay_core::commands::automation("alerts.send"));
+    let own = Request::post(format!("/api/alerts/{id}/cancel")).header(header::AUTHORIZATION, format!("Bearer {}", pass.credential())).body(Body::empty()).unwrap();
+    assert_eq!(s.router.clone().oneshot(own).await.unwrap().status(), StatusCode::OK);
 }
 
 #[tokio::test]

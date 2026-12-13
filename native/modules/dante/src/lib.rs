@@ -17,6 +17,7 @@ const ERROR_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub mod arc;
 pub mod clock;
+mod commands;
 pub mod heartbeat;
 pub mod inputs;
 pub mod inventory;
@@ -179,6 +180,7 @@ impl Module for Dante {
                 None => c.service.monitor.use_database(None),
             }
             self.offer(&host, &c.service);
+            commands::offer(&host);
             c.service.start();
             Ok(())
         })

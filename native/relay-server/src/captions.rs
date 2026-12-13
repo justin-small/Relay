@@ -574,6 +574,7 @@ pub fn routes(api: Api) -> Router {
         .route("/api/admin/schedules", get(crate::schedules_routes::list).post(crate::schedules_routes::create))
         .route("/api/admin/schedules-cue", axum::routing::put(crate::schedules_routes::cue))
         .route("/api/admin/schedules/{sid}",axum::routing::put(crate::schedules_routes::update).delete(crate::schedules_routes::remove))
+        .route("/api/admin/schedules/{sid}/enabled", axum::routing::put(crate::schedules_routes::enabled))
         .route("/api/admin/recordings", get(admin_recordings))
         .route("/api/admin/recordings/{run_id}", get(admin_recording).delete(admin_recording_delete))
         .route("/api/admin/recordings/{run_id}/export.zip", get(admin_recording_zip))
