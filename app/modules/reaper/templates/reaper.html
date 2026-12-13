@@ -8,6 +8,19 @@
       <button type="button" id="rpAdd">Add REAPER computer</button>
       <button type="button" class="primary" id="rpSave">Save</button>
     </div>
+    <section>
+      <h3>Service projects</h3>
+      <p class="note">A folder and REAPER project for each coming service in the engine's schedules, made by the Relay
+        Helper on the REAPER computer. Choose the folder and template there:
+        <code>relay-helper reaper --projects &lt;folder&gt; --template &lt;file.RPP&gt;</code>.</p>
+      <div class="row">
+        <label><input type="checkbox" id="rpProjAuto"> Make them ahead of time</label>
+        <div class="field"><label for="rpProjDays">Days ahead</label><input id="rpProjDays" type="number" min="1" max="31"></div>
+      </div>
+      <div class="ctl"><button type="button" id="rpProjSave">Save</button></div>
+      <div class="note" id="rpProjState"></div>
+      <div id="rpProjList"></div>
+    </section>
     <div class="note">In REAPER, open Settings &gt; Control/OSC/web, click Add and choose OSC (Open Sound Control).
       Set the mode to "Configure device IP + local port", the device IP to this computer's address (127.0.0.1 when
       REAPER runs here), the device port to the listen port below (9001), and the local listen port to the port

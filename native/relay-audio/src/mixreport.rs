@@ -236,7 +236,18 @@ pub fn valid_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-fn session_path(root: &Path, id: &str) -> PathBuf {
+/// The file a moment belongs to: its id, when it started and what it is. The sound-level log files its services the same way.
+pub(crate) fn session_for(service: &Service, zone: Zone, now: f64) -> (String, f64, &'static str) {
+    if let Some(t) = service() {
+        let [y, mo, d, h, mi, s] = zone(t);
+        return (format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}"), t, "Captions session");
+    }
+    let [y, mo, d, h, mi, s] = zone(now);
+    let midnight = now.floor() - f64::from(h * 3600 + mi * 60 + s);
+    (format!("day-{y:04}{mo:02}{d:02}"), midnight, "No captions session running")
+}
+
+pub(crate) fn session_path(root: &Path, id: &str) -> PathBuf {
     root.join(format!("{id}.jsonl"))
 }
 
@@ -277,7 +288,7 @@ pub fn read_session(root: &Path, id: &str) -> Option<(Value, Vec<Value>)> {
     Some((head, rows))
 }
 
-fn private_dir(root: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(root: &Path) -> std::io::Result<()> {
     let mut make = fs::DirBuilder::new();
     make.recursive(true);
     #[cfg(unix)]
@@ -285,12 +296,12 @@ fn private_dir(root: &Path) -> std::io::Result<()> {
     make.create(root)
 }
 
-fn prune(root: &Path) {
+pub(crate) fn prune(root: &Path) {
     let mut found: Vec<_> = files(root).into_iter().map(|(_, p)| (p.metadata().and_then(|m| m.modified()).ok(), p)).collect();
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     for (_, path) in found.into_iter().skip(MAX_FILES) {
         if let Err(e) = fs::remove_file(&path) {
-            tracing::warn!("an old stream-mix report was not removed: {e}");
+            tracing::warn!("an old audio report was not removed: {e}");
         }
     }
 }
@@ -438,13 +449,7 @@ impl Recorder {
 
     /// The file this moment belongs to: its id, when it started and what it is.
     fn session_for(&self, now: f64) -> (String, f64, &'static str) {
-        if let Some(t) = (self.service)() {
-            let [y, mo, d, h, mi, s] = (self.zone)(t);
-            return (format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}"), t, "Captions session");
-        }
-        let [y, mo, d, h, mi, s] = (self.zone)(now);
-        let midnight = now.floor() - f64::from(h * 3600 + mi * 60 + s);
-        (format!("day-{y:04}{mo:02}{d:02}"), midnight, "No captions session running")
+        session_for(&self.service, self.zone, now)
     }
 
     fn save(&self, row: &Value, now: f64) {

@@ -7,6 +7,7 @@ fn usage() -> ! {
     eprintln!(
         "Relay Helper {}\n\n  relay-helper pair <relay address> <pairing code> [name] [--pin <fingerprint>]   connect this computer to Relay once\n  \
          relay-helper port <ProPresenter network port>              tell the helper where ProPresenter's API listens\n  \
+         relay-helper reaper --projects <folder> [--template <file.RPP>] [--program <REAPER>]\n                                                                    where Relay may make REAPER projects\n  \
          relay-helper run                                           stay connected (leave this running)\n  \
          relay-helper status                                        show the settings\n  \
          relay-helper install                                       start at login (macOS and Windows), and start now\n  \
@@ -65,6 +66,23 @@ async fn main() {
             }
             _ => Err("The port is a number from 1 to 65535.".to_string()),
         },
+        Some("reaper") if args.len() >= 3 && args.len() % 2 == 1 => {
+            let mut cfg = cfg;
+            let mut ok = true;
+            for pair in args[1..].as_chunks::<2>().0 {
+                match pair[0].as_str() {
+                    "--projects" => cfg.reaper.projects.clone_from(&pair[1]),
+                    "--template" => cfg.reaper.template.clone_from(&pair[1]),
+                    "--program" => cfg.reaper.program.clone_from(&pair[1]),
+                    _ => ok = false,
+                }
+            }
+            if ok {
+                cfg.save(&path).map(|()| println!("Saved. Restart relay-helper run for Relay to see it."))
+            } else {
+                Err("Use --projects, --template or --program.".to_string())
+            }
+        }
         Some("run") => {
             let background = args.get(1).map(String::as_str) == Some("--background");
             if background {
@@ -93,12 +111,13 @@ async fn main() {
         }
         Some("status") => {
             println!(
-                "settings: {}\nrelay: {}\ncertificate pin: {}\npaired: {}\nProPresenter API port: {}",
+                "settings: {}\nrelay: {}\ncertificate pin: {}\npaired: {}\nProPresenter API port: {}\nREAPER project folder: {}",
                 path.display(),
                 cfg.relay_url,
                 if cfg.tls_pin.is_empty() { "none" } else { &cfg.tls_pin },
                 !cfg.token.is_empty(),
-                cfg.propresenter.api_port
+                cfg.propresenter.api_port,
+                if cfg.reaper.projects.is_empty() { "not set" } else { &cfg.reaper.projects }
             );
             Ok(())
         }

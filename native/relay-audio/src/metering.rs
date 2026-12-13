@@ -250,7 +250,7 @@ impl Metering {
         let ProbeReading::Spl(r) = st.reading else { return Some(off(out)) };
         out["state"] = json!(if st.idle_s.is_some_and(|s| s <= SILENT_S) { "ok" } else { "no_input" });
         out["dropped"] = json!(st.dropped);
-        for (k, v) in [("a_fast", r.a_fast), ("a_slow", r.a_slow), ("c_fast", r.c_fast), ("c_slow", r.c_slow), ("leq_a", r.leq_a)] {
+        for (k, v) in [("a_fast", r.a_fast), ("a_slow", r.a_slow), ("c_fast", r.c_fast), ("c_slow", r.c_slow), ("leq_a", r.leq_a), ("rms", r.rms), ("peak", r.peak)] {
             out[k] = json!(r1(v));
         }
         out["bands"] = json!(r.bands.iter().map(|b| r1(*b)).collect::<Vec<_>>());

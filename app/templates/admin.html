@@ -205,6 +205,37 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div id="mrReport"></div>
       <canvas id="mrGraph" width="620" height="120" style="width:100%;max-width:620px;height:120px;margin-top:8px" role="img" aria-label="Loudness over the session" hidden></canvas>
     </section>
+    <section>
+      <h3>Sound log and alerts</h3>
+      <p class="note" style="margin-top:0">Saves each meter's level once a second for every service, with the live plan item, and flashes an alert button when a level stays past its mark. Rehearsals (ticked above) are kept out of the figures. Room alerts use each calibrated room meter's limit; mix alerts need the stream mix report on.</p>
+      <div class="row">
+        <label><input type="checkbox" id="lvLog"> Save the sound level</label>
+        <label><input type="checkbox" id="lvSpl"> Alert when a room meter is over its limit</label>
+        <label>Weighting <select id="lvWeight"><option value="a">A</option><option value="c">C</option></select></label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="lvQuiet"> Alert when the stream is quieter than (LUFS)</label>
+        <label><input type="number" id="lvLufs" min="-60" max="-5" step="0.5" aria-label="Quietest stream level in LUFS"></label>
+        <label><input type="checkbox" id="lvClip"> Alert when the stream clips</label>
+      </div>
+      <div class="row">
+        <label>After (seconds) <input type="number" id="lvAfter" min="1" max="600" step="1"></label>
+        <label>Alert button <select id="lvButton"></select></label>
+        <button id="lvSave" class="primary" type="button">Save</button>
+      </div>
+      <div class="note" id="lvState"></div>
+      <div class="row">
+        <label>Service <select id="lvSessions"></select></label>
+        <label><input type="checkbox" id="lvIncl"> Include rehearsal</label>
+        <button id="lvShow" type="button">Show report</button>
+        <a id="lvCsv" class="btnlink" href="#" hidden>Download every second</a>
+        <a id="lvCsvItems" class="btnlink" href="#" hidden>Download by plan item</a>
+      </div>
+      <canvas id="lvGraph" class="mtrta" width="620" height="140" role="img" aria-label="Sound level over the service" hidden></canvas>
+      <div id="lvReport"></div>
+      <h4>Recent services</h4>
+      <div id="lvTrend"></div>
+    </section>
   </div>
   <div class="page" id="page-audiobus" data-page="audiobus" hidden>
     <h2 class="title">Audio bus</h2>

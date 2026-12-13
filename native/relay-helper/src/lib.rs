@@ -5,4 +5,5 @@ pub mod client;
 pub mod config;
 pub mod propresenter;
 pub mod protocol;
+pub mod reaper;
 pub mod tls;

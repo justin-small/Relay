@@ -12,6 +12,7 @@ pub const KEY: &str = "reaper";
 pub mod client;
 pub mod machine;
 pub mod osc;
+pub mod projects;
 pub mod routes;
 pub mod service;
 pub mod settings;
@@ -85,9 +86,26 @@ pub fn widgets() -> Vec<Value> {
     ]
 }
 
+/// Every so often, make any coming service's missing project. An existing one is never touched.
+async fn make_projects(c: Ctx) {
+    let mut every = tokio::time::interval(projects::EVERY);
+    loop {
+        every.tick().await;
+        let settings = projects::clean(&c.service.settings()["projects"]);
+        let error = if settings["auto"] == true {
+            projects::sync(&c.host, settings["days"].as_i64().unwrap_or(1)).await.err().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        *c.projects_error.lock().unwrap_or_else(PoisonError::into_inner) = error;
+    }
+}
+
 pub struct Reaper {
     ctx: OnceLock<Ctx>,
     timing: Mutex<Timing>,
+    /// Makes the coming services' projects while the operator has that on (#711).
+    projects: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Default for Reaper {
@@ -98,7 +116,7 @@ impl Default for Reaper {
 
 impl Reaper {
     pub fn new() -> Self {
-        Self { ctx: OnceLock::new(), timing: Mutex::new(Timing::default()) }
+        Self { ctx: OnceLock::new(), timing: Mutex::new(Timing::default()), projects: Mutex::new(None) }
     }
 
     /// With shorter waits (a test makes the tick and the retry milliseconds, not seconds).
@@ -160,7 +178,7 @@ impl Module for Reaper {
 
     fn attach(&self, host: &Host) {
         let timing = self.timing.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let _ = self.ctx.set(Ctx { host: host.clone(), service: Service::new(host.clone(), timing) });
+        let _ = self.ctx.set(Ctx { projects_error: Arc::default(), host: host.clone(), service: Service::new(host.clone(), timing) });
     }
 
     fn detach(&self, host: &Host) {
@@ -210,12 +228,19 @@ impl Module for Reaper {
             let service = Arc::clone(&c.service);
             host.listen(MANIFEST.id, MESSAGE_SENT, Arc::new(move |text: &str| service.stage_message(text)));
             c.service.start().await;
+            let task = tokio::spawn(make_projects(c.clone()));
+            if let Some(old) = self.projects.lock().unwrap_or_else(PoisonError::into_inner).replace(task) {
+                old.abort();
+            }
             Ok(())
         })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if let Some(task) = self.projects.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                task.abort();
+            }
             if let Some(c) = self.ctx.get() {
                 c.host.withdraw_all(MANIFEST.id);
                 c.service.stop().await;

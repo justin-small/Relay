@@ -281,7 +281,58 @@
     } catch (e) { showError(e.message); }
   };
 
+  // ------------------------------------------------------------------------------------------ service projects
+  const PROJECTS = '/api/admin/reaper/projects';
+  let projEditing = false;
+  function projectRow(s) {
+    const r = el('div', 'rptrack');
+    r.appendChild(el('span', 'rpname', s.name));
+    r.appendChild(el('span', 'note', s.created ? 'created' : 'not created'));
+    if (!can('reaper.control')) return r;
+    if (!s.created) {
+      r.appendChild(button('Create', function () { return makeProject(s, false); }));
+    } else {
+      r.appendChild(button('Open in REAPER', function () { return send('POST', PROJECTS + '/open', { start: s.start }); }));
+      r.appendChild(button('Replace', async function () {
+        if (await relayUI.confirm('Replace the project ' + s.name + '? The old file is kept beside the new one.')) await makeProject(s, true);
+      }, 'danger'));
+    }
+    return r;
+  }
+  async function makeProject(s, replace) {
+    const out = await send('POST', PROJECTS + '/create', { start: s.start, replace: replace });
+    await projects();
+    if (out.exists) $('rpProjState').textContent = out.name + ' already exists. Use Replace to start it over.';
+  }
+  function drawProjects(p) {
+    if (!projEditing) { $('rpProjAuto').checked = p.auto; $('rpProjDays').value = p.days; }
+    $('rpProjAuto').disabled = $('rpProjDays').disabled = !can('reaper.manage');
+    $('rpProjSave').hidden = !can('reaper.manage');
+    $('rpProjState').textContent = p.error || (p.helper ? 'Projects are made by ' + p.helper + '.' : '');
+    const list = $('rpProjList');
+    list.textContent = '';
+    if (!p.services.length) list.appendChild(el('p', 'note', 'No service is scheduled in these days.'));
+    p.services.forEach(function (s) { list.appendChild(projectRow(s)); });
+  }
+  let projShown = '';
+  async function projects() {
+    try {
+      const p = await send('GET', PROJECTS);
+      if (JSON.stringify(p) !== projShown) { projShown = JSON.stringify(p); drawProjects(p); }
+    } catch (e) { $('rpProjState').textContent = e.message; }
+  }
+  $('rpProjAuto').oninput = $('rpProjDays').oninput = function () { projEditing = true; };
+  $('rpProjSave').onclick = async function () {
+    showError('');
+    try {
+      await send('PUT', PROJECTS + '/settings', { auto: $('rpProjAuto').checked, days: +$('rpProjDays').value || 7 });
+      projEditing = false; projShown = ''; await projects();
+    } catch (e) { showError(e.message); }
+  };
+
   function visible() { return !document.hidden && document.getElementById('page-reaper').offsetParent !== null; }
+  setInterval(function () { if (visible()) projects(); }, 10000);
+  projects();
   setInterval(function () { if (visible()) refresh(); }, 1000);
   refresh();
 })();

@@ -250,6 +250,7 @@ fn config_round_trips_and_is_private() {
         name: "n".into(),
         tls_pin: "AB".repeat(32),
         propresenter: ProPresenterConfig { api_host: "127.0.0.1".into(), api_port: 50402 },
+        reaper: relay_helper::config::ReaperConfig { projects: "/records".into(), ..Default::default() },
     };
     cfg.save(&path).unwrap();
     assert_eq!(Config::load(&path).unwrap(), cfg);

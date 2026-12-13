@@ -103,6 +103,23 @@ files the helper presses **OK** on those two windows only (`src/answer_import.ps
 ProPresenter offers. It watches for up to 90 seconds for the first window, stops 20 seconds after the last one, and
 matches the English window titles.
 
+### `reaper` (version 1)
+
+Offered once a project folder is chosen on the computer that runs REAPER (restart `relay-helper run` after it):
+
+```
+relay-helper reaper --projects "D:\Services" --template "D:\Services\Template.RPP"
+```
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `create` | `{name, replace?}` | `{created, exists}`: makes `<folder>/<name>/<name>.RPP` from the template, or an empty project. An existing one is left alone unless `replace`, which renames the old file beside the new one |
+| `list` | none | `{projects: [name]}`: the names that have a project |
+| `open` | `{name}` | `{opened: true}`: opens it in REAPER (`--program` if it is not installed in the usual place) |
+
+Relay sends a name only, never a path: a name with a separator, a leading dot or a reserved Windows word is refused, as
+is a project folder that is a link out of the chosen one. The template and program are set on this computer only.
+
 ### Adding a capability
 
 Implement `Capability` (`id`, `version`, `ops`, `call`) in `native/relay-helper/src/` and register it in

@@ -74,6 +74,9 @@ fn a_1k_tone_reads_its_calibrated_level_and_lands_in_its_band() {
     within("A fast", r.a_fast, 100.97, 0.3);
     within("C slow", r.c_slow, 100.97, 0.3);
     within("Leq A", r.leq_a, 100.97, 0.3);
+    within("RMS", r.rms, 100.97, 0.3);
+    // A sine's peak sits 3 dB over its RMS.
+    within("peak", r.peak, 103.98, 0.3);
     // The 1 kHz third-octave band (index 17) holds the tone; its neighbours two bands away are 20+ dB down.
     within("1 kHz band", r.bands[17], 100.97, 0.6);
     assert!(r.bands[15] < r.bands[17] - 20.0 && r.bands[19] < r.bands[17] - 20.0, "{:?}", r.bands);

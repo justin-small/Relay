@@ -15,6 +15,7 @@ pub mod error;
 pub mod fresh;
 pub mod metering;
 pub mod mixreport;
+pub mod spllog;
 pub mod normalize;
 pub mod routing;
 

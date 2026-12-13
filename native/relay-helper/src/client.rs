@@ -219,5 +219,9 @@ pub fn registry_for(config: &Config, opener: Arc<dyn crate::propresenter::Opener
     let mut r = Registry::new();
     let scratch = std::env::temp_dir().join("relay-helper");
     r.register(Arc::new(crate::propresenter::ProPresenter::new(config.propresenter.clone(), opener, scratch)));
+    // Offered only once a folder is chosen, so Relay picks a computer that records.
+    if !config.reaper.projects.is_empty() {
+        r.register(Arc::new(crate::reaper::Reaper::new(config.reaper.clone(), Arc::new(crate::reaper::SystemLauncher))));
+    }
     r
 }

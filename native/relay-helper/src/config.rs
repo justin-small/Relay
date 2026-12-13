@@ -20,6 +20,20 @@ pub struct Config {
     pub tls_pin: String,
     #[serde(default)]
     pub propresenter: ProPresenterConfig,
+    #[serde(default)]
+    pub reaper: ReaperConfig,
+}
+
+/// Where the `reaper` capability may write, what a new project starts from and what opens it. Set on this computer only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReaperConfig {
+    #[serde(default)]
+    pub projects: String,
+    #[serde(default)]
+    pub template: String,
+    /// Empty for REAPER where it is normally installed.
+    #[serde(default)]
+    pub program: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
