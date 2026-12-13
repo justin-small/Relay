@@ -34,6 +34,12 @@
     this.timer = null;
     this.failures = 0;
     this.images = {};           // url -> decoded <img>, kept so they show without the network
+    this.turn = 0;              // degrees the screen is turned
+    this.wasOnly = false;       // the item on screen was scheduled as the only one
+    this.stage = document.createElement('div');
+    // The alert banner and the countdown take their ink and type from here; the page behind is already black.
+    this.stage.style.cssText = 'position:absolute;overflow:hidden;color:#fff;font-family:system-ui,sans-serif';
+    this.root.appendChild(this.stage);
     this.layers = [this._layer(), this._layer()];
     this.front = 0;
     this.stopped = false;
@@ -41,20 +47,40 @@
     this.endedId = null;        // the last takeover this player finished, so a state still naming it is ignored
     this.over = document.createElement('div');
     this.over.style.cssText = 'position:absolute;inset:0;z-index:10;background:#000;display:none;overflow:hidden';
-    this.root.appendChild(this.over);
+    this.stage.appendChild(this.over);
     this.bar = document.createElement('div');
     this.bar.setAttribute('role', 'alert');
-    this.bar.style.cssText = 'position:absolute;left:0;right:0;bottom:0;z-index:20;display:none;padding:2.2vh 3vw;' +
-      'background:#c62828;color:#fff;font:700 6vh/1.15 system-ui,sans-serif;text-align:center;' +
-      'box-shadow:0 -0.6vh 3vh rgba(0,0,0,.6)';
-    this.root.appendChild(this.bar);
+    this.bar.style.cssText = 'position:absolute;left:0;right:0;bottom:0;z-index:20;display:none;' +
+      'background:#c62828;font-weight:700;line-height:1.15;text-align:center;' +
+      'box-shadow:0 -4px 20px rgba(0,0,0,.6)';
+    this.stage.appendChild(this.bar);
+    var self = this;
+    this._onResize = function () { self._layout(); };
+    window.addEventListener('resize', this._onResize);
+    this._layout();
   }
+
+  /* Everything is drawn on `stage`, which is turned for a TV mounted on its side (#817): at 90 or 270 degrees it is
+     as wide as the picture is tall. The admin preview shows the screen's shape instead and never turns. */
+  SignagePlayer.prototype._layout = function () {
+    var w = this.root.clientWidth, h = this.root.clientHeight;
+    var turn = this.turn || 0, side = turn === 90 || turn === 270;
+    var sw = side ? h : w, sh = side ? w : h;
+    var s = this.stage.style;
+    s.left = ((w - sw) / 2) + 'px';
+    s.top = ((h - sh) / 2) + 'px';
+    s.width = sw + 'px';
+    s.height = sh + 'px';
+    s.webkitTransform = s.transform = turn ? 'rotate(' + turn + 'deg)' : 'none';
+    this.bar.style.fontSize = (sh * (side ? 0.04 : 0.06)) + 'px';
+    this.bar.style.padding = (sh * 0.022) + 'px ' + (sw * 0.03) + 'px';
+  };
 
   SignagePlayer.prototype._layer = function () {
     var d = document.createElement('div');
     d.className = 'sg-layer';
     d.style.cssText = 'position:absolute;inset:0;opacity:0;background:#000;overflow:hidden';
-    this.root.appendChild(d);
+    this.stage.appendChild(d);
     return d;
   };
 
@@ -71,6 +97,8 @@
       return;
     }
     if (typeof state.server_time === 'number') this.offset = state.server_time - Date.now();
+    var turn = this.opts.preview ? 0 : ((state.screen && state.screen.rotation) || 0);
+    if (turn !== this.turn) { this.turn = turn; this._layout(); }
     if (!this.opts.preview) { this._banner(state.banner); this._takeover(state.takeover); }
     this.today = state.today || '';
     this.sound = !!(state.screen && state.screen.sound) && !this.opts.preview;
@@ -79,13 +107,30 @@
     this.items = (state.items || []).slice();
     // Drop decoded images nothing plays any more.
     var wanted = {};
-    for (var i = 0; i < this.items.length; i++) wanted[this.url(this.items[i].url)] = true;
+    for (var i = 0; i < this.items.length; i++) if (this.items[i].url) wanted[this.url(this.items[i].url)] = true;
     for (var k in this.images) if (!wanted[k]) delete this.images[k];
     var stillThere = false;
     for (var j = 0; j < this.items.length; j++) {
-      if (this.items[j].id === keepId) { this.index = j; stillThere = true; break; }
+      if (this.items[j].id !== keepId) continue;
+      this.index = j;
+      stillThere = true;
+      // A countdown on screen takes its new time and words where it stands.
+      if (this.showing.type === 'countdown') {
+        for (var f in this.items[j]) this.showing[f] = this.items[j][f];
+        this.items[j] = this.showing;
+      }
+      break;
     }
-    if (!this.showing || !stillThere) this.next();
+    if (!this.showing || !stillThere) { this.next(); return; }
+    // The only item has no timer, so one joining it (or the last other one leaving) sets the clock again.
+    if (this.current && this.current.item.id === keepId && (this._playable().length === 1) !== this.wasOnly) {
+      this._schedule(this.current.item, this.current.el);
+    }
+  };
+
+  /* Milliseconds until a countdown's time, by Relay's clock. */
+  SignagePlayer.prototype._left = function (item) {
+    return item.target_ms - (Date.now() + this.offset);
   };
 
   SignagePlayer.prototype._day = function () {
@@ -100,6 +145,8 @@
     var day = this._day(), out = [];
     for (var i = 0; i < this.items.length; i++) {
       var it = this.items[i];
+      // A countdown with nothing to say at zero is over when it gets there.
+      if (it.type === 'countdown' && !it.zero_text && this._left(it) <= 0) continue;
       if ((!it.start_date || it.start_date <= day) && (!it.end_date || day <= it.end_date)) out.push(i);
     }
     return out;
@@ -118,7 +165,39 @@
   SignagePlayer.prototype._clear = function (layer) {
     var v = layer.querySelector('video');
     if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone */ } }
+    if (layer.firstChild && layer.firstChild.sgStop) layer.firstChild.sgStop();
     layer.innerHTML = '';
+  };
+
+  /* "Service starts in 04:59", counted here by Relay's clock so a wrong TV clock does not shift it (#820). */
+  SignagePlayer.prototype._countdown = function (item) {
+    var self = this;
+    var box = document.createElement('div');
+    box.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;' +
+      'justify-content:center;text-align:center;overflow:hidden';
+    var head = document.createElement('div'), clock = document.createElement('div');
+    clock.style.cssText = 'font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1';
+    box.appendChild(head);
+    box.appendChild(clock);
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    function draw() {
+      var ms = self._left(item), w = self.stage.clientWidth, h = self.stage.clientHeight;
+      var s = Math.max(0, Math.ceil(ms / 1000));
+      var days = Math.floor(s / 86400), hours = Math.floor(s / 3600) % 24;
+      var text = (days ? days + (days === 1 ? ' day ' : ' days ') : '') + (days || hours ? hours + ':' : '') +
+        two(Math.floor(s / 60) % 60) + ':' + two(s % 60);
+      var over = ms <= 0;
+      head.textContent = over ? '' : (item.heading || '');
+      clock.textContent = over ? (item.zero_text || '00:00') : text;
+      head.style.fontSize = Math.min(w * 0.06, h * 0.09) + 'px';
+      clock.style.fontSize = (over && item.zero_text ? Math.min(w * 0.08, h * 0.12) : Math.min(w * (days ? 0.09 : 0.18), h * 0.3)) + 'px';
+      head.style.padding = clock.style.padding = '0 ' + (w * 0.04) + 'px';
+      if (over && !item.zero_text && self.current && self.current.el === box && !self.tk) self.next();
+    }
+    var tick = setInterval(draw, 250);
+    box.sgStop = function () { clearInterval(tick); };
+    draw();
+    return box;
   };
 
   SignagePlayer.prototype.next = function () {
@@ -177,6 +256,8 @@
       // A page from the internet is skipped while the screen cannot reach it, and tried again on its next turn.
       if (item.probe) this._reachable(item.probe, function (ok) { if (ok) go(); else done(null); });
       else go();
+    } else if (item.type === 'countdown') {
+      done(this._countdown(item));
     } else {
       done(null);
     }
@@ -279,6 +360,7 @@
     this._unwatch();
     if (this.tk) return;        // a takeover is up: the playlist waits, and carries on when it ends
     var only = this._playable().length === 1;
+    this.wasOnly = only;
     if (item.type === 'video') {
       el.loop = only && !(item.duration_s > 0);
       el.onended = function () { if (!only) self.next(); else { el.currentTime = 0; el.play(); } };
@@ -398,6 +480,7 @@
     this._unwatch();
     if (this.tk) clearTimeout(this.tk.timer);
     clearInterval(this._reportTimer);
+    window.removeEventListener('resize', this._onResize);
     if (this.source) this.source.close();
     for (var i = 0; i < this.layers.length; i++) this._clear(this.layers[i]);
     this.root.innerHTML = '';

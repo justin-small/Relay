@@ -95,6 +95,8 @@ void describe(const feed_pick &p, char *out, size_t cap)
         snprintf(out, cap, "tally %s", p.lang);
     } else if (p.stream == kFeedPaging) {
         snprintf(out, cap, "paging");
+    } else if (p.stream == kFeedSignage) {
+        snprintf(out, cap, "signage %s", p.lang);
     } else {
         snprintf(out, cap, "nothing");
     }
@@ -211,10 +213,16 @@ void step()
     feed_options_add_clock(&s_combined, s_clock_offered);
     feed_options_add_buttons(&s_combined, s_buttons_offered);
 #if CONFIG_RELAY_PAGING
-    feed_options_add_room(&s_combined, s_room, true);
+    constexpr bool kPaging = true;
 #else
-    feed_options_add_room(&s_combined, s_room, false);
+    constexpr bool kPaging = false;
 #endif
+#if CONFIG_IDF_TARGET_ESP32P4
+    constexpr bool kSignage = true;
+#else
+    constexpr bool kSignage = false;
+#endif
+    feed_options_add_room(&s_combined, s_room, kPaging, kSignage);
     feed_options_add_alert(&s_combined);
     const feed_options &options = s_combined;
 
@@ -478,6 +486,7 @@ void feeds_report()
         const feed_pick &pick = v.options.items[i].pick;
         o += snprintf(list + o, sizeof list - o, "%s%s%s", i > 0 ? "," : "",
                       pick.stream == kFeedService                         ? "service:"
+                      : pick.stream == kFeedSignage                       ? "signage:"
                       : pick.stream == kFeedTally                         ? "tally:"
                       : pick.stream == kFeedButtons && pick.lang[0] != '\0' ? "page:"
                                                                           : "",

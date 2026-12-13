@@ -112,6 +112,11 @@ impl Media {
         self.root.join("thumbs")
     }
 
+    /// Pictures resized for panels (#211): made on demand, and bounded.
+    pub fn panel_dir(&self) -> PathBuf {
+        self.root.join("panel")
+    }
+
     pub fn mirror_dir(&self) -> PathBuf {
         self.backups.join("signage-media")
     }

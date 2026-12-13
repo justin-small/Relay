@@ -22,6 +22,7 @@
 #include "pp_format.h"
 #include "status_format.h"
 #include "service_format.h"
+#include "signage_format.h"
 #include "surface_format.h"
 #include "tally_format.h"
 
@@ -75,6 +76,13 @@ void captions_read_surface(int slot, void (*fn)(const surface_state *surface, ca
 
 // The same for one camera's tally (`tally_format.h`, #246): null unless the slot is on the Tally feed.
 void captions_read_tally(int slot, void (*fn)(const tally_state *tally, caption_state state, void *ctx), void *ctx);
+
+// The same for a signage screen's pictures (`signage_format.h`, #211): null unless the slot is on the Signage feed.
+void captions_read_signage(int slot, void (*fn)(const signage_state *signage, caption_state state, void *ctx), void *ctx);
+
+// `GET http://<host>:<port><path>` into `out` (`cap` bytes). Blocks, so it is for a task of its own. The body's length,
+// or 0 unless Relay answered 200 and closed with a body that fit. The caller checks it arrived whole.
+size_t captions_fetch_file(const char *host, uint16_t port, const char *path, uint8_t *out, size_t cap);
 
 // This panel's id, which the timers feed asks Relay for its own timers by. Call once at boot, before any feed is set.
 void captions_set_panel_id(const char *id);

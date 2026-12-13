@@ -34,11 +34,11 @@ use relay_core::schedules;
 use relay_core::screens::{showing, LinksCap, ListenerPorts, LINKS, LISTENER_PORTS};
 use relay_core::Host;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Semaphore};
 
 use crate::store::{epoch_secs, Error};
 use crate::takeover::ALERT_MODES;
-use crate::{media, Service, Slot};
+use crate::{media, panel, Service, Slot};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -51,7 +51,7 @@ struct Ctx {
     slot: Slot,
 }
 
-fn detail(status: u16, text: &str) -> Response {
+pub(crate) fn detail(status: u16, text: &str) -> Response {
     (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"detail": text}))).into_response()
 }
 
@@ -125,7 +125,7 @@ async fn screen_or_404(s: &Service, slug: &str) -> Result<Value, Response> {
 
 /// What a player needs. The screen's core record (#527) can decide it shows a board instead, or a playlist of its own choosing: that is
 /// the `board` redirect and the `playlist_id` the schedule layers sit on.
-async fn player_payload(s: &Service, screen: &Value) -> Result<Value, Error> {
+pub(crate) async fn player_payload(s: &Service, screen: &Value) -> Result<Value, Error> {
     let st = &s.store;
     let now = epoch_secs();
     let core = match screen["core_id"].as_i64() {
@@ -179,6 +179,30 @@ async fn public_media(State(c): State<Ctx>, Path(name): Path<String>, asked: Hea
     };
     let Some((path, (_, mime))) = s.store.media_file(&name).await.and_then(|p| media::parse_file_name(&name).and_then(|(_, e)| media::type_of(e)).map(|t| (p, t))) else { return detail(404, "Not Found") };
     file_response(&path, &asked, mime, IMMUTABLE).await
+}
+
+/// An uploaded image resized to a panel's pane (#211).
+async fn public_panel(State(c): State<Ctx>, Path((size, fit, name)): Path<(String, String, String)>, asked: HeaderMap) -> Response {
+    /// Decoding a large picture takes a lot of memory: two at a time.
+    static RESIZING: Semaphore = Semaphore::const_new(2);
+    let s = match svc(&c) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let size = size.split_once('x').and_then(|(w, h)| panel::pane_size(w, h));
+    let (Some((w, h)), true) = (size, fit == "fit" || fit == "fill") else { return detail(404, "Not Found") };
+    let Some(sha) = media::parse_file_name(&name).filter(|(_, e)| media::type_of(e).is_some_and(|t| t.0 == "image")).map(|(sha, _)| sha.to_owned()) else { return detail(404, "Not Found") };
+    let Some(source) = s.store.media_file(&name).await else { return detail(404, "Not Found") };
+    let kept = s.store.panel_file(&format!("{sha}-{w}x{h}-{fit}.jpg"));
+    if !tokio::fs::try_exists(&kept).await.unwrap_or(false) {
+        let Ok(_turn) = RESIZING.acquire().await else { return detail(503, "Signage is not running.") };
+        let target = kept.clone();
+        let made = tokio::task::spawn_blocking(move || panel::render(&source, w, h, fit == "fill").map(|jpeg| panel::keep(&target, &jpeg))).await;
+        if !matches!(made, Ok(Some(()))) {
+            return detail(404, "That picture cannot be shown on a panel.");
+        }
+    }
+    file_response(&kept, &asked, "image/jpeg", IMMUTABLE).await
 }
 
 async fn public_state(State(c): State<Ctx>, Path(slug): Path<String>) -> Response {
@@ -484,7 +508,7 @@ async fn admin_preview(State(c): State<Ctx>, req: Request) -> Response {
         if screen.is_empty() {
             let Some(p) = st.playlist_get(playlist).await? else { return Ok(None) };
             let day = st.today(Some(now));
-            let items = st.playable_items(p["id"].as_i64().unwrap_or(0), &day).await?;
+            let items = st.playable_items(p["id"].as_i64().unwrap_or(0), now).await?;
             Ok::<_, Error>(Some(json!({"screen": {"slug": "", "name": p["name"], "sound": false}, "playlist": {"id": p["id"], "name": p["name"], "from": ""}, "items": items, "today": day})))
         } else {
             let Some(sc) = st.screen_by_slug(&screen).await? else { return Ok(None) };
@@ -508,6 +532,12 @@ async fn admin_preview(State(c): State<Ctx>, req: Request) -> Response {
 async fn admin_source_choices(State(c): State<Ctx>, Path(kind): Path<String>) -> Response {
     if kind == "media" {
         return Json(json!({"choices": []})).into_response();
+    }
+    if kind == crate::item::COUNTDOWN {
+        return match svc(&c) {
+            Ok(s) => Json(json!({"choices": crate::countdown::choices(&s.store.named_schedules())})).into_response(),
+            Err(r) => r,
+        };
     }
     match c.host.using::<relay_core::screens::SignageSource>(&format!("{}{kind}", relay_core::screens::SIGNAGE_SOURCE)) {
         Some(src) => Json(json!({"choices": (src.choices)().into_iter().take(500).collect::<Vec<_>>()})).into_response(),
@@ -1046,6 +1076,7 @@ pub(crate) fn router(host: Host, slot: Slot) -> Router {
         // public, on the signage port
         .route("/signage/_/player.js", get(player_js))
         .route("/signage/_/media/{name}", get(public_media))
+        .route("/signage/_/panel/{size}/{fit}/{name}", get(public_panel))
         .route("/signage/_/state/{slug}", get(public_state))
         .route("/signage/_/events/{slug}", get(public_events))
         .route("/signage/_/now/{slug}", post(public_now))

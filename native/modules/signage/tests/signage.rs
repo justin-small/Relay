@@ -125,6 +125,7 @@ impl Authorizer for Open {
 }
 
 struct Rig {
+    module: Signage,
     store: Arc<Service>,
     router: axum::Router,
     audit: Arc<Open>,
@@ -161,7 +162,40 @@ async fn rig() -> Rig {
     let module = Signage::with_service(host.clone(), service);
     let router = module.routes();
     let store = module_service(&module);
-    Rig { store, router, audit, dir, host, settings }
+    Rig { module, store, router, audit, dir, host, settings }
+}
+
+/// A screen is a panel feed (#211): the pane is told its pictures, and each is resized to the pane.
+#[tokio::test]
+async fn a_panel_is_sent_a_screens_pictures_at_its_pane_size() {
+    use relay_core::Module as _;
+    let r = rig().await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(64, 64, image::Rgb([255, 0, 0])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let media = upload(&r, "Red.png", png.into_inner()).await;
+    let playlist = st(&r).playlist_create(&json!("Lobby")).await.unwrap()["id"].as_i64().unwrap();
+    st(&r).playlist_set_items(playlist, &json!([{"source": "media", "ref": media["id"], "duration_s": 5, "transition": "fade"}])).await.unwrap();
+    let screen = st(&r).screen_save(None, &json!({"name": "Lobby TV", "slug": "lobby-tv", "playlist_id": playlist})).await.unwrap()["id"].to_string();
+
+    let ask = |screen: &str| {
+        let q = [("screen".to_owned(), screen.to_owned())].into_iter().collect();
+        r.module.stream("signage", &q, &axum::http::HeaderMap::new()).unwrap()
+    };
+    assert_eq!(ask("x").status(), StatusCode::BAD_REQUEST);
+    let mut body = ask(&screen).into_body();
+    let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    let said: Value = serde_json::from_slice(frame.strip_prefix(b"data: ").unwrap()).unwrap();
+    assert_eq!((said["state"].as_str(), said["name"].as_str(), said["items"][0]["s"].as_i64(), said["items"][0]["fade"].as_bool()), (Some("ok"), Some("Lobby TV"), Some(5), Some(true)), "{said}");
+
+    let url = format!("/signage/_/panel/320x160/fit/{}", said["items"][0]["img"].as_str().unwrap());
+    let (s, jpeg, h) = send_raw(&r, Method::GET, &url, None, "").await;
+    assert_eq!((s, h[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "image/jpeg"));
+    let shown = image::load_from_memory(&jpeg).unwrap().into_rgb8();
+    assert_eq!(shown.dimensions(), (320, 160));
+    assert!(shown.get_pixel(160, 80)[0] > 200 && shown.get_pixel(4, 80)[0] < 40, "the picture sits in the middle, on black");
+    for bad in ["4000x160", "321x160"] {
+        assert_eq!(send_raw(&r, Method::GET, &url.replace("320x160", bad), None, "").await.0, StatusCode::NOT_FOUND, "{bad}");
+    }
 }
 
 fn module_service(m: &Signage) -> Arc<Service> {
@@ -646,4 +680,88 @@ async fn while_signage_is_on_each_screen_is_offered_as_a_page_and_its_schedules_
     assert!(host.using::<BoardWidgets>(&format!("{BOARD_WIDGETS}signage")).is_some());
     module.stop().await;
     assert!(pages().is_empty() && host.using::<ScheduleUsers>(&format!("{SCHEDULE_USERS_PREFIX}signage")).is_none(), "a module that is off offers nothing");
+}
+
+#[tokio::test]
+async fn a_screen_is_turned_by_quarter_turns_and_keeps_its_turn_when_a_save_leaves_it_out() {
+    let r = rig().await;
+    let s = st(&r).screen_save(None, &json!({"name": "Door", "slug": "door"})).await.unwrap();
+    assert_eq!(s["rotation"], 0);
+    let id = s["id"].as_i64();
+    let s = st(&r).screen_save(id, &json!({"name": "Door", "slug": "door", "rotation": 270})).await.unwrap();
+    assert_eq!(s["rotation"], 270);
+    let s = st(&r).screen_save(id, &json!({"name": "Door", "slug": "door"})).await.unwrap();
+    assert_eq!(s["rotation"], 270);
+    assert!(matches!(st(&r).screen_save(id, &json!({"name": "Door", "slug": "door", "rotation": 45})).await, Err(Error::Invalid(..))));
+    let (_, state, _) = send(&r, Method::GET, "/signage/_/state/door", None).await;
+    assert_eq!(state["screen"]["rotation"], 270);
+}
+
+/// A playlist holding one uploaded picture limited by `limits`, and what plays at each moment.
+async fn limited(r: &Rig, limits: Value) -> i64 {
+    let media = upload(r, "Kids.jpg", jpeg(3)).await;
+    let list = st(r).playlist_create(&json!("Kids")).await.unwrap()["id"].as_i64().unwrap();
+    let mut item = limits;
+    item["ref"] = media["id"].clone();
+    st(r).playlist_set_items(list, &json!([item])).await.unwrap();
+    list
+}
+
+#[tokio::test]
+async fn an_item_shows_only_while_its_schedule_is_open_and_a_copy_keeps_the_schedule() {
+    let r = rig().await;
+    let list = limited(&r, json!({"schedule_ref": "schedule:relay:svc1"})).await;
+    let copy = st(&r).playlist_duplicate(list, "").await.unwrap()["id"].as_i64().unwrap();
+    // The schedule is Sundays 10:00 to 12:00; 2026-11-22 is a Sunday and New York is five hours behind UTC then.
+    for pid in [list, copy] {
+        let count = |at: i64| {
+            let store = st(&r);
+            async move { store.playable_items(pid, at).await.unwrap().len() }
+        };
+        assert_eq!(count(epoch_of(2026, 11, 22, 14, 59)).await, 0, "before 10:00");
+        assert_eq!(count(epoch_of(2026, 11, 22, 15, 0)).await, 1);
+        assert_eq!(count(epoch_of(2026, 11, 22, 17, 0)).await, 0, "12:00 is outside");
+        assert_eq!(count(epoch_of(2026, 11, 23, 16, 0)).await, 0, "a Monday");
+    }
+    let used = st(&r).schedule_users("schedule:relay:svc1").await.unwrap();
+    assert_eq!(used.iter().map(|u| u["what"].as_str().unwrap()).collect::<Vec<_>>(), ["Item in playlist Kids", "Item in playlist Kids (copy)"]);
+
+    r.settings.replace("schedules", &json!([{"id": "svc1", "name": "Sunday services", "enabled": false, "windows": []}])).unwrap();
+    assert_eq!(st(&r).playlists().await.unwrap()[0]["items"][0]["not_showing"], "Its schedule is switched off");
+    r.settings.replace("schedules", &json!([])).unwrap();
+    assert_eq!(st(&r).playlists().await.unwrap()[0]["items"][0]["not_showing"], "Its schedule was deleted");
+    assert!(st(&r).playable_items(list, epoch_of(2026, 11, 22, 15, 0)).await.unwrap().is_empty());
+
+    for bad in [json!({"schedule_ref": "svc1"}), json!({"window_min": 0})] {
+        let mut item = bad;
+        item["ref"] = json!("countdown-is-not-media");
+        item["source"] = json!("other");
+        assert!(matches!(st(&r).playlist_set_items(list, &json!([item])).await, Err(Error::Invalid(..))), "{item}");
+    }
+}
+
+#[tokio::test]
+async fn a_countdown_counts_to_the_schedules_next_time_and_is_skipped_far_from_it() {
+    let r = rig().await;
+    let list = st(&r).playlist_create(&json!("Lobby")).await.unwrap()["id"].as_i64().unwrap();
+    let item = |zero: &str| json!([{"source": "countdown", "ref": "schedule:relay:svc1", "heading": "Service starts in", "zero_text": zero, "window_min": 60}]);
+    st(&r).playlist_set_items(list, &item("")).await.unwrap();
+    let service = epoch_of(2026, 11, 22, 15, 0); // 10:00 in New York
+    let at = |now: i64| {
+        let store = st(&r);
+        async move { store.playable_items(list, now).await.unwrap() }
+    };
+    assert!(at(service - 3601).await.is_empty(), "further away than the window");
+    let shown = at(service - 299).await;
+    assert_eq!((shown[0]["type"].as_str(), shown[0]["target_ms"].as_i64()), (Some("countdown"), Some(service * 1000)));
+    assert!(at(service + 60).await.is_empty(), "nothing to say at zero, so it is skipped");
+
+    st(&r).playlist_set_items(list, &item("We have started")).await.unwrap();
+    assert_eq!(at(service + 60).await[0]["target_ms"].as_i64(), Some(service * 1000), "the message stays while the schedule is open");
+
+    r.settings.replace("schedules", &json!([{"id": "svc1", "name": "Sunday services", "enabled": false, "windows": []}])).unwrap();
+    assert!(at(service - 299).await.is_empty());
+    let shown = st(&r).playlists().await.unwrap();
+    assert_eq!(shown[0]["items"][0]["not_showing"], "Its schedule is switched off");
+    assert_eq!(shown[0]["items"][0]["missing"], true);
 }

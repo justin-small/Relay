@@ -322,6 +322,8 @@ impl App {
                         });
                         crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
                         scheduler_here = Some(Arc::clone(&api.scheduler));
+                        let starts = Arc::clone(&api.scheduler);
+                        host.provide("core", relay_core::caps::PLAN_STARTS, Arc::new(relay_core::caps::PlanStartsCap(Box::new(move |from, to| starts.with_plan(|plan| plan.map_or_default(|p| p(from, to)))))));
                         let (feed, feed_stop) = (Arc::clone(&tally), shutdown.clone());
                         api.streams.provide(relay_show::tally::STREAM, Arc::new(move |q, _| Some(crate::tally::feed_for(Arc::clone(&feed), q, feed_stop.clone()))));
                         // The panels' clock view (#222): the schedules, the panel's own thresholds and the speaker timer.

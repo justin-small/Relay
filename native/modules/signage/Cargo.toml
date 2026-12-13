@@ -16,6 +16,7 @@ axum = { version = "0.8", default-features = false, features = ["json", "tokio"]
 bytes = "1"
 futures-core = "0.3"
 http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 rand = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
@@ -24,6 +25,7 @@ tokio = { version = "1", features = ["rt", "macros", "time", "sync", "fs", "io-u
 tracing = "0.1"
 
 [dev-dependencies]
+quickcheck = "1"
 rand = "0.8"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }

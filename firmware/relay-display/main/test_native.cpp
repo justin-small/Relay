@@ -50,6 +50,7 @@
 #include "panel_link_format.h"
 #include "surface_format.h"
 #include "paging_format.h"
+#include "signage_format.h"
 #include "tally_format.h"
 #include "pp_format.h"
 #include "clock_format.h"
@@ -3814,7 +3815,7 @@ void check_room_offers()
 // Parent paging (#313): the answers, the requests and the pairing code.
 void check_paging()
 {
-    CHECK(kFeedPaging == 11 && kFeedLast == kFeedPaging);
+    CHECK(kFeedPaging == 11 && kFeedLast >= kFeedPaging);
     const char *set = R"({"type":"set_feed","rev":2,"feeds":[{"stream":"paging"}]})";
     panel_event ev = panel_parse_event(set, strlen(set));
     CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedPaging);
@@ -3852,6 +3853,70 @@ void check_paging()
     char code[kPagingPairCodeBytes];
     paging_pair_code(digest, code);
     CHECK(strcmp(code, "A146 AAA4 616B B2F6") == 0);
+}
+
+// A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.
+void check_signage()
+{
+    CHECK(kFeedSignage == 12 && kFeedLast == kFeedSignage);
+    CHECK(feed_pick_make(kFeedSignage, "7").stream == kFeedSignage && feed_pick_make(kFeedSignage, "07").stream == kFeedNone &&
+          feed_pick_make(kFeedSignage, "").stream == kFeedNone && feed_pick_make(kFeedSignage, "1&x").stream == kFeedNone);
+
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedSignage, "7", 99, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=signage&screen=7 HTTP/1.1\r\n") == req);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedSignage, "x", 0, "0.9.0") == 0);
+
+    static room_offers offers;
+    const char *json = R"({"signage":[{"screen":7,"name":"Lobby"},{"screen":0,"name":"No"}]})";
+    room_offers_parse(json, strlen(json), &offers);
+    CHECK(offers.screen_count == 1 && strcmp(offers.screens[0].number, "7") == 0);
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_room(&menu, offers, false);
+    CHECK(menu.count == 0);   // the 7" panel is not offered it
+    feed_options_add_room(&menu, offers, false, true);
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedSignage && strcmp(menu.items[0].label, "Signage: Lobby") == 0);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"signage","screen":7}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedSignage &&
+          strcmp(ev.feed.feeds[0].lang, "7") == 0);
+
+    static signage_state s;
+    signage_clear(&s);
+    const std::string a(64, 'a'), b(64, 'b');
+    const std::string two = "{\"type\":\"signage\",\"state\":\"ok\",\"name\":\"Lobby\",\"port\":8090,\"items\":[{\"img\":\"" + a +
+                            ".png\",\"fill\":true,\"s\":5,\"fade\":false},{\"img\":\"../x.png\",\"s\":1},{\"img\":\"" + b +
+                            ".jpg\",\"s\":3,\"fade\":true}]}";
+    CHECK(signage_apply(&s, two.c_str(), two.size()) && s.count == 2 && s.port == 8090 && s.items[0].fill &&
+          s.items[1].fade && !s.has_push);
+    CHECK(!signage_apply(&s, two.c_str(), two.size()));   // a repeat changes nothing
+    CHECK(!signage_apply(&s, R"({"type":"targets"})", 18) && s.count == 2);
+
+    char path[128];
+    CHECK(signage_image_path(path, sizeof path, s.items[0], 800, 1200) > 0 &&
+          std::string(path) == "/signage/_/panel/800x1200/fill/" + a + ".png");
+    CHECK(signage_image_path(path, 20, s.items[0], 800, 1200) == 0);
+
+    signage_play play;
+    CHECK(signage_pick(&play, s, 1000) == &s.items[0]);
+    CHECK(signage_pick(&play, s, 5999) == &s.items[0] && signage_pick(&play, s, 6000) == &s.items[1]);
+    CHECK(signage_pick(&play, s, 9000) == &s.items[0]);
+
+    // A push covers the playlist; one shown "once" goes after its seconds and does not come back.
+    s.has_push = true;
+    s.push = s.items[1];
+    s.push_once = true;
+    s.push_id = 4;
+    CHECK(signage_pick(&play, s, 10000) == &s.push && signage_pick(&play, s, 12999) == &s.push);
+    CHECK(signage_pick(&play, s, 13000) == &s.items[0] && signage_pick(&play, s, 14000) == &s.items[0]);
+    s.push_once = false;
+    CHECK(signage_pick(&play, s, 15000) == &s.push && signage_pick(&play, s, 999000) == &s.push);
+
+    signage_clear(&s);
+    CHECK(signage_pick(&play, s, 1) == nullptr && strcmp(signage_idle_text(s, false, false), "Waiting for Relay") == 0);
+    CHECK(signage_apply(&s, R"({"type":"signage","state":"gone","items":[]})", 44) && s.status == signage_status::gone);
 }
 
 int main()
@@ -3918,6 +3983,7 @@ int main()
     check_tally();
     check_room_offers();
     check_paging();
+    check_signage();
     check_update();
 
     if (g_failures != 0) {

@@ -541,6 +541,14 @@ is ours, in `main/paging_client.cpp`, before the first byte is written. Rules in
 
 **Bench items:** the TLS handshake time and free memory on the P4, scrolling a long list, and the two taps to page.
 
+## Signage view (#211)
+
+`kFeedSignage`, `{"stream":"signage","screen":n}`, screens listed in `targets` as `signage`; only the JC8012P4A1C is
+offered it. The feed names each picture, how long it stays and whether it fades. The panel builds
+`/signage/_/panel/{w}x{h}/{fit|fill}/{file}` on the signage port, where Relay sends a baseline JPEG at the pane's size
+(sides in whole 16-pixel blocks), and decodes it with the P4's JPEG hardware (`main/signage_view.cpp`). Videos, web
+pages and countdowns are skipped. The rules are in `main/signage_format.h`, checked by the native test.
+
 ## Tests
 
 ```bash

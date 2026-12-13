@@ -10,9 +10,12 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity, reason = "the store functions take the columns of one row, as the Python they port did")]
 
 pub mod content;
+mod countdown;
+mod item;
 pub mod live;
 pub mod media;
 mod outputs;
+mod panel;
 pub mod schedule;
 pub mod store;
 pub mod board;
@@ -20,11 +23,15 @@ pub mod takeover;
 
 mod routes;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use axum::http::HeaderMap;
+use axum::response::Response;
 use relay_core::future::BoxFuture;
+use tokio::sync::Semaphore;
 use relay_core::screens::{ScreensCap, DB, SCREENS};
 use relay_core::{AdminPage, AppError, ErrorCode, Health, HealthState, Host, Listener, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -35,6 +42,8 @@ use crate::store::Store;
 
 pub const DEFAULT_PORT: u16 = 8090;
 const PRUNE_EVERY: Duration = Duration::from_hours(6);
+/// How often the list of screens a panel may pick is read again.
+const OFFERS_EVERY: Duration = Duration::from_secs(2);
 
 pub const MANIFEST: Manifest = Manifest {
     id: "signage",
@@ -78,6 +87,8 @@ pub struct Signage {
     host: OnceLock<Host>,
     slot: Slot,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Bounds the panel feeds open at once.
+    panels: Arc<Semaphore>,
 }
 
 impl Default for Signage {
@@ -88,7 +99,7 @@ impl Default for Signage {
 
 impl Signage {
     pub fn new() -> Self {
-        Self { host: OnceLock::new(), slot: Slot::default(), tasks: Mutex::new(Vec::new()) }
+        Self { host: OnceLock::new(), slot: Slot::default(), tasks: Mutex::new(Vec::new()), panels: Arc::new(Semaphore::new(panel::STREAMS_MAX)) }
     }
 
     /// The slot the routes read the service from (a test reads what `with_service` put there).
@@ -168,6 +179,21 @@ impl Module for Signage {
         }
     }
 
+    fn streams(&self) -> &'static [&'static str] {
+        &[panel::STREAM]
+    }
+
+    /// `?stream=signage&screen=<id>`: a screen's pictures for one panel pane.
+    fn stream(&self, name: &str, query: &BTreeMap<String, String>, _headers: &HeaderMap) -> Option<Response> {
+        if name != panel::STREAM {
+            return None;
+        }
+        let Some(Ok(id)) = query.get("screen").map(|v| v.parse::<i64>()) else { return Some(routes::detail(400, "not a screen")) };
+        let Some(service) = self.slot.lock().ok().and_then(|s| s.clone()) else { return Some(routes::detail(503, "Signage is not running.")) };
+        let Ok(permit) = Arc::clone(&self.panels).try_acquire_owned() else { return Some(routes::detail(503, "Too many panels are showing signage.")) };
+        Some(panel::stream(service, id, permit))
+    }
+
     fn listeners(&self) -> Vec<Listener> {
         vec![Listener { name: "screens", label: "signage screens", port_setting: "port", default_port: DEFAULT_PORT, prefixes: &["/signage"], traffic: "viewers" }]
     }
@@ -203,6 +229,21 @@ impl Module for Signage {
             let (press, h) = (Arc::clone(&service), host.clone());
             host.provide(id, &format!("{}{id}", relay_core::caps::BOARD_PRESS), Arc::new(relay_core::caps::BoardPress(Box::new(move |p| Box::pin(board::press(Arc::clone(&press), h.clone(), p))))));
             let offering = outputs::offer(&host, Arc::clone(&service)).await;
+            // The screens a panel may show (#211).
+            let screens = Arc::new(Mutex::new(Vec::new()));
+            let offered = Arc::clone(&screens);
+            host.provide(id, relay_core::caps::PANEL_SCREENS, Arc::new(relay_core::caps::PanelScreens(Box::new(move || offered.lock().map_or_default(|s| s.clone())))));
+            panel::refresh_offers(&service, &screens).await;
+            let (listing, shutdown) = (Arc::clone(&service), host.shutdown.clone());
+            let listed = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = shutdown.wait() => break,
+                        () = tokio::time::sleep(OFFERS_EVERY) => {}
+                    }
+                    panel::refresh_offers(&listing, &screens).await;
+                }
+            });
             let shutdown = host.shutdown.clone();
             let handle = tokio::spawn(async move {
                 loop {
@@ -214,7 +255,7 @@ impl Module for Signage {
                 }
             });
             if let Ok(mut t) = self.tasks.lock() {
-                t.extend([offering, handle]);
+                t.extend([offering, handle, listed]);
             }
             Ok(())
         })

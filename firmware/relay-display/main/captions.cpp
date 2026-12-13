@@ -75,6 +75,7 @@ struct Slot {
     clock_state *clock = nullptr;     // the clock view (#222)
     surface_state *surface = nullptr; // the operator's buttons (#223)
     tally_state *tally = nullptr;     // one camera's tally (#246)
+    signage_state *signage = nullptr;   // a signage screen's pictures (#211)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -144,7 +145,15 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     clock_state *fresh_clock = nullptr;
     surface_state *fresh_surface = nullptr;
     tally_state *fresh_tally = nullptr;
-    if (make && stream == kFeedTally) {
+    signage_state *fresh_signage = nullptr;
+    if (make && stream == kFeedSignage) {
+        void *mem = feed_alloc(sizeof(signage_state));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_signage = static_cast<signage_state *>(mem);
+        signage_clear(fresh_signage);
+    } else if (make && stream == kFeedTally) {
         void *mem = feed_alloc(sizeof(tally_state));
         if (mem == nullptr) {
             return false;
@@ -215,6 +224,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.surface = fresh_surface;
     tally_state *old_tally = s.tally;
     s.tally = fresh_tally;
+    signage_state *old_signage = s.signage;
+    s.signage = fresh_signage;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -243,6 +254,9 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     if (old_tally != nullptr) {
         old_tally->~tally_state();
         feed_free(old_tally);
+    }
+    if (old_signage != nullptr) {
+        feed_free(old_signage);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -327,6 +341,22 @@ void on_lyrics_event(Slot &s, const caption_sse_event &event)
         notify(s);
     } else if (change == lyrics_change::malformed) {
         ESP_LOGW(TAG, "captions[%d]: unreadable lyrics message (%u bytes)", s.index, static_cast<unsigned>(event.len));
+    }
+}
+
+// One event of the signage feed (`signage_format.h`, #211). A repeat of what is already there changes nothing.
+void on_signage_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    const bool changed = s.signage != nullptr && signage_apply(s.signage, event.data, event.len);
+    const int count = s.signage != nullptr ? s.signage->count : 0;
+    if (changed) {
+        ++s.revision;
+    }
+    unlock(s);
+    if (changed) {
+        ESP_LOGI(TAG, "captions[%d]: signage, %d pictures", s.index, count);
+        notify(s);
     }
 }
 
@@ -510,6 +540,10 @@ void on_event(void *ctx, const caption_sse_event &event)
     }
     if (c->stream == kFeedTally) {
         on_tally_event(s, event);
+        return;
+    }
+    if (c->stream == kFeedSignage) {
+        on_signage_event(s, event);
         return;
     }
     lock(s);
@@ -825,6 +859,7 @@ void slot_task(void *arg)
                          : stream == kFeedClock       ? "clock"
                          : stream == kFeedButtons     ? "buttons"
                          : stream == kFeedTally       ? "tally"
+                         : stream == kFeedSignage     ? "signage"
                                                       : "translation",
                          stream == kFeedTranscription ? "" : lang, url);
             }
@@ -913,7 +948,7 @@ esp_err_t captions_set_feed(int slot, const char *relay_url, uint8_t stream, con
         relay_url = "";
     }
     if (lang == nullptr || (stream != kFeedTranslation && stream != kFeedService && stream != kFeedButtons &&
-                            stream != kFeedTally)) {
+                            stream != kFeedTally && stream != kFeedSignage)) {
         lang = "";
     }
     Slot &s = s_slots[slot];
@@ -1149,6 +1184,84 @@ bool captions_fetch_targets(const char *relay_url, char *out, size_t cap)
         out[0] = '\0';
     }
     return ok;
+}
+
+void captions_read_signage(int slot, void (*fn)(const signage_state *signage, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.signage, s.state, ctx);
+    unlock(s);
+}
+
+namespace {
+
+struct FileBody {
+    uint8_t *out;
+    size_t cap;
+    size_t len;
+    bool overflow;
+};
+
+void on_file_body(void *ctx, const char *p, size_t n)
+{
+    auto *b = static_cast<FileBody *>(ctx);
+    if (n > b->cap - b->len) {
+        b->overflow = true;
+        return;
+    }
+    memcpy(b->out + b->len, p, n);
+    b->len += n;
+}
+
+}  // namespace
+
+size_t captions_fetch_file(const char *host, uint16_t port, const char *path, uint8_t *out, size_t cap)
+{
+    char request[384];
+    const int n = snprintf(request, sizeof request,
+                           "GET %s HTTP/1.1\r\nHost: %s:%u\r\nUser-Agent: relay-display/%s\r\nConnection: close\r\n\r\n",
+                           path, host, static_cast<unsigned>(port), RELAY_FW_VERSION);
+    if (out == nullptr || n <= 0 || static_cast<size_t>(n) >= sizeof request || !has_address()) {
+        return 0;
+    }
+    caption_end why = caption_end::closed;
+    const int fd = open_socket(host, port, &why);
+    if (fd < 0) {
+        return 0;
+    }
+    FileBody body = {out, cap, 0, false};
+    caption_http *http = new (std::nothrow) caption_http();
+    size_t got = 0;
+    if (http != nullptr && send_all(fd, request, static_cast<size_t>(n))) {
+        char buf[1460];
+        const int64_t deadline = esp_timer_get_time() + 20 * 1000 * 1000;
+        bool ended = false;   // the server closed, or the last chunk came
+        while (!ended && !body.overflow && esp_timer_get_time() < deadline) {
+            const ssize_t r = recv(fd, buf, sizeof buf, 0);
+            if (r > 0) {
+                if (!http->feed(buf, static_cast<size_t>(r), on_file_body, &body)) {
+                    break;
+                }
+                ended = http->state() == caption_http::phase::done;
+                continue;
+            }
+            if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                continue;
+            }
+            ended = r == 0;
+            break;
+        }
+        got = ended && http->status() == 200 && !body.overflow ? body.len : 0;
+    }
+    delete http;
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+    return got;
 }
 
 void captions_dump(int slot)

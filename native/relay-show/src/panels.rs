@@ -40,6 +40,7 @@ pub const CLOCK: &str = "clock";
 pub const BUTTONS: &str = "buttons";
 pub const TALLY: &str = "tally";
 pub const PAGING: &str = "paging";
+pub const SIGNAGE: &str = "signage";
 pub const MAX_FEEDS: usize = 2;
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
@@ -93,6 +94,11 @@ fn tally_feed(item: &Map<String, Value>) -> Option<Value> {
     item.get("camera").and_then(Value::as_i64).filter(|n| (1..=999).contains(n)).map(|n| json!({"stream": TALLY, "camera": n}))
 }
 
+/// A signage feed: which screen's pictures.
+fn signage_feed(item: &Map<String, Value>) -> Option<Value> {
+    item.get("screen").and_then(Value::as_i64).filter(|n| (1..=I31).contains(n)).map(|n| json!({"stream": SIGNAGE, "screen": n}))
+}
+
 /// One or two feed choices, or `None` if `raw` is not a valid list of them.
 pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
     let arr = raw.as_array().filter(|a| (1..=MAX_FEEDS).contains(&a.len()))?;
@@ -117,6 +123,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
             Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING)) => out.push(json!({"stream": s})),
             Some(BUTTONS) => out.push(buttons_feed(item)?),
             Some(TALLY) => out.push(tally_feed(item)?),
+            Some(SIGNAGE) => out.push(signage_feed(item)?),
             _ => return None,
         }
     }
@@ -156,6 +163,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
             Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING)) => out.push(json!({"stream": s})),
             Some(BUTTONS) => out.extend(buttons_feed(item)),
             Some(TALLY) => out.extend(tally_feed(item)),
+            Some(SIGNAGE) => out.extend(signage_feed(item)),
             _ => {}
         }
     }

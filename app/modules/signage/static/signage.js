@@ -107,6 +107,7 @@
       name.appendChild(el('div', '', s.name));
       if (s.group_name) name.appendChild(el('div', 'muted', 'Group: ' + s.group_name));
       if (s.sound) name.appendChild(el('div', 'muted', 'Sound on'));
+      if (s.rotation) name.appendChild(el('div', 'muted', 'Turned ' + s.rotation + '°'));
       tr.appendChild(name);
       const pl = s.playing_playlist;
       const play = el('td', pl ? '' : 'muted', pl ? pl.name : 'Nothing assigned');
@@ -142,6 +143,7 @@
     $('sgScreenSlug').value = s ? s.slug : '';
     $('sgScreenSlug').dataset.auto = s ? '' : '1';
     $('sgScreenSound').checked = !!(s && s.sound);
+    $('sgScreenRotation').value = String((s && s.rotation) || 0);
     const g = $('sgScreenGroup');
     g.textContent = '';
     option(g, '', 'No group', !(s && s.group_id));
@@ -161,6 +163,7 @@
     ev.preventDefault();
     const payload = {
       name: $('sgScreenName').value, slug: $('sgScreenSlug').value, sound: $('sgScreenSound').checked,
+      rotation: Number($('sgScreenRotation').value),
       group_id: $('sgScreenGroup').value ? Number($('sgScreenGroup').value) : null,
       playlist_id: $('sgScreenPlaylist').value ? Number($('sgScreenPlaylist').value) : null
     };
@@ -262,27 +265,46 @@
       row.appendChild(thumb(it.thumb, it.missing ? 'Off' : ''));
       const name = el('div', 'sg-iname');
       name.appendChild(el('div', '', it.name));
-      const out = (it.end_date && it.end_date < data.today) ? 'Ended' : (it.start_date && it.start_date > data.today ? 'Not started' : '');
-      name.appendChild(el('div', 'muted', (it.missing ? 'Not available: ' : '') + (it.source_label || '') + (out ? ' · ' + out : '')));
+      name.appendChild(el('div', 'muted', (it.missing ? 'Not available: ' : '') + (it.source_label || '')));
+      // Relay says why from the saved playlist; an item edited since has no answer until it is saved.
+      if (it.not_showing) name.appendChild(el('div', 'muted', 'Not showing now: ' + it.not_showing));
       row.appendChild(name);
+      function edited() { delete it.not_showing; markDirty(); }
       function field(label, input) {
         const f = el('div', 'field'); const l = el('label', '', label); f.appendChild(l); f.appendChild(input); return f;
       }
       const dur = el('input'); dur.type = 'number'; dur.min = '0'; dur.max = '86400'; dur.step = '1'; dur.value = it.duration_s;
-      dur.oninput = function () { it.duration_s = Number(dur.value) || 0; markDirty(); };
+      dur.oninput = function () { it.duration_s = Number(dur.value) || 0; edited(); };
       row.appendChild(field('Seconds', dur));
-      const start = el('input'); start.type = 'date'; start.value = it.start_date || '';
-      start.onchange = function () { it.start_date = start.value; markDirty(); };
-      row.appendChild(field('From', start));
-      const end = el('input'); end.type = 'date'; end.value = it.end_date || '';
-      end.onchange = function () { it.end_date = end.value; markDirty(); };
-      row.appendChild(field('Until', end));
+      function input(label, type, key) {
+        const x = el('input'); x.type = type; x.value = it[key] === undefined || it[key] === null ? '' : it[key];
+        x.onchange = function () { it[key] = type === 'number' ? Number(x.value) : x.value; edited(); };
+        row.appendChild(field(label, x));
+        return x;
+      }
+      if (it.source === 'countdown') {
+        input('Heading', 'text', 'heading').maxLength = 120;
+        const zero = input('At zero', 'text', 'zero_text'); zero.maxLength = 120; zero.placeholder = 'Skip it';
+        const win = input('Minutes before', 'number', 'window_min'); win.min = '1'; win.max = '10080';
+      }
+      input('First day', 'date', 'start_date');
+      input('Last day', 'date', 'end_date');
+      // Days and times come from the Schedules page: an item only names one.
+      const when = el('select'); option(when, '', 'Always', !it.schedule_ref);
+      for (const n of data.named_schedules) option(when, n.ref, n.name, it.schedule_ref === n.ref);
+      if (it.schedule_ref && !data.named_schedules.some(function (n) { return n.ref === it.schedule_ref; })) {
+        option(when, it.schedule_ref, 'Deleted schedule', true);
+      }
+      when.onchange = function () { it.schedule_ref = when.value; edited(); };
+      row.appendChild(field('Schedule', when));
       const tr = el('select'); option(tr, 'fade', 'Fade', it.transition === 'fade'); option(tr, 'cut', 'Cut', it.transition === 'cut');
-      tr.onchange = function () { it.transition = tr.value; markDirty(); };
+      tr.onchange = function () { it.transition = tr.value; edited(); };
       row.appendChild(field('Transition', tr));
-      const fit = el('select'); option(fit, 'fit', 'Fit (letterbox)', it.fit === 'fit'); option(fit, 'fill', 'Fill (crop)', it.fit === 'fill');
-      fit.onchange = function () { it.fit = fit.value; markDirty(); };
-      row.appendChild(field('Fit', fit));
+      if (it.source !== 'countdown') {
+        const fit = el('select'); option(fit, 'fit', 'Fit (letterbox)', it.fit === 'fit'); option(fit, 'fill', 'Fill (crop)', it.fit === 'fill');
+        fit.onchange = function () { it.fit = fit.value; edited(); };
+        row.appendChild(field('Fit', fit));
+      }
       const ctl = el('div', 'ctl');
       ctl.appendChild(button('Up', '', function () { if (i > 0) { draft.splice(i - 1, 0, draft.splice(i, 1)[0]); markDirty(); renderEditor(); } }));
       ctl.appendChild(button('Down', '', function () { if (i < draft.length - 1) { draft.splice(i + 1, 0, draft.splice(i, 1)[0]); markDirty(); renderEditor(); } }));
@@ -296,7 +318,8 @@
 
   function addItem(src, ref, name, thumbUrl, label, kind) {
     draft.push({ source: src, ref: ref, name: name, thumb: thumbUrl, source_label: label,
-      duration_s: kind === 'video' ? 0 : 10, start_date: '', end_date: '', transition: 'fade', fit: 'fit' });
+      duration_s: kind === 'video' ? 0 : 10, start_date: '', end_date: '', transition: 'fade', fit: 'fit',
+      schedule_ref: '', heading: src === 'countdown' ? 'Service starts in' : '', zero_text: '', window_min: 60 });
     markDirty();
     renderEditor();
   }
@@ -343,7 +366,9 @@
   $('sgItemsSave').onclick = function () {
     const items = draft.map(function (it) {
       return { source: it.source, ref: it.ref, duration_s: it.duration_s, start_date: it.start_date || '',
-        end_date: it.end_date || '', transition: it.transition, fit: it.fit };
+        end_date: it.end_date || '', transition: it.transition, fit: it.fit, schedule_ref: it.schedule_ref || '',
+        heading: it.heading || '',
+        zero_text: it.zero_text || '', window_min: it.window_min || 60 };
     });
     call(async function () {
       await send('PUT', '/api/admin/signage/playlists/' + current + '/items', { items: items });
@@ -739,6 +764,8 @@
     if (!state) return;
     closePreview();
     $('sgPreview').hidden = false;
+    const turn = state.screen.rotation;
+    $('sgStage').classList.toggle('tall', turn === 90 || turn === 270);
     $('sgPreviewTitle').textContent = title + (state.items.length ? '' : ': nothing to play today');
     player = new window.SignagePlayer($('sgStage'), { preview: true });
     player.load(state);

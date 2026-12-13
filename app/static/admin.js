@@ -1451,7 +1451,12 @@
   // Followed Planning Center service types' names, for the panels' Service form and cards. Set by the Planning
   // Center module's script (RelayAdmin.setServiceNames); empty while that module is off.
   let serviceNames = {};
-  let panelOffers = { pages: [], cameras: [], paging: false };
+  let panelOffers = { pages: [], cameras: [], paging: false, screens: [] };
+
+  function screenName(id) {
+    const hit = panelOffers.screens.find(function (s) { return String(s.screen) === String(id); });
+    return 'Signage: ' + (hit ? hit.name : 'screen ' + id);
+  }
 
   function pageName(id) {
     const hit = panelOffers.pages.find(function (p) { return p.page === id; });
@@ -1482,6 +1487,7 @@
       if (f.stream === 'buttons') return f.page ? pageName(f.page) : 'Buttons';
       if (f.stream === 'tally') return cameraName(f.camera);
       if (f.stream === 'paging') return 'Parent paging';
+      if (f.stream === 'signage') return screenName(f.screen);
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
       return hit ? hit.label : (f.lang || '?');
     }).join(' + ');
@@ -1547,8 +1553,9 @@
     const extra = panelOffers.pages.map(function (p) { return ['page:' + p.page, p.name]; })
       .concat(panelOffers.cameras.map(function (c) { return ['tally:' + c.n, cameraName(c.n)]; }));
     if (panelOffers.paging) extra.push(['paging', 'Parent paging']);
-    if (value && /^(page:|tally:|paging$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
-      extra.push([value, value === 'paging' ? 'Parent paging'
+    panelOffers.screens.forEach(function (s) { extra.push(['signage:' + s.screen, screenName(s.screen)]); });
+    if (value && /^(page:|tally:|signage:|paging$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
+      extra.push([value, value === 'paging' ? 'Parent paging' : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
         : value.indexOf('page:') === 0 ? pageName(value.slice(5)) : cameraName(value.slice(6))]);
     }
     extra.forEach(function (x) {
@@ -1565,6 +1572,7 @@
     if (f.stream === 'service') return 'service:' + f.service_type;
     if (f.stream === 'buttons' && f.page) return 'page:' + f.page;
     if (f.stream === 'tally') return 'tally:' + f.camera;
+    if (f.stream === 'signage') return 'signage:' + f.screen;
     if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
@@ -1574,6 +1582,7 @@
     if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging'].indexOf(v) !== -1) return { stream: v };
     if (v.indexOf('page:') === 0) return { stream: 'buttons', page: v.slice('page:'.length) };
     if (v.indexOf('tally:') === 0) return { stream: 'tally', camera: Number(v.slice('tally:'.length)) };
+    if (v.indexOf('signage:') === 0) return { stream: 'signage', screen: Number(v.slice('signage:'.length)) };
     if (v.indexOf('service:') === 0) return { stream: 'service', service_type: v.slice('service:'.length) };
     return { stream: 'translation', lang: v.slice('translation:'.length) };
   }
@@ -2186,7 +2195,7 @@
     renderPanels();
     // Button pages, cameras and parent paging come and go with the modules (#380, #246, #313).
     api('/api/targets').then(function (t) {
-      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging };
+      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [] };
       if (JSON.stringify(offers) === JSON.stringify(panelOffers)) return;
       panelOffers = offers;
       renderPanels();
