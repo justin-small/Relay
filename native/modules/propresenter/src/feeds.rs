@@ -17,6 +17,10 @@ use tokio::sync::mpsc;
 
 use crate::follower::{now, Follower, AUDIENCES};
 use crate::settings::{clean_timer_settings, configured};
+use crate::view::CARRY_MAX_S;
+
+/// The row the playing video takes among the timers (#811).
+pub const VIDEO_ID: &str = "video";
 
 pub const QUEUE_MAX: usize = 16;
 pub const RUNNING_STATES: [&str; 2] = ["running", "overrunning"];
@@ -223,6 +227,19 @@ impl TimersFeed {
         show.iter().filter_map(|u| timers.iter().find(|t| t["id"].as_str() == Some(u.as_str())).cloned()).take(MAX_TIMERS_SHOWN).collect()
     }
 
+    /// The video playing now as `(seconds left at `at`, when it was read)` (#811). `None` for a still, a sound, a paused one, one that has ended,
+    /// or a reading too old to count from: the media position is polled, never taken from the stream, so a cleared video is gone within a resync.
+    fn video(&self, at: f64) -> Option<(f64, f64)> {
+        let m = self.source.media()?;
+        let read_at = m["read_at"].as_f64()?;
+        let duration = m["duration"].as_f64().filter(|d| *d > 0.0)?;
+        if m["playing"] != true || m["audio_only"] == true || at - read_at > CARRY_MAX_S {
+            return None;
+        }
+        let left = duration - m["time"].as_f64().unwrap_or(0.0) - (at - read_at).max(0.0);
+        (left > 0.0).then_some((left, read_at))
+    }
+
     pub fn payload(&self, pid: &str) -> Value {
         let at = now();
         if !self.allowed() {
@@ -237,7 +254,12 @@ impl TimersFeed {
         let show: Vec<String> = eff["show"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let mut rows = Vec::new();
         if up {
-            for t in self.chosen(&show) {
+            // First, so a panel with no room for every timer still shows it.
+            if let Some((left, _)) = self.video(at) {
+                let value = (left * 10.0).round() / 10.0;
+                rows.push(json!({"id": VIDEO_ID, "name": "Video", "state": "running", "dir": "down", "value": value, "level": timer_level(value, "running", "down", amber, red)}));
+            }
+            for t in self.chosen(&show).into_iter().take(MAX_TIMERS_SHOWN - rows.len()) {
                 let state = t["state"].as_str().unwrap_or("stopped");
                 let dir = t["dir"].as_str().unwrap_or("down");
                 let mut value = t["value"].as_f64().unwrap_or(0.0);
@@ -255,7 +277,23 @@ impl TimersFeed {
     /// seconds a second apart, so ordinary reads are within a second.
     fn watch(&self) {
         let read_at = self.source.timers_read_at();
+        let video = self.video(now());
         let mut inner = lock(&self.inner);
+        // A video that was wound back or forward is sent at once, like a timer someone changed.
+        if let Some((_, seen)) = video {
+            let left = self.source.media().map_or(0.0, |m| m["duration"].as_f64().unwrap_or(0.0) - m["time"].as_f64().unwrap_or(0.0));
+            match inner.anchor.get(VIDEO_ID).cloned() {
+                Some(old) if old.1 == seen => {}
+                old => {
+                    if old.is_some_and(|old| (old.0 - (seen - old.1) - left).abs() > TIMER_JUMP_S) {
+                        *inner.jumps.entry(VIDEO_ID.to_owned()).or_insert(0) += 1;
+                    }
+                    inner.anchor.insert(VIDEO_ID.to_owned(), (left, seen, "running".to_owned()));
+                }
+            }
+        } else {
+            inner.anchor.remove(VIDEO_ID);
+        }
         for t in self.source.timers() {
             let id = t["id"].as_str().unwrap_or("").to_owned();
             let (value, state) = (t["value"].as_f64().unwrap_or(0.0), t["state"].as_str().unwrap_or("").to_owned());

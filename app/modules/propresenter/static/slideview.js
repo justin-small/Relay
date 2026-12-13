@@ -53,6 +53,9 @@
     const timer = h('div', 'sv-timer'), tName = h('small'), tVal = h('span');
     timer.appendChild(tName); timer.appendChild(tVal); timer.hidden = true;
     cur.frame.appendChild(timer);
+    const video = h('div', 'sv-timer sv-video'), vVal = h('span');
+    video.appendChild(h('small', '', 'Video ends in')); video.appendChild(vVal); video.hidden = true;
+    cur.frame.appendChild(video);
     const media = h('div', 'sv-media'), bar = h('div', 'bar'), fill = document.createElement('i'), mTxt = h('span');
     bar.appendChild(fill); media.appendChild(bar); media.appendChild(mTxt); media.hidden = true;
     cur.frame.appendChild(media);
@@ -75,8 +78,14 @@
       }
       const m = snap.media;
       media.hidden = !m;
+      const at = m ? Math.min(Math.max(m.time + (m.playing ? age : 0), 0), m.duration) : 0;
+      const left = m ? m.duration - at : 0;
+      video.hidden = !(m && m.countdown && left > 0);
+      if (!video.hidden) {
+        vVal.textContent = clock(left);
+        video.className = 'sv-timer sv-video' + (left <= m.red_s ? ' red' : left <= m.amber_s ? ' amber' : '');
+      }
       if (m) {
-        const at = Math.min(Math.max(m.time + (m.playing ? age : 0), 0), m.duration);
         fill.style.width = (m.duration > 0 ? (100 * at / m.duration) : 0).toFixed(1) + '%';
         mTxt.textContent = clock(at) + ' / ' + clock(m.duration);
         media.classList.toggle('paused', !m.playing);

@@ -34,6 +34,9 @@ pub const MAX_WAIT_S: f64 = 60.0;
 pub const DEFAULT_WAIT_S: f64 = 20.0;
 pub const PAGE_SIZE: usize = 100;
 pub const MAX_PAGES: usize = 20;
+/// Lyric sheets fetched for one plan, and the largest one read (a printed sheet is well under a tenth of this).
+const MAX_LYRIC_SHEETS: usize = 40;
+const MAX_LYRIC_BYTES: u64 = 2 * 1024 * 1024;
 pub const PLANS_PER_CHECK: usize = 25;
 /// A channel's newest episodes offered for linking (#411).
 pub const EPISODES: usize = 25;
@@ -141,6 +144,8 @@ pub enum Op {
     Me,
     LiveAction { st: String, plan: String, action: &'static str },
     Items { st: String, plan: String },
+    /// The plan's songs with lyrics and CCLI details, for another module to make song files from (#631).
+    Songs { st: String, plan: String },
     PlanAttachments { st: String, plan: String },
     ItemAttachments { st: String, plan: String, item: String },
     TeamMembers { st: String, plan: String },
@@ -573,6 +578,101 @@ impl Client {
         Ok(Value::Array(out))
     }
 
+    /// The plan's song items in order with what a lyric file needs: the arrangement's lyrics and sequence, the key, and the song's CCLI details.
+    pub async fn songs(&self, st: &str, plan_id: &str) -> Result<Value, PcError> {
+        let (st, plan_id) = (pid(st)?, pid(plan_id)?);
+        let mut out: Vec<(i64, Value)> = Vec::new();
+        let mut offset = 0usize;
+        for _ in 0..MAX_PAGES {
+            let doc = self
+                .get(
+                    &format!("/services/v2/service_types/{st}/plans/{plan_id}/items"),
+                    &[("include", "song,arrangement,key".into()), ("per_page", PAGE_SIZE.to_string()), ("offset", offset.to_string())],
+                )
+                .await?;
+            let rows = data(&doc);
+            let inc = included(&doc);
+            for row in rows {
+                let a = attrs(Some(row));
+                if text(&a["item_type"]) != "song" {
+                    continue;
+                }
+                let arr = attrs(find(&inc, "Arrangement", rel_id(row, "arrangement").as_deref()));
+                let song = attrs(find(&inc, "Song", rel_id(row, "song").as_deref()));
+                let key = attrs(find(&inc, "Key", rel_id(row, "key").as_deref()));
+                let sequence = [&a["custom_arrangement_sequence"], &arr["sequence"]].into_iter().find_map(|v| v.as_array().filter(|x| !x.is_empty()));
+                let key_name = [text(&a["key_name"]), text(&key["name"])].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+                let sequence: Vec<Value> = sequence.into_iter().flatten().map(|v| json!(text(v))).collect();
+                out.push((
+                    i(&a, "sequence"),
+                    json!({
+                        "song_id": rel_id(row, "song").unwrap_or_default(),
+                        "arrangement_id": rel_id(row, "arrangement").unwrap_or_default(),
+                        "id": id_of(row),
+                        "title": text(&a["title"]),
+                        "key": key_name,
+                        "arrangement": text(&arr["name"]),
+                        "sequence": sequence,
+                        "lyrics": text(&arr["lyrics"]),
+                        "author": text(&song["author"]),
+                        "copyright": text(&song["copyright"]),
+                        "ccli_number": song["ccli_number"].as_i64().unwrap_or(0),
+                    }),
+                ));
+            }
+            if rows.len() < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
+        }
+        out.sort_by_key(|x| x.0);
+        let mut out: Vec<Value> = out.into_iter().map(|x| x.1).collect();
+        for song in out.iter_mut().take(MAX_LYRIC_SHEETS) {
+            // Planning Center renders its lyric sheet among the arrangement's files; one a person uploaded may be on the plan item instead.
+            let mut paths = Vec::new();
+            if let (Ok(s), Ok(a)) = (pid(&text(&song["song_id"])), pid(&text(&song["arrangement_id"]))) {
+                paths.push(format!("/services/v2/songs/{s}/arrangements/{a}/attachments"));
+            }
+            if let Ok(item) = pid(&text(&song["id"])) {
+                paths.push(format!("/services/v2/service_types/{st}/plans/{plan_id}/items/{item}/attachments"));
+            }
+            // Without a sheet the arrangement's typed lyrics are used, so a failure here is not one of the whole list.
+            for path in paths {
+                if let Some(pdf) = self.lyric_sheet(&path).await {
+                    song["pdf"] = json!(base64::engine::general_purpose::STANDARD.encode(pdf));
+                    break;
+                }
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// The bytes of the lyric sheet in one attachment list: Planning Center's own render (`AttachmentChart::Lyric`), else a PDF with "lyric"
+    /// in its name. A chord chart is neither.
+    async fn lyric_sheet(&self, path: &str) -> Option<Vec<u8>> {
+        let rows = self.attachments(path).await.ok()?;
+        let rows = rows.as_array()?;
+        let rendered = rows.iter().find(|r| r["pco_type"] == "AttachmentChart::Lyric");
+        let pdfs = || rows.iter().filter(|r| text(&r["content_type"]) == "application/pdf" || text(&r["filename"]).to_lowercase().ends_with(".pdf"));
+        let named = |r: &Value, word: &str| format!("{} {}", text(&r["name"]), text(&r["filename"])).to_lowercase().contains(word);
+        // Many churches upload one unlabelled sheet with chords over the words; the reader drops the chord rows.
+        let sheet = rendered.or_else(|| pdfs().find(|r| named(r, "lyric"))).or_else(|| pdfs().find(|r| !named(r, "chord")))?;
+        // A rendered chart's id is a word and a number (`lyric_chart-123`), so it is checked for what may go into a path.
+        let id = text(&sheet["id"]);
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return None;
+        }
+        // `open` answers with the address to fetch; an attachment that already carries one does not need it.
+        let opened = self.post(&format!("{path}/{id}/open"), &[]).await.ok();
+        let url = opened.map(|d| text(&d["data"]["attributes"]["attachment_url"])).filter(|u| !u.is_empty()).unwrap_or_else(|| text(&sheet["url"]));
+        let mut chunks = self.stream_file(&url, MAX_LYRIC_BYTES).await.ok()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.recv().await {
+            bytes.extend_from_slice(&chunk.ok()?);
+        }
+        Some(bytes)
+    }
+
     async fn attachments(&self, path: &str) -> Result<Value, PcError> {
         let mut out: Vec<Value> = Vec::new();
         let mut offset = 0usize;
@@ -589,6 +689,7 @@ impl Client {
                     "size": i(&a, "file_size"),
                     "url": text(&a["url"]),
                     "linked": truthy(&a["linked_url"]),
+                    "pco_type": text(&a["pco_type"]),
                     "updated_at": text(&a["updated_at"]),
                 }));
             }
@@ -808,6 +909,7 @@ impl Services for Client {
                 Op::Me => self.me().await,
                 Op::LiveAction { st, plan, action } => self.live_action(&st, &plan, action).await,
                 Op::Items { st, plan } => self.items(&st, &plan).await,
+                Op::Songs { st, plan } => self.songs(&st, &plan).await,
                 Op::PlanAttachments { st, plan } => self.attachments(&format!("/services/v2/service_types/{}/plans/{}/attachments", pid(&st)?, pid(&plan)?)).await,
                 Op::ItemAttachments { st, plan, item } => self.attachments(&format!("/services/v2/service_types/{}/plans/{}/items/{}/attachments", pid(&st)?, pid(&plan)?, pid(&item)?)).await,
                 Op::TeamMembers { st, plan } => self.team_members(&st, &plan).await,

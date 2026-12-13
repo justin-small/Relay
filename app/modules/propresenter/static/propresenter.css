@@ -65,6 +65,8 @@
 .ppsecs { width:120px; }
 .ppmacropick { margin-top:var(--sp-3); }
 .ppmacrolist { margin:var(--sp-2) 0; }
+.ppcheck { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center; padding:var(--sp-2) 0; border-top:1px solid var(--line); }
+.ppcheck ul, .ppcheck .note { flex-basis:100%; margin:0; }
 .ppcols .sv { margin-bottom:var(--sp-3); }
 #ppDock { position:sticky; bottom:0; margin-top:var(--sp-3); z-index:9; background:var(--card); border:1px solid var(--border);
           border-radius:var(--r); box-shadow:var(--shadow-pop); padding:var(--sp-2) var(--sp-3); }

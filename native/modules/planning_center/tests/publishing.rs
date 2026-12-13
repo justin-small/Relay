@@ -21,10 +21,11 @@ async fn fake() -> (String, Seen) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();
     let s = Arc::clone(&seen);
+    let at = base.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else { return };
-            let s = Arc::clone(&s);
+            let (s, at) = (Arc::clone(&s), at.clone());
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -53,7 +54,7 @@ async fn fake() -> (String, Seen) {
                 }
                 let body: Value = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
                 s.lock().unwrap().push((method.clone(), path.clone(), body.clone(), headers.get("content-type").cloned().unwrap_or_default()));
-                let reply = answer(&method, &path, &body);
+                let reply = answer(&method, &path, &body).replace("AT", &at);
                 let text = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
                 let _ = sock.write_all(text.as_bytes()).await;
             });
@@ -73,6 +74,15 @@ fn answer(method: &str, path: &str, body: &Value) -> String {
     } else if path.starts_with("/publishing/v2/episodes/10/episode_times") {
         json!({"data": [{"type": "EpisodeTime", "id": "100", "attributes": {"video_url": "https://www.youtube.com/watch?v=old"}},
                         {"type": "EpisodeTime", "id": "101", "attributes": {"video_url": "https://www.youtube.com/watch?v=new"}}]})
+    } else if path.starts_with("/services/v2/service_types/1/plans/2/items?") {
+        json!({"data": [{"id": "5", "type": "Item", "attributes": {"item_type": "song", "title": "New Song", "sequence": 1},
+                         "relationships": {"song": {"data": {"type": "Song", "id": "30"}}, "arrangement": {"data": {"type": "Arrangement", "id": "40"}}}}]})
+    } else if path.starts_with("/services/v2/songs/30/arrangements/40/attachments?") {
+        json!({"data": [
+            {"id": "8", "attributes": {"filename": "New Song Chord Chart.pdf", "content_type": "application/pdf"}},
+            {"id": "lyric_chart-40", "attributes": {"pco_type": "AttachmentChart::Lyric"}}]})
+    } else if path.ends_with("/attachments/lyric_chart-40/open") {
+        json!({"data": {"type": "AttachmentActivity", "attributes": {"attachment_url": "AT/sheet.pdf"}}})
     } else {
         json!({"data": []})
     };
@@ -176,4 +186,14 @@ async fn check_ins_reads_use_the_saved_token_and_reach_only_check_ins() {
         assert_eq!(reads.0.get(path.into(), vec![]).await.unwrap_err().kind, "http", "{path}");
     }
     assert_eq!(seen.lock().unwrap().len(), before, "nothing but Check-Ins is ever asked");
+}
+
+#[tokio::test]
+async fn a_plan_song_comes_with_its_lyric_sheet_and_not_its_chord_chart() {
+    let (base, seen) = fake().await;
+    let got = client(&base).songs("1", "2").await.unwrap();
+    assert_eq!(got[0]["title"], "New Song");
+    assert_eq!(got[0]["pdf"], "eyJkYXRhIjpbXX0=", "the bytes at the address `open` answered with");
+    let asked: Vec<(String, String)> = seen.lock().unwrap().iter().map(|r| (r.0.clone(), r.1.clone())).collect();
+    assert!(asked.iter().any(|(m, p)| m == "POST" && p.ends_with("/arrangements/40/attachments/lyric_chart-40/open")), "{asked:?}");
 }

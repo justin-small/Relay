@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::control::{ControlError, Done, THUMB_QUALITY};
 use crate::lobby::LobbyError;
+use crate::objects::Kind;
 use crate::pclink::{message, LinkFail};
 use crate::routes::{audit, pp_error, Ctx};
 use crate::settings::configured;
@@ -85,6 +86,11 @@ fn int_path(v: &str) -> Result<i64, Response> {
 }
 
 // ------------------------------------------------------------------------------------------------------------------ control
+/// The pre-service check (#812). Reads only.
+async fn check(State(c): State<Ctx>) -> Response {
+    Json(crate::check::run(&c).await).into_response()
+}
+
 async fn slides(State(c): State<Ctx>, RawQuery(q): RawQuery) -> Response {
     let uuid = query_param(&q, "uuid");
     run_value(c.control.slides(Some(&uuid)).await)
@@ -221,6 +227,77 @@ async fn looks(State(c): State<Ctx>) -> Response {
 async fn look_trigger(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let res = run(c.control.trigger_look(&id).await);
+    audited(&c, &parts, res).await
+}
+
+fn kind_of(kind: &str) -> Result<Kind, Response> {
+    Kind::parse(kind).ok_or_else(|| run(Err(ControlError::Invalid)))
+}
+
+async fn objects(State(c): State<Ctx>, Path(kind): Path<String>) -> Response {
+    match kind_of(&kind) {
+        Ok(kind) => run_value(c.control.objects(kind).await),
+        Err(r) => r,
+    }
+}
+
+async fn object_create(State(c): State<Ctx>, Path(kind): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (kind, want) = match (kind_of(&kind), object(body).await) {
+        (Ok(k), Ok(w)) => (k, w),
+        (Err(r), _) | (_, Err(r)) => return r,
+    };
+    let res = run(c.control.create(kind, &want).await);
+    audited(&c, &parts, res).await
+}
+
+async fn object_change(State(c): State<Ctx>, Path((kind, id)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (kind, want) = match (kind_of(&kind), object(body).await) {
+        (Ok(k), Ok(w)) => (k, w),
+        (Err(r), _) | (_, Err(r)) => return r,
+    };
+    let res = run(c.control.change(kind, &id, &want).await);
+    audited(&c, &parts, res).await
+}
+
+async fn object_remove(State(c): State<Ctx>, Path((kind, id)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let kind = match kind_of(&kind) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let res = run(c.control.remove(kind, &id).await);
+    audited(&c, &parts, res).await
+}
+
+async fn stage_layouts(State(c): State<Ctx>) -> Response {
+    run_value(c.control.stage().await)
+}
+
+async fn stage_layout_set(State(c): State<Ctx>, Path((screen, layout)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = run(c.control.set_layout(&screen, &layout).await);
+    audited(&c, &parts, res).await
+}
+
+async fn props(State(c): State<Ctx>) -> Response {
+    run_value(c.control.props().await)
+}
+
+async fn prop(State(c): State<Ctx>, Path((id, op)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = run(c.control.prop(&id, &op).await);
+    audited(&c, &parts, res).await
+}
+
+async fn video_inputs(State(c): State<Ctx>) -> Response {
+    run_value(c.control.video_inputs().await)
+}
+
+async fn video_input(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = run(c.control.video_input(&id).await);
     audited(&c, &parts, res).await
 }
 
@@ -458,6 +535,13 @@ async fn app_quit(State(c): State<Ctx>, req: Request) -> Response {
     }
 }
 
+/// Make the followed plan's missing songs and have the helper open them in ProPresenter (#631).
+async fn link_songs(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = link_run(crate::plsongs::make(&c.host, &c.link).await);
+    audited(&c, &parts, res).await
+}
+
 fn song_answer(done: Result<Value, songs::SongError>) -> Response {
     match done {
         Ok(v) => Json(v).into_response(),
@@ -515,6 +599,8 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/link/refresh"), manage(post(link_refresh)))
         .route(&format!("{b}/link/mapping"), manage(post(link_mapping)))
         .route(&format!("{b}/link/playlist"), manage(post(link_playlist)))
+        .route(&format!("{b}/link/songs"), manage(post(link_songs)))
+        .route(&format!("{b}/check"), view(get(check)))
         .route(&format!("{b}/slides"), view(get(slides)))
         .route(&format!("{b}/thumbnail/{{uuid}}/{{index}}"), view(get(thumbnail)))
         .route(&format!("{b}/step"), control(post(step)))
@@ -533,6 +619,14 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/macros/{{macro}}/trigger"), control(post(macro_trigger)))
         .route(&format!("{b}/looks"), view(get(looks)))
         .route(&format!("{b}/looks/{{look}}/trigger"), control(post(look_trigger)))
+        .route(&format!("{b}/objects/{{kind}}"), view(get(objects)).merge(manage(post(object_create))))
+        .route(&format!("{b}/objects/{{kind}}/{{id}}"), manage(post(object_change).delete(object_remove)))
+        .route(&format!("{b}/stage-layouts"), view(get(stage_layouts)))
+        .route(&format!("{b}/stage-layouts/{{screen}}/{{layout}}"), control(post(stage_layout_set)))
+        .route(&format!("{b}/props"), view(get(props)))
+        .route(&format!("{b}/props/{{prop}}/{{op}}"), control(post(prop)))
+        .route(&format!("{b}/video-inputs"), view(get(video_inputs)))
+        .route(&format!("{b}/video-inputs/{{input}}/trigger"), control(post(video_input)))
         .route(&format!("{b}/timers"), view(get(timers)))
         .route(&format!("{b}/timers/{{timer}}/{{op}}"), control(post(timer)))
         .route(&format!("{b}/messages"), view(get(messages)))

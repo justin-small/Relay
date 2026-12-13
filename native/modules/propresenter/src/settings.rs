@@ -14,6 +14,7 @@ pub const LINK_DWELL_DEFAULT_S: f64 = 10.0;
 pub const LINK_DWELL_MIN_S: f64 = 1.0;
 pub const LINK_DWELL_MAX_S: f64 = 300.0;
 pub const LINK_MAP_MAX: usize = 60;
+pub const CHECK_MAX: usize = 100;
 pub const SETTLE_DEFAULT_S: f64 = 1.5;
 pub const SETTLE_MIN_S: f64 = 0.2;
 pub const SETTLE_MAX_S: f64 = 30.0;
@@ -74,6 +75,25 @@ pub fn default_signage() -> Value {
     json!({"enabled": false, "playlist": ""})
 }
 
+pub fn default_check() -> Value {
+    json!({"macros": [], "looks": [], "timers": [], "playlist": ""})
+}
+
+/// What the pre-service check expects to find (#812), by name: names outlive the ids when something is made again.
+pub fn clean_check_settings(raw: &Value, base: &Value) -> Value {
+    let name = |v: &Value| v.as_str().map(|t| squeeze(t).chars().take(120).collect::<String>()).filter(|t| !t.is_empty());
+    let mut out = merged(&default_check(), obj(base).clone());
+    for key in ["macros", "looks", "timers"] {
+        if let Some(list) = raw.get(key).and_then(Value::as_array) {
+            out[key] = json!(list.iter().filter_map(name).take(CHECK_MAX).collect::<Vec<_>>());
+        }
+    }
+    if let Some(v) = raw.get("playlist").filter(|v| v.is_string()) {
+        out["playlist"] = json!(name(v).unwrap_or_default());
+    }
+    out
+}
+
 pub fn default_view() -> Value {
     json!({"timer": "", "public": false})
 }
@@ -96,6 +116,7 @@ pub fn default_settings() -> Value {
         "lobby": default_lobby(),
         "view": default_view(),
         "signage": default_signage(),
+        "check": default_check(),
     })
 }
 
@@ -432,6 +453,7 @@ pub fn clean_stored(raw: &Value) -> Value {
         "lobby": clean_lobby_settings(&raw["lobby"], &base["lobby"]),
         "view": clean_view_settings(&raw["view"], &base["view"]),
         "signage": clean_signage_settings(&raw["signage"], &base["signage"]),
+        "check": clean_check_settings(&raw["check"], &base["check"]),
         "link": clean_link_settings(&raw["link"], &link_base),
     })
 }

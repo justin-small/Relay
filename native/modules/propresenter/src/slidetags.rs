@@ -54,6 +54,9 @@ pub fn actions_table() -> Vec<(String, bool)> {
         ("reaper", true),
         ("camera", true),
         ("auto", true),
+        ("stage", true),
+        ("prop", true),
+        ("video-input", true),
     ]
     .into_iter()
     .map(|(n, t)| (n.to_owned(), t))

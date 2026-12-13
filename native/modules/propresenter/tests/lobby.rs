@@ -537,3 +537,28 @@ async fn the_snapshot_the_media_read_the_images_and_the_public_switch() {
     r.module.stop().await;
     let _ = (Refusal::Empty, r.store.read("propresenter"));
 }
+
+#[tokio::test]
+async fn a_playing_video_is_counted_down_and_dropped_when_it_stops() {
+    let r = rig().await;
+    r.fake.lock().song("Welcome", "Songs", vec![("Verse 1", vec!["a1"])]);
+    let clip = |time: f64, playing: bool, audio_only: bool| Some((json!(time), json!({"is_playing": playing, "name": "Clip", "audio_only": audio_only, "duration": 90.0})));
+    r.fake.lock().media = clip(65.0, true, false);
+    r.configure(json!({"timers": {"amber_s": 30, "red_s": 10, "show": []}}));
+    r.start().await;
+    let c = r.ctx().clone();
+    let video = || c.timers.payload("")["timers"].as_array().unwrap().iter().find(|t| t["id"] == "video").cloned();
+    assert!(until(6.0, || video().is_some()).await, "the playing video is among the timers");
+    let row = video().unwrap();
+    assert_eq!((row["name"].clone(), row["dir"].clone(), row["state"].clone(), row["level"].clone()), (json!("Video"), json!("down"), json!("running"), json!("amber")));
+    assert!(row["value"].as_f64().is_some_and(|v| v > 19.0 && v <= 25.0), "what is left: {row}");
+    let media = c.view.snapshot("/x")["media"].clone();
+    assert_eq!((media["countdown"].clone(), media["amber_s"].clone(), media["red_s"].clone()), (json!(true), json!(30), json!(10)));
+    for gone in [clip(65.0, false, false), clip(65.0, true, true), None] {
+        r.fake.lock().media = clip(65.0, true, false);
+        assert!(until(6.0, || video().is_some()).await);
+        r.fake.lock().media = gone;
+        assert!(until(6.0, || video().is_none()).await, "paused, sound only or gone: no countdown");
+    }
+    r.module.stop().await;
+}

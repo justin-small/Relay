@@ -89,7 +89,7 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
     };
     let saved = c.follower.settings();
     let mut merged = saved.clone();
-    const OWN: [&str; 10] = ["computers", "host", "port", "lyrics", "timers", "tags", "link", "lobby", "view", "signage"];
+    const OWN: [&str; 11] = ["check", "computers", "host", "port", "lyrics", "timers", "tags", "link", "lobby", "view", "signage"];
     for (k, v) in payload.as_object().into_iter().flatten() {
         if saved.get(k).is_some() && !OWN.contains(&k.as_str()) {
             merged[k] = v.clone();
@@ -129,6 +129,9 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
             }
             merged[key] = clean(&payload[key], &saved[key]);
         }
+    }
+    if payload.get("check").is_some() {
+        merged["check"] = settings::clean_check_settings(&payload["check"], &saved["check"]);
     }
     if payload.get("link").is_some() {
         let problem = settings::link_fields(&payload["link"]).1;

@@ -3,13 +3,15 @@
 //!
 //! Relay's own doings (capture, panels, alerts) are provided by core as `tag.action.<name>` and a module's by that module (`light`, `obs`,
 //! `reaper`); this finds them when a tag fires, so it does not matter which came on first, and a module that is off answers with a sentence saying so.
-//! None of them calls ProPresenter, so view-only (which is about writes to ProPresenter) does not stop them.
+//! Those do not call ProPresenter, so view-only (which is about writes to ProPresenter) does not stop them. `stage=`, `prop=` and `video-input=`
+//! change ProPresenter itself, through [`Control`], so view-only does refuse those.
 
 use std::sync::Arc;
 
 use relay_core::caps::{TagAction, TAG_ACTION};
 use relay_core::Host;
 
+use crate::control::Control;
 use crate::signagetags::{self, SignageTags};
 use crate::slidetags::{Action, Tags};
 
@@ -57,7 +59,14 @@ fn core_action(host: Host, name: &'static str) -> Action {
 }
 
 /// Every action a tag may name, onto `tags`.
-pub fn install(tags: &Tags, host: &Host, signage: &Arc<SignageTags>) {
+pub fn install(tags: &Tags, host: &Host, signage: &Arc<SignageTags>, control: &Arc<Control>) {
+    for name in ["stage", "prop", "video-input"] {
+        let control = Arc::clone(control);
+        tags.set_action(name, Arc::new(move |value: Option<String>| {
+            let control = Arc::clone(&control);
+            Box::pin(async move { control.by_name(name, value.unwrap_or_default().trim()).await })
+        }));
+    }
     for name in ["capture-start", "capture-stop", "lyrics", "captions", "lang", "alert", "light", "obs", "reaper", "camera"] {
         tags.set_action(name, core_action(host.clone(), name));
     }

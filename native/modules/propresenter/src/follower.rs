@@ -46,7 +46,8 @@ pub const STREAM_PATHS: [&str; 13] = [
 /// Re-read every resync.
 pub const RESYNC_DATA: [&str; 4] = ["timers/current", "status/layers", "playlist/active", "look/current"];
 /// Every `SLOW_EVERY` resyncs.
-pub const SLOW_DATA: [&str; 3] = ["status/screens", "status/audience_screens", "status/stage_screens"];
+pub const SLOW_DATA: [&str; 8] =
+    ["status/screens", "status/audience_screens", "status/stage_screens", "stage/screens", "stage/layouts", "stage/layout_map", "props", "video_inputs"];
 pub const SLOW_EVERY: u64 = 5;
 pub const HEARTBEAT_PATH: &str = "timer/system_time";
 pub const MISSES_FOR_DOWN: u32 = 2;

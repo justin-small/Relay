@@ -10,9 +10,13 @@
 
 pub const KEY: &str = "propresenter";
 
+pub mod check;
 pub mod client;
 pub mod control;
 pub mod discover;
+pub mod extras;
+pub mod objects;
+pub mod plsongs;
 pub mod feeds;
 pub mod follower;
 pub mod lobby;
@@ -40,7 +44,7 @@ use axum::response::Response;
 use axum::Router;
 use relay_core::caps::{BoardFollow, BOARD_FOLLOW, ProMessages, PRO_MESSAGES, FeedExtra, ProOffers, FEED_EXTRA, PLAN_CHANGED, SignageLayer, ALERT_STAGE, PANEL_TIMERS_CHANGED, PRO_OFFERS, SIGNAGE_LAYER};
 use relay_core::future::BoxFuture;
-use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
+use relay_core::{AdminPage, AppError, CrewTab, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
 use crate::client::Client;
@@ -247,6 +251,18 @@ impl Module for ProPresenter {
         true
     }
 
+    fn crew_tabs(&self) -> &'static [CrewTab] {
+        &[CrewTab { id: "ppslides", title: "Slides", template: "crew.html", permission: "propresenter.view" }]
+    }
+
+    fn crew_scripts(&self) -> &'static [&'static str] {
+        &["slideview.js", "crew.js"]
+    }
+
+    fn crew_styles(&self) -> &'static [&'static str] {
+        &["slideview.css"]
+    }
+
     fn admin_scripts(&self) -> &'static [&'static str] {
         &["propresenter.js", "slideview.js", "ppcontrol.js", "ppsongs.js", "pplive.js", "pclink.js"]
     }
@@ -360,7 +376,9 @@ impl Module for ProPresenter {
             let again = Arc::clone(&c.link);
             host.listen(MANIFEST.id, PLAN_CHANGED, Arc::new(move |_: &str| again.changed()));
             // What a slide-note tag does in Relay, and what a tag may put on a screen (signage asks for the layer while it is on).
-            tagactions::install(c.follower.tags(), &host, &c.signage);
+            tagactions::install(c.follower.tags(), &host, &c.signage, &c.control);
+            // Stage layouts, props and video inputs on a panel's button pages (#810).
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::PANEL_PAGES, MANIFEST.id), Arc::new(extras::panel_pages(MANIFEST.id, &c.control)));
             // What automation rules may watch here (#933). The server hears the presentation from `PRESENTATION_UP`.
             for (kind, label) in [("presentation.up", "A ProPresenter presentation comes up"), ("slide.tag", "A slide tagged [relay:auto=Name] comes up")] {
                 relay_core::automation::offer_trigger(&host, MANIFEST.id, kind, relay_core::automation::Trigger::plain(label));

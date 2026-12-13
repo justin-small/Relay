@@ -32,6 +32,9 @@
           <button type="button" role="tab" aria-selected="false" data-tab="pcTabTimers">Timers</button>
           <button type="button" role="tab" aria-selected="false" data-tab="pcTabMessages">Messages</button>
           <button type="button" role="tab" aria-selected="false" data-tab="pcTabScreens">Screens</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabProps">Props and video</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabCheck">Check</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabEdit" id="pcEditTab" hidden>Edit</button>
         </div>
         <div class="pptab" id="pcTabPlaylist" role="tabpanel">
           <div class="ppbar"><select id="pcPlaylist" aria-label="Playlist"></select><button type="button" id="pcPlaylistRefresh">Reload</button><button type="button" id="pcDiag">Check this playlist</button></div>
@@ -70,8 +73,42 @@
             <button type="button" id="pcStageScr" data-screens="stage">Stage screens</button>
             <span class="muted" id="pcScreenList"></span>
           </div>
+          <h4 class="pph">Stage layouts</h4>
+          <div id="pcStage"></div>
           <div class="ppnow" id="pcAnn"><div class="t muted">No announcement is up.</div></div>
           <div class="note">Turning screens on or off is a change to ProPresenter, so it is off in view-only mode. Announcements are shown here and cleared from the bar below.</div>
+        </div>
+        <div class="pptab" id="pcTabProps" role="tabpanel" hidden>
+          <h4 class="pph">Props</h4>
+          <div id="pcProps"></div>
+          <h4 class="pph">Video inputs</h4>
+          <div class="ppbar" id="pcInputs"></div>
+          <div class="note">Clear a video input with the bar below.</div>
+        </div>
+        <div class="pptab" id="pcTabEdit" role="tabpanel" hidden>
+          <div class="ppbar">
+            <select id="pcEditKind" aria-label="What to edit">
+              <option value="looks">Looks</option>
+              <option value="timers">Timers</option>
+              <option value="messages">Messages</option>
+              <option value="props">Props</option>
+            </select>
+            <button type="button" id="pcEditLoad">Reload</button>
+          </div>
+          <div class="note">Changes are saved in ProPresenter. A new look starts from what is on the screens now. ProPresenter cannot create a prop or a macro from outside; make those in the app.</div>
+          <div id="pcEditList"></div>
+        </div>
+        <div class="pptab" id="pcTabCheck" role="tabpanel" hidden>
+          <div class="ppbar"><button type="button" class="primary" id="pcCheckRun">Run the check</button></div>
+          <div class="note">Reads ProPresenter only; nothing is triggered or changed.</div>
+          <div id="pcCheckOut"></div>
+          <div class="ctl"><button type="button" class="sm" id="pcExpectChoose">Choose what to expect</button></div>
+          <div id="pcExpect" hidden class="ppmacropick">
+            <label for="pcExpectPlaylist">Playlist</label>
+            <select id="pcExpectPlaylist"></select>
+            <div class="plist ppmacrolist" id="pcExpectList"></div>
+            <button type="button" class="primary" id="pcExpectSave">Save</button>
+          </div>
         </div>
       </section>
     </div>
