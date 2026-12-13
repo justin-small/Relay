@@ -300,6 +300,63 @@ async fn admin_mute(State(c): State<Ctx>, req: Request) -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
+/// `?machine=&scene=`: the scene's sources and which are shown.
+async fn admin_sources(State(c): State<Ctx>, RawQuery(q): RawQuery) -> Response {
+    let Some(m) = c.service.machine(&query_param(q.as_deref(), "machine")) else { return error(404, "There is no such OBS computer.") };
+    match m.sources(&query_param(q.as_deref(), "scene")).await {
+        Ok(sources) => no_store(Json(json!({"sources": sources})).into_response()),
+        Err(e) => obs_error(&e),
+    }
+}
+
+/// Show or hide one source of a scene.
+async fn admin_source(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let m = match machine_or_404(&c, &payload) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let (Some(scene), Some(source), Some(visible)) = (payload["scene"].as_str(), payload["source"].as_str(), payload["visible"].as_bool()) else {
+        return error(400, "Choose a scene, a source and whether it is shown.");
+    };
+    if let Err(e) = m.set_source(scene, source, visible).await {
+        return obs_error(&e);
+    }
+    let did = if visible { "Showed" } else { "Hid" };
+    c.host.note(&parts, "obs.source", &format!("OBS ({}): {did} {} in {}", m.cfg.name, clip(source, 60), clip(scene, 60)), m.id(), None).await;
+    match m.sources(scene).await {
+        Ok(sources) => Json(json!({"ok": true, "state": {"scene": scene, "sources": sources}})).into_response(),
+        Err(_) => Json(json!({"ok": true})).into_response(),
+    }
+}
+
+/// Set an audio input's volume.
+async fn admin_volume(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let m = match machine_or_404(&c, &payload) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let (Some(input), Some(db)) = (payload["input"].as_str(), payload["db"].as_f64().filter(|d| (-100.0..=26.0).contains(d))) else {
+        return error(400, "Choose an input and a level from -100 to 26 dB.");
+    };
+    match m.set_volume(input, db).await {
+        Ok(now) => {
+            c.host.note(&parts, "obs.volume", &format!("OBS ({}): set {} to {now} dB", m.cfg.name, clip(input, 60)), m.id(), None).await;
+            Json(json!({"ok": true, "state": {"input": input, "db": now}})).into_response()
+        }
+        Err(e) => obs_error(&e),
+    }
+}
+
 fn no_store(mut r: Response) -> Response {
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
@@ -463,6 +520,9 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/output"), control(post(admin_output)))
         .route(&format!("{base}/studio"), control(post(admin_studio)))
         .route(&format!("{base}/mute"), control(post(admin_mute)))
+        .route(&format!("{base}/sources"), view(get(admin_sources)))
+        .route(&format!("{base}/source"), control(post(admin_source)))
+        .route(&format!("{base}/volume"), control(post(admin_volume)))
         .route(&format!("{base}/audio/{{id}}"), view(get(admin_audio)))
         .route(&format!("{base}/preview/{{id}}"), view(get(admin_preview)))
         .route(&format!("{base}/screen/{{id}}"), manage(put(admin_screen_put).get(admin_screen_get)))

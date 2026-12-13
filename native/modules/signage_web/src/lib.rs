@@ -340,6 +340,7 @@ impl Module for SignageWeb {
             for (kind, label) in [(WEB_KIND, "Web page"), (YOUTUBE_KIND, "YouTube video or playlist")] {
                 host.provide(MANIFEST.id, &format!("{SIGNAGE_SOURCE}{kind}"), Arc::new(source(&host, kind, label)));
             }
+            commands::offer(&host, MANIFEST.id, "signage_web.status", Command::get("Signage web pages", "The saved web pages and YouTube links for signage.", "signage_web.view", "/api/admin/signage-web"));
             Ok(())
         })
     }
@@ -361,3 +362,5 @@ impl Module for SignageWeb {
         Health::owned(HealthState::Ok, format!("{n} saved link{}", if n == 1 { "" } else { "s" }))
     }
 }
+
+use relay_core::commands::{self, Command};

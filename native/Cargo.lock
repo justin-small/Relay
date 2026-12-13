@@ -5293,6 +5293,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "quickcheck",
+ "relay-core",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-ndi"
 version = "0.1.0"
 dependencies = [
@@ -5710,6 +5726,7 @@ dependencies = [
  "relay-module-intercom",
  "relay-module-intercom_remote",
  "relay-module-lighting",
+ "relay-module-mcp",
  "relay-module-ndi",
  "relay-module-network_discovery",
  "relay-module-obs",

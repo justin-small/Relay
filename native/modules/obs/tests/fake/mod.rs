@@ -46,6 +46,9 @@ pub struct State {
     pub can_pause: bool,
     /// Name to muted; `None`: an input with no audio.
     pub inputs: Vec<(String, Option<bool>)>,
+    /// The sources of a scene, top first, and whether each is shown. The same for every scene.
+    pub items: Vec<(String, bool)>,
+    pub volume: f64,
     pub requests: Vec<String>,
     pub identified: u32,
     pub subscriptions: u64,
@@ -76,6 +79,8 @@ impl Fake {
             replay_active: false,
             can_pause: true,
             inputs: vec![("Pastor mic".into(), Some(false)), ("Music".into(), Some(false)), ("Camera 1".into(), None)],
+            items: vec![("Lower third".into(), false), ("Camera".into(), true)],
+            volume: 0.0,
             requests: Vec::new(),
             identified: 0,
             subscriptions: 0,
@@ -249,6 +254,25 @@ impl Fake {
                         s.record["outputPaused"] = json!(kind == "PauseRecord");
                     }
                 }
+                "GetSceneItemList" => {
+                    ok = s.scenes.contains(&name);
+                    // OBS lists the bottom source first.
+                    out = json!({"sceneItems": s.items.iter().enumerate().rev().map(|(i, x)| json!({"sceneItemId": i + 1, "sourceName": x.0, "sceneItemEnabled": x.1})).collect::<Vec<_>>()});
+                }
+                "GetSceneItemId" => {
+                    let at = s.items.iter().position(|x| x.0 == data["sourceName"].as_str().unwrap_or(""));
+                    ok = at.is_some();
+                    out = json!({"sceneItemId": at.map_or(0, |i| i + 1)});
+                }
+                "SetSceneItemEnabled" => {
+                    let at = data["sceneItemId"].as_u64().and_then(|i| usize::try_from(i).ok()).and_then(|i| i.checked_sub(1));
+                    ok = at.is_some_and(|i| i < s.items.len());
+                    if let Some(item) = at.and_then(|i| s.items.get_mut(i)) {
+                        item.1 = data["sceneItemEnabled"] == json!(true);
+                    }
+                }
+                "SetInputVolume" => s.volume = data["inputVolumeDb"].as_f64().unwrap_or(0.0),
+                "GetInputVolume" => out = json!({"inputVolumeDb": s.volume}),
                 "GetSourceScreenshot" => out = json!({"imageData": format!("data:image/jpg;base64,{}", base64::engine::general_purpose::STANDARD.encode(JPEG))}),
                 _ => {}
             }

@@ -21,7 +21,8 @@ fn device(host: &Host, kind: &'static str, about: &'static str) -> Arg {
 }
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/blackmagic"));
+    on("blackmagic.status", Command::get("Blackmagic status", "Every ATEM, HyperDeck and Videohub: connection, inputs, tally, recording and routes.", "blackmagic.view", "/api/admin/blackmagic"));
     let post = |label, about, path| Command::post(label, about, CONTROL, Risk::Confirm, path);
     let atem = |label, about, path| post(label, about, path).arg(device(host, "atem", "The ATEM switcher"));
     let me = || Arg::integer("me", "The mix effect, counted from 0", 0, 3).optional();

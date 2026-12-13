@@ -130,6 +130,7 @@ impl Module for SignalMap {
 
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "signalmap.status", Command::get("Signal map", "The patch list checked against the live Dante routing.", "signalmap.view", "/api/admin/signalmap"));
             // Without the database the page answers 503 until it is there, as it did in Python.
             if let Some(pool) = host.using::<SqlitePool>(relay_core::screens::DB) {
                 if migrate(&pool).await.is_ok() {
@@ -159,3 +160,5 @@ impl Module for SignalMap {
         Health::idle()
     }
 }
+
+use relay_core::commands::{self, Command};

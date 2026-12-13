@@ -137,7 +137,7 @@ fn offer_automation(host: &Host, service: &Arc<Service>) {
     });
     let arg = Arg::text("scene", "Scene number, or Desk=number").choices(Box::new(move || names.desks().iter().map(|d| format!("{}=1", d.cfg.name)).map(|v| (v.clone(), v)).collect()));
     let command = Command::call("Recall a mixer scene", "Recall a saved scene on a sound desk by its number.", "audio_mixers.control", Risk::Confirm, run).arg(arg);
-    relay_core::commands::offer(host, AUTOMATION_OWNER, "audio_mixers.scene", command);
+    relay_core::commands::offer(host, AUTOMATION_OWNER, "audio_mixers.scene", command.reads("/api/admin/audio_mixers"));
     commands::offer(host);
 }
 

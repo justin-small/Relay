@@ -366,6 +366,21 @@ async fn api_tokens_act_as_their_user_less_the_barred_permissions() {
 }
 
 #[tokio::test]
+async fn a_token_given_permissions_of_its_own_has_only_those() {
+    let dir = Dir::new("tokscope");
+    let auth = open(&dir).await;
+    let admin = make(&auth, "adm", "admin").await;
+    let asked = ["alerts.send".to_owned(), "session.view".to_owned()];
+    let (secret, row) = auth.create_scoped_token(&admin, "ai app", Some(30), Some(&asked)).await.unwrap();
+    assert_eq!(row.permissions.as_deref().map(<[String]>::len), Some(2));
+    let held = auth.token_user(&secret).await.unwrap().unwrap();
+    assert!(held.can("session.view") && !held.can("settings.manage") && !held.can("session.control"));
+    // Nothing a token may never do can be asked for, and a role that drops loses what the token was given.
+    assert_eq!(refused(auth.create_scoped_token(&admin, "more", Some(30), Some(&["users.manage".to_owned()])).await), Refusal::NotAllowed);
+    assert_eq!(refused(auth.create_scoped_token(&admin, "none", Some(30), Some(&[])).await), Refusal::NotAllowed);
+}
+
+#[tokio::test]
 async fn the_token_limit() {
     let dir = Dir::new("toklimit");
     let auth = open(&dir).await;

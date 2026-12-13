@@ -272,6 +272,25 @@ async fn a_slide_tag_switches_scenes_and_the_module_withdraws_it() {
 }
 
 #[tokio::test]
+async fn sources_are_listed_and_shown_and_a_volume_set_each_saying_how_it_stands() {
+    let r = rig("").await;
+    r.configure(json!({}), "");
+    r.start().await;
+    assert!(until(5.0, || r.machine().connected_conn().is_some()).await);
+    let (st, body, text) = r.send(Method::GET, &format!("{A}/sources?machine=m1&scene=Worship"), None).await;
+    assert_eq!(st, StatusCode::OK, "{text}");
+    assert_eq!(body["sources"], json!([{"source": "Lower third", "visible": false}, {"source": "Camera", "visible": true}]));
+    let (st, body, text) = r.send(Method::POST, &format!("{A}/source"), Some(json!({"machine": "m1", "scene": "Worship", "source": "Lower third", "visible": true}))).await;
+    assert_eq!(st, StatusCode::OK, "{text}");
+    assert_eq!(body["state"]["sources"][0], json!({"source": "Lower third", "visible": true}));
+    let (st, body, text) = r.send(Method::POST, &format!("{A}/volume"), Some(json!({"machine": "m1", "input": "Music", "db": -12.0}))).await;
+    assert_eq!(st, StatusCode::OK, "{text}");
+    assert_eq!(body["state"], json!({"input": "Music", "db": -12.0}));
+    assert_ne!(r.send(Method::POST, &format!("{A}/volume"), Some(json!({"machine": "m1", "input": "Music", "db": 90}))).await.0, StatusCode::OK);
+    r.stop().await;
+}
+
+#[tokio::test]
 async fn the_settings_route_keeps_passwords_secret_and_the_operator_routes_refuse_what_is_wrong() {
     let r = rig("").await;
     r.start().await;

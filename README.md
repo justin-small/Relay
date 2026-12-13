@@ -51,7 +51,28 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
 | **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Network discovery](#network-discovery), Remote viewer access |
 
-*Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management, Q-SYS, and chat-driven Command Center.
+*Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management and Q-SYS.
+
+### Command Center
+
+Run Relay by saying what you want. Switch **Command Center** on in the Modules page.
+
+- **Chat:** on the **Command Center** page, ask a question ("Which mic is assigned to Sarah, and what is its battery?",
+  "What is feeding Videohub output 6?") or give an order ("Cut OBS to Worship and go to the next slide"). The model is
+  Claude Sonnet 5.5 through the Vercel AI Gateway unless you change it on the **AI models** page, which also holds the key.
+  Your words, what the tools return and the names of your gear go to that provider.
+- **It asks first** before anything the room, a stream or a recording would see or hear, shows each call in plain words
+  and then what it reads back. Some things, such as quitting ProPresenter, it can never do. In **Rehearsal** mode those
+  calls are only described.
+- **Your role is the limit:** it does only what the signed-in person could do. Captions, talkback and anything else said
+  in the room are never taken as a command.
+- **AI apps:** Claude Desktop, Claude Code, Cursor and other [MCP](https://modelcontextprotocol.io) clients connect to
+  `https://<relay>:<panel port>/api/mcp` with `Authorization: Bearer <API key>`. Make the key under **Users → My API
+  keys** and limit it to what the app needs (it needs `mcp.use`). A call that needs a yes is asked in the app when the
+  app can ask, and otherwise waits on the Command Center page for a signed-in person. The key itself cannot say yes.
+- **Pipelines** save several tools in order and run them as one. Admins switch individual tools off on the same page.
+
+Every call and refusal is in the audit log.
 
 ### Cameras
 

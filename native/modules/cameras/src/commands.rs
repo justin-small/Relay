@@ -5,7 +5,8 @@ use relay_core::commands::{offer as add, saved, Arg, Command, Risk};
 use relay_core::Host;
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/cameras"));
+    on("cameras.status", Command::get("Camera status", "The PTZ cameras, whether each answers, and their presets.", "cameras.view", "/api/admin/cameras"));
     let at = |label, about, risk| {
         Command::post(label, about, "cameras.control", risk, "/api/admin/cameras/{camera}/ptz").arg(Arg::text("camera", "The camera").choices(saved(host, crate::KEY, "cameras")))
     };

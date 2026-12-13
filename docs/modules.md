@@ -1208,6 +1208,29 @@ commands::offer(host, "obs", "obs.stream", Command::post(
 is offered now and which the caller may run. `tests/test_commands.py` checks that every command is described, has a
 permission and a risk, and that its route refuses the roles the list says it refuses; add a new module's command there.
 
+### Every command is a Command Center tool
+
+Command Center (`native/modules/mcp`, #494) serves this list, to its chat and to MCP clients, at `/api/mcp`. **Adding a
+tool is adding a command**: nothing in the `mcp` module changes. The command `lighting.blackout` is served as the tool
+`lighting-blackout` with its label, description, typed arguments, permission and risk; a `Blocked` one is never served,
+and a switched-off module's tools are gone.
+
+A tool says how things stand after it runs, so give it something to read:
+
+```rust
+// A read: a GET command. Its answer is what the tool returns.
+on("lighting.status", Command::get("Lighting status", "Each console and its cue lists.", "lighting.view", "/api/admin/lighting"));
+// A change: read the state back from a route…
+on("lighting.press", Command::post(…).reads("/api/admin/lighting"));
+```
+
+or have the route answer `{"ok": true, "state": …}` with exactly what it left behind (as OBS's source and volume routes
+do). Write the description for a model that has never seen the gear: what it does, and what the room sees. Do not offer
+a read of words spoken or typed by the audience (captions text, talkback): they must never reach the model.
+
+The tests that fail when this is skipped: `tests/test_commands.py` (description, risk, permission, argument types) and
+`tests/test_mcp.py` (the served tools).
+
 ## Rules
 
 1. **Dependencies go one way, and never sideways.** A module crate may depend on `relay-core`, `relay-bus` and

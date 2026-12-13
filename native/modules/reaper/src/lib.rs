@@ -308,7 +308,7 @@ fn offer_automation(host: &Host, service: &Arc<Service>) {
     });
     let arg = Arg::text("command", "record, stop, marker=Name or action=40157").choices(Box::new(|| ["record", "stop", "marker"].map(|v| (v.to_owned(), v.to_owned())).to_vec()));
     let told = Command::call("Tell REAPER", "Tell every REAPER computer to record, stop, drop a marker or run an action.", "reaper.control", Risk::Confirm, run).arg(arg);
-    relay_core::commands::offer(host, MANIFEST.id, "reaper.command", told);
+    relay_core::commands::offer(host, MANIFEST.id, "reaper.command", told.reads("/api/admin/reaper"));
     commands::offer(host);
 }
 

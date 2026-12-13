@@ -7,7 +7,9 @@ use relay_core::Host;
 pub(crate) const OWNER: &str = "ndi.commands";
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, OWNER, id, command);
+    // While the module is off the route refuses, which the read says.
+    let on = |id: &str, command: Command| add(host, OWNER, id, command.reads("/api/admin/ndi"));
+    add(host, crate::MANIFEST.id, "ndi.status", Command::get("NDI status", "The NDI sources found, the router's outputs and what feeds each.", "ndi.view", "/api/admin/ndi"));
     let output = || Arg::text("output", "The NDI router output's id");
     let source = |about| Arg::text("source", about).optional();
     on(

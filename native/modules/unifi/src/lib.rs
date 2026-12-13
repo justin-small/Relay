@@ -164,6 +164,7 @@ impl Module for UniFi {
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return Ok(()) };
+            commands::offer(&host, MANIFEST.id, "unifi.status", Command::get("Church network", "Who and what is on the UniFi network, and the internet's state.", "unifi.view", "/api/admin/unifi"));
             // The internet history lives in relay.db. Without it it is not kept, and the rest still works.
             match host.using::<SqlitePool>(relay_core::screens::DB) {
                 Some(pool) => if let Ok(()) = history::migrate(&pool).await { c.service.use_database(Some((*pool).clone())) } else {
@@ -227,3 +228,5 @@ impl Module for UniFi {
         )
     }
 }
+
+use relay_core::commands::{self, Command};

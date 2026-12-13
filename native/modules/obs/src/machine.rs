@@ -34,6 +34,8 @@ use crate::proto::{Connection, ObsError, OnEvent, EVENTS, METERS};
 use crate::settings::{caption_lines, text, CAPTION_LINE, SOURCE_LANGUAGE};
 
 pub const MAX_INPUTS: usize = 64;
+/// The most sources of one scene that are listed.
+const MAX_ITEMS: usize = 100;
 pub const CAPTION_QUEUE: usize = 20;
 /// Lines that may be waiting out the caption delay at once.
 const DELAYED_LINES: usize = 200;
@@ -892,6 +894,40 @@ impl Machine {
             if let Ok(()) = self.output(which, "stop").await { self.host.record("obs.stop", &format!("OBS ({}): stopped the {which} because Stop was pressed", self.cfg.name), self.id()).await } else { tracing::warn!("OBS {}: could not stop the {which} with Stop", self.cfg.name) }
         }
         lock(&self.state).started_by_start.clear();
+    }
+
+    /// The sources of `scene`, top first: each one's name and whether it is shown.
+    pub async fn sources(&self, scene: &str) -> Result<Vec<Value>, ObsError> {
+        let conn = self.connected()?;
+        if !lock(&self.state).scenes.iter().any(|s| s == scene) {
+            return Err(ObsError::new("OBS has no scene with that name."));
+        }
+        let d = conn.request("GetSceneItemList", Some(json!({"sceneName": scene}))).await?;
+        let items = d["sceneItems"].as_array().into_iter().flatten().rev().take(MAX_ITEMS);
+        Ok(items.filter_map(|i| Some(json!({"source": i["sourceName"].as_str()?, "visible": flag(&i["sceneItemEnabled"])}))).collect())
+    }
+
+    /// Show or hide one source of a scene.
+    pub async fn set_source(&self, scene: &str, source: &str, visible: bool) -> Result<(), ObsError> {
+        let conn = self.connected()?;
+        if !self.sources(scene).await?.iter().any(|s| s["source"] == source) {
+            return Err(ObsError::new("That scene has no source with that name."));
+        }
+        let found = conn.request("GetSceneItemId", Some(json!({"sceneName": scene, "sourceName": source}))).await?;
+        let id = int(&found["sceneItemId"]);
+        conn.request("SetSceneItemEnabled", Some(json!({"sceneName": scene, "sceneItemId": id, "sceneItemEnabled": visible}))).await?;
+        Ok(())
+    }
+
+    /// Set an audio input's volume in dB, and answer what OBS then holds.
+    pub async fn set_volume(&self, name: &str, db: f64) -> Result<f64, ObsError> {
+        let conn = self.connected()?;
+        if !lock(&self.state).inputs.iter().any(|i| i == name) {
+            return Err(ObsError::new("OBS has no audio input with that name."));
+        }
+        conn.request("SetInputVolume", Some(json!({"inputName": name, "inputVolumeDb": db}))).await?;
+        let now = conn.request("GetInputVolume", Some(json!({"inputName": name}))).await?;
+        Ok(round1(float(&now["inputVolumeDb"])))
     }
 
     pub async fn set_mute(&self, name: &str, muted: bool) -> Result<(), ObsError> {

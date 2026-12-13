@@ -31,6 +31,7 @@ pub(crate) fn user_of(row: &SqliteRow) -> User {
         must_change_password: row.get::<i64, _>("must_change_password") != 0,
         pin_set: row.get::<i64, _>("pin_set") != 0,
         token_id: 0,
+        scope: None,
     }
 }
 

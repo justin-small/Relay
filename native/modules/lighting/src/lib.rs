@@ -231,7 +231,7 @@ fn offer_automation(host: &Host, ctx: &Ctx) {
         })
     });
     let command = Command::call("Fire a lighting cue", "Fire the lighting cue of this name on a cue page.", "lighting.control", Risk::Confirm, run).arg(Arg::text("cue", "Cue name"));
-    relay_core::commands::offer(host, MANIFEST.id, "lighting.cue", command);
+    relay_core::commands::offer(host, MANIFEST.id, "lighting.cue", command.reads("/api/admin/lighting"));
     commands::offer(host);
 }
 

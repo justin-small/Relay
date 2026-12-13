@@ -257,6 +257,7 @@ impl Module for IntercomRemote {
 
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "intercom_remote.status", Command::get("Remote intercom", "Who may use the intercom remotely and the link to Cloudflare.", "intercom_remote.view", "/api/admin/intercom-remote"));
             let Some(pool) = host.using::<SqlitePool>(relay_core::screens::DB) else {
                 tracing::warn!("intercom_remote: there is no database, so the remote intercom cannot keep anything");
                 return Ok(());
@@ -327,3 +328,5 @@ impl Module for IntercomRemote {
         })
     }
 }
+
+use relay_core::commands::{self, Command};

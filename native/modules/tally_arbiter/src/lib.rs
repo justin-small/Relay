@@ -133,8 +133,9 @@ impl Module for TallyArbiter {
         host.withdraw_all(MANIFEST.id);
     }
 
-    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "tally_arbiter.status", Command::get("Tally Arbiter", "Tally Arbiter's connection and which cameras are live.", "tally_arbiter.view", "/api/admin/tally-arbiter"));
             if let Some(c) = self.ctx.get() {
                 c.service.start().await;
             }
@@ -170,3 +171,5 @@ impl Module for TallyArbiter {
         self.ctx.get().map_or_else(Health::idle, |c| c.service.health())
     }
 }
+
+use relay_core::commands::{self, Command};

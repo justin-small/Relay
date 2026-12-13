@@ -111,6 +111,10 @@ async fn a_connected_desk_through_the_routes() {
     assert_eq!(r.send(Method::POST, &url, Some(json!({"action": "colour", "strip": "in1", "value": "red"}))).await.0, StatusCode::OK, "a colour");
     wait_for("the colour goes out", || fx.value("/ch/01/config/color") == Some(Arg::Int(1))).await;
     assert_eq!(r.send(Method::POST, &url, Some(json!({"action": "colour", "strip": "in1", "value": "mauve"}))).await.1, json!({"error": "Pick one of the desk's colours."}));
+    assert_eq!(r.send(Method::POST, &url, Some(json!({"action": "send", "strip": "in1", "mix": 1, "on": true, "db": -10}))).await.1, json!({"ok": true}), "a send");
+    wait_for("the send is turned on", || fx.heard("/ch/01/mix/01/on", &[Arg::Int(1)])).await;
+    wait_for("at its level", || fx.heard("/ch/01/mix/01/level", &[Arg::Float(0.5)])).await;
+    assert_eq!(r.send(Method::POST, &url, Some(json!({"action": "send", "strip": "in1", "mix": 99, "on": true}))).await.0, StatusCode::CONFLICT, "no such mix");
     // The audit log says what was done.
     let notes = r.board.notes.lock().unwrap().clone();
     assert!(notes.iter().any(|n| n.0 == "audio_mixers.mute" && n.1 == "FOH: muted Lead"), "{notes:?}");

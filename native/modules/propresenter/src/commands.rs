@@ -16,8 +16,29 @@ fn id(name: &'static str, about: &'static str) -> Arg {
     Arg::text(name, about)
 }
 
+/// What it shows, including the ids the commands that change it take.
+fn reads(host: &Host) {
+    let on = |command_id: &str, label, about, path| add(host, crate::MANIFEST.id, command_id, Command::get(label, about, "propresenter.view", path));
+    on("propresenter.status", "Live slide", "The slide, presentation and timers ProPresenter is showing now.", "/api/admin/propresenter/live");
+    on("propresenter.playlists", "Playlists", "The playlists and their ids.", "/api/admin/propresenter/playlists");
+    on("propresenter.macros", "Macros", "The macros and their ids.", "/api/admin/propresenter/macros");
+    on("propresenter.looks", "Looks", "The audience looks and their ids.", "/api/admin/propresenter/looks");
+    on("propresenter.stage_layouts", "Stage layouts", "The stage screens, layouts and their ids.", "/api/admin/propresenter/stage-layouts");
+    on("propresenter.props", "Props", "The props and their ids.", "/api/admin/propresenter/props");
+    on("propresenter.video_inputs", "Video inputs", "The video inputs and their ids.", "/api/admin/propresenter/video-inputs");
+    on("propresenter.timers", "Timers", "The timers, their ids and their state.", "/api/admin/propresenter/timers");
+    on("propresenter.messages", "Messages", "The messages, their ids and blanks.", "/api/admin/propresenter/messages");
+    add(
+        host,
+        crate::MANIFEST.id,
+        "propresenter.playlist",
+        Command::get("A playlist's items", "The items of one playlist.", "propresenter.view", "/api/admin/propresenter/playlists/{playlist}").arg(id("playlist", "The playlist's id")),
+    );
+}
+
 pub(crate) fn offer(host: &Host) {
-    let on = |command_id: &str, command: Command| add(host, crate::MANIFEST.id, command_id, command);
+    let on = |command_id: &str, command: Command| add(host, crate::MANIFEST.id, command_id, command.reads("/api/admin/propresenter/live"));
+    reads(host);
     on("propresenter.next_slide", live("Next slide", "Advance ProPresenter to the next slide.", "/api/admin/propresenter/step").with("direction", "next"));
     on("propresenter.previous_slide", live("Previous slide", "Go back one ProPresenter slide.", "/api/admin/propresenter/step").with("direction", "previous"));
     on("propresenter.next_presentation", live("Next presentation", "Move to the next presentation in the playlist.", "/api/admin/propresenter/next-presentation"));

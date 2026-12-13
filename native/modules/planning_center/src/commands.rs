@@ -6,7 +6,15 @@ use relay_core::Host;
 const CONTROL: &str = "planning_center.control";
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/planning-center/live"));
+    let view = "planning_center.view";
+    on("planning_center.live", Command::get("Services LIVE", "The current and next item of Services LIVE.", view, "/api/admin/planning-center/live"));
+    on(
+        "planning_center.rundown",
+        Command::get("Rundown", "The service's items, who is scheduled and which mic each person has.", view, "/api/admin/planning-center/rundown")
+            .arg(Arg::text("type", "The service type's id").optional())
+            .arg(Arg::text("time", "The service time, as HHMM").optional()),
+    );
     let live = |label, about, path| Command::post(label, about, CONTROL, Risk::Confirm, path).arg(Arg::text("type", "The service type's id"));
     on("planning_center.live_next", live("Services LIVE: next item", "Move Planning Center Services LIVE to the next item.", "/api/admin/planning-center/live/next"));
     on("planning_center.live_previous", live("Services LIVE: previous item", "Move Services LIVE back one item.", "/api/admin/planning-center/live/previous"));

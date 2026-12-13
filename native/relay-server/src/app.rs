@@ -453,6 +453,7 @@ impl App {
                 }
                 // Rules over what core and the modules report and offer (#933).
                 let demo = std::env::var("RELAY_DEMO").is_ok_and(|v| v == "1");
+                crate::commands::provide_ai(&host, Arc::clone(&settings_store), demo);
                 let engine = crate::automation::Engine::start(host.clone(), Arc::clone(&settings_store), scheduler_here, demo, shutdown.clone());
                 if let Some(show) = &show_api {
                     let heard = Arc::downgrade(&engine);

@@ -4,7 +4,8 @@ use relay_core::commands::{offer as add, Arg, Command, Risk};
 use relay_core::Host;
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/parent-paging"));
+    on("parent_paging.status", Command::get("Parent pages", "The parent pages waiting and showing, with their numbers.", "parent_paging.view", "/api/admin/parent-paging"));
     let post = |label, about, risk, path| Command::post(label, about, "parent_paging.control", risk, path);
     let page = || Arg::integer("page", "The parent page's number", 1, i64::MAX);
     on("parent_paging.show", post("Show a parent page", "Put a waiting parent page on the screens.", Risk::Confirm, "/api/admin/parent-paging/pages/{page}/show").arg(page()));
