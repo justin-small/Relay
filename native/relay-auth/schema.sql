@@ -1,4 +1,4 @@
--- The auth tables as they stand after app/migrations 0001 to 0004, 0009 and 0010 (#655). A new database gets them in one
+-- The auth tables as they stand after app/migrations 0001 to 0004, 0009, 0010 and 0019 (#655). A new database gets them in one
 -- go; those migrations are not replayed, and the other core ones in app/migrations are then applied (relay-auth `db.rs`).
 -- An existing database is never changed by this file: it gets the migrations it has not recorded in schema_migrations.
 -- The tables are identical to what Python's migrations build, so either server can open the file.
@@ -65,7 +65,8 @@ create table api_tokens (
     hint       text        not null,
     created_at text        not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     expires_at text,
-    last_used  text
+    last_used  text,
+    permissions text
 );
 create unique index api_tokens_token_key on api_tokens (token_hash);
 create index api_tokens_user_idx on api_tokens (user_id);

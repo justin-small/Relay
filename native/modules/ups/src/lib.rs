@@ -115,6 +115,7 @@ impl Module for Ups {
 
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "ups.status", Command::get("UPS status", "Each UPS: mains or battery, charge and runtime.", "ups.view", "/api/admin/ups"));
             if let Some(service) = self.service.get() {
                 let feed = Arc::clone(service);
                 host.provide(MANIFEST.id, "gear.ups", Arc::new(GearFeed(Box::new(move || Some(feed.gear())))));
@@ -149,3 +150,5 @@ impl Module for Ups {
         self.service.get().map_or_else(Health::idle, |s| s.health())
     }
 }
+
+use relay_core::commands::{self, Command};

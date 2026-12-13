@@ -117,6 +117,7 @@ impl Module for WirelessMics {
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return Ok(()) };
+            commands::offer(&host, MANIFEST.id, "wireless_mics.status", Command::get("Wireless mics", "Each wireless mic: who or what position has it, battery and signal.", "wireless_mics.view", "/api/admin/wireless-mics"));
             // A position was renamed in Planning Center: bring the saved names up to date. Registered here, not in `attach`, because `stop` withdraws it.
             let service = Arc::clone(&c.service);
             host.listen(MANIFEST.id, DIRECTORY_CHANGED, Arc::new(move |_: &str| service.refresh_saved()));
@@ -157,3 +158,5 @@ impl Module for WirelessMics {
         self.ctx.get().map_or_else(Health::idle, |c| c.service.health())
     }
 }
+
+use relay_core::commands::{self, Command};

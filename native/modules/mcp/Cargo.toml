@@ -1,0 +1,29 @@
+[package]
+name = "relay-module-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Command Center (#494): Relay's own MCP server, whose tools are the command list, and a chat page that drives them."
+
+[lib]
+name = "relay_module_mcp"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+futures-util = { version = "0.3", default-features = false }
+http-body-util = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+
+[lints]
+workspace = true

@@ -72,7 +72,7 @@ fn offer_moves(host: &Host, service: &Arc<Service>) {
     let listed = Arc::clone(service);
     let arg = Arg::text("preset", "Camera / preset").choices(Box::new(move || ptz::choices(&listed.cameras()).into_iter().map(|v| (v.clone(), v)).collect()));
     let recall = Command::call("Move a camera to a preset", "Move a PTZ camera to a saved preset.", "cameras.control", Risk::Confirm, run(service)).arg(arg);
-    relay_core::commands::offer(host, MANIFEST.id, "cameras.preset", recall);
+    relay_core::commands::offer(host, MANIFEST.id, "cameras.preset", recall.reads("/api/admin/cameras"));
     commands::offer(host);
     let pressed = Arc::clone(service);
     let press = BoardPress(Box::new(move |p: Pressing| {

@@ -92,7 +92,7 @@
 
 
   /* ---- My account: API tokens (#174) ---- */
-  let myTokens = [], expiryDays = [30, 90, 365, null], defaultDays = 90;
+  let myTokens = [], expiryDays = [30, 90, 365, null], defaultDays = 90, canHold = [];
 
   function expiryText(t) { return t.expires ? when(t.expires, false) : 'Never'; }
 
@@ -106,6 +106,11 @@
     const tr = el('tr');
     const nameTd = el('td');
     nameTd.appendChild(el('strong', '', t.name));
+    if (t.permissions) {
+      const limited = el('div', 'muted', 'Limited to ' + t.permissions.length + (t.permissions.length === 1 ? ' permission' : ' permissions'));
+      limited.title = t.permissions.join(', ');
+      nameTd.appendChild(limited);
+    }
     tr.appendChild(nameTd);
     if (withPerson) tr.appendChild(el('td', '', t.user_name + ' (' + t.username + ')'));
     tr.appendChild(el('td', 'mono', 'relay_' + t.hint + '…'));
@@ -152,6 +157,7 @@
       myTokens = r.tokens || [];
       if (r.expiry_days) expiryDays = r.expiry_days;
       if (r.default_days) defaultDays = r.default_days;
+      canHold = r.can_hold || [];
       renderMyTokens();
     } catch (e) { A.alertMsg(e.message); }
   }
@@ -176,11 +182,26 @@
     exp.value = String(defaultDays);
     form.appendChild(field('What it is for', name, 'tokenName'));
     form.appendChild(field('Expires after', exp, 'tokenDays'));
+    const only = el('details');
+    only.appendChild(el('summary', '', 'Limit what it may do (leave unticked for everything you may do)'));
+    const boxes = canHold.map(function (p) {
+      const box = el('input');
+      box.type = 'checkbox';
+      box.value = p.id;
+      const label = el('label', 'check');
+      label.appendChild(box);
+      label.appendChild(document.createTextNode(' ' + p.group + ': ' + p.label));
+      only.appendChild(label);
+      return box;
+    });
+    form.appendChild(only);
     form.appendChild(formButtons('Make token', closeTokenPanel));
     form.addEventListener('submit', async function (ev) {
       ev.preventDefault();
       try {
-        const r = await send('POST', '/api/admin/me/tokens', { name: name.value.trim(), days: exp.value ? Number(exp.value) : null });
+        const ticked = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+        const r = await send('POST', '/api/admin/me/tokens', {
+          name: name.value.trim(), days: exp.value ? Number(exp.value) : null, permissions: ticked.length ? ticked : null });
         closeTokenPanel();
         await loadMyTokens();
         showOnce(g('tokenSecret'), 'Copy this token now and keep it somewhere safe. It is shown once; if it is lost, make a new one.',

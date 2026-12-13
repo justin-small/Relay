@@ -20,7 +20,8 @@ fn seconds() -> Arg {
 }
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/signage"));
+    on("signage.status", Command::get("Signage status", "The screens, groups, playlists, media and takeovers, with their numbers.", "signage.view", "/api/admin/signage"));
     let put = |label, about, path| Command::put(label, about, MANAGE, Risk::Confirm, path).arg(target(&["screen", "group"])).arg(target_id());
     on(
         "signage.playlist",

@@ -25,7 +25,7 @@ use crate::web::{bad, bytes, object};
 use crate::KEY;
 
 pub const WAIT: Duration = Duration::from_secs(10);
-const ACTIONS: [&str; 5] = ["mute", "level", "name", "colour", "scene"];
+const ACTIONS: [&str; 6] = ["mute", "level", "name", "colour", "scene", "send"];
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -164,17 +164,20 @@ async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Reque
     let Some(action) = payload["action"].as_str().filter(|a| ACTIONS.contains(a)) else { return bad("That does nothing.", 400) };
     let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
     let strip_key = payload["strip"].as_str();
-    let said = c.service.control(&did, action, strip_key, &payload["value"]);
+    // A send takes its mix, state and level beside the strip rather than inside `value`.
+    let value = if action == "send" { json!({"mix": payload["mix"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() };
+    let said = c.service.control(&did, action, strip_key, &value);
     if !said.is_empty() {
         return bad(&said, 409);
     }
     let name = strip_key.and_then(|s| d.mirror.strip(s)).map_or_default(|s| s.shown());
-    let value = &payload["value"];
+    let value = &value;
     let what = match action {
         "mute" => format!("{} {name}", if truthy(value) { "muted" } else { "unmuted" }),
         "level" => format!("set {name} to {} dB", shown(value)),
         "name" => format!("named {} {}", strip_key.unwrap_or("None"), shown(value)),
         "colour" => format!("coloured {name} {}", shown(value)),
+        "send" => format!("turned {name}'s send to mix {} {}", shown(&value["mix"]), if truthy(&value["on"]) { "on" } else { "off" }),
         _ => format!("recalled scene {}", shown(value)),
     };
     c.host.note(&parts, &format!("audio_mixers.{action}"), &format!("{}: {what}", d.cfg.name), "", None).await;

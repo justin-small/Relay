@@ -135,8 +135,9 @@ impl Module for ProdMeshRta {
         host.withdraw_all(MANIFEST.id);
     }
 
-    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "prodmesh_rta.status", Command::get("ProdMesh analyser", "The analyser's connection and readings.", "prodmesh_rta.view", "/api/admin/prodmesh-rta"));
             if let Some(c) = self.ctx.get() {
                 c.service.start();
             }
@@ -172,3 +173,5 @@ impl Module for ProdMeshRta {
         self.ctx.get().map_or_else(Health::idle, |c| c.service.health())
     }
 }
+
+use relay_core::commands::{self, Command};

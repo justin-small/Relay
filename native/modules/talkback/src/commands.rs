@@ -7,7 +7,7 @@ use relay_core::Host;
 pub(crate) const OWNER: &str = "talkback.commands";
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, OWNER, id, command);
+    let on = |id: &str, command: Command| add(host, OWNER, id, command.reads("/api/admin/talkback"));
     let post = |label, about, path| Command::post(label, about, "talkback.control", Risk::Confirm, path);
     let lane = |label, about, path| post(label, about, path).arg(Arg::text("lane", "The talkback lane").choices(saved(host, crate::KEY, "lanes")));
     on("talkback.start", post("Start talkback", "Start writing what is said on talkback.", "/api/admin/talkback/start"));

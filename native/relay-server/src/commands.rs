@@ -9,8 +9,10 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use relay_captions::aimodels;
 use relay_core::access::Caller;
-use relay_core::commands::{self, Arg, Command, Dispatch, Risk, Sent};
+use relay_core::caps::{AiRoute, AiRoutes, AI_ROUTE};
+use relay_core::commands::{self, Arg, Command, Dispatch, Rehearsal, Risk, Sent};
 use relay_core::future::BoxFuture;
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -33,6 +35,20 @@ pub fn provide_dispatch(host: &Host, accounts: Shared) -> Arc<OnceLock<Router>> 
         })
     }))));
     router
+}
+
+/// What Command Center (#494) asks the server: where the chat model is, from the AI models page, and whether this is a rehearsal
+/// (the automation page's switch, or `RELAY_DEMO=1`).
+pub fn provide_ai(host: &Host, settings: Arc<relay_config::Settings>, demo: bool) {
+    let store = Arc::clone(&settings);
+    let routes = AiRoutes(Box::new(move |task| {
+        let config = store.get().ok()?;
+        let route = aimodels::resolve(&config, task)?;
+        Some(AiRoute { url: route.url.to_owned(), key: route.key, model: route.model, provider: route.provider.to_owned(), warning: route.warning })
+    }));
+    host.provide("core", AI_ROUTE, Arc::new(routes));
+    let rehearsal = Rehearsal(Box::new(move || demo || settings.get().is_ok_and(|c| c["automation"]["rehearsal"] == true)));
+    host.provide("core", commands::REHEARSAL, Arc::new(rehearsal));
 }
 
 async fn send(router: Router, accounts: &Accounts, sent: Sent, who: Caller) -> (u16, Value) {
@@ -84,7 +100,25 @@ async fn list(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
 
 // ------------------------------------------------------------------------------------------------------------- core's commands
 
+/// Where the command `id` reads how things stand once it has changed something (#494).
+pub(crate) fn after(id: &str) -> Option<&'static str> {
+    Some(match id.split('.').next()? {
+        "captions" => "/api/admin/status",
+        "alerts" => "/api/admin/alerts",
+        "panels" => "/api/admin/panels",
+        "routes" => "/api/admin/routes",
+        "boards" => "/api/admin/boards",
+        "screens" => "/api/admin/screens",
+        "schedules" => "/api/admin/schedules",
+        _ => return None,
+    })
+}
+
 fn core(host: &Host, id: &str, command: Command) {
+    let command = match after(id) {
+        Some(path) => command.reads(path),
+        None => command,
+    };
     commands::offer(host, "core", id, command);
 }
 
@@ -92,6 +126,8 @@ fn core(host: &Host, id: &str, command: Command) {
 pub fn offer_captions(host: &Host) {
     use Risk::Confirm;
     let config = "/api/admin/config";
+    core(host, "captions.status", Command::get("Caption status", "Whether captions are running, the sound level, and any caption or stream error.", "session.view", "/api/admin/status"));
+    core(host, "captions.no_sound", Command::get("Why is there no sound", "Walk the reasons no sound may be reaching Relay.", "session.view", "/api/admin/nosound"));
     core(host, "captions.target", Command::post("Turn a translation language on or off", "Turn translation into one language on or off.", "targets.manage", Confirm, "/api/admin/target/{target}")
         .arg(Arg::text("target", "Language code, like ES")).arg(Arg::boolean("enabled", "Whether to translate into it")));
     core(host, "captions.source_language", Command::post("Set the spoken language", "Set the language being spoken into the microphone; captions restart.", "audio.manage", Confirm, config)
@@ -110,6 +146,9 @@ pub fn offer_captions(host: &Host) {
 /// Panels and alerts.
 pub fn offer_show(host: &Host) {
     use Risk::Confirm;
+    core(host, "alerts.list", Command::get("Alert buttons", "The alert buttons and which alerts are showing.", "alerts.view", "/api/admin/alerts"));
+    core(host, "alerts.history", Command::get("Alert history", "Who sent which alerts, and when.", "alerts.history", "/api/admin/alerts/history"));
+    core(host, "panels.list", Command::get("Caption panels", "Every caption panel, whether it is online and what it shows.", "panels.view", "/api/admin/panels"));
     core(host, "alerts.cancel", Command::post("Cancel an alert", "Stop an alert that is showing.", "alerts.send", Risk::Safe, "/api/alerts/{button}/cancel")
         .arg(Arg::text("button", "Alert button id")));
     core(host, "alerts.send_text", Command::post("Send a stage message", "Show a typed message on stage screens and panels.", "alerts.send", Confirm, "/api/alerts/messages/send")
@@ -121,6 +160,13 @@ pub fn offer_show(host: &Host) {
 
 /// Core's channel routes, when this server runs the audio bus.
 pub fn offer_routes(host: &Host) {
+    core(host, "routes.list", Command::get("Audio and video routes", "What is routed to what on Relay's channels, and the saved presets.", "network.view", "/api/admin/routes"));
+    core(
+        host,
+        "network.trace",
+        Command::get("Trace a signal path", "What feeds a point and what it feeds, such as a Videohub output. Without `from`, lists the points to pick from.", "network.view", "/api/admin/network/trace")
+            .arg(Arg::text("from", "The point's id, from the list this returns without it").optional()),
+    );
     core(host, "routes.take_preset", Command::post("Take a route preset", "Make every audio and video route saved in a preset.", "network.manage", Risk::Confirm, "/api/admin/routes/salvos/{preset}/take")
         .arg(Arg::integer("preset", "Route preset number", 0, i64::MAX)));
 }
@@ -128,6 +174,8 @@ pub fn offer_routes(host: &Host) {
 /// Boards, screens and places, which come with the captions engine and the panels.
 pub fn offer_screens(host: &Host) {
     use Risk::{Confirm, Safe};
+    core(host, "boards.list", Command::get("Boards", "The boards, their pages and the screens showing them.", "boards.view", "/api/admin/boards"));
+    core(host, "screens.list", Command::get("Screens and places", "Every screen and place, and what each shows.", "screens.view", "/api/admin/screens"));
     core(host, "boards.page", Command::post("Show a board page", "Show one page of a board on the screens that show it; an empty page goes back to automatic.", "boards.manage", Confirm, "/api/admin/boards/{board}/page")
         .arg(Arg::text("board", "Board id")).arg(Arg::text("page", "Page id").optional()));
     core(host, "boards.reload", Command::post("Reload a board's screens", "Make every screen showing a board load it again.", "boards.manage", Confirm, "/api/admin/boards/{board}/reload")
@@ -140,6 +188,7 @@ pub fn offer_screens(host: &Host) {
 
 /// Named schedules, which come with the captions engine that keeps them.
 fn offer_schedules(host: &Host) {
+    core(host, "schedules.list", Command::get("Schedules", "The named schedules and whether each is on.", "schedules.view", "/api/admin/schedules"));
     core(host, "schedules.enable", Command::put("Turn a schedule on or off", "Turn one named schedule on or off.", "schedules.manage", Risk::Confirm, "/api/admin/schedules/{schedule}/enabled")
         .arg(Arg::text("schedule", "Schedule id").choices(commands::saved(host, "schedules", "")))
         .arg(Arg::boolean("enabled", "Whether it runs")));

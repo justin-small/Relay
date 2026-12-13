@@ -78,6 +78,8 @@ impl Accounts {
                 "tokens": tokens,
                 "expiry_days": relay_auth::TOKEN_EXPIRY_DAYS,
                 "default_days": relay_auth::TOKEN_DEFAULT_DAYS,
+                // What a new token may be narrowed to: what this person holds that a token may hold.
+                "can_hold": relay_auth::perms::catalogue().into_iter().filter(|p| user.can(&p.id) && !relay_auth::perms::TOKEN_BARRED.contains(&p.id.as_str())).collect::<Vec<_>>(),
             }))
             .into_response(),
             Err(e) => failure(e),
@@ -101,10 +103,16 @@ impl Accounts {
             },
             Some(_) => return failure(Refusal::BadExpiry.into()),
         };
-        match acc.auth.create_token(&user, text(&body, "name"), days).await {
+        // `permissions` narrows the token: a list of permission ids, or absent or null for all the role holds.
+        let only: Option<Vec<String>> = match body.get("permissions") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(list)) if list.iter().all(Value::is_string) => Some(list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
+            Some(_) => return failure(Refusal::NotAllowed.into()),
+        };
+        match acc.auth.create_scoped_token(&user, text(&body, "name"), days, only.as_deref()).await {
             Ok((secret, row)) => {
                 let expires = row.expires.clone().unwrap_or_else(|| "never".into());
-                acc.note(&who, &user, "token.create", "Made an API token", &row.name, Some(json!({"expires": expires}))).await;
+                acc.note(&who, &user, "token.create", "Made an API token", &row.name, Some(json!({"expires": expires, "permissions": row.permissions}))).await;
                 no_store(Json(json!({"token": row, "secret": secret})).into_response())
             }
             Err(e) => failure(e),

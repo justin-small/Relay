@@ -133,7 +133,7 @@ fn offer_automation(host: &Host, service: &Arc<Service>) {
         switchers(&names).into_iter().map(|d| format!("{}=1", d["name"].as_str().unwrap_or(""))).map(|v| (v.clone(), v)).collect()
     }));
     let command = Command::call("Run an ATEM macro", "Run an ATEM switcher macro by its number.", "blackmagic.control", Risk::Confirm, run).arg(arg);
-    relay_core::commands::offer(host, MANIFEST.id, "blackmagic.macro", command);
+    relay_core::commands::offer(host, MANIFEST.id, "blackmagic.macro", command.reads("/api/admin/blackmagic"));
     commands::offer(host);
 }
 

@@ -55,7 +55,19 @@ with section("every module on"):
         eq("every command has a real permission", [i for i, c in commands.items() if c["risk"] != "blocked" and not c["allowed"]], [])
         bad = [i for i, c in commands.items() for a in c["args"] if not a["description"].strip() or not a["type"]]
         eq("every argument is described and typed", bad, [])
-        eq("nobody signed out reads the list", relay.anonymous().get("/api/admin/commands").status_code, 401)
+        # A read (a GET with nothing to fill in) is a route that answers: not one that is missing or wants another method.
+        reads = {i: c for i, c in commands.items() if c.get("route", {}).get("method") == "GET" and not any(a["required"] for a in c["args"])}
+        check("there are reads to check", len(reads) > 30, len(reads))
+        boss = relay.owner()
+        unread = {i: s for i, c in reads.items() for s in [boss.get(c["route"]["path"]).status_code] if s not in (200, 502)}  # 502: the device is not set up
+        eq("every read answers", unread, {})
+        # What changes something says where to read how things stand afterwards (#494), or answers with it itself.
+        own_answer = ("obs.source", "obs.volume")
+        changes = {i: c for i, c in commands.items() if c["risk"] != "blocked" and c.get("route", {}).get("method") != "GET" and i not in own_answer}
+        eq("every change reads something back", [i for i, c in changes.items() if not c["read_back"]], [])
+        unread = {p: s for p in {c["read_back"] for c in changes.values() if c["read_back"]} for s in [boss.get(p).status_code] if s not in (200, 502)}
+        eq("every read-back answers", unread, {})
+        eq("nobody signed out reads the list",relay.anonymous().get("/api/admin/commands").status_code, 401)
         # A command's permission is its route's own: each role is refused exactly the commands it is told it may not run.
         for role in ("viewer", "operator"):
             client = relay.user(role)

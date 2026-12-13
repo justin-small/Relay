@@ -448,6 +448,24 @@ impl Service {
         }
         let Some(strip) = strip.filter(|s| d.mirror.read().strip(s).is_some()) else { return NO_SUCH_STRIP.to_owned() };
         match action {
+            // An input's send to a mix: `value` is `{mix, on, db}`.
+            "send" => {
+                if !d.driver.can_send() {
+                    return NO_SENDS.to_owned();
+                }
+                let Some(("in", n)) = parse_strip(strip) else { return "Only an input sends to a mix.".to_owned() };
+                let mixes = d.mirror.model.count("mix");
+                let Some(mix) = value["mix"].as_u64().and_then(|m| u32::try_from(m).ok()).filter(|m| (1..=mixes).contains(m)) else { return "No such mix on this desk.".to_owned() };
+                let Some(on) = value["on"].as_bool() else { return "Say whether the send is on.".to_owned() };
+                let db = match value["db"].as_f64() {
+                    None => 0.0,
+                    Some(db) => match clamp_db(db) {
+                        Some(db) => db,
+                        None => return "Give a level in dB.".to_owned(),
+                    },
+                };
+                d.driver.send(n, mix, on.then_some(db))
+            }
             "mute" => {
                 let Some(on) = value.as_bool() else { return "Say whether to mute.".to_owned() };
                 let said = d.driver.mute(strip, on);

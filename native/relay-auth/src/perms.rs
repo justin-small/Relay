@@ -142,6 +142,9 @@ pub struct User {
     pub pin_set: bool,
     #[serde(skip)]
     pub token_id: i64,
+    /// The permissions this sign-in is narrowed to: a token made with its own list. `None` is everything the role holds.
+    #[serde(skip)]
+    pub scope: Option<BTreeSet<String>>,
 }
 
 impl User {
@@ -153,7 +156,7 @@ impl User {
         if self.is_token() && TOKEN_BARRED.contains(&perm) {
             return false;
         }
-        role_permissions(&self.role).contains(perm)
+        self.scope.as_ref().is_none_or(|s| s.contains(perm)) && role_permissions(&self.role).contains(perm)
     }
 
     pub fn permissions(&self) -> BTreeSet<String> {
@@ -162,6 +165,9 @@ impl User {
             for b in TOKEN_BARRED {
                 all.remove(b);
             }
+        }
+        if let Some(scope) = &self.scope {
+            all.retain(|p| scope.contains(p));
         }
         all
     }

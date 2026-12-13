@@ -5,7 +5,10 @@ use relay_core::commands::{offer as add, Arg, Command, Risk};
 use relay_core::Host;
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/dante/routing"));
+    on("dante.status", Command::get("Dante devices", "The Dante devices found and whether each answers.", "dante.view", "/api/admin/dante"));
+    on("dante.routes", Command::get("Dante routing", "Every Dante receive channel, what feeds it, and the presets.", "dante.view", "/api/admin/dante/routing"));
+    on("dante.history", Command::get("Dante changes", "What changed in the Dante network and when.", "dante.view", "/api/admin/dante/history"));
     let post = |label, about, path| Command::post(label, about, "dante.control", Risk::Confirm, path).with("confirm", true);
     let receiver = |label, about| {
         post(label, about, "/api/admin/dante/routing/subscribe")

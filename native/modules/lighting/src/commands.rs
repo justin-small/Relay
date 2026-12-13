@@ -21,7 +21,8 @@ fn cue(host: &Host) -> Arg {
 }
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/lighting"));
+    on("lighting.status", Command::get("Lighting status", "The lighting program's connection, cue pages and which cues are on.", "lighting.view", "/api/admin/lighting"));
     let at = |label, about, path| Command::post(label, about, CONTROL, Risk::Confirm, path).arg(cue(host));
     on("lighting.press", at("Press a lighting cue", "Press one cue on a cue page.", "/api/admin/lighting/press"));
     on("lighting.release", at("Release a lighting cue", "Let go of a held or toggled cue.", "/api/admin/lighting/release"));

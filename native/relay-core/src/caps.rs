@@ -1181,3 +1181,25 @@ pub struct GearRename {
 pub const PATCH_PREFIX: &str = "patch.";
 
 pub struct PatchList(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
+
+/// The capability that says where an AI task's requests go: [`AiRoutes`], from the server.
+pub const AI_ROUTE: &str = "ai.route";
+
+/// Where one AI task's chat requests go now.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AiRoute {
+    /// The chat-completions address.
+    pub url: String,
+    /// The provider's key; empty when none is saved.
+    pub key: String,
+    pub model: String,
+    /// `vercel` or `openai`.
+    pub provider: String,
+    /// Why this is not what the operator chose.
+    pub warning: Option<String>,
+}
+
+/// The route for a task id of the AI models page, `None` for one it does not list.
+pub struct AiRoutes(pub Box<AiRouteFn>);
+/// What [`AiRoutes`] asks.
+pub type AiRouteFn = dyn Fn(&str) -> Option<AiRoute> + Send + Sync;

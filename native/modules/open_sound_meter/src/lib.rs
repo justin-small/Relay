@@ -119,8 +119,9 @@ impl Module for OpenSoundMeter {
         host.withdraw_all(MANIFEST.id);
     }
 
-    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "open_sound_meter.status", Command::get("Open Sound Meter", "What Open Sound Meter reports.", "open_sound_meter.view", "/api/admin/open-sound-meter"));
             if let Some(c) = self.ctx.get() {
                 c.service.start();
             }
@@ -155,3 +156,5 @@ impl Module for OpenSoundMeter {
         self.ctx.get().map_or_else(Health::idle, |c| c.service.health())
     }
 }
+
+use relay_core::commands::{self, Command};

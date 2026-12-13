@@ -4,7 +4,9 @@ use relay_core::commands::{offer as add, Arg, Command, Risk};
 use relay_core::Host;
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/intercom/live"));
+    on("intercom.status", Command::get("Intercom now", "Who is on the intercom, who is talking and what is muted.", "intercom.view", "/api/admin/intercom/live"));
+    on("intercom.health", Command::get("Intercom health", "Whether the intercom server and links are healthy, and why not.", "intercom.view", "/api/admin/intercom/health"));
     let post = |label, about, path| Command::post(label, about, "intercom.live", Risk::Confirm, path);
     let mute = || Arg::boolean("on", "Muted (true) or not (false)");
     on("intercom.mute_all", post("Mute or unmute everyone", "Mute or unmute every intercom user.", "/api/admin/intercom/live/mute-all").arg(mute()));

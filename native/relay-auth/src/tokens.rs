@@ -7,7 +7,7 @@ use sqlx::Row;
 
 use crate::db::{later, now, Auth};
 use crate::error::{Refusal, Result};
-use crate::perms::User;
+use crate::perms::{User, TOKEN_BARRED};
 use crate::shared::{clean_name, hash_token, random_token, user_of, COLS_U};
 
 pub const TOKEN_PREFIX: &str = "relay_";
@@ -28,9 +28,19 @@ pub struct TokenRow {
     pub user_id: i64,
     pub user_name: String,
     pub username: String,
+    /// The permissions it was made with; `None` is everything its user's role holds.
+    pub permissions: Option<Vec<String>>,
 }
 
-const LIST: &str = "select t.id, t.name, t.hint, t.created_at as created, t.expires_at as expires, t.last_used, \
+/// The most permissions one token's list may name.
+pub const TOKEN_SCOPE_MAX: usize = 200;
+
+/// A saved list, space separated.
+fn scope_of(saved: &str) -> Vec<String> {
+    saved.split_whitespace().map(str::to_owned).collect()
+}
+
+const LIST: &str = "select t.id, t.name, t.hint, t.created_at as created, t.expires_at as expires, t.last_used, t.permissions, \
                     t.user_id, u.name as user_name, u.username from api_tokens t join users u on u.id = t.user_id";
 
 fn row_of(r: &SqliteRow) -> TokenRow {
@@ -44,6 +54,7 @@ fn row_of(r: &SqliteRow) -> TokenRow {
         user_id: r.get("user_id"),
         user_name: r.get("user_name"),
         username: r.get("username"),
+        permissions: r.get::<Option<String>, _>("permissions").map(|p| scope_of(&p)),
     }
 }
 
@@ -51,7 +62,14 @@ impl Auth {
     /// A new token for `user` (a signed-in person, not a token). Returns (secret, row); the secret is never stored or returned
     /// again. `days` is 30, 90, 365 or `None` for never.
     pub async fn create_token(&self, user: &User, name: &str, days: Option<i64>) -> Result<(String, TokenRow)> {
-        if user.id <= 0 || user.is_token() || !user.can("tokens.own") {
+        self.create_scoped_token(user, name, days, None).await
+    }
+
+    /// As [`Auth::create_token`], for a token that may only do `only`: at least one permission, each one the user may do and a
+    /// token may hold.
+    pub async fn create_scoped_token(&self, user: &User, name: &str, days: Option<i64>, only: Option<&[String]>) -> Result<(String, TokenRow)> {
+        let held = |p: &String| user.can(p) && !TOKEN_BARRED.contains(&p.as_str());
+        if user.id <= 0 || user.is_token() || !user.can("tokens.own") || only.is_some_and(|o| o.is_empty() || o.len() > TOKEN_SCOPE_MAX || !o.iter().all(held)) {
             return Err(Refusal::NotAllowed.into());
         }
         let name = clean_name(name, Refusal::BadTokenName)?;
@@ -68,13 +86,14 @@ impl Auth {
         }
         let hint: String = secret[TOKEN_PREFIX.len()..].chars().take(HINT_LEN).collect();
         let id: i64 = sqlx::query_scalar(
-            "insert into api_tokens (user_id, name, token_hash, hint, expires_at) values (?, ?, ?, ?, ?) returning id",
+            "insert into api_tokens (user_id, name, token_hash, hint, expires_at, permissions) values (?, ?, ?, ?, ?, ?) returning id",
         )
         .bind(user.id)
         .bind(name)
         .bind(hash_token(&secret))
         .bind(hint)
         .bind(expires)
+        .bind(only.map(|o| o.join(" ")))
         .fetch_one(&mut *tx)
         .await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!("{LIST} where t.id = ?"))).bind(id).fetch_one(&mut *tx).await?;
@@ -89,7 +108,7 @@ impl Auth {
             return Ok(None);
         }
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "select {COLS_U}, t.id as token_id, (t.last_used is null or t.last_used < ?) as stale \
+            "select {COLS_U}, t.id as token_id, t.permissions as token_permissions, (t.last_used is null or t.last_used < ?) as stale \
              from api_tokens t join users u on u.id = t.user_id \
              where t.token_hash = ? and (t.expires_at is null or t.expires_at > ?) and not u.disabled"
         )))
@@ -105,6 +124,7 @@ impl Auth {
         }
         let mut user = user_of(&row);
         user.token_id = token_id;
+        user.scope = row.get::<Option<String>, _>("token_permissions").map(|p| scope_of(&p).into_iter().collect());
         Ok(Some(user))
     }
 

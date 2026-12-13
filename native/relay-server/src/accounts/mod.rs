@@ -188,7 +188,7 @@ impl Accounts {
         use std::hash::{BuildHasher, Hasher};
         let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
         let credential = format!("own-{:016x}{:016x}", random(), random());
-        let user = User { id: who.id, username: who.username, name: who.name, role: who.role, disabled: false, must_change_password: false, pin_set: false, token_id: 0 };
+        let user = User { id: who.id, username: who.username, name: who.name, role: who.role, disabled: false, must_change_password: false, pin_set: false, token_id: 0, scope: (who.id != 0).then(|| who.permissions.clone()) };
         self.lent().insert(credential.clone(), user);
         Pass { accounts: self, credential }
     }
@@ -279,6 +279,7 @@ impl Accounts {
             must_change_password: false,
             pin_set: false,
             token_id: 0,
+            scope: None,
         }))
     }
 

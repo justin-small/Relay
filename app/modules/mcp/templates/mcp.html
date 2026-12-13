@@ -1,0 +1,53 @@
+{# The Command Center admin page (#494), rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Command Center <span class="sumstate" id="ccSum"></span></h2>
+    <p class="sub">Say what you want done. Anything that changes what the room sees or hears asks you first.</p>
+    <div class="note err" id="ccErr" role="alert" hidden></div>
+
+    <section id="ccWaiting" hidden>
+      <h3>Waiting for your yes</h3>
+      <p class="note">An AI app asked to do these.</p>
+      <div id="ccApprovals"></div>
+    </section>
+
+    <section>
+      <h3>Chat</h3>
+      <div class="note" id="ccModel"></div>
+      <div class="row">
+        <div class="field"><label for="ccConversation">Conversation</label><select id="ccConversation"></select></div>
+        <div class="ctl"><button type="button" class="quiet" id="ccNew">New</button><button type="button" class="quiet danger" id="ccForget">Delete</button></div>
+      </div>
+      <div class="cc-log" id="ccLog" aria-live="polite"></div>
+      <div id="ccPending"></div>
+      <div class="field"><label for="ccSay">What should Relay do?</label><textarea id="ccSay" rows="2" maxlength="2000"></textarea></div>
+      <div class="ctl"><button type="button" class="primary" id="ccSend">Send</button></div>
+    </section>
+
+    <section>
+      <h3>Tools</h3>
+      <p class="note">What the chat and AI apps can use. Each person only gets what their role allows.</p>
+      <div class="row"><div class="field"><label for="ccFind">Find</label><input id="ccFind" autocomplete="off" spellcheck="false" maxlength="60"></div></div>
+      <div id="ccTools"></div>
+    </section>
+
+    <section>
+      <h3>Pipelines</h3>
+      <p class="note">Several tools saved in order, run as one. It asks once if any step would.</p>
+      <div id="ccPipelines"></div>
+      <div id="ccEditor">
+        <div class="row">
+          <div class="field"><label for="ccName">Name</label><input id="ccName" maxlength="60" autocomplete="off"></div>
+          <div class="field"><label for="ccAbout">What it is for</label><input id="ccAbout" maxlength="200" autocomplete="off"></div>
+        </div>
+        <ol id="ccSteps"></ol>
+        <div class="ctl"><button type="button" id="ccAddStep">Add a step</button><button type="button" class="primary" id="ccSavePipeline">Save pipeline</button></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>Connect an AI app</h3>
+      <p class="note">Claude Desktop, Claude Code, Cursor and other MCP clients connect to the address below with a Relay API key.
+        Make one under Users, My API keys, and limit it to what the app should do.</p>
+      <p><code id="ccEndpoint"></code></p>
+      <p><code id="ccCommand"></code></p>
+      <p class="note">This computer's certificate is its own, so an app may need to be told to trust it.</p>
+    </section>

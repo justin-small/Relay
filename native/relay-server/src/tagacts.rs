@@ -22,6 +22,10 @@ fn also(host: &Host, tag: &str, id: &str, label: &'static str, about: &'static s
     let Some(tag) = host.using::<TagAction>(&format!("{TAG_ACTION}{tag}")) else { return };
     let mut command = Command::call(label, about, permission, Risk::Confirm, Box::new(move |value| (tag.0)(value)));
     command.args.extend(arg);
+    let command = match crate::commands::after(id) {
+        Some(path) => command.reads(path),
+        None => command,
+    };
     commands::offer(host, "core", id, command);
 }
 
@@ -33,7 +37,7 @@ fn offer_alerts(host: &Host, show: &Api) {
         let alerts = Arc::clone(&alerts);
         Box::pin(async move { alerts.raise_named(value.as_deref().unwrap_or(""), "Automation").map_err(|r| r.detail.clone().unwrap_or_else(|| r.sentence().to_owned())) })
     }));
-    commands::offer(host, "core", "alerts.raise", raise.arg(Arg::text("button", "Alert button").choices(buttons)));
+    commands::offer(host, "core", "alerts.raise", raise.arg(Arg::text("button", "Alert button").choices(buttons)).reads("/api/admin/alerts"));
     let (list, send) = (host.clone(), host.clone());
     let saved = Box::new(move || list.using::<AlertButtonsCap>(ALERT_BUTTONS).map_or_else(Vec::new, |c| c.0.messages().into_iter().map(|(_, name)| (name.clone(), name)).collect()));
     let message = Command::call("Show a saved stage message", "Show one of the saved stage messages on stage screens and panels.", "alerts.send", Risk::Confirm, Box::new(move |value| {
@@ -48,7 +52,7 @@ fn offer_alerts(host: &Host, show: &Api) {
             }
         })
     }));
-    commands::offer(host, "core", "alerts.message", message.arg(Arg::text("message", "Saved message").choices(saved)));
+    commands::offer(host, "core", "alerts.message", message.arg(Arg::text("message", "Saved message").choices(saved)).reads("/api/admin/alerts"));
 }
 
 /// Panels and alerts, when this server serves them.

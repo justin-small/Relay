@@ -44,7 +44,7 @@ pub const TASKS: [Task; 4] = [
         kind: "language",
         model: "anthropic/claude-sonnet-5.5",
         openai_model: "gpt-6-luna",
-        note: "The chat page that drives Relay (#494). Not built yet: saved for when it is.",
+        note: "The Command Center chat that drives Relay.",
     },
     Task {
         id: "summaries",

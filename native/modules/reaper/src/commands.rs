@@ -6,11 +6,16 @@ use relay_core::Host;
 const CONTROL: &str = "reaper.control";
 
 pub(crate) fn offer(host: &Host) {
-    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command);
+    let on = |id: &str, command: Command| add(host, crate::MANIFEST.id, id, command.reads("/api/admin/reaper"));
+    on("reaper.status", Command::get("REAPER status", "Each REAPER computer: whether it is recording, its tracks and alarms.", "reaper.view", "/api/admin/reaper"));
+    on("reaper.projects", Command::get("Service projects", "The service projects made and to make.", "reaper.view", "/api/admin/reaper/projects"));
     let machine = || Arg::text("machine", "The REAPER computer; leave out for every one").optional().choices(saved(host, crate::KEY, "machines"));
     let at = |label, about, path| Command::post(label, about, CONTROL, Risk::Confirm, path).arg(machine());
     on("reaper.record", at("Start recording", "Start recording in REAPER.", "/api/admin/reaper/record"));
     on("reaper.stop", at("Stop recording", "Stop recording in REAPER.", "/api/admin/reaper/stop"));
+    // REAPER's own transport actions: 1007 is Play, 1008 is Pause.
+    on("reaper.play", at("Play", "Start playback in REAPER.", "/api/admin/reaper/action").with("action", 1007));
+    on("reaper.pause", at("Pause", "Pause REAPER's playback.", "/api/admin/reaper/action").with("action", 1008));
     on("reaper.marker", at("Add a marker", "Drop a marker into the REAPER recording.", "/api/admin/reaper/marker").arg(Arg::text("name", "The marker's name").optional()));
     on("reaper.action", at("Run a REAPER action", "Run one action of REAPER's Actions list.", "/api/admin/reaper/action").arg(Arg::integer("action", "REAPER's Command ID, like 40157", 1, 99_999_999)));
     on(

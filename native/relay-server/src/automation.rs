@@ -327,9 +327,10 @@ impl Engine {
     }
 }
 
-/// The commands a rule can run: a rule keeps one value, so no command that needs two, and nothing a person alone may do.
+/// The commands a rule can run: a rule keeps one value, so no command that needs two, nothing a person alone may do, and nothing that
+/// only reads (a rule has no use for the answer).
 fn rule_commands(host: &Host) -> impl Iterator<Item = (String, Arc<Command>)> {
-    commands::all(host).into_iter().filter(|(_, c)| c.risk != Risk::Blocked && c.args.len() <= 1)
+    commands::all(host).into_iter().filter(|(_, c)| c.risk != Risk::Blocked && !c.reads_only() && c.args.len() <= 1)
 }
 
 /// A rule's one value, as the arguments of its command.

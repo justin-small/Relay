@@ -103,7 +103,7 @@ fn offer_automation(host: &Host, service: &Arc<Service>) {
         })
     });
     let scene = Command::call("Switch OBS to a scene", "Switch every connected OBS computer that has the scene to it.", "obs.control", Risk::Confirm, run).arg(Arg::text("scene", "Scene name"));
-    relay_core::commands::offer(host, MANIFEST.id, "obs.scene", scene);
+    relay_core::commands::offer(host, MANIFEST.id, "obs.scene", scene.reads("/api/admin/obs"));
     commands::offer(host);
 }
 

@@ -16,15 +16,15 @@ use time::OffsetDateTime;
 
 use crate::hash::Cost;
 
-/// The core migrations that make the auth tables (app/migrations): users, API tokens, the audit log, preferences, devices and
-/// the session user agent.
-pub const AUTH_VERSIONS: [&str; 6] =
-    ["0001_users", "0002_api_tokens", "0003_audit_log", "0004_user_prefs", "0009_devices", "0010_session_agent"];
+/// The core migrations that make the auth tables (app/migrations): users, API tokens, the audit log, preferences, devices,
+/// the session user agent and token permissions.
+pub const AUTH_VERSIONS: [&str; 7] =
+    ["0001_users", "0002_api_tokens", "0003_audit_log", "0004_user_prefs", "0009_devices", "0010_session_agent", "0019_api_token_scopes"];
 
 const SCHEMA: &str = include_str!("../schema.sql");
 
 /// Every core migration, in the order they run. A new file in `app/migrations` is added here (`tests/auth.rs` checks).
-pub const MIGRATIONS: [(&str, &str); 18] = [
+pub const MIGRATIONS: [(&str, &str); 19] = [
     ("0001_users", include_str!("../../../app/migrations/0001_users.sql")),
     ("0002_api_tokens", include_str!("../../../app/migrations/0002_api_tokens.sql")),
     ("0003_audit_log", include_str!("../../../app/migrations/0003_audit_log.sql")),
@@ -43,6 +43,7 @@ pub const MIGRATIONS: [(&str, &str); 18] = [
     ("0016_connections", include_str!("../../../app/migrations/0016_connections.sql")),
     ("0017_racks", include_str!("../../../app/migrations/0017_racks.sql")),
     ("0018_netwatch", include_str!("../../../app/migrations/0018_netwatch.sql")),
+    ("0019_api_token_scopes", include_str!("../../../app/migrations/0019_api_token_scopes.sql")),
 ];
 
 async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, version: &str) -> Result<(), sqlx::Error> {

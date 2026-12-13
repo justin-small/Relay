@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -20,6 +21,10 @@ use crate::Host;
 pub const COMMAND: &str = "command.";
 /// The capability that sends a command's request: [`Dispatch`], from the server.
 pub const DISPATCH: &str = "commands.dispatch";
+/// The capability that says whether Relay is in rehearsal: [`Rehearsal`], from the server.
+pub const REHEARSAL: &str = "commands.rehearsal";
+/// How long after a change its state is read back, so the device's answer has arrived.
+pub const SETTLE: Duration = Duration::from_millis(400);
 /// The longest text one argument may be.
 pub const TEXT_MAX: usize = 500;
 /// The most items one list argument may hold.
@@ -183,12 +188,14 @@ pub struct Command {
     pub risk: Risk,
     pub args: Vec<Arg>,
     pub handler: Handler,
+    /// The route that shows the state this command changes, read after it runs.
+    pub read_back: Option<&'static str>,
     available: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Command {
     fn new(label: &'static str, about: &'static str, permission: &'static str, risk: Risk, handler: Handler) -> Self {
-        Self { label, about, permission, risk, args: Vec::new(), handler, available: None }
+        Self { label, about, permission, risk, args: Vec::new(), handler, read_back: None, available: None }
     }
 
     fn request(label: &'static str, about: &'static str, permission: &'static str, risk: Risk, method: &'static str, path: &'static str) -> Self {
@@ -208,6 +215,28 @@ impl Command {
     #[must_use]
     pub fn delete(label: &'static str, about: &'static str, permission: &'static str, risk: Risk, path: &'static str) -> Self {
         Self::request(label, about, permission, risk, "DELETE", path)
+    }
+
+    /// Something that only reads: a `GET` of a route, answered with what it says. Always [`Risk::Safe`]; its arguments are the query.
+    #[must_use]
+    pub fn get(label: &'static str, about: &'static str, permission: &'static str, path: &'static str) -> Self {
+        Self::request(label, about, permission, Risk::Safe, "GET", path)
+    }
+
+    /// Say which route shows the state this command changes: it is read after the command runs, as the same person.
+    #[must_use]
+    pub fn reads(mut self, path: &'static str) -> Self {
+        // A command that only reads already answers with what it read.
+        if !self.reads_only() {
+            self.read_back = Some(path);
+        }
+        self
+    }
+
+    /// Whether it only reads.
+    #[must_use]
+    pub fn reads_only(&self) -> bool {
+        matches!(self.handler, Handler::Request { method: "GET", .. })
     }
 
     #[must_use]
@@ -273,6 +302,8 @@ impl Command {
             "permission": self.permission,
             "risk": self.risk.as_str(),
             "available": self.available(),
+            "reads_only": self.reads_only(),
+            "read_back": self.read_back,
             "args": self.args.iter().map(Arg::describe).collect::<Vec<_>>(),
         });
         if let Handler::Request { method, path, .. } = &self.handler {
@@ -325,11 +356,12 @@ pub fn request_of(method: &'static str, path: &str, fixed: &[(&str, Value)], mut
     for (key, value) in fixed {
         args.insert((*key).to_owned(), value.clone());
     }
-    if method == "DELETE" && !args.is_empty() {
+    if (method == "DELETE" || method == "GET") && !args.is_empty() {
         let query: Vec<String> = args.iter().map(|(k, v)| format!("{}={}", encode(k), encode(&plain(v)))).collect();
         return Ok(Sent { method, path: format!("{filled}?{}", query.join("&")), body: Value::Null });
     }
-    Ok(Sent { method, path: filled, body: Value::Object(args) })
+    let body = if method == "GET" { Value::Null } else { Value::Object(args) };
+    Ok(Sent { method, path: filled, body })
 }
 
 /// What the server answered, as what a person is told.
@@ -349,6 +381,14 @@ pub fn outcome(status: u16, body: &Value) -> Result<String, String> {
 pub type SendFn = dyn Fn(Sent, Caller) -> BoxFuture<'static, (u16, Value)> + Send + Sync;
 
 pub struct Dispatch(pub Box<SendFn>);
+
+pub struct Rehearsal(pub Box<dyn Fn() -> bool + Send + Sync>);
+
+/// Whether Relay is in rehearsal: a change the room would notice is only described then.
+#[must_use]
+pub fn rehearsing(host: &Host) -> bool {
+    host.using::<Rehearsal>(REHEARSAL).is_some_and(|r| (r.0)())
+}
 
 /// Offer `command` as `id` under `owner`, who withdraws it.
 pub fn offer(host: &Host, owner: &str, id: &str, command: Command) {
@@ -372,11 +412,45 @@ pub fn automation(permission: &str) -> Caller {
     Caller { id: 0, username: "automation".into(), name: "Automation".into(), role: "owner".into(), permissions: BTreeSet::from([permission.to_owned()]) }
 }
 
+/// What a command did.
+#[derive(Debug, PartialEq)]
+pub struct Done {
+    /// The sentence a person is told.
+    pub said: String,
+    /// What it read: a read-only command's answer, or the state after a change. `None` when it has no read-back, or the person may
+    /// not see it.
+    pub state: Option<Value>,
+}
+
 /// Run command `id` for `who`.
 ///
 /// # Errors
 /// A sentence saying why it was not done.
 pub async fn run(host: &Host, id: &str, args: &Map<String, Value>, who: &Caller) -> Result<String, String> {
+    let command = allowed(host, id, who)?;
+    Ok(perform(host, &command, args, who).await?.said)
+}
+
+/// As [`run`], then read back what the command changed, so what is reported is what actually happened.
+///
+/// # Errors
+/// A sentence saying why it was not done.
+pub async fn run_reading(host: &Host, id: &str, args: &Map<String, Value>, who: &Caller) -> Result<Done, String> {
+    let command = allowed(host, id, who)?;
+    let mut done = perform(host, &command, args, who).await?;
+    if let (Some(path), Some(dispatch)) = (command.read_back, host.using::<Dispatch>(DISPATCH)) {
+        tokio::time::sleep(SETTLE).await;
+        let (status, body) = (dispatch.0)(Sent { method: "GET", path: path.to_owned(), body: Value::Null }, who.clone()).await;
+        done.state = (200..300).contains(&status).then_some(body);
+    }
+    Ok(done)
+}
+
+/// Command `id`, if `who` may run it now.
+///
+/// # Errors
+/// A sentence saying why not.
+pub fn allowed(host: &Host, id: &str, who: &Caller) -> Result<Arc<Command>, String> {
     let Some(command) = find(host, id) else { return Err(format!("{id} is not available: its module is off.")) };
     if command.risk == Risk::Blocked {
         return Err("That can only be done by a person, on its own page.".to_owned());
@@ -387,14 +461,23 @@ pub async fn run(host: &Host, id: &str, args: &Map<String, Value>, who: &Caller)
     if !command.available() {
         return Err(format!("{} is not available now.", command.label));
     }
+    Ok(command)
+}
+
+async fn perform(host: &Host, command: &Command, args: &Map<String, Value>, who: &Caller) -> Result<Done, String> {
     let args = command.check(args)?;
     match &command.handler {
-        Handler::Call(call) => call(args.values().next().map(plain)).await,
+        Handler::Call(call) => Ok(Done { said: call(args.values().next().map(plain)).await?, state: None }),
         Handler::Request { method, path, fixed } => {
             let sent = request_of(method, path, fixed, args)?;
             let Some(dispatch) = host.using::<Dispatch>(DISPATCH) else { return Err("Commands cannot be run here.".to_owned()) };
             let (status, body) = (dispatch.0)(sent, who.clone()).await;
-            outcome(status, &body)
+            if *method == "GET" && (200..300).contains(&status) {
+                return Ok(Done { said: "Read.".to_owned(), state: Some(body) });
+            }
+            // A route that knows better than a second read what the change left behind says it in `state`.
+            let said = outcome(status, &body)?;
+            Ok(Done { said, state: body.get("state").filter(|s| !s.is_null()).cloned() })
         }
     }
 }

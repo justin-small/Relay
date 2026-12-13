@@ -120,6 +120,7 @@ impl Module for NetworkDiscovery {
 
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
+            commands::offer(&host, MANIFEST.id, "network_discovery.status", Command::get("Network discovery", "The devices discovery found on the network.", "network_discovery.view", "/api/admin/discovery"));
             if let Some(service) = self.service.get() {
                 let feed = Arc::clone(service);
                 host.provide(MANIFEST.id, "gear.network_discovery", Arc::new(GearFeed(Box::new(move || feed.gear()))));
@@ -141,3 +142,5 @@ impl Module for NetworkDiscovery {
         self.service.get().map_or_else(Health::idle, |s| s.health())
     }
 }
+
+use relay_core::commands::{self, Command};
