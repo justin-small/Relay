@@ -399,6 +399,13 @@ impl Inner {
             "/v1/looks" => {
                 return j(json!([{"id": {"uuid": "L1", "name": "Default", "index": 0}, "screens": []}, {"id": {"uuid": "L2", "name": "Sermon", "index": 1}, "screens": []}]))
             }
+            "/v1/stage/screens" => return j(json!([{"uuid": "SC1", "name": "Front", "index": 0}, {"uuid": "SC2", "name": "Back", "index": 1}])),
+            "/v1/stage/layouts" => return j(json!([{"id": {"uuid": "LAY1", "name": "Worship", "index": 0}}, {"id": {"uuid": "LAY2", "name": "Sermon", "index": 1}}])),
+            "/v1/stage/layout_map" => {
+                return j(json!([{"screen": {"uuid": "SC1", "name": "Front", "index": 0}, "layout": {"uuid": "LAY1", "name": "Worship", "index": 0}}]))
+            }
+            "/v1/props" => return j(json!([{"id": {"uuid": "PR1", "name": "Logo", "index": 0}, "is_active": true}])),
+            "/v1/video_inputs" => return j(json!([{"uuid": "VI1", "name": "Camera 1", "index": 0}])),
             "/v1/timers/current" => return j(self.timer_rows.clone()),
             "/v1/timers" => {
                 self.timer_cfg_calls += 1;
@@ -419,7 +426,7 @@ impl Inner {
         if base.starts_with("/v1/playlist/focused/") && self.no_focus {
             return Some((404, Vec::new(), "application/json"));
         }
-        if base.ends_with("/trigger") || base.contains("/clear") || base.starts_with("/v1/timer/") || base.starts_with("/v1/timers/") {
+        if base.starts_with("/v1/stage/screen/") || base.ends_with("/trigger") || base.contains("/clear") || base.starts_with("/v1/timer/") || base.starts_with("/v1/timers/") {
             if base.starts_with("/v1/message/") && base.ends_with("/clear") {
                 self.msg_active = false;
             }

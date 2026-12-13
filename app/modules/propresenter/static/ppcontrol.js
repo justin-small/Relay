@@ -424,6 +424,68 @@
     } catch (e) { box.textContent = e.message; }
   }
 
+  /* ---- stage layouts, props, video inputs ---- */
+  /* Rebuilt only when ProPresenter's answer changes, so a choice being made is not lost to a refresh. */
+  const shown = {};
+  async function loadList(id, path, draw) {
+    const box = $(id);
+    try {
+      const r = await call(BASE + path);
+      const now = JSON.stringify(r);
+      if (shown[id] === now) return;
+      shown[id] = now;
+      box.textContent = '';
+      draw(box, r);
+      renderLists();
+    } catch (e) { shown[id] = ''; box.textContent = e.message; }
+  }
+  function cue(label, path) {
+    const b = h('button', '', label);
+    b.type = 'button';
+    b.addEventListener('click', function () { act(function () { return send(path); }, loadExtras); });
+    return b;
+  }
+  function loadExtras() {
+    loadList('pcStage', '/stage-layouts', function (box, r) {
+      r.screens.forEach(function (s) {
+        const row = h('div', 'ctl');
+        const label = h('label', '', s.name);
+        const sel = h('select');
+        sel.id = 'pcStage' + s.uuid;
+        label.htmlFor = sel.id;
+        r.layouts.forEach(function (l) {
+          const o = h('option', '', l.name);
+          o.value = l.uuid;
+          sel.appendChild(o);
+        });
+        sel.value = s.layout;
+        sel.addEventListener('change', function () {
+          act(function () { return send('/stage-layouts/' + encodeURIComponent(s.uuid) + '/' + encodeURIComponent(sel.value)); }, loadExtras);
+        });
+        row.appendChild(label);
+        row.appendChild(sel);
+        box.appendChild(row);
+      });
+      if (!r.screens.length) box.appendChild(h('div', 'muted', 'ProPresenter has no stage screen.'));
+    });
+    loadList('pcProps', '/props', function (box, r) {
+      r.props.forEach(function (p) {
+        const row = h('div', 'pptimer');
+        row.appendChild(h('span', 'nm', p.name));
+        row.appendChild(relayUI.pill(p.active ? 'On' : 'Off', p.active ? 'on' : 'off'));
+        const base = '/props/' + encodeURIComponent(p.uuid) + '/';
+        row.appendChild(cue('Show', base + 'trigger'));
+        row.appendChild(cue('Clear', base + 'clear'));
+        box.appendChild(row);
+      });
+      if (!r.props.length) box.appendChild(h('div', 'muted', 'No props.'));
+    });
+    loadList('pcInputs', '/video-inputs', function (box, r) {
+      r.inputs.forEach(function (i) { box.appendChild(cue(i.name, '/video-inputs/' + encodeURIComponent(i.uuid) + '/trigger')); });
+      if (!r.inputs.length) box.appendChild(h('span', 'muted', 'No video inputs.'));
+    });
+  }
+
   /* ---- the pre-service check ---- */
   async function runCheck() {
     const out = $('pcCheckOut');
@@ -504,8 +566,8 @@
       timerEls[u].textContent = t ? t.time : '--:--:--';
       timerEls[u].classList.toggle('running', !!(t && t.state === 'running'));
     });
-    ['pcLooks', 'pcMacros', 'pcTimers', 'pcMessages', 'pcItems'].forEach(function (id) {
-      $(id).querySelectorAll('button').forEach(function (b) { b.disabled = !on; });
+    ['pcLooks', 'pcMacros', 'pcTimers', 'pcMessages', 'pcItems', 'pcStage', 'pcProps', 'pcInputs'].forEach(function (id) {
+      $(id).querySelectorAll('button, select').forEach(function (b) { b.disabled = !on; });
     });
     $('pcLooks').querySelectorAll('button').forEach(function (b) { b.classList.toggle('primary', b.dataset.uuid === s.look_id); });
     const a = s.playlist_active && s.playlist_active.presentation;
@@ -529,7 +591,7 @@
   function loadAll() {
     if (!enabled() && !(state().configured && state().connected)) return;
     loadedOnce = true;
-    loadPlaylists(); loadLooks(); loadMacros(); loadTimers(); loadMessages();
+    loadPlaylists(); loadLooks(); loadMacros(); loadTimers(); loadMessages(); loadExtras();
   }
 
   /* ---- polling: the page twice as fast while open; the dock needs the layers on every page ---- */
@@ -542,6 +604,8 @@
       if (!s.connected) loadedOnce = false;
       renderState();
       if (pageOpen() && ++ticks % 3 === 0) refreshMessageState();
+      /* A layout or prop changed in ProPresenter shows here too. */
+      if (pageOpen() && loadedOnce && ticks % 5 === 0) loadExtras();
     } catch (e) { /* the next tick */ }
     pollTimer = setTimeout(poll, pageOpen() ? 1000 : 3000);
   }

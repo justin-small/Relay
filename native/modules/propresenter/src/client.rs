@@ -110,7 +110,10 @@ const ACTION_SEGMENTS: [&str; 16] = [
 ];
 
 pub fn is_action_path(path: &str) -> bool {
-    path.split('?').next().unwrap_or("").trim_matches('/').split('/').filter(|s| !s.is_empty()).any(|s| ACTION_SEGMENTS.contains(&s))
+    let segments: Vec<&str> = path.split('?').next().unwrap_or("").trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    // `stage/screen/{id}/layout/{layout}` puts a layout on the screen with no verb in it.
+    let sets_layout = matches!(segments.as_slice(), [.., "stage", "screen", _, "layout", _]);
+    sets_layout || segments.iter().any(|s| ACTION_SEGMENTS.contains(s))
 }
 
 /// Never sent, view-only or not. The bulk timer calls start (or stop, or reset) EVERY timer the church has, and `capture/start` was followed by

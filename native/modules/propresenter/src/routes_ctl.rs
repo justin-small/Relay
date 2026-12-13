@@ -229,6 +229,36 @@ async fn look_trigger(State(c): State<Ctx>, Path(id): Path<String>, req: Request
     audited(&c, &parts, res).await
 }
 
+async fn stage_layouts(State(c): State<Ctx>) -> Response {
+    run_value(c.control.stage().await)
+}
+
+async fn stage_layout_set(State(c): State<Ctx>, Path((screen, layout)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = run(c.control.set_layout(&screen, &layout).await);
+    audited(&c, &parts, res).await
+}
+
+async fn props(State(c): State<Ctx>) -> Response {
+    run_value(c.control.props().await)
+}
+
+async fn prop(State(c): State<Ctx>, Path((id, op)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = run(c.control.prop(&id, &op).await);
+    audited(&c, &parts, res).await
+}
+
+async fn video_inputs(State(c): State<Ctx>) -> Response {
+    run_value(c.control.video_inputs().await)
+}
+
+async fn video_input(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let res = run(c.control.video_input(&id).await);
+    audited(&c, &parts, res).await
+}
+
 async fn timers(State(c): State<Ctx>) -> Response {
     run_value(c.control.timers().await)
 }
@@ -539,6 +569,12 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/macros/{{macro}}/trigger"), control(post(macro_trigger)))
         .route(&format!("{b}/looks"), view(get(looks)))
         .route(&format!("{b}/looks/{{look}}/trigger"), control(post(look_trigger)))
+        .route(&format!("{b}/stage-layouts"), view(get(stage_layouts)))
+        .route(&format!("{b}/stage-layouts/{{screen}}/{{layout}}"), control(post(stage_layout_set)))
+        .route(&format!("{b}/props"), view(get(props)))
+        .route(&format!("{b}/props/{{prop}}/{{op}}"), control(post(prop)))
+        .route(&format!("{b}/video-inputs"), view(get(video_inputs)))
+        .route(&format!("{b}/video-inputs/{{input}}/trigger"), control(post(video_input)))
         .route(&format!("{b}/timers"), view(get(timers)))
         .route(&format!("{b}/timers/{{timer}}/{{op}}"), control(post(timer)))
         .route(&format!("{b}/messages"), view(get(messages)))

@@ -147,11 +147,11 @@ impl Control {
         self.f.need_client()
     }
 
-    async fn get(&self, path: &str) -> Result<Value, ProError> {
+    pub(crate) async fn get(&self, path: &str) -> Result<Value, ProError> {
         self.client()?.read(path).await
     }
 
-    async fn act(&self, path: &str) -> Result<(), ProError> {
+    pub(crate) async fn act(&self, path: &str) -> Result<(), ProError> {
         self.client()?.action(path).await.map(|_| ())
     }
 
