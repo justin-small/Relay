@@ -28,7 +28,12 @@ except ImportError:
 
 skip_without_server()
 
-relay = Live(config={"modules": {"intercom": {"enabled": True}, "remote_access": {"enabled": True},
+# This test loads the panel far faster than any person, so a fast machine used to run into the request limits (429) and fail
+# somewhere at random. Five to ten times the defaults leaves room for that and still stops a page that asks without end.
+# The limits themselves are tested in test_rust_hardening.py.
+ROOMY = {"rate": {"default": [6000, 60], "operator": [24000, 60], "login": [100, 60]}}
+relay = Live(config={"security": ROOMY,
+                     "modules": {"intercom": {"enabled": True}, "remote_access": {"enabled": True},
                                  "intercom_remote": {"enabled": True}, "talkback": {"enabled": True}}})
 relay.start()
 ROLES = ["member", "viewer", "operator", "admin", "owner"]
@@ -452,9 +457,9 @@ try:
             check("Sign out signs out", page.locator("input[type=password]").count() > 0, page.url)
             octx.close()
 
-        # A server of its own: one more panel load on the shared one runs into the request limit (#832).
+        # A server of its own, so what this section does to the talkback lanes is not seen by the others.
         with section("talkback: naming a speaker on the operator panel"), \
-                Live(config={"modules": {"talkback": {"enabled": True}}}) as solo:
+                Live(config={"security": ROOMY, "modules": {"talkback": {"enabled": True}}}) as solo:
             boss = solo.owner()
             octx = browser_context(browser, viewport={"width": 1280, "height": 800})
             octx.add_cookies([{"name": c.name, "value": c.value, "url": solo.admin_url} for c in boss.cookies.jar])
@@ -479,9 +484,9 @@ try:
             eq("no script error on the page", errors, [])
             octx.close()
 
-        # A server of its own: the crew module's polling on top of the walks above runs into the panel's request limit.
+        # A server of its own, with the crew module on.
         with section("talkback: a member's lanes on the crew page (#843)"), \
-                Live(config={"modules": {"talkback": {"enabled": True}, "crew": {"enabled": True}}}) as crew:
+                Live(config={"security": ROOMY, "modules": {"talkback": {"enabled": True}, "crew": {"enabled": True}}}) as crew:
             boss = crew.owner()
             lane = boss.get("/api/admin/talkback").json()["talk_lanes"][0]["id"]
             member = crew.user("member")
