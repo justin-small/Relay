@@ -24,6 +24,7 @@
 #include "pp_format.h"
 #include "service_format.h"
 #include "settings_format.h"
+#include "talk_format.h"
 
 constexpr size_t kFeedLangBytes = sizeof(relay_settings_t::feed_lang);
 constexpr int kFeedOptionsMax = 24;
@@ -49,12 +50,13 @@ inline feed_pick feed_pick_make(uint8_t stream, const char *lang)
     p.stream = stream;
     if ((stream == kFeedTranslation || stream == kFeedService || (stream == kFeedButtons && feed_page_ok(lang)) ||
          (stream == kFeedTally && feed_camera_ok(lang)) || (stream == kFeedSignage && feed_screen_ok(lang)) ||
-         (stream == kFeedWall && desk_wall_pick_ok(lang))) &&
+         (stream == kFeedWall && desk_wall_pick_ok(lang)) ||
+         (stream == kFeedTalk && talk_lane_ok(lang) && strlen(lang) < sizeof p.lang)) &&
         lang != nullptr) {
         settings_set_text(p.lang, sizeof p.lang, lang);
     }
     // A tally with no camera, signage with no screen or a wall with no desk is no feed: there is nothing to ask Relay for.
-    if ((stream == kFeedTally || stream == kFeedSignage || stream == kFeedWall) && p.lang[0] == '\0') {
+    if ((stream == kFeedTally || stream == kFeedSignage || stream == kFeedWall || stream == kFeedTalk) && p.lang[0] == '\0') {
         p.stream = kFeedNone;
     }
     return p;
@@ -314,6 +316,45 @@ inline void feed_options_add_desks(feed_options *out, const desk_offers &offers)
     }
 }
 
+// Push to talk (#827): `"talk":[{"lane":"<id>","name":".."}]`, one choice a lane.
+inline void feed_options_add_talk(feed_options *out, const char *json, size_t len)
+{
+    const char *e = json + len;
+    caption_json::array_iter it;
+    const char *arr = caption_json::get(json, e, "talk");
+    if (arr == nullptr || !caption_json::array_begin(arr, e, &it)) {
+        return;
+    }
+    for (int i = 0; i < kTalkLanesMax && out->count < kFeedOptionsMax; ++i) {
+        const char *item = caption_json::array_next(&it);
+        if (item == nullptr) {
+            break;
+        }
+        char lane[kTalkLaneBytes + 1] = {};
+        char name[96] = {};
+        size_t n = 0;
+        const char *v = caption_json::get(item, e, "lane");
+        if (v == nullptr || !caption_json::read_string(v, e, lane, sizeof lane, &n)) {
+            continue;
+        }
+        const feed_pick pick = feed_pick_make(kFeedTalk, lane);
+        if (pick.stream != kFeedTalk) {
+            continue;
+        }
+        v = caption_json::get(item, e, "name");
+        if (v != nullptr) {
+            caption_json::read_string(v, e, name, sizeof name, &n);
+        }
+        char folded[kFeedLabelBytes] = {};
+        caption_fold(name, strnlen(name, sizeof name), folded, sizeof folded);
+        char label[kFeedLabelBytes + 8] = {};
+        snprintf(label, sizeof label, "Talk: %.24s", folded);
+        feed_option &t = out->items[out->count++];
+        t.pick = pick;
+        settings_set_text(t.label, sizeof t.label, label);
+    }
+}
+
 // The operator's buttons (#223), offered while Relay's `targets` says `"buttons": true`: the module is on and has a
 // button to offer.
 inline bool buttons_offered_parse(const char *json, size_t len)
@@ -531,7 +572,7 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
     if (want.stream == kFeedService || want.stream == kFeedAlert || want.stream == kFeedLyrics ||
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
         want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging ||
-        want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics) {
+        want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics || want.stream == kFeedTalk) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.

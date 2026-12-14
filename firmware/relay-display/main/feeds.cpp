@@ -47,6 +47,10 @@ bool s_stage_offered = false;    // and the stage timer (#930)
 bool s_buttons_offered = false;  // and the operator's buttons (#223)
 desk_offers s_desks;             // the sound desks (#569)
 desk_offers s_desks_parsed;
+#if CONFIG_RELAY_PAGING          // the boards that can talk
+feed_options s_talk;             // push to talk's lanes (#827)
+feed_options s_talk_parsed;
+#endif
 room_offers s_room;              // button pages (#380), tallies (#246) and paging (#313)
 room_offers s_room_parsed;
 std::atomic<uint16_t> s_paging_port{0};
@@ -96,6 +100,8 @@ void describe(const feed_pick &p, char *out, size_t cap)
         snprintf(out, cap, p.lang[0] != '\0' ? "buttons %s" : "buttons", p.lang);
     } else if (p.stream == kFeedTally) {
         snprintf(out, cap, "tally %s", p.lang);
+    } else if (p.stream == kFeedTalk) {
+        snprintf(out, cap, "talk %s", p.lang);
     } else if (p.stream == kFeedPaging) {
         snprintf(out, cap, "paging");
     } else if (p.stream == kFeedSignage) {
@@ -159,6 +165,14 @@ bool take_targets(const char *json)
         memcpy(&s_desks, &s_desks_parsed, sizeof s_desks);
         changed = true;
     }
+#if CONFIG_RELAY_PAGING
+    s_talk_parsed.count = 0;
+    feed_options_add_talk(&s_talk_parsed, json, strlen(json));
+    if (!feed_options_same(s_talk_parsed, s_talk)) {
+        s_talk = s_talk_parsed;
+        changed = true;
+    }
+#endif
     const bool buttons = buttons_offered_parse(json, strlen(json));
     if (buttons != s_buttons_offered) {
         s_buttons_offered = buttons;
@@ -241,6 +255,11 @@ void step()
 #if CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C
     feed_options_add_stage(&s_combined, s_stage_offered);
     feed_options_add_desks(&s_combined, s_desks);
+#if CONFIG_RELAY_PAGING
+    for (int i = 0; i < s_talk.count && s_combined.count < kFeedOptionsMax; ++i) {
+        s_combined.items[s_combined.count++] = s_talk.items[i];
+    }
+#endif
 #endif
     feed_options_add_buttons(&s_combined, s_buttons_offered);
 #if CONFIG_RELAY_PAGING
@@ -559,6 +578,7 @@ void feeds_report()
                       : pick.stream == kFeedClock       ? "clock"
                       : pick.stream == kFeedButtons && pick.lang[0] == '\0' ? "buttons"
                       : pick.stream == kFeedPaging      ? "paging"
+                      : pick.stream == kFeedTalk        ? "talk"
                       : pick.stream == kFeedStage       ? "stage"
                       : pick.stream == kFeedMics        ? "micboard"
                                                         : pick.lang);

@@ -32,6 +32,7 @@
 #include "paging_client.h"
 #include "sdkconfig.h"
 #include "surface_client.h"
+#include "talk_view.h"
 #include "touch.h"
 
 namespace {
@@ -219,6 +220,10 @@ extern "C" void app_main(void)
             // Parent paging (#313): talks to Relay only while its pane is on the glass.
             if (paging_client_start(settings) != ESP_OK) {
                 ESP_LOGE(TAG, "boot: parent paging not started");
+            }
+            // Push to talk (#827): idle until a button is held.
+            if (talk_client_start(settings) != ESP_OK) {
+                ESP_LOGE(TAG, "boot: push to talk not started");
             }
 #endif
         }

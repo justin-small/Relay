@@ -20,6 +20,7 @@
 #include "paging_view.h"
 #include "signage_view.h"
 #include "stage_view.h"
+#include "talk_view.h"
 #include "desk_view.h"
 #include "surface_view.h"
 #include "tally_view.h"
@@ -57,6 +58,8 @@ struct Pane {
     bool buttons = false;   // the operator's buttons (`surface_view.cpp`, #223)
     bool tally = false;     // one camera's tally (`tally_view.cpp`, #246)
     bool paging = false;    // parent paging (`paging_view.cpp`, #313)
+    bool talk = false;      // push to talk (`talk_view.cpp`, #827)
+    char talk_lane[kTalkLaneBytes] = {};
     bool signage = false;   // a signage screen's pictures (`signage_view.cpp`, #211)
     bool stage = false;     // the stage timer (`stage_view.cpp`, #930)
     uint8_t desk = 0;       // a sound desk view (`desk_view.cpp`, #569): kFeedWall, kFeedMics or 0
@@ -515,6 +518,10 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, "Stage timer");
         return;
     }
+    if (p.talk) {
+        talk_view_tick(p.slot, now);
+        return;
+    }
     if (p.paging) {
         paging_view_tick(p.slot, now);
         // Its connection is not a caption feed's: the pane says itself what is wrong.
@@ -744,6 +751,14 @@ void build_pane(lv_obj_t *root, Pane &p, int index)
     p.stage = s_fv.shown[index].pick.stream == kFeedStage;
     if (p.stage) {
         stage_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.talk = s_fv.shown[index].pick.stream == kFeedTalk;
+    if (p.talk) {
+        snprintf(p.talk_lane, sizeof p.talk_lane, "%.32s", s_fv.shown[index].pick.lang);
+        talk_view_build(index, p.box, s_fv.shown[index].pick.lang, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1232,6 +1247,8 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedButtons) != s_v.pane[i].buttons ||
                        (s_fv.shown[i].pick.stream == kFeedTally) != s_v.pane[i].tally ||
                        (s_fv.shown[i].pick.stream == kFeedPaging) != s_v.pane[i].paging ||
+            (s_fv.shown[i].pick.stream == kFeedTalk) != s_v.pane[i].talk ||
+            (s_v.pane[i].talk && strcmp(s_fv.shown[i].pick.lang, s_v.pane[i].talk_lane) != 0) ||
                        (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage ||
                        (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage ||
                        desk_kind(s_fv.shown[i].pick.stream) != s_v.pane[i].desk;
@@ -1360,6 +1377,7 @@ void caption_view_teardown()
     surface_view_teardown();
     tally_view_teardown();
     paging_view_teardown();
+    talk_view_teardown();
     signage_view_teardown();
     stage_view_teardown();
     desk_view_teardown();
@@ -1384,7 +1402,7 @@ void caption_view_report()
     } else {
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
-            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging ||
+            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging || p.talk ||
                 p.signage || p.stage || p.desk != 0) {
                 continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
@@ -1405,6 +1423,7 @@ void caption_view_report()
         surface_view_report();
         tally_view_report();
         paging_view_report();
+    talk_view_report();
         signage_view_report();
         stage_view_report();
         desk_view_report();

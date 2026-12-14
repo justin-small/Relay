@@ -106,6 +106,9 @@ class FakeRelay:
         self.clock_offered = False
         # The stage timer (#930): the same pattern (native/modules/stage_timer), offered only where a test says.
         self.stage_offered = False
+        self.talk_lanes: list[dict] = []
+        self.talk: list[tuple[dict, bytes]] = []
+        self.talk_ended = threading.Event()
         # The sound desks (#569): what Audio Mixers offers the menu (native/modules/audio_mixers/src/panel.rs).
         self.desks: list[dict] = []
         # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
@@ -207,6 +210,7 @@ class FakeRelay:
             **({"status": True} if self.status_offered else {}),
             **({"clock": True} if self.clock_offered else {}),
             **({"stage": True} if self.stage_offered else {}),
+            **({"talk": self.talk_lanes} if self.talk_lanes else {}),
             **({"desks": list(self.desks)} if self.desks else {}),
             **({"buttons": True} if self.buttons_offered else {}),
             **self.room_offers,
@@ -326,6 +330,24 @@ class FakeRelay:
     def offer_stage(self, offered: bool) -> None:
         self.stage_offered = offered
         self.targets()
+
+    def offer_talk(self, lanes: list[dict]) -> None:
+        self.talk_lanes = lanes
+        self.targets()
+
+    def set_talk_key(self, key: str | None) -> None:
+        """The operator lets the panel talk (or stops it): the key travels in its `service` object."""
+        with self._lock:
+            self.service_mode = {k: v for k, v in self.service_mode.items() if k != "talk_key"}
+            if key is not None:
+                self.service_mode["talk_key"] = key
+            frame = _frame({"type": "service_mode", **self.service_mode})
+            for _, q in self.panel_streams:
+                q.put(frame)
+
+    def wait_talk_end(self, *, timeout: float = 60.0) -> list[tuple[dict, bytes]]:
+        assert self.talk_ended.wait(timeout), f"waited {timeout}s for the last chunk; got {len(self.talk)}"
+        return list(self.talk)
 
     def set_buttons(self, buttons: list[dict]) -> None:
         """The operator saves the buttons: the whole list to every panel on the feed, and offered while there is one."""
@@ -698,6 +720,22 @@ class FakeRelay:
 
     def _serve_post(self, handler: BaseHTTPRequestHandler) -> None:
         path = urlparse(handler.path).path
+        if path == "/talkback/_panel/talk":
+            # native/modules/talkback/src/talk.rs: one chunk a request, on the press's own connection.
+            body = handler.rfile.read(int(handler.headers.get("Content-Length") or 0))
+            head = {k.lower(): v for k, v in handler.headers.items()}
+            allowed = head.get("x-talk-key") == self.service_mode.get("talk_key")
+            with self._lock:
+                self.talk.append((head, body))
+            raw = json.dumps({"ok": True, "left_s": 30} if allowed else {"ok": False, "code": "not_allowed"}).encode()
+            handler.send_response(200 if allowed else 403)  # kept open, as Relay keeps it
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.end_headers()
+            handler.wfile.write(raw)
+            if head.get("x-talk-end") == "1":
+                self.talk_ended.set()
+            return
         if path.startswith("/api/panels/") and "/service/" in path:
             size = int(handler.headers.get("Content-Length") or 0)
             try:

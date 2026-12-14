@@ -159,6 +159,7 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
             f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock &&
             f.stream != kFeedButtons && f.stream != kFeedPaging && f.stream != kFeedStage && f.stream != kFeedMics &&
+            !(f.stream == kFeedTalk && talk_lane_ok(f.lang)) &&
             !(f.stream == kFeedWall && desk_wall_pick_ok(f.lang)) && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
             !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0')) {
             continue;
@@ -189,6 +190,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"stage\"}");
         } else if (f.stream == kFeedMics) {
             ok = ok && raw("{\"stream\":\"mics\"}");
+        } else if (f.stream == kFeedTalk) {
+            ok = ok && raw("{\"stream\":\"talk\",\"lane\":\"") && val(f.lang) && raw("\"}");
         } else if (f.stream == kFeedWall) {
             char one[64];
             snprintf(one, sizeof one, "{\"stream\":\"wall\",\"desk\":\"%.16s\",\"page\":%c}", f.lang, f.lang[17]);
@@ -461,6 +464,15 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             snprintf(lang, sizeof lang, "%.16s:%u", desk, static_cast<unsigned>(page > kDeskPagesMax ? 1 : page));
             pick = feed_pick_make(kFeedWall, lang);
             if (strlen(desk) != kDeskRefLen || pick.stream != kFeedWall) {
+                return false;
+            }
+        } else if (strcmp(stream, "talk") == 0) {
+            const char *l = caption_json::get(item, e, "lane");
+            if (l == nullptr || !caption_json::read_string(l, e, lang, sizeof lang, &n) || n == 0 || n >= sizeof lang) {
+                return false;
+            }
+            pick = feed_pick_make(kFeedTalk, lang);
+            if (pick.stream != kFeedTalk) {
                 return false;
             }
         } else if (strcmp(stream, "paging") == 0) {

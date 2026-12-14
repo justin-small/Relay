@@ -563,6 +563,15 @@ overlap, at least 4 x 4, up to four. An upright screen exchanges across and down
 (`layout`), a check-in reports `"panes":4` and each feed's place, and choosing one or two feeds at the screen leaves
 it. Each pane has its own caption slot and stream. The CrowPanel stays at two.
 
+## Push to talk (#827)
+
+`kFeedTalk` is a pane with one hold button (`talk_view.cpp`); it opens no stream. While held, the panel posts 100 ms
+of 24 kHz mono PCM at a time to `POST /talkback/_panel/talk` on one connection, with the `talk_key` from its `service`
+object; the rules and words are in `talk_format.h`. On the JC8012P4A1C the microphone is the ES8311's input through
+`esp_codec_dev` (`talk_mic.cpp`, I2S pins in `boards/jc8012p4a1c.h`; the speaker amplifier stays off). The emulator
+has no codec and sends silence. **Not yet tried on a board:** the pins come from public board-support code, and the
+gain (30 dB) is a first guess.
+
 ## Tests
 
 ```bash

@@ -1233,6 +1233,13 @@ admin state and on every `line` event). `GET /api/admin/talkback?since=<id>&epoc
 - Without `epoch` only the "ahead of the newest" check is made, so a client should always send the one it last saw. Without `since` the answer is the newest 50 lines and `catchup` is `null`. A `since` that is not a whole number is a 400.
 - The state always has `epoch` and `last_seq` (the newest id said so far, 0 before the first), so a page learns both on its first load. #95's `Last-Event-ID` replay uses the same ids and epoch.
 
+**Push to talk from a panel (#827).** `talk.rs` serves `POST /talkback/_panel/talk` on the viewer port: the panel's
+`talk_key` (`PanelDirectory::talk_key`, given while the operator ticks "This panel may talk"), a new press id and a
+rising sequence number on every chunk, so a captured request cannot be replayed. Tunnel headers are refused. A press
+opens a session of its own with `Transcription::open_fed`, ends on release, after 30 seconds or after 3 seconds with
+no chunk, and each finished sentence is a line in the chosen lane under the panel's name. The module tells the panel
+registry which lanes to offer through `core.caps::PANEL_TALK`. No audio is stored.
+
 **More than one lane (#842).** Talkback runs a list of lanes, for example production, audio and camera party lines. Each lane (`service.rs` `Lane`) has its own bus lane tap, transcription session, ring of text, status, health
 and billed seconds; `Service` holds them and the few things they share (the listeners, the epoch, the retired lanes' billing, and the two rules below). Each lane starts, stops, restarts and fails on its own, and a start that
 is refused on one lane does not stop the others.

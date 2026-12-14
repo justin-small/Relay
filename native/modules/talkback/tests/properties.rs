@@ -7,6 +7,7 @@ use relay_core::schedules::Window;
 use relay_module_talkback::follow::{decide, spans, Action, Memory};
 use relay_module_talkback::ring::Ring;
 use relay_module_talkback::speakers::{clean_name, Speakers, MAX_NAME, MAX_SPEAKERS};
+use relay_module_talkback::talk::{Presses, IDLE, TALK_MAX_S};
 use relay_module_talkback::settings::{clean_settings, is_current, lanes, shared_bus_lanes, unconfirmed_shares, MAX_TALK_LANES};
 use serde_json::{json, Value};
 
@@ -530,5 +531,40 @@ quickcheck! {
         let Ok(value) = axum::http::HeaderValue::from_str(&format!("{written}, {proxy_saw}")) else { return false };
         headers.insert("x-forwarded-for", value);
         relay_core::access::client_ip(std::net::IpAddr::from([127, 0, 0, 1]), &headers) == proxy_saw
+    }
+}
+quickcheck! {
+    /// Whatever panels send (#827): a press's chunks are taken in order only, never past the longest talk, never more
+    /// presses at once than allowed, and a press id that was used does not start again.
+    fn presses_stay_bounded(ops: Vec<(u8, u8, u8, u16, bool)>, max: u8) -> bool {
+        let max = usize::from(max % 3);
+        let now = std::time::Instant::now();
+        let mut p = Presses::default();
+        let mut open: std::collections::HashMap<String, (String, u64, usize)> = std::collections::HashMap::new();
+        let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+        ops.into_iter().all(|(panel, id, seq, len, end)| {
+            let (panel, id) = (format!("p{}", panel % 3), format!("i{}", id % 8));
+            let (seq, len) = (u64::from(seq % 4), usize::from(len));
+            let ours = open.get(&panel).is_some_and(|o| o.0 == id);
+            let taken = p.chunk(&panel, &id, seq, len, max, now);
+            let ok = match taken {
+                Ok(false) => ours && open.get_mut(&panel).is_some_and(|o| {
+                    let right = seq == o.1;
+                    o.1 += 1;
+                    o.2 += len;
+                    right && o.2 <= TALK_MAX_S * 48_000
+                }),
+                Ok(true) => {
+                    let fresh = !ours && seq == 0 && used.insert(id.clone());
+                    open.insert(panel.clone(), (id.clone(), 1, len));
+                    fresh && open.len() <= max
+                }
+                Err(_) => true,
+            };
+            if end && p.end(&panel, &id) {
+                open.remove(&panel);
+            }
+            ok && p.idle(&panel, &id, now + IDLE).unwrap_or(true)
+        })
     }
 }

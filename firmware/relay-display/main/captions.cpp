@@ -914,7 +914,7 @@ void slot_task(void *arg)
         unlock(s);
 
         // Paging (#313) is not a stream on this port: its view has its own client (`paging_client.cpp`).
-        const bool wanted = stream != kFeedNone && stream != kFeedPaging && url[0] != '\0';
+        const bool wanted = stream != kFeedNone && stream != kFeedPaging && stream != kFeedTalk && url[0] != '\0';
         if (gen != feed_gen) {
             // A different feed: start over, with an empty buffer and nothing to resume.
             feed_gen = gen;

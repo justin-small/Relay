@@ -3940,6 +3940,31 @@ void check_signage()
     CHECK(signage_apply(&s, R"({"type":"signage","state":"gone","items":[]})", 44) && s.status == signage_status::gone);
 }
 
+void check_talk()
+{
+    CHECK(kFeedTalk == 16 && kFeedLast >= kFeedTalk);
+    CHECK(talk_lane_ok("lane-2") && !talk_lane_ok("") && !talk_lane_ok("a b") && !talk_lane_ok("a\r\n"));
+    CHECK(feed_pick_make(kFeedTalk, "a b").stream == kFeedNone);
+    static feed_options menu;
+    const char *targets = "{\"talk\":[{\"lane\":\"talkback\",\"name\":\"Production\"},{\"lane\":\"bad lane\"}]}";
+    feed_options_add_talk(&menu, targets, strlen(targets));
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedTalk && strcmp(menu.items[0].label, "Talk: Production") == 0);
+        const char *set = "{\"type\":\"set_feed\",\"rev\":3,\"feeds\":[{\"stream\":\"talk\",\"lane\":\"talkback\"}]}";
+    const panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedTalk);
+    char req[640];
+    CHECK(talk_request(req, sizeof req, "relay.local", 80, "p", "k", "i", 0, "talkback", 4800, true) > 0);
+    CHECK(strstr(req, "x-talk-seq: 0\r\n") != nullptr && strstr(req, "x-talk-end: 1\r\n\r\n") != nullptr);
+    CHECK(talk_request(req, 40, "relay.local", 80, "p", "k", "i", 0, "talkback", 4800, false) == 0);
+    const char *body = nullptr;
+    const char *reply = "HTTP/1.1 409 Conflict\r\nContent-Length: 4\r\n\r\nbusy";
+    CHECK(talk_reply(reply, strlen(reply), &body) == 409 && strcmp(body, "busy") == 0);
+    CHECK(talk_reply(reply, strlen(reply) - 1, &body) == 0 && talk_reply("HTTP/1.1 200 OK\r\n", 17, &body) == 0);
+    CHECK(talk_reply("HTTP/1.1 200 OK\r\n\r\n", 19, &body) == -1);
+    CHECK(talk_answer(200, "") == talk_result::talking && talk_answer(403, "") == talk_result::not_allowed);
+    CHECK(talk_answer(409, "{\"code\":\"too_long\"}") == talk_result::too_long && talk_answer(0, "") == talk_result::lost);
+}
+
 void check_stage()
 {
     CHECK(kFeedStage == 13 && kFeedLast >= kFeedStage);
@@ -4044,7 +4069,7 @@ void check_layout()
 
 void check_desk()
 {
-    CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast == kFeedMics);
+    CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast >= kFeedMics);
     const char *pick = "0123456789abcdef:2";
     CHECK(desk_wall_pick_ok(pick) && !desk_wall_pick_ok("0123456789abcdef:9") && !desk_wall_pick_ok("0123456789abcde:1"));
     CHECK(feed_pick_make(kFeedWall, "nope").stream == kFeedNone);
@@ -4097,6 +4122,7 @@ int main()
     check_desk();
     check_layout();
     check_stage();
+    check_talk();
     check_panel_constants();
     check_board_pins();
     check_panel_timing();

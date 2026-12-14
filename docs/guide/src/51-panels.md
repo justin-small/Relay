@@ -371,6 +371,19 @@ The **Status** view shows how long REAPER has been recording. With the **OBS**
 module on, each page of OBS scenes is a **Buttons** feed: allow the panel to
 press buttons, and a tap switches the scene.
 
+### Push to talk {#panel-talk}
+
+A panel can say something into a **Talkback** lane: the words appear in that
+lane's text under the panel's name. Turn the **Talkback** module on, tick
+**This panel may talk** in the panel's settings, then set one of its feeds to
+**Talk: *lane name***. Hold the button while you speak and let go when you are
+done. The button is red while the panel is heard. One press lasts up to 30
+seconds.
+
+The voice crosses your network unencrypted, the same as the panel's button
+presses. Relay keeps the text, not the audio. A panel cannot talk through remote
+access.
+
 ## Recovering a panel
 
 Use the **BOOT** button on the back of the panel.
