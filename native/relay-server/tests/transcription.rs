@@ -162,7 +162,7 @@ async fn the_page_lists_what_to_pick_from() {
     assert_eq!(env["lanes"], json!([{"lane": 3, "name": "Talkback"}, {"lane": 4, "name": "Room"}]), "the lanes, in order, with what is not a lane left out");
     assert_eq!((env["max_lane"].clone(), env["bus_running"].clone(), env["main_backend"].clone(), env["source_language"].clone()), (json!(32), json!(false), json!("scribe"), json!("ENGLISH")));
     let backends: BTreeMap<String, bool> = env["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap().to_owned(), b["available"].as_bool().unwrap())).collect();
-    assert_eq!(backends, BTreeMap::from([("elevenlabs".to_owned(), false), ("openai".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved");
+    assert_eq!(backends, BTreeMap::from([("elevenlabs".to_owned(), false), ("offline".to_owned(), true), ("openai".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved, or needs none");
     assert_eq!(r.seam.main_billed(), json!({"running": false, "audio_s": 0.0, "cost_usd": null}), "the captions have streamed nothing");
     assert!(!r.seam.demo());
 }

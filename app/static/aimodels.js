@@ -89,8 +89,54 @@
       h('div', 'row', relayUI.field('Provider', prov), vField, oField), running(t), h('div', 'ctl', btn, said));
   }
 
+  function megabytes(bytes) { return Math.round(bytes / 1e6) + ' MB'; }
+
+  /* The offline model: which one, whether it is downloaded, and whether it takes over when the service is unreachable. */
+  function offlineFields(x) {
+    const off = x.offline;
+    const model = h('select');
+    off.models.forEach(function (m) {
+      model.appendChild(h('option', { value: m.id, text: m.label + (m.installed ? ' · downloaded' : ' · ' + megabytes(m.size)) }));
+    });
+    model.value = x.offline_model;
+    const fallback = h('input', { type: 'checkbox', checked: x.offline_fallback });
+    const after = h('input', { type: 'number', min: 5, max: 120, value: x.offline_after_s });
+    const said = h('span', 'note');
+    function chosen() { return off.models.find(function (m) { return m.id === model.value; }); }
+    const get = relayUI.button('Download', async function () {
+      showError('');
+      try {
+        await request('POST', '/api/admin/ai/offline', { model: model.value });
+        await load(false);
+      } catch (e) { showError(e.message); }
+    });
+    function shown() {
+      const m = chosen();
+      get.hidden = !off.supported || !m || m.installed || !!off.downloading;
+    }
+    model.addEventListener('change', shown);
+    shown();
+    let state_ = '';
+    if (!off.supported) state_ = 'Offline captions are not available for this kind of computer.';
+    else if (off.downloading) {
+      const m = off.models.find(function (each) { return each.id === off.downloading; });
+      state_ = 'Downloading: ' + megabytes(off.downloaded) + ' of ' + megabytes(m ? m.size : 0) + '.';
+      setTimeout(function () { if (!page.hidden) load(false); }, 2000);
+    } else state_ = off.error || 'Download while the internet is working. Offline captions need no key.';
+    return {
+      body: function () {
+        return { offline_model: model.value, offline_fallback: fallback.checked, offline_after_s: Number(after.value) };
+      },
+      nodes: [h('h4', '', 'Offline'), h('div', 'row', relayUI.field('Offline model', model),
+        h('label', 'check', fallback, ' Switch to it when the service cannot be reached'),
+        relayUI.field('After this many seconds', after)),
+      h('p', off.error ? 'note err' : 'note', state_), h('div', 'ctl', get, said)]
+    };
+  }
+
   function transcriptionCard(x) {
     const backend = h('select');
+    const offline = offlineFields(x);
     x.backends.forEach(function (b) {
       const price = b.price_per_hour == null ? '' : ' · $' + b.price_per_hour.toFixed(2) + ' per hour';
       backend.appendChild(h('option', { value: b.id, text: b.label + price + (b.available ? '' : ' (key not set)') }));
@@ -106,13 +152,13 @@
     shown();
     const said = h('span', 'note');
     const btn = relayUI.button('Save', function () {
-      return save({ realtime: { backend: backend.value, scribe_model: scribe.value, transcribe_model: oModel.value } },
-        said);
+      const realtime = { backend: backend.value, scribe_model: scribe.value, transcribe_model: oModel.value };
+      return save({ realtime: Object.assign(realtime, offline.body()) }, said);
     }, 'primary');
     const status = x.warning ? h('p', 'note warn', x.warning)
       : h('p', 'note', 'Saving restarts the live captions, which takes a second or two.');
-    return h('div', '', h('div', 'row', relayUI.field('Who transcribes', backend), sField, oField), status,
-      h('div', 'ctl', btn, said));
+    return h('div', '', h('div', 'row', relayUI.field('Who transcribes', backend), sField, oField), offline.nodes,
+      status, h('div', 'ctl', btn, said));
   }
 
   function render() {

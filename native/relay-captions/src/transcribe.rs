@@ -23,6 +23,7 @@ pub const SCRIBE_MODEL: &str = "elevenlabs/scribe-v2-realtime";
 /// Vercel's published price for Scribe v2 Realtime: $0.39 per hour of streamed audio.
 pub const SCRIBE_PRICE_PER_HOUR: f64 = 0.39;
 pub const ELEVENLABS_BACKEND: &str = "elevenlabs";
+pub const OFFLINE_BACKEND: &str = "offline";
 pub const ELEVENLABS_WS: &str = "wss://api.elevenlabs.io/v1/speech-to-text/realtime";
 pub const ELEVENLABS_MODEL: &str = "scribe_v3_live";
 /// ElevenLabs' published price for Scribe v3 Live: $0.22 per hour of streamed audio.
@@ -192,6 +193,25 @@ fn elevenlabs_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
     }
 }
 
+/// The engine on this computer ([`crate::offline`]): nothing goes over the internet, and it needs no key. It reads whole phrases,
+/// so it answers in the gateway's partial and final events.
+fn offline_session(cfg: &Value, _key: &str, _source: &str) -> SessionSpec {
+    let model = crate::offline::install::chosen(text(cfg, "offline_model"));
+    SessionSpec {
+        backend: OFFLINE_BACKEND.to_owned(),
+        model: model.id.to_owned(),
+        url: format!("{}{}", crate::offline::SCHEME, model.id),
+        subprotocols: Vec::new(),
+        headers: Vec::new(),
+        start: Value::Null,
+        audio: Audio::Binary,
+        dialect: Dialect::Scribe,
+        price_per_hour: None,
+        idle_s: secs(cfg, "segment_idle_s"),
+        max_idle_s: secs(cfg, "segment_max_idle_s"),
+    }
+}
+
 /// The backends a start can choose from.
 pub struct Backends {
     all: BTreeMap<String, Backend>,
@@ -204,7 +224,7 @@ impl Default for Backends {
 }
 
 impl Backends {
-    /// Scribe, OpenAI and ElevenLabs.
+    /// Scribe, OpenAI, ElevenLabs and the offline engine.
     pub fn builtin() -> Self {
         let mut b = Self { all: BTreeMap::new() };
         b.register(Backend {
@@ -231,6 +251,14 @@ impl Backends {
             price_per_hour: Some(ELEVENLABS_PRICE_PER_HOUR),
             session: Arc::new(elevenlabs_session),
         });
+        b.register(Backend {
+            id: OFFLINE_BACKEND.into(),
+            label: "Offline (runs on this computer)".into(),
+            key_setting: None,
+            key_label: String::new(),
+            price_per_hour: None,
+            session: Arc::new(offline_session),
+        });
         b
     }
 
@@ -240,7 +268,7 @@ impl Backends {
 
     /// The built-in backends cannot be removed.
     pub fn unregister(&mut self, id: &str) -> Result<(), &'static str> {
-        if id == DEFAULT_BACKEND || id == FALLBACK_BACKEND || id == ELEVENLABS_BACKEND {
+        if [DEFAULT_BACKEND, FALLBACK_BACKEND, ELEVENLABS_BACKEND, OFFLINE_BACKEND].contains(&id) {
             return Err("the built-in backends cannot be removed");
         }
         self.all.remove(id);

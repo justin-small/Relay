@@ -393,7 +393,7 @@ impl App {
                                 Arc::clone(&audio.bus),
                                 Arc::clone(&api.settings),
                                 Arc::clone(&api.captions),
-                                Arc::new(relay_captions::net::WebSockets::new(host.net().clone())),
+                                Arc::clone(&api.offline) as _,
                             )))),
                         );
                         routes = routes.merge(crate::viewer::routes(crate::viewer::Viewer { api: Arc::clone(&api), alerts: show_api.clone(), admin_port: Arc::clone(&panel_port) }));

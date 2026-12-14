@@ -15,6 +15,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use relay_auth::{Auth, Cost, NewUser};
 use relay_captions::aimodels::Get;
+use relay_captions::offline::Offline;
 use relay_captions::capture::Consumers;
 use relay_captions::clock;
 use relay_captions::engine::{Capture, Captions, Parts};
@@ -209,7 +210,7 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
         m.register_source("osm", "Open Sound Meter").await;
         m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
     }
-    let api = assemble(Assemble { acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host: None, fetch: std::sync::Arc::clone(&gateway) as _ });
+    let api = assemble(Assemble { offline: Arc::new(Offline::new(relay_core::Net::unrouted(), std::env::temp_dir().join("relay-no-offline"), Arc::new(relay_captions::net::WebSockets::new(relay_core::Net::unrouted())))), acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host: None, fetch: std::sync::Arc::clone(&gateway) as _ });
     let scheduler = Arc::clone(&api.scheduler);
     outside.set_scheduler(Arc::clone(&scheduler));
     Site { api: Arc::clone(&api), dir, starts, lane, asked, gateway, auth, router: relay_server::viewer::routes(relay_server::viewer::Viewer { api: Arc::clone(&api), alerts: None, admin_port: Arc::new(std::sync::atomic::AtomicU16::new(8443)) }).merge(routes(api)), shutdown, captions, scheduler, settings }
@@ -599,7 +600,7 @@ async fn the_ai_page_lists_each_task_the_backends_and_which_keys_are_saved() {
     assert_eq!(page["keys"], json!({"vercel": true, "openai": false, "elevenlabs": false}));
     let t = &page["transcription"];
     assert_eq!((t["backend"].clone(), t["running"].clone(), t["warning"].clone()), (json!("scribe"), json!("scribe"), Value::Null));
-    assert_eq!(t["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["available"].as_bool().unwrap())).collect::<Vec<_>>(), [("scribe", true), ("openai", false), ("elevenlabs", false)]);
+    assert_eq!(t["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["available"].as_bool().unwrap())).collect::<Vec<_>>(), [("scribe", true), ("openai", false), ("elevenlabs", false), ("offline", true)]);
     assert_eq!(t["openai_model"], relay_config::settings::defaults()["realtime"]["transcribe_model"]);
 }
 

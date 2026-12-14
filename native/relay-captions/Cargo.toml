@@ -9,6 +9,9 @@ description = "Live captions in Rust (#659, part of #650): the blocklist, the tr
 [dependencies]
 base64 = "0.22"
 bytes = "1"
+ring = "0.17"
+tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 crc32fast = "1"
 futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "client"] }
@@ -19,7 +22,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 unicode-normalization = "0.1"
 url = "2"
-tokio = { version = "1", features = ["sync", "rt", "macros", "time", "io-util"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "io-util", "fs", "process"] }
 tracing = "0.1"
 
 [dev-dependencies]
@@ -28,3 +31,6 @@ tokio = { version = "1", features = ["sync", "rt", "macros", "time", "test-util"
 
 [lints]
 workspace = true
+
+[target."cfg(windows)".dependencies]
+win32job = "2"
