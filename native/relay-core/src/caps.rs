@@ -234,6 +234,10 @@ pub trait PanelDirectory: Send + Sync + 'static {
     fn talk_key(&self, _id: &str) -> Option<String> {
         None
     }
+    /// Whether the operator has let any panel talk: talkback's lanes are offered to panels only then.
+    fn any_talker(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------- panel buttons (#223)

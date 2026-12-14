@@ -1238,7 +1238,7 @@ admin state and on every `line` event). `GET /api/admin/talkback?since=<id>&epoc
 rising sequence number on every chunk, so a captured request cannot be replayed. Tunnel headers are refused. A press
 opens a session of its own with `Transcription::open_fed`, ends on release, after 30 seconds or after 3 seconds with
 no chunk, and each finished sentence is a line in the chosen lane under the panel's name. The module tells the panel
-registry which lanes to offer through `core.caps::PANEL_TALK`. No audio is stored.
+registry which lanes to offer through `core.caps::PANEL_TALK`; they are offered only while a panel may talk. No audio is stored.
 
 **More than one lane (#842).** Talkback runs a list of lanes, for example production, audio and camera party lines. Each lane (`service.rs` `Lane`) has its own bus lane tap, transcription session, ring of text, status, health
 and billed seconds; `Service` holds them and the few things they share (the listeners, the epoch, the retired lanes' billing, and the two rules below). Each lane starts, stops, restarts and fails on its own, and a start that

@@ -946,6 +946,10 @@ impl relay_core::caps::PanelDirectory for PanelsForModules {
         self.0.talk_key(id)
     }
 
+    fn any_talker(&self) -> bool {
+        self.0.any_talker()
+    }
+
     fn service(&self, id: &str) -> Value {
         self.0.service(id)
     }

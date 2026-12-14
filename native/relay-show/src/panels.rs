@@ -574,9 +574,14 @@ impl Registry {
         None
     }
 
-    /// The key this panel must send to press one of the operator's buttons (#223), `None` while it may not.
+    /// The key this panel must send with its voice (#827), `None` while it may not talk.
     pub fn talk_key(&self, pid: &str) -> Option<String> {
         self.stored().get(pid).and_then(|s| s["talk_key"].as_str().filter(|k| !k.is_empty()).map(str::to_owned))
+    }
+
+    /// Whether any panel may talk.
+    pub fn any_talker(&self) -> bool {
+        self.stored().values().any(|s| s["talk_key"].as_str().is_some_and(|k| !k.is_empty()))
     }
 
     /// The key this panel must send to press one of the operator's buttons (#223), `None` while it may not.

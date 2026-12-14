@@ -294,7 +294,8 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
             out.insert("desks".to_owned(), listed);
         }
     }
-    if let Some(talk) = host.using::<caps::PanelTalk>(caps::PANEL_TALK) {
+    let talkers = host.using::<caps::PanelsCap>(caps::PANELS).is_some_and(|p| p.0.any_talker());
+    if let Some(talk) = host.using::<caps::PanelTalk>(caps::PANEL_TALK).filter(|_| talkers) {
         let lanes = (talk.0)();
         if lanes.as_array().is_some_and(|l| !l.is_empty()) {
             out.insert("talk".to_owned(), lanes);
