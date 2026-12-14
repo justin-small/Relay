@@ -1582,6 +1582,32 @@
     sel.value = value || '';
   }
 
+  // A panel's panes, drawn with the shared layout editor on the firmware's 12 by 8 grid. Each tile's type is its feed, as
+  // the feed list's values spell it. What can be added is what the feed list offers.
+  function paneEditor(box, feedList, current, touched) {
+    const names = {};
+    const palette = Array.prototype.filter.call(feedList.options, function (o) { return o.value; }).map(function (o) {
+      names[o.value] = o.textContent;
+      return { group: 'Feeds', name: o.textContent, kind: 'text', type: o.value, w: 6, h: 4, props: { text: o.textContent } };
+    });
+    const start = current.length && current[0].at ? current
+      : current.slice(0, 2).map(function (f, i) { return Object.assign({ at: [i * 6, 0, current.length > 1 ? 6 : 12, 8] }, f); });
+    box.appendChild(el('div', 'note', 'Add up to four feeds and drag their edges. Each is at least a third of the width and '
+      + 'half of the height. On an upright panel, left and right become top and bottom.'));
+    box.addEventListener('pointerdown', touched);
+    box.addEventListener('keydown', touched);
+    return window.RelayLayout.edit(box, {
+      noun: 'screen', paletteName: 'Feeds', inline: true, tray: true, cols: 12, rows: 8, sizes: [[12, 8]], ratio: '16/10',
+      palette: palette,
+      items: start.map(function (f, i) {
+        const value = feedValue(f);
+        const name = names[value] || value;
+        return { id: 'pane' + i, kind: 'text', type: value, title: name, x: f.at[0], y: f.at[1], w: f.at[2], h: f.at[3],
+          style: {}, props: { text: name } };
+      }),
+    });
+  }
+
   function feedValue(f) {
     if (!f) return '';
     if (f.stream === 'transcription') return 'transcription';
@@ -1803,7 +1829,10 @@
 
     form.appendChild(el('h3', 'dhead', 'Display'));
     const current = row.set_feeds || row.feeds || [];
-    let count = current.length > 1 ? 2 : 1;
+    // 3 is a layout: panes drawn on a grid, for a panel that says it lays more than two out (#826).
+    let count = current.some(function (f) { return f.at; }) ? 3 : current.length > 1 ? 2 : 1;
+    const layoutBox = el('div');
+    let layout = null;
     const feed1 = el('select'), feed2 = el('select');
     feedOptions(feed1, row, feedValue(current[0]));
     feedOptions(feed2, row, feedValue(current[1]));
@@ -1812,15 +1841,22 @@
     const f2 = field('Feed 2 · right / bottom', feed2, 'panelFeed1-' + row.id);
     const f1label = el('span', 'muted', '');
     form.appendChild(field('Number of feeds', radioRow('nfeeds-' + row.id,
-      [[1, 'One (full screen)'], [2, 'Two (split)']], count, function (n) {
-        count = Number(n); f2.hidden = count !== 2; f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
+      [[1, 'One (full screen)'], [2, 'Two (split)']].concat(row.panes > 2 ? [[3, 'Layout']] : []), count, function (n) {
+        count = Number(n); showCount();
       })));
     const f1 = field('Feed 1', feed1, 'panelFeed0-' + row.id);
     f1.firstChild.appendChild(f1label);
-    f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
-    f2.hidden = count !== 2;
     form.appendChild(f1);
     form.appendChild(f2);
+    form.appendChild(layoutBox);
+    function showCount() {
+      f1.hidden = count === 3;
+      f2.hidden = count !== 2;
+      layoutBox.hidden = count !== 3;
+      f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
+      if (count === 3 && !layout) layout = paneEditor(layoutBox, feed1, current, function () { drawerTouched = true; });
+    }
+    showCount();
     if (row.set_feeds) form.appendChild(el('div', 'note', 'Set from admin: ' + feedText(row.set_feeds, row.languages)
       + '. A change made at the panel\'s own screen afterwards wins until you set one again.'));
 
@@ -2053,8 +2089,16 @@
     save.addEventListener('click', async function () {
       const out = {};
       if (name.value.trim() !== (row.named ? row.name : '')) out.name = name.value;
-      const picked = [feed1.value, count === 2 ? feed2.value : ''].filter(Boolean).map(feedFromValue);
-      const before = JSON.stringify(current.map(function (f) { return feedFromValue(feedValue(f)); }));
+      let picked = [feed1.value, count === 2 ? feed2.value : ''].filter(Boolean).map(feedFromValue);
+      if (count === 3) {
+        const panes = layout.get().items;
+        if (!panes.length || panes.length > row.panes) { alertMsg('A layout has one to ' + row.panes + ' panes.'); return; }
+        if (panes.some(function (p) { return p.w < 4 || p.h < 4; })) { alertMsg('Make each pane at least a third of the width and half of the height.'); return; }
+        picked = panes.map(function (p) { return Object.assign(feedFromValue(p.type), { at: [p.x, p.y, p.w, p.h] }); });
+      }
+      const before = JSON.stringify(current.map(function (f) {
+        return Object.assign(feedFromValue(feedValue(f)), f.at ? { at: f.at } : {});
+      }));
       if (!picked.length) {
         if (row.set_feeds) out.feeds = null;                   // back to the panel's own choice
       } else if (JSON.stringify(picked) !== before) {

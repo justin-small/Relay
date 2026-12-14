@@ -45,7 +45,10 @@ pub const STAGE: &str = "stage";
 /// A sound desk's channel wall and the micboard (#569).
 pub const WALL: &str = "wall";
 pub const MICS: &str = "mics";
-pub const MAX_FEEDS: usize = 2;
+/// The most panes a panel lays out (#826). Over two, every feed says where it sits.
+pub const MAX_FEEDS: usize = 4;
+/// The layout grid (the firmware's `feed_format.h`): across, down, and the smallest pane each way.
+const GRID: (i64, i64, i64) = (12, 8, 4);
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
 pub const DEFAULT_UNLOCK_MIN: i64 = 5;
@@ -110,9 +113,32 @@ fn wall_feed(item: &Map<String, Value>) -> Option<Value> {
     Some(json!({"stream": WALL, "desk": desk, "page": page}))
 }
 
-/// One or two feed choices, or `None` if `raw` is not a valid list of them.
+/// A feed's place in a layout, `"at": [x, y, w, h]` in grid cells, or `None` when it is not inside the grid or too small.
+fn cell(raw: &Value) -> Option<[i64; 4]> {
+    let a = raw.as_array().filter(|a| a.len() == 4)?;
+    let mut v = [0; 4];
+    for (out, n) in v.iter_mut().zip(a) {
+        *out = n.as_i64().filter(|n| (0..=GRID.0).contains(n))?;
+    }
+    let [x, y, w, h] = v;
+    (w >= GRID.2 && h >= GRID.2 && x + w <= GRID.0 && y + h <= GRID.1).then_some(v)
+}
+
+/// Where each feed sits, when `arr` is a layout: every feed has a cell and no two overlap. `Some(None)` for one or two feeds
+/// with no cells (an empty list), and `None` for anything else.
+fn layout_of(arr: &[Value]) -> Option<Vec<[i64; 4]>> {
+    if arr.iter().all(|f| f.get("at").is_none_or(Value::is_null)) {
+        return (arr.len() <= 2).then(Vec::new);
+    }
+    let cells = arr.iter().map(|f| f.get("at").and_then(cell)).collect::<Option<Vec<_>>>()?;
+    let apart = |a: &[i64; 4], b: &[i64; 4]| a[0] >= b[0] + b[2] || b[0] >= a[0] + a[2] || a[1] >= b[1] + b[3] || b[1] >= a[1] + a[3];
+    cells.iter().enumerate().all(|(i, a)| cells.iter().skip(i + 1).all(|b| apart(a, b))).then_some(cells)
+}
+
+/// One or two feed choices, or a layout of up to [`MAX_FEEDS`], or `None` if `raw` is neither.
 pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
     let arr = raw.as_array().filter(|a| (1..=MAX_FEEDS).contains(&a.len()))?;
+    let cells = layout_of(arr)?;
     let mut out = Vec::new();
     for item in arr {
         let item = item.as_object()?;
@@ -139,6 +165,9 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
             _ => return None,
         }
     }
+    for (feed, at) in out.iter_mut().zip(cells) {
+        feed["at"] = json!(at);
+    }
     Some(out)
 }
 
@@ -157,6 +186,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
     let mut out = Vec::new();
     for item in arr.iter().take(MAX_FEEDS) {
         let Some(item) = item.as_object() else { continue };
+        let (before, at) = (out.len(), item.get("at").and_then(cell));
         match item.get("stream").and_then(Value::as_str) {
             Some(TRANSCRIPTION) => out.push(json!({"stream": TRANSCRIPTION})),
             Some(TRANSLATION) => {
@@ -178,6 +208,9 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
             Some(TALLY) => out.extend(tally_feed(item)),
             Some(SIGNAGE) => out.extend(signage_feed(item)),
             _ => {}
+        }
+        if let (Some(at), Some(feed)) = (at, out.get_mut(before)) {
+            feed["at"] = json!(at);
         }
     }
     out
@@ -274,6 +307,8 @@ pub struct Panel {
     pub rotation: Option<i64>,
     pub rotation_rev: i64,
     pub rotation_changed_by: String,
+    /// How many panes it lays out (#826); 2 for a panel that does not say, which lays out none.
+    pub panes: i64,
     pub scripts: Vec<String>,
     pub feeds: Vec<Value>,
     pub ip: String,
@@ -462,7 +497,7 @@ impl Registry {
             "rotation": panel.rotation, "set_rotation": stored.get("rotation").cloned().unwrap_or(Value::Null),
             "rotation_changed_by": if panel.rotation_changed_by.is_empty() { Value::Null } else { json!(panel.rotation_changed_by) },
             "can_reboot": st.subs.get(pid).is_some_and(|s| !s.is_empty()),
-            "scripts": panel.scripts, "feeds": panel.feeds, "set_feeds": stored.get("feeds").cloned().unwrap_or(Value::Null),
+            "scripts": panel.scripts, "panes": panel.panes, "feeds": panel.feeds,"set_feeds": stored.get("feeds").cloned().unwrap_or(Value::Null),
             "ip": panel.ip, "uptime_s": panel.uptime_s, "rssi": panel.rssi, "languages": self.offered_languages_in(st, pid),
             "feeds_changed_ago_s": if panel.feeds_changed_at > 0.0 { json!(r1(self.clock.epoch() - panel.feeds_changed_at)) } else { Value::Null },
             "feeds_changed_by": if panel.feeds_changed_by.is_empty() { Value::Null } else { json!(panel.feeds_changed_by) },
@@ -609,6 +644,7 @@ impl Registry {
             body.get("board").and_then(Value::as_str).filter(|b| board_ok(b)).unwrap_or("").clone_into(&mut panel.board);
             panel.rotation = body.get("rotation").and_then(Value::as_i64).filter(|r| ROTATIONS.contains(r));
             panel.rotation_rev = clamp_int(body.get("rotation_rev"), 0, I31, 0);
+        panel.panes = clamp_int(body.get("panes"), 2, MAX_FEEDS as i64, 2);
             if let (Some(o), Some(n)) = (old_rotation, panel.rotation) {
                 if o != n {
                     panel.rotation_changed_by = if panel.rotation_rev == old_rotation_rev { "screen" } else { "admin" }.into();
@@ -895,9 +931,13 @@ impl Registry {
     fn with_caption(feeds: &[Value], feed: &Value) -> Vec<Value> {
         let mut out: Vec<Value> = Vec::new();
         for f in feeds {
-            let f = if matches!(f["stream"].as_str(), Some(TRANSCRIPTION | TRANSLATION)) { feed.clone() } else { f.clone() };
-            if !out.contains(&f) {
-                out.push(f);
+            let mut new = if matches!(f["stream"].as_str(), Some(TRANSCRIPTION | TRANSLATION)) { feed.clone() } else { f.clone() };
+            // A pane of a layout keeps its place; two feeds that became the same one are one full screen.
+            if let Some(at) = f.get("at") {
+                new["at"] = at.clone();
+            }
+            if !out.contains(&new) {
+                out.push(new);
             }
         }
         out
@@ -1033,7 +1073,10 @@ impl Registry {
             if feeds.is_null() {
                 entry.remove("feeds");
             } else {
-                let clean = clean_feeds(feeds).ok_or_else(|| bad("feeds must be one or two of transcription, a translation language, the service, the alert buttons, the lyrics, the timers or the status"))?;
+                let clean = clean_feeds(feeds).ok_or_else(|| bad("feeds must be one or two of transcription, a translation language, the service, the alert buttons, the lyrics, the timers or the status, or a layout of up to four that do not overlap"))?;
+                if clean.iter().any(|f| f.get("at").is_some()) && st_guard.panels.get(pid).is_none_or(|p| p.panes <= 2) {
+                    return Err(bad("this panel does not lay out panes"));
+                }
                 if let Some(panel) = st_guard.panels.get(pid).filter(|p| !p.scripts.is_empty()) {
                     for feed in &clean {
                         if feed["stream"] == TRANSLATION {

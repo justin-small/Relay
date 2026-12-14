@@ -64,6 +64,33 @@ fn with(mut b: Value, k: &str, v: Value) -> Value {
 }
 
 #[test]
+fn a_layout_is_up_to_four_panes_that_do_not_overlap() {
+    let feed = |stream: &str, at: [i64; 4]| json!({"stream": stream, "at": at});
+    let four = json!([feed("transcription", [0, 0, 6, 4]), feed("clock", [6, 0, 6, 4]), feed("status", [0, 4, 6, 4]), feed("stage", [6, 4, 6, 4])]);
+    assert_eq!(clean_feeds(&four), Some(four.as_array().unwrap().clone()));
+    for bad in [
+        json!([feed("clock", [0, 0, 7, 8]), feed("status", [6, 0, 6, 8])]),
+        json!([feed("clock", [0, 0, 3, 8])]),
+        json!([feed("clock", [0, 0, 6, 3])]),
+        json!([feed("clock", [8, 0, 6, 8])]),
+        json!([feed("clock", [0, 0, 6, 8]), {"stream": "status"}]),
+        json!([{"stream": "clock", "at": [0, 0, 6]}]),
+        json!([{"stream": "clock"}, {"stream": "status"}, {"stream": "stage"}]),
+    ] {
+        assert_eq!(clean_feeds(&bad), None, "{bad}");
+    }
+    // Only a panel that says it lays panes out is offered one; what it then reports keeps each pane's place.
+    let r = rig();
+    r.reg.checkin(&body(1), "10.0.0.9").unwrap();
+    let set = |feeds: &Value| r.reg.update(&pid(1), &Update { feeds: Some(feeds.clone()), ..Update::default() });
+    assert!(matches!(set(&four), Err(PanelError::Invalid(_))));
+    r.reg.checkin(&with(with(body(1), "panes", json!(4)), "feeds", four.clone()), "10.0.0.9").unwrap();
+    let view = r.reg.view(&pid(1));
+    assert_eq!((view["panes"].clone(), view["feeds"].clone()), (json!(4), four.clone()));
+    assert!(set(&four).is_ok());
+}
+
+#[test]
 fn button_pages_cameras_and_paging_are_feeds() {
     let page = "0123456789abcdef";
     for good in [json!({"stream": "buttons"}), json!({"stream": "buttons", "page": page}), json!({"stream": "tally", "camera": 1}),
