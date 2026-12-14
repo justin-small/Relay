@@ -32,7 +32,7 @@ in the root README ("Caption panels").
 | Partitions | Two app slots, `otadata`, `nvs` |
 | Firmware update | Fetches a signed image Relay offers into the spare slot, refuses it on the panel unless the signature holds, restarts at a quiet moment, and rolls back an image that does not check in (see "Firmware update") |
 | `build.sh` | Release, `--dev` and `--qemu` builds, `--sign`, the native checks and the image check |
-| Tests | Native checks (g++), and an emulator suite under `qemu-system-xtensa` |
+| Tests | Native checks (g++), and an emulator suite under `qemu-system-xtensa` that runs the 10.1" screen (see "Tests") |
 
 Not here: VXP pairing and pinned TLS (Relay panels use plain HTTP on the LAN), the room screen, the
 RTC, audio, the SD card, Bluetooth.
@@ -45,7 +45,7 @@ key-shaped string.
 ## Boards
 
 One firmware, and a board is the small part of it that differs. **New work is for the Guition JC8012P4A1C (#114).**
-The CrowPanel is feature-frozen: it is still built, checked and released.
+The CrowPanel is feature-frozen: it is still built, checked and released, and only its bugs are fixed.
 
 | `--board` | Board | Chip | Panel | State |
 |---|---|---|---|---|
@@ -112,8 +112,8 @@ To confirm on the first board:
       network's access point
 - [ ] A signed update installs and a bad one rolls back
 
-Not done: **release and CI** build only the CrowPanel, and the **emulator suite** runs the CrowPanel's build, which
-covers the shared code and nothing of this board's driver.
+Not done: **release** builds only the CrowPanel. The **emulator suite** runs this board's screen on an emulated
+ESP32-S3, which covers the screens and the shared code and nothing of this board's drivers.
 
 ## The board
 
@@ -570,11 +570,17 @@ docker run --rm -v "$PWD":/p -w /p/firmware/relay-display \
     && RELAY_QEMU=$(which qemu-system-xtensa) python -m pytest tests --firmware'
 ```
 
+**The emulator is the 10.1" panel's screen on an ESP32-S3**: no QEMU models the ESP32-P4. The image is built with
+the JC8012P4A1C's board header (800 x 1280 glass, turned in software, views at 75%), paints into a frame buffer in
+PSRAM, and the suite reads that buffer through QEMU's monitor (`memsave`). Each emulated flash is written with an
+`otadata` entry, because this QEMU segfaults booting an erased one with PSRAM fitted.
+
 The emulator suite boots the image and reads its console and framebuffer. It proves the boot order, the
 stored configuration (read back, refused when wrong, defaults when erased), the panel ID (made once,
 kept across a reset, different per panel), the colour bars and the software turn, and that the setup
 screen draws. It does **not** reach what the emulator has no model of: the RGB interface's timing, the
-backlight, Wi-Fi, the touch panel, PSRAM timing. Those are the bench checks below.
+backlight, Wi-Fi, the touch panel, PSRAM timing, or anything only the ESP32-P4 has (its JPEG decoder, the DSI
+panel, the C6 radio). Those are bench checks.
 
 `tests/test_captions.py` runs the caption client against `tests/fake_relay.py`, a stand-in for Relay's
 stream on the host (the emulator reaches it at 10.0.2.2): a fresh feed fills from the snapshot, lines arrive

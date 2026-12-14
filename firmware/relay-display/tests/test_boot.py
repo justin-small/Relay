@@ -21,14 +21,13 @@ def test_boots_to_ready_with_the_version_and_the_board(provisioned: Board) -> No
     """The version and board name are the ones `main/config.h` gives, and `ready` is the last thing the
     boot says.
 
-    **The PSRAM line reports 0, and that is the emulator, not the firmware.** `qemu-system-xtensa` models
-    no octal PSRAM chip, so ESP-IDF finds none and carries on (`CONFIG_SPIRAM_IGNORE_NOTFOUND` in
-    `sdkconfig.qemu`). The shipped board reports 8388608; that is the first bench check in README.md.
+    The PSRAM is the emulator's 8 MB (`qemu.py`); the JC8012P4A1C reports 33554432, which is a bench
+    check in README.md.
     """
     uart = provisioned.uart
     assert uart is not None
     uart.wait_for(BOOT_LINE, timeout=BOOT_TIMEOUT)
-    uart.wait_for(r"boot: psram 0 bytes", timeout=BOOT_TIMEOUT)
+    uart.wait_for(r"boot: psram 8388608 bytes", timeout=BOOT_TIMEOUT)
     uart.wait_for(r"boot: ready", timeout=BOOT_TIMEOUT)
 
 

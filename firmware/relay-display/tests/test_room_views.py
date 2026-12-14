@@ -73,8 +73,9 @@ def test_paging_pairs_pages_and_keeps_to_its_certificate(panel: Board, relay: Fa
                         "kids": [{"id": "101", "name": "Emma S.", "code": "X7K", "page": ""}]}
         wait_view(panel, r"pane 1 paging, phase 3, 1 children", "the room's list")
         # The child's row, then Page on the card that asks.
-        tap(panel, WIDTH // 2, 100)
-        tap(panel, WIDTH * 3 // 4, 312)
+        # At 75% the header is 42 px: the row sits under the room's name, and the card's buttons 60 px below its middle.
+        tap(panel, WIDTH // 2, 120)
+        tap(panel, WIDTH * 3 // 4, 481)
         wait_until(lambda: any(what == "page" and body.get("kid") == "101" for what, body in paging.requests),
                    "the page is sent")
     finally:

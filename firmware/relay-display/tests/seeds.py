@@ -126,7 +126,7 @@ def blob(
 SEEDS: dict[str, dict] = {
     # A provisioned board on a network, mirrored: the picture the 180 check reads, and the case where
     # the decision says the station would start. It already has a panel ID and a saved feed.
-    "nvs": dict(**PROVISIONED, rotation=180, feed_stream=FEED_TRANSLATION, feed_lang="SPANISH"),
+    "nvs": dict(**PROVISIONED, rotation=270, feed_stream=FEED_TRANSLATION, feed_lang="SPANISH"),
     # The update suite's boards: the same, with a panel ID and a Relay port of their own (`test_update.py`).
     **{
         name: dict(
@@ -134,25 +134,28 @@ SEEDS: dict[str, dict] = {
             password=PROVISIONED["password"],
             relay_addr=f"http://10.0.2.2:{port}",
             panel_id=UPDATE_PANEL_ID,
-            rotation=180,
+            rotation=270,
             feed_stream=FEED_TRANSLATION,
             feed_lang="SPANISH",
         )
         for name, port in UPDATE_PORTS.items()
     },
     # A board nobody has configured: no network, upright, and no panel ID yet. The decision says it
-    # will not start Wi-Fi, and the boot makes the panel ID.
-    "nvs-unprovisioned": dict(rotation=0),
-    # A configured board turned upright: the bench picture, upright, for the checks that read it.
-    "nvs-upright": dict(**PROVISIONED, rotation=0),
+    # will not start Wi-Fi, and the boot makes the panel ID. Upright on this board is a quarter turn.
+    "nvs-unprovisioned": dict(rotation=90),
+    # A configured board turned upright.
+    "nvs-upright": dict(**PROVISIONED, rotation=90),
+    # The two portrait turns, for the bench picture, which is drawn on the glass itself.
+    "nvs-portrait": dict(**PROVISIONED, rotation=0),
+    "nvs-portrait-turned": dict(**PROVISIONED, rotation=180),
     # A configured board with no panel ID: the boot makes one and saves it.
-    "nvs-no-id": dict(ssid=PROVISIONED["ssid"], password=PROVISIONED["password"], rotation=0),
+    "nvs-no-id": dict(ssid=PROVISIONED["ssid"], password=PROVISIONED["password"], rotation=90),
     # The same configuration with a wrong magic. The firmware does not read it.
-    "nvs-bad-magic": dict(**PROVISIONED, rotation=180, magic=MAGIC ^ 0x00000001),
+    "nvs-bad-magic": dict(**PROVISIONED, rotation=270, magic=MAGIC ^ 0x00000001),
     # The same with a schema this firmware does not read.
-    "nvs-bad-schema": dict(**PROVISIONED, rotation=180, schema=SCHEMA + 1),
+    "nvs-bad-schema": dict(**PROVISIONED, rotation=270, schema=SCHEMA + 1),
     # A stored rotation that is not 0, 90, 180 or 270. It falls back to the configured one, which the
-    # emulator build sets to 180 (`sdkconfig.qemu`), so a fallback to 0 is distinguishable from the
+    # emulator build sets to 270 (`sdkconfig.qemu`), so a fallback to 0 is distinguishable from the
     # right answer.
     "nvs-bad-rotation": dict(**PROVISIONED, rotation=7),
 }

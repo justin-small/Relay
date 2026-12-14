@@ -128,6 +128,12 @@ void show_status(SPane &p, uint32_t now_ms, bool stale)
     } else {
         snprintf(line, sizeof line, "%s", status_air_words(s));
     }
+    // A recording is said beside the stream's state: it is not on air, so it does not colour the band.
+    if (!stale && s.rec_s >= 0) {
+        status_elapsed_text(status_seconds(s.rec_s, s.at_ms, now_ms), t, sizeof t);
+        const size_t used = strlen(line);
+        snprintf(line + used, sizeof line - used, "  REC %s", t);
+    }
     ppv::set_text(p.air, line);
     ppv::set_colour(p.air, live && !stale ? kTextHex : s.stream_count == 0 ? kIdleHex : kTextHex);
     set_band(p, live && !stale ? kLiveHex : kBandHex);

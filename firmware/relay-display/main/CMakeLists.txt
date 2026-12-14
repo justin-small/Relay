@@ -51,7 +51,7 @@ set(_relay_requires
 # **One board's driver, and only that one.** `board_panel.h` is what `display.cpp` calls, and each kind of
 # board implements it in one file. The chip decides here, because the list of components is read before
 # `sdkconfig` is (ESP-IDF scans REQUIRES first), and the chip is known by then; `Kconfig.projbuild` ties each
-# board to its chip. The emulator build is the CrowPanel's, and it compiles the driver without calling it.
+# board to its chip. The emulator build (an ESP32-S3 with the JC8012P4A1C's screen) has no board driver.
 idf_build_get_property(_relay_target IDF_TARGET)
 if(_relay_target STREQUAL "esp32p4")
     # The Guition JC8012P4A1C: a JD9365 on MIPI-DSI, a PWM backlight, and Wi-Fi from the ESP32-C6 beside
@@ -59,15 +59,11 @@ if(_relay_target STREQUAL "esp32p4")
     set(_relay_board_srcs "board_dsi_jd9365.cpp" "boards/jc8012p4a1c_init.c")
     list(APPEND _relay_requires esp_driver_ledc esp_lcd_jd9365 esp_wifi_remote esp_hosted
          esp_lcd_touch_gsl3680 esp_driver_jpeg)
+elseif(CONFIG_RELAY_QEMU)
+    set(_relay_board_srcs "")
 else()
     # The CrowPanel Advance 7.0: the ESP32-S3's RGB interface, and the STC8 backlight.
     set(_relay_board_srcs "board_rgb_stc8.cpp")
-endif()
-
-# The emulator's virtual RGB panel. Its managed component is fetched only when `CONFIG_RELAY_QEMU`
-# is on, which `idf_component.yml` checks, so the shipped image does not require it.
-if(CONFIG_RELAY_QEMU)
-    list(APPEND _relay_requires esp_lcd_qemu_rgb)
 endif()
 
 # The emulator's wired link: the Opencores MAC and its driver, which only the emulator's image has.

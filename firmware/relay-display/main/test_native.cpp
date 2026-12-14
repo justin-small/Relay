@@ -3446,6 +3446,19 @@ void check_status()
             R"("server_time":3725.9})";
         CHECK(status_apply(&s, m2, strlen(m2), 10000) == status_change::same);
         CHECK(s.run_s == 2725 && s.dbfs == -21 && s.at_ms == 10000 && s.changes == 1);
+        // A recording starting is a change; its clock running is not. It does not put anything on air.
+        {
+            static status_state r;
+            r = status_state();
+            const char *off = R"({"type":"status","on_air":false,"server_time":100})";
+            const char *rec = R"({"type":"status","on_air":false,"recording":{"since":40},"server_time":100})";
+            const char *later = R"({"type":"status","on_air":false,"recording":{"since":40},"server_time":105})";
+            CHECK(status_apply(&r, off, strlen(off), 0) == status_change::state && r.rec_s == -1);
+            CHECK(status_apply(&r, rec, strlen(rec), 1) == status_change::state && r.rec_s == 60);
+            CHECK(status_apply(&r, later, strlen(later), 2) == status_change::same && r.rec_s == 65);
+            CHECK(r.on_air == status_air::off);
+            CHECK(status_apply(&r, off, strlen(off), 3) == status_change::state && r.rec_s == -1);
+        }
         // A viewer more is.
         const char *m3 = R"({"type":"status","running":false,"input":{"state":"off","dbfs":-60},"languages":[],)"
                          R"("viewers":0,"on_air":null,"streams":[],"server_time":4000})";

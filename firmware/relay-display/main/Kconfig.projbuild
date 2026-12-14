@@ -13,7 +13,7 @@ menu "Relay display"
 
 choice RELAY_BOARD
     prompt "Board"
-    default RELAY_BOARD_GUITION_JC8012P4A1C if IDF_TARGET_ESP32P4
+    default RELAY_BOARD_GUITION_JC8012P4A1C if IDF_TARGET_ESP32P4 || RELAY_QEMU
     default RELAY_BOARD_CROWPANEL_ADV7
     help
         The board the image is for. Its pins, panel and touch controller are in a header of its own
@@ -22,11 +22,11 @@ choice RELAY_BOARD
 
     config RELAY_BOARD_CROWPANEL_ADV7
         bool "Elecrow CrowPanel Advance 7.0 (ESP32-S3, 800 x 480 RGB)"
-        depends on IDF_TARGET_ESP32S3
+        depends on IDF_TARGET_ESP32S3 && !RELAY_QEMU
 
     config RELAY_BOARD_GUITION_JC8012P4A1C
         bool "Guition JC8012P4A1C (ESP32-P4, 10.1 inch 800 x 1280 MIPI-DSI)"
-        depends on IDF_TARGET_ESP32P4
+        depends on IDF_TARGET_ESP32P4 || RELAY_QEMU
         help
             Not yet run on the board (README.md, "Boards").
 endchoice
@@ -162,30 +162,22 @@ config RELAY_QEMU
     bool "Build for qemu-system-xtensa (emulator suite)"
     default n
     help
-        **The CrowPanel's only.** `build.sh` refuses `--qemu` for another board. The option itself is
-        offered on every chip, because `main/idf_component.yml` reads it to decide whether to fetch the
-        virtual panel, and an option that does not exist there stops the configure.
+        **The JC8012P4A1C's screen on an emulated ESP32-S3.** qemu has no ESP32-P4, so the emulator build
+        is the S3 with that board's picture size, UI scale and rotation.
 
-        **A test build, never a shipped one.** It swaps the two things
-        qemu-system-xtensa does not model and leaves everything else as the
-        board builds it.
+        **A test build, never a shipped one.** It swaps what qemu-system-xtensa
+        does not model and leaves everything else as the board builds it.
 
-        The panel is created with Espressif's virtual RGB panel
-        (esp_lcd_qemu_rgb, the managed component) in place of the RGB driver.
-        The virtual panel has no mirror, no frame-complete event and no pixel
-        clock, so the 180 degree turn is done in software on the way into each
-        strip. The backlight calls do nothing, because the emulator has no STC8 to send
-        them to, and the boot line still says the backlight is on.
-        The frame buffer the virtual panel reads is its own, not PSRAM.
+        The panel is a frame buffer of the glass's size in PSRAM, which the suite
+        reads out of the emulator's memory. Turns are made in software, as on the
+        board. The backlight calls do nothing.
 
         Wi-Fi is not started. The decision the board would make is logged,
         with a fixed line saying the radio is skipped, because the emulator has
         no radio model.
 
         Turned on by `sdkconfig.qemu`, which `build.sh --qemu` applies on top of
-        `sdkconfig.defaults`. `tests/firmware_compact` reads the image it makes.
-        Off by default, and the managed component is only fetched when this is
-        on (`main/idf_component.yml`).
+        `sdkconfig.defaults`. `tests/` reads the image it makes. Off by default.
 
 
 # **Three options that are not this firmware's, declared so the ESP32-P4 build can configure.** The component

@@ -61,14 +61,15 @@ If it fails, fix the design.
 
 Panel firmware features are for the Guition JC8012P4A1C 10.1" ESP32-P4 (`--board guition-jc8012p4a1c`, #114). The
 CrowPanel 7" is **feature-frozen** unless the request says otherwise: keep it building and passing its checks, and
-fix its bugs only when asked.
+fix its bugs only when asked. The emulator suite runs the JC8012P4A1C's screen on an emulated ESP32-S3 (there is no
+P4 emulator), so write and test new screens at 1280 x 800.
 
 All firmware work is **compiled and tested on the desktop-3f computer** (`ssh relay-win`), in WSL `Ubuntu-24.04` as
 root. The JC8012P4A1C is built with **ESP-IDF 6.1.1** (`/root/esp/esp-idf-6.1`) and the CrowPanel with 5.4.4
-(`/root/esp/esp-idf`), so shared code has to compile with both. Note that `.github/workflows/firmware.yml` only builds
-the CrowPanel under ESP-IDF 5.4.4 and does not run the QEMU emulator suite (`firmware/relay-display/tests/`) or the P4
-build — so a change under `firmware/` is not done until it has built on desktop-3f, and a change to what runs on a
-panel has been tried on a board plugged into that computer; say what was not.
+(`/root/esp/esp-idf`), so shared code has to compile with both. Note that `.github/workflows/firmware.yml` compiles
+both boards but does not run the QEMU emulator suite (`firmware/relay-display/tests/`) — so a change under `firmware/`
+is not done until the suite has passed on desktop-3f, and a change to what runs on a panel has been tried on a board
+plugged into that computer; say what was not.
 
 ## Shared UI helpers come from relay-ui.js (enforced)
 

@@ -1,9 +1,9 @@
 name: Firmware
 
 # The caption panel's firmware, `firmware/relay-display/`: the native checks and the release, dev and
-# emulator-configuration builds, in Espressif's own container. The builds fetch LVGL from the component
-# registry, and `build.sh` runs the native checks and the image check (no installation's values in the
-# released image) before and after.
+# emulator-configuration builds of the CrowPanel, and the 10.1" panel's release build, in Espressif's own
+# containers. The builds fetch LVGL from the component registry, and `build.sh` runs the native checks and the
+# image check (no installation's values in the released image) before and after.
 #
 # **The emulator suite (`firmware/relay-display/tests`) is not run here.** It runs locally, against the
 # `--qemu` build (README.md, "Tests"). The `--qemu` build is compiled here only so a break in that
@@ -58,3 +58,22 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           firmware/relay-display/build.sh --qemu
+
+  # The 10.1" panel (ESP32-P4), where new panel work goes. It needs ESP-IDF 6.1: its touch component asks for it.
+  build-p4:
+    name: Build (JC8012P4A1C)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Release build, with the native checks and the image check
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          firmware/relay-display/build.sh --board guition-jc8012p4a1c

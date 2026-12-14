@@ -9,7 +9,8 @@
 #   firmware/relay-display/build.sh --board <name>   # another board, into build-<name>/
 #
 # **New work is for the JC8012P4A1C** (`--board guition-jc8012p4a1c`, #114). The CrowPanel is frozen: it
-# is still built and checked, and gets no new features unless one is asked for by name.
+# is still built and checked, and gets no new features unless one is asked for by name. The emulator
+# suite runs the JC8012P4A1C's screen, so nothing tests the CrowPanel's layout any more.
 #
 # **`--board` names the board, and without it the build is the CrowPanel's.** A board is a file,
 # `sdkconfig.board.<name>`, which sets the chip and the module, and a header under `main/boards/`.
@@ -24,9 +25,9 @@
 # at startup. A panel running it accepts only updates signed with that throwaway key, so
 # flash a release image over USB to put the panel back on the release key.
 #
-# **`--qemu` is a test image and not a different product.** It applies `sdkconfig.qemu` on top
-# of `sdkconfig.defaults`, which turns on the virtual RGB panel and leaves Wi-Fi unstarted, and
-# it writes the seeded stored configurations that `tests/` boots from. Everything else, the
+# **`--qemu` is a test image and not a different product.** It is the JC8012P4A1C's screen on an
+# emulated ESP32-S3 (qemu has no ESP32-P4): `sdkconfig.qemu` on top of `sdkconfig.defaults`, with
+# Wi-Fi unstarted, and it writes the seeded stored configurations that `tests/` boots from. Everything else, the
 # partition table included, is what a panel ships with. It is signed with a throwaway key in
 # its build directory, because the running application has to carry a signature to start at
 # all. It is never released.
@@ -79,7 +80,7 @@ if [ ! -f "$here/sdkconfig.board.$board" ]; then
   exit 2
 fi
 if [ "$qemu" = 1 ] && [ "$board" != "$default_board" ]; then
-  echo "--qemu is the $default_board's: the emulator has no model of another board's chip." >&2
+  echo "--qemu takes no --board: the emulator build is the JC8012P4A1C's screen on an ESP32-S3." >&2
   exit 2
 fi
 # The default board's directories have no board in their names, so the paths CI and the release
@@ -102,7 +103,8 @@ if [ "$qemu" = 1 ]; then
     exit 2
   fi
   out="${1:-$build_base-qemu}"
-  defaults="$board_defaults;sdkconfig.qemu"
+  # Not a board's file: `sdkconfig.qemu` names its own chip and the screen it draws.
+  defaults="sdkconfig.defaults;sdkconfig.qemu"
 elif [ "$dev" = 1 ]; then
   if [ -n "$signing_key" ]; then
     echo "--dev and --sign do not combine: the bench image signs with its own test key." >&2

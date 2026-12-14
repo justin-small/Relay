@@ -54,7 +54,8 @@ struct status_state {
     status_air on_air = status_air::unknown;
     int stream_count = 0;
     status_stream streams[kStatusStreamsMax];
-    uint32_t at_ms = 0;     // the panel's clock when the last message arrived
+    int32_t rec_s = -1;     // how long a recording had been running at `at_ms`, -1 when nothing records
+    uint32_t at_ms = 0;    // the panel's clock when the last message arrived
     uint32_t changes = 0;   // counts every message that changed something shown other than the clocks and the level
 };
 
@@ -71,6 +72,7 @@ inline void status_clear(status_state *s)
     s->viewers = 0;
     s->on_air = status_air::unknown;
     s->stream_count = 0;
+    s->rec_s = -1;
 }
 
 // Seconds from a JSON number ("1794592520.1", "12", "-3"): the whole part only. False for anything else (null, a
@@ -260,10 +262,16 @@ inline status_change status_apply(status_state *s, const char *json, size_t len,
         }
     }
 
+    const char *rec = caption_json::get(p, e, "recording");
+    if (rec != nullptr && *caption_json::ws(rec, e) == '{') {
+        next.rec_s = status_elapsed_at(rec, e, "since", now);
+    }
+
     // What counts as a change: all but the clocks and the exact level.
     bool changed = !s->known || s->running != next.running || s->input != next.input ||
                    s->lang_count != next.lang_count || s->viewers != next.viewers || s->on_air != next.on_air ||
-                   s->stream_count != next.stream_count || (s->run_s < 0) != (next.run_s < 0);
+                   s->stream_count != next.stream_count || (s->run_s < 0) != (next.run_s < 0) ||
+                   (s->rec_s < 0) != (next.rec_s < 0);
     for (int i = 0; !changed && i < next.lang_count; ++i) {
         changed = strcmp(s->langs[i], next.langs[i]) != 0;
     }

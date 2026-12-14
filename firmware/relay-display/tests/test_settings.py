@@ -31,15 +31,18 @@ def test_the_stored_configuration_is_read_back(provisioned: Board) -> None:
     assert "panel id made" not in uart.text  # it had one
 
 
-def test_the_stored_rotation_of_180_is_applied(provisioned: Board) -> None:
+GLASS = r"panel: emulated glass 800x1280 RGB565 at 0x[0-9a-f]+, rotation "
+
+
+def test_the_stored_rotation_of_270_is_applied(provisioned: Board) -> None:
     uart = provisioned.uart
     assert uart is not None
-    uart.wait_for(r"panel: QEMU virtual panel 800x480 RGB565, rotation 180", timeout=BOOT_TIMEOUT)
+    uart.wait_for(GLASS + "270", timeout=BOOT_TIMEOUT)
 
 
 def test_an_unprovisioned_blob_loads_with_nothing_set_and_makes_a_panel_id(boot) -> None:
     """A blob with the right magic and schema and empty fields is accepted, not a defaults fallback. It
-    has no panel ID, so the boot makes one and saves it, and the rotation is the one it stores, 0."""
+    has no panel ID, so the boot makes one and saves it, and the rotation is the one it stores, 90."""
     machine = boot("nvs-unprovisioned")
     wait_ready(machine)
     uart = machine.uart
@@ -49,7 +52,7 @@ def test_an_unprovisioned_blob_loads_with_nothing_set_and_makes_a_panel_id(boot)
         timeout=BOOT_TIMEOUT,
     )
     uart.wait_for(r"settings: panel id made", timeout=BOOT_TIMEOUT)
-    uart.wait_for(r"panel: QEMU virtual panel 800x480 RGB565, rotation 0", timeout=BOOT_TIMEOUT)
+    uart.wait_for(GLASS + "90", timeout=BOOT_TIMEOUT)
 
 
 def test_a_configured_panel_without_an_id_gets_one_and_keeps_its_network(boot) -> None:
@@ -103,7 +106,7 @@ def test_a_stored_panel_id_is_the_one_the_console_reports(provisioned: Board) ->
 
 def test_a_wrong_magic_falls_back_to_the_defaults(boot) -> None:
     """A blob that does not start with this firmware's magic is not read. The defaults stand: no network
-    (so no Wi-Fi start is decided) and the configured orientation, 180. And with defaults there is no
+    (so no Wi-Fi start is decided) and the configured orientation, 270. And with defaults there is no
     panel ID, so one is made."""
     machine = boot("nvs-bad-magic")
     wait_ready(machine)
@@ -113,7 +116,7 @@ def test_a_wrong_magic_falls_back_to_the_defaults(boot) -> None:
         r"settings: stored blob is schema \d+, this firmware reads 2; using defaults",
         timeout=BOOT_TIMEOUT,
     )
-    uart.wait_for(r"panel: QEMU virtual panel 800x480 RGB565, rotation 180", timeout=BOOT_TIMEOUT)
+    uart.wait_for(GLASS + "270", timeout=BOOT_TIMEOUT)
     uart.wait_for(r"net: would open the setup network if the radio were present", timeout=BOOT_TIMEOUT)
     uart.wait_for(r"settings: panel id made", timeout=BOOT_TIMEOUT)
 
@@ -130,23 +133,23 @@ def test_a_wrong_schema_falls_back_to_the_defaults(boot) -> None:
         r"settings: stored blob is schema 3, this firmware reads 2; using defaults",
         timeout=BOOT_TIMEOUT,
     )
-    uart.wait_for(r"panel: QEMU virtual panel 800x480 RGB565, rotation 180", timeout=BOOT_TIMEOUT)
+    uart.wait_for(GLASS + "270", timeout=BOOT_TIMEOUT)
     assert "would start Wi-Fi" not in uart.text
 
 
 def test_a_stored_rotation_that_is_not_a_quarter_turn_falls_back_to_the_configured_one(boot) -> None:
     """The stored rotation is 7 (0, 90, 180 and 270 are the ones a panel can be turned to). It falls back to the
     orientation this build was configured for, which
-    `sdkconfig.qemu` makes 180. A fallback to a fixed 0 would print `rotation 0` here and fail. The rest
+    `sdkconfig.qemu` makes 270. A fallback to a fixed 0 would print `rotation 0` here and fail. The rest
     of the blob is kept: the network it names is still decided on."""
     machine = boot("nvs-bad-rotation")
     wait_ready(machine)
     uart = machine.uart
     assert uart is not None
     uart.wait_for(
-        r"settings: stored rotation is not 0, 90, 180 or 270; using the configured 180", timeout=BOOT_TIMEOUT
+        r"settings: stored rotation is not 0, 90, 180 or 270; using the configured 270", timeout=BOOT_TIMEOUT
     )
-    uart.wait_for(r"panel: QEMU virtual panel 800x480 RGB565, rotation 180", timeout=BOOT_TIMEOUT)
+    uart.wait_for(GLASS + "270", timeout=BOOT_TIMEOUT)
     uart.wait_for(r"would start Wi-Fi for SSID 'Relay-QEMU-Net'", timeout=BOOT_TIMEOUT)
 
 
@@ -159,4 +162,4 @@ def test_an_erased_nvs_partition_boots_with_the_defaults(boot) -> None:
     assert uart is not None
     uart.wait_for(r"settings: none stored, using defaults", timeout=BOOT_TIMEOUT)
     uart.wait_for(r"settings: panel id made", timeout=BOOT_TIMEOUT)
-    uart.wait_for(r"panel: QEMU virtual panel 800x480 RGB565, rotation 180", timeout=BOOT_TIMEOUT)
+    uart.wait_for(GLASS + "270", timeout=BOOT_TIMEOUT)
