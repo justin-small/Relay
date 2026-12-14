@@ -385,3 +385,34 @@ async fn the_connection_test_and_health_cover_every_computer() {
     assert_eq!(r.module.test().await["ok"], json!(false), "one failure fails the test");
     r.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_touch_panel_sees_each_computers_scenes_and_switches_one() {
+    use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES};
+    let r = rig("").await;
+    r.configure(json!({}), "");
+    r.start().await;
+    let pages = r.host.using::<PanelPages>(&format!("{PANEL_PAGES}obs")).expect("offered while on");
+    let page = page_ref("obs", "m1");
+    assert_eq!((pages.list)(), [(page.clone(), "OBS: Stream PC".to_owned())]);
+    assert!((pages.read)(page_ref("obs", "nobody")).await.is_none());
+    let lit = |b: &[serde_json::Value]| b.iter().filter(|x| x["on"] == json!(true)).map(|x| x["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let mut buttons = Vec::new();
+    for _ in 0..80 {
+        buttons = (pages.read)(page.clone()).await.expect("its page");
+        if lit(&buttons).len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await; // allow-sleep: waiting for the first state from OBS
+    }
+    let was = lit(&buttons);
+    assert_eq!(was.len(), 1, "one program scene: {buttons:?}");
+    let other = buttons.iter().find(|b| b["on"] == json!(false)).expect("another scene").clone();
+    let id = other["id"].as_str().unwrap().to_owned();
+    assert_eq!((pages.press)(page.clone(), "0000000000000000".to_owned(), "Booth".to_owned()).await, Err("unknown_button"));
+    assert_eq!((pages.press)(page.clone(), id, "Booth".to_owned()).await, Ok(()));
+    let now = (pages.read)(page).await.unwrap();
+    assert_eq!(lit(&now), [other["label"].as_str().unwrap().to_owned()], "the tapped scene is lit");
+    r.stop().await;
+    assert!(r.host.using::<PanelPages>(&format!("{PANEL_PAGES}obs")).is_none(), "off, it offers no page");
+}
