@@ -87,11 +87,20 @@ struct Socket {
     events: Mutex<VecDeque<Vec<Value>>>,
     connects: AtomicUsize,
     sent: Arc<Mutex<Vec<Outgoing>>>,
+    /// The internet is out: only offline addresses open.
+    down: AtomicBool,
 }
 
 impl Connect for Socket {
-    fn open<'a>(&'a self, _req: &'a WsRequest) -> BoxFuture<'a, Result<Conn, String>> {
+    fn offline_ready(&self, _model: &str) -> bool {
+        true
+    }
+
+    fn open<'a>(&'a self, req: &'a WsRequest) -> BoxFuture<'a, Result<Conn, String>> {
         Box::pin(async move {
+            if self.down.load(Ordering::SeqCst) && !req.url.starts_with("offline://") {
+                return Err("The service cannot be reached.".to_owned());
+            }
             self.connects.fetch_add(1, Ordering::SeqCst);
             let events = self.events.lock().unwrap().pop_front().unwrap_or_default();
             let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(256);
@@ -186,7 +195,7 @@ fn rig(name: &str, cfg: Value, scripts: Vec<Vec<Value>>) -> Rig {
     let mem = Arc::new(Mem { cfg: Mutex::new(cfg), dir: dir.clone() });
     let hub = Hub::with(Box::new(redact::factory()), Box::new(relay_captions::clock::wall));
     let mic = Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), fail: Mutex::new(None), started: Mutex::new(Vec::new()) });
-    let socket = Arc::new(Socket { events: Mutex::new(scripts.into()), connects: AtomicUsize::new(0), sent: Arc::new(Mutex::new(Vec::new())) });
+    let socket = Arc::new(Socket { events: Mutex::new(scripts.into()), connects: AtomicUsize::new(0), sent: Arc::new(Mutex::new(Vec::new())), down: AtomicBool::new(false) });
     let model = Arc::new(Model { calls: Mutex::new(Vec::new()) });
     let room = Arc::new(Room::default());
     let cap = Captions::new(Parts {
@@ -527,4 +536,33 @@ async fn in_rehearsal_mode_the_enabled_targets_show_as_live_and_the_script_drive
     r.cap.shutdown().await;
     let _ = r.dir;
     let _ = Alone;
+}
+
+#[tokio::test]
+async fn an_outage_moves_captions_offline_and_recovery_moves_them_back() {
+    let mut cfg = base_cfg();
+    cfg["realtime"] = json!({"backend": "scribe", "offline_fallback": true, "offline_after_s": 0.2, "offline_probe_s": 0.2});
+    let r = rig("failover", cfg, Vec::new());
+    r.socket.down.store(true, Ordering::SeqCst);
+    r.cap.start().await.unwrap();
+    let backend = || r.cap.status()["backend"]["id"].clone();
+    assert_eq!(backend(), "scribe");
+
+    until("offline takes over", || backend() == "offline").await;
+    assert_eq!(r.cap.status()["backend"]["warning"], relay_captions::engine::OFFLINE_WARNING);
+
+    r.socket.down.store(false, Ordering::SeqCst);
+    until("the service is used again", || backend() == "scribe").await;
+    assert!(r.cap.status()["backend"]["warning"].is_null());
+    r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn without_the_fallback_an_outage_stays_on_the_chosen_service() {
+    let r = rig("no-failover", base_cfg(), Vec::new());
+    r.socket.down.store(true, Ordering::SeqCst);
+    r.cap.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await; // allow-sleep: shows that no switch happens
+    assert_eq!(r.cap.status()["backend"]["id"], "scribe");
+    r.cap.stop().await;
 }

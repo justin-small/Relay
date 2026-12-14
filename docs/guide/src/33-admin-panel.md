@@ -838,6 +838,23 @@ so in amber.
 - **Command Center chat**, **Summaries and notes** and **Spoken translation**
   are saved now for features that are still being built.
 
+### Offline captions {#offline-captions}
+
+Relay can also turn speech into text on its own computer, with no key and no
+internet. Pick an **Offline model** and click **Download** while the internet is
+working: it is fetched once, with the engine.
+
+- **Parakeet Redux** (about 200 MB) is for a mid-size computer. On Windows the
+  mid-size model is **Parakeet Ultra** (about 950 MB) instead.
+- **Parakeet TDT-CTC 110M** is for a low-powered one, and hears English only.
+
+To use it all the time, choose **Offline** under **Who transcribes**. To keep
+your usual service and fall back to it, tick **Switch to it when the service
+cannot be reached**. After the number of seconds you set (10 by default) the
+captions move to the offline model and the panel says so; Relay tries the
+service again every 30 seconds and moves back when it answers. Translation still
+needs the internet. Expect more mistakes than with the online service.
+
 Each model list comes from Vercel's own catalogue, with each model's price
 from Vercel: **free** models first, then priced ones, then any Vercel lists no
 price for. The list is read once an hour.

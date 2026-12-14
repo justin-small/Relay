@@ -78,6 +78,9 @@ pub fn defaults() -> Value {
             "segment_max_idle_s": 10.0,
             "gate_silence": true,
             "noise_reduction": null,
+            "offline_fallback": false,
+            "offline_after_s": 10.0,
+            "offline_model": "",
         },
     })
 }
@@ -232,6 +235,12 @@ pub fn normalise(cfg: &Value) -> Value {
     if !matches!(rt.get("noise_reduction").and_then(Value::as_str), Some("near_field" | "far_field")) {
         rt.insert("noise_reduction".into(), Value::Null);
     }
+    rt.insert("offline_fallback".into(), json!(rt.get("offline_fallback").is_some_and(truthy)));
+    let after = float_or(rt.get("offline_after_s"), 10.0).clamp(5.0, 120.0);
+    rt.insert("offline_after_s".into(), number(after));
+    let offline = text_of(rt.get("offline_model")).trim().to_owned();
+    // Empty means this computer's default.
+    rt.insert("offline_model".into(), json!(clip(&offline, 40)));
     c.insert("realtime".into(), Value::Object(rt));
 
     let rec = c.get("recording").filter(|v| truthy(v)).and_then(Value::as_object).cloned().unwrap_or_default();

@@ -25,6 +25,7 @@ use relay_captions::engine::{Captions, Capture, Outside, Parts, Settings};
 use relay_captions::exporting::{build_exports, zip_bytes, Row};
 use relay_captions::aimodels::{Catalogue, Get};
 use relay_captions::net::{Https, WebSockets};
+use relay_captions::offline::Offline;
 use relay_captions::recorder::{read_lines, Library, Recorder};
 use relay_captions::session::AudioFeed;
 use relay_captions::transcribe::Backends;
@@ -415,6 +416,8 @@ pub struct CaptionsApi {
     /// Vercel's model list, for the AI models page.
     pub catalogue: Catalogue,
     pub fetch: Arc<dyn Get>,
+    /// Transcription on this computer, and the connection every session is opened through.
+    pub offline: Arc<Offline>,
 }
 
 pub type Api = Arc<CaptionsApi>;
@@ -437,6 +440,7 @@ pub struct Start {
 }
 
 pub fn start(s: Start) -> Api {
+    let offline = Arc::new(Offline::new(s.net.clone(), s.state_dir.join("stt"), Arc::new(WebSockets::new(s.net.clone()))));
     let settings = Arc::new(ConfigSettings::new(Arc::clone(&s.config), s.state_dir));
     let fetch: Arc<dyn Get> = Arc::new(Https::new(s.net.clone()));
     let outside = ServerOutside::new(s.host.clone(), s.registry.clone());
@@ -445,7 +449,7 @@ pub fn start(s: Start) -> Api {
         settings: std::sync::Arc::clone(&settings) as _,
         capture: TapCapture::new(s.bus),
         chat: Arc::new(Https::new(s.net.clone())),
-        connect: Arc::new(WebSockets::new(s.net)),
+        connect: Arc::clone(&offline) as _,
         outside: std::sync::Arc::clone(&outside) as _,
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
@@ -461,7 +465,7 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host, fetch });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host, fetch, offline });
     outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
@@ -486,6 +490,7 @@ pub struct Assemble {
     pub host: Option<relay_core::Host>,
     /// Where the model list is read from.
     pub fetch: Arc<dyn Get>,
+    pub offline: Arc<Offline>,
 }
 
 pub fn assemble(a: Assemble) -> Api {
@@ -517,7 +522,7 @@ pub fn assemble(a: Assemble) -> Api {
     scheduler.attach(&captions);
     scheduler.run(a.shutdown.clone());
     watch_blocklist(&captions, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), fetch: a.fetch })
+    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), fetch: a.fetch, offline: a.offline })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.
@@ -571,6 +576,7 @@ pub fn routes(api: Api) -> Router {
         .route("/api/admin/config", post(crate::settings_routes::admin_config))
         .route("/api/admin/ai", get(crate::settings_routes::admin_ai))
         .route("/api/admin/ai/models", get(crate::settings_routes::admin_ai_models))
+        .route("/api/admin/ai/offline", post(crate::settings_routes::admin_offline_download))
         .route("/api/admin/schedules", get(crate::schedules_routes::list).post(crate::schedules_routes::create))
         .route("/api/admin/schedules-cue", axum::routing::put(crate::schedules_routes::cue))
         .route("/api/admin/schedules/{sid}",axum::routing::put(crate::schedules_routes::update).delete(crate::schedules_routes::remove))

@@ -509,7 +509,7 @@ async fn admin_alerts_get(State(api): State<Api>, conn: Ext, req: Request) -> Re
     Json(alerts_frame(&api)).into_response()
 }
 
-async fn body_value(req: Request) -> Result<Value, Response> {
+pub(crate) async fn body_value(req: Request) -> Result<Value, Response> {
     let raw = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap_or_default();
     match serde_json::from_slice::<Value>(&raw) {
         Ok(v @ Value::Object(_)) => Ok(v),
