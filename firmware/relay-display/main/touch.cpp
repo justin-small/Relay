@@ -11,7 +11,7 @@
 #include "screen.h"
 #include "sdkconfig.h"
 
-#if defined(RELAY_TOUCH_GSL3680)
+#if defined(RELAY_TOUCH_GSL3680) && !CONFIG_RELAY_QEMU
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_touch_gsl3680.h"
@@ -270,10 +270,13 @@ esp_err_t touch_start(int rotation_deg)
 void touch_inject(int x, int y, bool pressed)
 {
 #if CONFIG_RELAY_QEMU
+    // The suite's finger is on the panel as it hangs on a wall (a quarter turn, 1280 x 800), the frame it reads
+    // the screen in; the controller reports the portrait glass underneath.
+    const int wx = touch_clamp(x, kLcdHeight - 1), wy = touch_clamp(y, kLcdWidth - 1);
     taskENTER_CRITICAL(&s_inject_lock);
     s_inject.pressed = pressed;
-    s_inject.x = x;
-    s_inject.y = y;
+    s_inject.x = panel_physical_x(wx, wy, 90);
+    s_inject.y = panel_physical_y(wx, wy, 90);
     s_inject_fresh = true;
     taskEXIT_CRITICAL(&s_inject_lock);
 #else

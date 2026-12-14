@@ -53,7 +53,7 @@ struct APane {
     uint32_t client_rev = 0;
 };
 
-APane s_p[2];
+APane s_p[kFeedPanes];
 alert_board s_snap;     // copied out of the slot under its lock; the LVGL task's own
 caption_state s_snap_state = caption_state::off;
 
@@ -481,7 +481,7 @@ void tick_stage(uint32_t now)
 
 void alert_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     APane &p = s_p[pane];
@@ -518,7 +518,7 @@ void alert_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void alert_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     APane &p = s_p[pane];

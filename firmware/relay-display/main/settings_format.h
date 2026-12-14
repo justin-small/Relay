@@ -15,6 +15,18 @@
 
 #include "panel_format.h"
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
+// How many panes this board shows (#826): the 10.1" panel lays out four, the CrowPanel one or two. Each pane has a
+// caption slot and a stream of its own.
+#if defined(CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C) || defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+constexpr int kFeedPanes = 4;
+#else
+constexpr int kFeedPanes = 2;
+#endif
+
 // **One NVS blob, read and written whole.** The alternative was one NVS key per setting.
 // That gives each field its own version and needs no layout check, but a save is then
 // several writes, and a power cut between them leaves the Wi-Fi name from one
@@ -93,7 +105,15 @@ constexpr uint8_t kFeedPaging = 11;
 // A signage screen's pictures (#211), on the 10.1" panel: `feed_lang` is the screen's number.
 constexpr uint8_t kFeedSignage = 12;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = kFeedSignage;
+constexpr uint8_t kFeedLast = 16;
+// The stage timer and the message to the stage (#930), on the 10.1" panel.
+constexpr uint8_t kFeedStage = 13;
+// A sound desk's channel wall (#569), on the 10.1" panel: `feed_lang` is "<desk ref>:<page>".
+constexpr uint8_t kFeedWall = 14;
+// The micboard (#569): who is on each mic.
+constexpr uint8_t kFeedMics = 15;
+// Push to talk into a talkback lane (#827); the lane's id in `lang`. The panel opens no stream for it.
+constexpr uint8_t kFeedTalk = 16;
 
 // A signage screen as Relay numbers it: 1 to 999999999, no leading zero.
 inline bool feed_screen_ok(const char *s)

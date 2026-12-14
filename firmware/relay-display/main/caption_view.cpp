@@ -19,6 +19,9 @@
 #include "status_view.h"
 #include "paging_view.h"
 #include "signage_view.h"
+#include "stage_view.h"
+#include "talk_view.h"
+#include "desk_view.h"
 #include "surface_view.h"
 #include "tally_view.h"
 #include "timers_view.h"
@@ -55,7 +58,11 @@ struct Pane {
     bool buttons = false;   // the operator's buttons (`surface_view.cpp`, #223)
     bool tally = false;     // one camera's tally (`tally_view.cpp`, #246)
     bool paging = false;    // parent paging (`paging_view.cpp`, #313)
+    bool talk = false;      // push to talk (`talk_view.cpp`, #827)
+    char talk_lane[kTalkLaneBytes] = {};
     bool signage = false;   // a signage screen's pictures (`signage_view.cpp`, #211)
+    bool stage = false;     // the stage timer (`stage_view.cpp`, #930)
+    uint8_t desk = 0;       // a sound desk view (`desk_view.cpp`, #569): kFeedWall, kFeedMics or 0
     int slot = 0;
     int x = 0;
     int y = 0;
@@ -113,7 +120,9 @@ struct View {
     bool built = false;
     bool split = false;
     int count = 1;
-    Pane pane[2];
+    bool layout = false;
+    feed_cell cells[kFeedPanes] = {};
+    Pane pane[kFeedPanes];
     Menu menu;
     lv_obj_t *root = nullptr;
     lv_timer_t *timer = nullptr;
@@ -348,6 +357,12 @@ void refresh_alert_header(Pane &p)
 }
 
 // A ProPresenter pane's header: its title and the connection. Its body is `lyrics_view.cpp`'s or `timers_view.cpp`'s.
+// The stream when it is one of the sound desk's views, else 0.
+uint8_t desk_kind(uint8_t stream)
+{
+    return stream == kFeedWall || stream == kFeedMics ? stream : 0;
+}
+
 void refresh_pp_header(Pane &p, const char *title)
 {
     if (strcmp(lv_label_get_text(p.title), title) != 0) {
@@ -491,6 +506,22 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, "Signage");
         return;
     }
+    if (p.desk != 0) {
+        p.state = captions_state(p.slot);
+        desk_view_tick(p.slot, now);
+        refresh_pp_header(p, p.desk == kFeedWall ? "Sound desk" : "Micboard");
+        return;
+    }
+    if (p.stage) {
+        p.state = captions_state(p.slot);
+        stage_view_tick(p.slot, now);
+        refresh_pp_header(p, "Stage timer");
+        return;
+    }
+    if (p.talk) {
+        talk_view_tick(p.slot, now);
+        return;
+    }
     if (p.paging) {
         paging_view_tick(p.slot, now);
         // Its connection is not a caption feed's: the pane says itself what is wrong.
@@ -632,11 +663,12 @@ void build_jump(Pane &p)
     lv_obj_add_flag(p.jump, LV_OBJ_FLAG_HIDDEN);
 }
 
-void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
+void build_pane(lv_obj_t *root, Pane &p, int index)
 {
     p = Pane();
     p.slot = index;
-    const feed_pane_rect r = feed_pane_rect_for(split, index, display_width(), display_height());
+    const feed_pane_rect r = s_fv.layout ? feed_cell_rect(s_fv.cells[index], display_width(), display_height())
+                                         : feed_pane_rect_for(s_fv.split, index, display_width(), display_height());
     p.x = r.x;
     p.y = r.y;
     p.w = r.w;
@@ -644,9 +676,8 @@ void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
     p.box = plain_box(root);
     lv_obj_set_pos(p.box, p.x, p.y);
     lv_obj_set_size(p.box, p.w, p.h);
-    // The menu button sits at the top right of the screen, over the header of the pane there: the right one side by
-    // side, the top one stacked.
-    const bool under_menu = !split || index == (r.stacked ? 0 : 1);
+    // The menu button sits at the top right of the screen, over the header of the pane there.
+    const bool under_menu = r.y == 0 && r.x + r.w >= display_width();
     p.service = s_fv.shown[index].pick.stream == kFeedService;
     if (p.service) {
         service_view_build(index, p.box, index, p.w, p.h);
@@ -706,6 +737,28 @@ void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
     p.signage = s_fv.shown[index].pick.stream == kFeedSignage;
     if (p.signage) {
         signage_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.desk = desk_kind(s_fv.shown[index].pick.stream);
+    if (p.desk != 0) {
+        desk_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.stage = s_fv.shown[index].pick.stream == kFeedStage;
+    if (p.stage) {
+        stage_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.talk = s_fv.shown[index].pick.stream == kFeedTalk;
+    if (p.talk) {
+        snprintf(p.talk_lane, sizeof p.talk_lane, "%.32s", s_fv.shown[index].pick.lang);
+        talk_view_build(index, p.box, s_fv.shown[index].pick.lang, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1008,7 +1061,7 @@ void menu_rebuild()
     }
     m.keypad = false;
     m.waiting = false;
-    if (m.pane >= s_fv.split + 1) {
+    if (m.pane >= s_fv.count()) {
         m.pane = 0;
     }
 
@@ -1046,16 +1099,22 @@ void menu_rebuild()
     lv_obj_set_size(mode, lv_pct(100), ui_px(52));
     lv_obj_set_flex_flow(mode, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(mode, ui_px(12), 0);
-    menu_button(mode, "One feed", ui_px(200), ui_px(52), !s_fv.split, on_menu_mode, nullptr);
-    menu_button(mode, "Two feeds", ui_px(200), ui_px(52), s_fv.split, on_menu_mode, reinterpret_cast<void *>(1));
+    // Neither is lit on the operator's layout (#826); tapping one leaves it.
+    menu_button(mode, "One feed", ui_px(200), ui_px(52), s_fv.count() == 1 && !s_fv.layout, on_menu_mode, nullptr);
+    menu_button(mode, "Two feeds", ui_px(200), ui_px(52), s_fv.split && !s_fv.layout, on_menu_mode,
+                reinterpret_cast<void *>(1));
 
-    if (s_fv.split) {
+    if (s_fv.count() > 1) {
         lv_obj_t *tabs = plain_box(m.card);
         lv_obj_set_size(tabs, lv_pct(100), ui_px(44));
         lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_ROW);
         lv_obj_set_style_pad_column(tabs, ui_px(12), 0);
-        menu_button(tabs, "Left", ui_px(140), ui_px(44), m.pane == 0, on_menu_pane, reinterpret_cast<void *>(0));
-        menu_button(tabs, "Right", ui_px(140), ui_px(44), m.pane == 1, on_menu_pane, reinterpret_cast<void *>(1));
+        static const char *const kPaneWords[] = {"Pane 1", "Pane 2", "Pane 3", "Pane 4"};
+        for (int i = 0; i < s_fv.count() && i < 4; ++i) {
+            const char *word = s_fv.layout ? kPaneWords[i] : i == 0 ? "Left" : "Right";
+            menu_button(tabs, word, ui_px(130), ui_px(44), m.pane == i, on_menu_pane,
+                        reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        }
     }
 
     lv_obj_t *list = plain_box(m.card);
@@ -1188,9 +1247,14 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedButtons) != s_v.pane[i].buttons ||
                        (s_fv.shown[i].pick.stream == kFeedTally) != s_v.pane[i].tally ||
                        (s_fv.shown[i].pick.stream == kFeedPaging) != s_v.pane[i].paging ||
-                       (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage;
+            (s_fv.shown[i].pick.stream == kFeedTalk) != s_v.pane[i].talk ||
+            (s_v.pane[i].talk && strcmp(s_fv.shown[i].pick.lang, s_v.pane[i].talk_lane) != 0) ||
+                       (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage ||
+                       (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage ||
+                       desk_kind(s_fv.shown[i].pick.stream) != s_v.pane[i].desk;
     }
-    if (s_fv.split != s_v.split || kind_changed) {
+    if (s_fv.split != s_v.split || s_fv.layout != s_v.layout || s_fv.count() != s_v.count || kind_changed ||
+        (s_fv.layout && memcmp(s_fv.cells, s_v.cells, s_v.count * sizeof(feed_cell)) != 0)) {
         if (!s_v.rebuild_requested) {
             s_v.rebuild_requested = true;
             screen_show_captions();
@@ -1247,13 +1311,32 @@ void caption_view_build(lv_obj_t *root)
     s_v.feeds_rev = s_fv.revision;
     s_v.root = root;
     s_v.split = s_fv.split;
-    s_v.count = s_v.split ? 2 : 1;
+    s_v.layout = s_fv.layout;
+    memcpy(s_v.cells, s_fv.cells, sizeof s_v.cells);
+    s_v.count = s_fv.count();
     s_v.rebuild_requested = false;
 
     for (int i = 0; i < s_v.count; ++i) {
-        build_pane(root, s_v.pane[i], i, s_v.split);
+        build_pane(root, s_v.pane[i], i);
     }
-    if (s_v.split) {
+    // A layout's rules: one along the left and the top of each pane that has a neighbour there, or a gap.
+    for (int i = 0; s_v.layout && i < s_v.count; ++i) {
+        const feed_pane_rect r = feed_cell_rect(s_v.cells[i], display_width(), display_height());
+        auto line = [root](int x, int y, int w, int h) {
+            lv_obj_t *rule = plain_box(root);
+            lv_obj_set_pos(rule, x, y);
+            lv_obj_set_size(rule, w, h);
+            lv_obj_set_style_bg_color(rule, hex(0x3A3A3A), 0);
+            lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+        };
+        if (r.x > 0) {
+            line(r.x - kFeedPaneDividerPx, r.y, kFeedPaneDividerPx, r.h);
+        }
+        if (r.y > 0) {
+            line(r.x, r.y - kFeedPaneDividerPx, r.w, kFeedPaneDividerPx);
+        }
+    }
+    if (s_v.split && !s_v.layout) {
         // A rule between the two panes.
         const feed_pane_rect first = feed_pane_rect_for(true, 0, display_width(), display_height());
         lv_obj_t *rule = plain_box(root);
@@ -1294,7 +1377,10 @@ void caption_view_teardown()
     surface_view_teardown();
     tally_view_teardown();
     paging_view_teardown();
+    talk_view_teardown();
     signage_view_teardown();
+    stage_view_teardown();
+    desk_view_teardown();
     if (s_v.timer != nullptr) {
         lv_timer_delete(s_v.timer);
         s_v.timer = nullptr;
@@ -1316,11 +1402,15 @@ void caption_view_report()
     } else {
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
-            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging ||
-                p.signage) {
+            if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging || p.talk ||
+                p.signage || p.stage || p.desk != 0) {
                 continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
-            ESP_LOGI(TAG, "%s: %s, %d lines, %d px below, jump button %s", i == 0 ? "view" : "view: split, pane 2",
+            char who[24] = "view";
+            if (i > 0) {
+                snprintf(who, sizeof who, "view: split, pane %d", i + 1);
+            }
+            ESP_LOGI(TAG, "%s: %s, %d lines, %d px below, jump button %s", who,
                      p.follow.following() ? "following live" : "paused", p.shown_count, px_below(p),
                      lv_obj_has_flag(p.jump, LV_OBJ_FLAG_HIDDEN) ? "hidden" : "shown");
         }
@@ -1333,9 +1423,16 @@ void caption_view_report()
         surface_view_report();
         tally_view_report();
         paging_view_report();
+    talk_view_report();
         signage_view_report();
+        stage_view_report();
+        desk_view_report();
+        for (int i = 0; s_v.layout && i < s_v.count; ++i) {
+            const Pane &p = s_v.pane[i];
+            ESP_LOGI(TAG, "view: layout: pane %d at %d,%d %dx%d", i + 1, p.x, p.y, p.w, p.h);
+        }
         ESP_LOGI(TAG, "view: menu %s, %s", s_v.menu.open ? "open" : "closed",
-                 s_v.split ? "two feeds" : "one feed");
+                 s_v.layout ? "a layout" : s_v.split ? "two feeds" : "one feed");
     }
     screen_unlock();
 }

@@ -7,7 +7,7 @@ header, so the tests' tap positions follow the scale. The numbers passed in are 
 import re
 from pathlib import Path
 
-_header = (Path(__file__).resolve().parent.parent / "main" / "ui_scale.h").read_text()
+_header = (Path(__file__).resolve().parent.parent / "main" / "boards" / "jc8012p4a1c.h").read_text()
 SCALE_PCT = int(re.search(r"#define RELAY_UI_SCALE_PCT (\d+)", _header).group(1))
 
 
@@ -15,8 +15,8 @@ def ui_px(at_100: int) -> int:
     return (at_100 * SCALE_PCT + 50) // 100
 
 
-# The 800 x 480 panel.
-WIDTH, HEIGHT = 800, 480
+# The JC8012P4A1C as it hangs on a wall.
+WIDTH, HEIGHT = 1280, 800
 
 HEADER_H = ui_px(56)
 

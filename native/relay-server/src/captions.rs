@@ -276,13 +276,29 @@ const PANEL_CAMERAS_MAX: usize = 12;
 const PANEL_SCREENS_MAX: usize = 8;
 
 /// What else a panel's menu may pick: modules' button pages (#380), the cameras with a tally (#246), a private pane (#313) and signage
-/// screens (#211).
+/// screens (#211) and the stage timer (#930).
 fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
     use relay_core::caps;
     if let Some(screens) = host.using::<caps::PanelScreens>(caps::PANEL_SCREENS) {
         let screens: Vec<Value> = (screens.0)().into_iter().take(PANEL_SCREENS_MAX).map(|(id, name)| json!({"screen": id, "name": name})).collect();
         if !screens.is_empty() {
             out.insert("signage".to_owned(), Value::Array(screens));
+        }
+    }
+    if host.using::<caps::PanelStage>(caps::PANEL_STAGE).is_some() {
+        out.insert("stage".to_owned(), Value::Bool(true));
+    }
+    if let Some(desks) = host.using::<caps::PanelDesks>(caps::PANEL_DESKS) {
+        let listed = (desks.0)()["desks"].clone();
+        if listed.as_array().is_some_and(|d| !d.is_empty()) {
+            out.insert("desks".to_owned(), listed);
+        }
+    }
+    let talkers = host.using::<caps::PanelsCap>(caps::PANELS).is_some_and(|p| p.0.any_talker());
+    if let Some(talk) = host.using::<caps::PanelTalk>(caps::PANEL_TALK).filter(|_| talkers) {
+        let lanes = (talk.0)();
+        if lanes.as_array().is_some_and(|l| !l.is_empty()) {
+            out.insert("talk".to_owned(), lanes);
         }
     }
     let pages: Vec<Value> = host
@@ -469,6 +485,11 @@ pub fn start(s: Start) -> Api {
     outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
+        let desks = host.clone();
+        api.streams.status.set_desk(Box::new(move || {
+            let offered = desks.using::<relay_core::caps::PanelDesks>(relay_core::caps::PANEL_DESKS)?;
+            Some((offered.0)()["status"].clone()).filter(|s| !s.is_null())
+        }));
         host.provide("core", relay_core::caps::HUB, Arc::new(relay_core::caps::HubCap(hub)));
         host.provide("core", relay_core::caps::STREAMS, Arc::new(relay_core::caps::StreamsCap(Arc::new(crate::modcaps::StreamBoardForModules(Arc::clone(&api.streams.status))))));
     }

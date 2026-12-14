@@ -11,7 +11,8 @@ CONFIG_IDF_TARGET="esp32p4"
 # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
 CONFIG_ESP32P4_REV_MIN_300=y
 
-# The flash: 16 MB (W25Q128), quad I/O. `partitions.csv` is the same layout on both boards.
+# The flash: 16 MB (W25Q128), quad I/O, with application slots larger than the CrowPanel's.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.jc8012p4a1c.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 

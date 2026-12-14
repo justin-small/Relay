@@ -9,17 +9,16 @@ into a failure. CI passes it.
 
 ## What a green run here proves, and what it does not
 
-The emulator runs the panel's real image: the boot, the stored configuration read from NVS, the
-settings decode, the panel ID made on first boot, the panel driver calling the virtual RGB panel,
-the strips, the software turn of the picture, and the Wi-Fi decision.
+**The image is the JC8012P4A1C's screen on an ESP32-S3** (qemu has no ESP32-P4): 1280 x 800, its UI
+scale and its quarter turn. The emulator runs the shared firmware: the boot, the stored configuration
+read from NVS, the settings decode, the panel ID made on first boot, the strips, the software turn of
+the picture, and the Wi-Fi decision.
 
 It does not reach what `qemu-system-xtensa` has no model of, and each is a bench item in README.md:
 
-* **the real RGB interface's timing.** The virtual panel takes a copy of each strip. It has no pixel
-  clock, so the 16 MHz choice, the porches and the sync polarity are not exercised. The picture a test
-  reads back is the framebuffer's, not the glass's.
-* **the backlight.** The STC8 on the I2C bus is not modelled, so the backlight calls do nothing here
-  and the test can see only the log line.
+* **the P4 and its board drivers**: the DSI panel, the GSL3680, the backlight, the C6 radio over SDIO,
+  and the JPEG decoder (so the signage pictures are not drawn here). The picture a test reads back is a
+  frame buffer, not the glass.
 * **Wi-Fi.** `esp_wifi_start` never returns under this emulator, so the radio is not started. The
   decision is logged, and the log says the radio was skipped. No association, DHCP, access point or
   setup page is tested.
@@ -27,13 +26,12 @@ It does not reach what `qemu-system-xtensa` has no model of, and each is a bench
   reports.
 * **the radio under the caption stream.** `test_captions.py` runs the caption client over the emulator's wired
   link to a fake Relay on the host; Wi-Fi drops and an hour of real traffic are a bench item.
-* **the touch panel.** There is no GT911 in the emulator, so touches are injected from the console (`touch <x> <y>`, `touch up`) in the controller's own coordinates. The rotation and LVGL's pointer are tested (`test_touch.py`); the chip, its address and its I2C traffic are bench items.
+* **the touch panel.** There is no touch controller in the emulator, so touches are injected from the console (`touch <x> <y>`, `touch up`) on the 1280 x 800 frame. The rotation and LVGL's pointer are tested (`test_touch.py`); the chip, its address and its I2C traffic are bench items.
 
 ## The framebuffer
 
-`screendump` over QMP writes the console the virtual panel draws to, as a PPM. It is read headlessly.
-A colour is compared after truncating its 8-bit channels back to RGB565, so it does not depend on how
-the emulator expands a 5-bit channel to 8 bits.
+`memsave` over QMP writes the firmware's frame buffer, whose address the boot logs, as raw RGB565.
+A colour is compared after truncating its 8-bit channels back to RGB565.
 
 Adapted from the VXP compact display's `tests/firmware_compact/conftest.py`.
 """
@@ -42,6 +40,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+from array import array
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,17 +56,19 @@ from staleness import stale_reason
 PROJECT = Path(__file__).resolve().parents[1]
 IMAGE_NAME = "relay-display.bin"
 
-# The module's flash: 16 MB (`sdkconfig.defaults`, `partitions.csv`). The emulated flash has to be the
+# The module's flash: 16 MB (`sdkconfig.defaults`, the partition table). The emulated flash has to be the
 # same size or the partition table is not the one that ships.
 FLASH_BYTES = 16 * 1024 * 1024
-# `nvs` in `partitions.csv`: above the two application slots, so a merged image cannot erase it, and
+# `nvs` in `partitions.jc8012p4a1c.csv`: above the two application slots, so a merged image cannot erase it, and
 # the harness writes the seed there behind the merged file.
-NVS_OFFSET = 0x3D0000
+NVS_OFFSET = 0xC10000
 NVS_BYTES = 0x8000
 
-# The panel's size, as `main/config.h` gives it.
-WIDTH = 800
-HEIGHT = 480
+# The JC8012P4A1C's picture as it hangs on a wall, and its portrait glass (`main/boards/jc8012p4a1c.h`).
+WIDTH = 1280
+HEIGHT = 800
+GLASS_WIDTH = 800
+GLASS_HEIGHT = 1280
 
 # What a wait costs when the caller does not say. The boot is a few seconds on a laptop and the timeout
 # is generous for the same reason `qemu.py` gives its own.
@@ -78,7 +80,7 @@ IMAGE_SOURCES = (
     "main",
     "components",
     "CMakeLists.txt",
-    "partitions.csv",
+    "partitions.jc8012p4a1c.csv",
     "sdkconfig.defaults",
     "sdkconfig.qemu",
     "build.sh",
@@ -165,18 +167,9 @@ def _requires_qemu(request: pytest.FixtureRequest) -> None:
     pytest.skip(reason, allow_module_level=True)
 
 
-# **The panel's refresh comes from the display backend, so the emulator runs with one.** The virtual
-# RGB panel finishes an update only when the console refreshes: its `draw_bitmap` busy-waits on the
-# update's enable bit, and the device clears that bit from the refresh. With `-display none` nothing
-# refreshes, and the first strip hangs the boot. `-display sdl` with SDL's `dummy` video driver is a
-# real refresh and no window.
-DISPLAY_BACKEND = "sdl"
-
-
 def new_board(workdir: Path, flash: Path) -> Board:
-    """A board for this suite: the image, its flash, and the display backend above."""
-    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-    return Board(merged_image(), workdir=workdir, flash=flash, display=DISPLAY_BACKEND)
+    """A board for this suite: the image and its flash."""
+    return Board(merged_image(), workdir=workdir, flash=flash)
 
 
 def merged_image() -> Path:
@@ -199,7 +192,7 @@ def flash_with_seed(flash: Path, seed: str | None) -> None:
     flash.write_bytes(bytes(blob))
 
 
-BOOT_LINE = r"boot: relay-display 0\.1\.0, CrowPanel Advance 7\.0 DIS02170A"
+BOOT_LINE = r"boot: relay-display 0\.1\.0, Guition JC8012P4A1C"
 
 
 def wait_ready(machine: Board, *, timeout: float = BOOT_TIMEOUT) -> None:
@@ -257,56 +250,40 @@ def pack565(r: int, g: int, b: int) -> int:
 
 @dataclass(frozen=True)
 class Screen:
-    """One frame the emulator's console holds, as the panel's pixels."""
+    """One frame of the emulator's glass, in the frame it was asked for in."""
 
     width: int
     height: int
-    data: bytes  # RGB888, row by row, as a PPM carries it
-
-    @classmethod
-    def read(cls, path: Path) -> Screen:
-        """A binary PPM (P6) as QEMU's `screendump` writes it."""
-        raw = path.read_bytes()
-        # Four whitespace-separated header fields, then one whitespace byte, then pixels.
-        fields = []
-        i = 0
-        while len(fields) < 4:
-            while raw[i : i + 1].isspace():
-                i += 1
-            start = i
-            while not raw[i : i + 1].isspace():
-                i += 1
-            fields.append(raw[start:i])
-        i += 1
-        magic, width, height, maxval = fields
-        assert magic == b"P6" and maxval == b"255", f"unexpected PPM header {fields!r}"
-        screen = cls(int(width), int(height), raw[i:])
-        assert len(screen.data) == screen.width * screen.height * 3, "PPM is short"
-        return screen
-
-    def rgb(self, x: int, y: int) -> tuple[int, int, int]:
-        offset = (y * self.width + x) * 3
-        return (self.data[offset], self.data[offset + 1], self.data[offset + 2])
+    glass: array  # RGB565, GLASS_WIDTH a row: the portrait panel as the firmware wrote it
+    turned: bool  # read as the panel hangs on a wall (a quarter turn), not as the glass is scanned
 
     def rgb565(self, x: int, y: int) -> int:
-        return pack565(*self.rgb(x, y))
+        assert 0 <= x < self.width and 0 <= y < self.height, (x, y)
+        if self.turned:  # `panel_physical_x` and `_y` at 90
+            x, y = GLASS_WIDTH - 1 - y, x
+        return self.glass[y * GLASS_WIDTH + x]
+
+    def rgb(self, x: int, y: int) -> tuple[int, int, int]:
+        value = self.rgb565(x, y)
+        r, g, b = value >> 11, (value >> 5) & 0x3F, value & 0x1F
+        return (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
 
 
-def capture(machine: Board, name: str) -> Screen:
-    """The emulator's console as a PPM, read back (`screendump` is synchronous in QEMU).
+def capture(machine: Board, name: str, *, glass: bool = False) -> Screen:
+    """The emulated glass, read out of the emulator's memory (`memsave` is synchronous in QEMU).
 
-    The panel is the top 800 x 480 of the console. **The console is 800 x 600, not 800 x 480:** the
-    virtual panel's own frame buffer is sized for 800 x 600, and the panel's window is the top 480
-    rows of it. So the panel is read from the top, and the rows below it are not part of the picture.
+    By default it is read as the panel hangs on a wall, 1280 x 800; `glass=True` reads the portrait
+    800 x 1280 the firmware writes, for what it draws without a turn (the bench picture).
     """
-    assert machine.qmp is not None
-    out = machine.workdir / f"{name}.ppm"
-    machine.qmp.command("screendump", filename=str(out))
-    if not out.exists():
-        raise AssertionError(f"QEMU did not write {out}; the console has no surface")
-    screen = Screen.read(out)
-    assert screen.width == WIDTH and screen.height >= HEIGHT, (
-        f"the console is {screen.width}x{screen.height}; the panel is {WIDTH}x{HEIGHT} "
-        "in its top-left corner"
+    assert machine.qmp is not None and machine.uart is not None
+    found = re.findall(r"panel: emulated glass 800x1280 RGB565 at (0x[0-9a-f]+)", machine.uart.text)
+    assert found, "the boot never said where its glass is"
+    out = machine.workdir / f"{name}.565"
+    machine.qmp.command(
+        "memsave", val=int(found[-1], 16), size=GLASS_WIDTH * GLASS_HEIGHT * 2, filename=str(out)
     )
-    return screen
+    pixels = array("H", out.read_bytes())
+    assert len(pixels) == GLASS_WIDTH * GLASS_HEIGHT, "the glass is short"
+    if glass:
+        return Screen(GLASS_WIDTH, GLASS_HEIGHT, pixels, False)
+    return Screen(WIDTH, HEIGHT, pixels, True)

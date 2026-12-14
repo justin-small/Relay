@@ -1,0 +1,12 @@
+/* The confidence screen: read from across a room, so the digits fill the width. */
+body.stage { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font); }
+body.stage main { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); text-align: center; }
+.stage-label { font-size: 5vw; color: var(--muted); }
+.stage-clock { font-size: 28vw; line-height: 1; font-variant-numeric: tabular-nums; }
+.stage-clock[data-tone="warn"] { color: var(--warn); }
+.stage-clock[data-tone="alert"], .stage-clock[data-tone="over"] { color: var(--err); }
+.stage-clock[data-tone="over"] { animation: stage-over 1s steps(2, start) infinite; }
+.stage-message { font-size: 7vw; padding: var(--sp-4); border: var(--sp-1) solid var(--warn); border-radius: var(--r); }
+.stage-link { font-size: var(--fs-lg); color: var(--muted); }
+@keyframes stage-over { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { .stage-clock[data-tone="over"] { animation: none; } }

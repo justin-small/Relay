@@ -6647,6 +6647,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "flate2",
+ "futures-core",
  "http-body-util",
  "relay-core",
  "serde_json",
@@ -7040,6 +7041,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-stage_timer"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-core",
+ "http-body-util",
+ "relay-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "relay-module-talkback"
 version = "0.1.0"
 dependencies = [
@@ -7186,6 +7200,7 @@ dependencies = [
  "relay-module-signage_web",
  "relay-module-signalmap",
  "relay-module-song_key",
+ "relay-module-stage_timer",
  "relay-module-talkback",
  "relay-module-tally_arbiter",
  "relay-module-unifi",

@@ -20,9 +20,11 @@
 
 #include "caption_format.h"
 #include "caption_view_format.h"
+#include "desk_format.h"
 #include "pp_format.h"
 #include "service_format.h"
 #include "settings_format.h"
+#include "talk_format.h"
 
 constexpr size_t kFeedLangBytes = sizeof(relay_settings_t::feed_lang);
 constexpr int kFeedOptionsMax = 24;
@@ -47,12 +49,14 @@ inline feed_pick feed_pick_make(uint8_t stream, const char *lang)
     }
     p.stream = stream;
     if ((stream == kFeedTranslation || stream == kFeedService || (stream == kFeedButtons && feed_page_ok(lang)) ||
-         (stream == kFeedTally && feed_camera_ok(lang)) || (stream == kFeedSignage && feed_screen_ok(lang))) &&
+         (stream == kFeedTally && feed_camera_ok(lang)) || (stream == kFeedSignage && feed_screen_ok(lang)) ||
+         (stream == kFeedWall && desk_wall_pick_ok(lang)) ||
+         (stream == kFeedTalk && talk_lane_ok(lang) && strlen(lang) < sizeof p.lang)) &&
         lang != nullptr) {
         settings_set_text(p.lang, sizeof p.lang, lang);
     }
-    // A tally with no camera, or signage with no screen, is no feed: there is nothing to ask Relay for.
-    if ((stream == kFeedTally || stream == kFeedSignage) && p.lang[0] == '\0') {
+    // A tally with no camera, signage with no screen or a wall with no desk is no feed: there is nothing to ask Relay for.
+    if ((stream == kFeedTally || stream == kFeedSignage || stream == kFeedWall || stream == kFeedTalk) && p.lang[0] == '\0') {
         p.stream = kFeedNone;
     }
     return p;
@@ -269,6 +273,85 @@ inline void feed_options_add_clock(feed_options *out, bool offered)
         feed_option &t = out->items[out->count++];
         t.pick = feed_pick_make(kFeedClock, "");
         settings_set_text(t.label, sizeof t.label, "Clock");
+    }
+}
+
+// The stage timer (#930), offered while Relay's `targets` says `"stage": true`: the module is on.
+inline bool stage_offered_parse(const char *json, size_t len)
+{
+    const char *e = json + len;
+    bool b = false;
+    const char *v = caption_json::get(json, e, "stage");
+    return v != nullptr && caption_json::read_bool(v, e, &b) && b;
+}
+
+inline void feed_options_add_stage(feed_options *out, bool offered)
+{
+    if (offered && out->count < kFeedOptionsMax) {
+        feed_option &t = out->items[out->count++];
+        t.pick = feed_pick_make(kFeedStage, "");
+        settings_set_text(t.label, sizeof t.label, "Stage timer");
+    }
+}
+
+// The sound desk views (#569): the micboard, then each desk's channel wall, a page of sixteen strips at a time.
+inline void feed_options_add_desks(feed_options *out, const desk_offers &offers)
+{
+    if (offers.count > 0 && out->count < kFeedOptionsMax) {
+        feed_option &t = out->items[out->count++];
+        t.pick = feed_pick_make(kFeedMics, "");
+        settings_set_text(t.label, sizeof t.label, "Micboard");
+    }
+    for (int i = 0; i < offers.count; ++i) {
+        const auto &d = offers.desks[i];
+        for (int page = 1; page <= d.pages && out->count < kFeedOptionsMax; ++page) {
+            char pick[kDeskRefLen + 4] = {};
+            char label[kFeedLabelBytes] = {};
+            snprintf(pick, sizeof pick, "%.16s:%d", d.ref, page > kDeskPagesMax ? kDeskPagesMax : page);
+            snprintf(label, sizeof label, "%.20s wall %d", d.name, page > kDeskPagesMax ? kDeskPagesMax : page);
+            feed_option &t = out->items[out->count++];
+            t.pick = feed_pick_make(kFeedWall, pick);
+            settings_set_text(t.label, sizeof t.label, label);
+        }
+    }
+}
+
+// Push to talk (#827): `"talk":[{"lane":"<id>","name":".."}]`, one choice a lane.
+inline void feed_options_add_talk(feed_options *out, const char *json, size_t len)
+{
+    const char *e = json + len;
+    caption_json::array_iter it;
+    const char *arr = caption_json::get(json, e, "talk");
+    if (arr == nullptr || !caption_json::array_begin(arr, e, &it)) {
+        return;
+    }
+    for (int i = 0; i < kTalkLanesMax && out->count < kFeedOptionsMax; ++i) {
+        const char *item = caption_json::array_next(&it);
+        if (item == nullptr) {
+            break;
+        }
+        char lane[kTalkLaneBytes + 1] = {};
+        char name[96] = {};
+        size_t n = 0;
+        const char *v = caption_json::get(item, e, "lane");
+        if (v == nullptr || !caption_json::read_string(v, e, lane, sizeof lane, &n)) {
+            continue;
+        }
+        const feed_pick pick = feed_pick_make(kFeedTalk, lane);
+        if (pick.stream != kFeedTalk) {
+            continue;
+        }
+        v = caption_json::get(item, e, "name");
+        if (v != nullptr) {
+            caption_json::read_string(v, e, name, sizeof name, &n);
+        }
+        char folded[kFeedLabelBytes] = {};
+        caption_fold(name, strnlen(name, sizeof name), folded, sizeof folded);
+        char label[kFeedLabelBytes + 8] = {};
+        snprintf(label, sizeof label, "Talk: %.24s", folded);
+        feed_option &t = out->items[out->count++];
+        t.pick = pick;
+        settings_set_text(t.label, sizeof t.label, label);
     }
 }
 
@@ -489,7 +572,7 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
     if (want.stream == kFeedService || want.stream == kFeedAlert || want.stream == kFeedLyrics ||
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
         want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging ||
-        want.stream == kFeedSignage) {
+        want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics || want.stream == kFeedTalk) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.
@@ -565,6 +648,77 @@ struct feed_pane_rect {
     int h;
     bool stacked;  // two panes one above the other (an upright panel), not side by side
 };
+
+// ---------------------------------------------------------------------------
+// A layout the operator drew (#826)
+// ---------------------------------------------------------------------------
+
+// Panes placed on a 12 x 8 grid of a landscape picture. An upright picture (90 or 270) reads the same grid with
+// across and down exchanged, so panes side by side come out one above the other, as two feeds do. A pane is at least
+// a third of the width and half of the height: smaller than that no view is readable.
+constexpr int kLayoutCols = 12;
+constexpr int kLayoutRows = 8;
+constexpr int kLayoutMinW = 4;
+constexpr int kLayoutMinH = 4;
+
+struct feed_cell {
+    uint8_t x;
+    uint8_t y;
+    uint8_t w;
+    uint8_t h;
+};
+
+// What NVS keeps of a layout: the cells and each pane's pick. `count` 0 is no layout.
+struct feed_layout_blob {
+    uint8_t count;
+    uint8_t reserved[3];
+    struct {
+        feed_cell cell;
+        uint8_t stream;
+        char lang[kFeedLangBytes];
+    } pane[kFeedPanes];
+};
+
+inline bool feed_cells_ok(const feed_cell *cells, int count)
+{
+    if (count < 1 || count > kFeedPanes) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        const feed_cell &a = cells[i];
+        if (a.w < kLayoutMinW || a.h < kLayoutMinH || a.x + a.w > kLayoutCols || a.y + a.h > kLayoutRows) {
+            return false;
+        }
+        for (int j = 0; j < i; ++j) {
+            const feed_cell &b = cells[j];
+            if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// A cell's place on the picture, with half a divider taken off each side that faces another cell.
+inline feed_pane_rect feed_cell_rect(const feed_cell &c, int panel_w, int panel_h)
+{
+    const bool upright = panel_h > panel_w;
+    const int cols = upright ? kLayoutRows : kLayoutCols;
+    const int rows = upright ? kLayoutCols : kLayoutRows;
+    const int cx = upright ? c.y : c.x;
+    const int cy = upright ? c.x : c.y;
+    const int cw = upright ? c.h : c.w;
+    const int ch = upright ? c.w : c.h;
+    int x0 = cx * panel_w / cols;
+    int x1 = (cx + cw) * panel_w / cols;
+    int y0 = cy * panel_h / rows;
+    int y1 = (cy + ch) * panel_h / rows;
+    x0 += x0 > 0 ? kFeedPaneDividerPx / 2 : 0;
+    y0 += y0 > 0 ? kFeedPaneDividerPx / 2 : 0;
+    x1 -= x1 < panel_w ? kFeedPaneDividerPx / 2 : 0;
+    y1 -= y1 < panel_h ? kFeedPaneDividerPx / 2 : 0;
+    return {x0, y0, x1 - x0, y1 - y0, upright};
+}
 
 // Where pane `index` sits on a `panel_w` x `panel_h` picture: all of it for one feed. Two feeds are two halves with a
 // divider between them, side by side on a landscape picture and one above the other on an upright one (90 or 270,

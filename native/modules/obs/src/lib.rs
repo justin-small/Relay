@@ -12,6 +12,7 @@ pub const KEY: &str = "obs";
 
 mod commands;
 pub mod machine;
+mod panel;
 pub mod proto;
 pub mod routes;
 pub mod service;
@@ -21,7 +22,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{ScreenPage, SCREEN_PAGE_PREFIX, TagAction, TagActionFn, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
+use relay_core::caps::{ScreenPage, PANEL_PAGES, SCREEN_PAGE_PREFIX, TagAction, TagActionFn, STREAM_STARTED, STREAM_STOPPED, TAG_ACTION};
 use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
@@ -191,6 +192,8 @@ impl Module for Obs {
                 }))),
             );
             offer_automation(&host, &c.service);
+            // Each computer's scenes as a page on the touch panels.
+            host.provide(MANIFEST.id, &format!("{PANEL_PAGES}obs"), Arc::new(panel::pages(&c.service)));
             // The computers it controls, for the network map, and their scenes as video channels (`gear.obs`).
             let service = Arc::clone(&c.service);
             host.provide(

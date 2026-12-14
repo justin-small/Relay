@@ -37,8 +37,11 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 REPO = PROJECT.parents[1]
 DISTRO = "Ubuntu-24.04"
-WSL_ROOT = "/root/relay-fw/repo"
+# Two checkouts building at once need a directory each: each sync deletes what it did not send.
+WSL_ROOT = os.environ.get("RELAY_WIN_DIR", "/root/relay-fw").rstrip("/") + "/repo"
 WSL_PROJECT = f"{WSL_ROOT}/firmware/relay-display"
+# Set when something else on the PC is being timed: the builds and emulators then take only the CPU it leaves.
+LOW_PRIORITY = bool(os.environ.get("RELAY_WIN_LOW_PRIORITY"))
 # Where flashing reads the image on the Windows side, and where esptool's virtualenv lives.
 WIN_BASE = r"%USERPROFILE%\relay-fw"
 ESPTOOL = "esptool==5.1.0"
@@ -130,7 +133,7 @@ def in_container(host: str, command: str, extra: str = "") -> int:
     return wsl(host, f"""set -e
 cd {WSL_ROOT}
 docker image inspect {image} >/dev/null 2>&1 || docker pull -q {image}
-docker run --rm -v {WSL_ROOT}:/p -w /p/firmware/relay-display {image} bash -c {shlex.quote('. $IDF_PATH/export.sh >/dev/null && ' + command)}
+docker run --rm {"--cpu-shares 64" if LOW_PRIORITY else ""} -v {WSL_ROOT}:/p -w /p/firmware/relay-display {image} bash -c {shlex.quote('. $IDF_PATH/export.sh >/dev/null && ' + command)}
 {extra}""")
 
 
@@ -141,7 +144,8 @@ def cmd_build(host: str, args: list[str]) -> int:
     command = f"./build.sh {shlex.join(args)}"
     idf = NATIVE_IDF.get(board_of(args))
     if idf:
-        code = wsl(host, f"cd {WSL_PROJECT} && . {idf}/export.sh >/dev/null && {command}")
+        nice = "renice -n 19 $$ >/dev/null && " if LOW_PRIORITY else ""
+        code = wsl(host, f"{nice}cd {WSL_PROJECT} && . {idf}/export.sh >/dev/null && {command}")
     else:
         code = in_container(host, command)
     if code == 0:

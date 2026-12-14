@@ -42,9 +42,9 @@ struct SPane {
     char shown[128] = {};   // the path of the picture that is up
 };
 
-SPane s_p[2];
-signage_state s_snap[2];
-caption_state s_snap_state[2] = {};
+SPane s_p[kFeedPanes];
+signage_state s_snap[kFeedPanes];
+caption_state s_snap_state[kFeedPanes] = {};
 
 void copy_state(const signage_state *signage, caption_state state, void *ctx)
 {
@@ -79,7 +79,7 @@ struct Picture {
     lv_image_dsc_t dsc = {};
 };
 
-Picture s_pic[2][2];
+Picture s_pic[kFeedPanes][2];
 SemaphoreHandle_t s_lock = nullptr;
 TaskHandle_t s_task = nullptr;
 
@@ -238,7 +238,7 @@ void say(SPane &p, const char *words)
 
 void signage_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     SPane &p = s_p[pane];
@@ -271,7 +271,7 @@ void signage_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void signage_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     SPane &p = s_p[pane];
@@ -337,7 +337,7 @@ void signage_view_teardown()
 
 void signage_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d signage, %s", i + 1, s_p[i].shown[0] != '\0' ? s_p[i].shown : "no picture");
         }

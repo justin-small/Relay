@@ -230,6 +230,14 @@ pub trait PanelDirectory: Send + Sync + 'static {
     fn timers(&self, _id: &str) -> Option<Value> {
         None
     }
+    /// The key the panel must send with its voice (#827), or `None` while the operator has not let it talk.
+    fn talk_key(&self, _id: &str) -> Option<String> {
+        None
+    }
+    /// Whether the operator has let any panel talk: talkback's lanes are offered to panels only then.
+    fn any_talker(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------- panel buttons (#223)
@@ -268,6 +276,25 @@ pub fn page_ref(owner: &str, id: &str) -> String {
 pub const PANEL_PAGING: &str = "panel.paging";
 
 pub struct PanelPaging(pub Box<dyn Fn() -> bool + Send + Sync>);
+
+// ------------------------------------------------------------------------------------------------- the stage timer on a panel (#930)
+/// `Arc<PanelStage>` provided as `panel.stage` by the module serving `/stream?stream=stage`, while it runs: the panels' menu offers it.
+pub const PANEL_STAGE: &str = "panel.stage";
+
+pub struct PanelStage;
+
+// ------------------------------------------------------------------------------------------------- sound desks on a panel (#569)
+/// `Arc<PanelDesks>` provided as `panel.desks` by the module serving `/stream?stream=desk`, while it runs:
+/// `{"desks": [{"ref", "name", "pages"}], "status": null | {"scene", "mics": [{"name", "muted": bool | null}]}}`.
+pub const PANEL_DESKS: &str = "panel.desks";
+
+pub struct PanelDesks(pub Box<dyn Fn() -> serde_json::Value + Send + Sync>);
+
+// ----------------------------------------------------------------------------------------------- push-to-talk from a panel (#827)
+/// `Arc<PanelTalk>` provided as `panel.talk` by the module a panel may talk into, while it runs: `[{"lane": "<id>", "name": ".."}]`.
+pub const PANEL_TALK: &str = "panel.talk";
+
+pub struct PanelTalk(pub Box<dyn Fn() -> serde_json::Value + Send + Sync>);
 
 /// `Arc<PanelCert>`: the operator port as a panel reaches it, and the certificate it serves (SHA-256, as the banner shows it).
 pub const PANEL_CERT: &str = "core.panel_cert";
@@ -662,6 +689,9 @@ pub trait StreamBoard: Send + Sync + 'static {
     /// Replace `source`'s entry. A refusal (an id that is not a module id, a health nobody knows) is a fixed sentence.
     fn publish(&self, source: &str, entry: StreamEntry) -> Result<(), &'static str>;
     fn clear(&self, source: &str);
+    /// `source` has been recording since `since` (epoch seconds), or is not (`None`). A recording is not a livestream: it does
+    /// not count towards on air, and it is shown beside it.
+    fn recording(&self, _source: &str, _since: Option<f64>) {}
     /// Any source says the stream is on air (`any(e.on_air for e in streams.entries())`). A board that cannot be read says no.
     fn on_air(&self) -> bool {
         false
@@ -1083,7 +1113,20 @@ pub trait Transcription: Send + Sync + 'static {
     fn plan(&self, backend: &str, language: &str) -> Result<Value, SessionRefused>;
     /// Open the lane, connect a session and start it, or say why not. A session opens its own tap on the lane, so the captions' capture is untouched.
     fn open(&self, request: SessionRequest) -> BoxFuture<'_, Result<Arc<dyn Session>, SessionRefused>>;
+    /// Like [`open`](Self::open), but the session hears only what the caller hands the [`Feed`]: a panel's voice (#827).
+    /// `lane` and `on_audio` are ignored, and no audio bus is needed.
+    fn open_fed(&self, request: SessionRequest) -> BoxFuture<'_, Result<Fed, SessionRefused>> {
+        drop(request);
+        Box::pin(async { Err(SessionRefused { key: "capture", message: String::new() }) })
+    }
 }
+
+/// Where the audio of a fed session goes: mono 16-bit little-endian samples at [`AUDIO_RATE`]. It never blocks; a
+/// session that cannot keep up loses its oldest audio.
+pub type Feed = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// A session and where its audio goes.
+pub type Fed = (Arc<dyn Session>, Feed);
 
 /// One live transcription session and the lane tap that feeds it.
 pub trait Session: Send + Sync + 'static {

@@ -51,23 +51,19 @@ set(_relay_requires
 # **One board's driver, and only that one.** `board_panel.h` is what `display.cpp` calls, and each kind of
 # board implements it in one file. The chip decides here, because the list of components is read before
 # `sdkconfig` is (ESP-IDF scans REQUIRES first), and the chip is known by then; `Kconfig.projbuild` ties each
-# board to its chip. The emulator build is the CrowPanel's, and it compiles the driver without calling it.
+# board to its chip. The emulator build (an ESP32-S3 with the JC8012P4A1C's screen) has no board driver.
 idf_build_get_property(_relay_target IDF_TARGET)
 if(_relay_target STREQUAL "esp32p4")
     # The Guition JC8012P4A1C: a JD9365 on MIPI-DSI, a PWM backlight, and Wi-Fi from the ESP32-C6 beside
     # the chip (`esp_wifi_remote` over `esp_hosted`). The start-up table is a C file (it says why).
     set(_relay_board_srcs "board_dsi_jd9365.cpp" "boards/jc8012p4a1c_init.c")
     list(APPEND _relay_requires esp_driver_ledc esp_lcd_jd9365 esp_wifi_remote esp_hosted
-         esp_lcd_touch_gsl3680 esp_driver_jpeg)
+         esp_lcd_touch_gsl3680 esp_driver_jpeg esp_driver_i2s esp_codec_dev)
+elseif(CONFIG_RELAY_QEMU)
+    set(_relay_board_srcs "")
 else()
     # The CrowPanel Advance 7.0: the ESP32-S3's RGB interface, and the STC8 backlight.
     set(_relay_board_srcs "board_rgb_stc8.cpp")
-endif()
-
-# The emulator's virtual RGB panel. Its managed component is fetched only when `CONFIG_RELAY_QEMU`
-# is on, which `idf_component.yml` checks, so the shipped image does not require it.
-if(CONFIG_RELAY_QEMU)
-    list(APPEND _relay_requires esp_lcd_qemu_rgb)
 endif()
 
 # The emulator's wired link: the Opencores MAC and its driver, which only the emulator's image has.
@@ -86,7 +82,7 @@ endif()
 # `setup_format.h`, `setup_page.h`, `caption_format.h`, `feed_format.h`, `service_format.h`, `pp_format.h`, `discovery_format.h`, `panel_link_format.h`, `lock_format.h`) hold no ESP-IDF calls, so the same files serve both builds.
 idf_component_register(
     SRCS "main.cpp" "display.cpp" ${_relay_board_srcs} "board_i2c.cpp" "button.cpp" "net.cpp" "settings.cpp" "diag.cpp"
-         "provision.cpp" "screen.cpp" "boot_view.cpp" "boot_logo.c" "touch.cpp" "captions.cpp" "caption_view.cpp" "service_view.cpp" "service_control.cpp" "alert_view.cpp" "alert_client.cpp" "lyrics_view.cpp" "timers_view.cpp" "status_view.cpp" "clock_view.cpp" "surface_view.cpp" "surface_client.cpp" "tally_view.cpp" "paging_view.cpp" "paging_client.cpp" "signage_view.cpp" "feeds.cpp" "discovery.cpp" "panel_link.cpp" "panel_lock.cpp" "firmware_update.cpp"
+         "provision.cpp" "screen.cpp" "boot_view.cpp" "boot_logo.c" "touch.cpp" "captions.cpp" "caption_view.cpp" "service_view.cpp" "service_control.cpp" "alert_view.cpp" "alert_client.cpp" "lyrics_view.cpp" "timers_view.cpp" "status_view.cpp" "clock_view.cpp" "surface_view.cpp" "surface_client.cpp" "tally_view.cpp" "paging_view.cpp" "paging_client.cpp" "signage_view.cpp" "stage_view.cpp" "desk_view.cpp" "talk_view.cpp" "talk_mic.cpp" "feeds.cpp" "discovery.cpp" "panel_link.cpp" "panel_lock.cpp" "firmware_update.cpp"
          "fonts/relay_caption_27.c" "fonts/relay_caption_27_more.c" "fonts/relay_caption_23.c" "fonts/relay_caption_23_more.c" "fonts/relay_digits_140.c" "fonts/relay_digits_80.c"
          ${_relay_qemu_srcs}
     INCLUDE_DIRS "."

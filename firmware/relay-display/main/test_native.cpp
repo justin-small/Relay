@@ -51,6 +51,7 @@
 #include "surface_format.h"
 #include "paging_format.h"
 #include "signage_format.h"
+#include "stage_format.h"
 #include "tally_format.h"
 #include "pp_format.h"
 #include "clock_format.h"
@@ -2293,10 +2294,13 @@ void check_panel_link()
     char body[kPanelBodyMax];
     size_t n = panel_checkin_body(body, sizeof body, st);
     CHECK(n > 0 && n == strlen(body));
-    CHECK(strcmp(body,
-                 "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Panel 0123\",\"version\":\"0.1.0\","
-                 "\"rotation\":0,\"scripts\":[\"latin\"],\"feeds\":[{\"stream\":\"translation\",\"lang\":\"SPANISH\"}],"
-                 "\"ip\":\"192.168.1.50\",\"uptime_s\":42,\"rssi\":-58,\"feed_rev\":0,\"rotation_rev\":0,\"idle_s\":0}") == 0);
+    char expected[kPanelBodyMax];
+    snprintf(expected, sizeof expected, "%s%s%s",
+             "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Panel 0123\",\"version\":\"0.1.0\","
+             "\"rotation\":0,\"scripts\":[\"latin\"],\"feeds\":[{\"stream\":\"translation\",\"lang\":\"SPANISH\"}],",
+             kFeedPanes > 2 ? "\"panes\":4," : "",
+             "\"ip\":\"192.168.1.50\",\"uptime_s\":42,\"rssi\":-58,\"feed_rev\":0,\"rotation_rev\":0,\"idle_s\":0}");
+    CHECK(strcmp(body, expected) == 0);
     // The body is JSON the readers here understand.
     uint64_t up = 0;
     CHECK(caption_json::read_uint(caption_json::get(body, body + n, "uptime_s"), body + n, &up) && up == 42);
@@ -3388,7 +3392,11 @@ void check_status()
     {
         char req[400];
         CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedStatus, "", 99, "0.7.0") > 0);
+#if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+        CHECK(strstr(req, "GET /stream?stream=status&desk=1 HTTP/1.1") != nullptr);   // nothing to resume, no finals
+#else
         CHECK(strstr(req, "GET /stream?stream=status HTTP/1.1") != nullptr);   // nothing to resume, no finals
+#endif
         char title[48];
         caption_feed_title(kFeedStatus, "", title, sizeof title);
         CHECK(strcmp(title, "Status") == 0);
@@ -3446,6 +3454,19 @@ void check_status()
             R"("server_time":3725.9})";
         CHECK(status_apply(&s, m2, strlen(m2), 10000) == status_change::same);
         CHECK(s.run_s == 2725 && s.dbfs == -21 && s.at_ms == 10000 && s.changes == 1);
+        // A recording starting is a change; its clock running is not. It does not put anything on air.
+        {
+            static status_state r;
+            r = status_state();
+            const char *off = R"({"type":"status","on_air":false,"server_time":100})";
+            const char *rec = R"({"type":"status","on_air":false,"recording":{"since":40},"server_time":100})";
+            const char *later = R"({"type":"status","on_air":false,"recording":{"since":40},"server_time":105})";
+            CHECK(status_apply(&r, off, strlen(off), 0) == status_change::state && r.rec_s == -1);
+            CHECK(status_apply(&r, rec, strlen(rec), 1) == status_change::state && r.rec_s == 60);
+            CHECK(status_apply(&r, later, strlen(later), 2) == status_change::same && r.rec_s == 65);
+            CHECK(r.on_air == status_air::off);
+            CHECK(status_apply(&r, off, strlen(off), 3) == status_change::state && r.rec_s == -1);
+        }
         // A viewer more is.
         const char *m3 = R"({"type":"status","running":false,"input":{"state":"off","dbfs":-60},"languages":[],)"
                          R"("viewers":0,"on_air":null,"streams":[],"server_time":4000})";
@@ -3858,7 +3879,7 @@ void check_paging()
 // A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.
 void check_signage()
 {
-    CHECK(kFeedSignage == 12 && kFeedLast == kFeedSignage);
+    CHECK(kFeedSignage == 12 && kFeedLast >= kFeedSignage);
     CHECK(feed_pick_make(kFeedSignage, "7").stream == kFeedSignage && feed_pick_make(kFeedSignage, "07").stream == kFeedNone &&
           feed_pick_make(kFeedSignage, "").stream == kFeedNone && feed_pick_make(kFeedSignage, "1&x").stream == kFeedNone);
 
@@ -3919,8 +3940,189 @@ void check_signage()
     CHECK(signage_apply(&s, R"({"type":"signage","state":"gone","items":[]})", 44) && s.status == signage_status::gone);
 }
 
+void check_talk()
+{
+    CHECK(kFeedTalk == 16 && kFeedLast >= kFeedTalk);
+    CHECK(talk_lane_ok("lane-2") && !talk_lane_ok("") && !talk_lane_ok("a b") && !talk_lane_ok("a\r\n"));
+    CHECK(feed_pick_make(kFeedTalk, "a b").stream == kFeedNone);
+    static feed_options menu;
+    const char *targets = "{\"talk\":[{\"lane\":\"talkback\",\"name\":\"Production\"},{\"lane\":\"bad lane\"}]}";
+    feed_options_add_talk(&menu, targets, strlen(targets));
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedTalk && strcmp(menu.items[0].label, "Talk: Production") == 0);
+        const char *set = "{\"type\":\"set_feed\",\"rev\":3,\"feeds\":[{\"stream\":\"talk\",\"lane\":\"talkback\"}]}";
+    const panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedTalk);
+    char req[640];
+    CHECK(talk_request(req, sizeof req, "relay.local", 80, "p", "k", "i", 0, "talkback", 4800, true) > 0);
+    CHECK(strstr(req, "x-talk-seq: 0\r\n") != nullptr && strstr(req, "x-talk-end: 1\r\n\r\n") != nullptr);
+    CHECK(talk_request(req, 40, "relay.local", 80, "p", "k", "i", 0, "talkback", 4800, false) == 0);
+    const char *body = nullptr;
+    const char *reply = "HTTP/1.1 409 Conflict\r\nContent-Length: 4\r\n\r\nbusy";
+    CHECK(talk_reply(reply, strlen(reply), &body) == 409 && strcmp(body, "busy") == 0);
+    CHECK(talk_reply(reply, strlen(reply) - 1, &body) == 0 && talk_reply("HTTP/1.1 200 OK\r\n", 17, &body) == 0);
+    CHECK(talk_reply("HTTP/1.1 200 OK\r\n\r\n", 19, &body) == -1);
+    CHECK(talk_answer(200, "") == talk_result::talking && talk_answer(403, "") == talk_result::not_allowed);
+    CHECK(talk_answer(409, "{\"code\":\"too_long\"}") == talk_result::too_long && talk_answer(0, "") == talk_result::lost);
+}
+
+void check_stage()
+{
+    CHECK(kFeedStage == 13 && kFeedLast >= kFeedStage);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedStage, "", 99, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=stage HTTP/1.1\r\n") == req);
+
+    const char *targets = R"({"type":"targets","stage":true})";
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_stage(&menu, stage_offered_parse(targets, strlen(targets)));
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedStage && strcmp(menu.items[0].label, "Stage timer") == 0);
+    CHECK(!stage_offered_parse("{}", 2));
+    // Kept when Relay stops offering it: the pane says why.
+    CHECK(feed_resolve(menu.items[0].pick, feed_options(), true).pick.stream == kFeedStage);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"stage"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedStage);
+
+    static stage_state s;
+    stage_clear(&s);
+    const std::string down =
+        R"({"type":"stage","kind":"down","label":"Message","running":true,"at":1090.0,"held":90,"total":90,"warn":60,"alert":10,"message":null,"server_time":1000.0})";
+    CHECK(stage_apply(&s, down.c_str(), down.size(), 5000) == stage_change::state);
+    CHECK(stage_apply(&s, down.c_str(), down.size(), 5000) == stage_change::same);
+    CHECK(stage_shown_s(s, 5000) == 90 && stage_shown_s(s, 5500) == 90 && stage_shown_s(s, 6000) == 89);
+    CHECK(stage_level(s, 89) == pp_level::ok && stage_level(s, 60) == pp_level::amber &&
+          stage_level(s, 10) == pp_level::red && stage_level(s, -1) == pp_level::over);
+    CHECK(stage_shown_s(s, 5000 + 89500) == 1 && stage_shown_s(s, 5000 + 92000) == -2);
+    CHECK(stage_message(s, 5000)[0] == '\0');
+
+    const std::string up =
+        R"({"type":"stage","kind":"up","label":"","running":false,"at":null,"held":75,"total":0,"warn":60,"alert":10,"message":{"text":"Wrap up","until":1010},"server_time":1000.0})";
+    CHECK(stage_apply(&s, up.c_str(), up.size(), 5000) == stage_change::state);
+    CHECK(s.up && !s.running && stage_shown_s(s, 900000) == 75 && stage_level(s, 0) == pp_level::ok);
+    CHECK(strcmp(stage_message(s, 14000), "Wrap up") == 0 && stage_message(s, 15000)[0] == '\0');
+
+    const char *bad = R"({"type":"stage"})";
+    CHECK(stage_apply(&s, bad, strlen(bad), 0) == stage_change::malformed && s.up);
+    CHECK(stage_apply(&s, "{", 1, 0) == stage_change::malformed);
+    CHECK(stage_apply(&s, R"({"type":"targets"})", 18, 0) == stage_change::ignored);
+    stage_clear(&s);
+    CHECK(strcmp(stage_idle_text(s, false, false), "Connecting to Relay") == 0);
+}
+
+// Panes the operator lays out (#826): the grid's rules, where a cell lands either way up, and the wire.
+void check_layout()
+{
+    const feed_cell halves[] = {{0, 0, 6, 8}, {6, 0, 6, 8}};
+    const feed_cell overlap[] = {{0, 0, 7, 8}, {6, 0, 6, 8}};
+    const feed_cell small[] = {{0, 0, 3, 8}};
+    const feed_cell outside[] = {{8, 0, 6, 8}};
+    CHECK(feed_cells_ok(halves, 2) && !feed_cells_ok(overlap, 2) && !feed_cells_ok(small, 1) && !feed_cells_ok(outside, 1));
+    CHECK(!feed_cells_ok(halves, 0) && !feed_cells_ok(halves, kFeedPanes + 1));
+
+    // Two halves are the two feeds' places, landscape and upright.
+    for (const bool upright : {false, true}) {
+        const int w = upright ? 800 : 1280;
+        const int h = upright ? 1280 : 800;
+        for (int i = 0; i < 2; ++i) {
+            const feed_pane_rect a = feed_cell_rect(halves[i], w, h);
+            const feed_pane_rect b = feed_pane_rect_for(true, i, w, h);
+            CHECK(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.stacked == b.stacked);
+        }
+    }
+
+    auto event = [](const char *json) { return panel_parse_event(json, strlen(json)); };
+    const panel_event ev = event("{\"type\":\"set_feed\",\"rev\":6,\"feeds\":[{\"stream\":\"transcription\",\"at\":[0,0,6,8]},"
+                                 "{\"stream\":\"clock\",\"at\":[6,0,6,4]},{\"stream\":\"status\",\"at\":[6,4,6,4]}]}");
+    if (kFeedPanes > 2) {
+        CHECK(ev.kind == panel_message::set_feed && ev.feed.layout && ev.feed.count == 3);
+        CHECK(ev.feed.at[ev.feed.count - 1].y == 4);
+
+        static panel_status st = {};
+        snprintf(st.id, sizeof st.id, "%s", "0123456789abcdef0123456789abcdef");
+        snprintf(st.version, sizeof st.version, "%s", "1.0.0");
+        st.layout = true;
+        st.feed_count = ev.feed.count;
+        for (int i = 0; i < st.feed_count; ++i) {
+            st.feeds[i] = ev.feed.feeds[i];
+            st.at[i] = ev.feed.at[i];
+        }
+        static char body[kPanelBodyMax];
+        CHECK(panel_checkin_body(body, sizeof body, st) > 0);
+        CHECK(strstr(body, "{\"stream\":\"clock\",\"at\":[6,0,6,4]}") != nullptr);
+        CHECK(strstr(body, "\"panes\":4") != nullptr);
+    } else {
+        CHECK(ev.kind == panel_message::none);   // the 7" panel has two panes
+    }
+    for (const char *bad : {
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6,8]},{\"stream\":\"status\"}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\"},{\"stream\":\"status\",\"at\":[0,0,6,8]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6,8,1]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,13,8]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6,8]},{\"stream\":\"status\",\"at\":[4,0,6,8]}]}",
+         }) {
+        CHECK(event(bad).kind == panel_message::none);
+    }
+}
+
+void check_desk()
+{
+    CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast >= kFeedMics);
+    const char *pick = "0123456789abcdef:2";
+    CHECK(desk_wall_pick_ok(pick) && !desk_wall_pick_ok("0123456789abcdef:9") && !desk_wall_pick_ok("0123456789abcde:1"));
+    CHECK(feed_pick_make(kFeedWall, "nope").stream == kFeedNone);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedWall, pick, 99, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=desk&view=wall&desk=0123456789abcdef&page=2 HTTP/1.1\r\n") == req);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedMics, "", 0, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=desk&view=mics HTTP/1.1\r\n") == req);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedWall, "x", 0, "0.9.0") == 0);
+
+    const char *targets = R"({"type":"targets","desks":[{"ref":"0123456789abcdef","name":"FOH","pages":2},{"ref":"bad","name":"x","pages":1}]})";
+    static desk_offers offers;
+    desk_offers_parse(&offers, targets, strlen(targets));
+    CHECK(offers.count == 1 && offers.desks[0].pages == 2);
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_desks(&menu, offers);
+    CHECK(menu.count == 3 && menu.items[0].pick.stream == kFeedMics && strcmp(menu.items[2].label, "FOH wall 2") == 0);
+    CHECK(feed_resolve(menu.items[2].pick, feed_options(), true).pick.stream == kFeedWall);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"wall","desk":"0123456789abcdef","page":2},{"stream":"mics"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.count == 2 && strcmp(ev.feed.feeds[0].lang, pick) == 0 &&
+          ev.feed.feeds[1].stream == kFeedMics);
+
+    static desk_state s, scratch;
+    desk_clear(&s);
+    const std::string wall =
+        R"({"type":"desk","view":"wall","name":"FOH","connected":true,"scene":"Sunday","page":1,"pages":4,"strips":[{"n":1,"name":"Pastor","colour":"red","db":-10.5,"muted":null},{"n":2,"name":"","colour":null,"db":null,"muted":true}]})";
+    CHECK(desk_apply(&s, &scratch, wall.c_str(), wall.size()) == desk_change::state);
+    CHECK(desk_apply(&s, &scratch, wall.c_str(), wall.size()) == desk_change::same);
+    CHECK(s.wall && s.connected && s.count == 2 && s.pages == 4 && s.tiles[0].db10 == -105 && s.tiles[0].colour != 0);
+    CHECK(s.tiles[0].mute == desk_mute::unknown && s.tiles[1].mute == desk_mute::muted && !s.tiles[1].has_db);
+    char db[10];
+    desk_db_text(s.tiles[0], db, sizeof db);
+    CHECK(strcmp(db, "-10.5") == 0);
+    CHECK(desk_fader_permille(-600) == 0 && desk_fader_permille(100) == 1000);
+    CHECK(desk_columns(true, 16, 1280, 700) == 8 && desk_columns(false, 3, 1280, 700) == 3 && desk_columns(true, 16, 800, 1200) == 4);
+
+    const std::string mics = R"({"type":"desk","view":"mics","connected":true,"tiles":[{"n":"H1","who":"Ann","role":"Vocals","muted":false}]})";
+    CHECK(desk_apply(&s, &scratch, mics.c_str(), mics.size()) == desk_change::state);
+    CHECK(!s.wall && s.count == 1 && strcmp(s.tiles[0].num, "H1") == 0 && s.tiles[0].mute == desk_mute::live);
+    const char *gone = R"({"type":"desk","view":"wall","gone":true})";
+    CHECK(desk_apply(&s, &scratch, gone, strlen(gone)) == desk_change::state && desk_idle_text(s, false, false) != nullptr);
+    CHECK(desk_apply(&s, &scratch, "{", 1) == desk_change::malformed);
+}
+
 int main()
 {
+    check_desk();
+    check_layout();
+    check_stage();
+    check_talk();
     check_panel_constants();
     check_board_pins();
     check_panel_timing();

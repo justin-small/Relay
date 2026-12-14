@@ -27,6 +27,7 @@ constexpr const char *kRelayNameKey = "relay_name";
 constexpr const char *kRotationRevKey = "rot_rev";
 constexpr const char *kUpdateKey = "update";
 constexpr const char *kLockKey = "lock";
+constexpr const char *kLayoutKey = "layout";
 
 // The orientation this build was configured for. It is the defaults' rotation, and it
 // is also what a stored rotation that is not 0, 90, 180 or 270 falls back to. The Kconfig
@@ -297,6 +298,30 @@ esp_err_t settings_save_update(const update_record_t &in)
     display_resync();
     nvs_close(handle);
     ESP_RETURN_ON_ERROR(commit, TAG, "write update");
+    return ESP_OK;
+}
+
+bool settings_load_layout(void *out, size_t cap)
+{
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) {
+        return false;
+    }
+    size_t len = cap;
+    const esp_err_t err = nvs_get_blob(handle, kLayoutKey, out, &len);
+    nvs_close(handle);
+    return err == ESP_OK && len == cap;
+}
+
+esp_err_t settings_save_layout(const void *blob, size_t len)
+{
+    nvs_handle_t handle = 0;
+    ESP_RETURN_ON_ERROR(nvs_open(kNamespace, NVS_READWRITE, &handle), TAG, "open for layout");
+    const esp_err_t set = nvs_set_blob(handle, kLayoutKey, blob, len);
+    const esp_err_t commit = set == ESP_OK ? nvs_commit(handle) : set;
+    display_resync();
+    nvs_close(handle);
+    ESP_RETURN_ON_ERROR(commit, TAG, "write layout");
     return ESP_OK;
 }
 

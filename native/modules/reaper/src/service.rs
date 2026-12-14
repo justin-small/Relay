@@ -85,6 +85,9 @@ impl Service {
     pub async fn stop(&self) {
         *lock(&self.running) = false;
         self.close_all().await;
+        if let Some(streams) = self.host.using::<StreamsCap>(STREAMS) {
+            streams.0.recording("reaper", None);
+        }
     }
 
     async fn close_all(&self) {
@@ -132,6 +135,17 @@ impl Service {
             m.tick(on_air, window, now, started).await;
             m.alarm(now);
         }
+        self.tell_status(now);
+    }
+
+    /// Tell the status view whether REAPER is recording, and since when (the longest take, when two computers record).
+    fn tell_status(&self, now: f64) {
+        let Some(streams) = self.host.using::<StreamsCap>(STREAMS) else { return };
+        let since = self.machines().iter().filter_map(|m| {
+            let st = m.link.state();
+            st.recording.then(|| st.record_since.unwrap_or(now))
+        }).reduce(f64::min);
+        streams.0.recording("reaper", since);
     }
 
     // -- acting ----------------------------------------------------------------------------------------------------------------------

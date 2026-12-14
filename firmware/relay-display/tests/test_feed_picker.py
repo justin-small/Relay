@@ -21,13 +21,13 @@ from dataclasses import dataclass
 
 import pytest
 
-from conftest import BOOT_TIMEOUT, wait_ready
+from conftest import BOOT_TIMEOUT, WIDTH, wait_ready
 from fake_relay import FakeRelay
 from qemu import Board
 from test_caption_view import ANSI, VIEW, pixel, tap
 
 REPORT = re.compile(
-    r"feeds: report: (single|split); pane 1 saved ([^;]*?) shows ([^;]*?); "
+    r"feeds: report: (single|split|layout); pane 1 saved ([^;]*?) shows ([^;]*?); "
     r"pane 2 saved ([^;]*?) shows ([^;]*?); options (known|unknown) \[([^\]]*)\]"
 )
 SPLIT_VIEW = re.compile(r"view: split, pane 2: (following live|paused), (\d+) lines")
@@ -176,7 +176,7 @@ def test_two_feeds_side_by_side_each_scroll_on_their_own(panel: Board, relay: Fa
 
     # The two halves are drawn: the divider between them is lighter than the ground.
     ground = pixel(panel, "ground", 100, 300)
-    divider = pixel(panel, "divider", 399, 300)
+    divider = pixel(panel, "divider", WIDTH // 2 - 1, 300)
     assert divider[0] > ground[0] + 20, (divider, ground)
 
     # The right pane's pick is its own: change it and the left does not move.

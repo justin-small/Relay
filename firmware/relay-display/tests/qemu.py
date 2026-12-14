@@ -26,9 +26,11 @@ import os
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 from uart import BoardDied, Uart
@@ -104,11 +106,20 @@ def write_flash(image: Path, merged: Path, *, size: int = FLASH_BYTES) -> None:
     if len(body) > size:  # pragma: no cover - would be a build change
         raise ValueError(f"{merged} is {len(body)} bytes, larger than the emulated flash")
     blob[: len(body)] = body
+    blob[OTADATA_OFFSET : OTADATA_OFFSET + len(FIRST_SLOT)] = FIRST_SLOT
     image.write_bytes(bytes(blob))
 
 
+# **`otadata` says "the first slot", rather than being erased.** With it erased, this emulator segfaults as soon
+# as the application starts with PSRAM in the machine (esp_develop_9.2.2_20250817); with a written entry it
+# boots. The entry is `esp_ota_select_entry_t`: the sequence number 1, a label, the state "undefined" (what a
+# board flashed over serial has), and the CRC of the number.
+OTADATA_OFFSET = 0xE000
+FIRST_SLOT = struct.pack("<I20sII", 1, b"\xff" * 20, 0xFFFFFFFF, zlib.crc32(struct.pack("<I", 1), 0xFFFFFFFF))
+
+
 class Qmp:
-    """Enough of QMP for what the suite asks: reset, query, screendump, quit."""
+    """Enough of QMP for what the suite asks: reset, query, memsave, quit."""
 
     def __init__(self, path: Path, *, timeout: float = 10.0) -> None:
         deadline = time.monotonic() + timeout
@@ -170,12 +181,8 @@ class Board:
         workdir: Path,
         flash: Path | None = None,
         single_thread: bool = False,
-        display: str = "none",
     ) -> None:
         self.single_thread = single_thread
-        # `-display`. The I/O board runs with none. The compact display needs a backend
-        # that refreshes its console: see `tests/firmware_compact/conftest.py`.
-        self.display = display
         self.workdir = workdir
         self.workdir.mkdir(parents=True, exist_ok=True)
         # A test that wants the flash to survive a restart passes its own path
@@ -204,9 +211,14 @@ class Board:
             find_binary(),
             "-M",
             "esp32s3",
+            # The 8 MB of octal PSRAM `sdkconfig.qemu` is built for.
+            "-m",
+            "8M",
+            "-global",
+            "driver=ssi_psram,property=is_octal,value=true",
             "-nographic",
             "-display",
-            self.display,
+            "none",
             "-monitor",
             "none",
             "-drive",

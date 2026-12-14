@@ -1,0 +1,78 @@
+{# The stage timer's admin page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Stage timer <span class="sumstate" id="stSum"></span></h2>
+    <p class="sub">A clock and messages for the people on stage. Show it on a screen at
+      <a href="/static/modules/stage_timer/screen.html" target="_blank" rel="noopener"><code>/static/modules/stage_timer/screen.html</code></a>,
+      or on a touch panel by setting its feed to Stage timer.</p>
+
+    <section>
+      <h3>Clock</h3>
+      <div class="row">
+        <div class="field">
+          <label for="stLabel">Name</label>
+          <input id="stLabel" maxlength="40" autocomplete="off" placeholder="Sermon">
+        </div>
+        <div class="field">
+          <label for="stMinutes">Minutes</label>
+          <input id="stMinutes" type="number" min="0" max="600" value="5">
+        </div>
+        <div class="field">
+          <label for="stUntil">Or count to</label>
+          <input id="stUntil" type="time">
+        </div>
+      </div>
+      <div class="ctl">
+        <button type="button" id="stSet">Set countdown</button>
+        <button type="button" id="stUp">Count up</button>
+        <button type="button" class="primary" id="stStart">Start</button>
+        <button type="button" id="stPause">Pause</button>
+        <button type="button" id="stReset">Reset</button>
+      </div>
+      <label class="chk chk-inline" id="stFollowRow" hidden><input type="checkbox" id="stFollow"> Follow Planning Center LIVE</label>
+      <div class="ctl">
+        <button type="button" data-st-add="-300">-5 min</button>
+        <button type="button" data-st-add="-60">-1 min</button>
+        <button type="button" data-st-add="60">+1 min</button>
+        <button type="button" data-st-add="300">+5 min</button>
+      </div>
+      <div class="note" id="stNow"></div>
+    </section>
+
+    <section>
+      <h3>Message to the stage</h3>
+      <div class="row">
+        <div class="field">
+          <label for="stText">Message</label>
+          <input id="stText" maxlength="120" autocomplete="off" placeholder="Wrap up">
+        </div>
+        <div class="field">
+          <label for="stFor">Stays for</label>
+          <select id="stFor">
+            <option value="0">Until cleared</option>
+            <option value="15">15 seconds</option>
+            <option value="60">1 minute</option>
+            <option value="300">5 minutes</option>
+          </select>
+        </div>
+      </div>
+      <div class="ctl">
+        <button type="button" class="primary" id="stSend">Send</button>
+        <button type="button" id="stClear">Clear</button>
+      </div>
+      <div class="note" id="stShowing"></div>
+    </section>
+
+    <section>
+      <h3>Warning colours</h3>
+      <div class="row">
+        <div class="field">
+          <label for="stWarn">Yellow below (seconds)</label>
+          <input id="stWarn" type="number" min="0" max="3600">
+        </div>
+        <div class="field">
+          <label for="stAlert">Red below (seconds)</label>
+          <input id="stAlert" type="number" min="0" max="3600">
+        </div>
+      </div>
+      <div class="ctl"><button type="button" id="stTimes">Save</button></div>
+    </section>
+    <div class="note err" id="stErr" hidden></div>

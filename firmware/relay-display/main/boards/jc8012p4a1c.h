@@ -1,5 +1,8 @@
 #pragma once
 
+// An application slot in `partitions.jc8012p4a1c.csv`: the largest update this board can take.
+#define RELAY_APP_SLOT_BYTES 0x600000u
+
 #include <cstdint>
 
 // The Guition JC8012P4A1C (JC8012P4A1C_I_W_Y): an ESP32-P4 (32 MB PSRAM in the package, 16 MB flash) driving a
@@ -65,12 +68,19 @@ constexpr uint32_t kBacklightDutyMax = 1023;
 constexpr int kPinBoot = 35;
 
 // ---------------------------------------------------------------------------
-// The board's I2C bus (`board_i2c.cpp`): the touch controller, and the audio codec this firmware does not use.
+// The board's I2C bus (`board_i2c.cpp`): the touch controller, and the audio codec (push to talk).
 // ---------------------------------------------------------------------------
 
 constexpr int kPinI2cSda = 7;
 constexpr int kPinI2cScl = 8;
 constexpr uint32_t kI2cSpeedHz = 400000;
+
+// The ES8311's I2S lines (#827). Its amplifier (PA_CTRL, GPIO20) is left off: the panel only listens.
+constexpr int kPinI2sMclk = 13;
+constexpr int kPinI2sBclk = 12;
+constexpr int kPinI2sWs = 10;
+constexpr int kPinI2sDout = 9;
+constexpr int kPinI2sDin = 11;
 
 // ---------------------------------------------------------------------------
 // Touch: a Silead GSL3680 at 0x40, which is loaded with its program at every boot. The component

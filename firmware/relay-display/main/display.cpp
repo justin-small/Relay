@@ -14,31 +14,41 @@
 #include "sdkconfig.h"
 
 #if CONFIG_RELAY_QEMU
-#include "esp_lcd_qemu_rgb.h"
+#include "esp_heap_caps.h"
 #endif
 
 namespace {
 
 const char *TAG = "display";
 
+#if CONFIG_RELAY_QEMU
+// **The emulator's glass.** A frame of the panel's own size in PSRAM, which the suite reads out of the emulator's
+// memory (`tests/conftest.py`, `capture`). qemu's virtual panel stops at 800 x 600, so it is not used.
+uint16_t *s_glass = nullptr;
+#endif
+
 // The strip is the unit of drawing (`kStripRows` in `panel_format.h`). Each strip is
 // painted into this buffer and handed to the driver, which copies it into the PSRAM
 // frame buffer.
 uint16_t s_strip[kStripRows * kLcdWidth];
 
-// The one panel this firmware drives: the board's (`board_panel.h`), or the emulator's virtual one.
+// The one panel this firmware drives: the board's (`board_panel.h`). Null under the emulator, which has `s_glass`.
 esp_lcd_panel_handle_t s_panel = nullptr;
 
-// **A panel that cannot mirror has the turn made here**. The emulator's virtual panel is one
-// (`esp_lcd_panel_mirror` returns ESP_ERR_NOT_SUPPORTED), and so is a board that says so in its header
-// (`kPanelTurnsInSoftware`). Physical pixel (x, y) is given the logical pixel at (W-1-x, H-1-y), which is
-// what the RGB driver's mirror does on the CrowPanel, so the picture is the same on all three. On a board
-// whose driver mirrors, the constant is false and the compiler drops the turn.
+bool panel_ready()
+{
 #if CONFIG_RELAY_QEMU
-constexpr bool kSoftwareTurn = true;
+    return s_glass != nullptr;
 #else
-constexpr bool kSoftwareTurn = kPanelTurnsInSoftware;
+    return s_panel != nullptr;
 #endif
+}
+
+// **A panel that cannot mirror has the turn made here**: a board that says so in its header
+// (`kPanelTurnsInSoftware`), and the emulator's glass, which is the JC8012P4A1C's. Physical pixel (x, y) is given the
+// logical pixel at (W-1-x, H-1-y), which is what the RGB driver's mirror does on the CrowPanel, so the picture is the
+// same on both. On a board whose driver mirrors, the constant is false and the compiler drops the turn.
+constexpr bool kSoftwareTurn = kPanelTurnsInSoftware;
 bool s_software_mirror = false;
 // The rotation the picture is written at (`panel_format.h`). 90 and 270 are always turned here, on every board:
 // no driver turns a picture a quarter.
@@ -46,7 +56,7 @@ int s_rotation = 0;
 
 // **Two frame buffers, when the board keeps two** (`board_panel_frame_buffers`). Strips are copied into the
 // back buffer, which the panel is not scanning, and `display_present` flips to it, so a redraw is seen whole.
-// On a board with one buffer, and on the emulator, strips go straight to the driver as before.
+// On a board with one buffer, strips go straight to the driver; on the emulator, into its glass.
 //
 // After a flip the old front buffer is the new back one and is stale by the area just presented. It is brought
 // up to date from the new front before anything is drawn into it (`settle`), which also waits for the panel
@@ -106,6 +116,13 @@ void settle() {}
 // Put the strip `[x1, x2) x [y1, y2)` on the panel's own (physical) coordinates.
 esp_err_t put(int x1, int y1, int x2, int y2, const uint16_t *pixels)
 {
+#if CONFIG_RELAY_QEMU
+    for (int y = y1; y < y2; ++y) {
+        std::memcpy(s_glass + y * kLcdWidth + x1, pixels + (y - y1) * (x2 - x1),
+                    static_cast<size_t>(x2 - x1) * sizeof(uint16_t));
+    }
+    return ESP_OK;
+#endif
     if (s_fb[0] == nullptr) {
         return esp_lcd_panel_draw_bitmap(s_panel, x1, y1, x2, y2, pixels);
     }
@@ -201,19 +218,17 @@ esp_err_t display_backlight(bool on)
 esp_err_t display_init(int rotation_deg)
 {
 #if CONFIG_RELAY_QEMU
-    // **The emulator's panel**. Created with the virtual RGB panel, which takes
-    // the same strips as the driver below and keeps its own frame buffer. It has no
-    // pixel clock, no timings, no mirror and no frame-complete event, so none of those
-    // are configured. See `Kconfig.projbuild`.
-    esp_lcd_rgb_qemu_config_t qemu = {};
-    qemu.width = kLcdWidth;
-    qemu.height = kLcdHeight;
-    qemu.bpp = RGB_QEMU_BPP_16;
-    ESP_RETURN_ON_ERROR(esp_lcd_new_rgb_qemu(&qemu, &s_panel), TAG, "virtual panel create");
+    // **The emulator's glass** (`s_glass`): no pixel clock, no timings and no frame-complete event.
+    s_glass = static_cast<uint16_t *>(
+        heap_caps_calloc(kLcdWidth * kLcdHeight, sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (s_glass == nullptr) {
+        ESP_LOGE(TAG, "panel: no PSRAM for the emulator's glass");
+        return ESP_ERR_NO_MEM;
+    }
     s_software_mirror = panel_rotation_mirrors(rotation_deg);
     s_rotation = panel_rotation_valid(rotation_deg) ? rotation_deg : 0;
-    ESP_LOGI(TAG, "panel: QEMU virtual panel %dx%d RGB565, rotation %d (turned in software)",
-             kLcdWidth, kLcdHeight, s_rotation);
+    ESP_LOGI(TAG, "panel: emulated glass %dx%d RGB565 at %p, rotation %d (turned in software)", kLcdWidth,
+             kLcdHeight, static_cast<void *>(s_glass), s_rotation);
     return ESP_OK;
 #else
     s_rotation = panel_rotation_valid(rotation_deg) ? rotation_deg : 0;
@@ -260,7 +275,7 @@ uint32_t display_frames_done()
 
 esp_err_t display_fill(uint16_t rgb565)
 {
-    if (s_panel == nullptr) {
+    if (!panel_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
     return paint([rgb565](int, int) { return rgb565; });
@@ -283,7 +298,7 @@ esp_err_t display_light_up(uint16_t rgb565)
 
 esp_err_t display_show_test_screen(const char *version)
 {
-    if (s_panel == nullptr) {
+    if (!panel_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
     const int version_chars = static_cast<int>(strlen(version));
@@ -309,7 +324,7 @@ esp_err_t display_show_test_screen(const char *version)
 
 esp_err_t display_write_rect(int x1, int y1, int x2, int y2, const uint16_t *pixels, int stride)
 {
-    if (s_panel == nullptr) {
+    if (!panel_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
     if (x1 < 0 || y1 < 0 || x2 >= display_width() || y2 >= display_height() || x2 < x1 || y2 < y1 ||

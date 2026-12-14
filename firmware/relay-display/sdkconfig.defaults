@@ -6,10 +6,9 @@
 # (and then `sdkconfig.dev` or `sdkconfig.qemu`). The two halves set different options, so the order between
 # them does not matter; the board's is first because ESP-IDF reads the chip from the first file that names it.
 
-# `partitions.csv`, with `nvs` above the application slots. The reasoning is in
-# that file.
+# A table of Relay's own, with `nvs` above the application slots. Which one is the board's
+# (`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`); the reasoning is in `partitions.csv`.
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # The console's line endings. Which port the console is on is the board's.
 CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y

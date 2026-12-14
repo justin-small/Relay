@@ -32,7 +32,7 @@ in the root README ("Caption panels").
 | Partitions | Two app slots, `otadata`, `nvs` |
 | Firmware update | Fetches a signed image Relay offers into the spare slot, refuses it on the panel unless the signature holds, restarts at a quiet moment, and rolls back an image that does not check in (see "Firmware update") |
 | `build.sh` | Release, `--dev` and `--qemu` builds, `--sign`, the native checks and the image check |
-| Tests | Native checks (g++), and an emulator suite under `qemu-system-xtensa` |
+| Tests | Native checks (g++), and an emulator suite under `qemu-system-xtensa` that runs the 10.1" screen (see "Tests") |
 
 Not here: VXP pairing and pinned TLS (Relay panels use plain HTTP on the LAN), the room screen, the
 RTC, audio, the SD card, Bluetooth.
@@ -45,7 +45,7 @@ key-shaped string.
 ## Boards
 
 One firmware, and a board is the small part of it that differs. **New work is for the Guition JC8012P4A1C (#114).**
-The CrowPanel is feature-frozen: it is still built, checked and released.
+The CrowPanel is feature-frozen: it is still built, checked and released, and only its bugs are fixed.
 
 | `--board` | Board | Chip | Panel | State |
 |---|---|---|---|---|
@@ -112,8 +112,8 @@ To confirm on the first board:
       network's access point
 - [ ] A signed update installs and a bad one rolls back
 
-Not done: **release and CI** build only the CrowPanel, and the **emulator suite** runs the CrowPanel's build, which
-covers the shared code and nothing of this board's driver.
+Not done: **release** builds only the CrowPanel. The **emulator suite** runs this board's screen on an emulated
+ESP32-S3, which covers the screens and the shared code and nothing of this board's drivers.
 
 ## The board
 
@@ -205,6 +205,11 @@ the same file at 0x0 over Web Serial, after checking it and the board.
 
 Hold BOOT while plugging in USB if the board does not enter the bootloader by itself. `nvs`
 sits above the application slots, so flashing a new image does not erase the panel's settings.
+
+Each board has its own partition table. The CrowPanel's (`partitions.csv`) has two 1.875 MB
+application slots; the JC8012P4A1C's (`partitions.jc8012p4a1c.csv`), which the emulator also
+boots, has two 6 MB slots. A JC8012P4A1C flashed with a build from before the larger slots needs
+one more serial flash, which starts it with fresh settings: an update cannot move the slots.
 
 ## Set up and recover
 
@@ -549,6 +554,29 @@ offered it. The feed names each picture, how long it stays and whether it fades.
 (sides in whole 16-pixel blocks), and decodes it with the P4's JPEG hardware (`main/signage_view.cpp`). Videos, web
 pages and countdowns are skipped. The rules are in `main/signage_format.h`, checked by the native test.
 
+## Stage timer (#930) and sound desk views (#569)
+
+`kFeedStage`, `{"stream":"stage"}`, offered as `"stage": true` in `targets` (`stage_view.cpp`, `stage_format.h`; the
+panel counts by itself). `kFeedWall` (`{"stream":"wall","desk":"<16 hex>","page":n}`) and `kFeedMics`
+(`{"stream":"mics"}`), offered as `"desks"` (`desk_view.cpp`, `desk_format.h`; `GET /stream?stream=desk`). The status
+feed adds `&desk=1` for the scene's mics.
+
+## Panes (#826)
+
+On the JC8012P4A1C (`kFeedPanes` 4) a `set_feed` may place each feed with `"at":[x,y,w,h]` on a 12 x 8 grid: no
+overlap, at least 4 x 4, up to four. An upright screen exchanges across and down. The layout is kept in its own NVS key
+(`layout`), a check-in reports `"panes":4` and each feed's place, and choosing one or two feeds at the screen leaves
+it. Each pane has its own caption slot and stream. The CrowPanel stays at two.
+
+## Push to talk (#827)
+
+`kFeedTalk` is a pane with one hold button (`talk_view.cpp`); it opens no stream. While held, the panel posts 100 ms
+of 24 kHz mono PCM at a time to `POST /talkback/_panel/talk` on one connection, with the `talk_key` from its `service`
+object; the rules and words are in `talk_format.h`. On the JC8012P4A1C the microphone is the ES8311's input through
+`esp_codec_dev` (`talk_mic.cpp`, I2S pins in `boards/jc8012p4a1c.h`; the speaker amplifier stays off). The emulator
+has no codec and sends silence. **Not yet tried on a board:** the pins come from public board-support code, and the
+gain (30 dB) is a first guess.
+
 ## Tests
 
 ```bash
@@ -570,11 +598,17 @@ docker run --rm -v "$PWD":/p -w /p/firmware/relay-display \
     && RELAY_QEMU=$(which qemu-system-xtensa) python -m pytest tests --firmware'
 ```
 
+**The emulator is the 10.1" panel's screen on an ESP32-S3**: no QEMU models the ESP32-P4. The image is built with
+the JC8012P4A1C's board header (800 x 1280 glass, turned in software, views at 75%), paints into a frame buffer in
+PSRAM, and the suite reads that buffer through QEMU's monitor (`memsave`). Each emulated flash is written with an
+`otadata` entry, because this QEMU segfaults booting an erased one with PSRAM fitted.
+
 The emulator suite boots the image and reads its console and framebuffer. It proves the boot order, the
 stored configuration (read back, refused when wrong, defaults when erased), the panel ID (made once,
 kept across a reset, different per panel), the colour bars and the software turn, and that the setup
 screen draws. It does **not** reach what the emulator has no model of: the RGB interface's timing, the
-backlight, Wi-Fi, the touch panel, PSRAM timing. Those are the bench checks below.
+backlight, Wi-Fi, the touch panel, PSRAM timing, or anything only the ESP32-P4 has (its JPEG decoder, the DSI
+panel, the C6 radio). Those are bench checks.
 
 `tests/test_captions.py` runs the caption client against `tests/fake_relay.py`, a stand-in for Relay's
 stream on the host (the emulator reaches it at 10.0.2.2): a fresh feed fills from the snapshot, lines arrive

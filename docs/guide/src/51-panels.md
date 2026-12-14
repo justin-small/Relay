@@ -324,6 +324,70 @@ The panel shows children's names. Mount it where parents and visitors cannot
 read it.
 :::
 
+## The 10.1 inch panel {#panel-10}
+
+The views below are only on the **Guition JC8012P4A1C 10.1 inch** panel. Relay
+does not release its software yet: you build it yourself (see
+`firmware/relay-display/README.md`). The 7 inch panel keeps what it has and gets
+no new views.
+
+### Several panes
+
+The 10.1 inch panel can show up to four things at once.
+
+1. Open the panel's settings in **Panels**.
+2. Under **Number of feeds**, choose **Layout**.
+3. Add feeds, then drag them and their edges. Each pane is at least a third of
+   the width and half of the height.
+4. Click **Save**. The panel changes at once, with no restart.
+
+On a panel mounted upright, left and right become top and bottom. At the screen,
+each pane has its own choice in the menu; **One feed** or **Two feeds** leaves
+the layout.
+
+### Stage timer {#stage-timer-panel}
+
+Switch **Stage timer** on in **Modules**, then set a panel's feed to **Stage
+timer**. It counts down (or up) as the operator runs it, turns amber and red,
+and shows the message sent to the stage.
+
+With **Planning Center** on, tick **Follow Planning Center LIVE** on the Stage
+timer page and the clock shows the time left on the item that is live. Running
+the clock yourself turns following off.
+
+### Sound desk {#desk-panel}
+
+With **Audio Mixers** on, a panel can show:
+
+- **Micboard**: a tile for each mic, green when open, red when muted and grey
+  when Relay cannot tell.
+- **_Desk name_ wall 1, 2, …**: sixteen channel strips of one desk, with names,
+  levels and mutes.
+
+The **Status** view also lists the current scene's mics. Desk views only show a
+desk; nothing on the panel changes it. Anyone on your network can read them,
+including the names of the people on the mics. They do not answer through
+remote access.
+
+### Recording and scenes
+
+The **Status** view shows how long REAPER has been recording. With the **OBS**
+module on, each page of OBS scenes is a **Buttons** feed: allow the panel to
+press buttons, and a tap switches the scene.
+
+### Push to talk {#panel-talk}
+
+A panel can say something into a **Talkback** lane: the words appear in that
+lane's text under the panel's name. Turn the **Talkback** module on, tick
+**This panel may talk** in the panel's settings and save, then set one of its feeds to
+**Talk: *lane name***. Hold the button while you speak and let go when you are
+done. The button is red while the panel is heard. One press lasts up to 30
+seconds.
+
+The voice crosses your network unencrypted, the same as the panel's button
+presses. Relay keeps the text, not the audio. A panel cannot talk through remote
+access.
+
 ## Recovering a panel
 
 Use the **BOOT** button on the back of the panel.

@@ -1451,7 +1451,19 @@
   // Followed Planning Center service types' names, for the panels' Service form and cards. Set by the Planning
   // Center module's script (RelayAdmin.setServiceNames); empty while that module is off.
   let serviceNames = {};
-  let panelOffers = { pages: [], cameras: [], paging: false, screens: [] };
+  let panelOffers = { pages: [], cameras: [], paging: false, screens: [], stage: false, desks: [], talk: [] };
+
+  // `wall:<desk>:<page>`, named after the desk while Audio Mixers offers it.
+  function talkName(lane) {
+    const hit = panelOffers.talk.find(function (l) { return l.lane === lane; });
+    return 'Talk: ' + (hit ? hit.name : lane);
+  }
+
+  function wallName(value) {
+    const part = value.split(':');
+    const hit = panelOffers.desks.find(function (d) { return d.ref === part[1]; });
+    return (hit ? hit.name : 'Sound desk') + ' channel wall, page ' + part[2];
+  }
 
   function screenName(id) {
     const hit = panelOffers.screens.find(function (s) { return String(s.screen) === String(id); });
@@ -1488,6 +1500,10 @@
       if (f.stream === 'tally') return cameraName(f.camera);
       if (f.stream === 'paging') return 'Parent paging';
       if (f.stream === 'signage') return screenName(f.screen);
+      if (f.stream === 'stage') return 'Stage timer';
+      if (f.stream === 'mics') return 'Micboard';
+      if (f.stream === 'talk') return talkName(f.lane);
+      if (f.stream === 'wall') return wallName('wall:' + f.desk + ':' + f.page);
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
       return hit ? hit.label : (f.lang || '?');
     }).join(' + ');
@@ -1553,10 +1569,17 @@
     const extra = panelOffers.pages.map(function (p) { return ['page:' + p.page, p.name]; })
       .concat(panelOffers.cameras.map(function (c) { return ['tally:' + c.n, cameraName(c.n)]; }));
     if (panelOffers.paging) extra.push(['paging', 'Parent paging']);
+    if (panelOffers.stage) extra.push(['stage', 'Stage timer']);
     panelOffers.screens.forEach(function (s) { extra.push(['signage:' + s.screen, screenName(s.screen)]); });
-    if (value && /^(page:|tally:|signage:|paging$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
-      extra.push([value, value === 'paging' ? 'Parent paging' : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
-        : value.indexOf('page:') === 0 ? pageName(value.slice(5)) : cameraName(value.slice(6))]);
+    if (panelOffers.desks.length) extra.push(['mics', 'Micboard']);
+    panelOffers.desks.forEach(function (d) {
+      for (let page = 1; page <= d.pages; page++) extra.push(['wall:' + d.ref + ':' + page, wallName('wall:' + d.ref + ':' + page)]);
+    });
+    panelOffers.talk.forEach(function (l) { extra.push(['talk:' + l.lane, talkName(l.lane)]); });
+    if (value && /^(page:|tally:|signage:|wall:|talk:|paging$|stage$|mics$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
+      extra.push([value, value === 'paging' ? 'Parent paging' : value === 'stage' ? 'Stage timer' : value === 'mics' ? 'Micboard'
+        : value.indexOf('wall:') === 0 ? wallName(value) : value.indexOf('talk:') === 0 ? talkName(value.slice(5)) : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
+          : value.indexOf('page:') === 0 ? pageName(value.slice(5)) : cameraName(value.slice(6))]);
     }
     extra.forEach(function (x) {
       const o = el('option', '', x[1]);
@@ -1566,6 +1589,32 @@
     sel.value = value || '';
   }
 
+  // A panel's panes, drawn with the shared layout editor on the firmware's 12 by 8 grid. Each tile's type is its feed, as
+  // the feed list's values spell it. What can be added is what the feed list offers.
+  function paneEditor(box, feedList, current, touched) {
+    const names = {};
+    const palette = Array.prototype.filter.call(feedList.options, function (o) { return o.value; }).map(function (o) {
+      names[o.value] = o.textContent;
+      return { group: 'Feeds', name: o.textContent, kind: 'text', type: o.value, w: 6, h: 4, props: { text: o.textContent } };
+    });
+    const start = current.length && current[0].at ? current
+      : current.slice(0, 2).map(function (f, i) { return Object.assign({ at: [i * 6, 0, current.length > 1 ? 6 : 12, 8] }, f); });
+    box.appendChild(el('div', 'note', 'Add up to four feeds and drag their edges. Each is at least a third of the width and '
+      + 'half of the height. On an upright panel, left and right become top and bottom.'));
+    box.addEventListener('pointerdown', touched);
+    box.addEventListener('keydown', touched);
+    return window.RelayLayout.edit(box, {
+      noun: 'screen', paletteName: 'Feeds', inline: true, tray: true, cols: 12, rows: 8, ratio: '16/10', noSave: true,
+      palette: palette,
+      items: start.map(function (f, i) {
+        const value = feedValue(f);
+        const name = names[value] || value;
+        return { id: 'pane' + i, kind: 'text', type: value, title: name, x: f.at[0], y: f.at[1], w: f.at[2], h: f.at[3],
+          style: {}, props: { text: name } };
+      }),
+    });
+  }
+
   function feedValue(f) {
     if (!f) return '';
     if (f.stream === 'transcription') return 'transcription';
@@ -1573,13 +1622,17 @@
     if (f.stream === 'buttons' && f.page) return 'page:' + f.page;
     if (f.stream === 'tally') return 'tally:' + f.camera;
     if (f.stream === 'signage') return 'signage:' + f.screen;
-    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging'].indexOf(f.stream) !== -1) return f.stream;
+    if (f.stream === 'wall') return 'wall:' + f.desk + ':' + f.page;
+    if (f.stream === 'talk') return 'talk:' + f.lane;
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging', 'stage', 'mics'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
 
   function feedFromValue(v) {
     if (v === 'transcription') return { stream: 'transcription' };
-    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging'].indexOf(v) !== -1) return { stream: v };
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging', 'stage', 'mics'].indexOf(v) !== -1) return { stream: v };
+    if (v.indexOf('wall:') === 0) return { stream: 'wall', desk: v.split(':')[1], page: Number(v.split(':')[2]) };
+    if (v.indexOf('talk:') === 0) return { stream: 'talk', lane: v.slice('talk:'.length) };
     if (v.indexOf('page:') === 0) return { stream: 'buttons', page: v.slice('page:'.length) };
     if (v.indexOf('tally:') === 0) return { stream: 'tally', camera: Number(v.slice('tally:'.length)) };
     if (v.indexOf('signage:') === 0) return { stream: 'signage', screen: Number(v.slice('signage:'.length)) };
@@ -1785,7 +1838,10 @@
 
     form.appendChild(el('h3', 'dhead', 'Display'));
     const current = row.set_feeds || row.feeds || [];
-    let count = current.length > 1 ? 2 : 1;
+    // 3 is a layout: panes drawn on a grid, for a panel that says it lays more than two out (#826).
+    let count = current.some(function (f) { return f.at; }) ? 3 : current.length > 1 ? 2 : 1;
+    const layoutBox = el('div');
+    let layout = null;
     const feed1 = el('select'), feed2 = el('select');
     feedOptions(feed1, row, feedValue(current[0]));
     feedOptions(feed2, row, feedValue(current[1]));
@@ -1794,15 +1850,22 @@
     const f2 = field('Feed 2 · right / bottom', feed2, 'panelFeed1-' + row.id);
     const f1label = el('span', 'muted', '');
     form.appendChild(field('Number of feeds', radioRow('nfeeds-' + row.id,
-      [[1, 'One (full screen)'], [2, 'Two (split)']], count, function (n) {
-        count = Number(n); f2.hidden = count !== 2; f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
+      [[1, 'One (full screen)'], [2, 'Two (split)']].concat(row.panes > 2 ? [[3, 'Layout']] : []), count, function (n) {
+        count = Number(n); showCount();
       })));
     const f1 = field('Feed 1', feed1, 'panelFeed0-' + row.id);
     f1.firstChild.appendChild(f1label);
-    f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
-    f2.hidden = count !== 2;
     form.appendChild(f1);
     form.appendChild(f2);
+    form.appendChild(layoutBox);
+    function showCount() {
+      f1.hidden = count === 3;
+      f2.hidden = count !== 2;
+      layoutBox.hidden = count !== 3;
+      f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
+      if (count === 3 && !layout) layout = paneEditor(layoutBox, feed1, current, function () { drawerTouched = true; });
+    }
+    showCount();
     if (row.set_feeds) form.appendChild(el('div', 'note', 'Set from admin: ' + feedText(row.set_feeds, row.languages)
       + '. A change made at the panel\'s own screen afterwards wins until you set one again.'));
 
@@ -1979,6 +2042,23 @@
       sync();
     }
 
+    // Whether this panel may send what is said into it to talkback (#827). Off unless the operator says so.
+    let mayTalk;
+    if (row.talk || panelOffers.talk.length || (window.RelayAdmin.panelHooks.talkOn && window.RelayAdmin.panelHooks.talkOn())) {
+      form.appendChild(el('h3', 'dhead', 'Push to talk'));
+      mayTalk = el('input');
+      mayTalk.type = 'checkbox';
+      mayTalk.checked = !!row.talk;
+      const tlabel = el('label', 'chk chk-inline', '');
+      tlabel.appendChild(mayTalk);
+      tlabel.appendChild(document.createTextNode(' This panel may talk'));
+      const tfield = el('div', 'field');
+      tfield.appendChild(tlabel);
+      tfield.appendChild(el('div', 'note', 'Add a Talk feed for a talkback lane. The words appear there under this panel\u2019s name; the audio is not '
+        + 'kept. The panel\u2019s key travels over plain HTTP: anyone who can read the network could use it.'));
+      form.appendChild(tfield);
+    }
+
     // Whether this panel may press the operator's buttons (#223).
     let mayPress;
     if (row.buttons || panelOffers.pages.length || (window.RelayAdmin.panelHooks.buttonsOn && window.RelayAdmin.panelHooks.buttonsOn())) {
@@ -2035,8 +2115,16 @@
     save.addEventListener('click', async function () {
       const out = {};
       if (name.value.trim() !== (row.named ? row.name : '')) out.name = name.value;
-      const picked = [feed1.value, count === 2 ? feed2.value : ''].filter(Boolean).map(feedFromValue);
-      const before = JSON.stringify(current.map(function (f) { return feedFromValue(feedValue(f)); }));
+      let picked = [feed1.value, count === 2 ? feed2.value : ''].filter(Boolean).map(feedFromValue);
+      if (count === 3) {
+        const panes = layout.get().items;
+        if (!panes.length || panes.length > row.panes) { alertMsg('A layout has one to ' + row.panes + ' panes.'); return; }
+        if (panes.some(function (p) { return p.w < 4 || p.h < 4; })) { alertMsg('Make each pane at least a third of the width and half of the height.'); return; }
+        picked = panes.map(function (p) { return Object.assign(feedFromValue(p.type), { at: [p.x, p.y, p.w, p.h] }); });
+      }
+      const before = JSON.stringify(current.map(function (f) {
+        return Object.assign(feedFromValue(feedValue(f)), f.at ? { at: f.at } : {});
+      }));
       if (!picked.length) {
         if (row.set_feeds) out.feeds = null;                   // back to the panel's own choice
       } else if (JSON.stringify(picked) !== before) {
@@ -2078,6 +2166,7 @@
         if (mode.value !== 'off' && type.value !== (row.service_type || '')) out.service_type = type.value || null;
       }
       if (mayPress && mayPress.checked !== !!row.buttons) out.buttons = mayPress.checked;
+      if (mayTalk && mayTalk.checked !== !!row.talk) out.talk = mayTalk.checked;
       if (!Object.keys(out).length) { closeDrawer(); return; }
       save.disabled = true;
       if (out.rotation !== undefined && row.online
@@ -2195,7 +2284,7 @@
     renderPanels();
     // Button pages, cameras and parent paging come and go with the modules (#380, #246, #313).
     api('/api/targets').then(function (t) {
-      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [] };
+      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [], stage: !!t.stage, desks: t.desks || [], talk: t.talk || [] };
       if (JSON.stringify(offers) === JSON.stringify(panelOffers)) return;
       panelOffers = offers;
       renderPanels();

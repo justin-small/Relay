@@ -30,7 +30,6 @@ import pytest
 
 import qemu
 from conftest import (
-    DISPLAY_BACKEND,
     FLASH_BYTES,
     PROJECT,
     flash_with_seed,
@@ -77,13 +76,10 @@ def started(workdir: Path, seed: str) -> tuple[Board, FakeRelay]:
     multi-threaded QEMU a memory region changing under one vCPU while the other executes aborts the emulator in
     `physmem.c` (`qemu.py` says where this was found). The panel restarts from the update task, which survives it.
     """
-    import os
-
-    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     relay = FakeRelay(port=UPDATE_PORTS[seed])
     flash = workdir / "flash.bin"
     flash_with_seed(flash, seed)
-    board = Board(merged_image(), workdir=workdir, flash=flash, display=DISPLAY_BACKEND, single_thread=True).start()
+    board = Board(merged_image(), workdir=workdir, flash=flash, single_thread=True).start()
     wait_ready(board)
     return board, relay
 

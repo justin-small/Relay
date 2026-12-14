@@ -23,6 +23,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+
 #include "settings_format.h"
 
 // ---------------------------------------------------------------------------
@@ -1336,6 +1340,9 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
     } else if (stream == 7) {
         // The status view (#224): whole state per message, nothing to resume.
         add("stream=status");
+#if defined(CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C) || defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+        add("&desk=1");   // the 10.1" panel lists the desk's mics there too (#569)
+#endif
         resume_id = 0;
     } else if (stream == 8) {
         // The clock view (#222): `lang` is this panel's id, for the thresholds the operator set for it.
@@ -1367,6 +1374,26 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
         if (!feed_screen_ok(lang) || !add("stream=signage&screen=") || !add(lang)) {
             return 0;
         }
+        resume_id = 0;
+    } else if (stream == 13) {
+        // The stage timer (#930): whole state per message, nothing to resume.
+        add("stream=stage");
+        resume_id = 0;
+    } else if (stream == 14) {
+        // A sound desk's channel wall (#569): `lang` is "<desk ref>:<page>". Whole state per message.
+        char ref[17] = {};
+        bool ok = lang != nullptr && strnlen(lang, 20) == 18 && lang[16] == ':' && lang[17] >= '1' && lang[17] <= '8';
+        for (size_t i = 0; ok && i < 16; ++i) {
+            ok = (lang[i] >= '0' && lang[i] <= '9') || (lang[i] >= 'a' && lang[i] <= 'f');
+            ref[i] = lang[i];
+        }
+        if (!ok || !add("stream=desk&view=wall&desk=") || !add(ref) || !add("&page=") || !add(lang + 17)) {
+            return 0;
+        }
+        resume_id = 0;
+    } else if (stream == 15) {
+        // The micboard (#569).
+        add("stream=desk&view=mics");
         resume_id = 0;
     } else {
         return 0;

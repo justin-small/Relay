@@ -91,6 +91,10 @@ fn valid_source(s: &str) -> bool {
 #[derive(Default)]
 pub struct StreamStatus {
     entries: Mutex<BTreeMap<String, Value>>,
+    /// Since when each source has been recording (epoch seconds); a source that is not has no entry.
+    recordings: Mutex<BTreeMap<String, f64>>,
+    /// The sound desk's scene and mics for a panel's Status view (#569), from whichever module offers desks.
+    desk: std::sync::OnceLock<Box<dyn Fn() -> Option<Value> + Send + Sync>>,
 }
 
 pub struct Publish<'a> {
@@ -109,6 +113,14 @@ pub struct Publish<'a> {
 impl StreamStatus {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_desk(&self, desk: Box<dyn Fn() -> Option<Value> + Send + Sync>) {
+        let _ = self.desk.set(desk);
+    }
+
+    pub fn desk(&self) -> Option<Value> {
+        self.desk.get().and_then(|d| d())
     }
 
     /// Replace `source`'s entry. A module publishes from its own work and calls [`StreamStatus::clear`] in `detach`, so a module
@@ -142,6 +154,26 @@ impl StreamStatus {
 
     pub fn clear(&self, source: &str) {
         self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
+        self.recording(source, None);
+    }
+
+    /// `source` has been recording since `since`, or is not. A source that is not a module id, or one past [`MAX_SOURCES`], is ignored.
+    pub fn recording(&self, source: &str, since: Option<f64>) {
+        let mut recordings = self.recordings.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match since {
+            Some(at) if valid_source(source) && at.is_finite() && (recordings.len() < MAX_SOURCES || recordings.contains_key(source)) => {
+                recordings.insert(source.to_owned(), at);
+            }
+            Some(_) => {}
+            None => {
+                recordings.remove(source);
+            }
+        }
+    }
+
+    /// When the longest-running recording started; `None` when nothing records.
+    pub fn recording_since(&self) -> Option<f64> {
+        self.recordings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().copied().reduce(f64::min)
     }
 
     /// Sorted by label then source. Without `admin` the `detail` is left out.
@@ -193,6 +225,9 @@ pub fn payload(show: &dyn Show, hub: &Hub, streams: &StreamStatus, now: f64, sou
         "on_air": on_air,
         "streams": entries,
     });
+    if let Some(since) = streams.recording_since() {
+        out["recording"] = json!({"since": since});
+    }
     if sound {
         if let Some(snd) = show.sound().filter(|s| !s.is_null() && s != &json!({}) && s != &json!([])) {
             out["sound"] = snd;

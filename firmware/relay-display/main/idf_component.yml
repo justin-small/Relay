@@ -1,18 +1,12 @@
 # The managed components this target uses. `lvgl` is the panel's drawing library, pinned to an exact
 # release: a change to it is a change to every pixel the panel draws, so it is made by hand. LVGL is MIT
-# licensed. `esp_lcd_qemu_rgb` is conditional: it is the virtual RGB panel the emulator suite draws to,
-# and the shipped image neither needs it nor links it. The rule reads the Kconfig option directly, so a
-# release build with `CONFIG_RELAY_QEMU` off does not fetch that component at all.
+# licensed.
 dependencies:
   lvgl/lvgl:
     version: "9.2.2"
   # Relay's announcement is found with mDNS browsing (`discovery.cpp`). Pinned for the same reason as LVGL.
   espressif/mdns:
     version: "1.4.3"
-  espressif/esp_lcd_qemu_rgb:
-    version: "1.0.2"
-    rules:
-      - if: "$CONFIG{RELAY_QEMU} == True"
   # The JC8012P4A1C only (`sdkconfig.board.guition-jc8012p4a1c`); the CrowPanel's build fetches
   # none of the three. The JD9365 is that board's panel controller, on MIPI-DSI (`board_dsi_jd9365.cpp`).
   espressif/esp_lcd_jd9365:
@@ -28,6 +22,11 @@ dependencies:
       - if: "target == esp32p4"
   espressif/esp_hosted:
     version: "2.11.7"
+    rules:
+      - if: "target == esp32p4"
+  # The audio codec (ES8311) behind push to talk (#827), Apache-2.0.
+  espressif/esp_codec_dev:
+    version: "1.5.4"
     rules:
       - if: "target == esp32p4"
   # The touch controller. The driver is MIT; the controller program it carries has no stated licence, so it is

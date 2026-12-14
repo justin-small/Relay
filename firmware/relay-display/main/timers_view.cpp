@@ -47,7 +47,7 @@ struct TPane {
     bool rows_up = false;
 };
 
-TPane s_p[2];
+TPane s_p[kFeedPanes];
 timers_state s_snap;   // copied out of the slot under its lock each tick; the LVGL task's own (a few hundred bytes)
 caption_state s_snap_state = caption_state::off;
 
@@ -132,7 +132,7 @@ void draw_names(TPane &p, bool stale)
 
 void timers_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     TPane &p = s_p[pane];
@@ -158,7 +158,7 @@ void timers_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void timers_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     TPane &p = s_p[pane];
@@ -227,7 +227,7 @@ void timers_view_teardown()
 
 void timers_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d timers, %d shown", i + 1, s_p[i].row_count);
         }

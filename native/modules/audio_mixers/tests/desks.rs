@@ -9,7 +9,10 @@ use common::fakes::{self, lock, wait_for, Osc};
 use common::rig::{desk, rig};
 use relay_core::caps::{GearFeed, GearRename, PatchList, RundownNow, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, PATCH_PREFIX, RUNDOWN_NOW};
 use relay_core::routes::WantedSource;
-use relay_core::HealthState;
+use axum::http::HeaderMap;
+use http_body_util::BodyExt;
+use relay_core::{HealthState, Module};
+use relay_module_audio_mixers::panel;
 use relay_module_audio_mixers::ah::{self, Ah};
 use relay_module_audio_mixers::board;
 use relay_module_audio_mixers::drivers::{NOT_CONNECTED, NO_NAMES};
@@ -372,4 +375,39 @@ async fn switching_off_leaves_nothing_running() {
     assert!(f.r.routes.providers.lock().unwrap().is_empty(), "and its routes");
     assert!(f.r.service().desks().is_empty(), "no desk is held");
     assert_eq!(f.r.module.health().state, HealthState::Idle);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_touch_panel_sees_the_wall_the_mics_and_the_status_list() {
+    let fah = fakes::avantis().await;
+    let r = rig(json!({"desks": [desk("av", "FOH", "avantis", fah.port)]}));
+    r.start().await;
+    let s = r.service();
+    let av = s.desk("av").expect("desk");
+    wait_for("names are asked for and read", || av.mirror.strip("in1").is_some_and(|x| x.name.as_deref() == Some("Pastor"))).await;
+
+    let offered = panel::offers(s);
+    assert_eq!(offered["desks"][0]["name"], json!("FOH"));
+    let id = offered["desks"][0]["ref"].as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 16);
+    assert_eq!(offered["desks"][0]["pages"], json!(4), "64 inputs, sixteen a page");
+    assert_eq!(offered["status"]["mics"][0], json!({"name": "Pastor", "muted": null}), "a mute not heard is unknown");
+
+    let wall = panel::wall(s, &id, 9);
+    assert_eq!((wall["page"].clone(), wall["pages"].clone()), (json!(4), json!(4)), "a page past the end is the last");
+    assert_eq!(wall["strips"].as_array().map(Vec::len), Some(16));
+    assert_eq!(panel::wall(s, &id, 1)["strips"][0]["name"], json!("Pastor"));
+    assert_eq!(panel::wall(s, "0000000000000000", 1)["gone"], json!(true));
+
+    let tiles = panel::micboard(s).await;
+    assert_eq!(tiles["tiles"][0]["who"], json!("Pastor"), "with no plan, the desk's names");
+
+    let query = [("view", "wall"), ("desk", id.as_str())].map(|(k, v)| (k.to_owned(), v.to_owned())).into_iter().collect();
+    let stream = r.module.stream("desk", &query, &HeaderMap::default()).expect("the stream");
+    let frame = stream.into_body().frame().await.expect("open").expect("frame").into_data().expect("data");
+    assert!(String::from_utf8_lossy(&frame).starts_with("data: {\"type\":\"desk\",\"view\":\"wall\""));
+    assert!(r.module.stream("other", &query, &HeaderMap::default()).is_none());
+    let mut remote = HeaderMap::default();
+    remote.insert("cf-connecting-ip", "203.0.113.9".parse().expect("a header"));
+    assert_eq!(r.module.stream("desk", &query, &remote).expect("a refusal").status().as_u16(), 403, "not through remote access");
 }

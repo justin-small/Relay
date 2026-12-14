@@ -71,7 +71,8 @@ def test_checks_in_with_what_relay_lists(panel: Board, relay: FakeRelay) -> None
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", first.get("ip", "")), first
     assert "rssi" not in first
     wait_log(panel, r"panel_link: checked in with Relay")
-    assert len(first) <= 12  # nothing the registry has no field for
+    assert first["panes"] == 4
+    assert len(first) <= 13  # nothing the registry has no field for
 
 
 def test_the_event_stream_opens_after_the_check_in(panel: Board, relay: FakeRelay) -> None:

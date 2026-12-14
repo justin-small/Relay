@@ -61,6 +61,11 @@
       li.appendChild(name); li.appendChild(what);
       list.appendChild(li);
     });
+    // A recording is not on air: it is said beside whatever the stream is doing.
+    if (st.recording) {
+      const took = 'REC ' + elapsed(st.recording.since);
+      $('airSub').textContent = $('airSub').textContent ? $('airSub').textContent + ' · ' + took : took;
+    }
     // Captions
     if (st.running) {
       $('capText').textContent = 'Running';

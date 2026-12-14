@@ -52,6 +52,7 @@
 
 #include "alert_format.h"
 #include "caption_format.h"
+#include "config.h"
 #include "feed_format.h"
 #include "lock_format.h"
 #include "settings_format.h"
@@ -59,10 +60,10 @@
 
 constexpr uint32_t kPanelCheckinMs = 30000;       // between check-ins
 constexpr uint32_t kPanelCheckinRetryMs = 8000;   // after one that failed
-constexpr size_t kPanelBodyMax = 640;             // what a check-in body can be; Relay refuses over 2048
-constexpr size_t kPanelReplyMax = 1280;          // what a check-in reply can be before it is cut
+constexpr size_t kPanelBodyMax = 1024;            // what a check-in body can be; Relay refuses over 2048
+constexpr size_t kPanelReplyMax = 2048;          // what a check-in reply can be before it is cut
 constexpr size_t kPanelNameMax = 32;
-constexpr int kPanelFeedsMax = 2;
+constexpr int kPanelFeedsMax = kFeedPanes;
 
 // ---------------------------------------------------------------------------
 // What the panel says about itself
@@ -79,8 +80,10 @@ struct panel_status {
     int rssi;            // dBm
     uint32_t feed_rev;   // the last operator feed it applied; 0 when none
     uint32_t rotation_rev;  // the last operator rotation it applied; 0 when none
-    int feed_count;      // 0..2, what is shown now
+    int feed_count;      // 0..kPanelFeedsMax, what is shown now
     feed_pick feeds[kPanelFeedsMax];
+    bool layout;         // the panes are where the operator put them (#826): `at` says where
+    feed_cell at[kPanelFeedsMax];
     uint32_t idle_s;     // since the screen was last touched (#126)
 };
 
@@ -156,7 +159,9 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         const feed_pick &f = st.feeds[i];
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
             f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock &&
-            f.stream != kFeedButtons && f.stream != kFeedPaging && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
+            f.stream != kFeedButtons && f.stream != kFeedPaging && f.stream != kFeedStage && f.stream != kFeedMics &&
+            !(f.stream == kFeedTalk && talk_lane_ok(f.lang)) &&
+            !(f.stream == kFeedWall && desk_wall_pick_ok(f.lang)) && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
             !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0')) {
             continue;
         }
@@ -182,6 +187,16 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"buttons\"}");
         } else if (f.stream == kFeedTally) {
             ok = ok && raw("{\"stream\":\"tally\",\"camera\":") && raw(f.lang) && raw("}");
+        } else if (f.stream == kFeedStage) {
+            ok = ok && raw("{\"stream\":\"stage\"}");
+        } else if (f.stream == kFeedMics) {
+            ok = ok && raw("{\"stream\":\"mics\"}");
+        } else if (f.stream == kFeedTalk) {
+            ok = ok && raw("{\"stream\":\"talk\",\"lane\":\"") && val(f.lang) && raw("\"}");
+        } else if (f.stream == kFeedWall) {
+            char one[64];
+            snprintf(one, sizeof one, "{\"stream\":\"wall\",\"desk\":\"%.16s\",\"page\":%c}", f.lang, f.lang[17]);
+            ok = ok && raw(one);
         } else if (f.stream == kFeedPaging) {
             ok = ok && raw("{\"stream\":\"paging\"}");
         } else if (f.stream == kFeedSignage) {
@@ -189,8 +204,19 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         } else {
             ok = ok && raw("{\"stream\":\"translation\",\"lang\":\"") && val(f.lang) && raw("\"}");
         }
+        if (ok && st.layout) {
+            --o;  // inside the object's closing brace
+            const feed_cell &c = st.at[i];
+            snprintf(num, sizeof num, ",\"at\":[%u,%u,%u,%u]}", c.x, c.y, c.w, c.h);
+            ok = raw(num);
+        }
     }
     ok = ok && raw("]");
+    // A board that lays panes out says how many, so Relay offers it a layout.
+    if (kFeedPanes > 2) {
+        snprintf(num, sizeof num, ",\"panes\":%d", kFeedPanes);
+        ok = ok && raw(num);
+    }
     if (ok && st.ip[0] != '\0') {
         ok = raw(",\"ip\":\"") && val(st.ip) && raw("\"");
     }
@@ -316,9 +342,31 @@ inline size_t panel_image_request(char *out, size_t cap, const char *host, uint1
 
 struct panel_set_feed {
     uint32_t rev;
-    int count;  // 1 or 2
+    int count;  // 1 to kPanelFeedsMax; over 2 only with a layout
     feed_pick feeds[kPanelFeedsMax];
+    bool layout;
+    feed_cell at[kPanelFeedsMax];
 };
+
+// A feed's `"at":[x,y,w,h]`. False when it is not four whole numbers that fit the grid.
+inline bool panel_read_cell(const char *at, const char *e, feed_cell *out)
+{
+    caption_json::array_iter it;
+    if (!caption_json::array_begin(at, e, &it)) {
+        return false;
+    }
+    uint8_t v[4] = {};
+    int n = 0;
+    while (const char *item = caption_json::array_next(&it)) {
+        uint64_t x = 0;
+        if (n >= 4 || !caption_json::read_uint(item, e, &x) || x > kLayoutCols) {
+            return false;
+        }
+        v[n++] = static_cast<uint8_t>(x);
+    }
+    *out = {v[0], v[1], v[2], v[3]};
+    return n == 4;
+}
 
 // Read the `feeds` array of a `set_feed` object at `obj`. Each entry is {"stream":"transcription"},
 // {"stream":"translation","lang":".."} or {"stream":"service","service_type":"<digits>"}. False for anything else: no
@@ -401,6 +449,33 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             }
             snprintf(lang, sizeof lang, "%u", static_cast<unsigned>(camera));
             pick = feed_pick_make(kFeedTally, lang);
+        } else if (strcmp(stream, "stage") == 0) {
+            pick = feed_pick_make(kFeedStage, nullptr);
+        } else if (strcmp(stream, "mics") == 0) {
+            pick = feed_pick_make(kFeedMics, nullptr);
+        } else if (strcmp(stream, "wall") == 0) {
+            uint64_t page = 0;
+            char desk[kDeskRefLen + 4] = {};
+            const char *d = caption_json::get(item, e, "desk");
+            const char *g = caption_json::get(item, e, "page");
+            if (d == nullptr || !caption_json::read_string(d, e, desk, sizeof desk, &n) || g == nullptr ||
+                !caption_json::read_uint(g, e, &page) || page < 1 || page > kDeskPagesMax) {
+                return false;
+            }
+            snprintf(lang, sizeof lang, "%.16s:%u", desk, static_cast<unsigned>(page > kDeskPagesMax ? 1 : page));
+            pick = feed_pick_make(kFeedWall, lang);
+            if (strlen(desk) != kDeskRefLen || pick.stream != kFeedWall) {
+                return false;
+            }
+        } else if (strcmp(stream, "talk") == 0) {
+            const char *l = caption_json::get(item, e, "lane");
+            if (l == nullptr || !caption_json::read_string(l, e, lang, sizeof lang, &n) || n == 0 || n >= sizeof lang) {
+                return false;
+            }
+            pick = feed_pick_make(kFeedTalk, lang);
+            if (pick.stream != kFeedTalk) {
+                return false;
+            }
         } else if (strcmp(stream, "paging") == 0) {
             pick = feed_pick_make(kFeedPaging, nullptr);
         } else if (strcmp(stream, "signage") == 0) {
@@ -414,9 +489,18 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
         } else {
             return false;
         }
+        // Every feed of a layout says where it sits, or none does.
+        const char *at = caption_json::get(item, e, "at");
+        if (got.count > 0 && (at != nullptr) != got.layout) {
+            return false;
+        }
+        got.layout = at != nullptr;
+        if (at != nullptr && !panel_read_cell(at, e, &got.at[got.count])) {
+            return false;
+        }
         got.feeds[got.count++] = pick;
     }
-    if (got.count == 0) {
+    if (got.count == 0 || (got.layout ? !feed_cells_ok(got.at, got.count) : got.count > 2)) {
         return false;
     }
     *out = got;
@@ -506,7 +590,7 @@ struct panel_event {
 };
 
 // One event from the stream (the JSON of a `data:` line).
-inline panel_event panel_parse_event(const char *json, size_t len, uint32_t slot_bytes = 0x1E0000)
+inline panel_event panel_parse_event(const char *json, size_t len, uint32_t slot_bytes = RELAY_APP_SLOT_BYTES)
 {
     panel_event ev;
     const char *e = json + len;
@@ -577,7 +661,7 @@ struct panel_reply {
     panel_policy policy = {};
 };
 
-inline panel_reply panel_parse_reply(const char *json, size_t len, uint32_t slot_bytes = 0x1E0000)
+inline panel_reply panel_parse_reply(const char *json, size_t len, uint32_t slot_bytes = RELAY_APP_SLOT_BYTES)
 {
     panel_reply r;
     const char *e = json + len;

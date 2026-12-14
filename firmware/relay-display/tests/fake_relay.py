@@ -104,6 +104,13 @@ class FakeRelay:
         self.status_offered = False
         # The clock view (#222): the same pattern (native/relay-server/src/web/clock.rs), offered only where a test says.
         self.clock_offered = False
+        # The stage timer (#930): the same pattern (native/modules/stage_timer), offered only where a test says.
+        self.stage_offered = False
+        self.talk_lanes: list[dict] = []
+        self.talk: list[tuple[dict, bytes]] = []
+        self.talk_ended = threading.Event()
+        # The sound desks (#569): what Audio Mixers offers the menu (native/modules/audio_mixers/src/panel.rs).
+        self.desks: list[dict] = []
         # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
         self.buttons_offered = False
         self.presses: list[tuple[str, dict]] = []
@@ -202,6 +209,9 @@ class FakeRelay:
             "propresenter": dict(self.pp_offers),
             **({"status": True} if self.status_offered else {}),
             **({"clock": True} if self.clock_offered else {}),
+            **({"stage": True} if self.stage_offered else {}),
+            **({"talk": self.talk_lanes} if self.talk_lanes else {}),
+            **({"desks": list(self.desks)} if self.desks else {}),
             **({"buttons": True} if self.buttons_offered else {}),
             **self.room_offers,
         }
@@ -308,6 +318,36 @@ class FakeRelay:
     def offer_clock(self, offered: bool) -> None:
         self.clock_offered = offered
         self.targets()
+
+    def set_stage(self, state: dict) -> None:
+        """The stage timer's whole message, to every panel on it."""
+        self._set_whole("stage", {"type": "stage", "server_time": time.time(), **state})
+
+    def set_desk(self, view: str, state: dict) -> None:
+        """A desk view's whole message ("wall" or "mics"), to every panel on it."""
+        self._set_whole("desk-" + view, {"type": "desk", "view": view, "connected": True, **state})
+
+    def offer_stage(self, offered: bool) -> None:
+        self.stage_offered = offered
+        self.targets()
+
+    def offer_talk(self, lanes: list[dict]) -> None:
+        self.talk_lanes = lanes
+        self.targets()
+
+    def set_talk_key(self, key: str | None) -> None:
+        """The operator lets the panel talk (or stops it): the key travels in its `service` object."""
+        with self._lock:
+            self.service_mode = {k: v for k, v in self.service_mode.items() if k != "talk_key"}
+            if key is not None:
+                self.service_mode["talk_key"] = key
+            frame = _frame({"type": "service_mode", **self.service_mode})
+            for _, q in self.panel_streams:
+                q.put(frame)
+
+    def wait_talk_end(self, *, timeout: float = 60.0) -> list[tuple[dict, bytes]]:
+        assert self.talk_ended.wait(timeout), f"waited {timeout}s for the last chunk; got {len(self.talk)}"
+        return list(self.talk)
 
     def set_buttons(self, buttons: list[dict]) -> None:
         """The operator saves the buttons: the whole list to every panel on the feed, and offered while there is one."""
@@ -472,12 +512,21 @@ class FakeRelay:
         if query.get("stream") == "clock" and not self.clock_offered:
             self._json(handler, 400, {"detail": "unknown stream"})
             return
+        if query.get("stream") == "stage" and not self.stage_offered:
+            self._json(handler, 400, {"detail": "unknown stream"})   # the module is off
+            return
+        if query.get("stream") == "desk":
+            if not self.desks:
+                self._json(handler, 400, {"detail": "unknown stream"})   # the module is off
+                return
+            self._serve_pp(handler, "desk-" + query.get("view", ""))
+            return
         if query.get("stream") == "tally":
             self.door.wait()
         if query.get("stream") == "buttons" and "page" in query:
             self._serve_pp(handler, "page")
             return
-        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "buttons", "tally"):
+        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "stage", "buttons", "tally"):
             self._serve_pp(handler, query["stream"])
             return
         stream = query.get("stream", "")
@@ -590,6 +639,12 @@ class FakeRelay:
         elif stream == "clock":
             empty = {"type": "clock", "utc_offset_s": 0, "next": None, "speaker": None, "amber_s": 120, "red_s": 30,
                      "server_time": time.time()}
+        elif stream == "stage":
+            empty = {"type": "stage", "kind": "down", "label": "", "running": False, "at": None, "held": 0, "total": 0,
+                     "warn": 120, "alert": 30, "message": None, "server_time": time.time()}
+        elif stream.startswith("desk-"):
+            view = stream.removeprefix("desk-")
+            empty = {"type": "desk", "view": view, "connected": False, "strips" if view == "wall" else "tiles": []}
         elif stream in ("buttons", "page"):
             empty = {"type": "buttons", "buttons": []}
         elif stream == "tally":
@@ -665,6 +720,22 @@ class FakeRelay:
 
     def _serve_post(self, handler: BaseHTTPRequestHandler) -> None:
         path = urlparse(handler.path).path
+        if path == "/talkback/_panel/talk":
+            # native/modules/talkback/src/talk.rs: one chunk a request, on the press's own connection.
+            body = handler.rfile.read(int(handler.headers.get("Content-Length") or 0))
+            head = {k.lower(): v for k, v in handler.headers.items()}
+            allowed = head.get("x-talk-key") == self.service_mode.get("talk_key")
+            with self._lock:
+                self.talk.append((head, body))
+            raw = json.dumps({"ok": True, "left_s": 30} if allowed else {"ok": False, "code": "not_allowed"}).encode()
+            handler.send_response(200 if allowed else 403)  # kept open, as Relay keeps it
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.end_headers()
+            handler.wfile.write(raw)
+            if head.get("x-talk-end") == "1":
+                self.talk_ended.set()
+            return
         if path.startswith("/api/panels/") and "/service/" in path:
             size = int(handler.headers.get("Content-Length") or 0)
             try:
