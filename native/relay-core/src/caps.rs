@@ -662,6 +662,9 @@ pub trait StreamBoard: Send + Sync + 'static {
     /// Replace `source`'s entry. A refusal (an id that is not a module id, a health nobody knows) is a fixed sentence.
     fn publish(&self, source: &str, entry: StreamEntry) -> Result<(), &'static str>;
     fn clear(&self, source: &str);
+    /// `source` has been recording since `since` (epoch seconds), or is not (`None`). A recording is not a livestream: it does
+    /// not count towards on air, and it is shown beside it.
+    fn recording(&self, _source: &str, _since: Option<f64>) {}
     /// Any source says the stream is on air (`any(e.on_air for e in streams.entries())`). A board that cannot be read says no.
     fn on_air(&self) -> bool {
         false

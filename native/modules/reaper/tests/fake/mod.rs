@@ -183,6 +183,8 @@ pub struct Board {
     pub on_air: AtomicBool,
     pub window: AtomicBool,
     pub started: AtomicBool,
+    /// What the module last told the status view about recording.
+    pub recording: Mutex<Option<f64>>,
 }
 
 pub struct Streams(pub Arc<Board>);
@@ -191,6 +193,9 @@ impl StreamBoard for Streams {
         Ok(())
     }
     fn clear(&self, _source: &str) {}
+    fn recording(&self, _source: &str, since: Option<f64>) {
+        *self.0.recording.lock().unwrap() = since;
+    }
     fn on_air(&self) -> bool {
         self.0.on_air.load(Ordering::SeqCst)
     }

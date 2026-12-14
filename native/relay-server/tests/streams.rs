@@ -505,6 +505,24 @@ fn a_change_is_everything_but_the_clock_and_the_exact_level() {
     assert_ne!(status::signature(&a), status::signature(&other));
 }
 
+#[test]
+fn a_recording_is_said_beside_the_streams_and_is_not_on_air() {
+    let hub = Hub::new();
+    let room = Room::default();
+    let st = status::StreamStatus::new();
+    let say = || status::payload(&room, &hub, &st, 100.0, false);
+    assert!(say().get("recording").is_none(), "nothing records");
+    st.recording("reaper", Some(40.0));
+    st.recording("other", Some(70.0));
+    assert_eq!(say()["recording"], json!({"since": 40.0}), "the longest-running one");
+    assert_eq!(say()["on_air"], json!(null), "a recording is not a livestream");
+    st.recording("Not A Module", Some(1.0));
+    st.recording("reaper", None);
+    assert_eq!(say()["recording"], json!({"since": 70.0}));
+    st.clear("other");
+    assert!(say().get("recording").is_none(), "a source cleared takes its recording with it");
+}
+
 // ---- the admin status stream ------------------------------------------------------------------------------------------------
 
 #[tokio::test]

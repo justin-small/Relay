@@ -105,8 +105,12 @@ async fn follows_reaper_and_records_marks_and_arms() {
     assert_eq!(m.health().0, "ok");
     assert!(m.health().1.starts_with("Recording, "), "{:?}", m.health());
     assert_eq!(relay_core::Module::health(&*r.module).state, HealthState::Ok);
+    s.tick(wall()).await;
+    assert!(r.board.recording.lock().unwrap().is_some(), "the status view is told it is recording");
     assert_eq!(s.stop_recording(""), ["Record PC"]);
     assert!(until(4.0, || !m.link.state().recording).await, "stopped");
+    s.tick(wall()).await;
+    assert!(r.board.recording.lock().unwrap().is_none(), "and that it stopped");
 
     assert!(m.link.arm(2, true));
     assert!(until(4.0, || m.link.state().tracks[&2].armed).await, "Band armed");
