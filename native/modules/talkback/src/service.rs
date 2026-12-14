@@ -640,6 +640,37 @@ impl Lane {
         self.shared.tell(&event);
     }
 
+    /// A line somebody said into a panel (#827), labelled with the panel's name. It does not touch the lane's own
+    /// session, so it lands whether or not the lane is listening; alerts see it as they see any line.
+    pub fn panel_line(&self, who: &str, text: &str) {
+        let text: String = text.trim().chars().take(MAX_LINE_CHARS).collect();
+        if text.is_empty() {
+            return;
+        }
+        let rules = self.rules();
+        let mut event = self.event("line");
+        let name = event["lane_name"].as_str().unwrap_or_default().to_owned();
+        let ts = now();
+        let mut extra = json!({"lane_id": event["lane_id"], "lane_name": event["lane_name"], "from": ts, "speaker": "panel", "name": who, "confidence": null});
+        let marks = alerts::marks(&rules, &text);
+        if !marks.is_empty() {
+            extra["marks"] = json!(marks);
+        }
+        let (line, hits) = {
+            let mut st = self.lock();
+            let line = st.lines.push_with(ts, &text, &extra);
+            let found = alerts::Tracker::default().finish(&rules, &text, "", ts);
+            let hits = self.record(&mut st, found, &Said { lane_name: &name, line: &text, from: ts, ts, partial: false });
+            (line, hits)
+        };
+        event["epoch"] = json!(self.shared.epoch);
+        if let (Some(e), Some(l)) = (event.as_object_mut(), line.as_object()) {
+            e.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        self.shared.tell(&event);
+        self.shared.publish(hits);
+    }
+
     /// Nothing more is coming of the line being said, because its session ended. A match that was waiting for its last word fires now.
     fn drop_partial(&self) {
         let (rules, name) = (self.rules(), self.name());

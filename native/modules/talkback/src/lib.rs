@@ -28,6 +28,7 @@ pub mod routes;
 pub mod service;
 pub mod settings;
 pub mod speakers;
+pub mod talk;
 pub mod viewer;
 pub mod voice;
 pub mod web;
@@ -38,6 +39,7 @@ use std::sync::OnceLock;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
+use relay_core::caps::{PanelTalk, PANEL_TALK};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, CrewTab, Health, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -147,7 +149,7 @@ impl Module for Talkback {
 
     fn routes(&self) -> Router {
         match self.ctx.get() {
-            Some(c) => routes::router(c.clone()).merge(viewer::router(c.clone())).merge(member::router(c.clone())),
+            Some(c) => routes::router(c.clone()).merge(viewer::router(c.clone())).merge(member::router(c.clone())).merge(talk::router(c.clone())),
             None => Router::new(),
         }
     }
@@ -184,6 +186,13 @@ impl Module for Talkback {
                 // Lanes that follow the schedule start and stop with its services (#841).
                 c.service.follow(std::sync::Arc::new(follow::wall));
                 commands::offer(&c.host);
+                // What a panel may talk into (#827).
+                let service = std::sync::Arc::downgrade(&c.service);
+                let lanes = PanelTalk(Box::new(move || {
+                    let lanes = service.upgrade().map_or_else(Vec::new, |s| s.entries());
+                    Value::Array(lanes.iter().map(|l| serde_json::json!({"lane": l.id, "name": l.name})).collect())
+                }));
+                c.host.provide(commands::OWNER, PANEL_TALK, std::sync::Arc::new(lanes));
             }
             Ok(())
         })

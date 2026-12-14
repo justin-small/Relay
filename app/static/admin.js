@@ -1451,9 +1451,14 @@
   // Followed Planning Center service types' names, for the panels' Service form and cards. Set by the Planning
   // Center module's script (RelayAdmin.setServiceNames); empty while that module is off.
   let serviceNames = {};
-  let panelOffers = { pages: [], cameras: [], paging: false, screens: [], stage: false, desks: [] };
+  let panelOffers = { pages: [], cameras: [], paging: false, screens: [], stage: false, desks: [], talk: [] };
 
   // `wall:<desk>:<page>`, named after the desk while Audio Mixers offers it.
+  function talkName(lane) {
+    const hit = panelOffers.talk.find(function (l) { return l.lane === lane; });
+    return 'Talk: ' + (hit ? hit.name : lane);
+  }
+
   function wallName(value) {
     const part = value.split(':');
     const hit = panelOffers.desks.find(function (d) { return d.ref === part[1]; });
@@ -1497,6 +1502,7 @@
       if (f.stream === 'signage') return screenName(f.screen);
       if (f.stream === 'stage') return 'Stage timer';
       if (f.stream === 'mics') return 'Micboard';
+      if (f.stream === 'talk') return talkName(f.lane);
       if (f.stream === 'wall') return wallName('wall:' + f.desk + ':' + f.page);
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
       return hit ? hit.label : (f.lang || '?');
@@ -1569,9 +1575,10 @@
     panelOffers.desks.forEach(function (d) {
       for (let page = 1; page <= d.pages; page++) extra.push(['wall:' + d.ref + ':' + page, wallName('wall:' + d.ref + ':' + page)]);
     });
-    if (value && /^(page:|tally:|signage:|wall:|paging$|stage$|mics$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
+    panelOffers.talk.forEach(function (l) { extra.push(['talk:' + l.lane, talkName(l.lane)]); });
+    if (value && /^(page:|tally:|signage:|wall:|talk:|paging$|stage$|mics$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
       extra.push([value, value === 'paging' ? 'Parent paging' : value === 'stage' ? 'Stage timer' : value === 'mics' ? 'Micboard'
-        : value.indexOf('wall:') === 0 ? wallName(value) : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
+        : value.indexOf('wall:') === 0 ? wallName(value) : value.indexOf('talk:') === 0 ? talkName(value.slice(5)) : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
           : value.indexOf('page:') === 0 ? pageName(value.slice(5)) : cameraName(value.slice(6))]);
     }
     extra.forEach(function (x) {
@@ -1616,6 +1623,7 @@
     if (f.stream === 'tally') return 'tally:' + f.camera;
     if (f.stream === 'signage') return 'signage:' + f.screen;
     if (f.stream === 'wall') return 'wall:' + f.desk + ':' + f.page;
+    if (f.stream === 'talk') return 'talk:' + f.lane;
     if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging', 'stage', 'mics'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
@@ -1624,6 +1632,7 @@
     if (v === 'transcription') return { stream: 'transcription' };
     if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging', 'stage', 'mics'].indexOf(v) !== -1) return { stream: v };
     if (v.indexOf('wall:') === 0) return { stream: 'wall', desk: v.split(':')[1], page: Number(v.split(':')[2]) };
+    if (v.indexOf('talk:') === 0) return { stream: 'talk', lane: v.slice('talk:'.length) };
     if (v.indexOf('page:') === 0) return { stream: 'buttons', page: v.slice('page:'.length) };
     if (v.indexOf('tally:') === 0) return { stream: 'tally', camera: Number(v.slice('tally:'.length)) };
     if (v.indexOf('signage:') === 0) return { stream: 'signage', screen: Number(v.slice('signage:'.length)) };
@@ -2033,6 +2042,23 @@
       sync();
     }
 
+    // Whether this panel may send what is said into it to talkback (#827). Off unless the operator says so.
+    let mayTalk;
+    if (row.talk || panelOffers.talk.length) {
+      form.appendChild(el('h3', 'dhead', 'Push to talk'));
+      mayTalk = el('input');
+      mayTalk.type = 'checkbox';
+      mayTalk.checked = !!row.talk;
+      const tlabel = el('label', 'chk chk-inline', '');
+      tlabel.appendChild(mayTalk);
+      tlabel.appendChild(document.createTextNode(' This panel may talk'));
+      const tfield = el('div', 'field');
+      tfield.appendChild(tlabel);
+      tfield.appendChild(el('div', 'note', 'Add a Talk feed for a talkback lane. The words appear there under this panel\u2019s name; the audio is not '
+        + 'kept. The panel\u2019s key travels over plain HTTP: anyone who can read the network could use it.'));
+      form.appendChild(tfield);
+    }
+
     // Whether this panel may press the operator's buttons (#223).
     let mayPress;
     if (row.buttons || panelOffers.pages.length || (window.RelayAdmin.panelHooks.buttonsOn && window.RelayAdmin.panelHooks.buttonsOn())) {
@@ -2140,6 +2166,7 @@
         if (mode.value !== 'off' && type.value !== (row.service_type || '')) out.service_type = type.value || null;
       }
       if (mayPress && mayPress.checked !== !!row.buttons) out.buttons = mayPress.checked;
+      if (mayTalk && mayTalk.checked !== !!row.talk) out.talk = mayTalk.checked;
       if (!Object.keys(out).length) { closeDrawer(); return; }
       save.disabled = true;
       if (out.rotation !== undefined && row.online
@@ -2257,7 +2284,7 @@
     renderPanels();
     // Button pages, cameras and parent paging come and go with the modules (#380, #246, #313).
     api('/api/targets').then(function (t) {
-      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [], stage: !!t.stage, desks: t.desks || [] };
+      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [], stage: !!t.stage, desks: t.desks || [], talk: t.talk || [] };
       if (JSON.stringify(offers) === JSON.stringify(panelOffers)) return;
       panelOffers = offers;
       renderPanels();

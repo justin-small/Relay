@@ -838,6 +838,12 @@ async fn admin_panel_update(State(api): State<Api>, Path(pid): Path<String>, con
             None => return detail(400, "buttons must be true or false"),
         }
     }
+    if let Some(on) = payload.get("talk") {
+        match on.as_bool() {
+            Some(b) => up.talk = Some(b),
+            None => return detail(400, "talk must be true or false"),
+        }
+    }
     up.rotation = payload.get("rotation").cloned();
     up.lock = payload.get("lock").cloned();
     up.pin = payload.get("pin").cloned();
@@ -934,6 +940,10 @@ impl relay_core::caps::PanelDirectory for PanelsForModules {
 
     fn button_key(&self, id: &str) -> Option<String> {
         self.0.button_key(id)
+    }
+
+    fn talk_key(&self, id: &str) -> Option<String> {
+        self.0.talk_key(id)
     }
 
     fn service(&self, id: &str) -> Value {

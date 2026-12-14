@@ -527,6 +527,20 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
         crate::captions::TapCapture::new(Arc::clone(&self.bus)).status()
     }
 
+    fn open_fed(&self, request: relay_core::caps::SessionRequest) -> BoxFuture<'_, Result<relay_core::caps::Fed, relay_core::caps::SessionRefused>> {
+        Box::pin(async move {
+            let (cfg, backend, warning, key) = self.checked(&request.backend)?;
+            let language = source_of(&cfg, &request.language);
+            let spec = (backend.session)(&cfg, &key, &language);
+            let session = Arc::new(relay_captions::session::Session::new(&request.name, spec, Arc::clone(&self.connect), request.on_delta, request.on_final, Arc::new(|| {})));
+            let (sender, audio) = relay_captions::session::AudioFeed::channel(FED_QUEUE);
+            session.start(audio);
+            let view = serde_json::json!({"id": backend.id, "label": backend.label, "warning": warning, "price_per_hour": backend.price_per_hour});
+            let feed: relay_core::caps::Feed = Box::new(move |pcm| sender.push(pcm.to_vec()));
+            Ok((Arc::new(FedSession { session, backend: view, language }) as Arc<dyn relay_core::caps::Session>, feed))
+        })
+    }
+
     fn open(&self, request: relay_core::caps::SessionRequest) -> BoxFuture<'_, Result<Arc<dyn relay_core::caps::Session>, relay_core::caps::SessionRefused>> {
         Box::pin(async move {
             use relay_captions::engine::Capture;
@@ -560,6 +574,42 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
             let view = serde_json::json!({"id": backend.id, "label": backend.label, "warning": warning, "price_per_hour": backend.price_per_hour});
             Ok(Arc::new(TalkSession { session, tap, consumer, listen, backend: view, language }) as Arc<dyn relay_core::caps::Session>)
         })
+    }
+}
+
+/// Chunks a fed session may hold while it connects: forty seconds of a panel's 100 ms ones.
+const FED_QUEUE: usize = 400;
+
+/// A session fed by its caller, with no lane tap (#827).
+struct FedSession {
+    session: Arc<relay_captions::session::Session>,
+    backend: Value,
+    language: String,
+}
+
+impl relay_core::caps::Session for FedSession {
+    fn health(&self) -> Value {
+        self.session.health()
+    }
+
+    fn state(&self) -> (&'static str, Option<String>) {
+        (self.session.state(), self.session.error())
+    }
+
+    fn audio(&self) -> Value {
+        Value::Null
+    }
+
+    fn backend(&self) -> Value {
+        self.backend.clone()
+    }
+
+    fn language(&self) -> String {
+        self.language.clone()
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.session.stop())
     }
 }
 

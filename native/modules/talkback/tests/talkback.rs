@@ -17,13 +17,15 @@ use http_body_util::BodyExt;
 use relay_core::access::Peer;
 use relay_core::commands;
 use relay_core::caps::{
-    ScheduleWindowsCap, Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, SCHEDULE_WINDOWS, TALKBACK_LINES, TRANSCRIPTION,
+    Fed, Feed as TalkFeed, PanelDirectory, PanelsCap, ScheduleWindowsCap, Session, SessionRefused, SessionRequest, TalkbackLines, Transcription, TranscriptionCap, PANELS, SCHEDULE_WINDOWS,
+    TALKBACK_LINES, TRANSCRIPTION,
 };
 use relay_core::future::BoxFuture;
 use relay_core::schedules::Window;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_talkback::service::{start_message, Lane, Refused};
 use relay_module_talkback::settings::clean_settings;
+use relay_module_talkback::talk::{No, Presses, IDLE};
 use relay_module_talkback::Talkback;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -194,6 +196,8 @@ struct Service {
     main: Mutex<Value>,
     /// How many sessions may be open at once.
     max: AtomicUsize,
+    /// What a panel's talk was fed, in bytes.
+    fed: Arc<AtomicUsize>,
 }
 
 impl Service {
@@ -254,6 +258,101 @@ impl Transcription for Service {
             Ok(s as Arc<dyn Session>)
         })
     }
+    fn open_fed(&self, request: SessionRequest) -> BoxFuture<'_, Result<Fed, SessionRefused>> {
+        Box::pin(async move {
+            let fed = Arc::clone(&self.fed);
+            let feed: TalkFeed = Box::new(move |pcm| {
+                fed.fetch_add(pcm.len(), Ordering::SeqCst);
+            });
+            Ok((self.open(request).await?, feed))
+        })
+    }
+}
+
+struct Panels;
+
+const PANEL: &str = "0123456701234567012345670123456a";
+const PANEL_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+impl PanelDirectory for Panels {
+    fn known(&self, id: &str) -> bool {
+        id == PANEL
+    }
+    fn control_key(&self, _id: &str) -> Option<String> {
+        None
+    }
+    fn service(&self, _id: &str) -> Value {
+        Value::Null
+    }
+    fn display_name(&self, _id: &str) -> String {
+        "Booth".to_owned()
+    }
+    fn talk_key(&self, id: &str) -> Option<String> {
+        (id == PANEL).then(|| PANEL_KEY.to_owned())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panel_talks_into_a_lane() {
+    let r = rig();
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(Panels))));
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    r.start_module().await;
+
+    // One router for the whole press: the presses live in it.
+    let app = r.module.routes();
+    let send = |key: &'static str, press: &'static str, seq: u64, end: bool| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri("/talkback/_panel/talk")
+                .header("x-panel", PANEL)
+                .header("x-talk-key", key)
+                .header("x-talk-id", press.repeat(32))
+                .header("x-talk-seq", seq)
+                .header("x-talk-lane", "talkback");
+            if end {
+                req = req.header("x-talk-end", "1");
+            }
+            app.oneshot(req.body(Body::from(vec![0; 4800])).unwrap()).await.unwrap().status()
+        }
+    };
+
+    assert_eq!(send("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "a", 0, false).await, StatusCode::FORBIDDEN, "not the panel's key");
+    assert_eq!(send(PANEL_KEY, "a", 1, false).await, StatusCode::CONFLICT, "a press starts at its first chunk");
+    assert_eq!(send(PANEL_KEY, "a", 0, false).await, StatusCode::OK);
+    assert_eq!(send(PANEL_KEY, "a", 0, false).await, StatusCode::CONFLICT, "a chunk is taken once");
+    r.service.last().say("Cue the band");
+    let line = r.engine().recent(1)[0].clone();
+    assert_eq!((line["text"].as_str(), line["name"].as_str()), (Some("Cue the band"), Some("Booth")));
+    assert_eq!(send(PANEL_KEY, "a", 1, true).await, StatusCode::OK);
+    assert_eq!(r.service.fed.load(Ordering::SeqCst).min(9600), 9600, "both chunks were heard");
+    wait_until(|| r.service.last().stopped.load(Ordering::SeqCst)).await;
+    assert_eq!(send(PANEL_KEY, "a", 0, false).await, StatusCode::CONFLICT, "a press cannot be played again");
+}
+
+async fn wait_until(mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // allow-sleep: polls inside a bounded wait
+        }
+    })
+    .await
+    .expect("in time");
+}
+
+#[test]
+fn a_press_is_bounded() {
+    let now = std::time::Instant::now();
+    let mut p = Presses::default();
+    assert_eq!(p.chunk("one", "x", 0, 4800, 1, now), Ok(true));
+    assert_eq!(p.chunk("two", "y", 0, 4800, 1, now), Err(No::Busy));
+    assert_eq!(p.chunk("one", "x", 2, 4800, 1, now), Err(No::Stale), "a gap");
+    assert_eq!(p.chunk("one", "x", 1, 30 * 48_000, 1, now), Err(No::TooLong));
+    assert_eq!(p.idle("one", "x", now + IDLE), Some(true));
+    assert!(p.end("one", "x"));
+    assert_eq!(p.idle("one", "x", now), None);
 }
 
 struct Rig {

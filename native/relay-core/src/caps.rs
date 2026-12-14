@@ -230,6 +230,10 @@ pub trait PanelDirectory: Send + Sync + 'static {
     fn timers(&self, _id: &str) -> Option<Value> {
         None
     }
+    /// The key the panel must send with its voice (#827), or `None` while the operator has not let it talk.
+    fn talk_key(&self, _id: &str) -> Option<String> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------- panel buttons (#223)
@@ -281,6 +285,12 @@ pub struct PanelStage;
 pub const PANEL_DESKS: &str = "panel.desks";
 
 pub struct PanelDesks(pub Box<dyn Fn() -> serde_json::Value + Send + Sync>);
+
+// ----------------------------------------------------------------------------------------------- push-to-talk from a panel (#827)
+/// `Arc<PanelTalk>` provided as `panel.talk` by the module a panel may talk into, while it runs: `[{"lane": "<id>", "name": ".."}]`.
+pub const PANEL_TALK: &str = "panel.talk";
+
+pub struct PanelTalk(pub Box<dyn Fn() -> serde_json::Value + Send + Sync>);
 
 /// `Arc<PanelCert>`: the operator port as a panel reaches it, and the certificate it serves (SHA-256, as the banner shows it).
 pub const PANEL_CERT: &str = "core.panel_cert";
@@ -1099,7 +1109,20 @@ pub trait Transcription: Send + Sync + 'static {
     fn plan(&self, backend: &str, language: &str) -> Result<Value, SessionRefused>;
     /// Open the lane, connect a session and start it, or say why not. A session opens its own tap on the lane, so the captions' capture is untouched.
     fn open(&self, request: SessionRequest) -> BoxFuture<'_, Result<Arc<dyn Session>, SessionRefused>>;
+    /// Like [`open`](Self::open), but the session hears only what the caller hands the [`Feed`]: a panel's voice (#827).
+    /// `lane` and `on_audio` are ignored, and no audio bus is needed.
+    fn open_fed(&self, request: SessionRequest) -> BoxFuture<'_, Result<Fed, SessionRefused>> {
+        drop(request);
+        Box::pin(async { Err(SessionRefused { key: "capture", message: String::new() }) })
+    }
 }
+
+/// Where the audio of a fed session goes: mono 16-bit little-endian samples at [`AUDIO_RATE`]. It never blocks; a
+/// session that cannot keep up loses its oldest audio.
+pub type Feed = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// A session and where its audio goes.
+pub type Fed = (Arc<dyn Session>, Feed);
 
 /// One live transcription session and the lane tap that feeds it.
 pub trait Session: Send + Sync + 'static {

@@ -45,6 +45,15 @@ pub const STAGE: &str = "stage";
 /// A sound desk's channel wall and the micboard (#569).
 pub const WALL: &str = "wall";
 pub const MICS: &str = "mics";
+/// A push-to-talk button for a talkback lane (#827).
+pub const TALK: &str = "talk";
+
+/// A lane id as talkback writes them.
+fn talk_feed(item: &Map<String, Value>) -> Option<Value> {
+    let lane = item.get("lane").and_then(Value::as_str).filter(|l| (1..=32).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))?;
+    Some(json!({"stream": TALK, "lane": lane}))
+}
+
 /// The most panes a panel lays out (#826). Over two, every feed says where it sits.
 pub const MAX_FEEDS: usize = 4;
 /// The layout grid (the firmware's `feed_format.h`): across, down, and the smallest pane each way.
@@ -159,6 +168,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
             Some(ALERT) => out.push(json!({"stream": ALERT})),
             Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS)) => out.push(json!({"stream": s})),
             Some(WALL) => out.push(wall_feed(item)?),
+            Some(TALK) => out.push(talk_feed(item)?),
             Some(BUTTONS) => out.push(buttons_feed(item)?),
             Some(TALLY) => out.push(tally_feed(item)?),
             Some(SIGNAGE) => out.push(signage_feed(item)?),
@@ -204,6 +214,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
             Some(ALERT) => out.push(json!({"stream": ALERT})),
             Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS)) => out.push(json!({"stream": s})),
             Some(WALL) => out.extend(wall_feed(item)),
+            Some(TALK) => out.extend(talk_feed(item)),
             Some(BUTTONS) => out.extend(buttons_feed(item)),
             Some(TALLY) => out.extend(tally_feed(item)),
             Some(SIGNAGE) => out.extend(signage_feed(item)),
@@ -289,9 +300,11 @@ pub fn clean_stored(raw: &Value) -> Map<String, Value> {
                 entry.insert("control_key".into(), json!(key));
             }
         }
-        let button_key = py_str(spec.get("button_key"));
-        if is_hex32(&button_key) {
-            entry.insert("button_key".into(), json!(button_key));
+        for name in ["button_key", "talk_key"] {
+            let key = py_str(spec.get(name));
+            if is_hex32(&key) {
+                entry.insert(name.into(), json!(key));
+            }
         }
         out.insert(pid.clone(), Value::Object(entry));
     }
@@ -505,6 +518,7 @@ impl Registry {
             "update": self.update_view(panel),
             "service_mode": stored["service_mode"].as_str().unwrap_or("off"),
             "buttons": stored["button_key"].as_str().is_some_and(|k| !k.is_empty()),
+            "talk": stored["talk_key"].as_str().is_some_and(|k| !k.is_empty()),
             "service_type": stored.get("service_type").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())).cloned().unwrap_or(Value::Null),
             "set_timers": stored.get("timers").filter(|t| t.as_object().is_some_and(|o| !o.is_empty())).cloned().unwrap_or(Value::Null),
             "lock": stored["lock"] == true, "pin_set": stored["pin"].as_str().is_some_and(|p| !p.is_empty()),
@@ -558,6 +572,11 @@ impl Registry {
             return s["control_key"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
         }
         None
+    }
+
+    /// The key this panel must send to press one of the operator's buttons (#223), `None` while it may not.
+    pub fn talk_key(&self, pid: &str) -> Option<String> {
+        self.stored().get(pid).and_then(|s| s["talk_key"].as_str().filter(|k| !k.is_empty()).map(str::to_owned))
     }
 
     /// The key this panel must send to press one of the operator's buttons (#223), `None` while it may not.
@@ -1134,6 +1153,14 @@ impl Registry {
             }
             service_push = true;
         }
+        if let Some(on) = up.talk {
+            if !on {
+                entry.remove("talk_key");
+            } else if !entry.contains_key("talk_key") {
+                entry.insert("talk_key".into(), json!(token_hex(16)));
+            }
+            service_push = true;
+        }
         if entry.get("service_mode").is_none_or(|m| m.as_str().is_none_or(str::is_empty)) {
             entry.remove("service_type");
         }
@@ -1221,6 +1248,7 @@ impl Registry {
             && entry.get("feeds").is_none_or(|f| f.as_array().is_none_or(Vec::is_empty))
             && entry.get("service_mode").is_none_or(|m| m.as_str().is_none_or(str::is_empty))
             && entry.get("button_key").is_none()
+            && entry.get("talk_key").is_none()
             && entry.get("rotation").is_none_or(Value::is_null)
             && entry.get("timers").is_none_or(|t| t.as_object().is_none_or(Map::is_empty))
             && clean_policy(&entry).is_empty();
@@ -1310,6 +1338,8 @@ pub struct Update {
     pub service_mode: Option<String>,
     /// Whether the panel may press the operator's buttons (#223).
     pub buttons: Option<bool>,
+    /// Whether the panel may send its voice to talkback (#827).
+    pub talk: Option<bool>,
     pub service_type: Option<Value>,
     pub rotation: Option<Value>,
     pub timers: Option<Value>,
@@ -1355,8 +1385,10 @@ fn service_of(stored: Option<&Value>) -> Value {
             out["key"] = json!(k);
         }
     }
-    if let Some(k) = s["button_key"].as_str().filter(|k| !k.is_empty()) {
-        out["button_key"] = json!(k);
+    for name in ["button_key", "talk_key"] {
+        if let Some(k) = s[name].as_str().filter(|k| !k.is_empty()) {
+            out[name] = json!(k);
+        }
     }
     out
 }
