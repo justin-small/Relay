@@ -36,6 +36,9 @@
     skew = next.server_time - Date.now() / 1000;
     if (!editingTimes) { $('stWarn').value = next.warn; $('stAlert').value = next.alert; }
     const control = can('stage_timer.control');
+    $('stFollowRow').hidden = !next.can_follow;
+    $('stFollow').checked = !!next.follow;
+    $('stFollow').disabled = !control;
     document.querySelectorAll('#page-stagetimer button').forEach(function (b) { b.disabled = !control; });
     $('stTimes').disabled = !can('stage_timer.manage');
     draw();
@@ -55,6 +58,7 @@
     return d.getTime() / 1000 - skew;
   }
 
+  $('stFollow').onchange = function () { act('follow', { on: $('stFollow').checked }); };
   $('stSet').onclick = function () {
     const label = $('stLabel').value;
     const until = $('stUntil').value;

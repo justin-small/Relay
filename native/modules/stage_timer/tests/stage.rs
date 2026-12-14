@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::access::Authorizer;
+use relay_core::caps::{ItemLeft, ItemLeftOf, PlanItemLeftCap, PLAN_ITEM_LEFT};
 use relay_core::future::BoxFuture;
 use relay_core::{Host, Module, Shutdown};
 use relay_module_stage_timer::timer::{clean_text, Kind, Stage, MESSAGE_MAX};
@@ -92,6 +93,22 @@ quickcheck::quickcheck! {
         let held = s.view(0.0, 120, 30)["held"].as_i64().unwrap();
         held.abs() <= relay_module_stage_timer::timer::MAX_S
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn following_planning_center_shows_the_live_item_until_the_clock_is_run_by_hand() {
+    let module = StageTimer::new();
+    let host = Host::new(Shutdown::new());
+    host.set_authorizer(Arc::new(Everyone));
+    module.attach(&host);
+    let left: ItemLeftOf = Box::new(|_| Some(ItemLeft { id: "1".to_owned(), title: "Message".to_owned(), left_s: 125.0 }));
+    host.provide("planning_center", PLAN_ITEM_LEFT, Arc::new(PlanItemLeftCap(left)));
+    let (_, v) = send(&module, "POST", "/api/admin/stage-timer/do/set", r#"{"seconds":90,"label":"Song"}"#).await;
+    assert_eq!((v["label"].clone(), v["can_follow"].clone()), (json!("Song"), json!(true)));
+    let (_, v) = send(&module, "POST", "/api/admin/stage-timer/do/follow", r#"{"on":true}"#).await;
+    assert_eq!((v["label"].clone(), v["held"].clone(), v["running"].clone()), (json!("Message"), json!(125), json!(true)));
+    let (_, v) = send(&module, "POST", "/api/admin/stage-timer/do/add", r#"{"seconds":60}"#).await;
+    assert_eq!((v["label"].clone(), v["follow"].clone(), v["held"].clone()), (json!("Song"), json!(false), json!(150)));
 }
 
 async fn send(m: &StageTimer, method: &str, uri: &str, body: &str) -> (StatusCode, Value) {

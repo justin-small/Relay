@@ -55,6 +55,10 @@ async fn act(State(c): State<Ctx>, Path(action): Path<String>, req: Request) -> 
                 return refuse(StatusCode::BAD_REQUEST, "Say how long to count down, or what time to count to.");
             }
         }
+        "follow" => {
+            let on = body["on"] == true;
+            c.clock.act(|s| s.follow = on);
+        }
         "start" => c.clock.act(|s| s.start(at)),
         "pause" => c.clock.act(|s| s.pause(at)),
         "reset" => c.clock.act(crate::timer::Stage::reset),
@@ -65,6 +69,10 @@ async fn act(State(c): State<Ctx>, Path(action): Path<String>, req: Request) -> 
         "message" => c.clock.act(|s| s.say(&text("text"), number("seconds").unwrap_or(0), at)),
         "clear" => c.clock.act(crate::timer::Stage::clear_message),
         _ => return refuse(StatusCode::NOT_FOUND, "There is no such action."),
+    }
+    // Running the clock by hand takes it back from Planning Center.
+    if matches!(action.as_str(), "set" | "start" | "pause" | "reset" | "add") {
+        c.clock.act(|s| s.follow = false);
     }
     Json(c.clock.view(&c.host)).into_response()
 }

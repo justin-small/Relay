@@ -351,6 +351,10 @@ Switch **Stage timer** on in **Modules**, then set a panel's feed to **Stage
 timer**. It counts down (or up) as the operator runs it, turns amber and red,
 and shows the message sent to the stage.
 
+With **Planning Center** on, tick **Follow Planning Center LIVE** on the Stage
+timer page and the clock shows the time left on the item that is live. Running
+the clock yourself turns following off.
+
 ### Sound desk {#desk-panel}
 
 With **Audio Mixers** on, a panel can show:

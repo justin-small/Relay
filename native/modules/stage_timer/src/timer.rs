@@ -27,6 +27,8 @@ pub struct Stage {
     /// While stopped: the seconds left (below zero is overtime), or counted.
     held_s: i64,
     message: Option<(String, Option<f64>)>,
+    /// Whether the clock shows Planning Center's LIVE item while there is one.
+    pub follow: bool,
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "every value is clamped to MAX_S")]
@@ -102,6 +104,19 @@ impl Stage {
         self.message = None;
     }
 
+    /// [`Stage::view`] with the clock replaced by a LIVE item that has `left_s` to run; the message stays the operator's.
+    pub fn view_item(&self, now: f64, warn_s: i64, alert_s: i64, title: &str, left_s: f64) -> Value {
+        let mut v = self.view(now, warn_s, alert_s);
+        let end = (now + left_s).round();
+        v["kind"] = json!("down");
+        v["label"] = json!(clean_text(title, LABEL_MAX));
+        v["running"] = json!(true);
+        v["at"] = json!(end);
+        v["held"] = json!(whole(left_s));
+        v["total"] = json!(whole(left_s).max(0));
+        v
+    }
+
     /// Drop a message whose time is up; whether one was.
     pub fn expire(&mut self, now: f64) -> bool {
         let over = self.message.as_ref().is_some_and(|(_, until)| until.is_some_and(|u| u <= now));
@@ -124,6 +139,7 @@ impl Stage {
             "warn": warn_s,
             "alert": alert_s,
             "message": self.message.as_ref().map(|(text, until)| json!({"text": text, "until": until})),
+            "follow": self.follow,
             "server_time": now,
         })
     }

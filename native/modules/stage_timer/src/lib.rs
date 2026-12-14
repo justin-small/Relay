@@ -82,10 +82,20 @@ impl Clock {
 
     pub fn view(&self, host: &Host) -> Value {
         let s = settings(host);
+        let (warn, alert) = (s["warn_s"].as_i64().unwrap_or(WARN_S), s["alert_s"].as_i64().unwrap_or(ALERT_S));
+        let lock = || self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        // Asked without the clock's lock held: another module answers it.
+        let live = host.using::<caps::PlanItemLeftCap>(caps::PLAN_ITEM_LEFT);
+        let item = if lock().follow { live.as_ref().and_then(|c| (c.0)("")) } else { None };
         let at = now();
-        let mut stage = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stage = lock();
         stage.expire(at);
-        stage.view(at, s["warn_s"].as_i64().unwrap_or(WARN_S), s["alert_s"].as_i64().unwrap_or(ALERT_S))
+        let mut v = match item {
+            Some(i) if stage.follow => stage.view_item(at, warn, alert, &i.title, i.left_s),
+            _ => stage.view(at, warn, alert),
+        };
+        v["can_follow"] = json!(live.is_some());
+        v
     }
 }
 
