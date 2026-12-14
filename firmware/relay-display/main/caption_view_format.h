@@ -260,6 +260,10 @@ inline size_t caption_feed_title(uint8_t stream, const char *lang, char *out, si
         for (const char *p = "Signage"; *p != '\0'; ++p) {
             put(*p);
         }
+    } else if (stream == kFeedStage) {
+        for (const char *p = "Stage timer"; *p != '\0'; ++p) {
+            put(*p);
+        }
     }
     out[o] = '\0';
     return o;

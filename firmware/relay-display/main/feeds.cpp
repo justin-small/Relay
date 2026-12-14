@@ -43,6 +43,7 @@ service_offers s_offers;
 pp_offers s_pp_offers;   // ProPresenter's lyrics and timers, from the same `targets`
 bool s_status_offered = false;   // the status view (#224), from the same `targets`
 bool s_clock_offered = false;    // and the clock view (#222)
+bool s_stage_offered = false;    // and the stage timer (#930)
 bool s_buttons_offered = false;  // and the operator's buttons (#223)
 room_offers s_room;              // button pages (#380), tallies (#246) and paging (#313)
 room_offers s_room_parsed;
@@ -97,6 +98,8 @@ void describe(const feed_pick &p, char *out, size_t cap)
         snprintf(out, cap, "paging");
     } else if (p.stream == kFeedSignage) {
         snprintf(out, cap, "signage %s", p.lang);
+    } else if (p.stream == kFeedStage) {
+        snprintf(out, cap, "stage");
     } else {
         snprintf(out, cap, "nothing");
     }
@@ -138,6 +141,11 @@ bool take_targets(const char *json)
     const bool clock = clock_offered_parse(json, strlen(json));
     if (clock != s_clock_offered) {
         s_clock_offered = clock;
+        changed = true;
+    }
+    const bool stage = stage_offered_parse(json, strlen(json));
+    if (stage != s_stage_offered) {
+        s_stage_offered = stage;
         changed = true;
     }
     const bool buttons = buttons_offered_parse(json, strlen(json));
@@ -211,6 +219,9 @@ void step()
     feed_options_add_propresenter(&s_combined, s_pp_offers);
     feed_options_add_status(&s_combined, s_status_offered);
     feed_options_add_clock(&s_combined, s_clock_offered);
+#if CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C
+    feed_options_add_stage(&s_combined, s_stage_offered);
+#endif
     feed_options_add_buttons(&s_combined, s_buttons_offered);
 #if CONFIG_RELAY_PAGING
     constexpr bool kPaging = true;
@@ -498,6 +509,7 @@ void feeds_report()
                       : pick.stream == kFeedClock       ? "clock"
                       : pick.stream == kFeedButtons && pick.lang[0] == '\0' ? "buttons"
                       : pick.stream == kFeedPaging      ? "paging"
+                      : pick.stream == kFeedStage       ? "stage"
                                                         : pick.lang);
     }
     ESP_LOGI(TAG, "feeds: report: %s; pane 1 saved %s shows %s%s; pane 2 saved %s shows %s%s; options %s [%s]",

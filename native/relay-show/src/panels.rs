@@ -41,6 +41,7 @@ pub const BUTTONS: &str = "buttons";
 pub const TALLY: &str = "tally";
 pub const PAGING: &str = "paging";
 pub const SIGNAGE: &str = "signage";
+pub const STAGE: &str = "stage";
 pub const MAX_FEEDS: usize = 2;
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
@@ -120,7 +121,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
                 out.push(json!({"stream": SERVICE, "service_type": st}));
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE)) => out.push(json!({"stream": s})),
             Some(BUTTONS) => out.push(buttons_feed(item)?),
             Some(TALLY) => out.push(tally_feed(item)?),
             Some(SIGNAGE) => out.push(signage_feed(item)?),
@@ -160,7 +161,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
                 }
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE)) => out.push(json!({"stream": s})),
             Some(BUTTONS) => out.extend(buttons_feed(item)),
             Some(TALLY) => out.extend(tally_feed(item)),
             Some(SIGNAGE) => out.extend(signage_feed(item)),

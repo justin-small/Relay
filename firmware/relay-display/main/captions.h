@@ -23,6 +23,7 @@
 #include "status_format.h"
 #include "service_format.h"
 #include "signage_format.h"
+#include "stage_format.h"
 #include "surface_format.h"
 #include "tally_format.h"
 
@@ -79,6 +80,9 @@ void captions_read_tally(int slot, void (*fn)(const tally_state *tally, caption_
 
 // The same for a signage screen's pictures (`signage_format.h`, #211): null unless the slot is on the Signage feed.
 void captions_read_signage(int slot, void (*fn)(const signage_state *signage, caption_state state, void *ctx), void *ctx);
+
+// The same for the stage timer (`stage_format.h`, #930): null unless the slot is on the Stage feed.
+void captions_read_stage(int slot, void (*fn)(const stage_state *stage, caption_state state, void *ctx), void *ctx);
 
 // `GET http://<host>:<port><path>` into `out` (`cap` bytes). Blocks, so it is for a task of its own. The body's length,
 // or 0 unless Relay answered 200 and closed with a body that fit. The caller checks it arrived whole.

@@ -76,6 +76,7 @@ struct Slot {
     surface_state *surface = nullptr; // the operator's buttons (#223)
     tally_state *tally = nullptr;     // one camera's tally (#246)
     signage_state *signage = nullptr;   // a signage screen's pictures (#211)
+    stage_state *stage = nullptr;       // the stage timer (#930)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -146,7 +147,14 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     surface_state *fresh_surface = nullptr;
     tally_state *fresh_tally = nullptr;
     signage_state *fresh_signage = nullptr;
-    if (make && stream == kFeedSignage) {
+    stage_state *fresh_stage = nullptr;
+    if (make && stream == kFeedStage) {
+        void *mem = feed_alloc(sizeof(stage_state));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_stage = new (mem) stage_state();
+    } else if (make && stream == kFeedSignage) {
         void *mem = feed_alloc(sizeof(signage_state));
         if (mem == nullptr) {
             return false;
@@ -226,6 +234,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.tally = fresh_tally;
     signage_state *old_signage = s.signage;
     s.signage = fresh_signage;
+    stage_state *old_stage = s.stage;
+    s.stage = fresh_stage;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -257,6 +267,9 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     }
     if (old_signage != nullptr) {
         feed_free(old_signage);
+    }
+    if (old_stage != nullptr) {
+        feed_free(old_stage);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -357,6 +370,26 @@ void on_signage_event(Slot &s, const caption_sse_event &event)
     if (changed) {
         ESP_LOGI(TAG, "captions[%d]: signage, %d pictures", s.index, count);
         notify(s);
+    }
+}
+
+// One event of the stage timer's feed (`stage_format.h`, #930).
+void on_stage_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    stage_change change = stage_change::ignored;
+    if (s.stage != nullptr) {
+        change = stage_apply(s.stage, event.data, event.len, static_cast<uint32_t>(esp_timer_get_time() / 1000));
+        if (change == stage_change::state) {
+            ++s.revision;
+        }
+    }
+    unlock(s);
+    if (change == stage_change::state) {
+        ESP_LOGI(TAG, "captions[%d]: stage timer changed", s.index);
+        notify(s);
+    } else if (change == stage_change::malformed) {
+        ESP_LOGW(TAG, "captions[%d]: unreadable stage message (%u bytes)", s.index, static_cast<unsigned>(event.len));
     }
 }
 
@@ -544,6 +577,10 @@ void on_event(void *ctx, const caption_sse_event &event)
     }
     if (c->stream == kFeedSignage) {
         on_signage_event(s, event);
+        return;
+    }
+    if (c->stream == kFeedStage) {
+        on_stage_event(s, event);
         return;
     }
     lock(s);
@@ -860,6 +897,7 @@ void slot_task(void *arg)
                          : stream == kFeedButtons     ? "buttons"
                          : stream == kFeedTally       ? "tally"
                          : stream == kFeedSignage     ? "signage"
+                         : stream == kFeedStage       ? "stage"
                                                       : "translation",
                          stream == kFeedTranscription ? "" : lang, url);
             }
@@ -1195,6 +1233,18 @@ void captions_read_signage(int slot, void (*fn)(const signage_state *signage, ca
     Slot &s = s_slots[slot];
     lock(s);
     fn(s.signage, s.state, ctx);
+    unlock(s);
+}
+
+void captions_read_stage(int slot, void (*fn)(const stage_state *stage, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.stage, s.state, ctx);
     unlock(s);
 }
 

@@ -19,6 +19,7 @@
 #include "status_view.h"
 #include "paging_view.h"
 #include "signage_view.h"
+#include "stage_view.h"
 #include "surface_view.h"
 #include "tally_view.h"
 #include "timers_view.h"
@@ -56,6 +57,7 @@ struct Pane {
     bool tally = false;     // one camera's tally (`tally_view.cpp`, #246)
     bool paging = false;    // parent paging (`paging_view.cpp`, #313)
     bool signage = false;   // a signage screen's pictures (`signage_view.cpp`, #211)
+    bool stage = false;     // the stage timer (`stage_view.cpp`, #930)
     int slot = 0;
     int x = 0;
     int y = 0;
@@ -491,6 +493,12 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, "Signage");
         return;
     }
+    if (p.stage) {
+        p.state = captions_state(p.slot);
+        stage_view_tick(p.slot, now);
+        refresh_pp_header(p, "Stage timer");
+        return;
+    }
     if (p.paging) {
         paging_view_tick(p.slot, now);
         // Its connection is not a caption feed's: the pane says itself what is wrong.
@@ -706,6 +714,13 @@ void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
     p.signage = s_fv.shown[index].pick.stream == kFeedSignage;
     if (p.signage) {
         signage_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.stage = s_fv.shown[index].pick.stream == kFeedStage;
+    if (p.stage) {
+        stage_view_build(index, p.box, index, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1188,7 +1203,8 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedButtons) != s_v.pane[i].buttons ||
                        (s_fv.shown[i].pick.stream == kFeedTally) != s_v.pane[i].tally ||
                        (s_fv.shown[i].pick.stream == kFeedPaging) != s_v.pane[i].paging ||
-                       (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage;
+                       (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage ||
+                       (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage;
     }
     if (s_fv.split != s_v.split || kind_changed) {
         if (!s_v.rebuild_requested) {
@@ -1295,6 +1311,7 @@ void caption_view_teardown()
     tally_view_teardown();
     paging_view_teardown();
     signage_view_teardown();
+    stage_view_teardown();
     if (s_v.timer != nullptr) {
         lv_timer_delete(s_v.timer);
         s_v.timer = nullptr;
@@ -1317,7 +1334,7 @@ void caption_view_report()
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
             if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging ||
-                p.signage) {
+                p.signage || p.stage) {
                 continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
             ESP_LOGI(TAG, "%s: %s, %d lines, %d px below, jump button %s", i == 0 ? "view" : "view: split, pane 2",
@@ -1334,6 +1351,7 @@ void caption_view_report()
         tally_view_report();
         paging_view_report();
         signage_view_report();
+        stage_view_report();
         ESP_LOGI(TAG, "view: menu %s, %s", s_v.menu.open ? "open" : "closed",
                  s_v.split ? "two feeds" : "one feed");
     }

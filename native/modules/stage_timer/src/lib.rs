@@ -14,7 +14,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Router;
 use relay_core::future::BoxFuture;
-use relay_core::{AdminPage, AppError, Host, Manifest, Module, Permission};
+use relay_core::{caps, AdminPage, AppError, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 use tokio::sync::{watch, Semaphore};
 
@@ -169,11 +169,18 @@ impl Module for StageTimer {
         host.withdraw_all(KEY);
     }
 
-    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
-        Box::pin(async { Ok(()) })
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            host.provide(KEY, caps::PANEL_STAGE, Arc::new(caps::PanelStage));
+            Ok(())
+        })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
+        Box::pin(async {
+            if let Some(c) = self.ctx.get() {
+                c.host.withdraw_all(KEY);
+            }
+        })
     }
 }

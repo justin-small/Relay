@@ -51,6 +51,7 @@
 #include "surface_format.h"
 #include "paging_format.h"
 #include "signage_format.h"
+#include "stage_format.h"
 #include "tally_format.h"
 #include "pp_format.h"
 #include "clock_format.h"
@@ -3871,7 +3872,7 @@ void check_paging()
 // A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.
 void check_signage()
 {
-    CHECK(kFeedSignage == 12 && kFeedLast == kFeedSignage);
+    CHECK(kFeedSignage == 12 && kFeedLast >= kFeedSignage);
     CHECK(feed_pick_make(kFeedSignage, "7").stream == kFeedSignage && feed_pick_make(kFeedSignage, "07").stream == kFeedNone &&
           feed_pick_make(kFeedSignage, "").stream == kFeedNone && feed_pick_make(kFeedSignage, "1&x").stream == kFeedNone);
 
@@ -3932,8 +3933,55 @@ void check_signage()
     CHECK(signage_apply(&s, R"({"type":"signage","state":"gone","items":[]})", 44) && s.status == signage_status::gone);
 }
 
+void check_stage()
+{
+    CHECK(kFeedStage == 13 && kFeedLast == kFeedStage);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedStage, "", 99, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=stage HTTP/1.1\r\n") == req);
+
+    const char *targets = R"({"type":"targets","stage":true})";
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_stage(&menu, stage_offered_parse(targets, strlen(targets)));
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedStage && strcmp(menu.items[0].label, "Stage timer") == 0);
+    CHECK(!stage_offered_parse("{}", 2));
+    // Kept when Relay stops offering it: the pane says why.
+    CHECK(feed_resolve(menu.items[0].pick, feed_options(), true).pick.stream == kFeedStage);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"stage"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedStage);
+
+    static stage_state s;
+    stage_clear(&s);
+    const std::string down =
+        R"({"type":"stage","kind":"down","label":"Message","running":true,"at":1090.0,"held":90,"total":90,"warn":60,"alert":10,"message":null,"server_time":1000.0})";
+    CHECK(stage_apply(&s, down.c_str(), down.size(), 5000) == stage_change::state);
+    CHECK(stage_apply(&s, down.c_str(), down.size(), 5000) == stage_change::same);
+    CHECK(stage_shown_s(s, 5000) == 90 && stage_shown_s(s, 5500) == 90 && stage_shown_s(s, 6000) == 89);
+    CHECK(stage_level(s, 89) == pp_level::ok && stage_level(s, 60) == pp_level::amber &&
+          stage_level(s, 10) == pp_level::red && stage_level(s, -1) == pp_level::over);
+    CHECK(stage_shown_s(s, 5000 + 89500) == 1 && stage_shown_s(s, 5000 + 92000) == -2);
+    CHECK(stage_message(s, 5000)[0] == '\0');
+
+    const std::string up =
+        R"({"type":"stage","kind":"up","label":"","running":false,"at":null,"held":75,"total":0,"warn":60,"alert":10,"message":{"text":"Wrap up","until":1010},"server_time":1000.0})";
+    CHECK(stage_apply(&s, up.c_str(), up.size(), 5000) == stage_change::state);
+    CHECK(s.up && !s.running && stage_shown_s(s, 900000) == 75 && stage_level(s, 0) == pp_level::ok);
+    CHECK(strcmp(stage_message(s, 14000), "Wrap up") == 0 && stage_message(s, 15000)[0] == '\0');
+
+    const char *bad = R"({"type":"stage"})";
+    CHECK(stage_apply(&s, bad, strlen(bad), 0) == stage_change::malformed && s.up);
+    CHECK(stage_apply(&s, "{", 1, 0) == stage_change::malformed);
+    CHECK(stage_apply(&s, R"({"type":"targets"})", 18, 0) == stage_change::ignored);
+    stage_clear(&s);
+    CHECK(strcmp(stage_idle_text(s, false, false), "Connecting to Relay") == 0);
+}
+
 int main()
 {
+    check_stage();
     check_panel_constants();
     check_board_pins();
     check_panel_timing();

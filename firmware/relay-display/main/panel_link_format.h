@@ -156,7 +156,7 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         const feed_pick &f = st.feeds[i];
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
             f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock &&
-            f.stream != kFeedButtons && f.stream != kFeedPaging && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
+            f.stream != kFeedButtons && f.stream != kFeedPaging && f.stream != kFeedStage &&!(f.stream == kFeedTally && f.lang[0] != '\0') &&
             !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0')) {
             continue;
         }
@@ -182,6 +182,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"buttons\"}");
         } else if (f.stream == kFeedTally) {
             ok = ok && raw("{\"stream\":\"tally\",\"camera\":") && raw(f.lang) && raw("}");
+        } else if (f.stream == kFeedStage) {
+            ok = ok && raw("{\"stream\":\"stage\"}");
         } else if (f.stream == kFeedPaging) {
             ok = ok && raw("{\"stream\":\"paging\"}");
         } else if (f.stream == kFeedSignage) {
@@ -401,6 +403,8 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             }
             snprintf(lang, sizeof lang, "%u", static_cast<unsigned>(camera));
             pick = feed_pick_make(kFeedTally, lang);
+        } else if (strcmp(stream, "stage") == 0) {
+            pick = feed_pick_make(kFeedStage, nullptr);
         } else if (strcmp(stream, "paging") == 0) {
             pick = feed_pick_make(kFeedPaging, nullptr);
         } else if (strcmp(stream, "signage") == 0) {

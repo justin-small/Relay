@@ -93,7 +93,9 @@ constexpr uint8_t kFeedPaging = 11;
 // A signage screen's pictures (#211), on the 10.1" panel: `feed_lang` is the screen's number.
 constexpr uint8_t kFeedSignage = 12;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = kFeedSignage;
+constexpr uint8_t kFeedLast = 13;
+// The stage timer and the message to the stage (#930), on the 10.1" panel.
+constexpr uint8_t kFeedStage = 13;
 
 // A signage screen as Relay numbers it: 1 to 999999999, no leading zero.
 inline bool feed_screen_ok(const char *s)

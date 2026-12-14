@@ -1368,6 +1368,10 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
             return 0;
         }
         resume_id = 0;
+    } else if (stream == 13) {
+        // The stage timer (#930): whole state per message, nothing to resume.
+        add("stream=stage");
+        resume_id = 0;
     } else {
         return 0;
     }

@@ -269,6 +269,12 @@ pub const PANEL_PAGING: &str = "panel.paging";
 
 pub struct PanelPaging(pub Box<dyn Fn() -> bool + Send + Sync>);
 
+// ------------------------------------------------------------------------------------------------- the stage timer on a panel (#930)
+/// `Arc<PanelStage>` provided as `panel.stage` by the module serving `/stream?stream=stage`, while it runs: the panels' menu offers it.
+pub const PANEL_STAGE: &str = "panel.stage";
+
+pub struct PanelStage;
+
 /// `Arc<PanelCert>`: the operator port as a panel reaches it, and the certificate it serves (SHA-256, as the banner shows it).
 pub const PANEL_CERT: &str = "core.panel_cert";
 

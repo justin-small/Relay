@@ -272,6 +272,24 @@ inline void feed_options_add_clock(feed_options *out, bool offered)
     }
 }
 
+// The stage timer (#930), offered while Relay's `targets` says `"stage": true`: the module is on.
+inline bool stage_offered_parse(const char *json, size_t len)
+{
+    const char *e = json + len;
+    bool b = false;
+    const char *v = caption_json::get(json, e, "stage");
+    return v != nullptr && caption_json::read_bool(v, e, &b) && b;
+}
+
+inline void feed_options_add_stage(feed_options *out, bool offered)
+{
+    if (offered && out->count < kFeedOptionsMax) {
+        feed_option &t = out->items[out->count++];
+        t.pick = feed_pick_make(kFeedStage, "");
+        settings_set_text(t.label, sizeof t.label, "Stage timer");
+    }
+}
+
 // The operator's buttons (#223), offered while Relay's `targets` says `"buttons": true`: the module is on and has a
 // button to offer.
 inline bool buttons_offered_parse(const char *json, size_t len)
@@ -489,7 +507,7 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
     if (want.stream == kFeedService || want.stream == kFeedAlert || want.stream == kFeedLyrics ||
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
         want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging ||
-        want.stream == kFeedSignage) {
+        want.stream == kFeedSignage || want.stream == kFeedStage) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.
