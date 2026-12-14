@@ -1,0 +1,92 @@
+//! Who spoke when, for offline Talkback: Nemotron 3 Diarization in `parakeet.cpp`'s library, in a process of its own so a
+//! fault in it never takes Relay down. The program is Relay itself, started as `<relay> --diarize <library> <model>`: audio
+//! comes in on standard input as 16 kHz mono 16-bit little-endian, and each turn that ends goes out as a line
+//! `speaker start end`, in seconds of the audio that came in.
+
+mod ffi;
+pub mod stream;
+
+use std::io::{Read as _, Write as _};
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use stream::Failed;
+
+/// The first argument that makes Relay the diarizer.
+pub const ARG: &str = "--diarize";
+/// No audio for this long is a pause: the capture holds silent frames back.
+const GAP: Duration = Duration::from_millis(600);
+/// Four threads at most: captions and the transcriber share the computer.
+const MAX_THREADS: usize = 4;
+
+/// The exit code when this process was started as the diarizer, or `None` to carry on as Relay.
+pub fn run_if_asked() -> Option<u8> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != ARG {
+        return None;
+    }
+    let (Some(library), Some(model)) = (args.next(), args.next()) else {
+        return Some(2);
+    };
+    Some(u8::from(run(Path::new(&library), Path::new(&model)).is_err()))
+}
+
+fn run(library: &Path, model: &Path) -> Result<(), Failed> {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_THREADS);
+    let engine = ffi::Engine::load(library, model, threads)?;
+    let mut stream = stream::Stream::new(engine);
+    // Read on a thread of its own, so a chunk being worked on never stalls the pipe.
+    let (send, audio) = mpsc::sync_channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut piece = [0_u8; 3200];
+        loop {
+            match input.read(&mut piece) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    if send.send(piece.get(..n).unwrap_or_default().to_vec()).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = std::io::stdout().lock();
+    let mut odd = Vec::new();
+    loop {
+        let (turns, ended) = match audio.recv_timeout(GAP) {
+            Ok(bytes) => (stream.hear(&samples(&mut odd, &bytes))?, false),
+            Err(RecvTimeoutError::Timeout) => (stream.pause()?, false),
+            Err(RecvTimeoutError::Disconnected) => (stream.finish()?, true),
+        };
+        for t in turns {
+            writeln!(out, "{} {:.2} {:.2}", t.speaker, t.start, t.end).map_err(|_| Failed)?;
+        }
+        out.flush().map_err(|_| Failed)?;
+        if ended {
+            return Ok(());
+        }
+    }
+}
+
+/// Whole samples from `bytes`, keeping a split one in `odd` for next time.
+fn samples(odd: &mut Vec<u8>, bytes: &[u8]) -> Vec<f32> {
+    odd.extend_from_slice(bytes);
+    let (whole, rest) = odd.as_chunks::<2>();
+    let out = whole.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    let rest = rest.to_vec();
+    *odd = rest;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_sample_split_between_two_reads_is_kept_whole() {
+        let mut odd = Vec::new();
+        assert_eq!(super::samples(&mut odd, &[0, 64, 0]), [0.5]);
+        assert_eq!(super::samples(&mut odd, &[192]), [-0.5]);
+        assert!(odd.is_empty());
+    }
+}

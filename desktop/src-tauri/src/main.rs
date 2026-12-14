@@ -320,6 +320,9 @@ fn command() -> Option<i32> {
 }
 
 fn main() {
+    if let Some(code) = relay_server::diarize_if_asked() {
+        std::process::exit(code.into());
+    }
     let context = tauri::generate_context!();
     let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
     prepare_environment(resources.as_deref());

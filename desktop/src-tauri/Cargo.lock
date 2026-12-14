@@ -6522,6 +6522,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "relay-core",
+ "relay-diar",
  "ring",
  "serde_json",
  "tar",
@@ -6603,6 +6604,13 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing-subscriber",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "relay-diar"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -7174,6 +7182,7 @@ dependencies = [
  "relay-captions",
  "relay-config",
  "relay-core",
+ "relay-diar",
  "relay-links",
  "relay-module-alert_events",
  "relay-module-audio_mixers",

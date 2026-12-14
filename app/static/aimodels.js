@@ -112,7 +112,7 @@
     });
     function shown() {
       const m = chosen();
-      get.hidden = !off.supported || !m || m.installed || !!off.downloading;
+      get.hidden = !off.supported || !m || (m.installed && off.speakers) || !!off.downloading;
     }
     model.addEventListener('change', shown);
     shown();
@@ -120,9 +120,14 @@
     if (!off.supported) state_ = 'Offline captions are not available for this kind of computer.';
     else if (off.downloading) {
       const m = off.models.find(function (each) { return each.id === off.downloading; });
-      state_ = 'Downloading: ' + megabytes(off.downloaded) + ' of ' + megabytes(m ? m.size : 0) + '.';
+      state_ = m && m.installed
+        ? 'Downloading speaker labels: ' + megabytes(off.downloaded) + ' of ' + megabytes(off.speakers_size) + '.'
+        : 'Downloading: ' + megabytes(off.downloaded) + ' of ' + megabytes(m ? m.size : 0) + '.';
       setTimeout(function () { if (!page.hidden) load(false); }, 2000);
-    } else state_ = off.error || 'Download while the internet is working. Offline captions need no key.';
+    } else {
+      state_ = off.error || 'Download while the internet is working. Offline captions need no key.';
+      if (!off.error && !off.speakers) state_ += ' Download also gets speaker labels for Talkback (' + megabytes(off.speakers_size) + ').';
+    }
     return {
       body: function () {
         return { offline_model: model.value, offline_fallback: fallback.checked, offline_after_s: Number(after.value) };
