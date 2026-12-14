@@ -20,6 +20,7 @@
 
 #include "caption_format.h"
 #include "caption_view_format.h"
+#include "desk_format.h"
 #include "pp_format.h"
 #include "service_format.h"
 #include "settings_format.h"
@@ -47,12 +48,13 @@ inline feed_pick feed_pick_make(uint8_t stream, const char *lang)
     }
     p.stream = stream;
     if ((stream == kFeedTranslation || stream == kFeedService || (stream == kFeedButtons && feed_page_ok(lang)) ||
-         (stream == kFeedTally && feed_camera_ok(lang)) || (stream == kFeedSignage && feed_screen_ok(lang))) &&
+         (stream == kFeedTally && feed_camera_ok(lang)) || (stream == kFeedSignage && feed_screen_ok(lang)) ||
+         (stream == kFeedWall && desk_wall_pick_ok(lang))) &&
         lang != nullptr) {
         settings_set_text(p.lang, sizeof p.lang, lang);
     }
-    // A tally with no camera, or signage with no screen, is no feed: there is nothing to ask Relay for.
-    if ((stream == kFeedTally || stream == kFeedSignage) && p.lang[0] == '\0') {
+    // A tally with no camera, signage with no screen or a wall with no desk is no feed: there is nothing to ask Relay for.
+    if ((stream == kFeedTally || stream == kFeedSignage || stream == kFeedWall) && p.lang[0] == '\0') {
         p.stream = kFeedNone;
     }
     return p;
@@ -290,6 +292,28 @@ inline void feed_options_add_stage(feed_options *out, bool offered)
     }
 }
 
+// The sound desk views (#569): the micboard, then each desk's channel wall, a page of sixteen strips at a time.
+inline void feed_options_add_desks(feed_options *out, const desk_offers &offers)
+{
+    if (offers.count > 0 && out->count < kFeedOptionsMax) {
+        feed_option &t = out->items[out->count++];
+        t.pick = feed_pick_make(kFeedMics, "");
+        settings_set_text(t.label, sizeof t.label, "Micboard");
+    }
+    for (int i = 0; i < offers.count; ++i) {
+        const auto &d = offers.desks[i];
+        for (int page = 1; page <= d.pages && out->count < kFeedOptionsMax; ++page) {
+            char pick[kDeskRefLen + 4] = {};
+            char label[kFeedLabelBytes] = {};
+            snprintf(pick, sizeof pick, "%.16s:%d", d.ref, page > kDeskPagesMax ? kDeskPagesMax : page);
+            snprintf(label, sizeof label, "%.20s wall %d", d.name, page > kDeskPagesMax ? kDeskPagesMax : page);
+            feed_option &t = out->items[out->count++];
+            t.pick = feed_pick_make(kFeedWall, pick);
+            settings_set_text(t.label, sizeof t.label, label);
+        }
+    }
+}
+
 // The operator's buttons (#223), offered while Relay's `targets` says `"buttons": true`: the module is on and has a
 // button to offer.
 inline bool buttons_offered_parse(const char *json, size_t len)
@@ -507,7 +531,7 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
     if (want.stream == kFeedService || want.stream == kFeedAlert || want.stream == kFeedLyrics ||
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
         want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging ||
-        want.stream == kFeedSignage || want.stream == kFeedStage) {
+        want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.

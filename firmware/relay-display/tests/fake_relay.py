@@ -106,6 +106,8 @@ class FakeRelay:
         self.clock_offered = False
         # The stage timer (#930): the same pattern (native/modules/stage_timer), offered only where a test says.
         self.stage_offered = False
+        # The sound desks (#569): what Audio Mixers offers the menu (native/modules/audio_mixers/src/panel.rs).
+        self.desks: list[dict] = []
         # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
         self.buttons_offered = False
         self.presses: list[tuple[str, dict]] = []
@@ -205,6 +207,7 @@ class FakeRelay:
             **({"status": True} if self.status_offered else {}),
             **({"clock": True} if self.clock_offered else {}),
             **({"stage": True} if self.stage_offered else {}),
+            **({"desks": list(self.desks)} if self.desks else {}),
             **({"buttons": True} if self.buttons_offered else {}),
             **self.room_offers,
         }
@@ -315,6 +318,10 @@ class FakeRelay:
     def set_stage(self, state: dict) -> None:
         """The stage timer's whole message, to every panel on it."""
         self._set_whole("stage", {"type": "stage", "server_time": time.time(), **state})
+
+    def set_desk(self, view: str, state: dict) -> None:
+        """A desk view's whole message ("wall" or "mics"), to every panel on it."""
+        self._set_whole("desk-" + view, {"type": "desk", "view": view, "connected": True, **state})
 
     def offer_stage(self, offered: bool) -> None:
         self.stage_offered = offered
@@ -486,6 +493,12 @@ class FakeRelay:
         if query.get("stream") == "stage" and not self.stage_offered:
             self._json(handler, 400, {"detail": "unknown stream"})   # the module is off
             return
+        if query.get("stream") == "desk":
+            if not self.desks:
+                self._json(handler, 400, {"detail": "unknown stream"})   # the module is off
+                return
+            self._serve_pp(handler, "desk-" + query.get("view", ""))
+            return
         if query.get("stream") == "tally":
             self.door.wait()
         if query.get("stream") == "buttons" and "page" in query:
@@ -607,6 +620,9 @@ class FakeRelay:
         elif stream == "stage":
             empty = {"type": "stage", "kind": "down", "label": "", "running": False, "at": None, "held": 0, "total": 0,
                      "warn": 120, "alert": 30, "message": None, "server_time": time.time()}
+        elif stream.startswith("desk-"):
+            view = stream.removeprefix("desk-")
+            empty = {"type": "desk", "view": view, "connected": False, "strips" if view == "wall" else "tiles": []}
         elif stream in ("buttons", "page"):
             empty = {"type": "buttons", "buttons": []}
         elif stream == "tally":

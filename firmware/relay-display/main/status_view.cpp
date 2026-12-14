@@ -26,6 +26,9 @@ constexpr uint32_t kTextHex = 0xFFFFFF;
 constexpr uint32_t kGoodHex = 0x4ADE80;
 constexpr uint32_t kWarnHex = 0xFBBF24;
 constexpr uint32_t kBadHex = 0xF87171;
+constexpr uint32_t kChipLiveHex = 0x1E5B32;
+constexpr uint32_t kChipMutedHex = 0x7A2323;
+constexpr uint32_t kChipUnknownHex = 0x3A3D42;
 constexpr int kPad = kCaptionPadX;
 constexpr int kRowsMax = 4 + kStatusStreamsMax;   // captions, input, languages, watching, then the streams
 
@@ -60,6 +63,11 @@ struct SPane {
     lv_obj_t *air = nullptr;
     Row rows[kRowsMax];
     int room = 0;              // how many rows fit below the band
+    int room_with_mics = 0;    // and above the desk's mics, when the pane has room for them
+    lv_obj_t *desk = nullptr;  // the desk's scene and mics (#569)
+    lv_obj_t *scene = nullptr;
+    lv_obj_t *chips[kStatusMicsMax] = {};
+    lv_obj_t *chip_names[kStatusMicsMax] = {};
     uint32_t band_hex = 0;
     const char *shown_idle = nullptr;
 };
@@ -110,6 +118,34 @@ void put_row(SPane &p, int i, const char *key, const char *value, uint32_t rgb)
     ppv::set_colour(r.value, rgb);
     ppv::set_shown(r.key, true);
     ppv::set_shown(r.value, true);
+}
+
+// The desk's scene and a chip per named mic along the bottom (#569): green live, red muted, grey not said.
+void show_mics(SPane &p, bool shown, bool stale)
+{
+    if (p.desk == nullptr) {
+        return;
+    }
+    ppv::set_shown(p.desk, shown);
+    if (!shown) {
+        return;
+    }
+    const status_state &s = s_snap;
+    char line[64];
+    snprintf(line, sizeof line, "Mics%s%.24s", s.scene[0] != '\0' ? "  -  " : "", s.scene);
+    set_ascii(p.scene, line);
+    for (int i = 0; i < kStatusMicsMax; ++i) {
+        const bool used = i < s.mic_count;
+        ppv::set_shown(p.chips[i], used);
+        if (!used) {
+            continue;
+        }
+        const int muted = s.mics[i].muted;
+        const uint32_t fill = stale || muted < 0 ? kChipUnknownHex : muted == 1 ? kChipMutedHex : kChipLiveHex;
+        lv_obj_set_style_bg_color(p.chips[i], ppv::hex(fill), 0);
+        snprintf(line, sizeof line, "%.23s%s", s.mics[i].name, muted == 1 ? "  off" : muted < 0 ? "  ?" : "");
+        set_ascii(p.chip_names[i], line);
+    }
 }
 
 void show_status(SPane &p, uint32_t now_ms, bool stale)
@@ -174,9 +210,16 @@ void show_status(SPane &p, uint32_t now_ms, bool stale)
                                                                                      : status_health_tone(st.health),
                          stale));
     }
+    // With mics from the desk, the rows they would cover are not drawn.
+    const bool mics = s.mic_count > 0 && p.desk != nullptr;
+    const int limit = mics ? p.room_with_mics : p.room;
+    for (int k = limit; k < i && k < p.room; ++k) {
+        put_row(p, k, nullptr, nullptr, 0);
+    }
     for (; i < p.room; ++i) {
         put_row(p, i, nullptr, nullptr, 0);
     }
+    show_mics(p, mics, stale);
 }
 
 }  // namespace
@@ -242,6 +285,40 @@ void status_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
         lv_obj_add_flag(r.value, LV_OBJ_FLAG_HIDDEN);
     }
 
+    // Three chips a row on a narrow pane, six on a wide one, below a line naming the scene.
+    const int cols = inner >= ui_px(600) ? 6 : 3;
+    const int chip_h = ui_px(36);
+    const int mics_h = ui_px(34) + ((kStatusMicsMax + cols - 1) / cols) * (chip_h + ui_px(4));
+    p.room_with_mics = (h - rows_top - ui_px(4) - mics_h) / row_h;
+    if (p.room_with_mics > p.room) {
+        p.room_with_mics = p.room;
+    }
+    if (p.room_with_mics >= 4) {   // captions, input, languages and watching always stay
+        p.desk = ppv::plain_box(box);
+        lv_obj_set_pos(p.desk, kPad, h - mics_h - ui_px(4));
+        lv_obj_set_size(p.desk, inner, mics_h);
+        p.scene = ppv::text(p.desk, &RELAY_UI_FONT_MEDIUM, kKeyHex);
+        lv_obj_set_width(p.scene, inner);
+        lv_label_set_long_mode(p.scene, LV_LABEL_LONG_DOT);
+        lv_label_set_text(p.scene, "");
+        const int chip_w = (inner - (cols - 1) * ui_px(4)) / cols;
+        for (int i = 0; i < kStatusMicsMax; ++i) {
+            p.chips[i] = ppv::plain_box(p.desk);
+            lv_obj_set_pos(p.chips[i], (i % cols) * (chip_w + ui_px(4)), ui_px(34) + (i / cols) * (chip_h + ui_px(4)));
+            lv_obj_set_size(p.chips[i], chip_w, chip_h);
+            lv_obj_set_style_radius(p.chips[i], ui_px(6), 0);
+            lv_obj_set_style_bg_opa(p.chips[i], LV_OPA_COVER, 0);
+            p.chip_names[i] = ppv::text(p.chips[i], &RELAY_UI_FONT_SMALL, kTextHex);
+            lv_obj_set_width(p.chip_names[i], chip_w - ui_px(8));
+            lv_label_set_long_mode(p.chip_names[i], LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(p.chip_names[i], LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_center(p.chip_names[i]);
+            lv_label_set_text(p.chip_names[i], "");
+            lv_obj_add_flag(p.chips[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_add_flag(p.desk, LV_OBJ_FLAG_HIDDEN);
+    }
+
     p.idle = ppv::text(box, &RELAY_UI_FONT_MEDIUM, kIdleHex);
     lv_obj_set_width(p.idle, inner);
     lv_label_set_long_mode(p.idle, LV_LABEL_LONG_WRAP);
@@ -270,6 +347,7 @@ void status_view_tick(int pane, uint32_t now_ms)
         ppv::set_text(p.idle, idle);
         ppv::set_shown(p.idle, true);
         ppv::set_shown(p.band, false);
+        show_mics(p, false, false);
         for (int i = 0; i < p.room; ++i) {
             ppv::set_shown(p.rows[i].key, false);
             ppv::set_shown(p.rows[i].value, false);
@@ -291,6 +369,7 @@ void status_view_teardown()
     for (SPane &p : s_p) {
         p.built = false;
         p.room = 0;
+        p.desk = nullptr;
         p.shown_idle = nullptr;
     }
 }

@@ -21,6 +21,7 @@
 #include "esp_err.h"
 #include "pp_format.h"
 #include "status_format.h"
+#include "desk_format.h"
 #include "service_format.h"
 #include "signage_format.h"
 #include "stage_format.h"
@@ -80,6 +81,9 @@ void captions_read_tally(int slot, void (*fn)(const tally_state *tally, caption_
 
 // The same for a signage screen's pictures (`signage_format.h`, #211): null unless the slot is on the Signage feed.
 void captions_read_signage(int slot, void (*fn)(const signage_state *signage, caption_state state, void *ctx), void *ctx);
+
+// The same for a sound desk view (`desk_format.h`, #569): null unless the slot is on the Wall or Micboard feed.
+void captions_read_desk(int slot, void (*fn)(const desk_state *desk, caption_state state, void *ctx), void *ctx);
 
 // The same for the stage timer (`stage_format.h`, #930): null unless the slot is on the Stage feed.
 void captions_read_stage(int slot, void (*fn)(const stage_state *stage, caption_state state, void *ctx), void *ctx);

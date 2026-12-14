@@ -28,6 +28,7 @@
 constexpr int kStatusStreamsMax = 4;      // a pane has room for a few, and no church streams to more at once
 constexpr int kStatusLangsMax = 6;
 constexpr size_t kStatusLabelBytes = 25;  // Relay sends at most 24 characters
+constexpr int kStatusMicsMax = 12;        // the desk's mics listed under the status (#569)
 constexpr uint32_t kStatusStaleMs = 20000;  // four missed messages
 
 enum class status_input : uint8_t { off, lost, clipping, silent, ok };
@@ -55,6 +56,13 @@ struct status_state {
     int stream_count = 0;
     status_stream streams[kStatusStreamsMax];
     int32_t rec_s = -1;     // how long a recording had been running at `at_ms`, -1 when nothing records
+    // The sound desk's scene and mics (#569), on the 10.1" panel: a mute is -1 (not said), 0 live, 1 muted.
+    char scene[kStatusLabelBytes] = {};
+    int mic_count = 0;
+    struct {
+        char name[24] = {};
+        int8_t muted = -1;
+    } mics[kStatusMicsMax];
     uint32_t at_ms = 0;    // the panel's clock when the last message arrived
     uint32_t changes = 0;   // counts every message that changed something shown other than the clocks and the level
 };
@@ -73,6 +81,8 @@ inline void status_clear(status_state *s)
     s->on_air = status_air::unknown;
     s->stream_count = 0;
     s->rec_s = -1;
+    s->scene[0] = '\0';
+    s->mic_count = 0;
 }
 
 // Seconds from a JSON number ("1794592520.1", "12", "-3"): the whole part only. False for anything else (null, a
@@ -267,11 +277,39 @@ inline status_change status_apply(status_state *s, const char *json, size_t len,
         next.rec_s = status_elapsed_at(rec, e, "since", now);
     }
 
+    const char *desk = caption_json::get(p, e, "desk");
+    if (desk != nullptr && *caption_json::ws(desk, e) == '{') {
+        v = caption_json::get(desk, e, "scene");
+        if (v == nullptr || !caption_json::read_string(v, e, next.scene, sizeof next.scene, &n)) {
+            next.scene[0] = '\0';
+        }
+        list = caption_json::get(desk, e, "mics");
+        if (list != nullptr && caption_json::array_begin(list, e, &it)) {
+            while (next.mic_count < kStatusMicsMax) {
+                const char *item = caption_json::array_next(&it);
+                if (item == nullptr) {
+                    break;
+                }
+                auto &mic = next.mics[next.mic_count];
+                v = caption_json::get(item, e, "name");
+                if (v == nullptr || !caption_json::read_string(v, e, mic.name, sizeof mic.name, &n) || n == 0) {
+                    continue;
+                }
+                v = caption_json::get(item, e, "muted");
+                mic.muted = v != nullptr && caption_json::read_bool(v, e, &b) ? (b ? 1 : 0) : -1;
+                ++next.mic_count;
+            }
+        }
+    }
+
     // What counts as a change: all but the clocks and the exact level.
     bool changed = !s->known || s->running != next.running || s->input != next.input ||
                    s->lang_count != next.lang_count || s->viewers != next.viewers || s->on_air != next.on_air ||
                    s->stream_count != next.stream_count || (s->run_s < 0) != (next.run_s < 0) ||
-                   (s->rec_s < 0) != (next.rec_s < 0);
+                   (s->rec_s < 0) != (next.rec_s < 0) || s->mic_count != next.mic_count || strcmp(s->scene, next.scene) != 0;
+    for (int i = 0; !changed && i < next.mic_count; ++i) {
+        changed = strcmp(s->mics[i].name, next.mics[i].name) != 0 || s->mics[i].muted != next.mics[i].muted;
+    }
     for (int i = 0; !changed && i < next.lang_count; ++i) {
         changed = strcmp(s->langs[i], next.langs[i]) != 0;
     }

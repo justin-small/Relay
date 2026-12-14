@@ -20,6 +20,7 @@
 #include "paging_view.h"
 #include "signage_view.h"
 #include "stage_view.h"
+#include "desk_view.h"
 #include "surface_view.h"
 #include "tally_view.h"
 #include "timers_view.h"
@@ -58,6 +59,7 @@ struct Pane {
     bool paging = false;    // parent paging (`paging_view.cpp`, #313)
     bool signage = false;   // a signage screen's pictures (`signage_view.cpp`, #211)
     bool stage = false;     // the stage timer (`stage_view.cpp`, #930)
+    uint8_t desk = 0;       // a sound desk view (`desk_view.cpp`, #569): kFeedWall, kFeedMics or 0
     int slot = 0;
     int x = 0;
     int y = 0;
@@ -350,6 +352,12 @@ void refresh_alert_header(Pane &p)
 }
 
 // A ProPresenter pane's header: its title and the connection. Its body is `lyrics_view.cpp`'s or `timers_view.cpp`'s.
+// The stream when it is one of the sound desk's views, else 0.
+uint8_t desk_kind(uint8_t stream)
+{
+    return stream == kFeedWall || stream == kFeedMics ? stream : 0;
+}
+
 void refresh_pp_header(Pane &p, const char *title)
 {
     if (strcmp(lv_label_get_text(p.title), title) != 0) {
@@ -491,6 +499,12 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         p.state = captions_state(p.slot);
         signage_view_tick(p.slot, now);
         refresh_pp_header(p, "Signage");
+        return;
+    }
+    if (p.desk != 0) {
+        p.state = captions_state(p.slot);
+        desk_view_tick(p.slot, now);
+        refresh_pp_header(p, p.desk == kFeedWall ? "Sound desk" : "Micboard");
         return;
     }
     if (p.stage) {
@@ -714,6 +728,13 @@ void build_pane(lv_obj_t *root, Pane &p, int index, bool split)
     p.signage = s_fv.shown[index].pick.stream == kFeedSignage;
     if (p.signage) {
         signage_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.desk = desk_kind(s_fv.shown[index].pick.stream);
+    if (p.desk != 0) {
+        desk_view_build(index, p.box, index, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1204,7 +1225,8 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedTally) != s_v.pane[i].tally ||
                        (s_fv.shown[i].pick.stream == kFeedPaging) != s_v.pane[i].paging ||
                        (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage ||
-                       (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage;
+                       (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage ||
+                       desk_kind(s_fv.shown[i].pick.stream) != s_v.pane[i].desk;
     }
     if (s_fv.split != s_v.split || kind_changed) {
         if (!s_v.rebuild_requested) {
@@ -1312,6 +1334,7 @@ void caption_view_teardown()
     paging_view_teardown();
     signage_view_teardown();
     stage_view_teardown();
+    desk_view_teardown();
     if (s_v.timer != nullptr) {
         lv_timer_delete(s_v.timer);
         s_v.timer = nullptr;
@@ -1334,7 +1357,7 @@ void caption_view_report()
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
             if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging ||
-                p.signage || p.stage) {
+                p.signage || p.stage || p.desk != 0) {
                 continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
             ESP_LOGI(TAG, "%s: %s, %d lines, %d px below, jump button %s", i == 0 ? "view" : "view: split, pane 2",
@@ -1352,6 +1375,7 @@ void caption_view_report()
         paging_view_report();
         signage_view_report();
         stage_view_report();
+        desk_view_report();
         ESP_LOGI(TAG, "view: menu %s, %s", s_v.menu.open ? "open" : "closed",
                  s_v.split ? "two feeds" : "one feed");
     }

@@ -3389,7 +3389,11 @@ void check_status()
     {
         char req[400];
         CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedStatus, "", 99, "0.7.0") > 0);
+#if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+        CHECK(strstr(req, "GET /stream?stream=status&desk=1 HTTP/1.1") != nullptr);   // nothing to resume, no finals
+#else
         CHECK(strstr(req, "GET /stream?stream=status HTTP/1.1") != nullptr);   // nothing to resume, no finals
+#endif
         char title[48];
         caption_feed_title(kFeedStatus, "", title, sizeof title);
         CHECK(strcmp(title, "Status") == 0);
@@ -3935,7 +3939,7 @@ void check_signage()
 
 void check_stage()
 {
-    CHECK(kFeedStage == 13 && kFeedLast == kFeedStage);
+    CHECK(kFeedStage == 13 && kFeedLast >= kFeedStage);
     char req[400];
     CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedStage, "", 99, "0.9.0") > 0);
     CHECK(strstr(req, "GET /stream?stream=stage HTTP/1.1\r\n") == req);
@@ -3979,8 +3983,59 @@ void check_stage()
     CHECK(strcmp(stage_idle_text(s, false, false), "Connecting to Relay") == 0);
 }
 
+void check_desk()
+{
+    CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast == kFeedMics);
+    const char *pick = "0123456789abcdef:2";
+    CHECK(desk_wall_pick_ok(pick) && !desk_wall_pick_ok("0123456789abcdef:9") && !desk_wall_pick_ok("0123456789abcde:1"));
+    CHECK(feed_pick_make(kFeedWall, "nope").stream == kFeedNone);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedWall, pick, 99, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=desk&view=wall&desk=0123456789abcdef&page=2 HTTP/1.1\r\n") == req);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedMics, "", 0, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=desk&view=mics HTTP/1.1\r\n") == req);
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedWall, "x", 0, "0.9.0") == 0);
+
+    const char *targets = R"({"type":"targets","desks":[{"ref":"0123456789abcdef","name":"FOH","pages":2},{"ref":"bad","name":"x","pages":1}]})";
+    static desk_offers offers;
+    desk_offers_parse(&offers, targets, strlen(targets));
+    CHECK(offers.count == 1 && offers.desks[0].pages == 2);
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_desks(&menu, offers);
+    CHECK(menu.count == 3 && menu.items[0].pick.stream == kFeedMics && strcmp(menu.items[2].label, "FOH wall 2") == 0);
+    CHECK(feed_resolve(menu.items[2].pick, feed_options(), true).pick.stream == kFeedWall);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"wall","desk":"0123456789abcdef","page":2},{"stream":"mics"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.count == 2 && strcmp(ev.feed.feeds[0].lang, pick) == 0 &&
+          ev.feed.feeds[1].stream == kFeedMics);
+
+    static desk_state s, scratch;
+    desk_clear(&s);
+    const std::string wall =
+        R"({"type":"desk","view":"wall","name":"FOH","connected":true,"scene":"Sunday","page":1,"pages":4,"strips":[{"n":1,"name":"Pastor","colour":"red","db":-10.5,"muted":null},{"n":2,"name":"","colour":null,"db":null,"muted":true}]})";
+    CHECK(desk_apply(&s, &scratch, wall.c_str(), wall.size()) == desk_change::state);
+    CHECK(desk_apply(&s, &scratch, wall.c_str(), wall.size()) == desk_change::same);
+    CHECK(s.wall && s.connected && s.count == 2 && s.pages == 4 && s.tiles[0].db10 == -105 && s.tiles[0].colour != 0);
+    CHECK(s.tiles[0].mute == desk_mute::unknown && s.tiles[1].mute == desk_mute::muted && !s.tiles[1].has_db);
+    char db[10];
+    desk_db_text(s.tiles[0], db, sizeof db);
+    CHECK(strcmp(db, "-10.5") == 0);
+    CHECK(desk_fader_permille(-600) == 0 && desk_fader_permille(100) == 1000);
+    CHECK(desk_columns(true, 16, 1280, 700) == 8 && desk_columns(false, 3, 1280, 700) == 3 && desk_columns(true, 16, 800, 1200) == 4);
+
+    const std::string mics = R"({"type":"desk","view":"mics","connected":true,"tiles":[{"n":"H1","who":"Ann","role":"Vocals","muted":false}]})";
+    CHECK(desk_apply(&s, &scratch, mics.c_str(), mics.size()) == desk_change::state);
+    CHECK(!s.wall && s.count == 1 && strcmp(s.tiles[0].num, "H1") == 0 && s.tiles[0].mute == desk_mute::live);
+    const char *gone = R"({"type":"desk","view":"wall","gone":true})";
+    CHECK(desk_apply(&s, &scratch, gone, strlen(gone)) == desk_change::state && desk_idle_text(s, false, false) != nullptr);
+    CHECK(desk_apply(&s, &scratch, "{", 1) == desk_change::malformed);
+}
+
 int main()
 {
+    check_desk();
     check_stage();
     check_panel_constants();
     check_board_pins();

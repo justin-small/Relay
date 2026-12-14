@@ -156,7 +156,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         const feed_pick &f = st.feeds[i];
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
             f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock &&
-            f.stream != kFeedButtons && f.stream != kFeedPaging && f.stream != kFeedStage &&!(f.stream == kFeedTally && f.lang[0] != '\0') &&
+            f.stream != kFeedButtons && f.stream != kFeedPaging && f.stream != kFeedStage && f.stream != kFeedMics &&
+            !(f.stream == kFeedWall && desk_wall_pick_ok(f.lang)) && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
             !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0')) {
             continue;
         }
@@ -184,6 +185,12 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"tally\",\"camera\":") && raw(f.lang) && raw("}");
         } else if (f.stream == kFeedStage) {
             ok = ok && raw("{\"stream\":\"stage\"}");
+        } else if (f.stream == kFeedMics) {
+            ok = ok && raw("{\"stream\":\"mics\"}");
+        } else if (f.stream == kFeedWall) {
+            char one[64];
+            snprintf(one, sizeof one, "{\"stream\":\"wall\",\"desk\":\"%.16s\",\"page\":%c}", f.lang, f.lang[17]);
+            ok = ok && raw(one);
         } else if (f.stream == kFeedPaging) {
             ok = ok && raw("{\"stream\":\"paging\"}");
         } else if (f.stream == kFeedSignage) {
@@ -405,6 +412,22 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             pick = feed_pick_make(kFeedTally, lang);
         } else if (strcmp(stream, "stage") == 0) {
             pick = feed_pick_make(kFeedStage, nullptr);
+        } else if (strcmp(stream, "mics") == 0) {
+            pick = feed_pick_make(kFeedMics, nullptr);
+        } else if (strcmp(stream, "wall") == 0) {
+            uint64_t page = 0;
+            char desk[kDeskRefLen + 4] = {};
+            const char *d = caption_json::get(item, e, "desk");
+            const char *g = caption_json::get(item, e, "page");
+            if (d == nullptr || !caption_json::read_string(d, e, desk, sizeof desk, &n) || g == nullptr ||
+                !caption_json::read_uint(g, e, &page) || page < 1 || page > kDeskPagesMax) {
+                return false;
+            }
+            snprintf(lang, sizeof lang, "%.16s:%u", desk, static_cast<unsigned>(page > kDeskPagesMax ? 1 : page));
+            pick = feed_pick_make(kFeedWall, lang);
+            if (strlen(desk) != kDeskRefLen || pick.stream != kFeedWall) {
+                return false;
+            }
         } else if (strcmp(stream, "paging") == 0) {
             pick = feed_pick_make(kFeedPaging, nullptr);
         } else if (strcmp(stream, "signage") == 0) {

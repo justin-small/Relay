@@ -53,6 +53,12 @@ void feed_free(void *p)
     heap_caps_free(p);
 }
 
+// A desk view's state and the second one a message is read into, too big for the stream task's stack.
+struct desk_slot {
+    desk_state now;
+    desk_state scratch;
+};
+
 struct Slot {
     int index = 0;
     SemaphoreHandle_t lock = nullptr;
@@ -77,6 +83,7 @@ struct Slot {
     tally_state *tally = nullptr;     // one camera's tally (#246)
     signage_state *signage = nullptr;   // a signage screen's pictures (#211)
     stage_state *stage = nullptr;       // the stage timer (#930)
+    desk_slot *desk = nullptr;          // a sound desk view (#569)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -148,7 +155,14 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     tally_state *fresh_tally = nullptr;
     signage_state *fresh_signage = nullptr;
     stage_state *fresh_stage = nullptr;
-    if (make && stream == kFeedStage) {
+    desk_slot *fresh_desk = nullptr;
+    if (make && (stream == kFeedWall || stream == kFeedMics)) {
+        void *mem = feed_alloc(sizeof(desk_slot));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_desk = new (mem) desk_slot();
+    } else if (make && stream == kFeedStage) {
         void *mem = feed_alloc(sizeof(stage_state));
         if (mem == nullptr) {
             return false;
@@ -236,6 +250,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.signage = fresh_signage;
     stage_state *old_stage = s.stage;
     s.stage = fresh_stage;
+    desk_slot *old_desk = s.desk;
+    s.desk = fresh_desk;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -270,6 +286,9 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     }
     if (old_stage != nullptr) {
         feed_free(old_stage);
+    }
+    if (old_desk != nullptr) {
+        feed_free(old_desk);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -370,6 +389,25 @@ void on_signage_event(Slot &s, const caption_sse_event &event)
     if (changed) {
         ESP_LOGI(TAG, "captions[%d]: signage, %d pictures", s.index, count);
         notify(s);
+    }
+}
+
+// One event of a sound desk feed (`desk_format.h`, #569).
+void on_desk_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    desk_change change = desk_change::ignored;
+    if (s.desk != nullptr) {
+        change = desk_apply(&s.desk->now, &s.desk->scratch, event.data, event.len);
+        if (change == desk_change::state) {
+            ++s.revision;
+        }
+    }
+    unlock(s);
+    if (change == desk_change::state) {
+        notify(s);
+    } else if (change == desk_change::malformed) {
+        ESP_LOGW(TAG, "captions[%d]: unreadable desk message (%u bytes)", s.index, static_cast<unsigned>(event.len));
     }
 }
 
@@ -581,6 +619,10 @@ void on_event(void *ctx, const caption_sse_event &event)
     }
     if (c->stream == kFeedStage) {
         on_stage_event(s, event);
+        return;
+    }
+    if (c->stream == kFeedWall || c->stream == kFeedMics) {
+        on_desk_event(s, event);
         return;
     }
     lock(s);
@@ -898,6 +940,8 @@ void slot_task(void *arg)
                          : stream == kFeedTally       ? "tally"
                          : stream == kFeedSignage     ? "signage"
                          : stream == kFeedStage       ? "stage"
+                         : stream == kFeedWall        ? "wall"
+                         : stream == kFeedMics        ? "micboard"
                                                       : "translation",
                          stream == kFeedTranscription ? "" : lang, url);
             }
@@ -986,7 +1030,7 @@ esp_err_t captions_set_feed(int slot, const char *relay_url, uint8_t stream, con
         relay_url = "";
     }
     if (lang == nullptr || (stream != kFeedTranslation && stream != kFeedService && stream != kFeedButtons &&
-                            stream != kFeedTally && stream != kFeedSignage)) {
+                            stream != kFeedTally && stream != kFeedSignage && stream != kFeedWall)) {
         lang = "";
     }
     Slot &s = s_slots[slot];
@@ -1233,6 +1277,18 @@ void captions_read_signage(int slot, void (*fn)(const signage_state *signage, ca
     Slot &s = s_slots[slot];
     lock(s);
     fn(s.signage, s.state, ctx);
+    unlock(s);
+}
+
+void captions_read_desk(int slot, void (*fn)(const desk_state *desk, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.desk != nullptr ? &s.desk->now : nullptr, s.state, ctx);
     unlock(s);
 }
 
