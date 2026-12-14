@@ -206,6 +206,11 @@ the same file at 0x0 over Web Serial, after checking it and the board.
 Hold BOOT while plugging in USB if the board does not enter the bootloader by itself. `nvs`
 sits above the application slots, so flashing a new image does not erase the panel's settings.
 
+Each board has its own partition table. The CrowPanel's (`partitions.csv`) has two 1.875 MB
+application slots; the JC8012P4A1C's (`partitions.jc8012p4a1c.csv`), which the emulator also
+boots, has two 6 MB slots. A JC8012P4A1C flashed with a build from before the larger slots needs
+one more serial flash, which starts it with fresh settings: an update cannot move the slots.
+
 ## Set up and recover
 
 1. A panel with no stored Wi-Fi opens its setup network. The panel shows the network name

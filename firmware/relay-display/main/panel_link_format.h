@@ -52,6 +52,7 @@
 
 #include "alert_format.h"
 #include "caption_format.h"
+#include "config.h"
 #include "feed_format.h"
 #include "lock_format.h"
 #include "settings_format.h"
@@ -589,7 +590,7 @@ struct panel_event {
 };
 
 // One event from the stream (the JSON of a `data:` line).
-inline panel_event panel_parse_event(const char *json, size_t len, uint32_t slot_bytes = 0x1E0000)
+inline panel_event panel_parse_event(const char *json, size_t len, uint32_t slot_bytes = RELAY_APP_SLOT_BYTES)
 {
     panel_event ev;
     const char *e = json + len;
@@ -660,7 +661,7 @@ struct panel_reply {
     panel_policy policy = {};
 };
 
-inline panel_reply panel_parse_reply(const char *json, size_t len, uint32_t slot_bytes = 0x1E0000)
+inline panel_reply panel_parse_reply(const char *json, size_t len, uint32_t slot_bytes = RELAY_APP_SLOT_BYTES)
 {
     panel_reply r;
     const char *e = json + len;

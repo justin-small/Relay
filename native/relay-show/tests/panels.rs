@@ -383,6 +383,14 @@ fn image_checks_say_what_is_wrong() {
     assert_eq!(firmware::inspect_board(&[], None).unwrap_err(), "The upload was empty.");
     assert!(firmware::inspect_board(&vec![0u8; 400], None).unwrap_err().starts_with("That file is not panel firmware"));
     assert!(firmware::inspect_board(&vec![0u8; firmware::SLOT_BYTES + 1], None).unwrap_err().contains("larger than a panel's application slot"));
+    for (chip, fits) in [(9u16, false), (18, true)] {
+        let mut big = vec![0u8; 0x001E_0000 + 4096];
+        big[0] = 0xE9;
+        big[12..14].copy_from_slice(&chip.to_le_bytes());
+        big[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+        let said = firmware::inspect_board(&big, None).unwrap_err();
+        assert_eq!(!said.contains("application slot"), fits, "each board has its own slot size: {said}");
+    }
     let mut serial = vec![0u8; 400];
     serial[0] = 0xE9;
     assert!(firmware::inspect_board(&serial, None).unwrap_err().contains("serial-flash image"));

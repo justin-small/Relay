@@ -68,3 +68,6 @@ CONFIG_LCD_RGB_ISR_IRAM_SAFE=y
 # them. On this board they are also the microphone, which nothing here uses.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+
+# The CrowPanel's partition table: 1.875 MB application slots.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

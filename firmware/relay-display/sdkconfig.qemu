@@ -1,5 +1,5 @@
-# The QEMU test build. `build.sh --qemu` applies this file after `sdkconfig.defaults`, so the partition
-# table, the flash geometry and the LF line endings are the ones a panel ships with.
+# The QEMU test build. `build.sh --qemu` applies this file after `sdkconfig.defaults`, so the flash
+# geometry and the LF line endings are the ones a panel ships with.
 #
 # **The picture is the JC8012P4A1C's, on an ESP32-S3.** qemu has no ESP32-P4, so the emulator runs the
 # shared firmware on an S3 with that board's screen (1280 x 800, a quarter turn of the portrait glass),
@@ -10,6 +10,8 @@
 
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# The JC8012P4A1C's partition table, so the suite boots what that panel ships with.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.jc8012p4a1c.csv"
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y

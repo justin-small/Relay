@@ -1,5 +1,8 @@
 #pragma once
 
+// An application slot in `partitions.csv`: the largest update this board can take.
+#define RELAY_APP_SLOT_BYTES 0x1E0000u
+
 #include <cstdint>
 
 // The Elecrow CrowPanel Advance 7.0 (DIS02170A), hardware V1.2 and later: an ESP32-S3-WROOM-1-N16R8

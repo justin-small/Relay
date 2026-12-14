@@ -3,7 +3,7 @@
 `main/settings_format.h` is the layout, and this file builds a blob that matches it byte for byte,
 so the seeds the emulator boots from are written by the same rules the firmware reads them with.
 `build.sh --qemu` runs it, then `nvs_partition_gen` makes each seed into an `nvs` partition image
-at the offset `partitions.csv` gives.
+at the offset `partitions.jc8012p4a1c.csv` gives.
 
 Standard library only. `build.sh` runs this under the container's `python3`.
 

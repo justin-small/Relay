@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-/// An application slot in `partitions.csv`.
-pub const SLOT_BYTES: usize = 0x001E_0000;
+/// The CrowPanel's application slot (`partitions.csv`).
+const CROWPANEL_SLOT: usize = 0x001E_0000;
+/// The largest application slot of any board (`partitions.jc8012p4a1c.csv`): the most an upload can be.
+pub const SLOT_BYTES: usize = 0x0060_0000;
 pub const PROJECT_NAME: &str = "relay-display-app";
 /// The flash each board has, in MB; both boards have 16.
 pub const FLASH_MB: u32 = 16;
@@ -26,11 +28,13 @@ pub struct Board {
     pub chip_name: &'static str,
     /// Where the chip's ROM reads the bootloader from, and so where a merged image carries it.
     pub boot_offset: usize,
+    /// The size of an application slot in its partition table.
+    pub slot_bytes: usize,
 }
 
 pub const BOARDS: [Board; 2] = [
-    Board { id: "crowpanel-adv7", label: "CrowPanel Advance 7\"", chip: CHIP_ESP32_S3, chip_name: "ESP32-S3", boot_offset: 0 },
-    Board { id: "guition-jc8012p4a1c", label: "Guition JC8012P4A1C 10.1\"", chip: CHIP_ESP32_P4, chip_name: "ESP32-P4", boot_offset: 0x2000 },
+    Board { id: "crowpanel-adv7", label: "CrowPanel Advance 7\"", chip: CHIP_ESP32_S3, chip_name: "ESP32-S3", boot_offset: 0, slot_bytes: CROWPANEL_SLOT },
+    Board { id: "guition-jc8012p4a1c", label: "Guition JC8012P4A1C 10.1\"", chip: CHIP_ESP32_P4, chip_name: "ESP32-P4", boot_offset: 0x2000, slot_bytes: SLOT_BYTES },
 ];
 pub const DEFAULT_BOARD: &str = "crowpanel-adv7";
 
@@ -156,6 +160,9 @@ pub fn inspect_board(data: &[u8], want: Option<&str>) -> Result<(String, String,
         if found.id != want {
             return Err(format!("That image is for the {}, not the {}.", found.label, board_label(want)));
         }
+    }
+    if data.len() > found.slot_bytes {
+        return Err("That file is larger than a panel's application slot, so no panel could install it.".into());
     }
     let project = cstr(&data[PROJECT_OFFSET..PROJECT_OFFSET + 32]);
     if project != PROJECT_NAME {

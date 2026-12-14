@@ -238,7 +238,7 @@ fi
 if [ "$qemu" = 1 ]; then
   # The stored configurations the emulator boots from. `tests/firmware_compact`
   # says what each one is for. Each becomes an `nvs` image of the partition's size: the
-  # 0x8000 `partitions.csv` gives `nvs`. The harness writes the image at the partition's
+  # 0x8000 `partitions.jc8012p4a1c.csv` gives `nvs`. The harness writes the image at the partition's
   # offset behind the merged file.
   echo "==> seeds"
   python3 "$here/tests/seeds.py" "$out"

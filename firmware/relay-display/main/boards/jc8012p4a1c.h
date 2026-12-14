@@ -1,5 +1,8 @@
 #pragma once
 
+// An application slot in `partitions.jc8012p4a1c.csv`: the largest update this board can take.
+#define RELAY_APP_SLOT_BYTES 0x600000u
+
 #include <cstdint>
 
 // The Guition JC8012P4A1C (JC8012P4A1C_I_W_Y): an ESP32-P4 (32 MB PSRAM in the package, 16 MB flash) driving a

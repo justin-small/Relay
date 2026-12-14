@@ -56,12 +56,12 @@ from staleness import stale_reason
 PROJECT = Path(__file__).resolve().parents[1]
 IMAGE_NAME = "relay-display.bin"
 
-# The module's flash: 16 MB (`sdkconfig.defaults`, `partitions.csv`). The emulated flash has to be the
+# The module's flash: 16 MB (`sdkconfig.defaults`, the partition table). The emulated flash has to be the
 # same size or the partition table is not the one that ships.
 FLASH_BYTES = 16 * 1024 * 1024
-# `nvs` in `partitions.csv`: above the two application slots, so a merged image cannot erase it, and
+# `nvs` in `partitions.jc8012p4a1c.csv`: above the two application slots, so a merged image cannot erase it, and
 # the harness writes the seed there behind the merged file.
-NVS_OFFSET = 0x3D0000
+NVS_OFFSET = 0xC10000
 NVS_BYTES = 0x8000
 
 # The JC8012P4A1C's picture as it hangs on a wall, and its portrait glass (`main/boards/jc8012p4a1c.h`).
@@ -80,7 +80,7 @@ IMAGE_SOURCES = (
     "main",
     "components",
     "CMakeLists.txt",
-    "partitions.csv",
+    "partitions.jc8012p4a1c.csv",
     "sdkconfig.defaults",
     "sdkconfig.qemu",
     "build.sh",
