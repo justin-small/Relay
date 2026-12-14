@@ -1970,7 +1970,7 @@ dependencies = [
  "p384",
  "pkcs8",
  "rand 0.10.4",
- "rcgen 0.14.11",
+ "rcgen 0.14.12",
  "sec1",
  "sha2 0.11.3",
  "signature",
@@ -6372,9 +6372,9 @@ dependencies = [
 
 [[package]]
 name = "rcgen"
-version = "0.14.11"
+version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83cc7c8e8367375810f3aaec74e67c1eeecbd2a32efabeaaa7fd210dc61f0ceb"
+checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
  "aws-lc-rs",
  "ring",
@@ -6581,7 +6581,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "open",
- "rcgen 0.14.11",
+ "rcgen 0.14.12",
  "relay-server",
  "reqwest 0.12.28",
  "rustls",
