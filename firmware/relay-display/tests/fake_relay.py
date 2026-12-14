@@ -104,6 +104,8 @@ class FakeRelay:
         self.status_offered = False
         # The clock view (#222): the same pattern (native/relay-server/src/web/clock.rs), offered only where a test says.
         self.clock_offered = False
+        # The stage timer (#930): the same pattern (native/modules/stage_timer), offered only where a test says.
+        self.stage_offered = False
         # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
         self.buttons_offered = False
         self.presses: list[tuple[str, dict]] = []
@@ -202,6 +204,7 @@ class FakeRelay:
             "propresenter": dict(self.pp_offers),
             **({"status": True} if self.status_offered else {}),
             **({"clock": True} if self.clock_offered else {}),
+            **({"stage": True} if self.stage_offered else {}),
             **({"buttons": True} if self.buttons_offered else {}),
             **self.room_offers,
         }
@@ -307,6 +310,14 @@ class FakeRelay:
 
     def offer_clock(self, offered: bool) -> None:
         self.clock_offered = offered
+        self.targets()
+
+    def set_stage(self, state: dict) -> None:
+        """The stage timer's whole message, to every panel on it."""
+        self._set_whole("stage", {"type": "stage", "server_time": time.time(), **state})
+
+    def offer_stage(self, offered: bool) -> None:
+        self.stage_offered = offered
         self.targets()
 
     def set_buttons(self, buttons: list[dict]) -> None:
@@ -472,12 +483,15 @@ class FakeRelay:
         if query.get("stream") == "clock" and not self.clock_offered:
             self._json(handler, 400, {"detail": "unknown stream"})
             return
+        if query.get("stream") == "stage" and not self.stage_offered:
+            self._json(handler, 400, {"detail": "unknown stream"})   # the module is off
+            return
         if query.get("stream") == "tally":
             self.door.wait()
         if query.get("stream") == "buttons" and "page" in query:
             self._serve_pp(handler, "page")
             return
-        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "buttons", "tally"):
+        if query.get("stream") in ("lyrics", "pptimers", "status", "clock", "stage", "buttons", "tally"):
             self._serve_pp(handler, query["stream"])
             return
         stream = query.get("stream", "")
@@ -590,6 +604,9 @@ class FakeRelay:
         elif stream == "clock":
             empty = {"type": "clock", "utc_offset_s": 0, "next": None, "speaker": None, "amber_s": 120, "red_s": 30,
                      "server_time": time.time()}
+        elif stream == "stage":
+            empty = {"type": "stage", "kind": "down", "label": "", "running": False, "at": None, "held": 0, "total": 0,
+                     "warn": 120, "alert": 30, "message": None, "server_time": time.time()}
         elif stream in ("buttons", "page"):
             empty = {"type": "buttons", "buttons": []}
         elif stream == "tally":
