@@ -2,7 +2,11 @@
    Loaded by admin.html only while the module is on. */
 (function () {
   const R = window.RelayAdmin;
-  if (!R || !document.getElementById('page-talkback')) return;
+  if (!R) return;
+  // Loaded only while Talkback is on: a panel's drawer then offers "This panel may talk" (#827). Its lanes are offered
+  // to panels only once one may, so the checkbox cannot wait for them.
+  R.panelHooks.talkOn = function () { return true; };
+  if (!document.getElementById('page-talkback')) return;
   const $ = R.$;
   const can = relayUI.can;
   const el = relayUI.el;

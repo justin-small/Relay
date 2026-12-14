@@ -136,6 +136,7 @@
           function () { pal.classList.toggle('rl-open'); drawTools(); }));
         tools.appendChild(btn('Cancel', '', cancel));
       }
+      if (opts.noSave) return;   // the form around it saves
       const s = btn(busy ? 'Saving…' : (opts.saveLabel || 'Save'), 'primary', save); s.disabled = busy; tools.appendChild(s);
     }
     function resize(v) {

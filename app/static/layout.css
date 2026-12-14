@@ -126,7 +126,7 @@
 .rl-ed .rl-titem:hover:not(:disabled){border-color:var(--primary)}
 .rl-tic{width:22px;height:22px;border-radius:var(--r-sm);background:var(--inset);display:grid;place-items:center;font-size:var(--fs-xs);color:var(--muted)}
 .rl-tic .rl-ico{width:14px;height:14px}
-.rl-trayed .rl-body{overflow:visible;background:none}
+.rl-trayed .rl-body{overflow:visible;background:none;grid-template-columns:minmax(0,1fr)}
 .rl-trayed .rl-stage{padding:0}
 .rl-trayed .rl-hint{background:none;border:0;padding:var(--sp-2) 0 0;font-size:var(--fs-sm)}
 .rl-trayed .rl-msg{background:none;border:0;padding:var(--sp-2) 0 0}

@@ -1604,7 +1604,7 @@
     box.addEventListener('pointerdown', touched);
     box.addEventListener('keydown', touched);
     return window.RelayLayout.edit(box, {
-      noun: 'screen', paletteName: 'Feeds', inline: true, tray: true, cols: 12, rows: 8, sizes: [[12, 8]], ratio: '16/10',
+      noun: 'screen', paletteName: 'Feeds', inline: true, tray: true, cols: 12, rows: 8, ratio: '16/10', noSave: true,
       palette: palette,
       items: start.map(function (f, i) {
         const value = feedValue(f);
@@ -2044,7 +2044,7 @@
 
     // Whether this panel may send what is said into it to talkback (#827). Off unless the operator says so.
     let mayTalk;
-    if (row.talk || panelOffers.talk.length) {
+    if (row.talk || panelOffers.talk.length || (window.RelayAdmin.panelHooks.talkOn && window.RelayAdmin.panelHooks.talkOn())) {
       form.appendChild(el('h3', 'dhead', 'Push to talk'));
       mayTalk = el('input');
       mayTalk.type = 'checkbox';
