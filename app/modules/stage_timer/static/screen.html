@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stage timer</title>
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/modules/stage_timer/screen.css">
+</head>
+<body class="stage">
+  <main>
+    <div class="stage-label" id="label"></div>
+    <div class="stage-clock" id="clock">--:--</div>
+    <div class="stage-message" id="message" hidden></div>
+    <div class="stage-link" id="link">Connecting to Relay</div>
+  </main>
+  <script src="/static/modules/stage_timer/clock.js"></script>
+  <script src="/static/modules/stage_timer/screen.js"></script>
+</body>
+</html>
