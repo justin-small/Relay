@@ -28,7 +28,7 @@
 #include "surface_format.h"
 #include "tally_format.h"
 
-constexpr int kCaptionSlots = 2;
+constexpr int kCaptionSlots = kFeedPanes;
 
 // Make the two slots and their tasks. Nothing connects until a feed is set.
 esp_err_t captions_start();

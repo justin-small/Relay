@@ -72,7 +72,7 @@ struct SPane {
     const char *shown_idle = nullptr;
 };
 
-SPane s_p[2];
+SPane s_p[kFeedPanes];
 status_state s_snap;   // copied out of the slot under its lock each tick; the LVGL task's own (a few hundred bytes)
 caption_state s_snap_state = caption_state::off;
 
@@ -226,7 +226,7 @@ void show_status(SPane &p, uint32_t now_ms, bool stale)
 
 void status_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     SPane &p = s_p[pane];
@@ -333,7 +333,7 @@ void status_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void status_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     SPane &p = s_p[pane];
@@ -376,7 +376,7 @@ void status_view_teardown()
 
 void status_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         const SPane &p = s_p[i];
         if (!p.built) {
             continue;

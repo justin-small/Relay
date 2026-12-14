@@ -63,7 +63,7 @@ struct DPane {
     int muted = 0;
 };
 
-DPane s_p[2];
+DPane s_p[kFeedPanes];
 desk_state s_snap;   // copied out of the slot under its lock when it changed; the LVGL task's own
 bool s_have = false;
 caption_state s_snap_state = caption_state::off;
@@ -187,7 +187,7 @@ void draw(DPane &p)
 
 void desk_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     DPane &p = s_p[pane];
@@ -218,7 +218,7 @@ void desk_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void desk_view_tick(int pane, uint32_t)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     DPane &p = s_p[pane];
@@ -254,7 +254,7 @@ void desk_view_teardown()
 
 void desk_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         const DPane &p = s_p[i];
         if (p.built) {
             ESP_LOGI(TAG, "view: report: pane %d %s %d tiles, %d muted", i + 1, p.wall ? "wall" : "micboard", p.shown_count,

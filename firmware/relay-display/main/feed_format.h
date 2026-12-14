@@ -608,6 +608,77 @@ struct feed_pane_rect {
     bool stacked;  // two panes one above the other (an upright panel), not side by side
 };
 
+// ---------------------------------------------------------------------------
+// A layout the operator drew (#826)
+// ---------------------------------------------------------------------------
+
+// Panes placed on a 12 x 8 grid of a landscape picture. An upright picture (90 or 270) reads the same grid with
+// across and down exchanged, so panes side by side come out one above the other, as two feeds do. A pane is at least
+// a third of the width and half of the height: smaller than that no view is readable.
+constexpr int kLayoutCols = 12;
+constexpr int kLayoutRows = 8;
+constexpr int kLayoutMinW = 4;
+constexpr int kLayoutMinH = 4;
+
+struct feed_cell {
+    uint8_t x;
+    uint8_t y;
+    uint8_t w;
+    uint8_t h;
+};
+
+// What NVS keeps of a layout: the cells and each pane's pick. `count` 0 is no layout.
+struct feed_layout_blob {
+    uint8_t count;
+    uint8_t reserved[3];
+    struct {
+        feed_cell cell;
+        uint8_t stream;
+        char lang[kFeedLangBytes];
+    } pane[kFeedPanes];
+};
+
+inline bool feed_cells_ok(const feed_cell *cells, int count)
+{
+    if (count < 1 || count > kFeedPanes) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        const feed_cell &a = cells[i];
+        if (a.w < kLayoutMinW || a.h < kLayoutMinH || a.x + a.w > kLayoutCols || a.y + a.h > kLayoutRows) {
+            return false;
+        }
+        for (int j = 0; j < i; ++j) {
+            const feed_cell &b = cells[j];
+            if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// A cell's place on the picture, with half a divider taken off each side that faces another cell.
+inline feed_pane_rect feed_cell_rect(const feed_cell &c, int panel_w, int panel_h)
+{
+    const bool upright = panel_h > panel_w;
+    const int cols = upright ? kLayoutRows : kLayoutCols;
+    const int rows = upright ? kLayoutCols : kLayoutRows;
+    const int cx = upright ? c.y : c.x;
+    const int cy = upright ? c.x : c.y;
+    const int cw = upright ? c.h : c.w;
+    const int ch = upright ? c.w : c.h;
+    int x0 = cx * panel_w / cols;
+    int x1 = (cx + cw) * panel_w / cols;
+    int y0 = cy * panel_h / rows;
+    int y1 = (cy + ch) * panel_h / rows;
+    x0 += x0 > 0 ? kFeedPaneDividerPx / 2 : 0;
+    y0 += y0 > 0 ? kFeedPaneDividerPx / 2 : 0;
+    x1 -= x1 < panel_w ? kFeedPaneDividerPx / 2 : 0;
+    y1 -= y1 < panel_h ? kFeedPaneDividerPx / 2 : 0;
+    return {x0, y0, x1 - x0, y1 - y0, upright};
+}
+
 // Where pane `index` sits on a `panel_w` x `panel_h` picture: all of it for one feed. Two feeds are two halves with a
 // divider between them, side by side on a landscape picture and one above the other on an upright one (90 or 270,
 // #122), where side by side would leave each a column too narrow to read.

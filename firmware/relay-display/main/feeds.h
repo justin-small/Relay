@@ -18,9 +18,14 @@
 #include "settings_format.h"
 
 struct feeds_view {
-    bool split;              // two panes
-    feed_pick saved[2];      // each pane's own choice, which stays when its language is not live
-    feed_resolved shown[2];  // what each pane is pointed at now
+    bool split;              // two feeds side by side
+    bool layout;             // panes where the operator put them (#826), instead of one or two
+    int layout_count;        // how many, when `layout`
+    feed_cell cells[kFeedPanes];
+    feed_pick saved[kFeedPanes];      // each pane's own choice, which stays when its language is not live
+    feed_resolved shown[kFeedPanes];  // what each pane is pointed at now
+
+    int count() const { return layout ? layout_count : split ? 2 : 1; }
     feed_options options;    // what the menu offers; `options.known` is false until Relay has said
     uint32_t revision;       // counts every change to any of this
 };
@@ -35,7 +40,7 @@ void feeds_snapshot(feeds_view *out);
 // `revision` of the state now, without copying it.
 uint32_t feeds_revision();
 
-// One pane's choice. Saved, and shown at once. `pane` is 0 or 1.
+// One pane's choice. Saved, and shown at once.
 void feeds_choose(int pane, const feed_pick &pick);
 
 // One feed or two. Turning two on with nothing chosen for the second pane gives it the first live translation.
@@ -52,8 +57,9 @@ bool feeds_relay_url(char *out, size_t cap);
 uint16_t feeds_paging_port();
 
 // The operator's setting, from Relay: one or two feeds, as one change. `count` 1 is one feed full screen with `picks[0]`;
-// 2 is two side by side. Saved and shown at once, and the newest change wins, as with a choice at the screen.
-void feeds_apply(const feed_pick *picks, int count);
+// 2 is two side by side. With `cells`, a layout of `count` panes. Saved and shown at once, and the newest change wins,
+// as with a choice at the screen.
+void feeds_apply(const feed_pick *picks, int count, const feed_cell *cells = nullptr);
 
 // The console's `feed` sets the slots by hand. The task leaves them alone from then on.
 void feeds_go_manual();

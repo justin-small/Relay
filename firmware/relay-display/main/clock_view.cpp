@@ -45,7 +45,7 @@ struct CPane {
     uint32_t drawn_changes = 0xFFFFFFFF;
 };
 
-CPane s_p[2];
+CPane s_p[kFeedPanes];
 clock_state s_snap;   // copied out of the slot under its lock each tick; the LVGL task's own (a few hundred bytes)
 caption_state s_snap_state = caption_state::off;
 
@@ -142,7 +142,7 @@ void draw_row(Row &r, uint32_t now_ms, bool stale)
 
 void clock_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     CPane &p = s_p[pane];
@@ -167,7 +167,7 @@ void clock_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void clock_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     CPane &p = s_p[pane];
@@ -207,7 +207,7 @@ void clock_view_teardown()
 
 void clock_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d clock, %d rows", i + 1, s_p[i].row_count);
         }

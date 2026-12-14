@@ -46,7 +46,7 @@ struct PPane {
     uint32_t message_at = 0;
 };
 
-PPane s_p[2];
+PPane s_p[kFeedPanes];
 
 // A tap carries the pane and an index, never a pointer into data a redraw may change.
 void *tag(int pane, int index)
@@ -228,7 +228,7 @@ void build_list(PPane &p)
 
 void paging_view_build(int pane, lv_obj_t *box, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     PPane &p = s_p[pane];
@@ -267,7 +267,7 @@ void paging_view_build(int pane, lv_obj_t *box, int w, int h)
 
 void paging_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     PPane &p = s_p[pane];
@@ -302,7 +302,7 @@ void paging_view_teardown()
 
 void paging_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         const PPane &p = s_p[i];
         if (p.built) {
             ESP_LOGI(TAG, "view: report: pane %d paging, phase %d, %d children, %d paged, code [%s]", i + 1,

@@ -27,7 +27,7 @@ from qemu import Board
 from test_caption_view import ANSI, VIEW, pixel, tap
 
 REPORT = re.compile(
-    r"feeds: report: (single|split); pane 1 saved ([^;]*?) shows ([^;]*?); "
+    r"feeds: report: (single|split|layout); pane 1 saved ([^;]*?) shows ([^;]*?); "
     r"pane 2 saved ([^;]*?) shows ([^;]*?); options (known|unknown) \[([^\]]*)\]"
 )
 SPLIT_VIEW = re.compile(r"view: split, pane 2: (following live|paused), (\d+) lines")

@@ -2294,10 +2294,13 @@ void check_panel_link()
     char body[kPanelBodyMax];
     size_t n = panel_checkin_body(body, sizeof body, st);
     CHECK(n > 0 && n == strlen(body));
-    CHECK(strcmp(body,
-                 "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Panel 0123\",\"version\":\"0.1.0\","
-                 "\"rotation\":0,\"scripts\":[\"latin\"],\"feeds\":[{\"stream\":\"translation\",\"lang\":\"SPANISH\"}],"
-                 "\"ip\":\"192.168.1.50\",\"uptime_s\":42,\"rssi\":-58,\"feed_rev\":0,\"rotation_rev\":0,\"idle_s\":0}") == 0);
+    char expected[kPanelBodyMax];
+    snprintf(expected, sizeof expected, "%s%s%s",
+             "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Panel 0123\",\"version\":\"0.1.0\","
+             "\"rotation\":0,\"scripts\":[\"latin\"],\"feeds\":[{\"stream\":\"translation\",\"lang\":\"SPANISH\"}],",
+             kFeedPanes > 2 ? "\"panes\":4," : "",
+             "\"ip\":\"192.168.1.50\",\"uptime_s\":42,\"rssi\":-58,\"feed_rev\":0,\"rotation_rev\":0,\"idle_s\":0}");
+    CHECK(strcmp(body, expected) == 0);
     // The body is JSON the readers here understand.
     uint64_t up = 0;
     CHECK(caption_json::read_uint(caption_json::get(body, body + n, "uptime_s"), body + n, &up) && up == 42);
@@ -3983,6 +3986,62 @@ void check_stage()
     CHECK(strcmp(stage_idle_text(s, false, false), "Connecting to Relay") == 0);
 }
 
+// Panes the operator lays out (#826): the grid's rules, where a cell lands either way up, and the wire.
+void check_layout()
+{
+    const feed_cell halves[] = {{0, 0, 6, 8}, {6, 0, 6, 8}};
+    const feed_cell overlap[] = {{0, 0, 7, 8}, {6, 0, 6, 8}};
+    const feed_cell small[] = {{0, 0, 3, 8}};
+    const feed_cell outside[] = {{8, 0, 6, 8}};
+    CHECK(feed_cells_ok(halves, 2) && !feed_cells_ok(overlap, 2) && !feed_cells_ok(small, 1) && !feed_cells_ok(outside, 1));
+    CHECK(!feed_cells_ok(halves, 0) && !feed_cells_ok(halves, kFeedPanes + 1));
+
+    // Two halves are the two feeds' places, landscape and upright.
+    for (const bool upright : {false, true}) {
+        const int w = upright ? 800 : 1280;
+        const int h = upright ? 1280 : 800;
+        for (int i = 0; i < 2; ++i) {
+            const feed_pane_rect a = feed_cell_rect(halves[i], w, h);
+            const feed_pane_rect b = feed_pane_rect_for(true, i, w, h);
+            CHECK(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.stacked == b.stacked);
+        }
+    }
+
+    auto event = [](const char *json) { return panel_parse_event(json, strlen(json)); };
+    const panel_event ev = event("{\"type\":\"set_feed\",\"rev\":6,\"feeds\":[{\"stream\":\"transcription\",\"at\":[0,0,6,8]},"
+                                 "{\"stream\":\"clock\",\"at\":[6,0,6,4]},{\"stream\":\"status\",\"at\":[6,4,6,4]}]}");
+    if (kFeedPanes > 2) {
+        CHECK(ev.kind == panel_message::set_feed && ev.feed.layout && ev.feed.count == 3);
+        CHECK(ev.feed.at[ev.feed.count - 1].y == 4);
+
+        static panel_status st = {};
+        snprintf(st.id, sizeof st.id, "%s", "0123456789abcdef0123456789abcdef");
+        snprintf(st.version, sizeof st.version, "%s", "1.0.0");
+        st.layout = true;
+        st.feed_count = ev.feed.count;
+        for (int i = 0; i < st.feed_count; ++i) {
+            st.feeds[i] = ev.feed.feeds[i];
+            st.at[i] = ev.feed.at[i];
+        }
+        static char body[kPanelBodyMax];
+        CHECK(panel_checkin_body(body, sizeof body, st) > 0);
+        CHECK(strstr(body, "{\"stream\":\"clock\",\"at\":[6,0,6,4]}") != nullptr);
+        CHECK(strstr(body, "\"panes\":4") != nullptr);
+    } else {
+        CHECK(ev.kind == panel_message::none);   // the 7" panel has two panes
+    }
+    for (const char *bad : {
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6,8]},{\"stream\":\"status\"}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\"},{\"stream\":\"status\",\"at\":[0,0,6,8]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6,8,1]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,13,8]}]}",
+             "{\"type\":\"set_feed\",\"rev\":1,\"feeds\":[{\"stream\":\"clock\",\"at\":[0,0,6,8]},{\"stream\":\"status\",\"at\":[4,0,6,8]}]}",
+         }) {
+        CHECK(event(bad).kind == panel_message::none);
+    }
+}
+
 void check_desk()
 {
     CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast == kFeedMics);
@@ -4036,6 +4095,7 @@ void check_desk()
 int main()
 {
     check_desk();
+    check_layout();
     check_stage();
     check_panel_constants();
     check_board_pins();

@@ -23,7 +23,7 @@ struct TPane {
     tally_shows shows = tally_shows::offline;
 };
 
-TPane s_p[2];
+TPane s_p[kFeedPanes];
 tally_state s_snap;   // copied out of the slot under its lock each tick; the LVGL task's own
 caption_state s_snap_state = caption_state::off;
 
@@ -37,7 +37,7 @@ void copy_state(const tally_state *tally, caption_state state, void *)
 
 void tally_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     TPane &p = s_p[pane];
@@ -68,7 +68,7 @@ void tally_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void tally_view_tick(int pane)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     TPane &p = s_p[pane];
@@ -91,7 +91,7 @@ void tally_view_teardown()
 
 void tally_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d tally, %s", i + 1, tally_words(s_p[i].shows));
         }

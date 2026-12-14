@@ -59,10 +59,10 @@
 
 constexpr uint32_t kPanelCheckinMs = 30000;       // between check-ins
 constexpr uint32_t kPanelCheckinRetryMs = 8000;   // after one that failed
-constexpr size_t kPanelBodyMax = 640;             // what a check-in body can be; Relay refuses over 2048
-constexpr size_t kPanelReplyMax = 1280;          // what a check-in reply can be before it is cut
+constexpr size_t kPanelBodyMax = 1024;            // what a check-in body can be; Relay refuses over 2048
+constexpr size_t kPanelReplyMax = 2048;          // what a check-in reply can be before it is cut
 constexpr size_t kPanelNameMax = 32;
-constexpr int kPanelFeedsMax = 2;
+constexpr int kPanelFeedsMax = kFeedPanes;
 
 // ---------------------------------------------------------------------------
 // What the panel says about itself
@@ -79,8 +79,10 @@ struct panel_status {
     int rssi;            // dBm
     uint32_t feed_rev;   // the last operator feed it applied; 0 when none
     uint32_t rotation_rev;  // the last operator rotation it applied; 0 when none
-    int feed_count;      // 0..2, what is shown now
+    int feed_count;      // 0..kPanelFeedsMax, what is shown now
     feed_pick feeds[kPanelFeedsMax];
+    bool layout;         // the panes are where the operator put them (#826): `at` says where
+    feed_cell at[kPanelFeedsMax];
     uint32_t idle_s;     // since the screen was last touched (#126)
 };
 
@@ -198,8 +200,19 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         } else {
             ok = ok && raw("{\"stream\":\"translation\",\"lang\":\"") && val(f.lang) && raw("\"}");
         }
+        if (ok && st.layout) {
+            --o;  // inside the object's closing brace
+            const feed_cell &c = st.at[i];
+            snprintf(num, sizeof num, ",\"at\":[%u,%u,%u,%u]}", c.x, c.y, c.w, c.h);
+            ok = raw(num);
+        }
     }
     ok = ok && raw("]");
+    // A board that lays panes out says how many, so Relay offers it a layout.
+    if (kFeedPanes > 2) {
+        snprintf(num, sizeof num, ",\"panes\":%d", kFeedPanes);
+        ok = ok && raw(num);
+    }
     if (ok && st.ip[0] != '\0') {
         ok = raw(",\"ip\":\"") && val(st.ip) && raw("\"");
     }
@@ -325,9 +338,31 @@ inline size_t panel_image_request(char *out, size_t cap, const char *host, uint1
 
 struct panel_set_feed {
     uint32_t rev;
-    int count;  // 1 or 2
+    int count;  // 1 to kPanelFeedsMax; over 2 only with a layout
     feed_pick feeds[kPanelFeedsMax];
+    bool layout;
+    feed_cell at[kPanelFeedsMax];
 };
+
+// A feed's `"at":[x,y,w,h]`. False when it is not four whole numbers that fit the grid.
+inline bool panel_read_cell(const char *at, const char *e, feed_cell *out)
+{
+    caption_json::array_iter it;
+    if (!caption_json::array_begin(at, e, &it)) {
+        return false;
+    }
+    uint8_t v[4] = {};
+    int n = 0;
+    while (const char *item = caption_json::array_next(&it)) {
+        uint64_t x = 0;
+        if (n >= 4 || !caption_json::read_uint(item, e, &x) || x > kLayoutCols) {
+            return false;
+        }
+        v[n++] = static_cast<uint8_t>(x);
+    }
+    *out = {v[0], v[1], v[2], v[3]};
+    return n == 4;
+}
 
 // Read the `feeds` array of a `set_feed` object at `obj`. Each entry is {"stream":"transcription"},
 // {"stream":"translation","lang":".."} or {"stream":"service","service_type":"<digits>"}. False for anything else: no
@@ -441,9 +476,18 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
         } else {
             return false;
         }
+        // Every feed of a layout says where it sits, or none does.
+        const char *at = caption_json::get(item, e, "at");
+        if (got.count > 0 && (at != nullptr) != got.layout) {
+            return false;
+        }
+        got.layout = at != nullptr;
+        if (at != nullptr && !panel_read_cell(at, e, &got.at[got.count])) {
+            return false;
+        }
         got.feeds[got.count++] = pick;
     }
-    if (got.count == 0) {
+    if (got.count == 0 || (got.layout ? !feed_cells_ok(got.at, got.count) : got.count > 2)) {
         return false;
     }
     *out = got;

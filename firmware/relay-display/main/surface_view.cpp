@@ -41,7 +41,7 @@ struct SPane {
     bool live = false;                // drawn while connected: only then is "on" shown
 };
 
-SPane s_p[2];
+SPane s_p[kFeedPanes];
 surface_state s_snap;   // copied out of the slot under its lock each tick; the LVGL task's own
 caption_state s_snap_state = caption_state::off;
 
@@ -118,7 +118,7 @@ void build_buttons(SPane &p)
 
 void surface_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     SPane &p = s_p[pane];
@@ -152,7 +152,7 @@ void surface_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void surface_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     SPane &p = s_p[pane];
@@ -180,8 +180,8 @@ void surface_view_tick(int pane, uint32_t now_ms)
         }
     }
     // The tick's clock is LVGL's and the result's is the system's: only the age since it was first seen counts.
-    static uint32_t seen_at[2] = {};
-    static uint32_t seen_ms[2] = {};
+    static uint32_t seen_at[kFeedPanes] = {};
+    static uint32_t seen_ms[kFeedPanes] = {};
     const surface_client_state press = surface_client_get();
     if (press.at_ms != seen_at[pane]) {
         seen_at[pane] = press.at_ms;
@@ -209,7 +209,7 @@ void surface_view_teardown()
 
 void surface_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d buttons, %d shown", i + 1, s_p[i].count);
         }

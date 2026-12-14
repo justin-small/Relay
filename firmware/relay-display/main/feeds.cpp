@@ -28,8 +28,8 @@ struct State {
     bool manual = false;
     bool dirty = false;
     // Relay answered a pane's language with a 4xx before it had said what is live. Cleared by the next `targets`.
-    bool refused[2] = {false, false};
-    uint32_t seen_targets_rev[2] = {0, 0};
+    bool refused[kFeedPanes] = {};
+    uint32_t seen_targets_rev[kCaptionSlots] = {};
     // What `GET /api/targets` last answered, from the poll task, under `lock`.
     char poll_json[kCaptionTargetsMax] = {};
     uint32_t poll_rev = 0;
@@ -211,9 +211,17 @@ void persist()
     out.feed2_stream = s_.view.saved[1].stream;
     settings_set_text(out.feed2_lang, sizeof out.feed2_lang, s_.view.saved[1].lang);
     out.feed_split = s_.view.split ? 1 : 0;
+    static feed_layout_blob layout;  // the task's own, off its stack
+    memset(&layout, 0, sizeof layout);
+    layout.count = static_cast<uint8_t>(s_.view.layout ? s_.view.layout_count : 0);
+    for (int i = 0; i < layout.count; ++i) {
+        layout.pane[i].cell = s_.view.cells[i];
+        layout.pane[i].stream = s_.view.saved[i].stream;
+        settings_set_text(layout.pane[i].lang, sizeof layout.pane[i].lang, s_.view.saved[i].lang);
+    }
     s_.dirty = false;
     unlock();
-    if (settings_save_feeds(&out) == ESP_OK) {
+    if (settings_save_feeds(&out) == ESP_OK && (kFeedPanes <= 2 || settings_save_layout(&layout, sizeof layout) == ESP_OK)) {
         ESP_LOGI(TAG, "feeds: saved");
     } else {
         ESP_LOGW(TAG, "feeds: could not save the choice");
@@ -257,19 +265,23 @@ void step()
         ESP_LOGI(TAG, "feeds: %d on offer", options.count);
     }
     if (targets_changed) {
-        s_.refused[0] = s_.refused[1] = false;
+        memset(s_.refused, 0, sizeof s_.refused);
     }
     const bool manual = s_.manual;
-    const bool split = s_.view.split;
+    const int count = s_.view.count();
     char url[sizeof s_.url];
     snprintf(url, sizeof url, "%s", s_.url);
-    feed_pick saved[2] = {s_.view.saved[0], s_.view.saved[1]};
-    bool refused[2] = {s_.refused[0], s_.refused[1]};
+    static feed_pick saved[kFeedPanes];
+    bool refused[kFeedPanes];
+    for (int pane = 0; pane < kFeedPanes; ++pane) {
+        saved[pane] = s_.view.saved[pane];
+        refused[pane] = s_.refused[pane];
+    }
     unlock();
 
     if (!manual) {
-        feed_resolved shown[2];
-        for (int pane = 0; pane < 2; ++pane) {
+        static feed_resolved shown[kFeedPanes];
+        for (int pane = 0; pane < kFeedPanes; ++pane) {
             char lang[kFeedLangBytes];
             const uint8_t chosen = captions_feed_choice(pane, lang, sizeof lang);
             if (captions_state(pane) == caption_state::feed_refused && chosen == kFeedTranslation &&
@@ -279,13 +291,13 @@ void step()
                 s_.refused[pane] = true;
                 unlock();
             }
-            const bool active = pane == 0 || split;
+            const bool active = pane < count;
             shown[pane] = active && url[0] != '\0' ? feed_resolve(saved[pane], options, refused[pane])
                                                   : feed_resolved{feed_pick(), false};
             captions_set_feed(pane, url, shown[pane].pick.stream, shown[pane].pick.lang);
         }
         lock();
-        for (int pane = 0; pane < 2; ++pane) {
+        for (int pane = 0; pane < kFeedPanes; ++pane) {
             const feed_resolved &old = s_.view.shown[pane];
             if (!feed_pick_same(old.pick, shown[pane].pick) || old.fallback != shown[pane].fallback) {
                 char what[48];
@@ -357,6 +369,23 @@ esp_err_t feeds_start(const relay_settings_t &settings)
     s_.view.saved[0] = feed_pick_make(settings.feed_stream, settings.feed_lang);
     s_.view.saved[1] = feed_pick_make(settings.feed2_stream, settings.feed2_lang);
     s_.view.split = settings.feed_split == 1;
+    static feed_layout_blob layout;
+    if (kFeedPanes > 2 && settings_load_layout(&layout, sizeof layout) && layout.count >= 1 &&
+        layout.count <= kFeedPanes) {
+        feed_cell cells[kFeedPanes] = {};
+        for (int i = 0; i < layout.count; ++i) {
+            cells[i] = layout.pane[i].cell;
+        }
+        if (feed_cells_ok(cells, layout.count)) {
+            s_.view.layout = true;
+            s_.view.layout_count = layout.count;
+            for (int i = 0; i < layout.count; ++i) {
+                s_.view.cells[i] = cells[i];
+                layout.pane[i].lang[sizeof layout.pane[i].lang - 1] = '\0';
+                s_.view.saved[i] = feed_pick_make(layout.pane[i].stream, layout.pane[i].lang);
+            }
+        }
+    }
     settings_set_text(s_.url, sizeof s_.url, settings.relay_addr);
     if (xTaskCreatePinnedToCore(task, "feeds", 6144, nullptr, 3, &s_.task, 0) != pdPASS ||
         xTaskCreatePinnedToCore(poll_task, "feeds_poll", 5120, nullptr, 2, nullptr, 0) != pdPASS) {
@@ -395,7 +424,7 @@ uint32_t feeds_revision()
 
 void feeds_choose(int pane, const feed_pick &pick)
 {
-    if (!s_started || pane < 0 || pane > 1) {
+    if (!s_started || pane < 0 || pane >= kFeedPanes) {
         return;
     }
     lock();
@@ -416,10 +445,11 @@ void feeds_set_split(bool split)
         return;
     }
     lock();
-    if (s_.view.split == split) {
+    if (s_.view.split == split && !s_.view.layout) {
         unlock();
         return;
     }
+    s_.view.layout = false;
     s_.view.split = split;
     if (split && s_.view.saved[1].stream == kFeedNone) {
         const feed_pick first = s_.view.shown[0].pick.stream != kFeedNone ? s_.view.shown[0].pick : s_.view.saved[0];
@@ -448,23 +478,31 @@ uint16_t feeds_paging_port()
     return s_paging_port;
 }
 
-void feeds_apply(const feed_pick *picks, int count)
+void feeds_apply(const feed_pick *picks, int count, const feed_cell *cells)
 {
-    if (!s_started || picks == nullptr || count < 1 || count > 2) {
+    if (!s_started || picks == nullptr || count < 1 || count > kFeedPanes ||
+        (cells == nullptr ? count > 2 : !feed_cells_ok(cells, count))) {
         return;
     }
     lock();
-    s_.view.saved[0] = picks[0];
-    s_.refused[0] = false;
-    if (count == 2) {
-        s_.view.saved[1] = picks[1];
-        s_.refused[1] = false;
+    for (int i = 0; i < count; ++i) {
+        s_.view.saved[i] = picks[i];
+        s_.refused[i] = false;
+        if (cells != nullptr) {
+            s_.view.cells[i] = cells[i];
+        }
     }
-    s_.view.split = count == 2;
+    s_.view.layout = cells != nullptr;
+    s_.view.layout_count = count;
+    s_.view.split = cells == nullptr && count == 2;
     s_.dirty = true;
     ++s_.view.revision;
     unlock();
-    ESP_LOGI(TAG, "feeds: set from Relay, %s", count == 2 ? "two feeds" : "one feed");
+    if (cells != nullptr) {
+        ESP_LOGI(TAG, "feeds: set from Relay, a layout of %d", count);
+    } else {
+        ESP_LOGI(TAG, "feeds: set from Relay, %s", count == 2 ? "two feeds" : "one feed");
+    }
     wake();
 }
 
@@ -526,8 +564,13 @@ void feeds_report()
                                                         : pick.lang);
     }
     ESP_LOGI(TAG, "feeds: report: %s; pane 1 saved %s shows %s%s; pane 2 saved %s shows %s%s; options %s [%s]",
-             v.split ? "split" : "single", saved1, shown1, v.shown[0].fallback ? " (fallback)" : "", saved2, shown2,
-             v.shown[1].fallback ? " (fallback)" : "", v.options.known ? "known" : "unknown", list);
+             v.layout ? "layout" : v.split ? "split" : "single", saved1, shown1, v.shown[0].fallback ? " (fallback)" : "",
+             saved2, shown2, v.shown[1].fallback ? " (fallback)" : "", v.options.known ? "known" : "unknown", list);
+    for (int i = 0; v.layout && i < v.layout_count; ++i) {
+        describe(v.shown[i].pick, shown1, sizeof shown1);
+        ESP_LOGI(TAG, "feeds: layout: pane %d at %u,%u %ux%u shows %s", i + 1, v.cells[i].x, v.cells[i].y, v.cells[i].w,
+                 v.cells[i].h, shown1);
+    }
 }
 
 void feeds_service_changed()

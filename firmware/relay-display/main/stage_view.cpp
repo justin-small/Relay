@@ -39,7 +39,7 @@ struct SPane {
     char text[16] = {};
 };
 
-SPane s_p[2];
+SPane s_p[kFeedPanes];
 stage_state s_snap;   // copied out of the slot under its lock each tick; the LVGL task's own
 caption_state s_snap_state = caption_state::off;
 
@@ -66,7 +66,7 @@ void lay_out(SPane &p, bool with_message)
 
 void stage_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     SPane &p = s_p[pane];
@@ -115,7 +115,7 @@ void stage_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void stage_view_tick(int pane, uint32_t now_ms)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     SPane &p = s_p[pane];
@@ -162,7 +162,7 @@ void stage_view_teardown()
 
 void stage_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d stage timer %s%s", i + 1, s_p[i].text,
                      s_p[i].with_message ? ", with a message" : "");

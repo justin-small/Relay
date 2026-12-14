@@ -97,7 +97,7 @@ struct SPane {
     int note_item = -1;             // the row whose notes are up
 };
 
-SPane s_p[2];
+SPane s_p[kFeedPanes];
 
 lv_color_t hex(uint32_t rgb)
 {
@@ -645,7 +645,7 @@ void draw_clock(SPane &p, uint32_t now_ms)
 
 void service_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     SPane &p = s_p[pane];
@@ -784,7 +784,7 @@ void service_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void service_view_tick(int pane, uint32_t now_ms, bool touching)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     SPane &p = s_p[pane];
@@ -861,7 +861,7 @@ void service_view_tick(int pane, uint32_t now_ms, bool touching)
 
 bool service_view_title(int pane, char *out, size_t cap)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built || !s_p[pane].has_snap || !s_p[pane].snap->known ||
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built || !s_p[pane].has_snap || !s_p[pane].snap->known ||
         s_p[pane].snap->name[0] == '\0') {
         return false;
     }
@@ -883,7 +883,7 @@ void service_view_teardown()
 
 void service_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         SPane &p = s_p[i];
         if (!p.built) {
             continue;

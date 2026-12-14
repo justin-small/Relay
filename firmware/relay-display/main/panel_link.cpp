@@ -130,7 +130,7 @@ void apply(const panel_set_feed &f, const char *how)
     if (s_.applied_rev.exchange(f.rev) == f.rev) {
         return;  // already applied: the same one reaches the panel in a check-in reply and on the stream
     }
-    feeds_apply(f.feeds, f.count);
+    feeds_apply(f.feeds, f.count, f.layout ? f.at : nullptr);
     ESP_LOGI(TAG, "panel_link: set_feed rev %u applied (%d feed%s, %s)", static_cast<unsigned>(f.rev), f.count,
              f.count == 1 ? "" : "s", how);
 }
@@ -177,9 +177,15 @@ bool checkin(const char *url)
     st.has_rssi = net_link_info(st.ip, sizeof st.ip, &rssi);
     st.rssi = rssi;
     feeds_snapshot(&s_view);
-    for (int pane = 0; pane < kPanelFeedsMax && pane < (s_view.split ? 2 : 1); ++pane) {
-        if (s_view.shown[pane].pick.stream != kFeedNone) {
-            st.feeds[st.feed_count++] = s_view.shown[pane].pick;
+    st.layout = s_view.layout;
+    for (int pane = 0; pane < s_view.count(); ++pane) {
+        feed_pick pick = s_view.shown[pane].pick;
+        if (pick.stream == kFeedNone && s_view.layout) {
+            pick = feed_pick_make(kFeedTranscription, "");  // every pane of a layout is reported, to keep its place
+        }
+        if (pick.stream != kFeedNone) {
+            st.at[st.feed_count] = s_view.cells[pane];
+            st.feeds[st.feed_count++] = pick;
         }
     }
     const size_t body_len = panel_checkin_body(s_body, sizeof s_body, st);

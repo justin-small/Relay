@@ -48,7 +48,7 @@ struct LPane {
     bool lines_up = false;   // the slide's lines were on screen at the last draw
 };
 
-LPane s_p[2];
+LPane s_p[kFeedPanes];
 lyrics_state s_snap;   // copied out of the slot under its lock; the LVGL task's own (about 700 bytes)
 caption_state s_snap_state = caption_state::off;
 bool s_snap_has = false;
@@ -115,7 +115,7 @@ void draw(LPane &p)
 
 void lyrics_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 {
-    if (pane < 0 || pane > 1) {
+    if (pane < 0 || pane >= kFeedPanes) {
         return;
     }
     LPane &p = s_p[pane];
@@ -180,7 +180,7 @@ void lyrics_view_build(int pane, lv_obj_t *box, int slot, int w, int h)
 
 void lyrics_view_tick(int pane, uint32_t)
 {
-    if (pane < 0 || pane > 1 || !s_p[pane].built) {
+    if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
     }
     LPane &p = s_p[pane];
@@ -210,7 +210,7 @@ void lyrics_view_teardown()
 
 void lyrics_view_report()
 {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
             ESP_LOGI(TAG, "view: report: pane %d lyrics, %s", i + 1, s_p[i].lines_up ? "a slide up" : "idle");
         }

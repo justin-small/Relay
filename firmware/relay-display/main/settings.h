@@ -55,6 +55,10 @@ struct update_record_t {
 };
 esp_err_t settings_load_update(update_record_t *out);
 
+// The panes the operator laid out (#826), in its own NVS key: a blob of exactly `cap` bytes, or false.
+bool settings_load_layout(void *out, size_t cap);
+esp_err_t settings_save_layout(const void *blob, size_t len);
+
 // The operator's lock (#126), in its own NVS key. False when none is saved, or the saved one is not readable.
 // The factory reset erases it.
 bool settings_load_lock(panel_policy *out);

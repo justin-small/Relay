@@ -15,6 +15,18 @@
 
 #include "panel_format.h"
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
+// How many panes this board shows (#826): the 10.1" panel lays out four, the CrowPanel one or two. Each pane has a
+// caption slot and a stream of its own.
+#if defined(CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C) || defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+constexpr int kFeedPanes = 4;
+#else
+constexpr int kFeedPanes = 2;
+#endif
+
 // **One NVS blob, read and written whole.** The alternative was one NVS key per setting.
 // That gives each field its own version and needs no layout check, but a save is then
 // several writes, and a power cut between them leaves the Wi-Fi name from one
