@@ -275,6 +275,13 @@ pub const PANEL_STAGE: &str = "panel.stage";
 
 pub struct PanelStage;
 
+// ------------------------------------------------------------------------------------------------- sound desks on a panel (#569)
+/// `Arc<PanelDesks>` provided as `panel.desks` by the module serving `/stream?stream=desk`, while it runs:
+/// `{"desks": [{"ref", "name", "pages"}], "status": null | {"scene", "mics": [{"name", "muted": bool | null}]}}`.
+pub const PANEL_DESKS: &str = "panel.desks";
+
+pub struct PanelDesks(pub Box<dyn Fn() -> serde_json::Value + Send + Sync>);
+
 /// `Arc<PanelCert>`: the operator port as a panel reaches it, and the certificate it serves (SHA-256, as the banner shows it).
 pub const PANEL_CERT: &str = "core.panel_cert";
 

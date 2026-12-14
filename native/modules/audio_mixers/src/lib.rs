@@ -20,6 +20,7 @@ pub mod drivers;
 pub mod mirror;
 pub mod models;
 pub mod osc;
+pub mod panel;
 pub mod routes;
 pub mod service;
 pub mod settings;
@@ -28,9 +29,14 @@ pub mod walk;
 pub mod web;
 pub mod yamaha;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::Router;
+use relay_core::caps::{PanelDesks, PANEL_DESKS};
+use tokio::sync::Semaphore;
 use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
 use relay_core::caps::TagActionFn;
 use relay_core::commands::{Arg, Command, Risk};
@@ -73,6 +79,8 @@ const PAGES: &[AdminPage] = &[AdminPage {
 pub struct AudioMixers {
     ctx: OnceLock<Ctx>,
     tuning: Tuning,
+    /// One permit per panel following a desk.
+    panels: Arc<Semaphore>,
 }
 
 impl Default for AudioMixers {
@@ -88,7 +96,7 @@ impl AudioMixers {
 
     /// Shorter waits, for a test that runs a desk's connection for real.
     pub fn with_tuning(tuning: Tuning) -> Self {
-        Self { ctx: OnceLock::new(), tuning }
+        Self { ctx: OnceLock::new(), tuning, panels: Arc::new(Semaphore::new(panel::STREAMS_MAX)) }
     }
 
     pub fn service(&self) -> Option<&Arc<Service>> {
@@ -127,6 +135,10 @@ impl AudioMixers {
 
 /// Owns what is offered to automation rules, apart from what stays offered while the module is off.
 const AUTOMATION_OWNER: &str = "audio_mixers.automation";
+/// Who offers the panels their desks, withdrawn when the module stops.
+const PANEL_OWNER: &str = "audio_mixers.panel";
+/// The panels' read-only view of the desks (`/stream?stream=desk`).
+pub const DESK_STREAM: &str = "desk";
 
 /// What automation rules (#933) may do with the desks while the module is on.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
@@ -211,9 +223,24 @@ impl Module for AudioMixers {
         host.withdraw_all(MANIFEST.id);
     }
 
+    fn streams(&self) -> &'static [&'static str] {
+        &[DESK_STREAM]
+    }
+
+    fn stream(&self, name: &str, query: &BTreeMap<String, String>, _headers: &HeaderMap) -> Option<Response> {
+        let c = self.ctx.get().filter(|_| name == DESK_STREAM)?;
+        let Ok(permit) = Arc::clone(&self.panels).try_acquire_owned() else {
+            return Some(panel::full());
+        };
+        Some(panel::follow(Arc::clone(&c.service), query, permit))
+    }
+
     fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
+                let service = Arc::downgrade(&c.service);
+                let desks = PanelDesks(Box::new(move || service.upgrade().map_or(Value::Null, |s| panel::offers(&s))));
+                c.host.provide(PANEL_OWNER, PANEL_DESKS, Arc::new(desks));
                 c.service.register_routes();
                 offer_automation(&c.host, &c.service);
                 c.service.start().await;
@@ -226,6 +253,7 @@ impl Module for AudioMixers {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
                 c.host.withdraw_all(AUTOMATION_OWNER);
+                c.host.withdraw_all(PANEL_OWNER);
                 c.service.withdraw_routes();
                 c.service.stop().await;
             }

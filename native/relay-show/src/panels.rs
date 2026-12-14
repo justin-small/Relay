@@ -42,6 +42,9 @@ pub const TALLY: &str = "tally";
 pub const PAGING: &str = "paging";
 pub const SIGNAGE: &str = "signage";
 pub const STAGE: &str = "stage";
+/// A sound desk's channel wall and the micboard (#569).
+pub const WALL: &str = "wall";
+pub const MICS: &str = "mics";
 pub const MAX_FEEDS: usize = 2;
 pub const ROTATIONS: [i64; 4] = [0, 90, 180, 270];
 pub const POLICY_MIN_RANGE: (i64, i64) = (1, 60);
@@ -100,6 +103,13 @@ fn signage_feed(item: &Map<String, Value>) -> Option<Value> {
     item.get("screen").and_then(Value::as_i64).filter(|n| (1..=I31).contains(n)).map(|n| json!({"stream": SIGNAGE, "screen": n}))
 }
 
+/// A channel wall feed: which desk (16 hex digits) and which page of sixteen strips.
+fn wall_feed(item: &Map<String, Value>) -> Option<Value> {
+    let desk = item.get("desk").and_then(Value::as_str).filter(|d| d.len() == 16 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))?;
+    let page = item.get("page").and_then(Value::as_i64).filter(|n| (1..=8).contains(n))?;
+    Some(json!({"stream": WALL, "desk": desk, "page": page}))
+}
+
 /// One or two feed choices, or `None` if `raw` is not a valid list of them.
 pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
     let arr = raw.as_array().filter(|a| (1..=MAX_FEEDS).contains(&a.len()))?;
@@ -121,7 +131,8 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
                 out.push(json!({"stream": SERVICE, "service_type": st}));
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS)) => out.push(json!({"stream": s})),
+            Some(WALL) => out.push(wall_feed(item)?),
             Some(BUTTONS) => out.push(buttons_feed(item)?),
             Some(TALLY) => out.push(tally_feed(item)?),
             Some(SIGNAGE) => out.push(signage_feed(item)?),
@@ -161,7 +172,8 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
                 }
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS)) => out.push(json!({"stream": s})),
+            Some(WALL) => out.extend(wall_feed(item)),
             Some(BUTTONS) => out.extend(buttons_feed(item)),
             Some(TALLY) => out.extend(tally_feed(item)),
             Some(SIGNAGE) => out.extend(signage_feed(item)),

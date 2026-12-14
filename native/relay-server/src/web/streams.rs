@@ -81,7 +81,7 @@ pub struct Streams {
     shutdown: Shutdown,
     providers: Mutex<HashMap<String, Provider>>,
     /// The status feed's one producer per `sound`.
-    status_live: Arc<Fanout<bool, Framed>>,
+    status_live: Arc<Fanout<(bool, bool), Framed>>,
     /// Who may open the admin status stream (`session.view`). `None` lets anyone, which only a test wants.
     guard: Option<Guard>,
     heartbeat: Duration,
@@ -179,7 +179,9 @@ async fn stream(State(s): State<Arc<Streams>>, req: Request) -> Response {
     let q = Query::parse(req.uri().query());
     let name = q.get("stream").unwrap_or(TRANSLATION).to_owned();
     if name == status::STREAM {
-        return status_feed(&s, q.flag("sound"));
+        // The desk's mics carry people's names, so they stay on this network (not through the remote access tunnel).
+        let local = !["cf-ray", "cf-connecting-ip", "cf-visitor"].iter().any(|h| req.headers().contains_key(*h));
+        return status_feed(&s, q.flag("sound"), local && q.flag("desk"));
     }
     let owned = s.providers.lock().unwrap_or_else(|e| e.into_inner()).get(&name).cloned();
     if let Some(resp) = owned.and_then(|p| p(&q, req.headers())) {
@@ -223,16 +225,21 @@ fn captions(s: &Arc<Streams>, name: &str, lang: &str, last: Option<u64>, finals:
     })
 }
 
-fn status_frame(s: &Streams, sound: bool) -> Framed {
-    let msg = status::payload(&*s.show, &s.hub, &s.status, now(), sound);
+fn status_frame(s: &Streams, sound: bool, desk: bool) -> Framed {
+    let mut msg = status::payload(&*s.show, &s.hub, &s.status, now(), sound);
+    if desk {
+        if let Some(d) = s.status.desk() {
+            msg["desk"] = d;
+        }
+    }
     Framed { sig: Arc::from(status::signature(&msg)), frame: sse_frame(&msg, None) }
 }
 
 /// The one producer of a status feed: it looks every [`status::POLL`] and publishes on a change and every [`status::TICK`].
-async fn status_produce(out: watch::Sender<Option<Framed>>, s: Arc<Streams>, sound: bool) {
+async fn status_produce(out: watch::Sender<Option<Framed>>, s: Arc<Streams>, sound: bool, desk: bool) {
     let (mut last, mut sent): (Option<Arc<str>>, tokio::time::Instant) = (None, tokio::time::Instant::now());
     loop {
-        let next = status_frame(&s, sound);
+        let next = status_frame(&s, sound, desk);
         if last.as_ref() != Some(&next.sig) || sent.elapsed() >= status::TICK {
             (last, sent) = (Some(Arc::clone(&next.sig)), tokio::time::Instant::now());
             out.send_replace(Some(next));
@@ -245,13 +252,13 @@ async fn status_produce(out: watch::Sender<Option<Framed>>, s: Arc<Streams>, sou
 }
 
 /// `GET /stream?stream=status`: the whole state now, again on each change, and again every [`status::TICK`].
-fn status_feed(s: &Arc<Streams>, sound: bool) -> Response {
+fn status_feed(s: &Arc<Streams>, sound: bool, desk: bool) -> Response {
     let s = Arc::clone(s);
     event_stream(move |tx| async move {
-        let mut shared = s.status_live.subscribe(sound, |out| status_produce(out, Arc::clone(&s), sound));
+        let mut shared = s.status_live.subscribe((sound, desk), |out| status_produce(out, Arc::clone(&s), sound, desk));
         shared.borrow_and_update();
         // This reader's own first frame, so what it says about the time is now.
-        let first = status_frame(&s, sound);
+        let first = status_frame(&s, sound, desk);
         let mut sent = Sent::new(&first);
         if tx.send(first.frame).await.is_err() {
             return;

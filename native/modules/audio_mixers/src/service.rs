@@ -81,6 +81,10 @@ pub struct Service {
 type End = (Arc<Desk>, String);
 
 impl Service {
+    pub(crate) fn host(&self) -> &Host {
+        &self.host
+    }
+
     pub fn new(host: Host, tuning: Tuning) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             host,
@@ -306,7 +310,7 @@ impl Service {
         json!({"devices": devices, "channels": chans})
     }
 
-    fn end(&self, key: &str) -> Option<End> {
+    pub(crate) fn end(&self, key: &str) -> Option<End> {
         let (did, strip) = key.split_once(':')?;
         let d = self.desk(did)?;
         let has = d.mirror.read().strip(strip).is_some();

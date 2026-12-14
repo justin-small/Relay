@@ -287,6 +287,12 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
     if host.using::<caps::PanelStage>(caps::PANEL_STAGE).is_some() {
         out.insert("stage".to_owned(), Value::Bool(true));
     }
+    if let Some(desks) = host.using::<caps::PanelDesks>(caps::PANEL_DESKS) {
+        let listed = (desks.0)()["desks"].clone();
+        if listed.as_array().is_some_and(|d| !d.is_empty()) {
+            out.insert("desks".to_owned(), listed);
+        }
+    }
     let pages: Vec<Value> = host
         .using_all::<caps::PanelPages>(caps::PANEL_PAGES)
         .iter()
@@ -468,6 +474,11 @@ pub fn start(s: Start) -> Api {
     outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
+        let desks = host.clone();
+        api.streams.status.set_desk(Box::new(move || {
+            let offered = desks.using::<relay_core::caps::PanelDesks>(relay_core::caps::PANEL_DESKS)?;
+            Some((offered.0)()["status"].clone()).filter(|s| !s.is_null())
+        }));
         host.provide("core", relay_core::caps::HUB, Arc::new(relay_core::caps::HubCap(hub)));
         host.provide("core", relay_core::caps::STREAMS, Arc::new(relay_core::caps::StreamsCap(Arc::new(crate::modcaps::StreamBoardForModules(Arc::clone(&api.streams.status))))));
     }

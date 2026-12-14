@@ -93,6 +93,8 @@ pub struct StreamStatus {
     entries: Mutex<BTreeMap<String, Value>>,
     /// Since when each source has been recording (epoch seconds); a source that is not has no entry.
     recordings: Mutex<BTreeMap<String, f64>>,
+    /// The sound desk's scene and mics for a panel's Status view (#569), from whichever module offers desks.
+    desk: std::sync::OnceLock<Box<dyn Fn() -> Option<Value> + Send + Sync>>,
 }
 
 pub struct Publish<'a> {
@@ -111,6 +113,14 @@ pub struct Publish<'a> {
 impl StreamStatus {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_desk(&self, desk: Box<dyn Fn() -> Option<Value> + Send + Sync>) {
+        let _ = self.desk.set(desk);
+    }
+
+    pub fn desk(&self) -> Option<Value> {
+        self.desk.get().and_then(|d| d())
     }
 
     /// Replace `source`'s entry. A module publishes from its own work and calls [`StreamStatus::clear`] in `detach`, so a module
