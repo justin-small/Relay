@@ -227,8 +227,11 @@ impl Module for AudioMixers {
         &[DESK_STREAM]
     }
 
-    fn stream(&self, name: &str, query: &BTreeMap<String, String>, _headers: &HeaderMap) -> Option<Response> {
+    fn stream(&self, name: &str, query: &BTreeMap<String, String>, headers: &HeaderMap) -> Option<Response> {
         let c = self.ctx.get().filter(|_| name == DESK_STREAM)?;
+        if let Some(refusal) = panel::local_only(headers) {
+            return Some(refusal);
+        }
         let Ok(permit) = Arc::clone(&self.panels).try_acquire_owned() else {
             return Some(panel::full());
         };

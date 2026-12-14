@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_core::Stream;
 use relay_core::caps::{self, RundownNow, RUNDOWN_NOW};
@@ -134,6 +134,12 @@ impl Stream for Frames {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0.poll_recv(cx).map(|f| f.map(Ok))
     }
+}
+
+/// The names of the people on the mics stay on this network: the remote access tunnel marks what it forwards.
+pub fn local_only(headers: &HeaderMap) -> Option<Response> {
+    let tunnelled = ["cf-ray", "cf-connecting-ip", "cf-visitor"].iter().any(|h| headers.contains_key(*h));
+    tunnelled.then(|| (StatusCode::FORBIDDEN, "The sound desk is shown on this network only.").into_response())
 }
 
 pub fn full() -> Response {

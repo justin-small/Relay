@@ -549,6 +549,20 @@ offered it. The feed names each picture, how long it stays and whether it fades.
 (sides in whole 16-pixel blocks), and decodes it with the P4's JPEG hardware (`main/signage_view.cpp`). Videos, web
 pages and countdowns are skipped. The rules are in `main/signage_format.h`, checked by the native test.
 
+## Stage timer (#930) and sound desk views (#569)
+
+`kFeedStage`, `{"stream":"stage"}`, offered as `"stage": true` in `targets` (`stage_view.cpp`, `stage_format.h`; the
+panel counts by itself). `kFeedWall` (`{"stream":"wall","desk":"<16 hex>","page":n}`) and `kFeedMics`
+(`{"stream":"mics"}`), offered as `"desks"` (`desk_view.cpp`, `desk_format.h`; `GET /stream?stream=desk`). The status
+feed adds `&desk=1` for the scene's mics.
+
+## Panes (#826)
+
+On the JC8012P4A1C (`kFeedPanes` 4) a `set_feed` may place each feed with `"at":[x,y,w,h]` on a 12 x 8 grid: no
+overlap, at least 4 x 4, up to four. An upright screen exchanges across and down. The layout is kept in its own NVS key
+(`layout`), a check-in reports `"panes":4` and each feed's place, and choosing one or two feeds at the screen leaves
+it. Each pane has its own caption slot and stream. The CrowPanel stays at two.
+
 ## Tests
 
 ```bash

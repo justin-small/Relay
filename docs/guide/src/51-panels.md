@@ -324,6 +324,53 @@ The panel shows children's names. Mount it where parents and visitors cannot
 read it.
 :::
 
+## The 10.1 inch panel {#panel-10}
+
+The views below are only on the **Guition JC8012P4A1C 10.1 inch** panel. Relay
+does not release its software yet: you build it yourself (see
+`firmware/relay-display/README.md`). The 7 inch panel keeps what it has and gets
+no new views.
+
+### Several panes
+
+The 10.1 inch panel can show up to four things at once.
+
+1. Open the panel's settings in **Panels**.
+2. Under **Number of feeds**, choose **Layout**.
+3. Add feeds, then drag them and their edges. Each pane is at least a third of
+   the width and half of the height.
+4. Click **Save**. The panel changes at once, with no restart.
+
+On a panel mounted upright, left and right become top and bottom. At the screen,
+each pane has its own choice in the menu; **One feed** or **Two feeds** leaves
+the layout.
+
+### Stage timer {#stage-timer-panel}
+
+Switch **Stage timer** on in **Modules**, then set a panel's feed to **Stage
+timer**. It counts down (or up) as the operator runs it, turns amber and red,
+and shows the message sent to the stage.
+
+### Sound desk {#desk-panel}
+
+With **Audio Mixers** on, a panel can show:
+
+- **Micboard**: a tile for each mic, green when open, red when muted and grey
+  when Relay cannot tell.
+- **_Desk name_ wall 1, 2, …**: sixteen channel strips of one desk, with names,
+  levels and mutes.
+
+The **Status** view also lists the current scene's mics. Desk views only show a
+desk; nothing on the panel changes it. Anyone on your network can read them,
+including the names of the people on the mics. They do not answer through
+remote access.
+
+### Recording and scenes
+
+The **Status** view shows how long REAPER has been recording. With the **OBS**
+module on, each page of OBS scenes is a **Buttons** feed: allow the panel to
+press buttons, and a tap switches the scene.
+
 ## Recovering a panel
 
 Use the **BOOT** button on the back of the panel.

@@ -407,4 +407,7 @@ async fn a_touch_panel_sees_the_wall_the_mics_and_the_status_list() {
     let frame = stream.into_body().frame().await.expect("open").expect("frame").into_data().expect("data");
     assert!(String::from_utf8_lossy(&frame).starts_with("data: {\"type\":\"desk\",\"view\":\"wall\""));
     assert!(r.module.stream("other", &query, &HeaderMap::default()).is_none());
+    let mut remote = HeaderMap::default();
+    remote.insert("cf-connecting-ip", "203.0.113.9".parse().expect("a header"));
+    assert_eq!(r.module.stream("desk", &query, &remote).expect("a refusal").status().as_u16(), 403, "not through remote access");
 }
