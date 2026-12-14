@@ -38,7 +38,8 @@ pub fn slug(name: &str) -> String {
 }
 
 fn clip(v: &Value, max: usize) -> String {
-    v.as_str().unwrap_or("").trim().chars().take(max).collect()
+    // Trimmed again after the cut, which can end on a space that the next cleaning would take off.
+    v.as_str().unwrap_or("").trim().chars().take(max).collect::<String>().trim_end().to_owned()
 }
 
 fn scalar(v: &Value) -> Option<Value> {
