@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import codecs
 import socket
 import threading
 import time
@@ -102,6 +103,8 @@ class Uart:
         raise UartTimeout(f"QEMU never opened its console socket on {host}:{port}: {last}")
 
     def _read_forever(self) -> None:
+        # Incremental: a read can end inside a character, and its two halves are one character.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._sock.settimeout(0.2)
         while not self._closed:
             try:
@@ -116,7 +119,7 @@ class Uart:
             # half and a decode error there would lose the transcript that says
             # why the test failed.
             with self._lock:
-                self._text += chunk.decode("utf-8", "replace")
+                self._text += decoder.decode(chunk)
 
     @property
     def text(self) -> str:
