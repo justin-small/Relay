@@ -3,12 +3,16 @@
 //! The same slide view is open without the admin login only while `view.public` is on (off by default: slide images are licensed content).
 
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use relay_core::caps::{HelpersCap, HELPERS};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 
@@ -505,6 +509,27 @@ async fn songs_helper(State(c): State<Ctx>) -> Response {
     Json(songs::helper_state(&c.host)).into_response()
 }
 
+/// How long one helper has to say how its ProPresenter is, before the list is answered without it.
+const STATUS_WAIT: Duration = Duration::from_secs(5);
+
+/// The paired helpers that can stand in for the network to a ProPresenter, and what each says of the one on its computer (its `status`).
+async fn helpers_list(State(c): State<Ctx>) -> Response {
+    let Some(h) = c.host.using::<HelpersCap>(HELPERS) else { return Json(json!({"helpers": []})).into_response() };
+    let found = h.0.list("propresenter", "status");
+    // Read second: a helper that connects in between is then listed with what it offers now, never as one to update.
+    let able = h.0.list("propresenter", "listen");
+    let asked = found.into_iter().map(|seen| {
+        let (h, usable) = (Arc::clone(&h), able.iter().any(|a| a.id == seen.id));
+        async move {
+            let said = if seen.online { tokio::time::timeout(STATUS_WAIT, h.0.call_on(&seen.id, "propresenter", "status", json!({}))).await.ok().and_then(Result::ok) } else { None };
+            let said = said.unwrap_or(Value::Null);
+            let version = ["host_description", "name"].iter().find_map(|k| said["version"][*k].as_str()).unwrap_or("");
+            json!({"id": seen.id, "name": seen.name, "online": seen.online, "usable": usable, "api_configured": said["api_configured"], "api_reachable": said["api_reachable"], "version": version.chars().take(80).collect::<String>()})
+        }
+    });
+    Json(json!({"helpers": futures_util::future::join_all(asked).await})).into_response()
+}
+
 /// Build songs (name, sections of slides, arrangements, CCLI and the rest) and have the helper import them.
 async fn songs_send(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
@@ -588,6 +613,7 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
     let manage = |r| gate(&h, "propresenter.manage", r);
     let b = "/api/admin/propresenter";
     Router::new()
+        .route(&format!("{b}/helpers"), manage(get(helpers_list)))
         .route(&format!("{b}/songs/helper"), view(get(songs_helper)))
         .route(&format!("{b}/songs/send"), manage(post(songs_send)))
         .route(&format!("{b}/app/quit"), manage(post(app_quit)))

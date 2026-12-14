@@ -117,6 +117,8 @@ async fn pairing_trades_a_code_for_a_token() {
         let first = next_text(&mut ws).await;
         assert_eq!(first["type"], "pair");
         assert_eq!(first["code"], "ABC-123");
+        // With no name given, the computer's own.
+        assert!(first["name"].as_str().is_some_and(|n| !n.is_empty() && n != "xyzzy"), "{first}");
         let reply = ToHelper::Paired { helper_id: "h1".into(), token: "secret-token".into() };
         ws.send(Message::text(serde_json::to_string(&reply).unwrap())).await.unwrap();
     });
@@ -138,6 +140,72 @@ async fn pairing_trades_a_code_for_a_token() {
 }
 
 #[tokio::test]
+async fn a_running_helper_waits_to_be_paired_and_starts_over_when_the_settings_change() {
+    let dir = std::env::temp_dir().join(format!("relay-helper-serve-{}", uuid_like()));
+    let path = dir.join("helper.json");
+    Config::default().save(&path).unwrap();
+    let every = Duration::from_millis(20);
+    // Run by hand, unpaired (no token, or no address): it says so and stops.
+    for half in [Config::default(), Config { relay_url: "ws://127.0.0.1:1".into(), ..Config::default() }, Config { token: "t".into(), ..Config::default() }] {
+        half.save(&path).unwrap();
+        let err = client::serve(&path, false, every, |_| Registry::new()).await.unwrap_err();
+        assert!(err.starts_with("Pair this computer first"), "{err}");
+    }
+    Config::default().save(&path).unwrap();
+
+    let (listener, url) = relay_listener().await;
+    let watched = path.clone();
+    let helper = tokio::spawn(async move { client::serve(&watched, true, every, |_| Registry::new()).await });
+    let mut cfg = Config { relay_url: url, helper_id: "h1".into(), token: "old".into(), ..Config::default() };
+    cfg.save(&path).unwrap();
+    let accept = async || {
+        let (s, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.expect("helper dials").unwrap();
+        tokio_tungstenite::accept_async(s).await.unwrap()
+    };
+    let mut ws = accept().await;
+    assert_eq!(next_text(&mut ws).await["token"], "old");
+
+    // Refused at login: it waits to be paired again, and then connects with no restart.
+    ws.send(Message::text(serde_json::to_string(&ToHelper::Refused { reason: "removed".into() }).unwrap())).await.unwrap();
+    cfg.token = "new".into();
+    cfg.save(&path).unwrap();
+    let mut ws = accept().await;
+    assert_eq!(next_text(&mut ws).await["token"], "new");
+
+    // A change while connected drops the old connection and dials with the new settings.
+    cfg.name = "Booth".into();
+    cfg.save(&path).unwrap();
+    let mut again = accept().await;
+    assert_eq!(next_text(&mut again).await["name"], "Booth");
+    assert!(!helper.is_finished());
+    helper.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reaper_is_offered_only_once_a_folder_is_chosen_and_each_capability_says_what_it_does() {
+    let offered = |cfg: &Config| client::registry_for(cfg, Arc::new(Recorder(Mutex::new(vec![])))).infos();
+    let mut cfg = Config::default();
+    assert_eq!(offered(&cfg).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["propresenter"]);
+    cfg.reaper.projects = "/tmp/services".into();
+    let both = offered(&cfg);
+    assert_eq!(both.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["propresenter", "reaper"]);
+    assert!(both[0].label.starts_with("ProPresenter:") && both[1].label.starts_with("REAPER:"), "{both:?}");
+}
+
+#[test]
+fn only_one_helper_holds_a_settings_file() {
+    let dir = std::env::temp_dir().join(format!("relay-helper-lock-{}", uuid_like()));
+    let path = dir.join("helper.json");
+    let first = relay_helper::config::lock(&path).unwrap();
+    assert!(first.is_some());
+    assert!(relay_helper::config::lock(&path).unwrap().is_none());
+    drop(first);
+    assert!(relay_helper::config::lock(&path).unwrap().is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn hello_calls_and_results() {
     let port = fake_propresenter();
     let rec = Arc::new(Recorder(Mutex::new(vec![])));
@@ -153,7 +221,7 @@ async fn hello_calls_and_results() {
     assert_eq!(hello["token"], "tok");
     assert_eq!(hello["name"], "FOH Mac");
     assert_eq!(hello["capabilities"][0]["id"], "propresenter");
-    let ops = if cfg!(windows) { json!(["status", "open_files", "api", "quit"]) } else { json!(["status", "open_files", "api"]) };
+    let ops = if cfg!(windows) { json!(["status", "open_files", "api", "listen", "next", "quit"]) } else { json!(["status", "open_files", "api", "listen", "next"]) };
     assert_eq!(hello["capabilities"][0]["ops"], ops);
 
     let ask = |id: u64, op: &str, args: Value| serde_json::to_string(&ToHelper::Call { id, cap: "propresenter".into(), op: op.into(), args }).unwrap();
@@ -168,8 +236,10 @@ async fn hello_calls_and_results() {
     let r = next_text(&mut ws).await;
     assert_eq!(r["ok"], true);
     assert_eq!(r["data"]["status"], 200);
-    assert!(r["data"]["body"]["saw"].as_str().unwrap().starts_with("POST /v1/looks"));
-    assert_eq!(r["data"]["body"]["payload"], "{\"a\":1}");
+    let body: Value = serde_json::from_slice(&decoded(&r["data"]["body_b64"])).unwrap();
+    assert!(body["saw"].as_str().unwrap().starts_with("POST /v1/looks"));
+    assert_eq!(body["payload"], "{\"a\":1}");
+    assert_eq!(r["data"]["content_type"], "application/json");
 
     ws.send(Message::text(ask(3, "api", json!({"method": "GET", "path": "/etc/passwd"})))).await.unwrap();
     let r = next_text(&mut ws).await;
@@ -208,6 +278,48 @@ async fn hello_calls_and_results() {
     ws.send(Message::text(serde_json::to_string(&ToHelper::Refused { reason: "removed".into() }).unwrap())).await.unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), helper).await.expect("helper stops").unwrap();
     assert!(ended.unwrap_err().contains("refused"));
+}
+
+fn decoded(b64: &Value) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_stream_is_handed_over_and_version_is_read() {
+    let reg = registry(fake_propresenter(), Arc::new(Recorder(Mutex::new(vec![]))));
+    let version = reg.call("propresenter", "api", json!({"method": "GET", "path": "/version"})).await.unwrap();
+    assert_eq!(version["status"], 200);
+    // Only reading it: nothing else outside `/v1/` is reached.
+    assert!(reg.call("propresenter", "api", json!({"method": "DELETE", "path": "/version"})).await.is_err());
+
+    let opened = reg.call("propresenter", "listen", json!({"paths": ["status/slide"]})).await.unwrap();
+    assert_eq!(opened["status"], 200);
+    let stream = opened["stream"].as_str().unwrap().to_owned();
+    let (mut heard, mut ended) = (Vec::new(), false);
+    while !ended {
+        let next = reg.call("propresenter", "next", json!({"stream": stream})).await.unwrap();
+        heard.extend(decoded(&next["data_b64"]));
+        ended = next["ended"] == true;
+    }
+    assert!(String::from_utf8_lossy(&heard).contains("status/slide"), "{heard:?}");
+
+    // More than one read's worth arrives whole.
+    let long: Vec<String> = (0..4000).map(|n| format!("status/{n:040}")).collect();
+    let opened = reg.call("propresenter", "listen", json!({"paths": long})).await.unwrap();
+    let (mut heard, mut ended) = (Vec::new(), false);
+    while !ended {
+        let next = reg.call("propresenter", "next", json!({"stream": opened["stream"]})).await.unwrap();
+        heard.extend(decoded(&next["data_b64"]));
+        ended = next["ended"] == true;
+    }
+    assert!(String::from_utf8_lossy(&heard).contains(long.last().unwrap()), "{} bytes", heard.len());
+
+    // Opening another closes the first.
+    let second = reg.call("propresenter", "listen", json!({"paths": []})).await.unwrap();
+    assert_ne!(second["stream"], opened["stream"]);
+    let old = reg.call("propresenter", "next", json!({"stream": stream})).await.unwrap();
+    assert_eq!((old["ended"].clone(), old["data_b64"].clone()), (json!(true), json!("")));
+    assert!(reg.call("propresenter", "listen", json!({})).await.is_err());
 }
 
 #[tokio::test]

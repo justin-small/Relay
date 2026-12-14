@@ -153,3 +153,20 @@ async fn the_connection_test_and_health_say_which_computer_and_why_not() {
     assert_eq!((health.state, health.detail.as_ref()), (HealthState::Error, f.state()["error"].as_str().unwrap()));
     r.module.stop().await;
 }
+
+#[test]
+fn a_computer_may_be_reached_through_a_helper_instead_of_an_address() {
+    use relay_module_propresenter::settings::{clean_stored, configured};
+    let saved = |computer: Value| clean_stored(&json!({"enabled": true, "computers": [computer]}));
+    let helped = saved(json!({"name": "FOH", "helper": "0a1b2c3d4e5f6071"}));
+    assert_eq!((&helped["helper"], &helped["computers"][0]["helper"], &helped["host"]), (&json!("0a1b2c3d4e5f6071"), &json!("0a1b2c3d4e5f6071"), &json!("")));
+    assert!(configured(&helped));
+    assert_eq!(clean_stored(&helped), helped, "saving again changes nothing");
+    // Not a helper's id: dropped, and with no address either the computer goes too.
+    for bad in [json!("../x"), json!("g"), json!("a".repeat(33)), json!(7), json!("")] {
+        let none = saved(json!({"name": "FOH", "helper": bad}));
+        assert_eq!((none["computers"].clone(), configured(&none)), (json!([]), false), "{bad}");
+    }
+    let networked = saved(json!({"host": "10.0.0.2", "port": 5000, "helper": "nope!"}));
+    assert_eq!((networked.get("helper"), networked["computers"][0].get("helper"), configured(&networked)), (None, None, true));
+}

@@ -50,7 +50,13 @@ async fn main() {
                     // A new pairing starts from what the operator typed now, never a pin left from the last Relay.
                     cfg.tls_pin = pin.unwrap_or_default();
                     match client::pair(cfg, &args[2]).await {
-                        Ok(paired) => paired.save(&path).map(|()| println!("Paired. Now run: relay-helper run (or relay-helper install to start at login)")),
+                        Ok(paired) => paired.save(&path).map(|()| {
+                            if matches!(config::lock(&path), Ok(None)) {
+                                println!("Paired. The helper that is running connects by itself.");
+                            } else {
+                                println!("Paired. Now run: relay-helper install (start at login) or relay-helper run");
+                            }
+                        }),
                         Err(e) => Err(e),
                     }
                 }
@@ -78,7 +84,7 @@ async fn main() {
                 }
             }
             if ok {
-                cfg.save(&path).map(|()| println!("Saved. Restart relay-helper run for Relay to see it."))
+                cfg.save(&path).map(|()| println!("Saved. A running helper picks it up in a few seconds."))
             } else {
                 Err("Use --projects, --template or --program.".to_string())
             }
@@ -88,30 +94,13 @@ async fn main() {
             if background {
                 autostart::detach_console();
             }
-            let mut cfg = cfg;
-            if cfg.token.is_empty() || cfg.relay_url.is_empty() {
-                if background {
-                    // Started at login before it was paired: wait for `relay-helper pair`, which writes the settings.
-                    println!("Not paired yet. Waiting: run relay-helper pair <relay address> <code>");
-                    loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                        if let Ok(c) = config::Config::load(&path) {
-                            if !c.token.is_empty() && !c.relay_url.is_empty() {
-                                cfg = c;
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    return finish(Err("Pair this computer first: relay-helper pair <relay address> <code>".to_string()));
-                }
-            }
-            let registry = client::registry_for(&cfg, Arc::new(propresenter::SystemOpener));
-            client::run(cfg, registry).await
+            run(&path, background).await
         }
         Some("status") => {
             println!(
-                "settings: {}\nrelay: {}\ncertificate pin: {}\npaired: {}\nProPresenter API port: {}\nREAPER project folder: {}",
+                "version: {}\nrunning: {}\nsettings: {}\nrelay: {}\ncertificate pin: {}\npaired: {}\nProPresenter API port: {}\nREAPER project folder: {}",
+                client::VERSION,
+                matches!(config::lock(&path), Ok(None)),
                 path.display(),
                 cfg.relay_url,
                 if cfg.tls_pin.is_empty() { "none" } else { &cfg.tls_pin },
@@ -124,6 +113,23 @@ async fn main() {
         _ => usage(),
     };
     finish(result);
+}
+
+/// How often a running helper looks for a changed settings file.
+const SETTINGS_CHECK: std::time::Duration = std::time::Duration::from_secs(3);
+
+async fn run(path: &std::path::Path, background: bool) -> Result<(), String> {
+    let _only = loop {
+        if let Some(lock) = config::lock(path)? {
+            break lock;
+        }
+        if !background {
+            return Err("The helper is already running (it starts when you sign in). relay-helper status shows its settings.".to_string());
+        }
+        // Waited for rather than given up: launchd would start a helper that left again at once.
+        tokio::time::sleep(SETTINGS_CHECK).await;
+    };
+    client::serve(path, background, SETTINGS_CHECK, |cfg| client::registry_for(cfg, Arc::new(propresenter::SystemOpener))).await
 }
 
 fn finish(result: Result<(), String>) {

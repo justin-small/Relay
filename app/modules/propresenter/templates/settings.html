@@ -34,14 +34,21 @@
           <input id="ppName" placeholder="Sanctuary" autocomplete="off" maxlength="40">
         </div>
         <div class="field">
+          <label for="ppVia">Reach it</label>
+          <select id="ppVia"><option value="">Over the network</option></select>
+        </div>
+        <div class="field" id="ppHostField">
           <label for="ppHost">Machine name or address</label>
           <input id="ppHost" placeholder="10.0.0.20 or Studio-Mac.local" autocomplete="off" spellcheck="false">
         </div>
-        <div class="field">
+        <div class="field" id="ppPortField">
           <label for="ppPort">Port</label>
           <input id="ppPort" type="number" min="1" max="65535" placeholder="from ProPresenter" autocomplete="off">
         </div>
       </div>
+      <div class="note" id="ppViaNote" role="status" hidden></div>
+      <div class="note">With the Relay Helper on the ProPresenter computer, set <em>Reach it</em> to it instead: Relay then needs no address
+        or firewall change.</div>
       <label class="check"><input type="checkbox" id="ppEnabled"> <span>Follow ProPresenter</span></label>
       <div class="ctl">
         <button type="button" class="primary" id="ppSave">Save</button>

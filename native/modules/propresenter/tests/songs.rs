@@ -11,7 +11,7 @@ use axum::http::Method;
 use base64::Engine;
 use fake::{anonymous, rig, send_to};
 use prost::Message;
-use relay_core::caps::{HelperError, Helpers, HelpersCap, HELPERS};
+use relay_core::caps::{HelperError, HelperSeen, Helpers, HelpersCap, HELPERS};
 use relay_core::future::BoxFuture;
 use relay_module_propresenter::ppfile::{self as pf, FileError, Section, Slide, SlideAction, Song};
 use relay_module_propresenter::songparse as sp;
@@ -367,6 +367,7 @@ fn reading_a_file_back() {
 
 /// A helper in memory: one connected, recording what it was asked, answering as scripted.
 struct Helper {
+    asked_of: Mutex<Vec<String>>,
     calls: Mutex<Vec<Value>>,
     answer: Mutex<Result<Value, String>>,
 }
@@ -377,6 +378,18 @@ impl Helpers for Helper {
     }
     fn paired(&self) -> usize {
         1
+    }
+    fn list(&self, _cap: &str, op: &str) -> Vec<HelperSeen> {
+        // A second computer, which `find` would never pick.
+        if op == "quit" {
+            Vec::new()
+        } else {
+            vec![HelperSeen { id: "0b".into(), name: "Booth PC".into(), online: true }]
+        }
+    }
+    fn call_on<'a>(&'a self, id: &'a str, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
+        self.asked_of.lock().unwrap().push(id.to_owned());
+        self.call(cap, op, args)
     }
     fn call<'a>(&'a self, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
         Box::pin(async move {
@@ -411,7 +424,7 @@ async fn the_routes_send_through_the_helper_and_answer_with_sentences() {
     assert_eq!(send_to(&anonymous(), Method::POST, &format!("{B}/songs/send"), Some(json!({"songs": [song()]}))).await.0.as_u16(), 401, "nobody signed in cannot");
     r.gate.refuse.lock().unwrap().clear();
 
-    let helper = Arc::new(Helper { calls: Mutex::new(Vec::new()), answer: Mutex::new(Ok(json!({"opened": 2}))) });
+    let helper = Arc::new(Helper { asked_of: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()),answer: Mutex::new(Ok(json!({"opened": 2}))) });
     r.host.provide("core", HELPERS, Arc::new(HelpersCap(std::sync::Arc::clone(&helper) as _)));
     let (_, state, _) = r.send(Method::GET, &format!("{B}/songs/helper"), None).await;
     assert_eq!((state["connected"].clone(), state["helper"].clone()), (json!(true), json!("FOH Mac")), "the helper is seen");
@@ -426,6 +439,15 @@ async fn the_routes_send_through_the_helper_and_answer_with_sentences() {
     *helper.answer.lock().unwrap() = Err("ProPresenter would not open the files (is it installed?).".into());
     let (st, body, _) = post("/songs/send", json!({"songs": [song()]})).await;
     assert_eq!((st.as_u16(), body["detail"].clone()), (409, json!("ProPresenter would not open the files (is it installed?).")), "a helper's failure comes back as its sentence");
+
+    // A lead computer with a helper of its own gets the songs, not whichever helper is found.
+    assert!(helper.asked_of.lock().unwrap().is_empty());
+    *helper.answer.lock().unwrap() = Ok(json!({"opened": 1}));
+    r.configure(json!({"computers": [{"id": "main", "name": "Booth", "helper": "0b"}]}));
+    let (_, state, _) = r.send(Method::GET, &format!("{B}/songs/helper"), None).await;
+    assert_eq!((state["connected"].clone(), state["helper"].clone(), state["can_quit"].clone()), (json!(true), json!("Booth PC"), json!(false)));
+    assert_eq!(post("/songs/send", json!({"songs": [song()]})).await.0.as_u16(), 200);
+    assert_eq!(*helper.asked_of.lock().unwrap(), ["0b"]);
 
     // the parse and split routes read only
     let (st, body, _) = post("/songs/parse", json!({"text": SHEET, "lines": 2})).await;

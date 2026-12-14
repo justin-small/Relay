@@ -42,7 +42,7 @@ macOS one a `pkgbuild` package whose `packaging/macos/postinstall` registers the
 
 ### A Relay with its own certificate
 
-Relay serves its operator panel over HTTPS with a self-signed certificate (`app/tls.py`), so no public authority vouches
+Relay serves its operator panel over HTTPS with a self-signed certificate, so no public authority vouches
 for it. Pair with `wss://` and the certificate's SHA-256 fingerprint, which the Helpers page prints in the command:
 
 ```bash
@@ -59,6 +59,10 @@ With no pin, `wss://` uses the public root certificates, which suits a Relay beh
 The helper pings Relay every 20 seconds and drops the connection when nothing at all has arrived for 50, then dials
 again (1 s, doubling to 30 s). A laptop that sleeps or loses Wi-Fi comes back without anyone touching it.
 
+A running helper reads its settings again when the file changes, so pairing again, `port` and `reaper` need no restart.
+Only one helper runs per settings file: a second `run` says so and leaves. A helper started at login that Relay refuses
+waits to be paired again (one run by hand stops).
+
 Settings are one JSON file (`~/Library/Application Support/Relay Helper/helper.json`, or `%APPDATA%\Relay Helper\` on
 Windows, mode 0600 where the OS has modes). `RELAY_HELPER_CONFIG` points elsewhere.
 
@@ -69,7 +73,7 @@ The helper opens `ws(s)://<relay>/ws/helper` and sends JSON text frames (at most
 | Helper to Relay | Meaning |
 | --- | --- |
 | `pair {code, name, os, version}` | First frame of a new helper: trade the one-use code for a token |
-| `hello {helper_id, name, os, version, capabilities, token}` | First frame of a paired helper; `capabilities` is `[{id, version, ops}]`. The token is in the frame, never in the address |
+| `hello {helper_id, name, os, version, capabilities, token}` | First frame of a paired helper; `capabilities` is `[{id, version, ops, label}]`. The token is in the frame, never in the address |
 | `result {id, ok, data?, error?}` | Answer to a `call`; `error` is a sentence the operator may see |
 | `pong`, `event {cap, name, data}` | Heartbeat, and things a capability noticed |
 
@@ -85,18 +89,25 @@ The helper reconnects after 1 s, doubling to 30 s. Calls run concurrently.
 
 ## Capabilities
 
-### `propresenter` (version 1)
+### `propresenter` (version 2)
+
+Relay uses it for songs, and, when a ProPresenter computer's **Reach it** setting names a helper, for everything else
+the ProPresenter module does: each request goes through `api` and the live status stream through `listen` and `next`, so
+Relay needs no address for that computer. The module's view-only mode and its refusal of acting GETs apply before the
+helper is asked.
 
 | Operation | Arguments | Result |
 | --- | --- | --- |
-| `status` | none | `{api_configured, api_reachable, version?}` |
+| `status` | none | `{api_configured, api_reachable, version?}`: shown under the computer on ProPresenter's settings page |
 | `open_files` | `{files: [{name, data_b64}]}` | `{opened: n}`: writes each `.pro` to a scratch folder and opens it with ProPresenter, which imports it (macOS `open -a ProPresenter`, Windows `start`) |
 | `quit` | none | `{closed: true}`: Windows only. Closes ProPresenter and clicks **OK** on its quit popup with the real mouse (`src/quit_propresenter.ps1`); Relay's Songs page asks first |
-| `api` | `{method, path, body?}` | `{status, body}`: a call to ProPresenter's own API on this computer |
+| `api` | `{method, path, body?}` | `{status, content_type, body_b64}`: a call to ProPresenter's own API on this computer. The answer (at most 8 MB) is carried as bytes, since it may be a picture |
+| `listen` | `{paths}` | `{status, stream?}`: opens ProPresenter's status stream. One per computer; opening another closes it |
+| `next` | `{stream}` | `{data_b64, ended}`: what the stream has said since the last `next`, waiting up to 5 s. A stream nobody asks about is closed |
 
 Limits that keep the helper from becoming a way into the computer: `open_files` takes plain `.pro` names only (no
 folders, no hidden names) of at most 16 MB, 200 at a time; `api` takes GET, POST, PUT or DELETE on a plain `/v1/...`
-path of the configured host and port only. Files are deleted ten minutes after they are opened.
+path of the configured host and port only, and `GET /version`. Files are deleted ten minutes after they are opened.
 
 ProPresenter for Windows asks which library an import goes to, and may follow with an import warning. After opening
 files the helper presses **OK** on those two windows only (`src/answer_import.ps1`, UI Automation), keeping the library
@@ -105,7 +116,7 @@ matches the English window titles.
 
 ### `reaper` (version 1)
 
-Offered once a project folder is chosen on the computer that runs REAPER (restart `relay-helper run` after it):
+Offered once a project folder is chosen on the computer that runs REAPER (a running helper picks it up by itself):
 
 ```
 relay-helper reaper --projects "D:\Services" --template "D:\Services\Template.RPP"
@@ -122,10 +133,11 @@ is a project folder that is a link out of the chosen one. The template and progr
 
 ### Adding a capability
 
-Implement `Capability` (`id`, `version`, `ops`, `call`) in `native/relay-helper/src/` and register it in
+Any module may use a helper (ProPresenter and REAPER do): it asks the hub for a capability (`call`), or lists the helpers
+that offer it and asks one by id (`list`, `call_on`) when the operator has tied a computer to it. Implement `Capability` (`id`, `version`, `label`, `ops`, `call`) in `native/relay-helper/src/` and register it in
 `client::registry_for`. Keep each operation's arguments validated in the capability, and its errors fixed sentences.
 
 ## Relay's side
 
-A core hub (`app/helperhub.py`; `native/relay-server/src/helperhub.rs` in the Rust server) makes pairing codes, accepts `/ws/helper`, and lets
+A core hub (`native/relay-server/src/helperhub.rs`) makes pairing codes, accepts `/ws/helper`, and lets
 modules call a helper by capability. Modules never import the helper; they ask the hub.

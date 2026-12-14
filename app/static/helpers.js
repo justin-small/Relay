@@ -13,9 +13,15 @@
 
   const SYSTEMS = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
 
-  function can(h) {
-    if (!h.online) return 'Offline';
-    return h.capabilities.length ? h.capabilities.map(function (c) { return c.id; }).join(', ') : 'Nothing yet';
+  function offers(h) {
+    const td = el('td', 'muted', h.capabilities.length ? '' : 'Not known yet');
+    h.capabilities.forEach(function (c) { td.appendChild(el('div', '', c.label || c.id)); });
+    return td;
+  }
+
+  function seen(h) {
+    if (h.online) return 'Now';
+    return h.last_seen ? new Date(h.last_seen * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Not recorded';
   }
 
   function row(h) {
@@ -26,7 +32,8 @@
     const st = el('td', '');
     st.appendChild(el('span', 'badge' + (h.online ? ' ok' : ''), h.online ? 'Connected' : 'Offline'));
     tr.appendChild(st);
-    tr.appendChild(el('td', 'muted', can(h)));
+    tr.appendChild(el('td', 'muted', seen(h)));
+    tr.appendChild(offers(h));
     const act = el('td', '');
     if (manage) {
       const rename = el('button', 'sm', 'Rename');
@@ -61,7 +68,7 @@
       if (!body.helpers.length) {
         const tr = el('tr', '');
         const td = el('td', 'muted', 'No computer is paired yet.');
-        td.colSpan = 6;
+        td.colSpan = 7;
         tr.appendChild(td);
         tb.appendChild(tr);
       }

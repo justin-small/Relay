@@ -706,6 +706,19 @@ async function adminShots(browser) {
       await openPage(page, 'planningcenter');
       await shotOf(page, '#page-planningcenter', 'admin-planning-center.png');
     }
+    if (want('admin-helpers')) {
+      // Two made-up show computers: a rehearsal instance has none paired.
+      const seen = now() - 3600;
+      await page.route('**/api/admin/helpers', (r) => r.fulfill({ json: { fingerprint: '', helpers: [
+        { id: 'a', name: 'FOH Mac', os: 'macos', version: '2.0.0', online: true, last_seen: seen,
+          capabilities: [{ id: 'propresenter', label: 'ProPresenter: import songs, use its network API' }] },
+        { id: 'b', name: 'Recording PC', os: 'windows', version: '2.0.0', online: false, last_seen: seen,
+          capabilities: [{ id: 'reaper', label: 'REAPER: make, list and open projects' }] },
+      ] } }));
+      await page.reload();
+      await openPage(page, 'helpers');
+      await shotOf(page, '#page-helpers', 'admin-helpers.png');
+    }
     await ctx.close();
   }
 

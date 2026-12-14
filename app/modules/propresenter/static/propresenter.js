@@ -44,10 +44,47 @@
     if (!c) return;
     c.name = $('ppName').value.trim(); c.host = $('ppHost').value.trim();
     c.port = parseInt($('ppPort').value, 10) || 0;
+    c.helper = $('ppVia').value;
   }
+
+  /* A computer may be reached through the Relay Helper running on it instead of over the network (#497). */
+  let ppHelpers = [], ppHelpersTick = 0;
+  function ppHelperSays(h) {
+    if (!h) return ['That helper is no longer paired. Pick another way to reach this computer.', 'err'];
+    if (!h.online) return ['The helper on ' + h.name + ' is not connected.', 'err'];
+    if (!h.usable) return ['Update the Relay Helper on ' + h.name + ' to use it this way.', 'err'];
+    if (h.api_configured === false) return ['Tell the helper on ' + h.name + ' ProPresenter\'s port: relay-helper port <number>', 'err'];
+    if (!h.api_reachable) return ['The helper on ' + h.name + ' is running, but ProPresenter is not answering it. Check ProPresenter is open with Network on.', 'err'];
+    return ['The helper on ' + h.name + ' reaches ' + (h.version || 'ProPresenter') + '.', 'ok'];
+  }
+  function ppDrawVia() {
+    const pick = $('ppVia'), chosen = (ppComps[ppCur] || {}).helper || '';
+    if (document.activeElement !== pick) {
+      pick.textContent = '';
+      [{ id: '', name: '' }].concat(ppHelpers, chosen && !ppHelpers.some(function (h) { return h.id === chosen; }) ? [{ id: chosen, name: 'a removed computer' }] : [])
+        .forEach(function (h) {
+          const o = el('option', '', h.id ? 'Through the Relay Helper on ' + h.name : 'Over the network');
+          o.value = h.id; pick.appendChild(o);
+        });
+      pick.value = chosen;
+    }
+    $('ppHostField').hidden = $('ppPortField').hidden = $('ppFind').hidden = !!pick.value;
+    const note = $('ppViaNote');
+    note.hidden = !pick.value;
+    if (!pick.value) return;
+    const says = ppHelperSays(ppHelpers.find(function (h) { return h.id === pick.value; }));
+    note.textContent = says[0]; note.className = 'note ' + says[1];
+  }
+  async function ppAskHelpers() {
+    try { ppHelpers = (await api('/api/admin/propresenter/helpers')).helpers; } catch (e) { return; /* only someone who manages may */ }
+    ppDrawVia();
+  }
+  $('ppVia').addEventListener('change', function () { ppReadComputer(); ppDrawVia(); });
   function ppShowComputer() {
     const c = ppComps[ppCur] || {};
     $('ppName').value = c.name || ''; $('ppHost').value = c.host || ''; $('ppPort').value = c.port || '';
+    $('ppVia').value = c.helper || '';
+    ppDrawVia();
     ppDrawComputers();
   }
   function ppDrawComputers() {
@@ -188,6 +225,8 @@
 
   async function ppPoll() {
     if ($('page-propresenter').hidden) return;
+    // Each helper is asked about its ProPresenter, so not on every tick.
+    if (ppHelpersTick++ % 5 === 0) ppAskHelpers();
     try { ppRender(await api('/api/admin/propresenter')); } catch (e) { /* next tick */ }
   }
   window.addEventListener('hashchange', function () { ppPoll(); });
@@ -240,7 +279,7 @@
   });
   $('ppTest').addEventListener('click', async function () {
     try {
-      const r = await post('/api/admin/propresenter/test', { host: $('ppHost').value.trim(), port: parseInt($('ppPort').value, 10) || 0 });
+      const r = await post('/api/admin/propresenter/test', { host: $('ppHost').value.trim(), port: parseInt($('ppPort').value, 10) || 0, helper: $('ppVia').value });
       okMsg('Reached ' + (r.version.host_description || 'ProPresenter') + ' on ' + (r.version.name || 'that machine')
         + ' (API ' + (r.version.api_version || '?') + ').');
     } catch (e) { alertMsg(e.message); }

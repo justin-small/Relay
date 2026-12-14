@@ -3,11 +3,12 @@
 //! when Relay runs on another machine. Looks, timers, messages, props and playlists do not need the helper: they use the network API.
 
 use base64::Engine;
-use relay_core::caps::{HelpersCap, HELPERS};
+use relay_core::caps::{HelperError, HelpersCap, HELPERS};
 use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::ppfile::{self, Rgb, Section, Slide, SlideAction, Song};
+use crate::settings;
 use crate::songparse;
 
 pub const MAX_SONGS: usize = 50;
@@ -197,15 +198,31 @@ pub fn build_files(songs: &Value) -> Result<Vec<Value>, SongError> {
     Ok(files)
 }
 
+/// The lead computer's helper, when the operator picked one for it: songs and Quit go to that computer, not to whichever helper is found.
+fn chosen(host: &Host) -> Option<String> {
+    let saved = settings::clean_stored(&host.settings(crate::KEY).unwrap_or_else(|| json!({})));
+    saved["helper"].as_str().map(str::to_owned)
+}
+
+/// Ask the lead computer's helper, or else any helper that can, to run `op`.
+async fn ask(host: &Host, helpers: &HelpersCap, op: &str, args: Value) -> Result<Value, HelperError> {
+    match chosen(host) {
+        Some(id) => helpers.0.call_on(&id, "propresenter", op, args).await,
+        None => helpers.0.call("propresenter", op, args).await,
+    }
+}
+
 /// Which helper would carry songs to ProPresenter right now, for the admin page.
 pub fn helper_state(host: &Host) -> Value {
-    match host.using::<HelpersCap>(HELPERS) {
-        Some(h) => {
-            let found = h.0.find("propresenter", "open_files");
-            json!({"connected": found.is_some(), "helper": found.unwrap_or_default(), "paired": h.0.paired(), "can_quit": h.0.find("propresenter", "quit").is_some()})
-        }
-        None => json!({"connected": false, "helper": "", "paired": 0, "can_quit": false}),
-    }
+    let Some(h) = host.using::<HelpersCap>(HELPERS) else {
+        return json!({"connected": false, "helper": "", "paired": 0, "can_quit": false});
+    };
+    let find = |op: &str| match chosen(host) {
+        Some(id) => h.0.list("propresenter", op).into_iter().find(|s| s.id == id && s.online).map(|s| s.name),
+        None => h.0.find("propresenter", op),
+    };
+    let found = find("open_files");
+    json!({"connected": found.is_some(), "helper": found.unwrap_or_default(), "paired": h.0.paired(), "can_quit": find("quit").is_some()})
 }
 
 /// Have the helper close ProPresenter on its computer. The error is a sentence for the operator.
@@ -213,7 +230,7 @@ pub async fn quit(host: &Host) -> Result<(), String> {
     let Some(h) = host.using::<HelpersCap>(HELPERS) else {
         return Err("No connected helper can close ProPresenter.".into());
     };
-    h.0.call("propresenter", "quit", json!({})).await.map(|_| ()).map_err(|e| e.0)
+    ask(host, &h, "quit", json!({})).await.map(|_| ()).map_err(|e| e.0)
 }
 
 /// Why sending did not happen: the request was bad, or no helper could do it.
@@ -229,7 +246,7 @@ pub async fn send(host: &Host, songs: &Value) -> Result<Value, SendError> {
     let Some(h) = host.using::<HelpersCap>(HELPERS) else {
         return Err(SendError::Helper("No connected helper can do 'propresenter'. Install the Relay Helper on that computer and pair it.".into()));
     };
-    let out = h.0.call("propresenter", "open_files", json!({"files": files})).await.map_err(|e| SendError::Helper(e.0))?;
+    let out = ask(host, &h, "open_files", json!({"files": files})).await.map_err(|e| SendError::Helper(e.0))?;
     Ok(json!({"sent": files.len(), "files": files.iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), "opened": out["opened"].as_u64().unwrap_or(files.len() as u64)}))
 }
 

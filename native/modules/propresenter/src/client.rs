@@ -5,6 +5,9 @@
 //! [`Client::action`]. Relay only ever talks out to the address the operator typed, through the `propresenter` traffic class's network
 //! port (`Host::net()`); ProPresenter's API has no authentication.
 //!
+//! A computer may instead be reached through the Relay Helper running on it (#497): the same requests and the same live stream, asked of the
+//! helper, which talks to ProPresenter on its own machine. The guards above hold either way, since they sit before the choice.
+//!
 //! What a live ProPresenter 22 does that its published description does not say is written up in docs/reference/propresenter-live-test.md:
 //! the live stream's messages are `{"url": ..., "data": ...}` separated by a blank line (`\r\n\r\n`), not by HTTP chunks, so [`Splitter`] cuts
 //! them wherever the bytes land.
@@ -12,9 +15,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use relay_core::caps::{Helpers, HelpersCap, HELPERS};
 use relay_core::http::{Body, HttpError, Method, Request};
-use relay_core::Net;
+use relay_core::{Host, Net};
 use serde_json::{json, Map, Value};
+use tokio::sync::Semaphore;
 
 /// The traffic class every connection to ProPresenter goes through (#348).
 pub const TRAFFIC: &str = "propresenter";
@@ -22,6 +28,10 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 pub const STALL: Duration = Duration::from_secs(10);
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// How long a helper's round trip may take on top of the request's own time.
+const HELPER_MARGIN: Duration = Duration::from_secs(2);
+/// Requests asked of helpers at once: a helper turns away more than 16, and the live stream holds one of those.
+static HELPER_SLOTS: Semaphore = Semaphore::const_new(8);
 
 /// What a ProPresenter call can go wrong as. `Invalid` is a request Relay refused to build (a GET that acts, sent as a read).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +42,8 @@ pub enum Kind {
     ViewOnly,
     Bad,
     Invalid,
+    /// The computer is reached through its Relay Helper, and that did not work.
+    Helper,
 }
 
 /// A call that did not work. The text is for the log; the admin page gets [`ProError::operator_message`].
@@ -69,6 +81,7 @@ impl ProError {
             Kind::Network => "Could not reach ProPresenter. Check the address and port, and that ProPresenter is running.",
             Kind::Bad => "That address answered, but not like ProPresenter.",
             Kind::Invalid => "That request was not valid.",
+            Kind::Helper => "Could not reach ProPresenter through the Relay Helper. Check the helper is running on that computer, and ProPresenter is open with Network on.",
             Kind::Http => match self.status {
                 404 => "ProPresenter said not found: is Network switched on in its preferences?",
                 400 => "ProPresenter refused the request (400).",
@@ -130,8 +143,36 @@ type ViewOnlyFn = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct Client {
     pub host: String,
     pub port: u16,
-    net: Net,
+    via: Via,
     view_only: ViewOnlyFn,
+}
+
+/// How requests get to ProPresenter.
+#[derive(Clone)]
+enum Via {
+    Network(Net),
+    /// The paired helper `id`, on ProPresenter's own computer.
+    Helper { host: Host, id: String },
+}
+
+/// Ask the helper `id` to run a ProPresenter operation, within `patience`.
+async fn ask_helper(host: &Host, id: &str, op: &str, args: Value, patience: Duration) -> Result<Value, ProError> {
+    let Some(helpers) = host.using::<HelpersCap>(HELPERS) else {
+        return Err(ProError::new(Kind::Helper, "Relay has no helpers."));
+    };
+    let helpers: &dyn Helpers = helpers.0.as_ref();
+    match tokio::time::timeout(patience, helpers.call_on(id, "propresenter", op, args)).await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(e)) => Err(ProError::new(Kind::Helper, e.0)),
+        Err(_) => Err(ProError::new(Kind::Timeout, "The helper did not answer in time.")),
+    }
+}
+
+fn helper_bytes(data: &Value, key: &str) -> Result<Vec<u8>, ProError> {
+    data[key]
+        .as_str()
+        .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok())
+        .ok_or_else(|| ProError::new(Kind::Helper, "The helper's answer could not be read: update the Relay Helper."))
 }
 
 struct Reply {
@@ -143,7 +184,12 @@ struct Reply {
 impl Client {
     /// `view_only` is read on every call, so switching it takes effect at once.
     pub fn new(net: &Net, host: &str, port: u16, view_only: ViewOnlyFn) -> Self {
-        Self { host: host.to_owned(), port, net: net.clone(), view_only }
+        Self { host: host.to_owned(), port, via: Via::Network(net.clone()), view_only }
+    }
+
+    /// The ProPresenter on the computer of the paired helper `id`.
+    pub fn through_helper(host: &Host, id: &str, view_only: ViewOnlyFn) -> Self {
+        Self { host: String::new(), port: 0, via: Via::Helper { host: host.clone(), id: id.to_owned() }, view_only }
     }
 
     pub fn is_view_only(&self) -> bool {
@@ -162,14 +208,19 @@ impl Client {
         ProError::new(Kind::Network, format!("Could not reach ProPresenter at {}:{} ({e}).", self.host, self.port))
     }
 
-    /// A request for `path` on the saved computer. A path the URL rules would rewrite is refused, so that what was checked against
-    /// [`never_sent`] and [`is_action_path`] is what is sent.
-    fn request(&self, method: &str, path: &str, data: Vec<u8>, timeout: Duration) -> Result<Request, ProError> {
-        let invalid = || ProError::new(Kind::Invalid, "bad request");
+    /// A path the URL rules would rewrite is refused, so that what was checked against [`never_sent`] and [`is_action_path`] is what is sent.
+    fn plain_path(path: &str) -> Result<(), ProError> {
         let route = path.split('?').next().unwrap_or("").to_ascii_lowercase().replace("%2e", ".");
         if path.contains('#') || route.contains('\\') || route.split('/').any(|s| s == "." || s == "..") {
-            return Err(invalid());
+            return Err(ProError::new(Kind::Invalid, "bad request"));
         }
+        Ok(())
+    }
+
+    /// A request for `path` on the saved computer.
+    fn request(&self, method: &str, path: &str, data: Vec<u8>, timeout: Duration) -> Result<Request, ProError> {
+        let invalid = || ProError::new(Kind::Invalid, "bad request");
+        Self::plain_path(path)?;
         let host = self.host.trim_start_matches('[').trim_end_matches(']');
         let host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
         let url = format!("http://{host}:{}/{}", self.port, path.trim_start_matches('/'));
@@ -189,6 +240,33 @@ impl Client {
 
     /// The single place a request leaves Relay.
     async fn send(&self, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Reply, ProError> {
+        let reply = match &self.via {
+            Via::Network(net) => self.send_direct(net, method, path, body, timeout).await?,
+            Via::Helper { host, id } => Self::send_helped(host, id, method, path, body, timeout).await?,
+        };
+        if reply.status == 404 {
+            return Err(ProError::new(Kind::Http, "ProPresenter said not found: is Network switched on in its preferences?").with_status(404));
+        }
+        if reply.status >= 400 {
+            let text: String = String::from_utf8_lossy(&reply.body).trim().chars().take(200).collect();
+            return Err(ProError::new(Kind::Http, format!("ProPresenter refused the request ({}) {text}", reply.status).trim().to_owned()).with_status(reply.status));
+        }
+        Ok(reply)
+    }
+
+    async fn send_helped(host: &Host, id: &str, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Reply, ProError> {
+        Self::plain_path(path)?;
+        let _slot = HELPER_SLOTS.acquire().await.map_err(|_| ProError::new(Kind::Helper, "closed"))?;
+        let got = ask_helper(host, id, "api", json!({"method": method, "path": path, "body": body}), timeout + HELPER_MARGIN).await?;
+        let status = got["status"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
+        let body = helper_bytes(&got, "body_b64")?;
+        if body.len() > MAX_BODY_BYTES {
+            return Err(ProError::new(Kind::Bad, "ProPresenter sent a reply that is too large."));
+        }
+        Ok(Reply { status, content_type: got["content_type"].as_str().map(str::to_owned), body })
+    }
+
+    async fn send_direct(&self, net: &Net, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Reply, ProError> {
         let data = body.map_or_default(|b| serde_json::to_vec(b).unwrap_or_default());
         let mut request = self.request(method, path, data, timeout)?.header("Accept", "application/json");
         if body.is_some() {
@@ -198,16 +276,8 @@ impl Client {
         if method == "GET" && !is_action_path(path) {
             request = request.replayable();
         }
-        let got = self.net.fetch(TRAFFIC, request).await.map_err(|e| self.failed(&e))?;
-        let reply = Reply { status: got.status, content_type: got.header("content-type").map(str::to_owned), body: got.body.into() };
-        if reply.status == 404 {
-            return Err(ProError::new(Kind::Http, "ProPresenter said not found: is Network switched on in its preferences?").with_status(404));
-        }
-        if reply.status >= 400 {
-            let text: String = String::from_utf8_lossy(&reply.body).trim().chars().take(200).collect();
-            return Err(ProError::new(Kind::Http, format!("ProPresenter refused the request ({}) {text}", reply.status).trim().to_owned()).with_status(reply.status));
-        }
-        Ok(reply)
+        let got = net.fetch(TRAFFIC, request).await.map_err(|e| self.failed(&e))?;
+        Ok(Reply { status: got.status, content_type: got.header("content-type").map(str::to_owned), body: got.body.into() })
     }
 
     async fn json(&self, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, ProError> {
@@ -282,8 +352,19 @@ impl Client {
     pub async fn open_stream(&self, paths: &[&str]) -> Result<LiveStream, ProError> {
         let data = serde_json::to_vec(paths).unwrap_or_default();
         let patience = STALL + Duration::from_secs(5);
+        let refused = |status: u16, text: &str| ProError::new(Kind::Http, format!("ProPresenter refused the live connection ({status}) {text}")).with_status(status);
+        let net = match &self.via {
+            Via::Network(net) => net,
+            Via::Helper { host, id } => {
+                let got = ask_helper(host, id, "listen", json!({"paths": paths}), patience).await?;
+                return match got["stream"].as_str() {
+                    Some(stream) => Ok(LiveStream { source: Source::Helper { host: host.clone(), id: id.clone(), stream: stream.to_owned() }, split: Splitter::default() }),
+                    None => Err(refused(got["status"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0), "")),
+                };
+            }
+        };
         let request = self.request("POST", "/v1/status/updates", data, patience)?.header("Content-Type", "application/json");
-        let reply = self.net.open(TRAFFIC, request).await.map_err(|e| self.failed(&e))?;
+        let reply = net.open(TRAFFIC, request).await.map_err(|e| self.failed(&e))?;
         let (status, mut body) = (reply.status, reply.body);
         if status != 200 {
             let mut text = Vec::new();
@@ -294,16 +375,37 @@ impl Client {
                 }
             }
             let text: String = String::from_utf8_lossy(&text).chars().take(300).collect();
-            return Err(ProError::new(Kind::Http, format!("ProPresenter refused the live connection ({status}) {text}")).with_status(status));
+            return Err(refused(status, &text));
         }
-        Ok(LiveStream { body, split: Splitter::default() })
+        Ok(LiveStream { source: Source::Network(body), split: Splitter::default() })
     }
 }
 
-/// An open `POST /v1/status/updates`. Dropping it hangs up.
+/// An open `POST /v1/status/updates`. Dropping it hangs up (a helper closes a stream nobody asks about).
 pub struct LiveStream {
-    body: Body,
+    source: Source,
     split: Splitter,
+}
+
+enum Source {
+    Network(Body),
+    Helper { host: Host, id: String, stream: String },
+}
+
+impl Source {
+    /// The next bytes, empty when a helper had nothing to hand over yet; `None` once ProPresenter closed the stream.
+    async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ProError> {
+        match self {
+            Source::Network(body) => {
+                body.chunk().await.map(|c| c.map(|c| c.to_vec())).map_err(|_| ProError::new(Kind::Network, "The live connection to ProPresenter ended."))
+            }
+            Source::Helper { host, id, stream } => {
+                let got = ask_helper(host, id, "next", json!({"stream": stream}), STALL).await?;
+                let data = helper_bytes(&got, "data_b64")?;
+                Ok((!data.is_empty() || got["ended"] != true).then_some(data))
+            }
+        }
+    }
 }
 
 impl LiveStream {
@@ -311,15 +413,10 @@ impl LiveStream {
     pub async fn next(&mut self) -> Result<Option<Vec<Value>>, ProError> {
         loop {
             // The follower watches for silence itself (`STALL`) and drops the stream.
-            match self.body.chunk().await {
-                Ok(None) => return Ok(None),
-                Err(_) => return Err(ProError::new(Kind::Network, "The live connection to ProPresenter ended.")),
-                Ok(Some(d)) => {
-                    let got = self.split.feed(&d)?;
-                    if !got.is_empty() {
-                        return Ok(Some(got));
-                    }
-                }
+            let Some(data) = self.source.chunk().await? else { return Ok(None) };
+            let got = self.split.feed(&data)?;
+            if !got.is_empty() {
+                return Ok(Some(got));
             }
         }
     }

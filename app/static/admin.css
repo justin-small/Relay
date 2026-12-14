@@ -491,6 +491,8 @@ table.audit tr.failed .what { color:var(--err); }
 .shown { border:1px dashed var(--accent); border-radius:var(--r-ctl); padding:10px 12px; margin:10px 0; }
 .shown[hidden] { display:none; }
 .shown .mono { font-size:var(--fs-base); user-select:all; overflow-wrap:anywhere; }
+/* The pairing command ends in a long certificate fingerprint: it wraps instead of running off a phone. */
+#helperCmd { overflow-wrap:anywhere; user-select:all; }
 .rolegrid th, .rolegrid td { text-align:center; padding:6px 8px; }
 .rolegrid th:first-child, .rolegrid td:first-child { text-align:left; }
 .rolegrid tr.grp td { color:var(--dim); font-size:var(--fs-sm); font-weight:600; padding-top:14px; }

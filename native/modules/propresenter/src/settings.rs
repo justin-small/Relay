@@ -334,7 +334,12 @@ pub fn clean_port(value: &Value) -> i64 {
     }
 }
 
-/// `(computers, primary id)`: bounded, unique ids, one with no host dropped, a computer with no name called "ProPresenter" (then "ProPresenter 2"...).
+/// The Relay Helper a computer is reached through, or empty: it is reached over the network.
+pub fn clean_helper(value: &Value) -> String {
+    value.as_str().filter(|h| !h.is_empty() && h.len() <= 32 && h.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("").to_owned()
+}
+
+/// `(computers, primary id)`: bounded, unique ids, one with neither a host nor a helper dropped, a computer with no name called "ProPresenter" (then "ProPresenter 2"...).
 /// `primary` is kept when it is one of them, else the first computer.
 pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
     let mut out: Vec<Value> = Vec::new();
@@ -344,7 +349,8 @@ pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
             continue;
         }
         let host = clean_host(item.get("host").unwrap_or(&Value::Null));
-        if host.is_empty() {
+        let helper = clean_helper(&item["helper"]);
+        if host.is_empty() && helper.is_empty() {
             continue;
         }
         let mut cid = item.get("id").and_then(Value::as_str).filter(|i| computer_id_ok(i)).unwrap_or("").to_owned();
@@ -356,7 +362,11 @@ pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
         if name.is_empty() {
             name = format!("ProPresenter{}", if out.is_empty() { String::new() } else { format!(" {}", out.len() + 1) });
         }
-        out.push(json!({"id": cid, "name": name, "host": host, "port": clean_port(item.get("port").unwrap_or(&Value::Null))}));
+        let mut computer = json!({"id": cid, "name": name, "host": host, "port": clean_port(item.get("port").unwrap_or(&Value::Null))});
+        if !helper.is_empty() {
+            computer["helper"] = json!(helper);
+        }
+        out.push(computer);
     }
     let chosen = match primary.as_str() {
         Some(p) if seen.iter().any(|i| i == p) => p.to_owned(),
@@ -437,7 +447,8 @@ pub fn clean_stored(raw: &Value) -> Value {
     let owned = if link_in.is_object() { link_in["owned"].clone() } else { json!({}) };
     let mut link_base = merged(&base["link"], Map::new());
     link_base["owned"] = owned;
-    json!({
+    let helper = drives.map_or_default(|d| s(d, "helper"));
+    let mut stored = json!({
         "enabled": truthy(raw.get("enabled").unwrap_or(&json!(false))),
         "computers": computers, "primary": primary,
         "host": drives.map_or(json!(""), |d| d["host"].clone()),
@@ -455,7 +466,12 @@ pub fn clean_stored(raw: &Value) -> Value {
         "signage": clean_signage_settings(&raw["signage"], &base["signage"]),
         "check": clean_check_settings(&raw["check"], &base["check"]),
         "link": clean_link_settings(&raw["link"], &link_base),
-    })
+    });
+    // The primary's helper beside its host and port, only when it has one.
+    if !helper.is_empty() {
+        stored["helper"] = json!(helper);
+    }
+    stored
 }
 
 /// Python's `bool(v)`.
@@ -472,5 +488,10 @@ pub fn truthy(v: &Value) -> bool {
 
 /// Whether the integration is switched on with an address and port (`propresenter.configured`).
 pub fn configured(st: &Value) -> bool {
-    truthy(&st["enabled"]) && truthy(&st["host"]) && truthy(&st["port"])
+    truthy(&st["enabled"]) && addressed(st)
+}
+
+/// Whether there is a way to the primary computer: an address and port, or a helper on it.
+pub fn addressed(st: &Value) -> bool {
+    truthy(&st["helper"]) || (truthy(&st["host"]) && truthy(&st["port"]))
 }

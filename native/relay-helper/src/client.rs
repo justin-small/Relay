@@ -1,5 +1,8 @@
-//! The connection to Relay: dial out, say hello, answer calls, reconnect with a growing pause when it drops.
+//! The connection to Relay: dial out, say hello, answer calls, reconnect with a growing pause when it drops, and start
+//! over when the settings file changes, so pairing again needs no restart.
 
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -87,8 +90,22 @@ pub async fn pair(mut config: Config, code: &str) -> Result<Config, String> {
     }
 }
 
+/// The computer's own name: Windows sets a variable; a Mac keeps it in its settings and exports nothing.
 fn default_name() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "Show computer".to_string())
+    let ask = |program: &str, args: &[&str]| {
+        let out = std::process::Command::new(program).args(args).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|n| !n.is_empty())
+    };
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| if cfg!(target_os = "macos") { ask("scutil", &["--get", "ComputerName"]) } else { None })
+        .or_else(|| ask("hostname", &[]))
+        .unwrap_or_else(|| "Show computer".to_string())
+}
+
+/// A line for the log. Never panics: a background helper on Windows has let go of its console.
+fn log(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// How the helper notices a connection that went quiet without closing, as one does when the computer sleeps or
@@ -184,7 +201,8 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
                 refused = true;
                 break;
             }
-            Ok(ToHelper::Welcome { .. } | ToHelper::Paired { .. }) | Err(_) => {}
+            Ok(ToHelper::Welcome { .. }) => log("Connected to Relay."),
+            Ok(ToHelper::Paired { .. }) | Err(_) => {}
         }
     }
     drop(tx);
@@ -202,16 +220,62 @@ pub fn pauses(pause: Duration, up: Duration) -> (Duration, Duration) {
 /// after a connection that stayed up, so one Relay closes at once is not retried every second.
 pub async fn run(config: Config, registry: Registry) -> Result<(), String> {
     let mut pause = Duration::from_secs(1);
+    let mut said = String::new();
     loop {
         let began = Instant::now();
-        if session(&config, &registry).await == Ok(true) {
-            return Err("Relay refused this helper. Pair it again from Relay's admin page.".to_string());
+        let why = match session(&config, &registry).await {
+            Ok(true) => return Err("Relay refused this helper. Pair it again from Relay's admin page.".to_string()),
+            Ok(false) => "Lost the connection to Relay.".to_string(),
+            Err(e) => e,
+        };
+        // Said once, not at every retry, so a Relay that is off for a night does not fill the log.
+        if why != said || began.elapsed() >= HEALTHY {
+            log(&format!("{why} Trying again."));
+            said = why;
         }
         let (now, next) = pauses(pause, began.elapsed());
         pause = next;
         // Up to a fifth more, so that many helpers do not come back in step.
         let spread = u32::from(uuid::Uuid::new_v4().as_bytes()[0]);
         tokio::time::sleep(now + now * spread / 1280).await;
+    }
+}
+
+/// Return once the settings file reads as something other than `current`. A file caught half written is not a change.
+async fn changed(path: &Path, current: &Config, every: Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        if Config::load(path).is_ok_and(|c| c != *current) {
+            return;
+        }
+    }
+}
+
+/// `relay-helper run`: stay connected with what the settings file says now, and start over when it changes (paired,
+/// paired again, a new port or project folder). `waiting` is the helper started at login: it outlives not being paired
+/// yet and being refused, where one run by hand says so and stops.
+pub async fn serve(path: &Path, waiting: bool, every: Duration, registry: impl Fn(&Config) -> Registry) -> Result<(), String> {
+    loop {
+        let config = Config::load(path)?;
+        if config.token.is_empty() || config.relay_url.is_empty() {
+            if !waiting {
+                return Err("Pair this computer first: relay-helper pair <relay address> <code>".to_string());
+            }
+            log("Not paired yet. Waiting: run relay-helper pair <relay address> <code>");
+            changed(path, &config, every).await;
+            continue;
+        }
+        tokio::select! {
+            ended = run(config.clone(), registry(&config)) => {
+                let Err(why) = ended else { return ended };
+                if !waiting {
+                    return Err(why);
+                }
+                log(&why);
+                changed(path, &config, every).await;
+            }
+            () = changed(path, &config, every) => log("The settings changed. Connecting again."),
+        }
     }
 }
 

@@ -241,7 +241,7 @@ impl Module for ProPresenter {
 
     fn configured(&self, settings: &Value) -> bool {
         // Switched on, or an address entered: the operator had started setting it up.
-        settings["enabled"].as_bool() == Some(true) || settings["host"].as_str().is_some_and(|h| !h.is_empty())
+        settings["enabled"].as_bool() == Some(true) || ["host", "helper"].iter().any(|k| settings[*k].as_str().is_some_and(|h| !h.is_empty()))
     }
 
     fn admin_pages(&self) -> &'static [AdminPage] {
@@ -423,13 +423,20 @@ impl Module for ProPresenter {
             let saved = p.ctx.follower.settings();
             let host = saved["host"].as_str().unwrap_or("");
             let port = saved["port"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
-            if host.is_empty() || port == 0 {
+            let helper = settings::s(&saved, "helper");
+            let client = if !helper.is_empty() {
+                Client::through_helper(&p.ctx.host, &helper, Arc::new(|| false))
+            } else if host.is_empty() || port == 0 {
                 return json!({"ok": false, "detail": "Enter the machine's address and ProPresenter's port first."});
-            }
-            let client = Client::new(p.ctx.host.net(), host, port, Arc::new(|| false));
-            if let Ok(info) = client.version().await {
+            } else {
+                Client::new(p.ctx.host.net(), host, port, Arc::new(|| false))
+            };
+            let got = client.version().await;
+            if let Ok(info) = &got {
                 let name = info["name"].as_str().filter(|n| !n.is_empty()).map_or_default(|n| format!(" to {n}"));
                 json!({"ok": true, "detail": format!("Connected{name}.")})
+            } else if !helper.is_empty() {
+                json!({"ok": false, "detail": got.err().map_or("", |e| e.operator_message())})
             } else {
                 let problem = p.ctx.host.net().problem(MANIFEST.id);
                 let detail = ["Could not reach ProPresenter at the saved address and port.", problem.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");

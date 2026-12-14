@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use relay_core::caps::{HelperError, Helpers, HelpersCap, ScheduleWindowsCap, HELPERS, SCHEDULE_WINDOWS};
+use relay_core::caps::{HelperError, HelperSeen, Helpers,HelpersCap, ScheduleWindowsCap, HELPERS, SCHEDULE_WINDOWS};
 use relay_core::future::BoxFuture;
 use relay_core::schedules::Window;
 use relay_core::{Host, Shutdown};
@@ -23,6 +23,12 @@ impl Helpers for Helper {
     }
     fn paired(&self) -> usize {
         1
+    }
+    fn list(&self, _cap: &str, _op: &str) -> Vec<HelperSeen> {
+        Vec::new()
+    }
+    fn call_on<'a>(&'a self, _id: &'a str, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
+        self.call(cap, op, args)
     }
     fn call<'a>(&'a self, _cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
         self.calls.lock().unwrap().push((op.to_owned(), args));
