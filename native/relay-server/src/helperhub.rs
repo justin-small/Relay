@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rand::Rng;
-use relay_core::caps::{HelperError, Helpers};
+use relay_core::caps::{HelperError, HelperSeen, Helpers};
 use relay_core::future::BoxFuture;
 use relay_core::{text, Shutdown};
 use serde_json::{json, Map, Value};
@@ -140,7 +140,7 @@ pub fn clean_caps(raw: &Value) -> Vec<Value> {
         .filter_map(|c| {
             let id = c["id"].as_str().filter(|id| is_id(id))?;
             let ops: Vec<&str> = c["ops"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|o| is_id(o)).take(64).collect();
-            Some(json!({"id": id, "version": c["version"].as_i64().unwrap_or(0), "ops": ops}))
+            Some(json!({"id": id, "version": c["version"].as_i64().unwrap_or(0), "ops": ops, "label": clean_name(&c["label"], id)}))
         })
         .collect()
 }
@@ -320,7 +320,11 @@ impl Hub {
                 None
             }
         };
-        drop(gone);
+        if let Some(gone) = gone {
+            drop(gone);
+            // Not kept is only an older time on the Helpers page.
+            let _ = self.off_worker(move |hub| hub.seen(&id)).await;
+        }
         peer.close(1000, "").await;
     }
 
@@ -333,29 +337,38 @@ impl Hub {
             return None;
         }
         let (name, os, version) = (clean_name(&hello["name"], FALLBACK_NAME), short(&hello["os"]), short(&hello["version"]));
-        if let Some(rec) = stored.get(id) {
-            let named = rec["name"].as_str().is_some_and(|n| !n.is_empty());
-            if rec["os"].as_str() != Some(&os) || rec["version"].as_str() != Some(&version) || !named {
-                // Not kept is only a stale version on the Helpers page: the connection still works.
-                let _ = self.change(|stored| {
-                    if let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) {
-                        rec.insert("os".into(), json!(os));
-                        rec.insert("version".into(), json!(version));
-                        if !named {
-                            rec.insert("name".into(), json!(name));
-                        }
-                    }
-                    Ok(())
-                });
+        let caps = clean_caps(&hello["capabilities"]);
+        // Not kept is only a stale row on the Helpers page: the connection still works.
+        let _ = self.change(|stored| {
+            if let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) {
+                if rec.get("name").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    rec.insert("name".into(), json!(name));
+                }
+                rec.insert("os".into(), json!(os));
+                rec.insert("version".into(), json!(version));
+                rec.insert("capabilities".into(), Value::Array(caps.clone()));
+                rec.insert("last_seen".into(), json!(now()));
             }
-        }
+            Ok(())
+        });
         let mut inner = self.lock();
         inner.serial += 1;
         let serial = inner.serial;
         // Queued before anyone can find the connection, so the welcome is always ahead of the first call.
         out.try_send_text(json!({"type": "welcome", "relay_version": self.version}).to_string());
-        let conn = Connection { serial, name, caps: clean_caps(&hello["capabilities"]), connected_at: now(), out, pending: HashMap::new(), next_id: 1 };
+        let conn = Connection { serial, name, caps, connected_at: now(), out, pending: HashMap::new(), next_id: 1 };
         Some((serial, inner.connections.insert(id.to_owned(), conn)))
+    }
+
+    /// Note when a helper that just left was last here.
+    fn seen(&self, id: &str) {
+        let _saving = self.saving();
+        let _ = self.change(|stored| {
+            if let Some(rec) = stored.get_mut(id).and_then(Value::as_object_mut) {
+                rec.insert("last_seen".into(), json!(now()));
+            }
+            Ok(())
+        });
     }
 
     /// `result` answers a call; `pong` and `event` need no answer (events have no listener yet).
@@ -373,10 +386,18 @@ impl Hub {
 
     /// Ask the helper that has been connected longest, of those that can, to run one operation and give its `data`.
     pub async fn run(&self, cap: &str, op: &str, args: Value) -> Result<Value, HelperError> {
+        self.ask(None, cap, op, args).await
+    }
+
+    /// `run` on the helper `only`, or on whichever qualifies when `None`.
+    async fn ask(&self, only: Option<&str>, cap: &str, op: &str, args: Value) -> Result<Value, HelperError> {
         let (waiting, out, frame, answer) = {
             let mut inner = self.lock();
-            let Some((id, conn)) = inner.connections.iter_mut().filter(|(_, c)| c.has(cap, op)).min_by_key(|(_, c)| c.serial) else {
-                return Err(fail(format!("No connected helper can do '{cap}'. Install the Relay Helper on that computer and pair it.")));
+            let Some((id, conn)) = inner.connections.iter_mut().filter(|(id, c)| only.is_none_or(|o| o == id.as_str()) && c.has(cap, op)).min_by_key(|(_, c)| c.serial) else {
+                return Err(fail(match only {
+                    Some(_) => "That helper is not connected, or cannot do this. Start the Relay Helper on that computer.".to_owned(),
+                    None => format!("No connected helper can do '{cap}'. Install the Relay Helper on that computer and pair it."),
+                }));
             };
             if conn.pending.len() >= MAX_PENDING {
                 return Err(fail("The helper is busy. Try again in a moment."));
@@ -420,7 +441,9 @@ impl Hub {
                     "created": rec["created"],
                     "online": conn.is_some(),
                     "connected_at": conn.map(|c| c.connected_at),
-                    "capabilities": conn.map_or_default(|c| c.caps.clone()),
+                    "last_seen": rec["last_seen"],
+                    // Offline: what it offered when it was last here.
+                    "capabilities": conn.map_or_else(|| clean_caps(&rec["capabilities"]), |c| c.caps.clone()),
                 })
             })
             .collect();
@@ -469,6 +492,18 @@ impl Helpers for Hub {
 
     fn paired(&self) -> usize {
         self.stored().len()
+    }
+
+    fn list(&self, cap: &str, op: &str) -> Vec<HelperSeen> {
+        self.view()
+            .iter()
+            .filter(|h| h["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c["id"] == cap && c["ops"].as_array().is_some_and(|ops| ops.iter().any(|o| o == op)))))
+            .map(|h| HelperSeen { id: h["id"].as_str().unwrap_or("").to_owned(), name: h["name"].as_str().unwrap_or("").to_owned(), online: h["online"] == true })
+            .collect()
+    }
+
+    fn call_on<'a>(&'a self, id: &'a str, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
+        Box::pin(self.ask(Some(id), cap, op, args))
     }
 
     fn call<'a>(&'a self, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {

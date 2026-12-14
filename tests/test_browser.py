@@ -271,6 +271,45 @@ try:
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
+        with section("helpers: the computers, what they can do, and every look (#637)"):
+            # A helper as config.json keeps one after it has gone: offline, with what it offered and when it was here.
+            saved = json.loads(relay.config_path.read_text(encoding="utf-8"))
+            saved["helpers"] = {"0123456789abcdef": {
+                "name": "FOH <Mac>", "token_hash": "0" * 64, "os": "macos", "version": "2.0.0", "created": 1.0,
+                "last_seen": 1760000000.0,
+                "capabilities": [{"id": "propresenter", "version": 1, "ops": ["status"],
+                                  "label": "ProPresenter: import songs, use its network API"}]}}
+            relay.config_path.write_text(json.dumps(saved), encoding="utf-8")
+            for width, height in ((1280, 800), (375, 812)):
+                octx, page, seen = owner_page(width, height)
+                page.evaluate("() => { location.hash = 'helpers' }")
+                page.wait_for_selector("#helperList button")
+                row = page.inner_text("#helperList tr")
+                check(f"{width}px: the computer is listed offline with what it can do and when it was here",
+                      all(s in row for s in ("FOH <Mac>", "macOS", "Offline", "ProPresenter: import songs", "2025")), row)
+                page.click("#helperCodeBtn")
+                page.wait_for_selector("#helperCmd:not([hidden])")
+                check(f"{width}px: the pairing command pins the certificate",
+                      page.inner_text("#helperCmd").startswith("relay-helper pair wss://"), page.inner_text("#helperCmd"))
+                for preset in ("relay", "softpop", "tangerine", "brutalist"):
+                    for theme in ("light", "dark"):
+                        page.evaluate("l => { document.documentElement.dataset.preset = l[0]; "
+                                      "document.documentElement.dataset.theme = l[1]; }", [preset, theme])
+                        eq(f"{width}px {preset} {theme}: sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
+                        # A section clips what is too wide for it, so ask each one, not only the page.
+                        check(f"{width}px {preset} {theme}: nothing runs off the side", page.evaluate(
+                            "() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("
+                            "'#page-helpers section')].every(s => s.scrollWidth <= s.clientWidth)"))
+                shots = os.environ.get("RELAY_SHOTS")
+                if shots:
+                    page.evaluate("() => { document.documentElement.dataset.preset = 'relay'; }")
+                    for theme in ("light", "dark"):
+                        page.evaluate("t => { document.documentElement.dataset.theme = t }", theme)
+                        page.wait_for_timeout(600)      # let the colours finish changing
+                        page.screenshot(path=f"{shots}/helpers-{width}-{theme}.png", full_page=True)
+                eq(f"{width}px: no script or console error", (seen["errors"], seen["console"]), ([], []))
+                octx.close()
+
         with section("talkback: the operator panel section (#98)"):
             octx, page, seen = owner_page()
             page.evaluate("() => { location.hash = 'talkback' }")

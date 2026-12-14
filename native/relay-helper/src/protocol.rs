@@ -1,5 +1,5 @@
 //! The messages Relay and a helper exchange: JSON text frames over one WebSocket the helper opens.
-//! The same shapes are documented in docs/helper.md and read by app/helperhub.py.
+//! The same shapes are documented in docs/helper.md and read by `relay-server`'s helper hub.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +11,9 @@ pub struct CapInfo {
     pub version: u32,
     /// The operations Relay may call, so the admin page can show them.
     pub ops: Vec<String>,
+    /// What it does, in words the Helpers page shows. A helper from before this was sent has none.
+    #[serde(default)]
+    pub label: String,
 }
 
 /// Relay to helper.

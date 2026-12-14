@@ -302,3 +302,6 @@
 
 **ZIP file**
 : One compressed file holding a whole folder of files.
+
+**Helper.** The Relay Helper, a small program on a show computer that does jobs
+for Relay on that computer.

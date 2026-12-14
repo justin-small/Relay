@@ -160,6 +160,9 @@ impl Capability for Reaper {
     fn version(&self) -> u32 {
         1
     }
+    fn label(&self) -> &'static str {
+        "REAPER: make, list and open projects"
+    }
     fn ops(&self) -> &'static [&'static str] {
         &["create", "list", "open"]
     }

@@ -15,6 +15,8 @@ pub trait Capability: Send + Sync {
     /// Short lowercase id Relay calls it by, e.g. `propresenter`.
     fn id(&self) -> &'static str;
     fn version(&self) -> u32;
+    /// What it does, in words the operator reads on Relay's Helpers page.
+    fn label(&self) -> &'static str;
     /// Every operation name `call` understands.
     fn ops(&self) -> &'static [&'static str];
     /// Run one operation. The error is a sentence Relay may show the operator; it must not carry secrets.
@@ -38,7 +40,7 @@ impl Registry {
     pub fn infos(&self) -> Vec<CapInfo> {
         self.caps
             .values()
-            .map(|c| CapInfo { id: c.id().to_string(), version: c.version(), ops: c.ops().iter().map(std::string::ToString::to_string).collect() })
+            .map(|c| CapInfo { id: c.id().to_string(), version: c.version(), ops: c.ops().iter().map(std::string::ToString::to_string).collect(), label: c.label().to_string() })
             .collect()
     }
 

@@ -75,6 +75,22 @@ impl Config {
     }
 }
 
+/// Held by the one running helper for a settings file: two would take the same connection from each other for ever.
+/// `None` when another process has it. Dropping it, or the process ending, lets go.
+pub fn lock(settings: &Path) -> Result<Option<std::fs::File>, String> {
+    let path = settings.with_extension("lock");
+    let cannot = |e: std::io::Error| format!("cannot use {}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(cannot)?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(cannot)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(cannot(e)),
+    }
+}
+
 #[cfg(unix)]
 fn restrict(path: &Path) {
     use std::os::unix::fs::PermissionsExt;

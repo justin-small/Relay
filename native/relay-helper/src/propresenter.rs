@@ -14,12 +14,15 @@ use serde_json::{json, Value};
 
 use crate::capability::{CallFuture, Capability};
 use crate::config::ProPresenterConfig;
+use crate::listen::Listen;
 
 /// Files ProPresenter opens as songs.
 const EXTENSIONS: &[&str] = &["pro"];
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 200;
 const METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE"];
+/// The largest answer of ProPresenter's carried to Relay, as on Relay's own connection to it.
+const MAX_ANSWER: u64 = 8 * 1024 * 1024;
 
 /// Hands files to the program that opens them. A seam: tests record the paths instead of starting ProPresenter.
 pub trait Opener: Send + Sync {
@@ -129,6 +132,7 @@ pub struct ProPresenter {
     config: ProPresenterConfig,
     opener: Arc<dyn Opener>,
     scratch: PathBuf,
+    listen: Listen,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +143,7 @@ struct FileArg {
 
 impl ProPresenter {
     pub fn new(config: ProPresenterConfig, opener: Arc<dyn Opener>, scratch: PathBuf) -> Self {
-        ProPresenter { config, opener, scratch }
+        ProPresenter { config, opener, scratch, listen: Listen::default() }
     }
 
     fn base(&self) -> Result<String, String> {
@@ -154,7 +158,7 @@ impl ProPresenter {
             return Ok(json!({"api_configured": false, "api_reachable": false}));
         };
         match http(&format!("{base}/version"), "GET", None).await {
-            Ok((200, body)) => Ok(json!({"api_configured": true, "api_reachable": true, "version": body})),
+            Ok(Answer { status: 200, body, .. }) => Ok(json!({"api_configured": true, "api_reachable": true, "version": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)})),
             _ => Ok(json!({"api_configured": true, "api_reachable": false})),
         }
     }
@@ -165,13 +169,23 @@ impl ProPresenter {
             return Err(format!("The ProPresenter API call method must be one of {}.", METHODS.join(", ")));
         }
         let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-        check_api_path(path)?;
+        // `/version` sits outside `/v1/` and only reads.
+        if !(method == "GET" && path == "/version") {
+            check_api_path(path)?;
+        }
         let body = match args.get("body") {
             None | Some(Value::Null) => None,
             Some(v) => Some(serde_json::to_string(v).map_err(|e| e.to_string())?),
         };
-        let (status, parsed) = http(&format!("{}{path}", self.base()?), &method, body).await?;
-        Ok(json!({"status": status, "body": parsed}))
+        let answer = http(&format!("{}{path}", self.base()?), &method, body).await?;
+        // As bytes: an answer may be a picture (a thumbnail).
+        Ok(json!({"status": answer.status, "content_type": answer.content_type, "body_b64": base64::engine::general_purpose::STANDARD.encode(&answer.body)}))
+    }
+
+    /// Open ProPresenter's status stream for Relay: `next` then hands over what it says.
+    async fn listen(&self, args: Value) -> Result<Value, String> {
+        let paths: Vec<String> = serde_json::from_value(args.get("paths").cloned().unwrap_or(Value::Null)).map_err(|_| "listen needs a list of paths.".to_string())?;
+        self.listen.open(format!("{}/v1/status/updates", self.base()?), &paths).await
     }
 
     async fn open_files(&self, args: Value) -> Result<Value, String> {
@@ -252,7 +266,13 @@ pub fn check_api_path(path: &str) -> Result<(), String> {
     }
 }
 
-async fn http(url: &str, method: &str, body: Option<String>) -> Result<(u16, Value), String> {
+struct Answer {
+    status: u16,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+async fn http(url: &str, method: &str, body: Option<String>) -> Result<Answer, String> {
     let (url, method) = (url.to_string(), method.to_string());
     tokio::task::spawn_blocking(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
@@ -263,9 +283,9 @@ async fn http(url: &str, method: &str, body: Option<String>) -> Result<(u16, Val
         let req = req.body(body.unwrap_or_default()).map_err(|_| "That is not a valid ProPresenter API call.".to_string())?;
         let mut resp = agent.run(req).map_err(|_| "ProPresenter's network API did not answer.".to_string())?;
         let status = resp.status().as_u16();
-        let text = resp.body_mut().read_to_string().map_err(|_| "ProPresenter's answer could not be read.".to_string())?;
-        let parsed = serde_json::from_str(&text).unwrap_or(Value::String(text));
-        Ok((status, parsed))
+        let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let body = resp.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|_| "ProPresenter's answer could not be read.".to_string())?;
+        Ok(Answer { status, content_type, body })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -276,14 +296,21 @@ impl Capability for ProPresenter {
         "propresenter"
     }
     fn version(&self) -> u32 {
-        1
+        2
+    }
+    fn label(&self) -> &'static str {
+        if cfg!(windows) {
+            "ProPresenter: import songs, use its network API, close it"
+        } else {
+            "ProPresenter: import songs, use its network API"
+        }
     }
     fn ops(&self) -> &'static [&'static str] {
         // Relay offers what a helper lists, so `quit` is listed only where it works.
         if cfg!(windows) {
-            &["status", "open_files", "api", "quit"]
+            &["status", "open_files", "api", "listen", "next", "quit"]
         } else {
-            &["status", "open_files", "api"]
+            &["status", "open_files", "api", "listen", "next"]
         }
     }
     fn call<'a>(&'a self, op: &'a str, args: Value) -> CallFuture<'a> {
@@ -292,6 +319,8 @@ impl Capability for ProPresenter {
                 "status" => self.status().await,
                 "open_files" => self.open_files(args).await,
                 "api" => self.api(args).await,
+                "listen" => self.listen(args).await,
+                "next" => self.listen.next(args.get("stream").and_then(Value::as_str).unwrap_or("")).await,
                 "quit" => {
                     let opener = Arc::clone(&self.opener);
                     tokio::task::spawn_blocking(move || opener.quit()).await.map_err(|e| e.to_string())??;

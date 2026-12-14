@@ -309,11 +309,12 @@ impl Follower {
 
     fn build_client(&self, s: &Value) -> Client {
         let host = self.host.clone();
-        (self.make_client)(
-            &settings::s(s, "host"),
-            u16::try_from(s["port"].as_i64().unwrap_or(0)).unwrap_or(0),
-            Arc::new(move || clean_stored(&host.settings(KEY).unwrap_or_else(|| json!({})))["view_only"] == Value::Bool(true)),
-        )
+        let view_only = Arc::new(move || clean_stored(&host.settings(KEY).unwrap_or_else(|| json!({})))["view_only"] == Value::Bool(true));
+        let helper = settings::s(s, "helper");
+        if !helper.is_empty() {
+            return Client::through_helper(&self.host, &helper, view_only);
+        }
+        (self.make_client)(&settings::s(s, "host"), u16::try_from(s["port"].as_i64().unwrap_or(0)).unwrap_or(0), view_only)
     }
 
     pub fn data(&self, path: &str) -> Value {
@@ -381,6 +382,10 @@ impl Follower {
     }
 
     fn key(s: &Value) -> (bool, String, i64) {
+        let helper = settings::s(s, "helper");
+        if !helper.is_empty() {
+            return (s["enabled"] == Value::Bool(true), format!("helper:{helper}"), 0);
+        }
         (s["enabled"] == Value::Bool(true), settings::s(s, "host"), s["port"].as_i64().unwrap_or(0))
     }
 

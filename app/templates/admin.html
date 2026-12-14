@@ -1216,17 +1216,21 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     </section>
     <section>
       <h3>Pair a computer</h3>
-      <p class="sub" id="helperPairHelp">On the show computer run <code>relay-helper pair</code> with this Relay's address and the code below.</p>
+      <p class="sub" id="helperPairHelp">Make a code, then run the <code>relay-helper pair</code> command shown under it on the show
+        computer. On Windows, type it in <b>Relay Helper command prompt</b> from the Start menu; on a Mac, type it in
+        Terminal.</p>
       <div class="ctl"><button type="button" class="primary" id="helperCodeBtn">Make a pairing code</button></div>
       <p id="helperCodeBox" hidden><b class="mono" id="helperCode"></b> <span class="muted" id="helperCodeNote"></span></p>
       <p class="mono" id="helperCmd" hidden></p>
     </section>
     <section>
       <h3>Paired computers</h3>
-      <table class="tbl">
-        <thead><tr><th>Name</th><th>System</th><th>Version</th><th>Status</th><th>Can do</th><th></th></tr></thead>
-        <tbody id="helperList"><tr><td colspan="6" class="muted">Loading&hellip;</td></tr></tbody>
-      </table>
+      <div class="tablescroll">
+        <table class="tbl">
+          <thead><tr><th>Name</th><th>System</th><th>Version</th><th>Status</th><th>Last seen</th><th>Can do</th><th></th></tr></thead>
+          <tbody id="helperList"><tr><td colspan="7" class="muted">Loading&hellip;</td></tr></tbody>
+        </table>
+      </div>
     </section>
   </div>
 {% endif %}

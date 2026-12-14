@@ -607,7 +607,19 @@ pub struct HelpersCap(pub Arc<dyn Helpers>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperError(pub String);
 
+/// A paired helper that offers something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperSeen {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+}
+
 pub trait Helpers: Send + Sync + 'static {
+    /// Every paired helper that offers `op` of `cap`, connected now or when it was last here.
+    fn list(&self, cap: &str, op: &str) -> Vec<HelperSeen>;
+    /// `call`, asked of one helper by id: each computer has its own.
+    fn call_on<'a>(&'a self, id: &'a str, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>>;
     /// The name of the connected helper that can do `op` of `cap`, or `None`.
     fn find(&self, cap: &str, op: &str) -> Option<String>;
     /// How many helpers are paired, connected or not.

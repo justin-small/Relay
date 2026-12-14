@@ -161,8 +161,8 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
         merged["computers"] = with_primary_address(&saved, &payload);
     }
     let clean = clean_stored(&merged);
-    if clean["enabled"] == Value::Bool(true) && !(settings::truthy(&clean["host"]) && settings::truthy(&clean["port"])) {
-        return error(400, "Enter the machine's address and ProPresenter's port first. The port is in ProPresenter's Network preferences.");
+    if clean["enabled"] == Value::Bool(true) && !settings::addressed(&clean) {
+        return error(400, "Enter the machine's address and ProPresenter's port first, or pick its Relay Helper. The port is in ProPresenter's Network preferences.");
     }
     if c.host.replace_settings(KEY, &clean).is_err() {
         return error(503, "The settings could not be saved right now. Try again in a moment.");
@@ -190,12 +190,17 @@ async fn test(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let host = settings::clean_host(&payload["host"]);
-    let port = settings::clean_port(&payload["port"]);
-    if host.is_empty() || port == 0 {
-        return error(400, "Enter the machine's address and ProPresenter's port.");
-    }
-    let client = crate::client::Client::new(c.host.net(), &host, u16::try_from(port).unwrap_or(0), Arc::new(|| false));
+    let helper = settings::clean_helper(&payload["helper"]);
+    let client = if helper.is_empty() {
+        let host = settings::clean_host(&payload["host"]);
+        let port = settings::clean_port(&payload["port"]);
+        if host.is_empty() || port == 0 {
+            return error(400, "Enter the machine's address and ProPresenter's port.");
+        }
+        crate::client::Client::new(c.host.net(), &host, u16::try_from(port).unwrap_or(0), Arc::new(|| false))
+    } else {
+        crate::client::Client::through_helper(&c.host, &helper, Arc::new(|| false))
+    };
     match client.version().await {
         Ok(info) => Json(json!({"ok": true, "version": info})).into_response(),
         Err(e) => pp_error(&e),

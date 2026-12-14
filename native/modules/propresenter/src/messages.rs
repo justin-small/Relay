@@ -38,7 +38,7 @@ fn failure(e: &ProError) -> Failure {
     let kind = match e.kind {
         Kind::ViewOnly => "view_only",
         Kind::Http => "http",
-        Kind::Network => "network",
+        Kind::Network | Kind::Helper => "network",
         Kind::Timeout => "timeout",
         Kind::Bad => "bad",
         Kind::Invalid => "invalid",

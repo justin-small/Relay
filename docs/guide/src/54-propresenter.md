@@ -71,8 +71,12 @@ Relay. If ProPresenter is on another one, type the address instead.
 
 ## If Relay cannot reach ProPresenter
 
-The Relay computer must be able to reach the ProPresenter machine's address
-and port. If it cannot, **Test connection** says it could not reach it. Allow
+The easiest fix is often the [Relay Helper](#helpers-propresenter): with it on
+the ProPresenter computer, set **Reach it** to that computer, and Relay needs no
+address or firewall change.
+
+Without the helper, the Relay computer must be able to reach the ProPresenter
+machine's address and port. If it cannot, **Test connection** says it could not reach it. Allow
 the port in the firewall of the ProPresenter machine (on a Mac, under
 **System Settings**, **Network**, **Firewall**, allow ProPresenter to accept
 incoming connections), and make sure both machines are on the same network.

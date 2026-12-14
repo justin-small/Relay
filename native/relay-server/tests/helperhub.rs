@@ -420,6 +420,11 @@ async fn a_hello_keeps_the_new_system_and_version_but_not_over_the_operators_nam
         eventually("it goes offline", || of(&id)["online"] == false).await;
     }
 
+    // Gone, the page still says what it could do and when it was last here.
+    eventually("the time it left is kept", || of(&id)["last_seen"].as_f64().is_some_and(|t| t >= started)).await;
+    assert_eq!(of(&id)["capabilities"], json!([{"id": "propresenter", "version": 1, "ops": ["status"], "label": "propresenter"}]));
+    assert!(of(&zed)["last_seen"].is_null(), "never connected");
+
     // The connected one is listed first, whatever its name.
     let _zed = connect(&r, &zed, &zed_token).await;
     assert_eq!(r.hub.view()[0]["name"], "Zed");

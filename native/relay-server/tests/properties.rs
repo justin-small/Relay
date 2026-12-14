@@ -168,7 +168,10 @@ quickcheck! {
 #[test]
 fn well_formed_capabilities_are_kept() {
     let said = serde_json::json!([{"id": "propresenter", "version": 1, "ops": ["status", "BAD NAME", 5, "open_files"]}, {"id": "Bad Id"}, "junk", {"id": "x".repeat(40)}]);
-    assert_eq!(relay_server::helperhub::clean_caps(&said), [serde_json::json!({"id": "propresenter", "version": 1, "ops": ["status", "open_files"]})]);
+    assert_eq!(relay_server::helperhub::clean_caps(&said), [serde_json::json!({"id": "propresenter", "version": 1, "ops": ["status", "open_files"], "label": "propresenter"})]);
+    // A label is the helper's own words, cut like any name.
+    let labelled = relay_server::helperhub::clean_caps(&serde_json::json!([{"id": "reaper", "label": format!("  REAPER:\n {}", "x".repeat(99))}]));
+    assert_eq!(labelled[0]["label"], format!("REAPER: {}", "x".repeat(52)));
     let many: Vec<_> = (0..100).map(|i| serde_json::json!({"id": format!("c{i}")})).collect();
     assert_eq!(relay_server::helperhub::clean_caps(&serde_json::json!(many)).len(), 32);
 }
