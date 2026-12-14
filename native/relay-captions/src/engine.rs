@@ -11,23 +11,32 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use relay_core::hub::{Hub, LineEvent};
 use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::aimodels::{self, Route};
 use crate::clock;
 use crate::recorder::Recorder;
 use crate::redact::{self, read_blocklist_file};
-use crate::session::{AudioFeed, Connect, Session};
-use crate::transcribe::{Backend, Backends};
+use crate::session::{AudioFeed, Connect, Session, WsRequest};
+use crate::transcribe::{Backend, Backends, SessionSpec, OFFLINE_BACKEND};
 use crate::translate::{Chat, Setup, Translator};
 
 pub const TRANSCRIPTION_STREAM: &str = "transcription";
 pub const TRANSLATION_STREAM: &str = "translation";
 pub const STARTED: &str = "stream.started";
 pub const STOPPED: &str = "stream.stopped";
+
+/// How long the chosen service may be unreachable before the offline engine takes over.
+pub const FAILOVER_AFTER: Duration = Duration::from_secs(10);
+/// How often, while offline, the chosen service is tried again.
+pub const PROBE_EVERY: Duration = Duration::from_secs(30);
+const PROBE_WAIT: Duration = Duration::from_secs(10);
+pub const OFFLINE_WARNING: &str = "The transcription service cannot be reached, so captions are running offline. Translation still needs the internet.";
 
 pub const REHEARSAL_REFUSAL: &str = "Rehearsal mode: capture is disabled so nothing is billed. The viewer pages are showing canned captions. Restart Relay without RELAY_DEMO=1 to go live.";
 
@@ -129,6 +138,8 @@ struct View {
     session: Option<Arc<Session>>,
     translator: Option<Translator>,
     consumer: Option<u64>,
+    /// Watches the chosen service while the offline fallback is on.
+    failover: Option<JoinHandle<()>>,
     stream_running: bool,
     stream_started_at: Option<f64>,
     /// The Captions module is on: it has added itself to the stream.
@@ -619,6 +630,16 @@ impl Captions {
         lock(&self.view).translation_route = Some(route);
 
         let spec = (backend.session)(cfg, key, src);
+        translator.start();
+        self.open_session(spec.clone(), &translator, src);
+        lock(&self.view).translator = Some(translator);
+        self.watch(cfg, backend, spec, src);
+    }
+
+    /// Open a transcription session on `spec` and feed it the room, publishing its lines and translating them.
+    fn open_session(&self, spec: SessionSpec, translator: &Translator, src: &str) {
+        let hub = Arc::clone(&self.hub);
+        let translator = translator.clone();
         let lang = src.to_owned();
         let on_delta: crate::session::OnText = {
             let (hub, lang) = (Arc::clone(&hub), lang.clone());
@@ -627,26 +648,23 @@ impl Captions {
         // Translate the line as published, blocklist applied: the list is words in the source language, which no filter on the far
         // side could catch once they are Arabic or Chinese. A removed word is never sent to the model, so it cannot reach any language.
         let on_final_source: crate::session::OnText = {
-            let (hub, translator, lang) = (Arc::clone(&hub), translator.clone(), lang);
             Arc::new(move |text| {
                 let line = hub.publish_final(TRANSCRIPTION_STREAM, &lang, Some(text));
                 translator.submit(&line);
             })
         };
         let session = Arc::new(Session::new("transcribe", spec, Arc::clone(&self.connect), on_delta, on_final_source, self.push_status_later()));
-        translator.start();
         let (consumer, feed) = self.capture.add_consumer();
         session.start(feed);
         let mut v = lock(&self.view);
         v.consumer = Some(consumer);
         v.session = Some(session);
-        v.translator = Some(translator);
     }
 
-    async fn close_text_pipeline(&self) {
-        let (session, translator, consumer) = {
+    async fn close_session(&self) {
+        let (session, consumer) = {
             let mut v = lock(&self.view);
-            (v.session.take(), v.translator.take(), v.consumer.take())
+            (v.session.take(), v.consumer.take())
         };
         if let Some(s) = session {
             s.stop().await;
@@ -654,8 +672,83 @@ impl Captions {
         if let Some(id) = consumer {
             self.capture.remove_consumer(id);
         }
+    }
+
+    async fn close_text_pipeline(&self) {
+        // Only ever called holding `op`, so the watch is not halfway through a change of session.
+        if let Some(watch) = lock(&self.view).failover.take() {
+            watch.abort();
+        }
+        self.close_session().await;
+        let translator = lock(&self.view).translator.take();
         if let Some(t) = translator {
             t.stop();
+        }
+    }
+
+    // ---- offline fallback -------------------------------------------------------------------------------------------------
+    /// With the fallback on and a cloud backend chosen, watch it: see [`Captions::watch_cloud`].
+    fn watch(&self, cfg: &Value, backend: &Backend, cloud: SessionSpec, src: &str) {
+        let on = cfg.get("realtime").and_then(|r| r.get("offline_fallback")).and_then(Value::as_bool).unwrap_or(false);
+        if !on || backend.id == OFFLINE_BACKEND {
+            return;
+        }
+        let Some(offline) = lock(&self.backends).get(OFFLINE_BACKEND).map(|b| (b.clone(), (b.session)(cfg, "", src))) else { return };
+        let chosen = lock(&self.view).backend.clone();
+        let Some(chosen) = chosen else { return };
+        let seconds = |name: &str, or: Duration| cfg.get("realtime").and_then(|r| r.get(name)).and_then(Value::as_f64).and_then(|s| Duration::try_from_secs_f64(s).ok()).unwrap_or(or);
+        let waits = (seconds("offline_after_s", FAILOVER_AFTER), seconds("offline_probe_s", PROBE_EVERY));
+        let task = tokio::spawn(Self::watch_cloud(Weak::clone(&self.weak), cloud, chosen, offline, src.to_owned(), waits));
+        lock(&self.view).failover = Some(task);
+    }
+
+    /// Move to the offline engine when the chosen service has been unreachable for [`FAILOVER_AFTER`], and back once it answers.
+    /// A refused key is not an outage: that session stops with the service's own words, for the operator to fix.
+    async fn watch_cloud(me: Weak<Self>, cloud: SessionSpec, chosen: BackendView, offline: (Backend, SessionSpec), src: String, waits: (Duration, Duration)) {
+        let ((offline, local), (after, probe)) = (offline, waits);
+        let tick = after.min(Duration::from_secs(1));
+        let request = WsRequest { url: cloud.url.clone(), subprotocols: cloud.subprotocols.clone(), headers: cloud.headers.clone() };
+        let mut away = false;
+        let mut since = Instant::now();
+        loop {
+            tokio::time::sleep(tick).await;
+            let Some(me) = me.upgrade() else { return };
+            if away {
+                if since.elapsed() < probe {
+                    continue;
+                }
+                since = Instant::now();
+                if !matches!(tokio::time::timeout(PROBE_WAIT, me.connect.open(&request)).await, Ok(Ok(_))) {
+                    continue;
+                }
+            } else {
+                let session = lock(&me.view).session.clone();
+                let Some(session) = session else { continue };
+                if session.state() == "connected" || session.fatal() {
+                    since = Instant::now();
+                }
+                if since.elapsed() < after ||!me.connect.offline_ready(&local.model) {
+                    continue;
+                }
+            }
+            away = !away;
+            since = Instant::now();
+            let (spec, view) = if away {
+                let view = BackendView { id: offline.id.clone(), label: offline.label.clone(), price_per_hour: offline.price_per_hour, warning: Some(OFFLINE_WARNING.to_owned()) };
+                (local.clone(), view)
+            } else {
+                (cloud.clone(), chosen.clone())
+            };
+            tracing::warn!("captions moved to {}", view.label);
+            {
+                let _op = me.op.lock().await;
+                let translator = lock(&me.view).translator.clone();
+                let Some(translator) = translator else { return };
+                me.close_session().await;
+                lock(&me.view).backend = Some(view);
+                me.open_session(spec, &translator, &src);
+            }
+            me.push_status();
         }
     }
 

@@ -37,6 +37,14 @@ quickcheck! {
 }
 
 #[test]
+fn a_name_cut_just_after_a_space_stays_as_it_was_cleaned() {
+    let name = format!("{}\u{2000}more", "a".repeat(settings::NAME_MAX - 1));
+    let once = settings::clean(&json!({"pipelines": [{"name": name, "steps": [{"command": "obs.scene"}]}]}));
+    assert_eq!(once["pipelines"][0]["name"], json!("a".repeat(settings::NAME_MAX - 1)));
+    assert_eq!(settings::clean(&once), once);
+}
+
+#[test]
 fn secrets_are_blanked_wherever_they_sit() {
     let hidden = tools::redact(&json!({"machines": [{"password": "p", "stream_key": "k", "url": "https://x/?key=abc", "name": "PC"}], "has_password": true}));
     assert_eq!(hidden, json!({"machines": [{"password": "(hidden)", "stream_key": "(hidden)", "url": "(hidden)", "name": "PC"}], "has_password": true}));

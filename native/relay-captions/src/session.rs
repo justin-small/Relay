@@ -69,6 +69,11 @@ pub struct Conn {
 /// Opens a WebSocket. The error is a fixed sentence, or `HTTP <status>` when the server refused the handshake.
 pub trait Connect: Send + Sync + 'static {
     fn open<'a>(&'a self, req: &'a WsRequest) -> BoxFuture<'a, Result<Conn, String>>;
+
+    /// Whether `model` can transcribe on this computer with no internet ([`crate::offline`]).
+    fn offline_ready(&self, _model: &str) -> bool {
+        false
+    }
 }
 
 struct Queue {

@@ -288,6 +288,10 @@ pub async fn admin_ai(State(api): State<Api>, conn: Ext, req: Request) -> Respon
             "scribe_model": rt.get("scribe_model").cloned().unwrap_or(Value::Null),
             "openai_model": text("transcribe_model").unwrap_or(default_openai),
             "running": running.id, "warning": warning,
+            "offline": api.offline.status(),
+            "offline_model": relay_captions::offline::install::chosen(rt.get("offline_model").and_then(Value::as_str)).id,
+            "offline_fallback": rt.get("offline_fallback").cloned().unwrap_or(Value::Bool(false)),
+            "offline_after_s": rt.get("offline_after_s").cloned().unwrap_or(Value::Null),
             "backends": backends.list().iter().map(|b| json!({"id": b.id, "label": b.label, "available": b.available(&cfg), "price_per_hour": b.price_per_hour})).collect::<Vec<_>>(),
         })
     };
@@ -298,6 +302,22 @@ pub async fn admin_ai(State(api): State<Api>, conn: Ext, req: Request) -> Respon
         "keys": {"vercel": has("vercel_api_key"), "openai": has("openai_api_key"), "elevenlabs": has("elevenlabs_api_key")},
     }))
     .into_response()
+}
+
+/// Download an offline transcription model (and the engine, the first time) while the internet is still there. The progress is in
+/// `GET /api/admin/ai`.
+pub async fn admin_offline_download(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    if let Err(r) = guard(&api, conn, req.headers(), "settings.manage").await {
+        return r;
+    }
+    let body = match crate::show::body_value(req).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match api.offline.download(body.get("model").and_then(Value::as_str).unwrap_or("")) {
+        Ok(()) => Json(api.offline.status()).into_response(),
+        Err(why) => detail(400, why),
+    }
 }
 
 /// Vercel's model list for the pickers, with each model's price and whether it is free (cached for an hour).

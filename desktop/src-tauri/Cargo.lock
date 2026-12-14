@@ -6522,13 +6522,17 @@ dependencies = [
  "futures-util",
  "hyper",
  "relay-core",
+ "ring",
  "serde_json",
+ "tar",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "unicode-normalization",
  "url",
+ "win32job",
+ "zip",
 ]
 
 [[package]]
