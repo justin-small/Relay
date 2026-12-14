@@ -258,6 +258,7 @@ mod tests {
     /// One test, because it sets RELAY_HOME for the whole process.
     #[test]
     fn settings_are_backed_up_without_recordings_and_put_back() {
+        let _env = paths::TEST_ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = std::env::temp_dir().join(format!("relay-rollback-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("recordings")).unwrap();
