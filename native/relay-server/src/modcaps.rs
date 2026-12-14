@@ -554,7 +554,11 @@ impl relay_core::caps::Transcription for TranscriptionForModules {
             let tap = crate::captions::TapCapture::new(Arc::clone(&self.bus));
             let gate = cfg.pointer("/realtime/gate_silence").and_then(Value::as_bool).unwrap_or(true);
             tap.start(&request.lane.to_string(), gate).map_err(|m| refuse(if m.is_empty() { "The audio input could not be opened.".to_owned() } else { m }))?;
-            let spec = (backend.session)(&cfg, &key, &language);
+            let mut spec = (backend.session)(&cfg, &key, &language);
+            // Only a caller that names speakers pays for working out who spoke.
+            if request.on_turn.is_some() {
+                relay_captions::offline::ask_speakers(&mut spec.url);
+            }
             let session = Arc::new(relay_captions::session::Session::new(&request.name, spec, Arc::clone(&self.connect), request.on_delta, request.on_final, Arc::new(|| {})).speakers(request.on_turn, request.on_merge));
             let (consumer, feed) = tap.add_consumer();
             session.start(feed);

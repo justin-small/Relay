@@ -6,6 +6,8 @@
 
 pub mod audio;
 pub use audio::{lanescap, routescap};
+/// Offline Talkback's speaker labels run Relay again in this mode; a program that embeds the server asks this first.
+pub use relay_diar::run_if_asked as diarize_if_asked;
 mod web;
 pub use web::{buttons, clock, pages, statics, status, streams, ws};
 mod net;

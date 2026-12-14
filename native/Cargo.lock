@@ -5014,6 +5014,7 @@ dependencies = [
  "hyper",
  "quickcheck",
  "relay-core",
+ "relay-diar",
  "ring",
  "serde_json",
  "tar",
@@ -5063,6 +5064,14 @@ dependencies = [
  "unicode-normalization",
  "url",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "relay-diar"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "quickcheck",
 ]
 
 [[package]]
@@ -5734,6 +5743,7 @@ dependencies = [
  "relay-captions",
  "relay-config",
  "relay-core",
+ "relay-diar",
  "relay-helper",
  "relay-links",
  "relay-module-alert_events",

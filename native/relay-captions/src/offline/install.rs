@@ -108,6 +108,36 @@ pub fn model_path(dir: &Path, m: &Model) -> PathBuf {
     dir.join(m.file)
 }
 
+/// The library Talkback's speaker labels run in.
+#[cfg(windows)]
+pub const LIBRARY: &str = "parakeet.dll";
+#[cfg(target_os = "macos")]
+pub const LIBRARY: &str = "libparakeet.dylib";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const LIBRARY: &str = "libparakeet.so";
+
+/// The speaker model as downloaded, in bytes.
+pub const DIAR_MODEL_SIZE: u64 = 108_674_112;
+
+/// The library release for a system, where there is one.
+pub fn library_asset(os: &str, arch: &str) -> Option<Asset> {
+    let (_, _, name, sha256) = super::pins::LIBRARIES.iter().find(|(o, a, _, _)| (*o, *a) == (os, arch))?;
+    let url = format!("https://github.com/mudler/parakeet.cpp/releases/download/v{ENGINE_VERSION}/parakeet-v{ENGINE_VERSION}-lib-{name}");
+    Some(Asset { url, sha256: (*sha256).to_owned() })
+}
+
+pub fn diar_model_asset() -> Asset {
+    Asset { url: super::pins::DIAR_MODEL_URL.to_owned(), sha256: super::pins::DIAR_MODEL_SHA256.to_owned() }
+}
+
+pub fn library_path(dir: &Path) -> PathBuf {
+    dir.join(format!("engine-{ENGINE_VERSION}")).join(LIBRARY)
+}
+
+pub fn diar_model_path(dir: &Path) -> PathBuf {
+    dir.join("nemotron-3-diarization-q8_0.gguf")
+}
+
 /// GET `asset` into `to`, following redirects that never leave https, refusing more than `limit` bytes and a wrong checksum.
 /// `progress` is told the bytes so far.
 pub async fn download(net: &Net, class: &str, asset: &Asset, to: &Path, limit: u64, progress: &(dyn Fn(u64) + Send + Sync)) -> Result<(), &'static str> {
@@ -164,9 +194,13 @@ async fn fetch(net: &Net, class: &str, asset: &Asset, part: &Path, limit: u64, p
 
 /// Write the engine program, and nothing else, out of its release archive.
 pub fn unpack(zipped: bool, archive: &Path, dir: &Path) -> Result<(), &'static str> {
+    unpack_to(zipped, archive, &engine_path(dir), ENGINE_EXE)
+}
+
+/// Write the file called `name` in the archive, and nothing else, to `done`.
+pub fn unpack_to(zipped: bool, archive: &Path, done: &Path, name: &str) -> Result<(), &'static str> {
     let blob = std::fs::read(archive).map_err(|_| NOT_SAVED)?;
-    let program = extract(zipped, &blob).ok_or(NOT_INSIDE)?;
-    let done = engine_path(dir);
+    let program = extract_named(zipped, &blob, name).ok_or(NOT_INSIDE)?;
     let tmp = done.with_extension("part");
     let write = || -> std::io::Result<()> {
         if let Some(folder) = done.parent() {
@@ -175,7 +209,7 @@ pub fn unpack(zipped: bool, archive: &Path, dir: &Path) -> Result<(), &'static s
         std::fs::write(&tmp, &program)?;
         #[cfg(unix)]
         std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        std::fs::rename(&tmp, &done)
+        std::fs::rename(&tmp, done)
     };
     write().map_err(|_| {
         std::fs::remove_file(&tmp).ok();
@@ -195,11 +229,15 @@ fn base_name(path: &str) -> &str {
 
 /// The engine program from a `.tar.gz` or `.zip`, by exact base name.
 pub fn extract(zipped: bool, blob: &[u8]) -> Option<Vec<u8>> {
+    extract_named(zipped, blob, ENGINE_EXE)
+}
+
+fn extract_named(zipped: bool, blob: &[u8], name: &str) -> Option<Vec<u8>> {
     if zipped {
         let mut archive = zip::ZipArchive::new(Cursor::new(blob)).ok()?;
         for at in 0..archive.len() {
             let file = archive.by_index(at).ok()?;
-            if file.is_file() && file.name().is_ok_and(|n| base_name(&n) == ENGINE_EXE) {
+            if file.is_file() && file.name().is_ok_and(|n| base_name(&n) == name) {
                 return read_bounded(file);
             }
         }
@@ -208,7 +246,7 @@ pub fn extract(zipped: bool, blob: &[u8]) -> Option<Vec<u8>> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(blob));
     for entry in archive.entries().ok()? {
         let entry = entry.ok()?;
-        if entry.header().entry_type().is_file() && entry.path().ok()?.file_name().is_some_and(|n| n == ENGINE_EXE) {
+        if entry.header().entry_type().is_file() && entry.path().ok()?.file_name().is_some_and(|n| n == name) {
             return read_bounded(entry);
         }
     }

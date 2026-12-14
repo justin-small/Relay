@@ -96,6 +96,40 @@ fn every_platform_and_model_is_pinned() {
     }
     assert!(install::engine_asset("freebsd", "x86_64").is_none());
     assert!(MODELS.iter().all(|m| m.sha256.len() == 64 && install::model_asset(m).url.starts_with("https://")));
+    // Speaker labels come for the same kinds of computer.
+    for (os, arch) in [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "x86_64"), ("macos", "aarch64"), ("windows", "x86_64")] {
+        let a = install::library_asset(os, arch).unwrap();
+        assert!(a.url.starts_with("https://") && a.sha256.len() == 64, "{a:?}");
+    }
+    assert!(install::library_asset("freebsd", "x86_64").is_none());
+    let model = install::diar_model_asset();
+    assert!(model.url.starts_with("https://") && model.sha256.len() == 64, "{model:?}");
+}
+
+/// Run by hand after changing a pin: fetches every speaker file from where Relay will and checks its sum.
+#[tokio::test]
+#[ignore = "downloads about 130 MB"]
+async fn the_pinned_speaker_files_download() {
+    let dir = tmp("pins");
+    let mut assets = vec![install::diar_model_asset()];
+    for (os, arch) in [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "x86_64"), ("macos", "aarch64"), ("windows", "x86_64")] {
+        assets.push(install::library_asset(os, arch).unwrap());
+    }
+    for asset in assets {
+        let got = install::download(&Net::unrouted(), "translation", &asset, &dir.join("file"), install::DIAR_MODEL_SIZE, &|_| {}).await;
+        assert_eq!(got, Ok(()), "{}", asset.url);
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn only_an_offline_address_is_asked_who_spoke() {
+    let mut url = "offline://parakeet-redux".to_owned();
+    relay_captions::offline::ask_speakers(&mut url);
+    assert_eq!(url, "offline://parakeet-redux?speakers");
+    let mut url = "wss://example.test/".to_owned();
+    relay_captions::offline::ask_speakers(&mut url);
+    assert_eq!(url, "wss://example.test/");
 }
 
 /// Serves `body` to every request.
@@ -192,6 +226,59 @@ HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_
     let Some(Incoming::Text(event)) = got else { panic!("no line") };
     let event: serde_json::Value = serde_json::from_str(&event).unwrap();
     assert_eq!(event, serde_json::json!({"type": "transcript-final", "text": "grace and peace"}));
+}
+
+/// The diarizer played by a script: its line reaches the session as a turn, which the transcript reads.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_offline_session_asked_who_spoke_passes_on_the_turns() {
+    use relay_captions::session::{Incoming, Outgoing};
+    use relay_captions::transcript::{Dialect, Emit, Transcript};
+    // The engine only has to say it is well; the diarizer answers the first audio with a turn.
+    const ENGINE: &str = r#"#!/usr/bin/env python3
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+    def log_message(self, *a):
+        pass
+HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+"#;
+    const DIARIZER: &str = r#"#!/usr/bin/env python3
+import sys
+if sys.argv[1] == "--diarize" and sys.stdin.buffer.read(2):
+    print("junk", flush=True)
+    print("1 0.25 0.75", flush=True)
+    sys.stdin.buffer.read()
+"#;
+    let dir = tmp("speakers");
+    let script = |path: &std::path::Path, body: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    script(&install::engine_path(&dir), ENGINE);
+    script(&dir.join("diarizer"), DIARIZER);
+    for file in [install::model_path(&dir, &MODELS[0]), install::library_path(&dir), install::diar_model_path(&dir)] {
+        std::fs::write(file, b"stand-in").unwrap();
+    }
+    let offline = Offline::new(Net::unrouted(), dir.clone(), Arc::new(NoRemote)).with_diarizer(dir.join("diarizer"));
+    assert!(offline.speakers_installed());
+    let mut conn = offline.open(&request("offline://parakeet-redux?speakers")).await.unwrap();
+    // Silence: the captions have nothing to read, the diarizer still hears it.
+    conn.out.send(Outgoing::Binary(vec![0; 48_000].into())).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), conn.inc.recv()).await.unwrap();
+    let Some(Incoming::Text(event)) = got else { panic!("no turn") };
+    let mut transcript = Transcript::new(Dialect::Scribe, None, None);
+    transcript.sent(1.0, 100.0);
+    let (said, fault) = transcript.handle(&serde_json::from_str(&event).unwrap(), 0.0, 0.0);
+    let [Emit::Turn(turn)] = said.as_slice() else { panic!("{said:?}") };
+    assert!(fault.is_none());
+    assert_eq!((turn.speaker.as_str(), turn.start, turn.end), ("speaker_0", 100.25, 100.75));
 }
 
 /// The real engine on real speech, run by hand. `RELAY_OFFLINE_DIR` holds the release archive (`engine.archive`) and the models

@@ -17,6 +17,7 @@ futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "client"] }
 flate2 = "1"
 relay-core = { path = "../relay-core" }
+relay-diar = { path = "../relay-diar" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

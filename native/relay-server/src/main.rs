@@ -35,6 +35,9 @@ fn default_app_dir() -> PathBuf {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(code) = relay_server::diarize_if_asked() {
+        return ExitCode::from(code);
+    }
     // RELAY_LOG takes tracing's filter syntax ("relay_core=debug,info"); the default is info.
     let filter = EnvFilter::try_from_env("RELAY_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();

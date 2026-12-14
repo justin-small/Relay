@@ -346,6 +346,11 @@ impl Transcript {
                     self.grow(evt.get("text").and_then(Value::as_str).unwrap_or(""), now, wall, &mut out);
                     return (out, None);
                 }
+                // Not the gateway's: the offline engine says who spoke beside its lines.
+                "diarized_transcript" => {
+                    self.turns(evt, &mut out);
+                    return (out, None);
+                }
                 "transcript-final" => {
                     self.finish(evt.get("text").and_then(Value::as_str).unwrap_or(""), wall, &mut out);
                     return (out, None);

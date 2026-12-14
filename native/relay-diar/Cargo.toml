@@ -1,0 +1,16 @@
+[package]
+name = "relay-diar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Who spoke when on this computer: Nemotron 3 Diarization in parakeet.cpp's library, run in a process of its own for offline Talkback."
+
+[dependencies]
+libloading = "0.8"
+
+[dev-dependencies]
+quickcheck = "1"
+
+[lints]
+workspace = true

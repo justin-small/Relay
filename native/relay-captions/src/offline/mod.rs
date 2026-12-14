@@ -2,7 +2,9 @@
 //! behind the same [`Connect`] seam the cloud sockets use, so the engine treats it like any other backend.
 
 pub mod install;
+mod pins;
 pub mod segment;
+mod speakers;
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -23,6 +25,15 @@ use segment::{Cut, Segmenter};
 
 /// A session's address: `offline://<model id>`.
 pub const SCHEME: &str = "offline://";
+/// On a session's address: say who spoke, when the speaker files are downloaded.
+const SPEAKERS: &str = "?speakers";
+
+/// Ask an offline session to say who spoke. Other addresses are left as they are.
+pub fn ask_speakers(url: &mut String) {
+    if url.starts_with(SCHEME) {
+        url.push_str(SPEAKERS);
+    }
+}
 pub const NOT_DOWNLOADED: &str = "The offline model is not downloaded. Download it on the AI models page.";
 const NOT_STARTED: &str = "The offline engine could not be started.";
 const STOPPED: &str = "The offline engine stopped answering.";
@@ -48,6 +59,8 @@ pub struct Offline {
     dir: PathBuf,
     remote: Arc<dyn Connect>,
     fetching: Arc<Mutex<Fetching>>,
+    /// The program started as the diarizer: this one.
+    diarizer: Option<PathBuf>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,7 +70,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Offline {
     /// `net` carries the downloads; `dir` holds the engine and models.
     pub fn new(net: Net, dir: PathBuf, remote: Arc<dyn Connect>) -> Self {
-        Self { net, dir, remote, fetching: Arc::default() }
+        Self { net, dir, remote, fetching: Arc::default(), diarizer: std::env::current_exe().ok() }
+    }
+
+    /// Run `program` as the diarizer instead of this one (a test).
+    #[must_use]
+    pub fn with_diarizer(mut self, program: PathBuf) -> Self {
+        self.diarizer = Some(program);
+        self
+    }
+
+    /// Whether the speaker library and model are downloaded.
+    pub fn speakers_installed(&self) -> bool {
+        install::library_path(&self.dir).is_file() && install::diar_model_path(&self.dir).is_file()
     }
 
     pub fn installed(&self, model: &str) -> bool {
@@ -70,6 +95,8 @@ impl Offline {
         json!({
             "supported": install::engine_asset(std::env::consts::OS, std::env::consts::ARCH).is_some(),
             "models": MODELS.iter().map(|m| json!({"id": m.id, "label": m.label, "size": m.size, "installed": self.installed(m.id)})).collect::<Vec<_>>(),
+            "speakers": self.speakers_installed(),
+            "speakers_size": install::DIAR_MODEL_SIZE,
             "downloading": f.model,
             "downloaded": f.done,
             "error": f.error,
@@ -103,11 +130,16 @@ impl Offline {
     }
 
     async fn session(&self, id: &str) -> Result<Conn, String> {
+        let (id, asked) = id.strip_suffix(SPEAKERS).map_or((id, false), |id| (id, true));
         let model = install::model(id).filter(|m| self.installed(m.id)).ok_or_else(|| NOT_DOWNLOADED.to_owned())?;
         let engine = Engine::start(&self.dir, model).await?;
         let (out, audio) = mpsc::channel(64);
         let (events, inc) = mpsc::channel(64);
-        tokio::spawn(run(engine, audio, events));
+        let speakers = match &self.diarizer {
+            Some(program) if asked && self.speakers_installed() => speakers::Speakers::start(program, &self.dir, events.clone()),
+            _ => speakers::Speakers::off(),
+        };
+        tokio::spawn(run(engine, speakers, audio, events));
         Ok(Conn { out, inc })
     }
 }
@@ -139,6 +171,25 @@ async fn fetch_all(net: &Net, dir: &std::path::Path, engine: &install::Asset, mo
     let to = install::model_path(dir, model);
     if !to.is_file() {
         install::download(net, class, &install::model_asset(model), &to, model.size, &|n| lock(fetching).done = n).await?;
+    }
+    fetch_speakers(net, dir, fetching).await
+}
+
+/// The speaker library and model, after the transcriber: a failure here leaves captions working.
+async fn fetch_speakers(net: &Net, dir: &std::path::Path, fetching: &Mutex<Fetching>) -> Result<(), &'static str> {
+    let Some(library) = install::library_asset(std::env::consts::OS, std::env::consts::ARCH) else { return Ok(()) };
+    let class = crate::net::CLASS;
+    if !install::library_path(dir).is_file() {
+        let zipped = library.url.ends_with(".zip");
+        let archive = dir.join("speakers.archive");
+        install::download(net, class, &library, &archive, install::engine_limit(), &|_| {}).await?;
+        let (from, to) = (archive.clone(), install::library_path(dir));
+        let unpacked = tokio::task::spawn_blocking(move || install::unpack_to(zipped, &from, &to, install::LIBRARY)).await.unwrap_or(Err(install::NOT_SAVED));
+        tokio::fs::remove_file(&archive).await.ok();
+        unpacked?;
+    }
+    if !install::diar_model_path(dir).is_file() {
+        install::download(net, class, &install::diar_model_asset(), &install::diar_model_path(dir), install::DIAR_MODEL_SIZE, &|n| lock(fetching).done = n).await?;
     }
     Ok(())
 }
@@ -234,13 +285,17 @@ impl Engine {
 }
 
 /// Audio in, transcript events (the Scribe dialect's) out, until the session drops its sending end.
-async fn run(engine: Engine, mut audio: mpsc::Receiver<Outgoing>, events: mpsc::Sender<Incoming>) {
+async fn run(engine: Engine, mut speakers: speakers::Speakers, mut audio: mpsc::Receiver<Outgoing>, events: mpsc::Sender<Incoming>) {
     let mut segmenter = Segmenter::default();
     let mut carry = Vec::new();
     loop {
         let cuts = tokio::select! {
             frame = audio.recv() => match frame {
-                Some(Outgoing::Binary(pcm)) => segmenter.push(&segment::to_16k(&mut carry, &pcm)),
+                Some(Outgoing::Binary(pcm)) => {
+                    let heard = segment::to_16k(&mut carry, &pcm);
+                    speakers.hear(&heard);
+                    segmenter.push(&heard)
+                }
                 Some(Outgoing::Text(_)) => Vec::new(),
                 None => break,
             },
