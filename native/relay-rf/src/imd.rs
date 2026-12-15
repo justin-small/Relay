@@ -13,25 +13,38 @@ pub fn third_order(freqs: &[f64]) -> Vec<f64> {
     v
 }
 
+#[cfg(test)]
 fn clashes(set: &[f64], guard: f64) -> bool {
     let p = third_order(set);
     set.iter().any(|f| p.iter().any(|x| (x - f).abs() < guard))
 }
 
+/// Adding `f` to `set` makes a third-order product land on a member, or on `f` itself. Only products that involve `f`
+/// count: whatever `set` already does among itself is not `f`'s doing.
+fn adds_clash(set: &[f64], f: f64, guard: f64) -> bool {
+    let hits = |x: f64| set.iter().chain(std::iter::once(&f)).any(|m| (x - m).abs() < guard);
+    set.iter().any(|a| hits(2.0 * f - a) || hits(2.0 * a - f))
+        || set.iter().enumerate().any(|(i, a)| set.iter().skip(i + 1).any(|b| (2.0 * a - b - f).abs() < guard || (2.0 * b - a - f).abs() < guard))
+}
+
 /// `occupied(f)` says a candidate frequency has a carrier or interferer. Greedy from the band bottom.
 pub fn pick(start: f64, stop: f64, step: f64, n: usize, spacing: f64, guard: f64, occupied: impl Fn(f64) -> bool) -> Vec<f64> {
-    let mut chosen: Vec<f64> = vec![];
+    pick_among(&[], start, stop, step, n, spacing, guard, occupied)
+}
+
+/// As `pick`, for a room that already has mics on `fixed` frequencies: the new channels keep clear of those too, and
+/// only the new ones are returned.
+#[allow(clippy::too_many_arguments, reason = "the band, the spacing rules and the occupied test are each one plain number or closure")]
+pub fn pick_among(fixed: &[f64], start: f64, stop: f64, step: f64, n: usize, spacing: f64, guard: f64, occupied: impl Fn(f64) -> bool) -> Vec<f64> {
+    let mut chosen: Vec<f64> = fixed.to_vec();
     let mut f = start;
-    while f <= stop && chosen.len() < n {
-        if !occupied(f) && chosen.iter().all(|c| (c - f).abs() >= spacing) {
+    while f <= stop && chosen.len() < fixed.len() + n {
+        if !occupied(f) && chosen.iter().all(|c| (c - f).abs() >= spacing) && !adds_clash(&chosen, f, guard) {
             chosen.push(f);
-            if clashes(&chosen, guard) {
-                chosen.pop();
-            }
         }
         f += step;
     }
-    chosen
+    chosen.split_off(fixed.len())
 }
 
 #[cfg(test)]
@@ -51,6 +64,24 @@ mod tests {
         assert_eq!(got.len(), 6);
         assert!(got.iter().all(|f| (f - 510e6).abs() >= 1e6));
         assert!(!clashes(&got, 100e3));
+    }
+
+    #[test]
+    fn new_channels_keep_clear_of_the_mics_already_in_the_room() {
+        let fixed = [510.0e6, 510.4e6];
+        let got = pick_among(&fixed, 505e6, 515e6, 25e3, 4, 300e3, 100e3, |_| false);
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().all(|f| fixed.iter().all(|x| (x - f).abs() >= 300e3)));
+        let all: Vec<f64> = fixed.iter().chain(&got).copied().collect();
+        assert!(!clashes(&all, 100e3), "{got:?}");
+    }
+
+    #[test]
+    fn a_room_whose_mics_already_clash_still_gets_new_channels() {
+        // 2*500.2 - 500.4 = 500.0 lands on the first mic: the fixed set clashes by itself.
+        let fixed = [500.0e6, 500.2e6, 500.4e6];
+        let got = pick_among(&fixed, 520e6, 530e6, 25e3, 3, 300e3, 50e3, |_| false);
+        assert_eq!(got.len(), 3);
     }
 
     #[test]

@@ -252,6 +252,7 @@ Each module's classes, and what happens when the port changes (`network_changed`
 | ProPresenter (and its Planning Center link) | `propresenter` | `Net::connect_tcp`, `Net::udp` (mDNS discovery) | the live connection opens again |
 | Tally Arbiter | `tally_arbiter` | `Net::connect_tcp` (WebSocket) | connects again |
 | Wireless mics (Shure) | `wireless_mics` | `Net::connect_tcp` | every receiver's connection starts again |
+| RF monitor | `rf_monitor` | `Net::connect_tcp` (a remote SDR's `rtl_tcp`); a dongle on this computer is USB, not a socket | every remote SDR's connection starts again |
 | REAPER | `reaper` | `Net::udp` (bound to Relay's listen port; `127.0.0.1` when REAPER is on this computer) | every computer's socket opens again |
 | Planning Center | `planning_center` | `Net::connect_tcp` (HTTPS) | asks again now |
 | Remote access | `remote_access` | `Net::connect_tcp`; `cloudflared` gets `--edge-bind-address` | `cloudflared` restarts |

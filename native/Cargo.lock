@@ -5528,6 +5528,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-rf_monitor"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "relay-core",
+ "relay-rf",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-signage"
 version = "0.1.0"
 dependencies = [
@@ -5782,6 +5795,7 @@ dependencies = [
  "relay-module-propresenter",
  "relay-module-reaper",
  "relay-module-remote_access",
+ "relay-module-rf_monitor",
  "relay-module-signage",
  "relay-module-signage_web",
  "relay-module-signalmap",

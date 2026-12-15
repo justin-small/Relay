@@ -199,6 +199,14 @@ impl Wireless {
         out
     }
 
+    /// What another module may read of each mic: whether it is on and heard, and its receiver's signal and battery.
+    pub fn readings(&self) -> Vec<Value> {
+        self.cards()
+            .into_iter()
+            .map(|c| json!({"name": c["name"], "present": c["present"], "online": c["online"], "rf_dbm": c["rf_dbm"], "battery": c["battery"]}))
+            .collect()
+    }
+
     pub fn snapshot(&self) -> Value {
         let s = self.settings();
         let receivers: Vec<Value> = s["receivers"]

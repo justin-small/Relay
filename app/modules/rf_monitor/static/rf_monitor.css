@@ -1,0 +1,13 @@
+/* The RF monitor admin page (#360): the mic meters, the spectrum and the waterfall. Controls come from components.css,
+   values from tokens.css. */
+.rfmic { display:grid; grid-template-columns:minmax(0,2fr) max-content minmax(0,2fr) 4.5em minmax(0,3fr) max-content; gap:var(--sp-2) var(--sp-3);
+  align-items:center; padding:var(--sp-2) var(--sp-3); border:1px solid var(--border); border-radius:var(--r-sm); margin-bottom:var(--sp-2); }
+.rfmic.bad { border-color:var(--err); }
+.rfmic meter { width:100%; }
+.rfspark { width:100%; height:var(--ctl-h); }
+#rfSpectrum, #rfWaterfall { display:block; width:100%; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--inset); margin-bottom:var(--sp-3); }
+#rfSpectrum { height:calc(var(--sp-5) * 8); }
+#rfWaterfall { height:calc(var(--sp-5) * 6); }
+.rfdev { padding:var(--sp-3); border:1px solid var(--border); border-radius:var(--r-sm); margin-bottom:var(--sp-3); }
+.rfpick { display:inline-flex; align-items:center; gap:var(--sp-1); margin-right:var(--sp-4); font-size:var(--fs-base); color:var(--fg); }
+@media (max-width:820px) { .rfmic { grid-template-columns:1fr 1fr; } }

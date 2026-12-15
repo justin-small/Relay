@@ -54,6 +54,7 @@ relay-module-intercom_remote = { path = "../modules/intercom_remote" }
 relay-module-audio_mixers = { path = "../modules/audio_mixers" }
 relay-module-signalmap = { path = "../modules/signalmap" }
 relay-module-wireless_mics = { path = "../modules/wireless_mics" }
+relay-module-rf_monitor = { path = "../modules/rf_monitor" }
 relay-module-mcp = { path = "../modules/mcp" }
 relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }

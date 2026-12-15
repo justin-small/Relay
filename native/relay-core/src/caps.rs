@@ -121,6 +121,13 @@ pub type NotifyFn = dyn Fn(String, Vec<i64>) -> BoxFuture<'static, Option<i64>> 
 
 pub struct CrewNotify(pub Box<NotifyFn>);
 
+/// `Arc<WirelessReadings>` provided as `wireless_mics.readings` while Wireless mics is on: every receiver channel and manual mic as it is now,
+/// `[{"name", "present", "online", "rf_dbm", "battery"}]` (`present`: its transmitter is on and heard; `rf_dbm` and `battery` are null when not
+/// known). The RF monitor compares its SDR readings with them (#365).
+pub const WIRELESS_READINGS: &str = "wireless_mics.readings";
+
+pub struct WirelessReadings(pub Box<dyn Fn() -> Vec<Value> + Send + Sync>);
+
 /// `Arc<DevicePart>` provided as `devices.part.<kind>` while its module is on: a part a module holds of a core device (a phone), for the phones list
 /// (`app/devices.py` `register`). `describe` gives short sentences for what the part holds on that device, empty for none.
 pub const DEVICE_PART_PREFIX: &str = "devices.part.";

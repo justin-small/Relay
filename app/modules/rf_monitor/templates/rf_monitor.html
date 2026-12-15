@@ -1,0 +1,101 @@
+{# The RF monitor page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">RF monitor <span class="sumstate" id="rfSum"></span></h2>
+    <p class="sub">An RTL-SDR reads the wireless mics' own frequencies, so Relay sees a dropout, an unknown carrier or a
+      crowded band without waiting for a receiver to complain. The dongle sits on this computer or on another one running
+      <code>rtl_tcp</code>. It only listens.</p>
+    <div class="note err" id="rfErr" hidden></div>
+
+    <section>
+      <h3>Mics now</h3>
+      <div id="rfMics"></div>
+      <div class="ctl">
+        <button type="button" id="rfPre" class="primary">Check before service</button>
+        <button type="button" id="rfForget">Clear alarms</button>
+        <span class="note" id="rfPreMsg"></span>
+      </div>
+      <div id="rfPreOut"></div>
+    </section>
+
+    <section>
+      <h3>Band</h3>
+      <div class="ctl">
+        <button type="button" id="rfSweep" class="primary">Sweep the band</button>
+        <button type="button" id="rfSpurs">Learn the dongle's own carriers</button>
+        <span class="note" id="rfSweepMsg"></span>
+      </div>
+      <p class="note">A sweep takes about ten seconds for UHF and pauses the live meters. To learn the dongle's own
+        carriers, unplug its antenna first: every carrier it then sees is its own and is ignored from then on.</p>
+      <canvas id="rfSpectrum" role="img" aria-label="Spectrum of the last sweep"></canvas>
+      <canvas id="rfWaterfall" role="img" aria-label="Waterfall of the last sweeps"></canvas>
+      <div id="rfPeaks"></div>
+      <div class="row">
+        <div class="field"><label for="rfCount">Clean channels to find</label><input id="rfCount" type="number" min="1" max="16" value="4"></div>
+        <div class="field"><label for="rfSpacing">At least this far apart (kHz)</label><input id="rfSpacing" type="number" min="100" max="2000" value="400"></div>
+        <button type="button" id="rfClean">Find clean channels</button>
+      </div>
+      <div id="rfCleanOut"></div>
+    </section>
+
+    <section>
+      <h3>Venue baselines</h3>
+      <p class="note">Save a sweep of the empty room, then compare a later sweep with it to see what is new.</p>
+      <div class="row">
+        <div class="field"><label for="rfBaseName">Name</label><input id="rfBaseName" maxlength="60" placeholder="Sanctuary, empty"></div>
+        <button type="button" id="rfBaseSave">Save the last sweep</button>
+      </div>
+      <div id="rfBases"></div>
+      <div id="rfBaseOut"></div>
+    </section>
+
+    <section>
+      <h3>Against the receivers</h3>
+      <div id="rfCross"></div>
+    </section>
+
+    <section>
+      <h3>Dropout clips</h3>
+      <p class="note">When a mic drops out Relay keeps the raw samples from just before and after, as 8-bit I/Q at the
+        dongle's sample rate (<code>.cu8</code>), for a spectrum program.</p>
+      <div id="rfClips"></div>
+    </section>
+
+    <section>
+      <h3>What happened</h3>
+      <div id="rfEvents"></div>
+    </section>
+
+    <section>
+      <h3>SDRs</h3>
+      <div id="rfDevices"></div>
+      <div class="ctl">
+        <button type="button" id="rfAddLocal">Add an SDR on this computer</button>
+        <button type="button" id="rfAddRemote">Add a remote SDR (rtl_tcp)</button>
+        <span class="note" id="rfFound"></span>
+      </div>
+    </section>
+
+    <section>
+      <h3>Mics watched</h3>
+      <div id="rfRoster"></div>
+      <div class="ctl"><button type="button" id="rfAddMic">Add a mic</button></div>
+    </section>
+
+    <section>
+      <h3>Alerts and limits</h3>
+      <div class="row">
+        <div class="field"><label for="rfBandStart">Band from (MHz)</label><input id="rfBandStart" type="number" step="0.1"></div>
+        <div class="field"><label for="rfBandStop">to (MHz)</label><input id="rfBandStop" type="number" step="0.1"></div>
+        <div class="field"><label for="rfMargin">A mic is on above this (dB over the floor)</label><input id="rfMargin" type="number" min="3" max="40"></div>
+        <div class="field"><label for="rfDrop">Dropout after (seconds)</label><input id="rfDrop" type="number" min="1" max="120"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="rfUnknown">Unknown carrier above (dB)</label><input id="rfUnknown" type="number" min="10" max="60"></div>
+        <div class="field"><label for="rfScan">Scan for unknown carriers every (minutes, 0 is off)</label><input id="rfScan" type="number" min="0" max="240"></div>
+        <div class="field"><label for="rfButton">Alert button to flash</label><input id="rfButton" maxlength="40"></div>
+        <div class="field"><label for="rfAlerts">Alerts</label>
+          <select id="rfAlerts"><option value="1">On</option><option value="0">Off</option></select></div>
+      </div>
+      <div class="field"><label for="rfIgnore">Carriers to ignore (MHz, separated by commas)</label><input id="rfIgnore" spellcheck="false"></div>
+      <div class="field"><label>Tell these people when a mic drops out</label><div id="rfNotify"></div></div>
+      <div class="ctl"><button type="button" class="primary" id="rfSave">Save</button></div>
+    </section>
