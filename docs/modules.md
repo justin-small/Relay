@@ -334,8 +334,14 @@ also lists sliders (ids like `s14`, set as 0 to 100 percent through `POST /api/a
 "Also list the program's functions" is on, scenes and chases (ids like `f12`, toggled by pressing). State comes from one
 held connection that re-reads on QLC+'s function pushes and every few seconds, so the page shows lit cues without a
 connection per read. It uses the `lighting` traffic class, so it follows the network port chosen for it. QLC+'s OSC and
-MIDI routes are not used, and its web API has no command for frames, pages or a blackout (make a blackout a button in
-the QLC+ project).
+MIDI routes are not used.
+
+Widgets with several controls list one cue for each (`<widget>.<action>`): a cue list's play, next, previous and stop; a
+frame's next and previous page, enable and disable; audio triggers on and off; a clock's start and reset; an animation's
+level (`m9`) and preset controls. The grand master (`gm`, plus `gm.off` for a blackout) and "Stop all functions"
+(`stop.all`) are always listed. Releasing a button lets go of a flash button. QLC+ must be in operate mode (`-p`): in
+design mode it ignores presses, and the web API cannot say which mode it is in. The web API also cannot read the grand
+master (the fader shows what Relay last sent) and has nothing for XY pads or speed dials.
 
 The second backend is **ShowXpress / TheLightingController** (`native/modules/lighting/src/thelightingcontroller.rs`; also sold as Showtec QuickDMX
 and Sweetlight Controller): its Live API over TCP port 7348. Set the address, port and the Live API password. It lists the

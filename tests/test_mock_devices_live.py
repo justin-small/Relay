@@ -163,7 +163,8 @@ with section("relay-mock and Relay together"):
                     does(f"{device} mute", f"audio_mixers/{desk}/control", {"action": "mute", "strip": strips[desk][0]["key"], "value": True},
                          lambda now, device=device, key=key: bool(now[device]["state"][key]))
 
-            cues = {c["program"]: c["id"] for c in owner.get("/api/admin/lighting").json()["cues"] if c["kind"] == "button"}
+            # The first button of each: QLC+ also lists its grand master and "stop all" after the console's own buttons.
+            cues = {c["program"]: c["id"] for c in reversed(owner.get("/api/admin/lighting").json()["cues"]) if c["kind"] == "button"}
             for program in ("tlc", "qlcplus"):
                 before = len(devices()[program]["state"]["recent commands"])
                 does(f"{program} cue", "lighting/press", {"cue": cues[program]},

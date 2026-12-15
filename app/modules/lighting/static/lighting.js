@@ -29,7 +29,7 @@
   function manage() { return can('lighting.manage'); }
   function kindOf(id) {
     const c = ((data && data.cues) || []).filter(function (x) { return x.id === id; })[0];
-    return c ? c.kind : /^s\d+$/.test(id) ? 'slider' : 'button';
+    return c ? c.kind : /^(s\d+|m\d+|gm)$/.test(id) ? 'slider' : 'button';
   }
   function copy(v) { return JSON.parse(JSON.stringify(v)); }
   function plural(n, one) { return n + ' ' + one + (n === 1 ? '' : 's'); }

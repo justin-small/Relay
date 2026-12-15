@@ -4,13 +4,16 @@
 //! is 255 when a button is on (a slider's own value is 0 to 255); a bare `id|255` presses a button or moves a slider. A button that is a toggle in QLC+
 //! toggles. Functions (scenes, chases) are `getFunctionsList`, `getFunctionStatus|id` ("Running" or "Stopped") and `setFunctionStatus|id|1/0`.
 //!
-//! Cue ids: a button is its widget id ("7"), a slider is "s14", a function is "f12", so one id says what it is.
+//! Cue ids: a button is its widget id ("7"), a slider is "s14", a function is "f12", so one id says what it is. A widget with several controls lists one cue
+//! for each, `<widget>.<action>`: a cue list's play, next, prev and stop; a frame's next-page, prev-page, enable and disable; audio triggers' on and off; a
+//! clock's start (which also pauses) and reset; an animation's level ("m9") and preset controls ("9.c3"). Always listed: the grand master ("gm", "gm.off" as
+//! a blackout, "gm.full") and "stop.all", which stops every running function.
 //!
-//! Presses and level changes each open a short connection through the "lighting" traffic class and are never retried. Reading state keeps one connection
-//! open in the background: QLC+ pushes `FUNCTION|id|Running` to other clients but not widget changes, so a push or a few seconds' quiet makes it re-read every
-//! status, and `state()` and `levels()` answer from that copy. If the connection is down they read once instead. QLC+'s OSC and MIDI routes are deliberately
-//! not used: they need every button mapped by hand and report state poorly. The web API has no command for the virtual console's frames and pages or for a
-//! blackout, so a blackout is a button in the QLC+ project.
+//! Presses and level changes each open a short connection through the "lighting" traffic class and are never retried. Releasing a button sends `id|0`, which
+//! only a flash button acts on. Reading state keeps one connection open in the background: QLC+ pushes `FUNCTION|id|Running` to other clients but not widget
+//! changes, so a push or a few seconds' quiet makes it re-read every status, and `state()` and `levels()` answer from that copy. If the connection is down they
+//! read once instead. The web API cannot read the grand master (the level shown is the last one Relay sent) or whether QLC+ is in design mode, where it
+//! ignores presses, and has nothing for XY pads or speed dials. QLC+'s OSC and MIDI routes are not used: they need every control mapped by hand.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +44,7 @@ pub static KIND: Kind = Kind {
     about: "QLC+ started with -w, on any computer.",
     fields: &["host", "port", "functions"],
     default_port: DEFAULT_PORT,
+    // Releasing is for flash buttons; see `release`.
     caps: Caps { list: true, state: true, level: true },
     open: |p, net, t| Arc::new(QlcPlus::new(p, net, t)),
 };
@@ -120,7 +124,54 @@ fn pairs(fields: &[String]) -> impl Iterator<Item = (&str, &str)> {
     fields.as_chunks::<2>().0.iter().map(|[a, b]| (a.as_str(), b.as_str()))
 }
 
-/// Every button and slider on the virtual console, then (when the setting is on) every function.
+/// The number after a one-letter prefix: `numbered("s14", 's')` is "14".
+fn numbered(id: &str, prefix: char) -> Option<&str> {
+    id.strip_prefix(prefix).filter(|n| is_digits(n))
+}
+
+/// The one message that does what a cue other than a function or `stop.all` says; `None` when `id` is not one.
+fn press_message(id: &str) -> Option<String> {
+    if is_digits(id) {
+        return Some(format!("{id}|255"));
+    }
+    match id {
+        "gm.off" => return Some("GM_VALUE|0".to_owned()),
+        "gm.full" => return Some("GM_VALUE|255".to_owned()),
+        _ => {}
+    }
+    let (wid, action) = id.split_once('.').filter(|(w, _)| is_digits(w))?;
+    let sent = match action {
+        "play" => "PLAY",
+        "next" => "NEXT",
+        "prev" => "PREV",
+        "stop" => "STOP",
+        "next-page" => "NEXT_PG",
+        "prev-page" => "PREV_PG",
+        // QLC+ reads the argument as "it is disabled now": 1 enables.
+        "enable" => "FRAME_DISABLE|1",
+        "disable" => "FRAME_DISABLE|0",
+        "on" => "255",
+        "off" => "0",
+        "start" => "S",
+        "reset" => "R",
+        _ => return numbered(action, 'c').map(|c| format!("{wid}|MATRIX_PUSHBUTTON|{c}")),
+    };
+    Some(format!("{wid}|{sent}"))
+}
+
+/// The message that sets a level cue; `None` when `id` has no level.
+fn level_message(id: &str, percent: i64) -> Option<String> {
+    let v = (percent.clamp(0, 100) as f64 * 255.0 / 100.0).round_ties_even() as i64;
+    if id == "gm" {
+        Some(format!("GM_VALUE|{v}"))
+    } else if let Some(w) = numbered(id, 's') {
+        Some(format!("{w}|{v}"))
+    } else {
+        numbered(id, 'm').map(|w| format!("{w}|MATRIX_SLIDER_CHANGE|{v}"))
+    }
+}
+
+/// Every control on the virtual console, then what is not on it (the grand master, stopping everything), then (when the setting is on) every function.
 async fn scan(ws: &mut Ws, functions: bool) -> Result<Vec<Cue>, Gone> {
     let f = ws.ask(&["getWidgetsList"]).await?;
     let mut out = Vec::new();
@@ -130,12 +181,32 @@ async fn scan(ws: &mut Ws, functions: bool) -> Result<Vec<Cue>, Gone> {
         }
         let kind = ws.ask(&["getWidgetType", wid]).await?;
         let name = name.trim();
+        let named = |word: &str| if name.is_empty() { format!("{word} {wid}") } else { name.to_owned() };
+        let actions = |word: &str, list: &[(&str, &str)]| {
+            let name = named(word);
+            list.iter().map(|(a, label)| Cue::button(format!("{wid}.{a}"), format!("{name}: {label}"))).collect::<Vec<_>>()
+        };
         match kind.get(1).map(String::as_str) {
             Some("Button") => out.push(Cue::button(wid, if name.is_empty() { wid } else { name })),
-            Some("Slider") => out.push(Cue { id: format!("s{wid}"), name: if name.is_empty() { format!("Slider {wid}") } else { name.to_owned() }, kind: "slider" }),
+            Some("Slider") => out.push(Cue { id: format!("s{wid}"), name: named("Slider"), kind: "slider" }),
+            Some("Cue list") => out.extend(actions("Cue list", &[("play", "play"), ("next", "next"), ("prev", "previous"), ("stop", "stop")])),
+            Some("Frame" | "Solo frame") => out.extend(actions("Frame", &[("next-page", "next page"), ("prev-page", "previous page"), ("enable", "enable"), ("disable", "disable")])),
+            Some("Audio Triggers") => out.extend(actions("Audio triggers", &[("on", "on"), ("off", "off")])),
+            Some("Clock") => out.extend(actions("Clock", &[("start", "start or pause"), ("reset", "reset")])),
+            Some("Animation") => {
+                let name = named("Animation");
+                out.push(Cue { id: format!("m{wid}"), name: name.clone(), kind: "slider" });
+                // Asked only of a widget known to exist: QLC+ crashes on any other.
+                let controls = ws.ask(&["getWidgetSubIdList", wid]).await?;
+                out.extend(pairs(&controls).filter(|(c, _)| is_digits(c)).map(|(c, what)| Cue::button(format!("{wid}.c{c}"), format!("{name}: {} {c}", what.trim()))));
+            }
             _ => {}
         }
     }
+    out.push(Cue { id: "gm".to_owned(), name: "Grand master".to_owned(), kind: "slider" });
+    out.push(Cue::button("gm.off", "Grand master off (blackout)"));
+    out.push(Cue::button("gm.full", "Grand master full"));
+    out.push(Cue::button("stop.all", "Stop all functions"));
     if functions {
         let f = ws.ask(&["getFunctionsList"]).await?;
         for (fid, name) in pairs(&f) {
@@ -153,23 +224,23 @@ type Statuses = (BTreeMap<String, bool>, BTreeMap<String, i64>);
 async fn statuses(ws: &mut Ws, cues: &[Cue]) -> Result<Statuses, Gone> {
     let (mut on, mut pct) = (BTreeMap::new(), BTreeMap::new());
     for c in cues {
-        match c.kind {
-            "button" => {
-                let r = ws.ask(&["getWidgetStatus", &c.id]).await?;
-                on.insert(c.id.clone(), r.get(1).map(String::as_str) == Some("255"));
-            }
-            "slider" => {
-                let r = ws.ask(&["getWidgetStatus", &c.id[1..]]).await?;
-                let level = match r.get(1) {
-                    Some(raw) if is_digits(raw) => ((raw.parse::<f64>().unwrap_or(0.0).clamp(0.0, 255.0)) * 100.0 / 255.0).round_ties_even() as i64,
-                    _ => 0,
-                };
-                pct.insert(c.id.clone(), level);
-            }
-            _ => {
-                let r = ws.ask(&["getFunctionStatus", &c.id[1..]]).await?;
-                on.insert(c.id.clone(), r.first().map(String::as_str) == Some("Running"));
-            }
+        let id = c.id.as_str();
+        if let Some(fid) = numbered(id, 'f') {
+            let r = ws.ask(&["getFunctionStatus", fid]).await?;
+            on.insert(c.id.clone(), r.first().map(String::as_str) == Some("Running"));
+        } else if let Some(wid) = numbered(id, 's').or_else(|| numbered(id, 'm')) {
+            let r = ws.ask(&["getWidgetStatus", wid]).await?;
+            let level = match r.get(1) {
+                Some(raw) if is_digits(raw) => ((raw.parse::<f64>().unwrap_or(0.0).clamp(0.0, 255.0)) * 100.0 / 255.0).round_ties_even() as i64,
+                _ => 0,
+            };
+            pct.insert(c.id.clone(), level);
+        } else if is_digits(id) {
+            let r = ws.ask(&["getWidgetStatus", id]).await?;
+            on.insert(c.id.clone(), r.get(1).map(String::as_str) == Some("255"));
+        } else if let Some(wid) = id.strip_suffix(".play").filter(|w| is_digits(w)) {
+            let r = ws.ask(&["getWidgetStatus", wid]).await?;
+            on.insert(c.id.clone(), r.get(1).map(String::as_str) == Some("PLAY"));
         }
     }
     Ok((on, pct))
@@ -181,6 +252,8 @@ struct Copy {
     cues: Vec<Cue>,
     on: BTreeMap<String, bool>,
     pct: BTreeMap<String, i64>,
+    /// The grand master Relay last sent: QLC+ cannot be asked.
+    gm: Option<i64>,
 }
 
 pub struct QlcPlus {
@@ -265,6 +338,23 @@ impl QlcPlus {
         got.map_err(|_| failure(None, REACH))
     }
 
+    async fn stop_all(&self) -> Result<(), BackendError> {
+        let mut ws = self.session().await?;
+        let got = async {
+            let f = ws.ask(&["getFunctionsList"]).await?;
+            for (fid, _) in pairs(&f).filter(|(fid, _)| is_digits(fid)) {
+                if ws.ask(&["getFunctionStatus", fid]).await?.first().map(String::as_str) == Some("Running") {
+                    ws.send(format!("QLC+API|setFunctionStatus|{fid}|0")).await?;
+                }
+            }
+            tokio::time::sleep(self.t.settle).await;
+            Ok::<_, Gone>(())
+        }
+        .await;
+        ws.close().await;
+        got.map_err(|_| failure(None, REACH))
+    }
+
     async fn send_one(&self, text: String) -> Result<(), BackendError> {
         let mut ws = self.session().await?;
         let got = ws.send(text).await;
@@ -321,7 +411,10 @@ impl Backend for QlcPlus {
     fn levels(&self) -> Fut<'_, BTreeMap<String, i64>> {
         Box::pin(async move {
             self.fresh().await?;
-            Ok(lock(&self.copy).pct.clone())
+            let c = lock(&self.copy);
+            let mut out = c.pct.clone();
+            out.insert("gm".to_owned(), c.gm.unwrap_or(100));
+            Ok(out)
         })
     }
 
@@ -332,27 +425,43 @@ impl Backend for QlcPlus {
 
     fn press<'a>(&'a self, cue: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
-            let rest = cue.get(1..).unwrap_or("");
-            if cue.starts_with('s') && is_digits(rest) {
+            if cue == "gm" || numbered(cue, 's').or_else(|| numbered(cue, 'm')).is_some() {
                 return Err(BackendError::new("That is a slider: set its level instead."));
             }
-            if cue.starts_with('f') && is_digits(rest) {
-                return self.toggle_function(rest).await;
+            if let Some(fid) = numbered(cue, 'f') {
+                return self.toggle_function(fid).await;
             }
+            if cue == "stop.all" {
+                return self.stop_all().await;
+            }
+            let Some(message) = press_message(cue) else { return Err(BackendError::new("That is not a QLC+ button.")) };
+            self.send_one(message).await?;
+            match cue {
+                "gm.off" => lock(&self.copy).gm = Some(0),
+                "gm.full" => lock(&self.copy).gm = Some(100),
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    fn release<'a>(&'a self, cue: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
             if !is_digits(cue) {
-                return Err(BackendError::new("That is not a QLC+ button."));
+                return Err(BackendError::new("Only a QLC+ button can be released."));
             }
-            self.send_one(format!("{cue}|255")).await
+            self.send_one(format!("{cue}|0")).await
         })
     }
 
     fn set_level<'a>(&'a self, cue: &'a str, percent: i64) -> Fut<'a, ()> {
         Box::pin(async move {
-            let rest = cue.get(1..).unwrap_or("");
-            if !(cue.starts_with('s') && is_digits(rest)) {
-                return Err(BackendError::new("That is not a slider."));
+            let Some(message) = level_message(cue, percent) else { return Err(BackendError::new("That is not a slider.")) };
+            self.send_one(message).await?;
+            if cue == "gm" {
+                lock(&self.copy).gm = Some(percent.clamp(0, 100));
             }
-            self.send_one(format!("{rest}|{}", (percent.clamp(0, 100) as f64 * 255.0 / 100.0).round_ties_even() as i64)).await
+            Ok(())
         })
     }
 
@@ -365,7 +474,8 @@ impl Backend for QlcPlus {
             let got = scan(&mut ws, self.p.functions).await;
             ws.close().await;
             let Ok(cues) = got else { return json!({"ok": false, "detail": failure(None, REACH).0}) };
-            let count = |k: &str| cues.iter().filter(|c| c.kind == k).count();
+            // What the show holds: not the cues made for one widget's actions or the ones always listed.
+            let count = |k: &str| cues.iter().filter(|c| c.kind == k && (k == "function" || is_digits(&c.id) || numbered(&c.id, 's').is_some())).count();
             let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
             let mut bits = vec![plural(count("button"), "button"), plural(count("slider"), "slider")];
             if self.p.functions {
