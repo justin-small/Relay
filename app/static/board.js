@@ -13,6 +13,8 @@
   const base = '/board/' + encodeURIComponent(board.id);
   const press = {};
   (data.press || []).forEach(function (t) { press[t] = true; });
+  const ask = data.confirm || {};   // widget type -> the sentence shown before its second, deciding tap
+  let armed = { id: '', until: 0 };
   const live = {};          // item id -> the last data for it, re-applied whenever a page is drawn again
   let nodes = {};
   let shown = null;         // the page drawn now
@@ -55,6 +57,12 @@
       return;
     }
     if (!press[it.type]) { say('Sign in with an account that may press this.'); return; }
+    // 'release' hands control back, so it needs no second tap.
+    if (ask[it.type] && (it.props || {}).action !== 'release') {
+      if (armed.id !== it.id || Date.now() > armed.until) { armed = { id: it.id, until: Date.now() + 4000 }; say(ask[it.type]); return; }
+      armed = { id: '', until: 0 };
+      say('');
+    }
     try {
       const init = { method: 'POST', credentials: 'same-origin' };
       if (body) { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(body); }

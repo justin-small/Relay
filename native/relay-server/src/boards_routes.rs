@@ -597,7 +597,9 @@ async fn board_page(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
     let page = json!({"id": board["id"], "name": board["name"], "ratio": board["ratio"], "cols": board["cols"], "rows": board["rows"], "public": board["public"], "rev": revision(&board), "pages": pages});
     // Which widget types this person may press (a module's buttons need its permission; a board link needs nothing).
     let press: Vec<&String> = cat.iter().filter(|(_, d)| matches!(d["kind"].as_str(), Some("button" | "fader")) && d["press_permission"].as_str().is_none_or(|p| p.is_empty() || perms.contains(p))).map(|(t, _)| t).collect();
-    let data = json!({"board": page, "press": press, "state": state(&ctx, &board, None)});
+    // Types that change something serious ask for a second tap, with the module's sentence.
+    let confirm: Map<String, Value> = cat.iter().filter(|(_, d)| d["confirm"].as_str().is_some_and(|c| !c.is_empty())).map(|(t, d)| (t.clone(), d["confirm"].clone())).collect();
+    let data = json!({"board": page, "press": press, "confirm": confirm, "state": state(&ctx, &board, None)});
     let mut resp = Accounts::render_page(&ctx.b.api.acc, "board.html", json!({"data": data, "title": board["name"]}), 200);
     resp.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     resp

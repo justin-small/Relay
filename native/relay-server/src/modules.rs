@@ -41,6 +41,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(relay_module_prodmesh_rta::ProdMeshRta::new()),
         Arc::new(relay_module_talkback::Talkback::new()),
         Arc::new(relay_module_stage_timer::StageTimer::new()),
+        Arc::new(relay_module_dmx::Dmx::new()),
         // Last: its tools are what the others offer.
         Arc::new(relay_module_mcp::CommandCenter::new()),
     ]

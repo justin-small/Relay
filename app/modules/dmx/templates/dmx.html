@@ -1,0 +1,69 @@
+{# The Art-Net and sACN page (#934), rendered inside admin.html only while the module is on. #}
+    <h2 class="title">DMX network <span class="sumstate" id="dmxSum"></span></h2>
+    <p class="sub">What the lighting console is sending over Art-Net and sACN, and a way to bring up house lights or
+      black out when the console cannot.</p>
+    <div class="note err" id="dmxErr" hidden></div>
+
+    <section>
+      <h3>Lights</h3>
+      <div class="ctl">
+        <button type="button" class="primary" id="dmxHouse">House lights</button>
+        <button type="button" class="danger" id="dmxBlackout">Blackout</button>
+        <button type="button" id="dmxRelease">Release to the console</button>
+      </div>
+      <div class="note" id="dmxSending"></div>
+      <p class="note">sACN receivers follow Relay while its priority is higher than the console's. Art-Net has no
+        priority: the node merges Relay with the console, so set the node to latest-takes-precedence, or a blackout
+        cannot darken what the console still holds up.</p>
+    </section>
+
+    <section>
+      <h3>Universes</h3>
+      <div id="dmxUniverses"></div>
+      <div class="row" id="dmxAdd">
+        <div class="field">
+          <label for="dmxProto">Protocol</label>
+          <select id="dmxProto"><option value="sacn">sACN</option><option value="artnet">Art-Net</option></select>
+        </div>
+        <div class="field">
+          <label for="dmxNumber">Universe (Art-Net counts from 0)</label>
+          <input id="dmxNumber" type="number" min="0" max="63999" value="1">
+        </div>
+        <div class="field">
+          <label for="dmxName">Name</label>
+          <input id="dmxName" maxlength="60" autocomplete="off" placeholder="Stage">
+        </div>
+        <div class="ctl"><button type="button" id="dmxAddGo">Watch this universe</button></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>Snapshots</h3>
+      <div id="dmxSnapshots"></div>
+      <div class="row" id="dmxCapture">
+        <div class="field">
+          <label for="dmxSnapName">Name</label>
+          <input id="dmxSnapName" maxlength="60" autocomplete="off" placeholder="House full">
+        </div>
+        <div class="ctl"><button type="button" id="dmxCaptureGo">Capture what is on now</button></div>
+      </div>
+    </section>
+
+    <section id="dmxSettings">
+      <h3>Sending and alerts</h3>
+      <div class="row">
+        <div class="field">
+          <label for="dmxPriority">sACN priority (1 to 200)</label>
+          <input id="dmxPriority" type="number" min="1" max="200" value="150">
+        </div>
+        <div class="field">
+          <label for="dmxTo">Send to (empty for broadcast and multicast)</label>
+          <input id="dmxTo" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.0.20">
+        </div>
+        <div class="field">
+          <label for="dmxAlert">When a marked universe stops during a service, press</label>
+          <select id="dmxAlert"></select>
+        </div>
+      </div>
+      <div class="ctl"><button type="button" class="primary" id="dmxSave">Save</button></div>
+    </section>
