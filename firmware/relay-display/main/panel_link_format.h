@@ -160,6 +160,7 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
         if (f.stream != kFeedTranscription && f.stream != kFeedTranslation && f.stream != kFeedAlert &&
             f.stream != kFeedLyrics && f.stream != kFeedTimers && f.stream != kFeedStatus && f.stream != kFeedClock &&
             f.stream != kFeedButtons && f.stream != kFeedPaging && f.stream != kFeedStage && f.stream != kFeedMics &&
+            f.stream != kFeedSound &&
             !(f.stream == kFeedTalk && talk_lane_ok(f.lang)) &&
             !(f.stream == kFeedWall && desk_wall_pick_ok(f.lang)) && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
             !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0')) {
@@ -191,6 +192,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"stage\"}");
         } else if (f.stream == kFeedMics) {
             ok = ok && raw("{\"stream\":\"mics\"}");
+        } else if (f.stream == kFeedSound) {
+            ok = ok && raw("{\"stream\":\"sound\"}");
         } else if (f.stream == kFeedTalk) {
             ok = ok && raw("{\"stream\":\"talk\",\"lane\":\"") && val(f.lang) && raw("\"}");
         } else if (f.stream == kFeedWall) {
@@ -451,6 +454,8 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             pick = feed_pick_make(kFeedTally, lang);
         } else if (strcmp(stream, "stage") == 0) {
             pick = feed_pick_make(kFeedStage, nullptr);
+        } else if (strcmp(stream, "sound") == 0) {
+            pick = feed_pick_make(kFeedSound, nullptr);
         } else if (strcmp(stream, "mics") == 0) {
             pick = feed_pick_make(kFeedMics, nullptr);
         } else if (strcmp(stream, "wall") == 0) {

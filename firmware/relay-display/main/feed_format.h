@@ -294,6 +294,17 @@ inline void feed_options_add_stage(feed_options *out, bool offered)
     }
 }
 
+// The sound view (#149): the meters ride on the status feed, so it is offered wherever that is. With no meter on, the
+// pane says so.
+inline void feed_options_add_sound(feed_options *out, bool offered)
+{
+    if (offered && out->count < kFeedOptionsMax) {
+        feed_option &t = out->items[out->count++];
+        t.pick = feed_pick_make(kFeedSound, "");
+        settings_set_text(t.label, sizeof t.label, "Sound");
+    }
+}
+
 // The sound desk views (#569): the micboard, then each desk's channel wall, a page of sixteen strips at a time.
 inline void feed_options_add_desks(feed_options *out, const desk_offers &offers)
 {
@@ -572,7 +583,8 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
     if (want.stream == kFeedService || want.stream == kFeedAlert || want.stream == kFeedLyrics ||
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
         want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging ||
-        want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics || want.stream == kFeedTalk) {
+        want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics || want.stream == kFeedTalk ||
+        want.stream == kFeedSound) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.

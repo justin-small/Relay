@@ -60,6 +60,7 @@
 #include "setup_format.h"
 #include "setup_page.h"
 #include "status_format.h"
+#include "sound_format.h"
 #include "ota_format.h"
 #include "touch_format.h"
 #include "update_format.h"
@@ -4117,8 +4118,60 @@ void check_desk()
     CHECK(desk_apply(&s, &scratch, "{", 1) == desk_change::malformed);
 }
 
+void check_sound()
+{
+    CHECK(kFeedSound == 17 && kFeedLast >= kFeedSound);
+    char req[400];
+    CHECK(caption_request(req, sizeof req, "relay.local", 8000, kFeedSound, "", 99, "0.9.0") > 0);
+    CHECK(strstr(req, "GET /stream?stream=status&sound=1 HTTP/1.1\r\n") == req);
+
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_sound(&menu, false);
+    feed_options_add_sound(&menu, true);
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedSound && strcmp(menu.items[0].label, "Sound") == 0);
+    CHECK(feed_resolve(menu.items[0].pick, feed_options(), true).pick.stream == kFeedSound);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"sound"}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedSound);
+
+    auto db = [](const char *t) { return sound_read_db(t, t + strlen(t)); };
+    CHECK(db("72.4") == 72 && db("72.5") == 73 && db("-18.6") == -19 && db("null") == kSoundNone && db("123456") == 999);
+
+    static sound_state s, scratch;
+    std::string bands;
+    for (int i = 0; i < kSoundBands; ++i) {
+        bands += (i ? ",70" : "70");
+    }
+    const std::string room = R"("state":"ok","kind":"room","calibrated":true,"warn_db":85,"limit_db":95,"a_slow":72.4,"c_slow":80.1,"leq_a":71.0,"bands":[)" + bands + "]";
+    const std::string msg = R"({"type":"status","sound":{)" + room + R"(,"sources":{"m1":{"label":"Room",)" + room +
+                            R"(},"x":{"label":"Tool","state":"no_input","calibrated":true,"kind":"room"}}}})";
+    CHECK(sound_apply(&s, &scratch, msg.c_str(), msg.size()) == sound_change::state);
+    CHECK(sound_apply(&s, &scratch, msg.c_str(), msg.size()) == sound_change::same);
+    CHECK(s.count == 2 && s.head == 0 && strcmp(s.items[0].id, "m1") == 0 && strcmp(s.items[0].label, "Room") == 0);
+    CHECK(s.items[0].a == 72 && s.items[0].c == 80 && s.items[0].leq == 71 && s.items[0].has_bands && s.items[0].bands[30] == 70);
+    CHECK(!s.items[1].ok && s.items[1].a == kSoundNone && s.items[1].warn == 85 && s.items[1].limit == 95);
+    CHECK(sound_index(s, "") == 0 && sound_index(s, "x") == 1 && sound_index(s, "gone") == 0);
+    CHECK(sound_is_spl(s.items[0]) && sound_level_of(s.items[0], 84) == sound_level::ok &&
+          sound_level_of(s.items[0], 85) == sound_level::warn && sound_level_of(s.items[0], 95) == sound_level::over);
+    CHECK(sound_note(s.items[0])[0] == '\0' && strstr(sound_note(s.items[1]), "No signal") != nullptr);
+
+    // Not calibrated, or the stream mix: never called SPL, never coloured.
+    const std::string raw = R"({"type":"status","sound":{"state":"ok","kind":"mix","calibrated":false,"a_slow":-20.0}})";
+    CHECK(sound_apply(&s, &scratch, raw.c_str(), raw.size()) == sound_change::state);
+    CHECK(s.count == 1 && s.items[0].a == -20 && !s.items[0].has_bands && !sound_is_spl(s.items[0]));
+    CHECK(sound_level_of(s.items[0], 120) == sound_level::plain && sound_bar_permille(-20) == 0 && sound_bar_permille(200) == 1000);
+
+    const char *off = R"({"type":"status","running":false})";
+    CHECK(sound_apply(&s, &scratch, off, strlen(off)) == sound_change::state && s.count == 0);
+    CHECK(strstr(sound_idle_text(s, false, false), "No sound meter") != nullptr);
+    CHECK(sound_apply(&s, &scratch, "{", 1) == sound_change::malformed);
+}
+
 int main()
 {
+    check_sound();
     check_desk();
     check_layout();
     check_stage();

@@ -19,6 +19,7 @@
 #include "status_view.h"
 #include "paging_view.h"
 #include "signage_view.h"
+#include "sound_view.h"
 #include "stage_view.h"
 #include "talk_view.h"
 #include "desk_view.h"
@@ -62,6 +63,7 @@ struct Pane {
     char talk_lane[kTalkLaneBytes] = {};
     bool signage = false;   // a signage screen's pictures (`signage_view.cpp`, #211)
     bool stage = false;     // the stage timer (`stage_view.cpp`, #930)
+    bool sound = false;     // the room's meter (`sound_view.cpp`, #149)
     uint8_t desk = 0;       // a sound desk view (`desk_view.cpp`, #569): kFeedWall, kFeedMics or 0
     int slot = 0;
     int x = 0;
@@ -512,6 +514,12 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, p.desk == kFeedWall ? "Sound desk" : "Micboard");
         return;
     }
+    if (p.sound) {
+        p.state = captions_state(p.slot);
+        sound_view_tick(p.slot);
+        refresh_pp_header(p, "Sound");
+        return;
+    }
     if (p.stage) {
         p.state = captions_state(p.slot);
         stage_view_tick(p.slot, now);
@@ -744,6 +752,13 @@ void build_pane(lv_obj_t *root, Pane &p, int index)
     p.desk = desk_kind(s_fv.shown[index].pick.stream);
     if (p.desk != 0) {
         desk_view_build(index, p.box, index, p.w, p.h);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
+    p.sound = s_fv.shown[index].pick.stream == kFeedSound;
+    if (p.sound) {
+        sound_view_build(index, p.box, index, p.w, p.h);
         build_header(p, under_menu);
         p.built = true;
         return;
@@ -1251,6 +1266,7 @@ void sync_feeds()
             (s_v.pane[i].talk && strcmp(s_fv.shown[i].pick.lang, s_v.pane[i].talk_lane) != 0) ||
                        (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage ||
                        (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage ||
+                       (s_fv.shown[i].pick.stream == kFeedSound) != s_v.pane[i].sound ||
                        desk_kind(s_fv.shown[i].pick.stream) != s_v.pane[i].desk;
     }
     if (s_fv.split != s_v.split || s_fv.layout != s_v.layout || s_fv.count() != s_v.count || kind_changed ||
@@ -1380,6 +1396,7 @@ void caption_view_teardown()
     talk_view_teardown();
     signage_view_teardown();
     stage_view_teardown();
+    sound_view_teardown();
     desk_view_teardown();
     if (s_v.timer != nullptr) {
         lv_timer_delete(s_v.timer);
@@ -1403,7 +1420,7 @@ void caption_view_report()
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
             if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging || p.talk ||
-                p.signage || p.stage || p.desk != 0) {
+                p.signage || p.stage || p.sound || p.desk != 0) {
                 continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
             char who[24] = "view";
@@ -1426,6 +1443,7 @@ void caption_view_report()
     talk_view_report();
         signage_view_report();
         stage_view_report();
+        sound_view_report();
         desk_view_report();
         for (int i = 0; s_v.layout && i < s_v.count; ++i) {
             const Pane &p = s_v.pane[i];

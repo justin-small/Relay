@@ -1502,6 +1502,7 @@
       if (f.stream === 'signage') return screenName(f.screen);
       if (f.stream === 'stage') return 'Stage timer';
       if (f.stream === 'mics') return 'Micboard';
+      if (f.stream === 'sound') return 'Sound';
       if (f.stream === 'talk') return talkName(f.lane);
       if (f.stream === 'wall') return wallName('wall:' + f.desk + ':' + f.page);
       const hit = (rows || []).find(function (l) { return l.id === f.lang; });
@@ -1557,6 +1558,10 @@
     const clk = el('option', '', 'Clock');
     clk.value = 'clock';
     sel.appendChild(clk);
+    // The sound view (#149): the room's level and spectrum, on the 10.1" panel.
+    const snd = el('option', '', 'Sound');
+    snd.value = 'sound';
+    sel.appendChild(snd);
     // The operator's own buttons (#223), listed while something offers them.
     const hooks = window.RelayAdmin.panelHooks;
     if (value === 'buttons' || (hooks.buttonsOn && hooks.buttonsOn())) {
@@ -1624,13 +1629,13 @@
     if (f.stream === 'signage') return 'signage:' + f.screen;
     if (f.stream === 'wall') return 'wall:' + f.desk + ':' + f.page;
     if (f.stream === 'talk') return 'talk:' + f.lane;
-    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging', 'stage', 'mics'].indexOf(f.stream) !== -1) return f.stream;
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'sound', 'buttons', 'paging', 'stage', 'mics'].indexOf(f.stream) !== -1) return f.stream;
     return 'translation:' + f.lang;
   }
 
   function feedFromValue(v) {
     if (v === 'transcription') return { stream: 'transcription' };
-    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'buttons', 'paging', 'stage', 'mics'].indexOf(v) !== -1) return { stream: v };
+    if (['alert', 'lyrics', 'timers', 'status', 'clock', 'sound', 'buttons', 'paging', 'stage', 'mics'].indexOf(v) !== -1) return { stream: v };
     if (v.indexOf('wall:') === 0) return { stream: 'wall', desk: v.split(':')[1], page: Number(v.split(':')[2]) };
     if (v.indexOf('talk:') === 0) return { stream: 'talk', lane: v.slice('talk:'.length) };
     if (v.indexOf('page:') === 0) return { stream: 'buttons', page: v.slice('page:'.length) };

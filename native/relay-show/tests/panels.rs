@@ -319,6 +319,15 @@ fn the_clock_view_can_be_reported_and_chosen_and_the_service_type_is_read() {
 }
 
 #[test]
+fn the_sound_view_can_be_reported_and_chosen() {
+    let r = rig();
+    r.reg.checkin(&with(body(1), "feeds", json!([{"stream": "sound", "lang": "x"}])), "p").unwrap();
+    assert_eq!(r.reg.view(&pid(1))["feeds"], json!([{"stream": "sound"}]));
+    let row = r.reg.update(&pid(1), &Update { feeds: Some(json!([{"stream": "sound"}])), ..Update::default() }).unwrap();
+    assert_eq!(row["set_feeds"], json!([{"stream": "sound"}]));
+}
+
+#[test]
 fn firmware_offers_and_reports() {
     let r = rig();
     let store = firmware::Store::new(&r.dir);
