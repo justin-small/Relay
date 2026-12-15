@@ -6495,6 +6495,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-dmx"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "relay-core",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "relay-module-intercom"
 version = "0.1.0"
 dependencies = [
@@ -6939,6 +6951,7 @@ dependencies = [
  "relay-module-cameras",
  "relay-module-crew",
  "relay-module-dante",
+ "relay-module-dmx",
  "relay-module-intercom",
  "relay-module-intercom_remote",
  "relay-module-lighting",

@@ -48,7 +48,7 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 | **Video & Stream** | Blackmagic (ATEM, HyperDeck, Videohub), OBS Studio, YouTube (live status & scheduled broadcasts), Tally Arbiter, NDI (discovery, viewer, multiview, router, analysis), [Cameras](#cameras) (RTSP and ONVIF) |
 | **Plan & Slides** | ProPresenter (slides, lyrics, timers, slide-tag triggers, looks & songs), Planning Center Services LIVE & Check-Ins (parent paging) |
 | **Sound & Comms** | 32-lane 48 kHz audio bus (`cpal`), Mixing consoles (Audio Mixers), Dante, Wireless mics (Shure), REAPER, Open Sound Meter, ProdMesh RTA, Intercom (local & remote), Talkback (live crew captions, voice matching & keyword alerts) |
-| **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
+| **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, [Art-Net and sACN](#art-net-and-sacn), Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
 | **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Network discovery](#network-discovery), Remote viewer access |
 
 *Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management and Q-SYS.
@@ -105,6 +105,24 @@ cameras are watched at once.
   reach it, and turning it off ends it at once. The port opens when Relay starts, so restart after switching Cameras on.
 - **Signage:** a screen can show a camera that has a share link (the **Camera** source). The admin preview over HTTPS
   does not draw it; the screen itself does.
+
+### Art-Net and sACN
+
+Watch the lighting network itself, whatever console drives it, and bring up house lights or black out when the console
+cannot. Switch **Art-Net and sACN** on in the Modules page, then add up to 16 universes on the **DMX network** page
+(Art-Net counts them from 0, sACN from 1).
+
+- **Monitor:** each universe shows its sources, their priority, its levels, and whether it has stopped or two sources are
+  fighting over it. Mark a universe **Alert if it stops** and choose an alert button: it flashes when that universe has
+  been silent for five seconds during a scheduled service.
+- **Snapshots:** set the look on the console and **Capture what is on now** (up to 24). Choose one as **House lights**.
+- **House lights, blackout, recall:** each asks you to confirm and is sent until **Release to the console**. Boards have
+  a **DMX look** button that asks for a second tap.
+- **sACN** receivers follow Relay while its priority (150) is above the console's. **Art-Net has no priority:** the node
+  merges Relay with the console, so set the node to latest-takes-precedence, or a blackout cannot darken what the console
+  still holds up.
+- Leave **Send to** empty for Art-Net broadcast and sACN multicast, or give one node's address. A console on the Relay
+  computer itself is heard, but looks sent to that computer's own address may not reach other software on it.
 
 ### UPS monitoring
 

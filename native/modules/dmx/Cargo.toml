@@ -1,0 +1,27 @@
+[package]
+name = "relay-module-dmx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Art-Net and sACN (#934): watches DMX universes, captures and recalls snapshots, house lights and blackout."
+
+[lib]
+name = "relay_module_dmx"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+http-body-util = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+tracing = "0.1"
+
+[dev-dependencies]
+quickcheck = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
+
+[lints]
+workspace = true

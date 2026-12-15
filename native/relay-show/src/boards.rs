@@ -216,7 +216,7 @@ pub fn clean_definition(raw: &Value, owner: &str) -> Option<Value> {
     Some(json!({"type": wtype, "name": if name.is_empty() { wtype.to_owned() } else { name }, "group": text(raw.get("group").unwrap_or(&Value::Null), 40), "kind": kind,
         "w": number(raw.get("w").unwrap_or(&Value::Null), 1, layout::MAX_CELLS, 2), "h": number(raw.get("h").unwrap_or(&Value::Null), 1, layout::MAX_CELLS, 1),
         "style": clean_style(raw.get("style").unwrap_or(&Value::Null), None), "fields": fields, "presets": presets,
-        "press_permission": raw.get("press_permission").and_then(Value::as_str).unwrap_or(""), "module": owner, "off_note": text(raw.get("off_note").unwrap_or(&Value::Null), 80)}))
+        "press_permission": raw.get("press_permission").and_then(Value::as_str).unwrap_or(""), "confirm": text(raw.get("confirm").unwrap_or(&Value::Null), 80), "module": owner, "off_note": text(raw.get("off_note").unwrap_or(&Value::Null), 80)}))
 }
 
 /// Every widget type that can be placed now, by type: core's, then the switched-on modules' (already cleaned). The board link offers

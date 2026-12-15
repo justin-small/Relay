@@ -1,0 +1,5 @@
+/* The DMX page (#934): one row for each universe and snapshot, and a strip of the 512 levels. */
+.dmx-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dmx-row .dmx-name { flex: 1; min-width: 12em; }
+.dmx-levels { display: grid; grid-template-columns: repeat(64, 1fr); gap: 1px; align-items: end; width: 100%; height: var(--ctl-h); }
+.dmx-levels i { display: block; background: var(--primary); min-height: 1px; }
