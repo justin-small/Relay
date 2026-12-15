@@ -64,6 +64,12 @@ impl State {
     pub fn scene_name(&self) -> String {
         self.scene.and_then(|s| self.scene_names.get(&s)).cloned().unwrap_or_default()
     }
+
+    /// Whether this show has no such strip: an Avantis answers a name ask for every strip it has and says nothing for the rest. Mute groups have no
+    /// names to ask, and until the desk has answered for something, nothing is known to be missing.
+    pub fn absent(&self, model: &Model, s: &Strip) -> bool {
+        model.id == "avantis" && s.name.is_none() && !s.key.starts_with("mgrp") && self.strips.iter().any(|o| o.name.is_some())
+    }
 }
 
 /// What a driver tells the mirror about one strip; a `None` field is left as it was.
@@ -297,7 +303,15 @@ impl Mirror {
 
     pub fn public(&self) -> Value {
         let st = self.read();
-        json!({"connected": st.connected, "heard_at": st.heard_at, "product": st.product, "scene": st.scene, "scene_name": st.scene_name(),
-               "strips": st.strips.iter().map(Strip::public).collect::<Vec<_>>()})
+        let strips: Vec<Value> = st
+            .strips
+            .iter()
+            .map(|s| {
+                let mut o = s.public();
+                o["absent"] = json!(st.absent(self.model, s));
+                o
+            })
+            .collect();
+        json!({"connected": st.connected, "heard_at": st.heard_at, "product": st.product, "scene": st.scene, "scene_name": st.scene_name(), "strips": strips})
     }
 }

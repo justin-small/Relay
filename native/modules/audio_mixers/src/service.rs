@@ -23,7 +23,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::drivers::{self, Cfg, Driver, Tuning, NOT_CONNECTED, NO_NAMES, NO_SENDS, NO_SUCH_STRIP};
+use crate::ah::{PREAMP_MAX_DB, PREAMP_MIN_DB};
+use crate::drivers::{self, Cfg, Driver, Preamp, Tuning, NOT_CONNECTED, NO_ASSIGN, NO_NAMES, NO_PREAMPS, NO_SENDS, NO_SUCH_STRIP};
 use crate::mirror::Mirror;
 use crate::models::{clamp_db, clean_name, db_text, default_name, has_strip, model, parse_strip, wall, KINDS, COLOURS, OFF_DB, TESTED};
 use crate::settings::clean_settings;
@@ -286,11 +287,11 @@ impl Service {
             if !d.driver.connected() {
                 continue;
             }
-            let items: Vec<Value> = d
-                .mirror
-                .read()
+            let state = d.mirror.read();
+            let items: Vec<Value> = state
                 .strips
                 .iter()
+                .filter(|s| !state.absent(d.mirror.model, s))
                 .filter_map(|s| {
                     let (kind, n) = parse_strip(&s.key)?;
                     matches!(kind, "in" | "mix").then(|| {
@@ -299,6 +300,7 @@ impl Service {
                     })
                 })
                 .collect();
+            drop(state);
             let mut group = json!({"key": format!("mixer:{}", d.id()), "name": d.cfg.name, "kind": "mixer", "model": d.mirror.model.label,
                                    "within": format!("{}:", d.id()), "items": items});
             // Two desks at one address are two boxes, not one: only a desk alone at its address is the box there.
@@ -450,8 +452,69 @@ impl Service {
             }
             return said;
         }
+        // A preamp belongs to a socket, not a strip: `value` is `{socket: "local" | "slink", n, gain | pad | phantom}`.
+        if action == "preamp" {
+            if !d.driver.can_assign() {
+                return NO_PREAMPS.to_owned();
+            }
+            let (first, last) = match value["socket"].as_str() {
+                Some("local") => (0, 12),
+                Some("slink") => (64, 64),
+                _ => return "No such socket on this desk.".to_owned(),
+            };
+            let Some(n) = value["n"].as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=last).contains(n)) else { return "No such socket on this desk.".to_owned() };
+            let set = match (value["gain"].as_f64(), value["pad"].as_bool(), value["phantom"].as_bool()) {
+                (Some(db), None, None) if (PREAMP_MIN_DB..=PREAMP_MAX_DB).contains(&db) => Preamp::Gain(db),
+                (None, Some(on), None) => Preamp::Pad(on),
+                (None, None, Some(on)) => Preamp::Phantom(on),
+                _ => return "Give one of: a gain from 5 to 60 dB, the pad, or 48V.".to_owned(),
+            };
+            return d.driver.preamp(first + n - 1, set);
+        }
         let Some(strip) = strip.filter(|s| d.mirror.read().strip(s).is_some()) else { return NO_SUCH_STRIP.to_owned() };
+        let kind = parse_strip(strip).map_or("", |(k, _)| k);
+        if kind == "mgrp" && action != "mute" {
+            return "A mute group only mutes.".to_owned();
+        }
         match action {
+            // Put a strip on the main mix, or in a DCA or mute group: `value` is `{to, on}`, `to` being `main1`, `dca<n>` or `mgrp<n>`.
+            "assign" => {
+                if !d.driver.can_assign() {
+                    return NO_ASSIGN.to_owned();
+                }
+                let Some(to) = value["to"].as_str().filter(|t| has_strip(d.mirror.model, t)).and_then(parse_strip) else { return NO_SUCH_STRIP.to_owned() };
+                let Some(on) = value["on"].as_bool() else { return "Say whether to assign or take out.".to_owned() };
+                let fits = match to {
+                    ("main", 1) => matches!(kind, "in" | "grp" | "sgrp" | "fxr"),
+                    ("dca" | "mgrp", _) => kind != "dca",
+                    _ => false,
+                };
+                if fits { d.driver.assign(strip, to, on) } else { "That strip cannot be assigned there.".to_owned() }
+            }
+            // A send by the destination's key, for the stereo mixes, FX sends and matrices: `value` is `{to, on, db}`.
+            "send" if value["to"].is_string() => {
+                if !d.driver.can_assign() {
+                    return NO_SENDS.to_owned();
+                }
+                if !matches!(kind, "in" | "grp" | "sgrp" | "fxr") {
+                    return "Only an input, group or FX return sends.".to_owned();
+                }
+                let dest = value["to"].as_str().filter(|t| has_strip(d.mirror.model, t)).unwrap_or("");
+                let Some((to, _)) = parse_strip(dest).filter(|(k, _)| matches!(*k, "mix" | "smix" | "fxs" | "sfxs" | "mtx" | "smtx")) else { return "No such mix on this desk.".to_owned() };
+                // The desk takes a group's send only into a matrix.
+                if matches!(kind, "grp" | "sgrp") && !matches!(to, "mtx" | "smtx") {
+                    return "A group sends only to a matrix.".to_owned();
+                }
+                let Some(on) = value["on"].as_bool() else { return "Say whether the send is on.".to_owned() };
+                let db = match value["db"].as_f64() {
+                    None => 0.0,
+                    Some(db) => match clamp_db(db) {
+                        Some(db) => db,
+                        None => return "Give a level in dB.".to_owned(),
+                    },
+                };
+                d.driver.send_to(strip, dest, on.then_some(db))
+            }
             // An input's send to a mix: `value` is `{mix, on, db}`.
             "send" => {
                 if !d.driver.can_send() {
@@ -717,7 +780,7 @@ impl Service {
             }
             let mut o = json!({
                 "id": d.id(), "name": d.cfg.name, "model": m.id, "label": m.label, "host": d.cfg.host, "connected": d.driver.connected(), "error": d.driver.error(),
-                "tested": TESTED.contains(&m.id), "can_name": d.driver.can_name(), "can_send": d.driver.can_send(), "name_len": m.name_len, "scenes": m.scenes,
+                "tested": TESTED.contains(&m.id), "can_name": d.driver.can_name(), "can_send": d.driver.can_send(), "can_assign": d.driver.can_assign(), "name_len": m.name_len, "scenes": m.scenes,
                 "colours": m.colours, "meters": m.meters, "ahnet": d.driver.ahnet_state(), "gear_id": null,
                 "baseline_at": self.baseline(d.id()).map_or(json!(0), |b| b["saved_at"].clone()), "differences": self.differences(&d),
             });
@@ -757,7 +820,8 @@ impl Service {
         }
         let kinds = if kinds.is_empty() { &KINDS[..] } else { kinds };
         let mut out = Vec::new();
-        for s in &d.mirror.read().strips {
+        let state = d.mirror.read();
+        for s in state.strips.iter().filter(|s| !state.absent(d.mirror.model, s)) {
             if parse_strip(&s.key).is_some_and(|(k, _)| kinds.contains(&k)) {
                 let mute = match s.muted {
                     None => "?",

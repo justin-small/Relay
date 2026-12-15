@@ -121,9 +121,11 @@ impl Wire {
 }
 
 // -- Allen & Heath over MIDI ------------------------------------------------------------------------------------------------------
-/// An Avantis: answers name requests, records what Relay sends and takes names.
+/// An Avantis: answers name requests, records what Relay sends and takes names. Its two named inputs answer on base channel 1 (the tests' desks) and on
+/// the factory's 12 (a desk added by hand against the mock server).
 pub async fn avantis() -> Wire {
-    let names: Arc<Mutex<HashMap<(u8, u8), Vec<u8>>>> = Arc::new(Mutex::new(HashMap::from([((0, 0), b"Pastor".to_vec()), ((0, 1), b"Keys".to_vec())])));
+    let both = [0, 11].into_iter().flat_map(|ch| [((ch, 0), b"Pastor".to_vec()), ((ch, 1), b"Keys".to_vec())]);
+    let names: Arc<Mutex<HashMap<(u8, u8), Vec<u8>>>> = Arc::new(Mutex::new(both.collect()));
     Wire::start(move || {
         let (names, mut buf) = (Arc::clone(&names), Vec::<u8>::new());
         Box::new(move |data: &[u8]| {

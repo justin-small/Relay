@@ -25,7 +25,7 @@ use crate::web::{bad, bytes, object};
 use crate::KEY;
 
 pub const WAIT: Duration = Duration::from_secs(10);
-const ACTIONS: [&str; 6] = ["mute", "level", "name", "colour", "scene", "send"];
+const ACTIONS: [&str; 8] = ["mute", "level", "name", "colour", "scene", "send", "assign", "preamp"];
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -165,7 +165,8 @@ async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Reque
     let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
     let strip_key = payload["strip"].as_str();
     // A send takes its mix, state and level beside the strip rather than inside `value`.
-    let value = if action == "send" { json!({"mix": payload["mix"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() };
+    // `to` names a send's destination by its key; without it the send goes to aux mix number `mix`.
+    let value = if action == "send" { json!({"mix": payload["mix"], "to": payload["to"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() };
     let said = c.service.control(&did, action, strip_key, &value);
     if !said.is_empty() {
         return bad(&said, 409);
@@ -177,7 +178,15 @@ async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Reque
         "level" => format!("set {name} to {} dB", shown(value)),
         "name" => format!("named {} {}", strip_key.unwrap_or("None"), shown(value)),
         "colour" => format!("coloured {name} {}", shown(value)),
-        "send" => format!("turned {name}'s send to mix {} {}", shown(&value["mix"]), if truthy(&value["on"]) { "on" } else { "off" }),
+        "send" => {
+            let dest = if value["to"].is_string() { shown(&value["to"]) } else { format!("mix {}", shown(&value["mix"])) };
+            format!("turned {name}'s send to {dest} {}", if truthy(&value["on"]) { "on" } else { "off" })
+        }
+        "preamp" => {
+            let set = ["gain", "pad", "phantom"].iter().find(|k| !value[**k].is_null()).map_or_default(|k| format!("{} {}", if *k == "phantom" { "48V" } else { k }, value[*k]));
+            format!("set the preamp on {} socket {}: {set}", shown(&value["socket"]), value["n"])
+        }
+        "assign" => format!("{} {name} {}", if truthy(&value["on"]) { "assigned" } else { "unassigned" }, shown(&value["to"])),
         _ => format!("recalled scene {}", shown(value)),
     };
     c.host.note(&parts, &format!("audio_mixers.{action}"), &format!("{}: {what}", d.cfg.name), "", None).await;

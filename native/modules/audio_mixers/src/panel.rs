@@ -38,7 +38,9 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 fn inputs(d: &Desk) -> Vec<(u32, crate::mirror::Strip)> {
-    d.mirror.read().strips.iter().filter_map(|s| parse_strip(&s.key).filter(|(kind, _)| *kind == "in").map(|(_, n)| (n, s.clone()))).collect()
+    // Past 64, only inputs the desk has named: an Avantis on 1.x firmware stops there.
+    let has = |n: u32, s: &crate::mirror::Strip| n <= 64 || d.mirror.model.id != "avantis" || s.name.is_some();
+    d.mirror.read().strips.iter().filter_map(|s| parse_strip(&s.key).filter(|(kind, n)| *kind == "in" && has(*n, s)).map(|(_, n)| (n, s.clone()))).collect()
 }
 
 /// What the panels' menu offers, and what the Status view lists: `{"desks": [{ref, name, pages}], "status": {scene, mics}}`.

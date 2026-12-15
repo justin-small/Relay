@@ -7,11 +7,13 @@
 //!
 //! * `<Group> Name Colour Manager`: `[version][k x 9-byte name][k colour bytes]`, names Latin-1, NUL terminated (bytes after the NUL are leftovers,
 //!   ignored). An unnamed strip holds its own number as text.
-//! * `Channel Mapper`: records `[type][u16be index]` after a version byte. Avantis (Bridge-2 to Bridge-4): 1830 records, 0-95 the input sources, then
-//!   outputs at fixed record numbers (below). dLive: 128 inputs of `[active][A][B][C][D]`.
+//! * `Channel Mapper`: records `[type][u16be index]` after a version byte. Avantis: 0-95 the input sources, then outputs at fixed record
+//!   numbers (below). Bridge-2 to Bridge-4 have 1830 records. Bridge-5 (firmware 2.x) has 1590: 16 new records sit just before I/O Port 1, so the I/O Port
+//!   and ME outputs start 16 later, and the unused tail is shorter. dLive: 128 inputs of `[active][A][B][C][D]`.
 //!
 //! Layouts come from the published reverse-engineering notes (github.com/michaelkeithlewis/show-file-skills) and were checked against five real Avantis
-//! exports (Bridge-2, Bridge-3 and Bridge-4): the input patch matches the one the desk shows. The dLive layout has not been checked against a real export
+//! exports (Bridge-2, Bridge-3 and Bridge-4): the input patch matches the one the desk shows. Bridge-5 was worked out from the factory shows that come with
+//! Director V2.03, then checked by saving a Bridge-4 show again from that Director: every input and output, I/O Port 1's included, read the same. The dLive layout has not been checked against a real export
 //! here, so its rows say `verified: false`. A file this module does not know (another version, another record count, another desk) is refused with a
 //! sentence, never guessed at, and reading never writes anything. Nothing is ever extracted to disk, so a hostile path in the archive goes nowhere.
 
@@ -31,7 +33,8 @@ pub const MAX_DAT: usize = 8 * 1024 * 1024;
 pub const MODELS: [&str; 2] = ["avantis", "dlive"];
 pub const SCENE_NAME: &str = "StageBoxScene65535";
 pub const AVANTIS_RECORDS: usize = 1830;
-pub const AVANTIS_VERSIONS: [&str; 3] = ["Bridge-2", "Bridge-3", "Bridge-4"];
+pub const AVANTIS_RECORDS_BRIDGE_5: usize = 1590;
+pub const AVANTIS_VERSIONS: [&str; 4] = ["Bridge-2", "Bridge-3", "Bridge-4", "Bridge-5"];
 pub const DLIVE_VERSIONS: [&str; 2] = ["13", "14"];
 pub const DLIVE_INPUTS: usize = 128;
 pub const DLIVE_MAPPER_LEN: usize = 0x288C;
@@ -348,15 +351,20 @@ fn bus_label(t: u8, i: i64, tables: &[(&str, Vec<String>)]) -> String {
     }
 }
 
+/// The record of I/O Port 1's first socket before Bridge-5; it and every output after it move together.
+const AVANTIS_PORT_1: usize = 1242;
+
 /// Output destinations: (kind, record of socket 1, sockets, name). Record N of the first = base + N, so Local out 1 is 1061.
-const AVANTIS_OUTPUTS: [(&str, usize, usize, &str); 5] = [("local", 1061, 16, "Local out"), ("slink", 1077, 128, "SLink out"), ("io_port", 1242, 128, "I/O Port 1 out"), ("io_port", 1370, 128, "I/O Port 2 out"), ("me", 1498, 40, "ME out")];
+const AVANTIS_OUTPUTS: [(&str, usize, usize, &str); 5] = [("local", 1061, 16, "Local out"), ("slink", 1077, 128, "SLink out"), ("io_port", AVANTIS_PORT_1, 128, "I/O Port 1 out"), ("io_port", 1370, 128, "I/O Port 2 out"), ("me", 1498, 40, "ME out")];
 
 fn avantis(dat: &[u8], version: &str) -> Res<Value> {
     let Some(p) = section(dat, "Channel Mapper") else { return err("This scene has no Channel Mapper section, so there is no patch to read.") };
-    if p.len() != 1 + 3 * AVANTIS_RECORDS {
-        return err(format!("This Avantis show ({version}) stores {} patch records, not the {AVANTIS_RECORDS} Relay knows. It is probably from newer firmware: nothing was read.", (p.len().max(1) - 1) / 3));
+    // How many records this format has, and how much later than before its I/O Port and ME outputs start.
+    let (records, moved) = if version == "Bridge-5" { (AVANTIS_RECORDS_BRIDGE_5, 16) } else { (AVANTIS_RECORDS, 0) };
+    if p.len() != 1 + 3 * records {
+        return err(format!("This Avantis show ({version}) stores {} patch records, not the {records} Relay knows. It is probably from newer firmware: nothing was read.", (p.len().max(1) - 1) / 3));
     }
-    let rec: Vec<(u8, i64)> = (0..AVANTIS_RECORDS).map(|k| (p[1 + 3 * k], (i64::from(p[2 + 3 * k]) << 8) | i64::from(p[3 + 3 * k]))).collect();
+    let rec: Vec<(u8, i64)> = (0..records).map(|k| (p[1 + 3 * k], (i64::from(p[2 + 3 * k]) << 8) | i64::from(p[3 + 3 * k]))).collect();
     let tables: Vec<(&str, Vec<String>)> = NAME_LABELS.iter().map(|(g, _)| (*g, names(dat, g))).collect();
     let in_names = &tables[0].1;
     let mut inputs = Vec::new();
@@ -372,6 +380,7 @@ fn avantis(dat: &[u8], version: &str) -> Res<Value> {
     let mut outputs = Vec::new();
     for (kind, first, count, label) in AVANTIS_OUTPUTS {
         let port = if label.contains("Port 1") { Some(1) } else if label.contains("Port 2") { Some(2) } else { None };
+        let first = if first >= AVANTIS_PORT_1 { first + moved } else { first };
         for s in 1..=count {
             let (t, i) = rec[first + s - 1];
             if t == NONE_AVANTIS {
@@ -481,7 +490,7 @@ pub fn read(data: &[u8]) -> Res<Value> {
     if version.is_empty() {
         return err("A scene file alone does not say which desk it is from. Upload the whole show (the .tar.gz with Show/Version.dat in it).");
     }
-    err(format!("Show format '{}' is not one Relay reads (Avantis Bridge-2 to Bridge-4, dLive 13 and 14). Nothing was read.", version.chars().take(20).collect::<String>()))
+    err(format!("Show format '{}' is not one Relay reads (Avantis Bridge-2 to Bridge-5, dLive 13 and 14). Nothing was read.", version.chars().take(20).collect::<String>()))
 }
 
 /// Read an archive's wanted files with another cap (the test of the decompression limit).

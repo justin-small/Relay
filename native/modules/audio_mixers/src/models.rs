@@ -7,7 +7,9 @@
 //!
 //! Built from the published protocols, not on real hardware: every model is untested until someone runs it against the desk ([`TESTED`]).
 
-pub const KINDS: [&str; 4] = ["in", "mix", "main", "dca"];
+/// The first four are what every desk has. The rest are the Avantis's other strips: mono and stereo groups (`grp`, `sgrp`), stereo aux mixes (`smix`;
+/// `mix` are the mono ones), mono and stereo matrices, mono and stereo FX sends, FX returns (`fxr`) and mute groups (`mgrp`).
+pub const KINDS: [&str; 13] = ["in", "mix", "main", "dca", "grp", "sgrp", "smix", "mtx", "smtx", "fxs", "sfxs", "fxr", "mgrp"];
 /// A fader at the bottom (-inf on the desk).
 pub const OFF_DB: f64 = -90.0;
 pub const MAX_DB: f64 = 10.0;
@@ -22,8 +24,8 @@ pub struct Model {
     /// `"ah"` (Avantis, dLive, GLD, Qu), `"sq"`, `"x32"`, `"wing"`, `"yamaha"`.
     pub family: &'static str,
     pub port: u16,
-    /// in, mix, main, dca.
-    pub counts: [u32; 4],
+    /// One count for each of [`KINDS`].
+    pub counts: [u32; KINDS.len()],
     pub scenes: u32,
     /// 0: the desk takes no names over its protocol.
     pub name_len: usize,
@@ -40,7 +42,8 @@ impl Model {
 
 #[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]
 const fn m(id: &'static str, label: &'static str, family: &'static str, port: u16, counts: [u32; 4], scenes: u32, name_len: usize, note: &'static str) -> Model {
-    Model { id, label, family, port, counts, scenes, name_len, colours: true, meters: false, note }
+    let [inputs, mixes, mains, dcas] = counts;
+    Model { id, label, family, port, counts: [inputs, mixes, mains, dcas, 0, 0, 0, 0, 0, 0, 0, 0, 0], scenes, name_len, colours: true, meters: false, note }
 }
 
 const fn sq(id: &'static str, label: &'static str, note: &'static str) -> Model {
@@ -52,7 +55,11 @@ const fn osc(id: &'static str, label: &'static str, note: &'static str) -> Model
 }
 
 pub const MODELS: [Model; 22] = [
-    m("avantis", "Allen & Heath Avantis", "ah", 51325, [64, 24, 1, 16], 500, 8, "MIDI over TCP. Turn on the console's MIDI and set its base channel (Utility > Control > MIDI)."),
+    // Every strip the Avantis protocol can address (96 inputs from firmware 2.0); a desk answers only for the ones its show has.
+    Model {
+        counts: [96, 40, 3, 16, 40, 20, 20, 40, 20, 12, 12, 12, 8],
+        ..m("avantis", "Allen & Heath Avantis", "ah", 51325, [0; 4], 500, 8, "MIDI over TCP. Turn on the console's MIDI and set its base channel (Utility > Control > MIDI).")
+    },
     m("dlive", "Allen & Heath dLive", "ah", 51325, [128, 24, 1, 24], 500, 8, "MIDI over TCP to the MixRack (51325). Set the base MIDI channel to match the MixRack."),
     m("gld", "Allen & Heath GLD", "ah", 51325, [48, 20, 0, 16], 500, 8, "MIDI over TCP. Set the MIDI channel to match Setup > Control > MIDI."),
     m("qu16", "Allen & Heath Qu-16", "ah", 51325, [16, 7, 1, 4], 100, 6, "MIDI over TCP. Set the MIDI channel to match Setup > Control > MIDI."),
@@ -117,7 +124,16 @@ pub fn kind_name(kind: &str) -> &'static str {
         "in" => "Input",
         "mix" => "Mix",
         "main" => "Main",
-        _ => "DCA",
+        "dca" => "DCA",
+        "grp" => "Group",
+        "sgrp" => "Stereo group",
+        "smix" => "Stereo mix",
+        "mtx" => "Matrix",
+        "smtx" => "Stereo matrix",
+        "fxs" => "FX send",
+        "sfxs" => "Stereo FX send",
+        "fxr" => "FX return",
+        _ => "Mute group",
     }
 }
 
