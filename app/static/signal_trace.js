@@ -6,7 +6,7 @@
   const el = relayUI.el;
   const send = relayUI.client({ cache: 'no-store' });
   const showError = relayUI.note('nmTraceErr');
-  const STATE = { differs: ['disagrees', 'err'], unknown: ['not confirmed', 'warn'] };
+  const STATE = { differs: ['disagrees', 'err'], unknown: ['not confirmed', 'warn'], muted: ['muted', 'warn'], offline: ['offline', 'err'], broken: ['broken', 'err'] };
 
   function title(node) { return node.name + (node.device ? ' (' + node.device + ')' : ''); }
 

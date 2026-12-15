@@ -214,6 +214,7 @@ async fn switched_on_it_offers_what_core_asks_for_and_switched_off_it_leaves_not
     r.module.start(host.clone(), json!({})).await.unwrap();
     assert!(r.service().running());
     assert!(host.using::<GearFeed>(GEAR_DANTE).is_some() && host.using::<DeviceList>(DANTE_ROUTING).is_some(), "on: the gear and the devices are offered");
+    assert!(host.using::<relay_core::caps::TraceSource>("trace.dante").is_some(), "and the signal path's hops");
     let steps = host.using::<NoSoundSteps>(NOSOUND_DANTE).expect("the walk's Dante steps");
     assert_eq!(steps.order, 10, "the Dante steps are nearest Relay");
     assert!((steps.steps)(&json!({"device": "Built-in Mic"})).is_empty(), "nothing is added for an input that is not Dante");
@@ -229,6 +230,7 @@ async fn switched_on_it_offers_what_core_asks_for_and_switched_off_it_leaves_not
     r.module.stop().await;
     assert!(begun.elapsed() < std::time::Duration::from_secs(2), "stopping joins nothing: it ends tasks");
     assert!(!r.service().running() && host.using::<GearFeed>(GEAR_DANTE).is_none(), "off again: nothing left offered");
+    assert!(host.using::<relay_core::caps::TraceSource>("trace.dante").is_none(), "nor its hops");
     assert!(r.service().heartbeats.levels(&ips, Instant::now()).is_none(), "and what was heard is forgotten");
 }
 

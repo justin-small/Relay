@@ -67,13 +67,13 @@ impl Ctx {
         self.host.using::<InterfacesCap>(INTERFACES).map_or_default(|f| (f.0)().into_iter().flat_map(|p| p.addresses).collect())
     }
 
-    /// What the signal path asks for (`trace.signalmap`). Without the database there is no patch list, and Dante's hops stand.
+    /// What the signal path asks for (`trace.signalmap`). Without the database there is no patch list, so no hops.
     pub async fn hops(&self) -> Vec<Value> {
         let rows = self.saved().await.ok().flatten().map_or_default(|s| patch::parse(&s.2).0);
         let devices = self.live();
         let local = self.local();
         let joined = patch::join(&rows, devices.as_deref(), &BTreeMap::new(), &local);
-        patch::hops(joined["rows"].as_array().map_or(&[], Vec::as_slice), devices.as_deref().unwrap_or(&[]), &local)
+        patch::hops(joined["rows"].as_array().map_or(&[], Vec::as_slice), devices.as_deref().unwrap_or(&[]))
     }
 
     async fn state(&self) -> Response {

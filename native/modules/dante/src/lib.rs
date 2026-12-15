@@ -27,13 +27,14 @@ pub mod monitor;
 pub mod routes;
 pub mod routing;
 pub mod service;
+pub mod trace;
 pub mod walk;
 pub mod web;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{DeviceList, GearFeed, InputLabels, NetCovers, NoSoundSteps, Preflight, DANTE_ROUTING, GEAR_DANTE, INPUT_LABELS, NETWATCH_COVERS_PREFIX, NOSOUND_DANTE, PREFLIGHT_PREFIX};
+use relay_core::caps::{DeviceList, GearFeed, InputLabels, NetCovers, NoSoundSteps, Preflight, DANTE_ROUTING, GEAR_DANTE, INPUT_LABELS, NETWATCH_COVERS_PREFIX, NOSOUND_DANTE, PREFLIGHT_PREFIX, TraceSource, TRACE_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
@@ -277,6 +278,12 @@ impl Dante {
         host.provide(MANIFEST.id, INPUT_LABELS, Arc::new(InputLabels(Box::new(move |inputs: &[Value]| inputs::labels(inputs, &labels.devices_copy(), &labels.local_addresses())))));
         let list = Arc::clone(s);
         host.provide(MANIFEST.id, DANTE_ROUTING, Arc::new(DeviceList(Box::new(move || list.devices_copy()))));
+        let path = Arc::clone(s);
+        let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
+            let hops = trace::hops(&path.devices_copy(), &path.local_addresses());
+            Box::pin(async move { hops })
+        });
+        host.provide(MANIFEST.id, &format!("{TRACE_PREFIX}{KEY}"), Arc::new(TraceSource { permission: "dante.view", hops }));
         let walk = Arc::clone(s);
         host.provide(MANIFEST.id, NOSOUND_DANTE, Arc::new(NoSoundSteps { order: 10, steps: Box::new(move |audio: &Value| walk::steps(audio, &walk.devices_copy(), &walk.local_addresses())) }));
         // The monitor's stage alert already covers Dante devices, and the presets join the pre-service check.

@@ -14,12 +14,13 @@ pub mod routes;
 pub mod service;
 pub mod settings;
 pub mod shure;
+pub mod trace;
 pub mod web;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::DIRECTORY_CHANGED;
+use relay_core::caps::{DeviceList, GearFeed, TraceSource, DANTE_ROUTING, DIRECTORY_CHANGED, TRACE_PREFIX};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -33,7 +34,7 @@ pub const MANIFEST: Manifest = Manifest {
     summary: "Shows battery, signal, audio and mute for Shure wireless receivers, and lists manual mics and in-ear packs, each tied to a Planning Center position. Unproven on real receivers.",
     settings_key: KEY,
     guide: "",
-    uses: &["planning_center"],
+    uses: &["planning_center", "dante"],
     route_prefixes: &["/api/admin/wireless-mics"],
     renamed_from: "",
     section: "Sound",
@@ -122,6 +123,15 @@ impl Module for WirelessMics {
             let service = Arc::clone(&c.service);
             host.listen(MANIFEST.id, DIRECTORY_CHANGED, Arc::new(move |_: &str| service.refresh_saved()));
             c.service.start().await;
+            let service = Arc::clone(&c.service);
+            host.provide(MANIFEST.id, &format!("gear.{}", MANIFEST.id), Arc::new(GearFeed(Box::new(move || Some(trace::connectors(&service.settings()))))));
+            let (service, lookup) = (Arc::clone(&c.service), host.clone());
+            let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
+                let dante = lookup.using::<DeviceList>(DANTE_ROUTING).map_or_default(|d| (d.0)());
+                let hops = trace::hops(&service.settings(), &service.cards(), &dante);
+                Box::pin(async move { hops })
+            });
+            host.provide(MANIFEST.id, &format!("{TRACE_PREFIX}{}", MANIFEST.id), Arc::new(TraceSource { permission: "wireless_mics.view", hops }));
             Ok(())
         })
     }

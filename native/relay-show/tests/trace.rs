@@ -71,6 +71,23 @@ fn a_hop_said_twice_is_one_and_the_points_are_listed_by_device_then_name() {
 }
 
 #[test]
+fn a_fault_replaces_a_plain_ok_between_the_same_two_points() {
+    for faults_last in [true, false] {
+        let mut g = graph(&[("a", Side::Unknown, false), ("b", Side::Unknown, false)], &[]);
+        let edge = |by: &str, state: &str| Edge { from: "a".to_owned(), to: "b".to_owned(), by: by.to_owned(), state: state.to_owned(), ..Edge::default() };
+        let mut said = [edge("route", "ok"), edge("desk", "muted")];
+        if !faults_last {
+            said.reverse();
+        }
+        for e in said {
+            g.edge(e);
+        }
+        let down = g.walk("a", false).unwrap();
+        assert_eq!((ids(&down), down["links"][0]["state"].as_str()), (vec!["b"], Some("muted")));
+    }
+}
+
+#[test]
 fn a_hop_to_itself_or_to_nowhere_is_dropped_and_a_wide_matrix_is_cut_off() {
     let g = graph(&[("a", Side::Unknown, false)], &[("a", "a", false), ("a", "gone", false)]);
     assert_eq!(g.walk("a", false).unwrap()["links"], json!([]));

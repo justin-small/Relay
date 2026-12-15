@@ -16,6 +16,7 @@ pub mod watch;
 pub mod font;
 pub mod render;
 pub mod testpatterns;
+pub mod trace;
 pub mod discovery;
 pub mod analysis;
 pub mod bus;
@@ -168,6 +169,22 @@ impl Module for Ndi {
                 let s = gear.upgrade()?;
                 Some(serde_json::json!({"channels": [{"items": s.gear_list()}]}))
             }))));
+            let path = Arc::downgrade(&service);
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::TRACE_PREFIX, MANIFEST.id), Arc::new(relay_core::caps::TraceSource {
+                permission: "ndi.view",
+                hops: Box::new(move || {
+                    let service = path.upgrade();
+                    Box::pin(async move {
+                        let Some(s) = service else { return Vec::new() };
+                        let routes = match s.router() {
+                            Some(r) => r.snapshot().await["routes"].as_array().cloned().unwrap_or_default(),
+                            None => Vec::new(),
+                        };
+                        let multiviews = s.settings()["multiviews"].as_array().cloned().unwrap_or_default();
+                        trace::hops(&s.sources(), &routes, &multiviews)
+                    })
+                }),
+            }));
             let (defs, data) = (Arc::downgrade(&service), Arc::downgrade(&service));
             host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::BOARD_WIDGETS, MANIFEST.id), Arc::new(relay_core::caps::BoardWidgets {
                 definitions: Box::new(move || defs.upgrade().map_or_default(|s| widgets::definitions(&s.sources()))),

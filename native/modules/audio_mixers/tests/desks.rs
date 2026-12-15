@@ -367,7 +367,9 @@ async fn switching_off_leaves_nothing_running() {
     assert!(f.r.host.using::<GearFeed>(GEAR_AUDIO_MIXERS).is_some());
     assert!(f.r.host.using::<PatchList>(&format!("{PATCH_PREFIX}audio_mixers")).is_some());
     use relay_core::Module;
+    assert!(f.r.host.using::<relay_core::caps::TraceSource>("trace.audio_mixers").is_some(), "the signal path's hops");
     f.r.module.stop().await;
+    assert!(f.r.host.using::<relay_core::caps::TraceSource>("trace.audio_mixers").is_none(), "go when it is off");
     f.r.module.detach(&f.r.host);
     wait_for("the desk's connection closes", || f.fah.connections() == 0 && f.fya.wire.connections() == 0 && f.fsq.wire.connections() == 0).await;
     assert!(f.r.host.using::<GearFeed>(GEAR_AUDIO_MIXERS).is_none(), "its feed is withdrawn");

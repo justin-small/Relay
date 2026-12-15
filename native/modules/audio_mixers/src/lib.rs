@@ -25,6 +25,7 @@ pub mod routes;
 pub mod service;
 pub mod settings;
 pub mod showfile;
+pub mod trace;
 pub mod walk;
 pub mod web;
 pub mod yamaha;
@@ -38,7 +39,7 @@ use axum::Router;
 use relay_core::caps::{PanelDesks, PANEL_DESKS};
 use tokio::sync::Semaphore;
 use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, GearFeed, GearRename, NoSoundSteps, PatchList, BOARD_WIDGETS, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, NOSOUND_AUDIO_MIXERS, PATCH_PREFIX};
-use relay_core::caps::TagActionFn;
+use relay_core::caps::{TagActionFn, TraceSource, TRACE_PREFIX};
 use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
@@ -135,6 +136,8 @@ impl AudioMixers {
 
 /// Owns what is offered to automation rules, apart from what stays offered while the module is off.
 const AUTOMATION_OWNER: &str = "audio_mixers.automation";
+/// Who offers the signal path its hops, withdrawn when the module stops.
+const TRACE_OWNER: &str = "audio_mixers.trace";
 /// Who offers the panels their desks, withdrawn when the module stops.
 const PANEL_OWNER: &str = "audio_mixers.panel";
 /// The panels' read-only view of the desks (`/stream?stream=desk`).
@@ -245,6 +248,12 @@ impl Module for AudioMixers {
                 let desks = PanelDesks(Box::new(move || service.upgrade().map_or(Value::Null, |s| panel::offers(&s))));
                 c.host.provide(PANEL_OWNER, PANEL_DESKS, Arc::new(desks));
                 c.service.register_routes();
+                let service = Arc::downgrade(&c.service);
+                let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
+                    let hops = service.upgrade().map_or_default(|s| trace::hops(&s));
+                    Box::pin(async move { hops })
+                });
+                c.host.provide(TRACE_OWNER, &format!("{TRACE_PREFIX}{}", MANIFEST.id), Arc::new(TraceSource { permission: "audio_mixers.view", hops }));
                 offer_automation(&c.host, &c.service);
                 c.service.start().await;
             }
@@ -257,6 +266,7 @@ impl Module for AudioMixers {
             if let Some(c) = self.ctx.get() {
                 c.host.withdraw_all(AUTOMATION_OWNER);
                 c.host.withdraw_all(PANEL_OWNER);
+                c.host.withdraw_all(TRACE_OWNER);
                 c.service.withdraw_routes();
                 c.service.stop().await;
             }

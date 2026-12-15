@@ -412,7 +412,11 @@ async fn positions_cards_and_the_admin_routes() {
     assert_eq!(card(&v, "a1:1")["level"], "bad");
     let notes = r.board.notes.lock().unwrap().clone();
     assert_eq!(notes, [("wireless_mics.settings".to_owned(), "Changed the wireless mics".to_owned(), "1 receivers, 1 manual".to_owned())], "each change is in the audit trail, a refusal is not");
+    let trace = r.host.using::<relay_core::caps::TraceSource>("trace.wireless_mics").expect("the signal path's hops");
+    assert_eq!((trace.hops)().await[0]["state"], "offline", "an unreached receiver passes nothing");
+    assert!(r.host.using::<relay_core::caps::GearFeed>("gear.wireless_mics").is_some(), "its outputs as connectors");
     r.module.stop().await;
+    assert!(r.host.using::<relay_core::caps::TraceSource>("trace.wireless_mics").is_none(), "off: its hops are gone");
     r.host.announce(DIRECTORY_CHANGED, "pco");
     *r.church.0.lock().unwrap() = vec![DirItem { reference: "position:pco:7/9".into(), name: "Elsewhere".into(), parent: String::new(), team: String::new(), missing: false }];
     r.host.announce(DIRECTORY_CHANGED, "pco");
