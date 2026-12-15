@@ -538,8 +538,14 @@ The Network page traces a signal from any connector or channel, upstream and dow
 step core cannot see provides `trace.<module id>` (`relay_core::caps::TraceSource`) in `start` and withdraws it in `stop`,
 so turning it off removes only its hops. A hop runs the way the signal goes and says where the knowledge came from and
 whether anything disagrees; its ends name a core channel (`end`), a core connector (`port`) or a point of the module's own
-(`id`, `name`, `device`). Blackmagic joins each connector to the signal on it; the Signal map adds the patch list and
-Dante's subscriptions. Do not guess a step: where nothing is known, the page says so.
+(`id`, `name`, `device`). Its `state` is `ok`, `differs`, `unknown`, or a fault (`muted`, `offline`, `broken`), which
+replaces a plain `ok` between the same two points. Do not guess a step: where nothing is known, the page says so.
+
+Who says what (#931): Blackmagic, each connector to the signal on it; the Signal map, the patch list; Dante, its
+subscriptions and this computer's receivers; Audio Mixers, each input's sends into the mixes (a desk's main bus is not
+read); Wireless mics, each channel to its receiver's output (a connector a cable can be recorded from) and, at the same
+address, its Dante channel; NDI, multiviews, router faults and routed outputs; OBS, each audio input into the scene on
+air (capture inputs are connectors) and that scene to the stream and recording.
 
 ## Phones and computers
 

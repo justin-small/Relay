@@ -170,9 +170,11 @@ impl Ctx {
         let mut known: HashMap<String, i64> = HashMap::new();
         for group in got["ports"].as_array().into_iter().flatten() {
             let Some(key) = group["key"].as_str() else { continue };
-            let gid = match self.n.gear.by_key(key).await? {
-                Some(g) => g.id,
-                None => self.n.gear.adopt(&[key.to_owned()], "", "", "", true).await?.id,
+            let gid = if let Some(g) = self.n.gear.by_key(key).await? {
+                g.id
+            } else {
+                let text = |k: &str| group[k].as_str().unwrap_or("");
+                self.n.gear.adopt(&[key.to_owned()], text("name"), text("kind"), text("model"), true).await?.id
             };
             known.insert(key.to_owned(), gid);
             let items: Vec<gear::Reported> = group["items"].as_array().into_iter().flatten().filter_map(gear::Reported::from_json).collect();

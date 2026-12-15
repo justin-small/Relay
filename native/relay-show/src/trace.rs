@@ -31,6 +31,9 @@ pub struct Node {
     pub connector: bool,
 }
 
+/// The states that say a hop passes no signal now.
+pub const FAULTS: [&str; 3] = ["muted", "offline", "broken"];
+
 /// One hop, from where the signal is to where it goes.
 #[derive(Clone, Debug, Default)]
 pub struct Edge {
@@ -38,7 +41,7 @@ pub struct Edge {
     pub to: String,
     /// Where the knowledge came from ("operator", "reported by gear", "patch list").
     pub by: String,
-    /// `"ok"`, `"differs"` (two things Relay knows disagree) or `"unknown"` (asked for, and nothing can confirm it).
+    /// `"ok"`, `"differs"` (two things Relay knows disagree), `"unknown"` (asked for, and nothing can confirm it) or one of [`FAULTS`].
     pub state: String,
     pub why: String,
     /// A cable whose direction nothing says: it is followed both ways.
@@ -67,9 +70,18 @@ impl Graph {
     }
 
     /// Add a hop between two points already added. One naming an unknown point, or itself, is dropped, and so is a repeat.
+    /// A fault wins over a plain `"ok"` for the same two points: a route the gear has is no good news where its channel is muted.
     pub fn edge(&mut self, edge: Edge) {
         let known = self.nodes.contains_key(&edge.from) && self.nodes.contains_key(&edge.to);
-        if known && edge.from != edge.to && !self.edges.iter().any(|e| e.from == edge.from && e.to == edge.to && e.by == edge.by) {
+        let same = |e: &Edge| e.from == edge.from && e.to == edge.to;
+        let fault = |e: &Edge| FAULTS.contains(&e.state.as_str());
+        if !known || (edge.state == "ok" && self.edges.iter().any(|e| same(e) && fault(e))) {
+            return;
+        }
+        if fault(&edge) {
+            self.edges.retain(|e| !(same(e) && e.state == "ok"));
+        }
+        if edge.from != edge.to &&!self.edges.iter().any(|e| e.from == edge.from && e.to == edge.to && e.by == edge.by) {
             self.edges.push(edge);
         }
     }

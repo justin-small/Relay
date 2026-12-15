@@ -114,6 +114,20 @@ impl Service {
         self.machines().iter().filter(|m| m.is_connected()).map(|m| json!({"within": format!("{}:", m.id()), "items": m.channels()})).collect()
     }
 
+    /// Each answering computer's capture inputs as connectors; one that is off says nothing, so its connectors do not turn missing.
+    pub fn connector_groups(&self) -> Vec<Value> {
+        self.machines().iter().filter(|m| m.is_connected()).map(|m| crate::trace::connectors(m.id(), &m.cfg.name, &m.captures())).collect()
+    }
+
+    /// The signal path's hops of every computer (`trace.obs`).
+    pub async fn hops(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for m in self.machines() {
+            out.extend(crate::trace::hops(m.id(), &m.cfg.name, &m.path().await));
+        }
+        out
+    }
+
     /// The hook behind a slide tag's `obs=`: every connected computer that has the scene switches to it.
     pub async fn switch_scene(&self, name: &str, source: &str) -> Result<(), String> {
         if name.trim().is_empty() {

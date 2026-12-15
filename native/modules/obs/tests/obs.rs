@@ -70,7 +70,10 @@ async fn follows_obs_switches_scenes_and_judges_health() {
     let group = (feed.0)().expect("a feed")["channels"][0].clone();
     assert_eq!((group["within"].clone(), group["items"].as_array().map(Vec::len)), (json!("m1:"), Some(3)), "{group}");
     assert_eq!(m.health().0, "idle");
-    let e = r.board.streams.lock().unwrap().get("obs_m1").cloned().expect("published");
+    let trace = r.host.using::<relay_core::caps::TraceSource>("trace.obs").expect("the signal path's hops");
+    let hops = (trace.hops)().await;
+    assert!(hops.iter().any(|h| h["from"]["name"] == "Pastor mic") && hops.iter().any(|h| h["to"]["name"] == "Stream" && h["state"] == "offline"), "{hops:?}");
+    let e =r.board.streams.lock().unwrap().get("obs_m1").cloned().expect("published");
     assert_eq!((e.label.as_str(), e.on_air, e.health.as_str()), ("Stream PC", Some(false), "idle"));
 
     m.set_scene("Worship").await.unwrap();
@@ -130,6 +133,7 @@ async fn follows_obs_switches_scenes_and_judges_health() {
     assert_eq!(r.fake.lock().subscriptions & METERS, 0, "no meters without watched audio");
     r.stop().await;
     assert!(r.board.streams.lock().unwrap().is_empty(), "stopping clears the stream status");
+    assert!(r.host.using::<relay_core::caps::TraceSource>("trace.obs").is_none(), "off: its hops are gone");
 }
 
 #[tokio::test]

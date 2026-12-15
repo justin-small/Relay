@@ -142,32 +142,22 @@ fn a_show_file_patch_becomes_patch_text() {
 }
 
 #[test]
-fn the_signal_paths_hops_run_from_the_patch_to_relays_input() {
+fn the_signal_paths_hops_run_from_the_patch_to_its_dante_channel() {
     let mut devs = devices();
     devs[0]["key"] = json!("box");
-    devs[2]["key"] = json!("desk");
-    devs[2]["ips"] = json!(["10.0.0.60"]);
-    let local = BTreeSet::from(["10.0.0.60".to_owned()]);
-    let rows = patch::join(&patch_rows(), Some(&devs), &BTreeMap::new(), &local)["rows"].as_array().unwrap().clone();
-    let hops = patch::hops(&rows, &devs, &local);
+    let rows = patch::join(&patch_rows(), Some(&devs), &BTreeMap::new(), &BTreeSet::new())["rows"].as_array().unwrap().clone();
+    let hops = patch::hops(&rows, &devs);
     let from = |name: &str| hops.iter().filter(|h| h["from"]["name"] == name).collect::<Vec<_>>();
 
-    // Kick: the patch row, its Dante channel, the receiver on this computer, Relay's input.
-    let patched = from("Kick").into_iter().find(|h| h["by"] == "patch list").unwrap();
+    let patched = from("Kick")[0];
     assert_eq!((&patched["to"]["end"], &patched["state"]), (&json!(["dante", "box:tx:Kick"]), &json!("ok")));
-    let received = from("Kick").into_iter().find(|h| h["by"] == "reported by Dante").unwrap();
-    assert_eq!((&received["from"]["end"], &received["to"]["device"], &received["state"]), (&json!(["dante", "box:tx:Kick"]), &json!("Desk"), &json!("ok")));
-    assert!(hops.iter().any(|h| h["from"]["id"] == received["to"]["id"] && h["to"]["name"] == "Relay's input"), "{hops:?}");
-
-    // The broken subscription is marked on its own hop, not on the patch row's.
-    let broken: Vec<&Value> = hops.iter().filter(|h| h["state"] == "differs" && h["by"] == "reported by Dante").collect();
-    assert_eq!((broken.len(), &broken[0]["from"]["name"]), (1, &json!("Snare Top")));
+    assert!(hops.iter().all(|h| h["by"] == "patch list"), "Dante's own hops are the Dante module's: {hops:?}");
     assert_eq!(from("Nobody")[0]["to"]["name"], "Not on Dante");
     assert_eq!(from("Spare")[0]["state"], "differs", "nobody receives it");
 
     // With Dante off the patch list alone still traces, as unknown.
     let rows = join(&patch_rows(), None)["rows"].as_array().unwrap().clone();
-    let off = patch::hops(&rows, &[], &BTreeSet::new());
+    let off = patch::hops(&rows, &[]);
     assert_eq!(off.len(), 5);
     assert!(off.iter().all(|h| h["state"] == "unknown" && h["to"]["device"] == "Desk"));
 }

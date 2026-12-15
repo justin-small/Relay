@@ -48,6 +48,37 @@ pub const FLOOR_DB: f64 = -60.0;
 /// More than 1% dropped or skipped frames: warn.
 pub const DROP_WARN: f64 = 0.01;
 
+/// One audio input, for the signal path.
+pub struct PathInput {
+    pub name: String,
+    pub muted: bool,
+    pub capture: bool,
+}
+
+/// One source of the scene on air; `nests` when it is a scene or a group, whose own sources are not read.
+pub struct SceneItem {
+    pub source: String,
+    pub visible: bool,
+    pub nests: bool,
+}
+
+/// What the signal path reads of a computer (`trace.obs`). `items` is `None` when OBS did not say.
+pub struct PathState {
+    pub connected: bool,
+    pub program: String,
+    pub inputs: Vec<PathInput>,
+    pub items: Option<Vec<SceneItem>>,
+    /// The audio devices heard in every scene.
+    pub everywhere: Vec<String>,
+    pub streaming: bool,
+    pub recording: bool,
+}
+
+/// An OBS input kind that captures from a device (`coreaudio_input_capture`, `wasapi_input_capture`, `dshow_input`, …).
+fn is_capture(kind: &str) -> bool {
+    kind.contains("input_capture") || ["dshow_input", "av_capture", "v4l2_input", "decklink-input"].iter().any(|k| kind.starts_with(k))
+}
+
 /// The waits, shortened by a test so it takes milliseconds, not minutes.
 #[derive(Clone, Debug)]
 pub struct Timing {
@@ -203,6 +234,8 @@ struct State {
     service: String,
     youtube: String,
     inputs: Vec<String>,
+    /// The inputs that capture from a device, which a cable can reach.
+    captures: BTreeSet<String>,
     muted: HashMap<String, bool>,
     /// name -> (dB now, peak dB held, when the peak was held)
     levels: HashMap<String, (f64, f64, Option<Instant>)>,
@@ -239,6 +272,7 @@ impl State {
             service: String::new(),
             youtube: String::new(),
             inputs: Vec::new(),
+            captures: BTreeSet::new(),
             muted: HashMap::new(),
             levels: HashMap::new(),
             stream_state: String::new(),
@@ -501,6 +535,7 @@ impl Machine {
     async fn read_inputs(&self, conn: &Connection) -> Result<(), ObsError> {
         let d = conn.request("GetInputList", None).await?;
         let names: Vec<String> = d["inputs"].as_array().into_iter().flatten().filter_map(|i| i["inputName"].as_str().map(str::to_owned)).take(MAX_INPUTS).collect();
+        let captures = d["inputs"].as_array().into_iter().flatten().filter(|i| is_capture(i["inputKind"].as_str().unwrap_or(""))).filter_map(|i| i["inputName"].as_str().map(str::to_owned)).take(MAX_INPUTS).collect();
         let (mut audio, mut muted) = (Vec::new(), HashMap::new());
         let asked = names.into_iter().map(|n| async move {
             let got = conn.request("GetInputMute", Some(json!({"inputName": n}))).await;
@@ -515,6 +550,7 @@ impl Machine {
         }
         let mut st = lock(&self.state);
         st.inputs = audio;
+        st.captures = captures;
         st.muted = muted;
         Ok(())
     }
@@ -905,6 +941,42 @@ impl Machine {
         let d = conn.request("GetSceneItemList", Some(json!({"sceneName": scene}))).await?;
         let items = d["sceneItems"].as_array().into_iter().flatten().rev().take(MAX_ITEMS);
         Ok(items.filter_map(|i| Some(json!({"source": i["sourceName"].as_str()?, "visible": flag(&i["sceneItemEnabled"])}))).collect())
+    }
+
+    /// The names of the audio inputs a cable can reach.
+    pub fn captures(&self) -> Vec<String> {
+        let st = lock(&self.state);
+        st.inputs.iter().filter(|n| st.captures.contains(*n)).cloned().collect()
+    }
+
+    /// What the signal path needs of this computer now. The scene on air is asked for as this is read.
+    pub async fn path(&self) -> PathState {
+        let mut got = {
+            let st = lock(&self.state);
+            PathState {
+                connected: st.link == Link::Connected,
+                program: st.program.clone(),
+                inputs: st.inputs.iter().map(|n| PathInput { name: n.clone(), muted: st.muted.get(n) == Some(&true), capture: st.captures.contains(n) }).collect(),
+                items: None,
+                everywhere: Vec::new(),
+                streaming: flag(&st.stream["outputActive"]),
+                recording: flag(&st.record["outputActive"]),
+            }
+        };
+        let Ok(conn) = self.connected() else { return got };
+        if let Ok(d) = conn.request("GetSceneItemList", Some(json!({"sceneName": got.program}))).await {
+            let items = d["sceneItems"].as_array().into_iter().flatten().take(MAX_ITEMS);
+            got.items = Some(items.map(|i| SceneItem {
+                source: i["sourceName"].as_str().unwrap_or("").to_owned(),
+                visible: flag(&i["sceneItemEnabled"]),
+                nests: i["sourceType"] == "OBS_SOURCE_TYPE_SCENE" || flag(&i["isGroup"]),
+            }).collect());
+        }
+        // The desktop and microphone devices set in OBS's audio settings are heard in every scene.
+        if let Ok(Value::Object(d)) = conn.request("GetSpecialInputs", None).await {
+            got.everywhere = d.values().filter_map(Value::as_str).map(str::to_owned).collect();
+        }
+        got
     }
 
     /// Show or hide one source of a scene.

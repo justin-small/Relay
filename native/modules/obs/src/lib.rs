@@ -17,6 +17,7 @@ pub mod proto;
 pub mod routes;
 pub mod service;
 pub mod settings;
+pub mod trace;
 pub mod web;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -212,9 +213,15 @@ impl Module for Obs {
                             Some(d)
                         })
                         .collect();
-                    Some(serde_json::json!({ "devices": devices, "channels": service.channel_groups() }))
+                    Some(serde_json::json!({ "devices": devices, "channels": service.channel_groups(), "ports": service.connector_groups() }))
                 }))),
             );
+            let service = Arc::clone(&c.service);
+            let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
+                let service = Arc::clone(&service);
+                Box::pin(async move { service.hops().await })
+            });
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::TRACE_PREFIX, MANIFEST.id), Arc::new(relay_core::caps::TraceSource { permission: "obs.view", hops }));
             // Relay's Start and Stop: each computer begins, and later ends, what it is set to begin with them.
             let service = Arc::clone(&c.service);
             host.listen(MANIFEST.id, STREAM_STARTED, Arc::new(move |_: &str| service.stream_started()));
