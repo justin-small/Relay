@@ -105,6 +105,7 @@ impl Server {
                                 let _ = self.pushes.send(format!("FUNCTION|{}|{run}", parts[2]));
                                 None
                             }
+                            "getWidgetSubIdList" => Some("QLC+API|getWidgetSubIdList|0|Color 1".to_owned()),
                             "getWidgetsList" => Some(format!("QLC+API|getWidgetsList|{}", st.widgets.iter().map(|(i, w, _)| format!("{i}|{}", w.split('|').next().unwrap())).collect::<Vec<_>>().join("|"))),
                             "getWidgetType" => Some(format!("QLC+API|getWidgetType|{}|{}", parts[2], st.widgets.iter().find(|w| w.0 == parts[2]).unwrap().1.split('|').nth(1).unwrap())),
                             "getWidgetStatus" => Some(format!("QLC+API|getWidgetStatus|{}|{}", parts[2], st.widgets.iter().find(|w| w.0 == parts[2]).unwrap().2)),
@@ -140,9 +141,17 @@ async fn qlcplus_end_to_end() {
     let k = backend::kind("qlcplus").unwrap();
     assert_eq!((k.id, k.default_port, k.fields), ("qlcplus", 9999, &["host", "port", "functions"][..]), "known by id");
 
-    assert_eq!(cues(b.list_cues().await.unwrap()), [t("1", "Walk-in", "button"), t("2", "Worship", "button"), t("s4", "House", "slider")], "labels are left out, a slider is marked");
+    assert_eq!(cues(b.list_cues().await.unwrap()), [
+        t("1", "Walk-in", "button"),
+        t("2", "Worship", "button"),
+        t("s4", "House", "slider"),
+        t("gm", "Grand master", "slider"),
+        t("gm.off", "Grand master off (blackout)", "button"),
+        t("gm.full", "Grand master full", "button"),
+        t("stop.all", "Stop all functions", "button"),
+    ], "labels are left out, a slider is marked");
     assert_eq!(b.state().await.unwrap(), BTreeMap::from([("1".to_owned(), false), ("2".to_owned(), true)]), "255 is on");
-    assert_eq!(b.levels().await.unwrap(), BTreeMap::from([("s4".to_owned(), 50)]), "a slider reads as a percent");
+    assert_eq!(b.levels().await.unwrap(), BTreeMap::from([("gm".to_owned(), 100), ("s4".to_owned(), 50)]), "a slider reads as a percent");
 
     // -- press ----------------------------------------------------------------------------------------------------------------------
     server.lock().received.clear();
@@ -150,7 +159,9 @@ async fn qlcplus_end_to_end() {
     assert!(fake::until(3.0, || server.received() == ["1|255"]).await, "one id|255 message: {:?}", server.received());
     assert!(b.press("1|0;x").await.is_err(), "a bad id is refused");
     assert_eq!(server.received().len(), 1, "still one message");
-    assert!(b.release("1").await.is_err(), "release is not supported");
+    b.release("1").await.unwrap();
+    assert!(fake::until(3.0, || server.received() == ["1|255", "1|0"]).await, "release lets go: {:?}", server.received());
+    assert!(b.release("s4").await.is_err(), "only a button is released");
 
     // -- levels ---------------------------------------------------------------------------------------------------------------------
     server.lock().received.clear();
@@ -173,6 +184,10 @@ async fn qlcplus_end_to_end() {
     f.press("f7").await.unwrap();
     f.press("f8").await.unwrap();
     assert!(fake::until(3.0, || server.received() == ["QLC+API|setFunctionStatus|7|1", "QLC+API|setFunctionStatus|8|0"]).await, "a function toggles: {:?}", server.received());
+
+    server.lock().received.clear();
+    f.press("stop.all").await.unwrap();
+    assert!(fake::until(3.0, || server.received() == ["QLC+API|setFunctionStatus|7|0"]).await, "only what runs is stopped: {:?}", server.received());
 
     // -- live state follows a push ----------------------------------------------------------------------------------------------------
     assert!(fake::until(3.0, || f.cached_state().is_some()).await, "the held connection is current");
@@ -202,6 +217,39 @@ async fn qlcplus_end_to_end() {
     let r = none.test().await;
     assert!(r["ok"] == false && r["detail"].as_str().unwrap().contains("address"), "no host: {r}");
     b.close().await;
+}
+
+/// Every other widget QLC+'s web API can drive, and the grand master.
+#[tokio::test]
+async fn the_other_widgets_and_the_grand_master() {
+    let server = Server::start().await;
+    let w = |id: &str, name: &str, kind: &str, status: &str| (id.to_owned(), format!("{name}|{kind}"), status.to_owned());
+    server.lock().widgets = vec![w("1", "Sermon", "Cue list", "PLAY|2"), w("2", "Page", "Solo frame", "0"), w("3", "Beat", "Audio Triggers", "0"), w("4", "Timer", "Clock", "0"), w("5", "Rain", "Animation", "255")];
+    let b = open(server.port, false);
+    let ids: Vec<String> = b.list_cues().await.unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(
+        ids,
+        ["1.play", "1.next", "1.prev", "1.stop", "2.next-page", "2.prev-page", "2.enable", "2.disable", "3.on", "3.off", "4.start", "4.reset", "m5", "5.c0", "gm", "gm.off", "gm.full", "stop.all"]
+    );
+    assert_eq!(b.state().await.unwrap(), BTreeMap::from([("1.play".to_owned(), true)]), "a running cue list is lit");
+
+    server.lock().received.clear();
+    for id in ids.iter().take(12) {
+        b.press(id).await.unwrap();
+    }
+    b.press("5.c0").await.unwrap();
+    b.set_level("m5", 100).await.unwrap();
+    b.set_level("gm", 50).await.unwrap();
+    b.press("gm.off").await.unwrap();
+    let sent = [
+        "1|PLAY", "1|NEXT", "1|PREV", "1|STOP", "2|NEXT_PG", "2|PREV_PG", "2|FRAME_DISABLE|1", "2|FRAME_DISABLE|0", "3|255", "3|0", "4|S", "4|R", "5|MATRIX_PUSHBUTTON|0",
+        "5|MATRIX_SLIDER_CHANGE|255", "GM_VALUE|128", "GM_VALUE|0",
+    ];
+    assert!(fake::until(3.0, || server.received() == sent).await, "each action is one message: {:?}", server.received());
+    assert_eq!(b.levels().await.unwrap().get("gm"), Some(&0), "the grand master shows what Relay last sent");
+    assert!(b.press("gm").await.is_err() && b.press("m5").await.is_err() && b.set_level("1.play", 10).await.is_err());
+    b.close().await;
+    server.shut();
 }
 
 #[tokio::test]
