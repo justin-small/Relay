@@ -115,6 +115,14 @@ pub fn ah_db(value: i64) -> f64 {
 }
 
 // -- Avantis, dLive, GLD, Qu ----------------------------------------------------------------------------------------------------
+pub const PREAMP_MIN_DB: f64 = 5.0;
+pub const PREAMP_MAX_DB: f64 = 60.0;
+
+fn nrpn(a: Address, parameter: u8, value: u8) -> Vec<u8> {
+    let cc = 0xB0 | a.channel;
+    vec![cc, 0x63, a.number, cc, 0x62, parameter, cc, 0x06, value]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Address {
     /// MIDI channel (0-15), the base already added.
@@ -164,6 +172,15 @@ impl Ah {
                 "mix" => (2, i),
                 "main" => (4, 0x30 + i),
                 "dca" => (4, 0x36 + i),
+                "grp" => (1, i),
+                "sgrp" => (1, 0x40 + i),
+                "smix" => (2, 0x40 + i),
+                "mtx" => (3, i),
+                "smtx" => (3, 0x40 + i),
+                "fxs" => (4, i),
+                "sfxs" => (4, 0x10 + i),
+                "fxr" => (4, 0x20 + i),
+                "mgrp" => (4, 0x46 + i),
                 _ => return None,
             }
         } else if self.model.id == "gld" {
@@ -197,8 +214,7 @@ impl Ah {
     }
 
     pub fn fader(&self, a: Address, db: f64) -> Vec<u8> {
-        let cc = 0xB0 | a.channel;
-        vec![cc, 0x63, a.number, cc, 0x62, 0x17, cc, 0x06, ah_level(db)]
+        nrpn(a, 0x17, ah_level(db))
     }
 
     pub fn name(&self, a: Address, name: &str) -> Vec<u8> {
@@ -241,16 +257,58 @@ impl Ah {
         }
         let level = db.map_or(0, ah_level);
         if self.split {
-            let dest = self.address("mix", mix)?;
-            let mut out = self.header.to_vec();
-            out.extend_from_slice(&[a.channel, 0x0D, a.number, dest.channel, dest.number, level, 0xF7]);
-            return Some(out);
+            return Some(self.send_between(a, self.address("mix", mix)?, db));
         }
         if self.model.id == "gld" {
             let cc = 0xB0 | a.channel;
             return Some(vec![cc, 0x63, a.number, cc, 0x62, 0x20 + mix as u8 - 1, cc, 0x06, level]);
         }
         None
+    }
+
+    /// Avantis and dLive: one strip's send into an aux mix, FX send or matrix (`None`: off, as -inf).
+    pub fn send_between(&self, from: Address, to: Address, db: Option<f64>) -> Vec<u8> {
+        let mut out = self.header.to_vec();
+        out.extend_from_slice(&[from.channel, 0x0D, from.number, to.channel, to.number, db.map_or(0, ah_level), 0xF7]);
+        out
+    }
+
+    /// Put a strip on the main mix, or take it off (NRPN 0x18).
+    pub fn main_assign(&self, a: Address, on: bool) -> Vec<u8> {
+        nrpn(a, 0x18, if on { 0x7F } else { 0x3F })
+    }
+
+    /// Put a strip in DCA `n` (1-16), or take it out (NRPN 0x40).
+    pub fn dca_assign(&self, a: Address, n: u8, on: bool) -> Vec<u8> {
+        nrpn(a, 0x40, if on { 0x40 } else { 0x00 } + n.saturating_sub(1).min(15))
+    }
+
+    /// Put a strip in mute group `n` (1-8), or take it out (NRPN 0x40).
+    pub fn mute_group_assign(&self, a: Address, n: u8, on: bool) -> Vec<u8> {
+        nrpn(a, 0x40, if on { 0x50 } else { 0x10 } + n.saturating_sub(1).min(7))
+    }
+
+    /// Avantis preamps, by socket: 0-11 are the local XLRs, 64-127 the S-Link sockets. Gain is a pitch bend, `EN <socket> <level>`, where the
+    /// level runs evenly from +5 dB (0) to +60 dB (127). Not in Allen & Heath's published protocol: the bytes are dlive-midi-tools' (MIT), checked
+    /// against Director's state.
+    pub fn preamp_gain(&self, socket: u8, db: f64) -> Vec<u8> {
+        let level = ((db.clamp(PREAMP_MIN_DB, PREAMP_MAX_DB) - PREAMP_MIN_DB) * 127.0 / (PREAMP_MAX_DB - PREAMP_MIN_DB)).round_ties_even() as u8;
+        vec![0xE0 | self.base, socket & 0x7F, level]
+    }
+
+    pub fn preamp_pad(&self, socket: u8, on: bool) -> Vec<u8> {
+        self.preamp_switch(0x09, socket, on)
+    }
+
+    /// 48V phantom power.
+    pub fn preamp_phantom(&self, socket: u8, on: bool) -> Vec<u8> {
+        self.preamp_switch(0x0C, socket, on)
+    }
+
+    fn preamp_switch(&self, command: u8, socket: u8, on: bool) -> Vec<u8> {
+        let mut out = self.header.to_vec();
+        out.extend_from_slice(&[self.base, command, socket & 0x7F, if on { 0x7F } else { 0x00 }, 0xF7]);
+        out
     }
 
     /// A name or colour answer; `None` for anything else.

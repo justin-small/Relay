@@ -11,7 +11,11 @@
   const say = relayUI.note($('amErr'));
   const button = relayUI.buttons(say);
   const api = relayUI.api;
-  const KIND = { in: 'Inputs', mix: 'Mixes', main: 'Main', dca: 'DCAs' };
+  const KIND = {
+    in: 'Inputs', grp: 'Groups', sgrp: 'Stereo groups', mix: 'Mixes', smix: 'Stereo mixes', mtx: 'Matrices', smtx: 'Stereo matrices',
+    fxs: 'FX sends', sfxs: 'Stereo FX sends', fxr: 'FX returns', main: 'Main', dca: 'DCAs', mgrp: 'Mute groups',
+  };
+  const kindOf = function (key) { return key.replace(/\d+$/, ''); };
 
   let data = null;
   let draft = null;          // the desks being edited, until Save
@@ -46,7 +50,7 @@
   // ------------------------------------------------------------------------------------------ one desk, live
   function deskView(d) {
     let v = views[d.id];
-    const sig = d.model + '|' + d.can_name + '|' + d.colours + '|' + can('audio_mixers.control');
+    const sig = d.model + '|' + d.can_name + '|' + d.colours + '|' + d.can_assign + '|' + can('audio_mixers.control');
     if (v && v.sig === sig) return v;
     const root = el('section', 'amdesk');
     v = views[d.id] = { root: root, rows: {}, sig: sig, tab: (v && v.tab) || 'in' };
@@ -94,12 +98,98 @@
         perm: 'audio_mixers.control', empty: 'Connect the desk to see its mixes.' });
     };
     root.appendChild(v.routes);
+    if (d.can_assign && can('audio_mixers.control')) { root.appendChild(assignForm(d, v)); root.appendChild(preampForm(d)); }
     showTab(v);
     return v;
   }
   function showTab(v) {
-    Object.keys(v.tabs).forEach(function (k) { v.tabs[k].setAttribute('aria-selected', String(k === v.tab)); });
-    Object.keys(v.rows).forEach(function (key) { v.rows[key].row.hidden = key.replace(/\d+$/, '') !== v.tab; });
+    const kinds = {};
+    Object.keys(v.rows).forEach(function (key) { if (!v.rows[key].absent) kinds[kindOf(key)] = true; });
+    if (!kinds[v.tab]) v.tab = 'in';
+    Object.keys(v.tabs).forEach(function (k) {
+      v.tabs[k].hidden = !kinds[k];
+      v.tabs[k].setAttribute('aria-selected', String(k === v.tab));
+    });
+    Object.keys(v.rows).forEach(function (key) { v.rows[key].row.hidden = v.rows[key].absent || kindOf(key) !== v.tab; });
+  }
+  // What the desk takes but never reports back: main, DCA and mute group assignments, and sends by destination.
+  function assignForm(d, v) {
+    const box = el('details', 'sect amassign');
+    box.appendChild(el('summary', '', 'Assign and send'));
+    box.appendChild(el('p', 'note', 'The desk does not say what is assigned or how much is sent, so Relay shows neither: each button changes the desk.'));
+    const id = 'am' + d.id;
+    const pick = function (name, label) {
+      const s = el('select', { id: id + name, className: 'sm' });
+      box.appendChild(relayUI.field(label, s, id + name));
+      return s;
+    };
+    const from = pick('from', 'Strip');
+    const to = pick('to', 'Assign to');
+    const dest = pick('dest', 'Send to');
+    const level = el('input', { id: id + 'db', type: 'number', min: '-90', max: '10', value: '0', className: 'sm' });
+    box.appendChild(relayUI.field('Send level (dB)', level, id + 'db'));
+    const act = function (body) { return api('POST', '/api/admin/audio_mixers/' + encodeURIComponent(d.id) + '/control', body); };
+    const row = el('div', 'ctl');
+    row.appendChild(button('Assign', function () { return act({ action: 'assign', strip: from.value, value: { to: to.value, on: true } }); }, 'sm'));
+    row.appendChild(button('Unassign', function () { return act({ action: 'assign', strip: from.value, value: { to: to.value, on: false } }); }, 'sm'));
+    row.appendChild(button('Set send', function () {
+      return act({ action: 'send', strip: from.value, to: dest.value, on: true, db: parseFloat(level.value) || 0 });
+    }, 'sm'));
+    row.appendChild(button('Send off', function () { return act({ action: 'send', strip: from.value, to: dest.value, on: false }); }, 'sm'));
+    box.appendChild(row);
+    v.picks = [[from, ['in', 'grp', 'sgrp', 'fxr', 'mix', 'smix', 'fxs', 'sfxs', 'mtx', 'smtx', 'main']], [to, ['main', 'dca', 'mgrp']],
+      [dest, ['mix', 'smix', 'fxs', 'sfxs', 'mtx', 'smtx']]];
+    return box;
+  }
+  function preampForm(d) {
+    const box = el('details', 'sect amassign');
+    box.appendChild(el('summary', '', 'Preamps'));
+    box.appendChild(el('p', 'note', 'By socket, not by channel: see the patch to know which mic is on it. The desk does not report these back to Relay.'));
+    const id = 'am' + d.id;
+    const socket = el('select', { id: id + 'socket', className: 'sm' });
+    socket.appendChild(el('option', { value: 'local', text: 'Local (1 to 12)' }));
+    socket.appendChild(el('option', { value: 'slink', text: 'S-Link (1 to 64)' }));
+    box.appendChild(relayUI.field('Sockets', socket, id + 'socket'));
+    const n = el('input', { id: id + 'n', type: 'number', min: '1', max: '64', value: '1', className: 'sm' });
+    box.appendChild(relayUI.field('Socket number', n, id + 'n'));
+    const gain = el('input', { id: id + 'gain', type: 'number', min: '5', max: '60', value: '20', className: 'sm' });
+    box.appendChild(relayUI.field('Gain (dB)', gain, id + 'gain'));
+    const act = function (set) {
+      const value = Object.assign({ socket: socket.value, n: parseInt(n.value, 10) || 0 }, set);
+      return api('POST', '/api/admin/audio_mixers/' + encodeURIComponent(d.id) + '/control', { action: 'preamp', value: value });
+    };
+    const row = el('div', 'ctl');
+    row.appendChild(button('Set gain', function () { return act({ gain: parseFloat(gain.value) }); }, 'sm'));
+    row.appendChild(button('Pad on', function () { return act({ pad: true }); }, 'sm'));
+    row.appendChild(button('Pad off', function () { return act({ pad: false }); }, 'sm'));
+    const phantom = function (on) {
+      return async function () {
+        const where = socket.value + ' socket ' + n.value + ' on ' + d.name;
+        const warn = on ? ' It can damage a ribbon mic or other gear that must not have it.' : ' A condenser mic on it goes silent.';
+        if (!(await relayUI.confirm('Turn 48V ' + (on ? 'on' : 'off') + ' for ' + where + '?' + warn))) return;
+        await act({ phantom: on });
+      };
+    };
+    row.appendChild(button('48V on', phantom(true), 'danger sm'));
+    row.appendChild(button('48V off', phantom(false), 'sm'));
+    box.appendChild(row);
+    return box;
+  }
+  function paintPicks(d, v) {
+    (v.picks || []).forEach(function (p) {
+      const sel = p[0];
+      const list = d.strips.filter(function (s) {
+        const k = kindOf(s.key);
+        return !s.absent && p[1].indexOf(k) >= 0 && !(k === 'main' && s.key !== 'main1' && p[1].length === 3);
+      });
+      const sig = list.map(function (s) { return s.key + ':' + s.shown; }).join('|');
+      if (sel.dataset.sig === sig || document.activeElement === sel) return;
+      const was = sel.value;
+      sel.dataset.sig = sig;
+      sel.textContent = '';
+      list.forEach(function (s) { sel.appendChild(el('option', { value: s.key, text: KIND[kindOf(s.key)] + ' ' + s.key.replace(/^\D+/, '') + ': ' + s.shown })); });
+      if (list.some(function (s) { return s.key === was; })) sel.value = was;
+    });
   }
   function stripRow(d, v, s) {
     const key = s.key, id = d.id + ':' + key;
@@ -107,14 +197,15 @@
     r.num = el('span', 'amnum', key.replace(/^\D+/, ''));
     r.row.appendChild(r.num);
     const ctl = can('audio_mixers.control');
-    if (ctl && d.can_name) {
+    const only = kindOf(key) === 'mgrp'; // a mute group has a mute and nothing else
+    if (ctl && d.can_name && !only) {
       r.name = el('input', { type: 'text', className: 'sm', maxLength: d.name_len, ariaLabel: 'Name of ' + key });
       r.name.onchange = function () { control(d, { action: 'name', strip: key, value: r.name.value }); };
     } else {
       r.name = el('span', 'amname');
     }
     r.row.appendChild(r.name);
-    if (ctl && d.colours) {
+    if (ctl && d.colours && !only) {
       r.colour = el('select', { className: 'sm', ariaLabel: 'Colour of ' + key });
       (data.colours || []).forEach(function (c) { r.colour.appendChild(el('option', { value: c, text: c })); });
       r.colour.onchange = function () { control(d, { action: 'colour', strip: key, value: r.colour.value }); };
@@ -127,7 +218,7 @@
     r.mute.onclick = function () { control(d, { action: 'mute', strip: key, value: r.mute.dataset.on !== '1' }); };
     r.row.appendChild(r.mute);
     r.fader = el('input', { type: 'range', min: '0', max: '1000', className: 'amfader', ariaLabel: 'Fader of ' + key });
-    r.fader.disabled = !ctl;
+    r.fader.disabled = !ctl || only;
     r.fader.oninput = function () { touched[id] = Date.now(); r.db.textContent = dbText(posToDb(+r.fader.value / 1000)); };
     r.fader.onchange = function () { touched[id] = Date.now(); control(d, { action: 'level', strip: key, value: posToDb(+r.fader.value / 1000) }); };
     r.row.appendChild(r.fader);
@@ -154,6 +245,7 @@
     d.strips.forEach(function (s) {
       const r = v.rows[s.key];
       if (!r) return;
+      r.absent = !!s.absent;
       if (r.name.tagName === 'INPUT') {
         if (document.activeElement !== r.name) r.name.value = s.name || '';
         r.name.placeholder = s.shown;
@@ -175,6 +267,8 @@
         r.meter.title = s.meter === null || s.meter === undefined ? 'No signal' : s.meter.toFixed(0) + ' dBFS';
       }
     });
+    showTab(v);
+    paintPicks(d, v);
     if (v.editor && v.routes.open) v.editor.reload();
     return v.root;
   }
@@ -354,7 +448,7 @@
         sel.appendChild(el('option', { value: o.id, text: o.label + (o.tested ? '' : ' (untested)') }));
       });
       sel.value = d.model;
-      sel.onchange = function () { d.model = sel.value; mark(); draftDirty = true; host.textContent = ''; deskForm(); };
+      sel.onchange = function () { d.model = sel.value; d.midi_channel = d.model === 'avantis' ? 12 : 1; mark();draftDirty = true; host.textContent = ''; deskForm(); };
       card.appendChild(relayUI.field('Model', sel, 'amD' + i + 'model'));
       inp('host', { type: 'text', placeholder: '192.168.1.70' }, 'Address');
       inp('port', { type: 'number', min: '0', max: '65535', placeholder: String(m.port || '') }, 'Port (0: the model’s own, ' + (m.port || '') + ')');

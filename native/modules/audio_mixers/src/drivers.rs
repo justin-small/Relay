@@ -37,6 +37,8 @@ pub const NOT_CONNECTED: &str = "The desk is not connected.";
 pub const NO_SUCH_STRIP: &str = "The desk has no such channel.";
 pub const NO_NAMES: &str = "This desk does not take names over its control protocol.";
 pub const NO_SENDS: &str = "Relay cannot set this desk's sends yet.";
+pub const NO_ASSIGN: &str = "Relay cannot assign strips on this desk yet.";
+pub const NO_PREAMPS: &str = "Relay cannot set this desk's preamps yet.";
 
 /// The waits the drivers use; a test makes them short. The defaults are what the Python module used.
 #[derive(Clone, Debug)]
@@ -169,6 +171,27 @@ trait Family: Send + Sync {
     fn send(&self, _d: &Driver, _inp: u32, _mix: u32, _db: Option<f64>) -> String {
         NO_SENDS.to_owned()
     }
+    /// Whether strips can be assigned, and sent to mixes by their keys.
+    fn can_assign(&self) -> bool {
+        false
+    }
+    fn assign(&self, _d: &Driver, _key: &str, _to: (&'static str, u32), _on: bool) -> String {
+        NO_ASSIGN.to_owned()
+    }
+    fn send_to(&self, _d: &Driver, _key: &str, _dest: &str, _db: Option<f64>) -> String {
+        NO_SENDS.to_owned()
+    }
+    fn preamp(&self, _d: &Driver, _socket: u8, _set: Preamp) -> String {
+        NO_PREAMPS.to_owned()
+    }
+}
+
+/// One thing to change on a preamp.
+#[derive(Clone, Copy, Debug)]
+pub enum Preamp {
+    Gain(f64),
+    Pad(bool),
+    Phantom(bool),
 }
 
 /// One desk's connection: the loop that keeps it, the mirror it writes and the commands it takes.
@@ -313,6 +336,23 @@ impl Driver {
 
     pub fn send(&self, inp: u32, mix: u32, db: Option<f64>) -> String {
         self.family.send(self, inp, mix, db)
+    }
+
+    pub fn can_assign(&self) -> bool {
+        self.family.can_assign()
+    }
+
+    /// `to` is `("main", 1)`, `("dca", n)` or `("mgrp", n)`.
+    pub fn assign(&self, key: &str, to: (&'static str, u32), on: bool) -> String {
+        self.family.assign(self, key, to, on)
+    }
+
+    pub fn send_to(&self, key: &str, dest: &str, db: Option<f64>) -> String {
+        self.family.send_to(self, key, dest, db)
+    }
+
+    pub fn preamp(&self, socket: u8, set: Preamp) -> String {
+        self.family.preamp(self, socket, set)
     }
 
     // -- the wire ----------------------------------------------------------------------------------------------------------------
@@ -503,7 +543,11 @@ struct AhState {
     parser: MidiParser,
     nrpn: NrpnState,
     bank: HashMap<u8, u8>,
+    polls: u32,
 }
+
+/// Every this many name polls asks every strip again, for one a newly recalled show added.
+const FULL_SWEEP: u32 = 10;
 
 struct AllenHeath {
     codec: Ah,
@@ -521,8 +565,13 @@ impl AllenHeath {
         self.codec.address(kind, n)
     }
 
-    fn ask_names(&self, d: &Driver) -> Vec<Vec<u8>> {
-        let keys: Vec<String> = d.mirror.read().strips.iter().map(|s| s.key.clone()).collect();
+    /// Ask for names and colours. Unless `all`, strips the desk has never answered for are left out: an Avantis has some 300 addresses and a show
+    /// uses part of them.
+    fn ask_names(&self, d: &Driver, all: bool) -> Vec<Vec<u8>> {
+        let keys: Vec<String> = {
+            let state = d.mirror.read();
+            state.strips.iter().filter(|s| all || !state.absent(d.mirror.model, s)).map(|s| s.key.clone()).collect()
+        };
         let mut asks = Vec::new();
         for key in keys {
             if let Some(a) = self.addr(&key).filter(|_| d.mirror.model.name_len > 0) {
@@ -585,7 +634,7 @@ impl Family for AllenHeath {
                 *aux = Some(tokio::spawn(async move { ahnet_loop(me).await }));
             }
         }
-        self.ask_names(d)
+        self.ask_names(d, true)
     }
 
     fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
@@ -601,7 +650,12 @@ impl Family for AllenHeath {
     }
 
     fn tick(&self, d: &Driver, _quiet: Duration) -> Result<Vec<Vec<u8>>, ()> {
-        Ok(self.ask_names(d))
+        let all = {
+            let mut st = lock(&self.state);
+            st.polls = st.polls.wrapping_add(1);
+            st.polls.is_multiple_of(FULL_SWEEP)
+        };
+        Ok(self.ask_names(d, all))
     }
 
     fn mute(&self, d: &Driver, key: &str, on: bool) -> String {
@@ -634,6 +688,42 @@ impl Family for AllenHeath {
         let mut out = self.codec.colour(a, colour);
         out.extend(self.codec.ask_colour(a));
         d.write(out)
+    }
+
+    fn can_assign(&self) -> bool {
+        self.codec.model.id == "avantis"
+    }
+
+    fn assign(&self, d: &Driver, key: &str, to: (&'static str, u32), on: bool) -> String {
+        if !self.can_assign() {
+            return NO_ASSIGN.to_owned();
+        }
+        let Some(a) = self.addr(key) else { return NO_SUCH_STRIP.to_owned() };
+        let n = u8::try_from(to.1).unwrap_or(u8::MAX);
+        d.write(match to.0 {
+            "main" => self.codec.main_assign(a, on),
+            "dca" => self.codec.dca_assign(a, n, on),
+            _ => self.codec.mute_group_assign(a, n, on),
+        })
+    }
+
+    fn preamp(&self, d: &Driver, socket: u8, set: Preamp) -> String {
+        if !self.can_assign() {
+            return NO_PREAMPS.to_owned();
+        }
+        d.write(match set {
+            Preamp::Gain(db) => self.codec.preamp_gain(socket, db),
+            Preamp::Pad(on) => self.codec.preamp_pad(socket, on),
+            Preamp::Phantom(on) => self.codec.preamp_phantom(socket, on),
+        })
+    }
+
+    fn send_to(&self, d: &Driver, key: &str, dest: &str, db: Option<f64>) -> String {
+        if !self.can_assign() {
+            return NO_SENDS.to_owned();
+        }
+        let (Some(from), Some(to)) = (self.addr(key), self.addr(dest)) else { return NO_SUCH_STRIP.to_owned() };
+        d.write(self.codec.send_between(from, to, db))
     }
 
     fn recall(&self, d: &Driver, scene: i64) -> String {

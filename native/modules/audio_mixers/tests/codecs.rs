@@ -50,6 +50,53 @@ fn allen_heath_fader_law_and_addresses() {
     assert_eq!(qu.send(1, 1, Some(0.0)), None);
 }
 
+/// Channel offsets, numbers and NRPNs as in Allen & Heath's "Avantis TCP/IP Protocol" (V1.10), base channel 12.
+#[test]
+fn the_avantis_strips_and_assigns() {
+    let av = Ah::new(m("avantis"), 12);
+    let at = |k, n| av.address(k, n).unwrap();
+    for (kind, n, channel, number) in [
+        ("in", 64, 11, 0x3F),
+        ("grp", 1, 12, 0x00),
+        ("sgrp", 20, 12, 0x53),
+        ("mix", 40, 13, 0x27),
+        ("smix", 1, 13, 0x40),
+        ("mtx", 2, 14, 0x01),
+        ("smtx", 1, 14, 0x40),
+        ("fxs", 12, 15, 0x0B),
+        ("sfxs", 1, 15, 0x10),
+        ("fxr", 12, 15, 0x2B),
+        ("main", 3, 15, 0x32),
+        ("dca", 16, 15, 0x45),
+        ("mgrp", 8, 15, 0x4D),
+    ] {
+        assert_eq!(at(kind, n), Address { channel, number }, "{kind}{n}");
+        assert_eq!(av.strip_at(channel, number), Some(format!("{kind}{n}").as_str()));
+    }
+    let a = at("in", 2);
+    let nrpn = |parameter, value| vec![0xBB, 0x63, 1, 0xBB, 0x62, parameter, 0xBB, 0x06, value];
+    assert_eq!(av.main_assign(a, true), nrpn(0x18, 0x7F));
+    assert_eq!(av.main_assign(a, false), nrpn(0x18, 0x3F));
+    assert_eq!(av.dca_assign(a, 16, true), nrpn(0x40, 0x4F));
+    assert_eq!(av.dca_assign(a, 1, false), nrpn(0x40, 0x00));
+    assert_eq!(av.mute_group_assign(a, 8, true), nrpn(0x40, 0x57));
+    assert_eq!(av.mute_group_assign(a, 1, false), nrpn(0x40, 0x10));
+    let mut want = ah::SYSEX.to_vec();
+    want.extend([11, 0x0D, 1, 13, 0x40, 0x6B, 0xF7]);
+    assert_eq!(av.send_between(a, at("smix", 1), Some(0.0)), want);
+    // Preamps: not in the published document; dlive-midi-tools' bytes, checked against Director.
+    assert_eq!(av.preamp_gain(64, 5.0), vec![0xEB, 64, 0]);
+    assert_eq!(av.preamp_gain(3, 20.0), vec![0xEB, 3, 0x23]);
+    assert_eq!(av.preamp_gain(0, 99.0), vec![0xEB, 0, 0x7F]);
+    let switch = |command, value| {
+        let mut want = ah::SYSEX.to_vec();
+        want.extend([11, command, 3, value, 0xF7]);
+        want
+    };
+    assert_eq!(av.preamp_pad(3, true), switch(0x09, 0x7F));
+    assert_eq!(av.preamp_phantom(3, false), switch(0x0C, 0x00));
+}
+
 #[test]
 fn the_midi_stream() {
     let mut p = MidiParser::new();
@@ -154,7 +201,7 @@ fn settings_are_cleaned() {
     let models: Vec<&str> = s["desks"].as_array().unwrap().iter().map(|d| d["model"].as_str().unwrap()).collect();
     assert_eq!(models, ["x32", "avantis"], "unknown models dropped");
     assert_eq!(s["desks"][1]["ahnet"], json!(true), "AH-Net only on Avantis");
-    assert_eq!(s["desks"][1]["midi_channel"], json!(1), "a bad MIDI channel");
+    assert_eq!(s["desks"][1]["midi_channel"], json!(12), "a bad MIDI channel is the Avantis's factory one");
     assert_eq!(s["watchdog"]["mutes"], json!(["desk1:main1"]), "watched mutes on strips the desk has");
     assert_eq!(clean_settings(&json!({"desks": [{"model": "x32", "host": "a b"}]}))["desks"][0]["host"], json!(""));
 }

@@ -1,5 +1,5 @@
 //! Allen & Heath I/O patch from an exported show file (`test_ah_showfile.py`): the Avantis show read the way the desk shows it (two trimmed real exports,
-//! Bridge-3 and Bridge-4), a dLive show built to the published layout, and refusals that say why.
+//! Bridge-3 and Bridge-4), Bridge-5 and a dLive show built to the published layout, and refusals that say why.
 
 mod common;
 
@@ -77,6 +77,25 @@ fn source_types() {
 }
 
 #[test]
+fn a_bridge_5_show_moves_the_io_port_and_me_outputs() {
+    let mut recs = vec![(sf::NONE_AVANTIS, 0); sf::AVANTIS_RECORDS_BRIDGE_5];
+    recs[0] = (3, 0);
+    recs[1061] = (0x0B, 0); // Local out 1 and SLink out 1 stay where they were
+    recs[1077] = (0x0B, 1);
+    recs[1238] = (0x2A, 0); // one of the new records: not a socket
+    recs[1258] = (0x0D, 0);
+    recs[1386] = (0x0D, 1);
+    recs[1514 + 39] = (0x04, 0);
+    let got = read_ok(&show("Bridge-5", &avantis_dat(&recs)));
+    assert_eq!((&got["firmware"], &got["inputs"][0]["source"]["label"]), (&json!("Bridge-5"), &json!("SLink socket 1")));
+    let outs: Vec<(&str, &str)> = got["outputs"].as_array().unwrap().iter().map(|o| (o["destination"].as_str().unwrap(), o["carries"].as_str().unwrap())).collect();
+    assert_eq!(
+        outs,
+        [("Local out 1", "Mono Aux 1"), ("SLink out 1", "Mono Aux 2"), ("I/O Port 1 out 1", "Main L"), ("I/O Port 2 out 1", "Main R"), ("ME out 40", "Direct out of input 1 (Vox)")]
+    );
+}
+
+#[test]
 fn a_dlive_show() {
     let none4 = [(sf::NONE_DLIVE, 0); 4];
     let with = |first: (u8, u16), rest: (u8, u16)| [first, rest, rest, rest];
@@ -106,7 +125,8 @@ fn a_file_that_is_not_a_readable_show() {
     big.resize(sf::MAX_UPLOAD + 2, 0);
     refused("too large", &big, &["too large"]);
     refused("a show with no live scene", &targz(&[("Show/Version.dat", b"Bridge-4\n")]), &["no live scene"]);
-    refused("another Avantis format", &show("Bridge-5", &avantis_dat(&none())), &["Bridge-5", "Nothing was read"]);
+    refused("another Avantis format", &show("Bridge-6", &avantis_dat(&none())), &["Bridge-6", "Nothing was read"]);
+    refused("a Bridge-5 show with the older record count", &show("Bridge-5", &avantis_dat(&none())), &["1830 patch records", "1590"]);
     refused("an unknown format", &show("7", &avantis_dat(&none())), &["not one Relay reads"]);
     refused("a scene alone", &targz(&[("StageBoxScene65535.dat", &avantis_dat(&none()))]), &["which desk"]);
     let mut lone = vec![0u8; 64];

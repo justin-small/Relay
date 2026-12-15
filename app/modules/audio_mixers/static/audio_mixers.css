@@ -16,7 +16,7 @@
 #page-audio_mixers .amdb{font-variant-numeric:tabular-nums;font-size:var(--fs-sm);text-align:right}
 #page-audio_mixers .ammeter{height:8px;background:var(--inset);border-radius:var(--r-sm);overflow:hidden}
 #page-audio_mixers .ammeter i{display:block;height:100%;width:0;background:var(--ok)}
-#page-audio_mixers .amroutes{margin-top:12px}
+#page-audio_mixers .amroutes,#page-audio_mixers .amassign{margin-top:12px}
 #page-audio_mixers .amform{margin-bottom:12px}
 @media (max-width:760px){
   #page-audio_mixers .amstrip{grid-template-columns:28px minmax(0,1fr) 76px;grid-auto-rows:auto}

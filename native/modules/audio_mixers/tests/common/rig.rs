@@ -227,5 +227,6 @@ impl Rig {
 
 /// A desk entry for the settings.
 pub fn desk(id: &str, name: &str, model: &str, port: u16) -> Value {
-    json!({"id": id, "name": name, "model": model, "host": "127.0.0.1", "port": port})
+    // Base channel 1, the channel the fake desks' pushes are written for (an Avantis would otherwise default to 12).
+    json!({"id": id, "name": name, "model": model, "host": "127.0.0.1", "port": port, "midi_channel": 1})
 }
