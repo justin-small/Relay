@@ -29,6 +29,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(relay_module_audio_mixers::AudioMixers::new()),
         Arc::new(relay_module_signalmap::SignalMap::new()),
         Arc::new(relay_module_wireless_mics::WirelessMics::new()),
+        Arc::new(relay_module_rf_monitor::RfMonitor::new()),
         Arc::new(relay_module_tally_arbiter::TallyArbiter::new()),
         Arc::new(relay_module_crew::Crew::new()),
         Arc::new(relay_module_intercom::Intercom::new()),

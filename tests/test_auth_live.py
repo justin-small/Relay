@@ -155,6 +155,7 @@ with Live() as relay:
             "network_discovery.view": "operator", "network_discovery.manage": "admin",
             "tally_arbiter.view": "viewer", "tally_arbiter.manage": "admin",
             "wireless_mics.view": "viewer", "wireless_mics.manage": "admin",
+    "rf_monitor.view": "viewer", "rf_monitor.control": "operator", "rf_monitor.manage": "admin",
             "open_sound_meter.view": "viewer", "open_sound_meter.manage": "admin",
             "song_key.view": "viewer", "song_key.control": "operator", "song_key.manage": "admin",
             "dmx.view": "viewer", "dmx.control": "operator", "dmx.manage": "admin",

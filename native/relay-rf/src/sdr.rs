@@ -4,6 +4,12 @@ use rtl_sdr_rs::{DeviceDescriptors, DeviceId, RtlSdr, TunerGain};
 
 pub const RATE: u32 = 2_400_000;
 
+/// The R820T tuner's gain steps (tenths of a dB), as the dongle lists them; a remote `rtl_tcp` server does not say.
+pub const R820T_GAINS: [i32; 29] = [
+    0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254, 280, 297, 328, 338, 364, 372, 386, 402, 421, 434, 439, 445,
+    480, 496,
+];
+
 pub struct Found {
     pub index: usize,
     pub vid: u16,

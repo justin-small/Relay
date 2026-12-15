@@ -23,7 +23,14 @@ pub struct Client {
 impl Client {
     pub fn connect(addr: &str, rate: u32) -> Result<Client, String> {
         let a = addr.parse().map_err(|e| format!("{e}"))?;
-        let mut s = TcpStream::connect_timeout(&a, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+        let s = TcpStream::connect_timeout(&a, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+        Client::from_stream(s, rate)
+    }
+
+    /// Greet an `rtl_tcp` server over a stream the caller opened (a module opens it through `Host::net()`, so it
+    /// leaves by the port the operator assigned).
+    pub fn from_stream(mut s: TcpStream, rate: u32) -> Result<Client, String> {
+        s.set_nonblocking(false).map_err(|e| e.to_string())?;
         s.set_read_timeout(Some(Duration::from_secs(3))).ok();
         let mut h = [0u8; 12];
         s.read_exact(&mut h).map_err(|e| format!("no rtl_tcp header: {e}"))?;
@@ -47,6 +54,9 @@ impl Client {
         self.cmd(CMD_GAIN_MODE, 1)?;
         self.cmd(CMD_GAIN, g as u32)
     }
+    pub fn set_auto_gain(&mut self) -> Result<(), String> {
+        self.cmd(CMD_GAIN_MODE, 0)
+    }
 }
 
 impl IqSource for Client {
@@ -67,6 +77,24 @@ pub trait Tunable: IqSource {
     fn set_rate(&mut self, hz: u32) -> Result<(), String>;
     fn set_gain(&mut self, manual: bool, tenth_db: i32) -> Result<(), String>;
     fn set_ppm(&mut self, ppm: i32) -> Result<(), String>;
+    /// The tuner's gain steps in tenths of a dB. A remote server does not list them, so the R820T's are assumed.
+    fn gains(&self) -> Vec<i32> {
+        crate::sdr::R820T_GAINS.to_vec()
+    }
+}
+
+impl Tunable for Client {
+    fn set_rate(&mut self, hz: u32) -> Result<(), String> {
+        self.cmd(CMD_RATE, hz)?;
+        self.rate = hz;
+        Ok(())
+    }
+    fn set_gain(&mut self, manual: bool, g: i32) -> Result<(), String> {
+        if manual { self.set_gain_tenth_db(g) } else { self.set_auto_gain() }
+    }
+    fn set_ppm(&mut self, ppm: i32) -> Result<(), String> {
+        Client::set_ppm(self, ppm)
+    }
 }
 
 impl Tunable for crate::sdr::Sdr {
@@ -78,6 +106,9 @@ impl Tunable for crate::sdr::Sdr {
     }
     fn set_ppm(&mut self, ppm: i32) -> Result<(), String> {
         crate::sdr::Sdr::set_ppm(self, ppm)
+    }
+    fn gains(&self) -> Vec<i32> {
+        crate::sdr::Sdr::gains(self).unwrap_or_else(|_| crate::sdr::R820T_GAINS.to_vec())
     }
 }
 

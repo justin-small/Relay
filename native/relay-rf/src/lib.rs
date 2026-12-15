@@ -1,7 +1,9 @@
 //! RF monitor core (issues 360-376). Pure Rust: no SoapySDR, no Python, no numpy. Measurement code takes plain
 //! `&[u8]` IQ so synthetic signals test it; `IqSource` is the one seam between that code and a dongle, local or remote.
+pub mod analysis;
 pub mod dsp;
 pub mod imd;
+pub mod mics;
 pub mod rtltcp;
 pub mod sdr;
 pub mod sweep;

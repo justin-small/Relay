@@ -1477,6 +1477,20 @@ Differences from Python: a connection that cannot be made says "Could not reach 
 `tests/test_wireless_mics_live.py` is the black-box half of `tests/test_wireless_mics.py` against the Rust server (the routes, who may do what, the audit trail, the switch); framing, state, the receiver against a fake on loopback, settings, warnings and positions are
 `native/modules/wireless_mics/tests/` (with quickcheck properties over any bytes and any settings). The in-process script stays until the app is removed (#665).
 
+### RF monitor (#360)
+
+`native/modules/rf_monitor` (`relay-module-rf_monitor`, page `app/modules/rf_monitor`) watches the wireless mics' own frequencies with RTL-SDR dongles, so a dropout, an unknown carrier or a crowded band shows without waiting for a receiver to complain. It is the first module that may depend on
+`relay-rf` (the pure-Rust RTL-SDR core: USB through `rtl-sdr-rs`/`nusb`, `rtl_tcp` client and server, FFT and sweep, intermodulation); `tests/test_rust_modules.py` lists it in `MODULE_MAY_USE`.
+
+- **Devices (#361):** up to four SDRs, each a dongle on this computer (by serial) or a remote `rtl_tcp` (`Host::net().connect_tcp` through the `rf_monitor` traffic class, so it leaves by the operator's interface). One std thread per SDR owns the radio and takes commands (sweep, auto gain, clip) over a channel; the async side never touches USB.
+- **Levels (#362):** mics are grouped so one capture reads several, each read 300 kHz off the tuner centre (never within 150 kHz: that is the tuner's DC spike). A reading is dBFS (Hann coherent gain corrected) against the capture's own floor; `/history` keeps about 15 minutes per mic.
+- **Alerts (#365):** a mic must be heard first (a mic never switched on is not a dropout), then below the margin for the set time; hysteresis keeps it from chattering. A dropout presses the alert button (`AlertButtonsCap`, so alert events fire), pages the chosen accounts (`crew.notify`), writes the audit trail and keeps a clip of the raw IQ (`.cu8`, at most 20 clips or 128 MiB). An unknown carrier needs two sweeps in a row. Receiver cross-check reads `wireless_mics.readings` (`WirelessReadings`, a new core capability the Wireless mics module provides), matching mics by name.
+- **Band (#366):** sweeps keep the 5%–37.5% of each hop away from the tuner centre; baselines are stored at 25 kHz and compared against each sweep's own floor; `clean_frequencies` picks channels clear of every carrier and of third-order products (`imd::pick_among`); "learn spurs" runs a sweep with the antenna unplugged and ignores what it finds.
+
+Routes are under `/api/admin/rf-monitor` with `rf_monitor.view`, `.control` (sweep, pre-service check) and `.manage` (devices, roster, gain, baselines, clips). Commands: `rf_monitor.status`, `rf_monitor.preflight`. Tested in `native/modules/rf_monitor/tests/service.rs` against a fake radio, and on a real RTL2838 by `native/relay-rf/tests/hardware.rs`.
+
+**Not done:** the pre-service result is not written into a Crew checklist (core has no checklist capability; it pages instead), there is no read-only Crew-board meter, the page polls once a second rather than streaming, and Windows and Linux are untested (Windows needs the WinUSB driver, e.g. through Zadig).
+
 ## The helper hub (#762)
 
 `relay-server/src/helperhub.rs` is `app/helperhub.py` and its routes: `/ws/helper`, `/api/admin/helpers*`, the one-use pairing codes with their

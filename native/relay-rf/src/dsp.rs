@@ -56,7 +56,8 @@ pub fn fft_shift(spec: &[f32]) -> Vec<f32> {
     spec[h..].iter().chain(&spec[..h]).copied().collect()
 }
 
-#[cfg(test)]
+/// Synthetic 8-bit IQ: complex tones `(offset Hz from the tuner centre, amplitude)` plus noise, as a tuner would hand
+/// them over. Tones outside +-rate/2 are dropped, as the tuner's filter does. For tests of whatever reads a tuner.
 pub fn synth(rate: u32, tones: &[(f64, f32)], n: usize, noise: f32) -> Vec<u8> {
     let mut seed = 12345u32;
     let mut rnd = move || {
