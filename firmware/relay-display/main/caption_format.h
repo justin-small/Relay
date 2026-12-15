@@ -1395,6 +1395,10 @@ inline size_t caption_request(char *out, size_t cap, const char *host, uint16_t 
         // The micboard (#569).
         add("stream=desk&view=mics");
         resume_id = 0;
+    } else if (stream == 17) {
+        // The sound view (#149): the status feed with its sound block.
+        add("stream=status&sound=1");
+        resume_id = 0;
     } else {
         return 0;
     }

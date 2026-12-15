@@ -92,6 +92,8 @@ void describe(const feed_pick &p, char *out, size_t cap)
         snprintf(out, cap, "lyrics");
     } else if (p.stream == kFeedTimers) {
         snprintf(out, cap, "timers");
+    } else if (p.stream == kFeedSound) {
+        snprintf(out, cap, "sound");
     } else if (p.stream == kFeedStatus) {
         snprintf(out, cap, "status");
     } else if (p.stream == kFeedClock) {
@@ -255,6 +257,7 @@ void step()
 #if CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C
     feed_options_add_stage(&s_combined, s_stage_offered);
     feed_options_add_desks(&s_combined, s_desks);
+    feed_options_add_sound(&s_combined, s_status_offered);
 #if CONFIG_RELAY_PAGING
     for (int i = 0; i < s_talk.count && s_combined.count < kFeedOptionsMax; ++i) {
         s_combined.items[s_combined.count++] = s_talk.items[i];
@@ -574,6 +577,7 @@ void feeds_report()
                       : pick.stream == kFeedAlert       ? "alert"
                       : pick.stream == kFeedLyrics      ? "lyrics"
                       : pick.stream == kFeedTimers      ? "timers"
+                      : pick.stream == kFeedSound       ? "sound"
                       : pick.stream == kFeedStatus      ? "status"
                       : pick.stream == kFeedClock       ? "clock"
                       : pick.stream == kFeedButtons && pick.lang[0] == '\0' ? "buttons"

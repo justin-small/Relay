@@ -105,7 +105,7 @@ constexpr uint8_t kFeedPaging = 11;
 // A signage screen's pictures (#211), on the 10.1" panel: `feed_lang` is the screen's number.
 constexpr uint8_t kFeedSignage = 12;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = 16;
+constexpr uint8_t kFeedLast = 17;
 // The stage timer and the message to the stage (#930), on the 10.1" panel.
 constexpr uint8_t kFeedStage = 13;
 // A sound desk's channel wall (#569), on the 10.1" panel: `feed_lang` is "<desk ref>:<page>".
@@ -114,6 +114,8 @@ constexpr uint8_t kFeedWall = 14;
 constexpr uint8_t kFeedMics = 15;
 // Push to talk into a talkback lane (#827); the lane's id in `lang`. The panel opens no stream for it.
 constexpr uint8_t kFeedTalk = 16;
+// The room's sound meter (#149), on the 10.1" panel.
+constexpr uint8_t kFeedSound = 17;
 
 // A signage screen as Relay numbers it: 1 to 999999999, no leading zero.
 inline bool feed_screen_ok(const char *s)

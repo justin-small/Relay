@@ -59,6 +59,12 @@ struct desk_slot {
     desk_state scratch;
 };
 
+// The sound view's, the same way (#149).
+struct sound_slot {
+    sound_state now;
+    sound_state scratch;
+};
+
 struct Slot {
     int index = 0;
     SemaphoreHandle_t lock = nullptr;
@@ -84,6 +90,7 @@ struct Slot {
     signage_state *signage = nullptr;   // a signage screen's pictures (#211)
     stage_state *stage = nullptr;       // the stage timer (#930)
     desk_slot *desk = nullptr;          // a sound desk view (#569)
+    sound_slot *sound = nullptr;        // the room's meter (#149)
     caption_state state = caption_state::off;
     uint32_t revision = 0;
 
@@ -156,12 +163,19 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     signage_state *fresh_signage = nullptr;
     stage_state *fresh_stage = nullptr;
     desk_slot *fresh_desk = nullptr;
+    sound_slot *fresh_sound = nullptr;
     if (make && (stream == kFeedWall || stream == kFeedMics)) {
         void *mem = feed_alloc(sizeof(desk_slot));
         if (mem == nullptr) {
             return false;
         }
         fresh_desk = new (mem) desk_slot();
+    } else if (make && stream == kFeedSound) {
+        void *mem = feed_alloc(sizeof(sound_slot));
+        if (mem == nullptr) {
+            return false;
+        }
+        fresh_sound = new (mem) sound_slot();
     } else if (make && stream == kFeedStage) {
         void *mem = feed_alloc(sizeof(stage_state));
         if (mem == nullptr) {
@@ -252,6 +266,8 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     s.stage = fresh_stage;
     desk_slot *old_desk = s.desk;
     s.desk = fresh_desk;
+    sound_slot *old_sound = s.sound;
+    s.sound = fresh_sound;
     s.feed = fresh;
     s.service = fresh_service;
     s.alerts = fresh_alerts;
@@ -289,6 +305,9 @@ bool replace_feed(Slot &s, bool make, uint8_t stream)
     }
     if (old_desk != nullptr) {
         feed_free(old_desk);
+    }
+    if (old_sound != nullptr) {
+        feed_free(old_sound);
     }
     if (old_alerts != nullptr) {
         old_alerts->~alert_board();
@@ -408,6 +427,25 @@ void on_desk_event(Slot &s, const caption_sse_event &event)
         notify(s);
     } else if (change == desk_change::malformed) {
         ESP_LOGW(TAG, "captions[%d]: unreadable desk message (%u bytes)", s.index, static_cast<unsigned>(event.len));
+    }
+}
+
+// One event of the sound view's feed (`sound_format.h`, #149). The levels move every second, so nothing is logged.
+void on_sound_event(Slot &s, const caption_sse_event &event)
+{
+    lock(s);
+    sound_change change = sound_change::ignored;
+    if (s.sound != nullptr) {
+        change = sound_apply(&s.sound->now, &s.sound->scratch, event.data, event.len);
+        if (change == sound_change::state) {
+            ++s.revision;
+        }
+    }
+    unlock(s);
+    if (change == sound_change::state) {
+        notify(s);
+    } else if (change == sound_change::malformed) {
+        ESP_LOGW(TAG, "captions[%d]: unreadable sound message (%u bytes)", s.index, static_cast<unsigned>(event.len));
     }
 }
 
@@ -619,6 +657,10 @@ void on_event(void *ctx, const caption_sse_event &event)
     }
     if (c->stream == kFeedStage) {
         on_stage_event(s, event);
+        return;
+    }
+    if (c->stream == kFeedSound) {
+        on_sound_event(s, event);
         return;
     }
     if (c->stream == kFeedWall || c->stream == kFeedMics) {
@@ -934,6 +976,7 @@ void slot_task(void *arg)
                          : stream == kFeedAlert       ? "alert"
                          : stream == kFeedLyrics      ? "lyrics"
                          : stream == kFeedTimers      ? "timers"
+                         : stream == kFeedSound       ? "sound"
                          : stream == kFeedStatus      ? "status"
                          : stream == kFeedClock       ? "clock"
                          : stream == kFeedButtons     ? "buttons"
@@ -1301,6 +1344,18 @@ void captions_read_stage(int slot, void (*fn)(const stage_state *stage, caption_
     Slot &s = s_slots[slot];
     lock(s);
     fn(s.stage, s.state, ctx);
+    unlock(s);
+}
+
+void captions_read_sound(int slot, void (*fn)(const sound_state *sound, caption_state state, void *ctx), void *ctx)
+{
+    if (!s_started || slot < 0 || slot >= kCaptionSlots) {
+        fn(nullptr, caption_state::off, ctx);
+        return;
+    }
+    Slot &s = s_slots[slot];
+    lock(s);
+    fn(s.sound != nullptr ? &s.sound->now : nullptr, s.state, ctx);
     unlock(s);
 }
 

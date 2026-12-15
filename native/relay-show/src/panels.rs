@@ -45,6 +45,8 @@ pub const STAGE: &str = "stage";
 /// A sound desk's channel wall and the micboard (#569).
 pub const WALL: &str = "wall";
 pub const MICS: &str = "mics";
+/// The room's sound meter (#149).
+pub const SOUND: &str = "sound";
 /// A push-to-talk button for a talkback lane (#827).
 pub const TALK: &str = "talk";
 
@@ -166,7 +168,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
                 out.push(json!({"stream": SERVICE, "service_type": st}));
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS | SOUND)) => out.push(json!({"stream": s})),
             Some(WALL) => out.push(wall_feed(item)?),
             Some(TALK) => out.push(talk_feed(item)?),
             Some(BUTTONS) => out.push(buttons_feed(item)?),
@@ -212,7 +214,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
                 }
             }
             Some(ALERT) => out.push(json!({"stream": ALERT})),
-            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS)) => out.push(json!({"stream": s})),
+            Some(s @ (LYRICS | TIMERS | STATUS | CLOCK | PAGING | STAGE | MICS | SOUND)) => out.push(json!({"stream": s})),
             Some(WALL) => out.extend(wall_feed(item)),
             Some(TALK) => out.extend(talk_feed(item)),
             Some(BUTTONS) => out.extend(buttons_feed(item)),

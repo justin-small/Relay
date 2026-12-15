@@ -24,6 +24,7 @@
 #include "desk_format.h"
 #include "service_format.h"
 #include "signage_format.h"
+#include "sound_format.h"
 #include "stage_format.h"
 #include "surface_format.h"
 #include "tally_format.h"
@@ -87,6 +88,9 @@ void captions_read_desk(int slot, void (*fn)(const desk_state *desk, caption_sta
 
 // The same for the stage timer (`stage_format.h`, #930): null unless the slot is on the Stage feed.
 void captions_read_stage(int slot, void (*fn)(const stage_state *stage, caption_state state, void *ctx), void *ctx);
+
+// The same for the sound view (`sound_format.h`, #149): null unless the slot is on the Sound feed.
+void captions_read_sound(int slot, void (*fn)(const sound_state *sound, caption_state state, void *ctx), void *ctx);
 
 // `GET http://<host>:<port><path>` into `out` (`cap` bytes). Blocks, so it is for a task of its own. The body's length,
 // or 0 unless Relay answered 200 and closed with a body that fit. The caller checks it arrived whole.

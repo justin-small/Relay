@@ -561,6 +561,14 @@ panel counts by itself). `kFeedWall` (`{"stream":"wall","desk":"<16 hex>","page"
 (`{"stream":"mics"}`), offered as `"desks"` (`desk_view.cpp`, `desk_format.h`; `GET /stream?stream=desk`). The status
 feed adds `&desk=1` for the scene's mics.
 
+## Sound view (#149)
+
+`kFeedSound`, `{"stream":"sound"}`, on the JC8012P4A1C, offered wherever the Status view is (`sound_view.cpp`,
+`sound_format.h`). It reads `GET /stream?stream=status&sound=1`: A slow, C slow and Leq(A) over a 31-band spectrum.
+The numbers are called SPL only when the meter is calibrated and reads the room, and only then are they coloured
+against its warn and limit levels. With several meters or sources, a tap shows the next; the choice is not saved
+across a restart. Its memory is taken only while a pane shows it.
+
 ## Panes (#826)
 
 On the JC8012P4A1C (`kFeedPanes` 4) a `set_feed` may place each feed with `"at":[x,y,w,h]` on a 12 x 8 grid: no
