@@ -1,0 +1,87 @@
+import * as BackgroundTask from "expo-background-task";
+import * as Notifications from "expo-notifications";
+import { AndroidImportance } from "expo-notifications";
+import * as SecureStore from "expo-secure-store";
+import * as TaskManager from "expo-task-manager";
+import { AppState, Platform } from "react-native";
+import { call, loadSession } from "./relay";
+import type { Notice } from "./types";
+
+// Alerts this phone raises for itself. Nothing here needs Apple's or Google's push services:
+// call-time reminders are planned ahead, and a background task asks Relay now and then, when
+// the system lets it run and Relay is in reach.
+
+const TASK = "relay-crew-waiting";
+const TOLD = "relay.crew.told.v1";
+const CHANNEL = "crew";
+const EARLY_S = 30 * 60;
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    // With the app open, a notification already fills the screen.
+    shouldShowBanner: AppState.currentState !== "active",
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
+TaskManager.defineTask(TASK, async () => {
+  try {
+    const session = await loadSession();
+    if (!session) return BackgroundTask.BackgroundTaskResult.Success;
+    const { notifications } = await call<{ notifications: Notice[] }>(session, "/crew/api/notifications");
+    const told = new Set<string>(JSON.parse((await SecureStore.getItemAsync(TOLD)) ?? "[]") as string[]);
+    for (const notice of notifications.filter((n) => !told.has(n.token))) {
+      await Notifications.scheduleNotificationAsync({
+        content: { title: notice.sender ?? "Relay", body: notice.message, sound: true },
+        trigger: Platform.OS === "android" ? { channelId: CHANNEL } : null,
+      });
+    }
+    await SecureStore.setItemAsync(TOLD, JSON.stringify(notifications.map((n) => n.token)));
+    return BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
+});
+
+/** Asks to show alerts and starts looking for them. False if this phone will not allow it. */
+export async function startAlerts(): Promise<boolean> {
+  if (Platform.OS === "android") {
+    await Notifications.setNotificationChannelAsync(CHANNEL, {
+      name: "Crew",
+      importance: AndroidImportance.HIGH,
+    });
+  }
+  const { granted } = await Notifications.requestPermissionsAsync();
+  if (!granted) return false;
+  // Not available on an iOS simulator: reminders still work there.
+  await BackgroundTask.registerTaskAsync(TASK, { minimumInterval: 15 }).catch(() => {});
+  return true;
+}
+
+export async function stopAlerts(): Promise<void> {
+  await Notifications.cancelAllScheduledNotificationsAsync();
+  await BackgroundTask.unregisterTaskAsync(TASK).catch(() => {});
+  await SecureStore.deleteItemAsync(TOLD);
+}
+
+/** Replaces the planned reminders with those for this call time (seconds since 1970). */
+export async function planCallReminders(callTs: number | null, arrived: boolean): Promise<void> {
+  await Notifications.cancelAllScheduledNotificationsAsync();
+  if (!callTs || arrived) return;
+  const reminders = [
+    { at: callTs - EARLY_S, body: "Your call time is in 30 minutes." },
+    { at: callTs, body: "It is your call time. Check in when you arrive." },
+  ];
+  for (const reminder of reminders.filter((r) => r.at * 1000 > Date.now())) {
+    await Notifications.scheduleNotificationAsync({
+      content: { title: "Call time", body: reminder.body, sound: true },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: new Date(reminder.at * 1000),
+        channelId: CHANNEL,
+      },
+    });
+  }
+}

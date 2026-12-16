@@ -9,7 +9,13 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.relay.crew",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Relay Crew connects to your church's Relay on the local network.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
       "package": "com.relay.crew",
@@ -24,8 +30,45 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      ["@livekit/react-native-expo-plugin", { "android": { "audioType": "communication" } }],
-      "@config-plugins/react-native-webrtc"
+      [
+        "@livekit/react-native-expo-plugin",
+        {
+          "android": {
+            "audioType": "communication"
+          }
+        }
+      ],
+      "@config-plugins/react-native-webrtc",
+      "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Relay Crew uses the camera to scan your church's invite code.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Relay Crew checks in when you are at the church."
+        }
+      ],
+      "expo-background-task",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Relay Crew uses Face ID to unlock the app."
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }"
+          }
+        }
+      ]
     ],
     "web": {
       "favicon": "./assets/favicon.png"

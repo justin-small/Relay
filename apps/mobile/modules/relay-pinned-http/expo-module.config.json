@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["RelayPinnedHttpModule"] },
+  "android": { "modules": ["com.relay.pinnedhttp.RelayPinnedHttpModule"] }
+}

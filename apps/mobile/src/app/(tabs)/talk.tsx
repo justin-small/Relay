@@ -1,5 +1,1 @@
-import { TalkScreen } from "../../screens";
-
-export default function TalkRoute() {
-  return <TalkScreen />;
-}
+export { TalkScreen as default } from "../../screens/TalkScreen";
