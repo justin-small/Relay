@@ -1,0 +1,128 @@
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { useState } from "react";
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActionButton, Card, commonStyles, Muted, Screen, SectionTitle } from "../components";
+import { parseOrigin, parsePairing, spacedFingerprint, type Server } from "../data/pairing";
+import { explain, MustChangePassword, readFingerprint } from "../data/relay";
+import { useCrewStore } from "../state/crewStore";
+import { useTheme } from "../theme";
+import { Field } from "./Field";
+
+export function ConnectScreen() {
+  const t = useTheme();
+  const signIn = useCrewStore((s) => s.signIn);
+  const [server, setServer] = useState<Server | null>(null);
+  const [typed, setTyped] = useState<Server | null>(null);
+  const [address, setAddress] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [mustChange, setMustChange] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [permission, askPermission] = useCameraPermissions();
+
+  async function scan() {
+    setProblem(null);
+    const granted = permission?.granted || (await askPermission()).granted;
+    if (granted) setScanning(true);
+    else setProblem("Allow the camera in this phone's settings, or type Relay's address.");
+  }
+
+  function scanned(text: string) {
+    const found = parsePairing(text);
+    if (!found) {
+      setProblem("That is not the app's code. On Relay, open Crew app, Setup, Invite the crew.");
+      return;
+    }
+    setScanning(false);
+    setProblem(null);
+    setServer(found);
+  }
+
+  async function lookUp() {
+    const origin = parseOrigin(address);
+    if (!origin) return setProblem("Type Relay's address, such as 192.168.1.20:443.");
+    setBusy(true);
+    setProblem(null);
+    try {
+      setTyped({ origin, fingerprint: await readFingerprint(origin) });
+    } catch (error) {
+      setProblem(explain(error));
+    }
+    setBusy(false);
+  }
+
+  async function submit() {
+    if (!server || !username || !password) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      // The screen is left as soon as there is a session.
+      await signIn(server, username.trim(), password, mustChange ? newPassword : undefined);
+    } catch (error) {
+      if (error instanceof MustChangePassword) setMustChange(true);
+      setProblem(explain(error));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Screen>
+      <KeyboardAvoidingView style={local.fill} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+        <ScrollView contentContainerStyle={[commonStyles.scroll, local.page]} keyboardShouldPersistTaps="handled">
+          <Text style={[local.title, { color: t.text }]}>Your crew, in sync.</Text>
+          <Muted>Connect to your church&apos;s Relay to see your call time, team chat, checklist and files.</Muted>
+          {problem ? <Text accessibilityLiveRegion="polite" style={{ color: t.danger }}>{problem}</Text> : null}
+
+          {server ? (
+            <Card>
+              <SectionTitle title="Sign in" detail={server.origin.replace("https://", "")} />
+              <Field placeholder="Username" value={username} onChangeText={setUsername} textContentType="username" />
+              <Field placeholder="Password" value={password} onChangeText={setPassword} textContentType="password" secureTextEntry onSubmitEditing={() => void submit()} />
+              {mustChange ? <Field placeholder="New password" value={newPassword} onChangeText={setNewPassword} textContentType="newPassword" secureTextEntry onSubmitEditing={() => void submit()} /> : null}
+              <ActionButton title={busy ? "Signing in…" : "Sign in"} disabled={busy || !username || !password || (mustChange && !newPassword)} onPress={() => void submit()} />
+              <ActionButton title="Choose another Relay" secondary onPress={() => { setServer(null); setTyped(null); setMustChange(false); }} />
+            </Card>
+          ) : typed ? (
+            <Card>
+              <SectionTitle title="Is this your Relay?" />
+              <Muted>Check that this matches the certificate fingerprint on Relay&apos;s Invite the crew page. If it does not, stop.</Muted>
+              <Text selectable style={[local.fingerprint, { color: t.text }]}>{spacedFingerprint(typed.fingerprint)}</Text>
+              <ActionButton title="It matches" onPress={() => setServer(typed)} />
+              <ActionButton title="Back" secondary onPress={() => setTyped(null)} />
+            </Card>
+          ) : (
+            <>
+              <Card>
+                <SectionTitle title="Scan the invite" />
+                {scanning ? (
+                  <View style={local.camera}>
+                    <CameraView style={local.fill} barcodeScannerSettings={{ barcodeTypes: ["qr"] }} onBarcodeScanned={({ data }) => scanned(data)} />
+                  </View>
+                ) : (
+                  <Muted>On Relay, open Crew app, then Setup, and find Invite the crew.</Muted>
+                )}
+                <ActionButton title={scanning ? "Stop scanning" : "Scan the code"} onPress={() => (scanning ? setScanning(false) : void scan())} />
+              </Card>
+              <Card>
+                <SectionTitle title="Or type the address" />
+                <Field placeholder="Relay address" value={address} onChangeText={setAddress} keyboardType="url" onSubmitEditing={() => void lookUp()} />
+                <ActionButton title={busy ? "Looking…" : "Continue"} secondary disabled={busy || !address} onPress={() => void lookUp()} />
+              </Card>
+            </>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Screen>
+  );
+}
+
+const local = StyleSheet.create({
+  fill: { flex: 1 },
+  page: { flexGrow: 1, justifyContent: "center", paddingVertical: 40 },
+  title: { fontSize: 34, lineHeight: 40, fontWeight: "800" },
+  camera: { height: 260, borderRadius: 14, overflow: "hidden" },
+  fingerprint: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 14, lineHeight: 22 },
+});

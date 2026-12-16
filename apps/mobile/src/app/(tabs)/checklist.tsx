@@ -1,5 +1,1 @@
-import { ChecklistScreen } from "../../screens";
-
-export default function ChecklistRoute() {
-  return <ChecklistScreen />;
-}
+export { ChecklistScreen as default } from "../../screens/ChecklistScreen";

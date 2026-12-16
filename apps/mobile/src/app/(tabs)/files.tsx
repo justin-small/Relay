@@ -1,5 +1,1 @@
-import { FilesScreen } from "../../screens";
-
-export default function FilesRoute() {
-  return <FilesScreen />;
-}
+export { FilesScreen as default } from "../../screens/FilesScreen";

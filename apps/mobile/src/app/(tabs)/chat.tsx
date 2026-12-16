@@ -1,5 +1,1 @@
-import { ChatScreen } from "../../screens";
-
-export default function ChatRoute() {
-  return <ChatScreen />;
-}
+export { ChatScreen as default } from "../../screens/ChatScreen";

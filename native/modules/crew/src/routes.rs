@@ -107,6 +107,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/resources/file", gate(&h, "crew.resources", post(resources_add_file)))
         .route("/crew/api/resources/{rid}", gate(&h, "crew.resources", put(resources_change)).merge(gate(&h, "crew.resources", delete(resources_delete))))
         .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
+        .route("/crew/api/notifications", gate(&h, "crew.use", get(notifications_waiting)))
         .route("/crew/api/push/key", gate(&h, "crew.use", get(push_key)))
         .route("/crew/api/push", gate(&h, "crew.use", get(push_state)).merge(gate(&h, "crew.use", post(push_subscribe))).merge(gate(&h, "crew.use", delete(push_unsubscribe))))
         .route("/crew/api/today", gate(&h, "crew.use", get(crew_today)))
@@ -1261,7 +1262,31 @@ fn join_addresses(ctx: &Ctx, host: Option<&str>) -> Value {
 }
 
 async fn join_get(State(ctx): State<Ctx>) -> Response {
-    Json(join_addresses(&ctx, None)).into_response()
+    let mut out = join_addresses(&ctx, None);
+    let fingerprint = pages(&ctx).ok().and_then(|p| p.0.certificate()).and_then(|pem| fingerprint(&pem));
+    if let (Some(fp), Some(origin)) = (fingerprint, out["crew_url"].as_str().and_then(|u| u.strip_suffix("/crew")).map(str::to_owned)) {
+        out["app_url"] = json!(format!("relaycrew://pair?url={origin}&fp={fp}"));
+        out["fingerprint"] = json!(fp);
+    }
+    Json(out).into_response()
+}
+
+/// SHA-256 of the first certificate in a PEM file, in hex: what the phone app pins (#502).
+fn fingerprint(pem: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(pem).ok()?;
+    let body = text.split("-----BEGIN CERTIFICATE-----").nth(1)?.split("-----END CERTIFICATE-----").next()?;
+    let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body).ok().filter(|d| !d.is_empty())?;
+    Some(ring::digest::digest(&ring::digest::SHA256, &der).as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// This person's notifications still waiting for "Got it", for the phone app, which has no web push.
+async fn notifications_waiting(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    match notifications::waiting_for(&c.pool, c.me.id, now()).await {
+        Ok(list) => Json(json!({"notifications": list})).into_response(),
+        Err(e) => fail(e),
+    }
 }
 
 /// Public, on the join port only: how to trust Relay's certificate, then on to the crew page. Plain HTTP on purpose: a phone that does not trust the

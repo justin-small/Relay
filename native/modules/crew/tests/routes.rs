@@ -1049,7 +1049,8 @@ impl relay_core::caps::PageService for Pages {
         8443
     }
     fn certificate(&self) -> Option<Vec<u8>> {
-        Some(b"-----BEGIN CERTIFICATE-----\n".to_vec())
+        // Not a real certificate: the pairing code only hashes the bytes inside ("abc").
+        Some(b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n".to_vec())
     }
 }
 
@@ -1085,7 +1086,19 @@ async fn the_crew_page_the_join_page_and_a_notifications_own_link() {
 
     // The addresses a phone is given.
     let (_, join, _) = page(&r, Method::GET, "/api/admin/crew/join", Some(("1", MOD)), "relay").await;
-    assert_eq!(join, json!({"host": "10.0.0.5", "crew_url": "https://10.0.0.5:8443/crew", "join_url": "http://10.0.0.5:8095/crew-join"}));
+    let fp = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; // SHA-256 of "abc"
+    assert_eq!(join, json!({"host": "10.0.0.5", "crew_url": "https://10.0.0.5:8443/crew", "join_url": "http://10.0.0.5:8095/crew-join",
+                            "app_url": format!("relaycrew://pair?url=https://10.0.0.5:8443&fp={fp}"), "fingerprint": fp}));
+
+    // The phone app reads its own waiting notifications, and no one else's, until it confirms.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    relay_module_crew::notifications::create(&r.pool, &json!("Come to FOH"), Some(1), &[2], now).await.unwrap();
+    let (code, waiting) = r.as_user(Method::GET, "/crew/api/notifications", "2", "crew.use", None).await;
+    assert_eq!((code, waiting["notifications"].as_array().unwrap().len(), waiting["notifications"][0]["message"].clone()), (StatusCode::OK, 1, json!("Come to FOH")));
+    assert_eq!(r.as_user(Method::GET, "/crew/api/notifications", "1", "crew.use", None).await.1, json!({"notifications": []}));
+    let token = waiting["notifications"][0]["token"].as_str().unwrap();
+    page(&r, Method::POST, &format!("/crew/notification/{token}"), None, "relay").await;
+    assert_eq!(r.as_user(Method::GET, "/crew/api/notifications", "2", "crew.use", None).await.1, json!({"notifications": []}));
     let (code, body, _) = page(&r, Method::GET, "/crew-join", None, "192.168.1.9:8095").await;
     assert_eq!((code, body["template"].clone(), body["context"]["crew_url"].clone(), body["context"]["have_cert"].clone()), (StatusCode::OK, json!("crew/join.html"), json!("https://192.168.1.9:8443/crew"), json!(true)), "the host the phone reached, without its port");
     let (_, body, _) = page(&r, Method::GET, "/crew-join", None, "[fd00::5]:8095").await;

@@ -157,6 +157,27 @@ pub async fn by_token(pool: &SqlitePool, token: &str) -> Result<Option<Value>> {
     }))
 }
 
+/// How long an unconfirmed notification is still put in front of its person by the phone app.
+pub const WAITING_S: i64 = 12 * 3600;
+
+/// One person's unconfirmed notifications of the last [`WAITING_S`] seconds, newest first, each with their own confirm token.
+pub async fn waiting_for(pool: &SqlitePool, user_id: i64, now: f64) -> Result<Vec<Value>> {
+    let rows = sqlx::query(
+        "select r.token, p.message, cast(strftime('%s', p.created_at) as integer) as sent_ts, u.name as sender from crew_notification_recipients r \
+         join crew_notifications p on p.id = r.notification_id left join users u on u.id = p.sent_by \
+         where r.user_id = ? and r.confirmed_at is null and p.created_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch') order by p.id desc limit ?",
+    )
+    .bind(user_id)
+    .bind(now - WAITING_S as f64)
+    .bind(RECENT)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| json!({"token": r.get::<String, _>("token"), "message": r.get::<String, _>("message"), "sender": r.get::<Option<String>, _>("sender"), "sent_ts": r.get::<i64, _>("sent_ts")}))
+        .collect())
+}
+
 /// Confirm on a person's own link; the push stops for them. A second confirm changes nothing.
 pub async fn confirm(pool: &SqlitePool, token: &str) -> Result<Option<Value>> {
     let Some(mut row) = by_token(pool, token).await? else { return Ok(None) };
