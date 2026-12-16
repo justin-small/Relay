@@ -338,6 +338,14 @@ held connection that re-reads on QLC+'s function pushes and every few seconds, s
 connection per read. It uses the `lighting` traffic class, so it follows the network port chosen for it. QLC+'s OSC and
 MIDI routes are not used.
 
+**Show builder** (the Lighting page's Builder tab, `builder.rs`, `lighting.manage`). QLC+'s web API cannot create
+functions, so the admin chooses a show file (`.qxw`), adds scenes, chasers and a timed show, and downloads a copy with
+them in it (folder "Relay"); the original is not changed and nothing is loaded into QLC+. The running QLC+ must have the
+same file open: `getChannelsValues` is how Relay learns what each channel is. Only colour channels and the first
+intensity channel without a colour (the dimmer) are set, since fixtures describe reset, lamp and effect speed channels
+the same way (a fixture with nothing but such channels is a dimmer pack, so all are set); pan, tilt, shutter and
+colour wheels are left alone.
+
 Widgets with several controls list one cue for each (`<widget>.<action>`): a cue list's play, next, previous and stop; a
 frame's next and previous page, enable and disable; audio triggers on and off; a clock's start and reset; an animation's
 level (`m9`) and preset controls. The grand master (`gm`, plus `gm.off` for a blackout) and "Stop all functions"

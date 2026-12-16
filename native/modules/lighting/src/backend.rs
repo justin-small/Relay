@@ -183,6 +183,16 @@ pub trait Backend: Send + Sync + 'static {
         None
     }
 
+    /// Whether `channel_types` answers: what the show builder needs to turn a colour into channel values.
+    fn can_build(&self) -> bool {
+        false
+    }
+
+    /// What each of `count` channels from `start` in `universe` (both from 0) is, as the program describes it; `""` for an unpatched one.
+    fn channel_types(&self, _universe: u32, _start: u32, _count: u32) -> Fut<'_, Vec<String>> {
+        Box::pin(async { Err(BackendError::new("This lighting program cannot build shows.")) })
+    }
+
     /// `{"ok": bool, "detail": str}`: can it reach the program with the saved settings?
     fn test(&self) -> BoxFuture<'_, Value> {
         Box::pin(async { json!({"ok": false, "detail": "This lighting program has no connection test."}) })

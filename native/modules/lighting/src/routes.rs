@@ -18,6 +18,7 @@ use relay_core::gate::gate;
 use relay_core::Host;
 use serde_json::{json, Map, Value};
 
+use crate::builder;
 use crate::service::Service;
 use crate::settings::{clean_pages, clean_programs, clean_settings, new_key};
 use crate::web::{error, object, object_or_empty, query_param};
@@ -325,6 +326,57 @@ async fn admin_level(State(c): State<Ctx>, req: Request) -> Response {
     reply(do_cue(&c, "set_level", &payload["cue"], Some(&parts), false, Some(level), false, "").await)
 }
 
+// ====================================================================================================== the show builder
+// The admin page sends the show file with each request; Relay keeps no copy of it.
+
+/// What is in a show file, for the builder's lists.
+async fn builder_read(req: Request) -> Response {
+    let (_, payload) = match body(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let show = match builder::read(payload["show"].as_str().unwrap_or("")) {
+        Ok(s) => s,
+        Err(e) => return error(400, &e),
+    };
+    let fixtures: Vec<Value> = show.fixtures.iter().map(|f| json!({"id": f.id, "name": f.name})).collect();
+    let functions: Vec<Value> = show.functions.iter().filter(|f| f.kind == "Scene" || f.kind == "Chaser").map(|f| json!({"name": f.name, "kind": f.kind.to_lowercase()})).collect();
+    Json(json!({"fixtures": fixtures, "functions": functions})).into_response()
+}
+
+/// The show file with the new scenes, chasers and timed show in it. Nothing is sent to the lighting program but questions about its channels.
+async fn builder_build(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, payload) = match body(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let show = match builder::read(payload["show"]["file"].as_str().unwrap_or("")) {
+        Ok(s) => s,
+        Err(e) => return error(400, &e),
+    };
+    let Some(program) = c.service.programs().iter().filter_map(|p| c.service.backend(p["id"].as_str().unwrap_or(""))).find(|b| b.can_build()) else {
+        return error(400, "Connect QLC+ on the Program tab first: it tells Relay what each channel does.");
+    };
+    let mut types = HashMap::new();
+    for f in &show.fixtures {
+        let got = match program.channel_types(f.universe, f.address, f.channels).await {
+            Ok(t) => t,
+            Err(e) => return error(502, &e.0),
+        };
+        if got.iter().all(String::is_empty) {
+            return error(409, &format!("QLC+ has no fixture where the file has \"{}\": open this show file in QLC+ first.", f.name));
+        }
+        types.insert(f.id, got);
+    }
+    match builder::build(&show, &payload, &types) {
+        Ok(file) => {
+            c.host.note(&parts, "lighting.build", "Built scenes into a copy of a show file", "", None).await;
+            no_store(Json(json!({"file": file})).into_response())
+        }
+        Err(e) => error(400, &e),
+    }
+}
+
 // ====================================================================================================== the cue page on a screen
 // A cue page on a browser screen: plain HTTP with no sign-in, so a tablet at the lighting desk needs nothing but its link. The link's per-page key is the
 // whole authority: it can press the cues on that page and nothing else.
@@ -442,6 +494,8 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/press"), control(post(admin_press)))
         .route(&format!("{base}/release"), control(post(admin_release)))
         .route(&format!("{base}/level"), control(post(admin_level)))
+        .route(&format!("{base}/builder/read"), manage(post(builder_read)))
+        .route(&format!("{base}/builder"), manage(post(builder_build)))
         .route("/lighting/screen", get(screen_page))
         .route("/lighting/_/state/{id}", get(screen_state))
         .route("/lighting/_/press/{id}", post(screen_press))

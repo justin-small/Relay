@@ -74,6 +74,14 @@
 .ltform .field { margin:0; }
 .hint { display:block; margin-top:var(--sp-1); font-size:var(--fs-sm); color:var(--muted); font-weight:400; overflow-wrap:anywhere; }
 
+/* Builder */
+.ltbrow { display:flex; flex-wrap:wrap; align-items:flex-end; gap:var(--sp-3); padding:var(--sp-3) 0; border-bottom:1px solid var(--border); }
+.ltbfield { margin:0; }
+.ltbfield > span { display:block; margin-bottom:var(--sp-1); }
+.ltbfield input[type=number] { width:7rem; }
+.ltbsteps { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
+.ltbstep { display:flex; align-items:center; gap:var(--sp-1); }
+
 @media (max-width:900px) {
   .ltnew { grid-template-columns:minmax(0,1fr); }
   .ltrow { grid-template-columns:1.25rem 5rem minmax(0,1fr) auto; }

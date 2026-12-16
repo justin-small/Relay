@@ -1,0 +1,8 @@
+{
+  "name": "translation",
+  "private": true,
+  "op-sqlite": {
+    "sqlcipher": true,
+    "fts5": true
+  }
+}

@@ -9,6 +9,7 @@
       <button type="button" role="tab" data-lttab="pages" aria-selected="false">Pages</button>
       <button type="button" role="tab" data-lttab="screens" aria-selected="false">Screens</button>
       <button type="button" role="tab" data-lttab="program" aria-selected="false">Program</button>
+      <button type="button" role="tab" data-lttab="builder" aria-selected="false">Builder</button>
     </div>
     <div class="note err" id="ltErr" hidden></div>
 
@@ -126,6 +127,38 @@
         </table>
       </div>
       <p class="note" id="ltScreensEmpty" hidden>Make a page first, on the Pages tab.</p>
+    </div>
+
+    {# Builder: new scenes, chasers and a timed show, written into a copy of a QLC+ show file. #}
+    <div role="tabpanel" data-ltpane="builder" hidden>
+      <p class="note ltlede">Add scenes, chasers and a timed show to a copy of your QLC+ show file. Open the same file in
+        QLC+ first, so Relay can ask what each channel does. Your file is not changed: you download a new one and open it
+        in QLC+ when the lights are free.</p>
+      <div class="field">
+        <label for="ltbFile">Show file (.qxw)</label>
+        <input id="ltbFile" type="file" accept=".qxw">
+        <span class="hint" id="ltbRead"></span>
+      </div>
+      <div id="ltbForm" hidden>
+        <h3>Scenes</h3>
+        <p class="note">A scene sets brightness and colour. Pan, tilt, shutter and colour wheels stay as they are.</p>
+        <div id="ltbScenes"></div>
+        <div class="ctl"><button type="button" id="ltbAddScene">Add a scene</button></div>
+        <h3>Chasers</h3>
+        <p class="note">A chaser plays scenes one after another.</p>
+        <div id="ltbChasers"></div>
+        <div class="ctl"><button type="button" id="ltbAddChaser">Add a chaser</button></div>
+        <h3>Show</h3>
+        <p class="note">A show starts each scene or chaser at its time.</p>
+        <div class="field">
+          <label for="ltbShowName">Show name</label>
+          <input id="ltbShowName" maxlength="60" autocomplete="off">
+        </div>
+        <div id="ltbSteps"></div>
+        <div class="ctl"><button type="button" id="ltbAddStep">Add a step</button></div>
+        <div class="ctl"><button type="button" class="primary" id="ltbBuild">Build the file</button>
+          <span class="note" id="ltbStatus"></span></div>
+      </div>
     </div>
 
     {# Program: choose one, then only the fields it needs. #}

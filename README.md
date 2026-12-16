@@ -51,7 +51,7 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, [Art-Net and sACN](#art-net-and-sacn), Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
 | **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Network discovery](#network-discovery), Remote viewer access |
 
-*Planned:* spoken translation, Facebook Live, native iOS/Android crew apps (`ios/RelayCrew/` prototype in progress), multi-campus management and Q-SYS.
+*In development:* spoken translation, Facebook Live, the shared React Native crew app for iOS and Android (`apps/mobile/`), multi-campus management and Q-SYS. The earlier SwiftUI visual prototype remains in `ios/RelayCrew/` as a design reference.
 
 ### Command Center
 
