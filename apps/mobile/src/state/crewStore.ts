@@ -12,6 +12,7 @@ import {
   RelayError,
   signIn,
   signOut,
+  startDemo,
   whoAmI,
   type Me,
   type Session,
@@ -77,6 +78,8 @@ type CrewState = Answers & {
   restore: () => Promise<void>;
   signIn: (server: Server, username: string, password: string, newPassword?: string) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Opens the app on sample data, with no Relay. */
+  tryDemo: () => Promise<void>;
   setPref: (name: keyof Prefs, on: boolean) => Promise<boolean>;
   /** One call for a screen that keeps its own answer. Null when it failed; `problem` says why. */
   request: <T>(path: string, method?: "GET" | "POST" | "PUT" | "DELETE", body?: unknown) => Promise<T | null>;
@@ -191,6 +194,13 @@ export const useCrewStore = create<CrewState>((set, get) => {
       await forget();
       // Relay may be out of reach: the phone forgets the session either way.
       if (session) await signOut(session).catch(() => {});
+    },
+
+    tryDemo: async () => {
+      const session = await startDemo();
+      await forgetAll().catch(() => {});
+      set({ ...empty, session, channel: "team", problem: null });
+      keep("me", await whoAmI(session));
     },
 
     setPref: async (name, on) => {

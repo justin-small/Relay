@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
-import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Muted, PageHeader, Screen } from "../components";
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { Muted, PageHeader, Screen, useWide } from "../components";
 import { clock } from "../format";
 import { useLive } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
@@ -11,6 +20,7 @@ import { styles } from "./styles";
 
 export function ChatScreen() {
   const t = useTheme();
+  const wide = useWide();
   const me = useCrewStore((s) => s.me);
   const channels = useCrewStore((s) => s.channels);
   const channel = useCrewStore((s) => s.channel);
@@ -50,49 +60,100 @@ export function ChatScreen() {
   const waiting = queued.filter((q) => q.channel === channel);
   return (
     <Screen>
-      <KeyboardAvoidingView style={local.fill} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <KeyboardAvoidingView
+        style={local.fill}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
         <PageHeader title="Chat" />
-        <Chips
-          onPress={setChannel}
-          chips={channels.map((c) => ({
-            key: c.id,
-            label: c.title,
-            on: c.id === channel,
-            dot: c.id !== channel && (all[c.id]?.at(-1)?.id ?? 0) > (seen[c.id] ?? 0),
-          }))}
-        />
-        <FlatList
-          inverted={!!messages?.length}
-          data={[...(messages ?? [])].reverse()}
-          keyExtractor={(m) => String(m.id)}
-          contentContainerStyle={local.list}
-          renderItem={({ item }) => {
-            const mine = item.user_id === me?.id;
-            return (
-              <Pressable
-                onLongPress={mine || moderates ? () => askRemove(item.id) : undefined}
-                accessibilityHint={mine || moderates ? "Hold to delete" : undefined}
-                style={[local.message, { alignSelf: mine ? "flex-end" : "flex-start", backgroundColor: mine ? t.bubbleMine : t.surface, borderColor: t.border }]}
-              >
-                <Text style={[styles.body, { color: t.text }]}>{item.body}</Text>
-                <Text style={[styles.meta, { color: t.muted }]}>{item.author} · {clock(item.ts)}</Text>
-              </Pressable>
-            );
-          }}
-          ListEmptyComponent={<Muted>No messages here yet.</Muted>}
-        />
-        <View style={[local.composer, { borderTopColor: t.border }]}>
-          {waiting.map((q) => (
-            <Muted key={q.key}>Waiting to send: {q.body}</Muted>
-          ))}
-          {problem ? <Text style={{ color: t.warning }}>{problem}</Text> : null}
-          <View style={local.composeRow}>
-            <View style={styles.grow}>
-              <Field placeholder={`Message ${title ?? "your team"}`} autoCapitalize="sentences" autoCorrect maxLength={500} value={draft} onChangeText={setDraft} returnKeyType="send" onSubmitEditing={() => void submit()} />
+        <View style={[local.fill, wide && local.split]}>
+          <View style={wide && local.sidebar}>
+            <Chips
+              vertical={wide}
+              onPress={setChannel}
+              chips={channels.map((c) => ({
+                key: c.id,
+                label: c.title,
+                on: c.id === channel,
+                dot:
+                  c.id !== channel &&
+                  (all[c.id]?.at(-1)?.id ?? 0) > (seen[c.id] ?? 0),
+              }))}
+            />
+          </View>
+          <View style={local.fill}>
+            <FlatList
+              inverted={!!messages?.length}
+              data={[...(messages ?? [])].reverse()}
+              keyExtractor={(m) => String(m.id)}
+              contentContainerStyle={local.list}
+              renderItem={({ item }) => {
+                const mine = item.user_id === me?.id;
+                return (
+                  <Pressable
+                    onLongPress={
+                      mine || moderates ? () => askRemove(item.id) : undefined
+                    }
+                    accessibilityHint={
+                      mine || moderates ? "Hold to delete" : undefined
+                    }
+                    style={[
+                      local.message,
+                      {
+                        alignSelf: mine ? "flex-end" : "flex-start",
+                        backgroundColor: mine ? t.bubbleMine : t.surface,
+                        borderColor: t.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.body, { color: t.text }]}>
+                      {item.body}
+                    </Text>
+                    <Text style={[styles.meta, { color: t.muted }]}>
+                      {item.author} · {clock(item.ts)}
+                    </Text>
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={<Muted>No messages here yet.</Muted>}
+            />
+            <View style={[local.composer, { borderTopColor: t.border }]}>
+              {waiting.map((q) => (
+                <Muted key={q.key}>Waiting to send: {q.body}</Muted>
+              ))}
+              {problem ? (
+                <Text style={{ color: t.warning }}>{problem}</Text>
+              ) : null}
+              <View style={local.composeRow}>
+                <View style={styles.grow}>
+                  <Field
+                    placeholder={`Message ${title ?? "your team"}`}
+                    autoCapitalize="sentences"
+                    autoCorrect
+                    maxLength={500}
+                    value={draft}
+                    onChangeText={setDraft}
+                    returnKeyType="send"
+                    onSubmitEditing={() => void submit()}
+                  />
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={sending || !channels.length}
+                  onPress={() => void submit()}
+                  style={[
+                    local.send,
+                    {
+                      backgroundColor: t.accent,
+                      opacity: sending || !channels.length ? 0.5 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.label, { color: t.accentText }]}>
+                    Send
+                  </Text>
+                </Pressable>
+              </View>
             </View>
-            <Pressable accessibilityRole="button" disabled={sending || !channels.length} onPress={() => void submit()} style={[local.send, { backgroundColor: t.accent, opacity: sending || !channels.length ? 0.5 : 1 }]}>
-              <Text style={[styles.label, { color: t.accentText }]}>Send</Text>
-            </Pressable>
           </View>
         </View>
       </KeyboardAvoidingView>
@@ -102,9 +163,22 @@ export function ChatScreen() {
 
 const local = StyleSheet.create({
   fill: { flex: 1 },
+  split: { flexDirection: "row" },
+  sidebar: { width: 220 },
   list: { padding: 18, paddingTop: 4, gap: 10, flexGrow: 1 },
-  message: { maxWidth: "86%", borderWidth: 1, borderRadius: 16, padding: 12, gap: 6 },
+  message: {
+    maxWidth: "86%",
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 12,
+    gap: 6,
+  },
   composer: { borderTopWidth: 1, padding: 12, gap: 6 },
   composeRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  send: { minHeight: 46, borderRadius: 23, justifyContent: "center", paddingHorizontal: 16 },
+  send: {
+    minHeight: 46,
+    borderRadius: 23,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
 });

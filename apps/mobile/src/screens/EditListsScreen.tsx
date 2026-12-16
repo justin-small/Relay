@@ -1,7 +1,7 @@
 import { router } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, Text } from "react-native";
-import { ActionButton, Card, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
+import { ActionButton, Card, commonStyles, Grid, Muted, PageHeader, Screen, SectionTitle } from "../components";
 import type { Template, Templates } from "../data/types";
 import { useLive } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
@@ -70,8 +70,8 @@ export function EditListsScreen() {
 
   return (
     <Screen>
-      <PageHeader title="Edit checklists" />
-      <ScrollView contentContainerStyle={commonStyles.scroll} keyboardShouldPersistTaps="handled">
+      <PageHeader title="Edit checklists" back={() => router.back()} />
+      <ScrollView contentContainerStyle={commonStyles.scroll} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         {problem ? <Text style={{ color: t.warning }}>{problem}</Text> : null}
         {draft ? (
           <Card>
@@ -98,18 +98,18 @@ export function EditListsScreen() {
           </Card>
         ) : (
           <>
+            <Grid>
             {data?.templates.map((list) => (
               <Card key={list.id}>
                 <Pressable accessibilityRole="button" accessibilityHint="Changes this checklist" onPress={() => start(list)}>
                   <SectionTitle title={list.title} detail={list.position || "Everyone"} />
                   <Muted>{list.items.map((i) => i.text).join(", ")}</Muted>
                 </Pressable>
-                <ActionButton title="Remove" secondary onPress={() => askRemove(list)} />
+                <ActionButton title="Remove" secondary destructive onPress={() => askRemove(list)} />
               </Card>
             ))}
-            {data ? <ActionButton title="New checklist" onPress={() => start()} /> : null}
-            <ActionButton title="Back" secondary onPress={() => router.back()} />
-          </>
+            </Grid>
+            {data ? <ActionButton title="New checklist" onPress={() => start()} /> : null}          </>
         )}
       </ScrollView>
     </Screen>

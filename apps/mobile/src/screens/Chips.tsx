@@ -5,12 +5,12 @@ import { styles } from "./styles";
 
 export type Chip = { key: string; label: string; on: boolean; dot?: boolean };
 
-/** A wrapping row of choices. */
-export function Chips({ chips, onPress, flush }: { chips: Chip[]; onPress: (key: string) => void; flush?: boolean }) {
+/** A wrapping row of choices, or a column of them beside a wide screen's content. */
+export function Chips({ chips, onPress, flush, vertical }: { chips: Chip[]; onPress: (key: string) => void; flush?: boolean; vertical?: boolean }) {
   const t = useTheme();
   return (
     // Inside a card or a padded page the row brings no padding of its own.
-    <View style={[styles.chips, flush && { paddingHorizontal: 0, paddingBottom: 0 }]}>
+    <View style={[styles.chips, vertical && { flexDirection: "column", flexWrap: "nowrap", alignItems: "stretch" }, flush && { paddingHorizontal: 0, paddingBottom: 0 }]}>
       {chips.map((c) => (
         <Pressable
           key={c.key}

@@ -4,7 +4,7 @@
     "slug": "relay-crew",
     "version": "1.0.0",
     "scheme": "relaycrew",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
@@ -14,8 +14,7 @@
         "NSLocalNetworkUsageDescription": "Relay Crew connects to your church's Relay on the local network.",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
-        }
-      }
+        }      }
     },
     "android": {
       "package": "com.relay.crew",
@@ -38,7 +37,13 @@
           }
         }
       ],
-      "@config-plugins/react-native-webrtc",
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": "Relay Crew uses the camera to scan your church's invite code.",
+          "microphonePermission": "Relay Crew uses the microphone to talk with your crew on the intercom."
+        }
+      ],
       "expo-sharing",
       [
         "expo-camera",
@@ -51,7 +56,10 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Relay Crew checks in when you are at the church."
+          "locationWhenInUsePermission": "Relay Crew uses your location when you tap to check in, to confirm you are at church.",
+          "locationAlwaysPermission": false,
+          "locationAlwaysAndWhenInUsePermission": false,
+          "motionUsagePermission": false
         }
       ],
       "expo-background-task",
