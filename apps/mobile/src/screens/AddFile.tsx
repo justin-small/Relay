@@ -1,13 +1,13 @@
 import * as DocumentPicker from "expo-document-picker";
 import { useState } from "react";
-import { Modal, ScrollView, Text } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { ActionButton, commonStyles, Muted, SectionTitle } from "../components";
+import { Text } from "react-native";
+import { ActionButton, Muted } from "../components";
 import { explain, upload } from "../data/relay";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { Chips } from "./Chips";
 import { Field } from "./Field";
+import { Sheet } from "./Sheet";
 
 export type Pick = { ref: string; label: string; name?: string };
 
@@ -62,10 +62,7 @@ export function AddFile({ picks, everyone, onClose }: { picks: Pick[]; everyone:
   }
 
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: t.background }}>
-        <ScrollView contentContainerStyle={[commonStyles.scroll, { paddingTop: 18 }]} keyboardShouldPersistTaps="handled">
-          <SectionTitle title="Add a file or link" />
+    <Sheet title="Add a file or link" action="Cancel" onClose={onClose}>
           <Muted>Who is it for?</Muted>
           <Chips flush chips={choices.map((c, i) => ({ key: String(i), label: c.label, on: i === chosen }))} onPress={(key) => setChosen(Number(key))} />
           <Field placeholder="Title" value={title} onChangeText={setTitle} autoCapitalize="sentences" />
@@ -73,9 +70,6 @@ export function AddFile({ picks, everyone, onClose }: { picks: Pick[]; everyone:
           {note || problem ? <Text style={{ color: t.warning }}>{note ?? problem}</Text> : null}
           <ActionButton title="Add link" disabled={busy || !pick || !title.trim() || !url.trim()} onPress={() => void addLink()} />
           <ActionButton title={busy ? "Sending…" : "Choose a file to send"} secondary disabled={busy || !pick} onPress={() => void addFile()} />
-          <ActionButton title="Cancel" secondary onPress={onClose} />
-        </ScrollView>
-      </SafeAreaView>
-    </Modal>
+    </Sheet>
   );
 }

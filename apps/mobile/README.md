@@ -2,7 +2,10 @@
 
 Shared React Native app for iOS and Android, built with Expo development builds.
 
-It talks to a real Relay: scan the invite code (Crew app page, Setup, Invite the crew), sign in with a Relay account,
+**Try the demo** on the first screen opens the app on sample data with no server, for people looking it over and for
+app store review.
+
+Otherwise it talks to a real Relay: scan the invite code (Crew app page, Setup, Invite the crew), sign in with a Relay account,
 and use Home (now and next, call time, check-in, plan), Chat, Checklist, Files and notifications.
 
 - Someone who may page the crew gets **Team**: who has arrived, checklist progress and sending a notification.
@@ -40,6 +43,7 @@ tcp:<port>` and type `127.0.0.1:<port>`, not `10.0.2.2`.
 
 - `src/app/` — Expo Router routes; `src/screens/` — the screens.
 - `src/state/crewStore.ts` — Zustand state: what Relay last answered and the calls that refresh it.
+- `src/data/demo.ts` — the demo's pretend Relay; add a path here when the app starts calling a new one.
 - `src/data/relay.ts` — sign-in, the session (kept in SecureStore) and JSON calls.
 - `src/data/localDatabase.ts` — the SQLCipher cache of the last answers, shown with no connection.
 - `modules/relay-pinned-http/` — local Expo module (Swift, Kotlin): HTTPS that trusts exactly the certificate whose

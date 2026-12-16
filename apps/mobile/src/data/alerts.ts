@@ -29,7 +29,7 @@ Notifications.setNotificationHandler({
 TaskManager.defineTask(TASK, async () => {
   try {
     const session = await loadSession();
-    if (!session) return BackgroundTask.BackgroundTaskResult.Success;
+    if (!session || session.demo) return BackgroundTask.BackgroundTaskResult.Success;
     const { notifications } = await call<{ notifications: Notice[] }>(session, "/crew/api/notifications");
     const told = new Set<string>(JSON.parse((await SecureStore.getItemAsync(TOLD)) ?? "[]") as string[]);
     for (const notice of notifications.filter((n) => !told.has(n.token))) {

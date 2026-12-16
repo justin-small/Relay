@@ -7,8 +7,8 @@ export function TalkScreen() {
       <PageHeader title="Talk" />
       <ScrollView contentContainerStyle={commonStyles.scroll}>
         <Card>
-          <SectionTitle title="Not in the app yet" />
-          <Muted>For the intercom, use the Talk tab on the crew page in this phone&apos;s web browser.</Muted>
+          <SectionTitle title="Intercom is on the crew page" />
+          <Muted>For the intercom, use the Talk tab on the crew page in this device&apos;s web browser.</Muted>
         </Card>
       </ScrollView>
     </Screen>
