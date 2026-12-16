@@ -178,7 +178,7 @@ pull request.
 Every crate under `native/` (and `desktop/src-tauri/`) follows these standards:
 
 - **No panics in production paths:** never use `unwrap()`, `expect()`, `todo!()`, `unimplemented!()`, or unchecked
-  indexing (`slice[i]`) outside tests (`unwrap_used` is linted workspace-wide). Return typed errors (`Result`), use
+  indexing (`slice[i]`) outside tests (`unwrap_used` is linted workspace-wide, `expect_used` on shipped code). Return typed errors (`Result`), use
   `.get(...)` / `let ... else`, and surface only fixed, safe sentences to HTTP clients (never raw `io::Error` or
   internal strings).
 - **Keep hot paths allocation-free and lock-free:** audio bus callbacks (`relay-bus`), NDI frame receivers
@@ -212,6 +212,9 @@ Every crate under `native/` (and `desktop/src-tauri/`) follows these standards:
   set `[lints] workspace = true` (no custom lint table). Allow a single item with `#[allow(..., reason = "...")]`; a
   workspace-wide allow needs a comment saying why. `desktop/src-tauri` mirrors the table and `clippy.toml`;
   `tests/test_clippy_lints.py` fails if they drift.
+- **No `expect()` in shipped code:** also run
+  `cargo clippy --locked --lib --bins --workspace -- -D warnings -D clippy::expect_used` from `native/` (CI and
+  `tests/run_all.py` do). It is not in the lint table so that test helpers can `expect`.
 - **Workspace tests:** run with `cargo nextest run -p <crate>` (or `--workspace`) from `native/`
   (`native/.config/nextest.toml` isolates and times out hung tests). New behaviour gets an integration test in the
   crate's `tests/` (real sockets/TLS for server work, as in `native/relay-server/tests/listeners.rs`); a bug fix gets a

@@ -250,7 +250,7 @@ impl Monitor {
             let mut keys: Vec<String> = inner.seen.keys().cloned().collect();
             keys.sort();
             for key in keys {
-                let old = inner.seen.get_mut(&key).expect("key was listed");
+                let Some(old) = inner.seen.get_mut(&key) else { continue };
                 before.insert(key.clone(), old.clock.clone().unwrap_or(Value::Null));
                 if live.contains_key(key.as_str()) {
                     continue;

@@ -171,8 +171,11 @@ fn insert_node(root: &mut Option<Box<OrderNode>>, key: f64, sum0: f64, sum1: f64
 }
 
 fn rotate_right(root: &mut Option<Box<OrderNode>>) {
-  let mut old_root = root.take().expect("rotation root");
-  let mut new_root = old_root.left.take().expect("rotation child");
+  let Some(mut old_root) = root.take() else { return };
+  let Some(mut new_root) = old_root.left.take() else {
+    *root = Some(old_root);
+    return;
+  };
   old_root.left = new_root.right.take();
   old_root.refresh();
   new_root.right = Some(old_root);
@@ -181,8 +184,11 @@ fn rotate_right(root: &mut Option<Box<OrderNode>>) {
 }
 
 fn rotate_left(root: &mut Option<Box<OrderNode>>) {
-  let mut old_root = root.take().expect("rotation root");
-  let mut new_root = old_root.right.take().expect("rotation child");
+  let Some(mut old_root) = root.take() else { return };
+  let Some(mut new_root) = old_root.right.take() else {
+    *root = Some(old_root);
+    return;
+  };
   old_root.right = new_root.left.take();
   old_root.refresh();
   new_root.left = Some(old_root);
@@ -304,15 +310,9 @@ impl WeightedRangeAccumulator {
     if count == 0 {
       return f64::NEG_INFINITY;
     }
-    let p95 = self
-      .tree
-      .kth(((count as f64 * 0.95).floor() as usize).min(count - 1))
-      .expect("weighted p95 index");
-    let p10 = self
-      .tree
-      .kth((count as f64 * 0.1).floor() as usize)
-      .expect("weighted p10 index");
-    (p95 - p10).max(0.0)
+    let p95 = self.tree.kth(((count as f64 * 0.95).floor() as usize).min(count - 1));
+    let p10 = self.tree.kth((count as f64 * 0.1).floor() as usize);
+    p95.zip(p10).map_or(0.0, |(p95, p10)| (p95 - p10).max(0.0))
   }
 }
 
@@ -342,14 +342,8 @@ impl LraAccumulator {
       return 0.0;
     }
     let offset = self.tree.count_at_or_below(relative_gate);
-    let p95 = self
-      .tree
-      .kth(offset + ((count as f64 * 0.95).floor() as usize).min(count - 1))
-      .expect("p95 index");
-    let p10 = self
-      .tree
-      .kth(offset + (count as f64 * 0.1).floor() as usize)
-      .expect("p10 index");
-    (p95 - p10).max(0.0)
+    let p95 = self.tree.kth(offset + ((count as f64 * 0.95).floor() as usize).min(count - 1));
+    let p10 = self.tree.kth(offset + (count as f64 * 0.1).floor() as usize);
+    p95.zip(p10).map_or(0.0, |(p95, p10)| (p95 - p10).max(0.0))
   }
 }

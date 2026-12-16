@@ -30,6 +30,7 @@ allow = [
   "CDLA-Permissive-2.0",
   "IJG",   # jpeg-encoder: BSD-like, ships if the documentation credits the Independent JPEG Group (THIRD-PARTY-NOTICES.md)
   "ISC",
+  "LicenseRef-Proprietary",  # Relay's own crates (LICENSE); no third-party crate may come in under this
   "MIT",
   "MIT-0",
   "MPL-2.0",

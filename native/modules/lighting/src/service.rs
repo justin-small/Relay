@@ -267,16 +267,17 @@ impl Service {
             prog["error"] = json!(e);
         }
         let any = self.any_open();
-        let o = out.as_object_mut().expect("settings are an object");
-        o.insert("backends".into(), json!(kinds));
-        o.insert("active".into(), json!(any));
-        o.insert("can_list".into(), json!(can_list));
-        o.insert("can_report_state".into(), json!(can_state));
-        o.insert("can_set_level".into(), json!(can_level));
-        o.insert("cues".into(), json!(cues));
-        o.insert("state".into(), Value::Object(state));
-        o.insert("levels".into(), Value::Object(levels));
-        o.insert("error".into(), json!(self.error()));
+        if let Some(o) = out.as_object_mut() {
+            o.insert("backends".into(), json!(kinds));
+            o.insert("active".into(), json!(any));
+            o.insert("can_list".into(), json!(can_list));
+            o.insert("can_report_state".into(), json!(can_state));
+            o.insert("can_set_level".into(), json!(can_level));
+            o.insert("cues".into(), json!(cues));
+            o.insert("state".into(), Value::Object(state));
+            o.insert("levels".into(), Value::Object(levels));
+            o.insert("error".into(), json!(self.error()));
+        }
         out
     }
 }

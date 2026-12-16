@@ -175,6 +175,10 @@ jobs:
       - name: cargo clippy
         working-directory: native
         run: cargo clippy --locked --all-targets --workspace -- -D warnings
+      # Shipped code only: test helpers may `expect`.
+      - name: cargo clippy, no expect() in shipped code
+        working-directory: native
+        run: cargo clippy --locked --lib --bins --workspace -- -D warnings -D clippy::expect_used
       - name: cargo test
         working-directory: native
         # --no-fail-fast: one failing crate must not hide the failures of those after it.

@@ -83,7 +83,10 @@ def main(argv: list[str] | None = None) -> int:
         print("no test files match")
         return 1
     # CI runs clippy on the Rust workspace under native/ (#652) with warnings as errors, and the tests alone do not: run it here so a push does not fail on it.
-    if not args.no_clippy and not cargo("clippy", "--locked", "--all-targets", "--workspace", "--", "-D", "warnings"):
+    # The second pass is shipped code only (test helpers may `expect`).
+    if not args.no_clippy and not (
+            cargo("clippy", "--locked", "--all-targets", "--workspace", "--", "-D", "warnings")
+            and cargo("clippy", "--locked", "--lib", "--bins", "--workspace", "--", "-D", "warnings", "-D", "clippy::expect_used")):
         print("cargo clippy found problems in native/; see above.")
         return 1
     # Built once here: a cold build inside a test file takes most of its time limit and starves the files beside it.

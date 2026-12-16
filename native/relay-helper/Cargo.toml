@@ -2,7 +2,7 @@
 name = "relay-helper"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license.workspace = true
 description = "Relay Helper: a small program on a show computer that Relay controls over one outbound connection (#497)."
 
 [lib]

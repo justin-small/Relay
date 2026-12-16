@@ -40,7 +40,8 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 /// Dial Relay's helper socket, giving up after `CONNECT_TIMEOUT`.
 async fn dial(config: &Config) -> Result<Socket, String> {
     let request = endpoint(&config.relay_url).into_client_request().map_err(|_| "That is not a Relay address.".to_string())?;
-    let connecting = tokio_tungstenite::connect_async_tls_with_config(request, Some(ws_config()), false, crate::tls::pinned_connector(&config.tls_pin));
+    let connector = crate::tls::pinned_connector(&config.tls_pin).map_err(|_| "The pinned certificate could not be set up.".to_string())?;
+    let connecting = tokio_tungstenite::connect_async_tls_with_config(request, Some(ws_config()), false, connector);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok((ws, _))) => Ok(ws),
         Ok(Err(e)) => Err(format!("Cannot reach Relay: {e}")),

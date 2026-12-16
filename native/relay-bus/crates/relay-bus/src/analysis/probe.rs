@@ -70,6 +70,8 @@ struct Inner {
 pub struct ProbeHub {
     inner: Arc<Inner>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The worker thread could not be started.
+    no_worker: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,7 +131,7 @@ impl Inner {
 impl ProbeHub {
     /// A hub whose worker thread pumps every 10 ms.
     pub fn new(engine: Arc<Engine>) -> Self {
-        let hub = Self::manual(engine);
+        let mut hub = Self::manual(engine);
         let inner = std::sync::Arc::clone(&hub.inner);
         let handle = std::thread::Builder::new()
             .name("relay-probes".into())
@@ -138,16 +140,19 @@ impl ProbeHub {
                     inner.pump();
                     std::thread::sleep(ROUND);
                 }
-            })
-            .expect("spawn the probe thread");
-        *lock(&hub.thread) = Some(handle);
+            });
+        match handle {
+            Ok(handle) => *lock(&hub.thread) = Some(handle),
+            // With no worker nothing would ever be measured, so `open` refuses instead.
+            Err(_) => hub.no_worker = true,
+        }
         hub
     }
 
     /// A hub with no thread: the caller calls `pump`. The tests use this on the virtual clock.
     pub fn manual(engine: Arc<Engine>) -> Self {
         let inner = Arc::new(Inner { engine, probes: Mutex::new(HashMap::new()), next: AtomicU64::new(1), stop: AtomicBool::new(false) });
-        Self { inner, thread: Mutex::new(None) }
+        Self { inner, thread: Mutex::new(None), no_worker: false }
     }
 
     /// Drain every probe's taps into its analyser once.
@@ -156,6 +161,9 @@ impl ProbeHub {
     }
 
     pub fn open(&self, spec: ProbeSpec) -> Result<u64, Error> {
+        if self.no_worker {
+            return Err(Error::NotRunning("the meter thread".into()));
+        }
         let (lanes, kind) = match spec {
             ProbeSpec::Spl { lane, calibration_db } => (vec![lane], Kind::Spl(Box::new(SplAnalyzer::new(calibration_db)))),
             ProbeSpec::Loudness { left, right, silence_dbfs } => (
