@@ -5,7 +5,7 @@ const light = {
   surface: "#FFFFFF",
   surfaceRaised: "#E8ECE7",
   text: "#17231D",
-  muted: "#68736B",
+  muted: "#59645C",
   border: "#DDE3DD",
   accent: "#A7D77F",
   accentText: "#17231D",

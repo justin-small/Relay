@@ -1,7 +1,7 @@
 import { router } from "expo-router";
 import { useCallback, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { ActionButton, Card, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
+import { ActionButton, Card, Cells, Columns, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
 import type { Arrivals, ChecklistBoard, Sent } from "../data/types";
 import { clock } from "../format";
 import { useLive } from "../hooks";
@@ -51,15 +51,16 @@ export function TeamScreen() {
 
   return (
     <Screen>
-      <PageHeader title="Team" />
+      <PageHeader title="Team" back={() => router.back()} />
       <Chips chips={views.map((v) => ({ ...v, on: v.key === view }))} onPress={setView} />
-      <ScrollView contentContainerStyle={commonStyles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={commonStyles.scroll} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         {problem ? <Text style={{ color: t.warning }}>{problem}</Text> : null}
 
         {view === "arrivals" && arrivals ? (
           <Card>
             <SectionTitle title="Who is here" detail={`${arrivals.arrived} of ${arrivals.total}`} />
             {arrivals.people.length === 0 ? <Muted>Nobody is scheduled today.</Muted> : null}
+            <Cells>
             {arrivals.people.map((p, i) => (
               <View key={i} style={[styles.row, { borderBottomColor: t.border }]}>
                 <View style={styles.grow}>
@@ -69,6 +70,7 @@ export function TeamScreen() {
                 <Text style={[styles.label, { color: p.state === "arrived" ? t.success : p.state === "overdue" ? t.danger : t.muted }]}>{states[p.state]}</Text>
               </View>
             ))}
+            </Cells>
           </Card>
         ) : null}
 
@@ -76,6 +78,7 @@ export function TeamScreen() {
           <Card>
             <SectionTitle title="Checklists" detail={`${board.done} of ${board.total}`} />
             {board.people.length === 0 ? <Muted>Nobody has a checklist today.</Muted> : null}
+            <Cells>
             {board.people.map((p) => (
               <View key={p.user_id} style={[styles.row, { borderBottomColor: t.border }]}>
                 <View style={styles.grow}>
@@ -88,11 +91,11 @@ export function TeamScreen() {
                 </View>
               </View>
             ))}
+            </Cells>
           </Card>
         ) : null}
 
         {view === "notify" && sent ? <Notify sent={sent} onSent={refresh} /> : null}
-        <ActionButton title="Back" secondary onPress={() => router.back()} />
       </ScrollView>
     </Screen>
   );
@@ -127,7 +130,8 @@ function Notify({ sent, onSent }: { sent: Sent; onSent: () => Promise<void> }) {
   const flip = <T,>(list: T[], one: T) => (list.includes(one) ? list.filter((x) => x !== one) : [...list, one]);
 
   return (
-    <>
+    <Columns
+      left={
       <Card>
         <SectionTitle title="Send a notification" detail="Fills their screen" />
         {sent.targets.teams.length ? (
@@ -146,7 +150,8 @@ function Notify({ sent, onSent }: { sent: Sent; onSent: () => Promise<void> }) {
         {note ? <Muted>{note}</Muted> : null}
         <ActionButton title={busy ? "Sending…" : "Send"} disabled={busy || !message.trim() || (!teams.length && !people.length)} onPress={() => void send()} />
       </Card>
-      {sent.notifications.slice(0, 10).map((n) => {
+      }
+      right={sent.notifications.slice(0, 10).map((n) => {
         const got = n.people.filter((p) => p.state === "confirmed").length;
         const rest = n.people.filter((p) => p.state !== "confirmed").map((p) => p.name);
         return (
@@ -156,6 +161,6 @@ function Notify({ sent, onSent }: { sent: Sent; onSent: () => Promise<void> }) {
           </Card>
         );
       })}
-    </>
+    />
   );
 }

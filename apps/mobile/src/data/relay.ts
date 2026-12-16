@@ -1,8 +1,23 @@
+import { File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
 import PinnedHttp from "../../modules/relay-pinned-http";
+import { demoAnswer, demoFile, resetDemo } from "./demo";
 import type { Server } from "./pairing";
 
-export type Session = Server & { cookie: string };
+export type Session = Server & { cookie: string; demo?: boolean };
+
+/** Signed in to nothing: the sample data in `demo.ts` answers instead of a Relay. */
+export async function startDemo(): Promise<Session> {
+  const session = { origin: "https://demo.invalid", fingerprint: "demo", cookie: "demo", demo: true };
+  resetDemo();
+  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
+  return session;
+}
+
+function pretend<T>(path: string, method: string, body?: unknown): T {
+  const answered = demoAnswer(path, method, body);
+  return answer<T>({ status: answered.status, body: JSON.stringify(answered.body) });
+}
 
 export type Me = {
   id: number;
@@ -49,7 +64,7 @@ export function explain(error: unknown): string {
   if (certificateChanged(error))
     return "Relay's certificate has changed. Sign out and scan the code again.";
   if (error instanceof RelayError) return error.message;
-  return "Relay could not be reached. Check that this phone is on the church Wi-Fi.";
+  return "Relay could not be reached. Check that this device is on the church Wi-Fi.";
 }
 
 /** One JSON call with the session's cookie, on a connection pinned to Relay's certificate. */
@@ -59,6 +74,7 @@ export async function call<T>(
   method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
   body?: unknown,
 ): Promise<T> {
+  if (session.demo) return pretend<T>(path, method, body);
   const response = await PinnedHttp.request({
     url: session.origin + path,
     method,
@@ -96,6 +112,7 @@ export async function upload<T>(
   path: string,
   fileUri: string,
 ): Promise<T> {
+  if (session.demo) return pretend<T>(path, "POST");
   return answer<T>(
     await PinnedHttp.upload(
       {
@@ -179,6 +196,10 @@ export async function signIn(
 }
 
 export async function signOut(session: Session): Promise<void> {
+  if (session.demo) {
+    resetDemo();
+    return forgetSession();
+  }
   try {
     await PinnedHttp.request({
       url: `${session.origin}/admin/logout`,
@@ -197,6 +218,12 @@ export function download(
   path: string,
   fileName: string,
 ): Promise<string> {
+  if (session.demo) {
+    const file = new File(Paths.cache, fileName);
+    file.create({ overwrite: true });
+    file.write(demoFile(path));
+    return Promise.resolve(file.uri);
+  }
   return PinnedHttp.download(
     {
       url: session.origin + path,

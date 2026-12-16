@@ -1,7 +1,7 @@
 import * as Sharing from "expo-sharing";
 import { useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, Text, View } from "react-native";
-import { ActionButton, Card, commonStyles, Muted, PageHeader, Screen } from "../components";
+import { ActionButton, Card, Cells, commonStyles, Icon, Muted, PageHeader, Screen } from "../components";
 import { download, explain } from "../data/relay";
 import type { Resource } from "../data/types";
 import { useLive } from "../hooks";
@@ -83,15 +83,17 @@ export function FilesScreen() {
         <Field placeholder="Search files and links" value={query} onChangeText={setQuery} />
         <Card>
           {shown.length === 0 ? <Muted>{wanted ? "No matching files or links." : "No files or links for you today."}</Muted> : null}
+          <Cells>
           {shown.map((r) => (
             <Pressable key={r.id} accessibilityRole="button" onPress={() => void show(r)} onLongPress={editor ? () => void askRemove(r) : undefined} style={[styles.row, { borderBottomColor: t.border }]}>
               <View style={styles.grow}>
                 <Text style={[styles.label, { color: t.text }]}>{r.title}</Text>
                 <Muted>{[r.kind === "file" ? r.ext?.toUpperCase() : "Link", r.position].filter(Boolean).join(" · ")}</Muted>
               </View>
-              <Text style={{ color: t.muted }}>{opening === r.id ? "Opening…" : "›"}</Text>
+              {opening === r.id ? <Muted>Opening…</Muted> : <Icon name={{ ios: "chevron.forward", android: "chevron_right", web: "chevron_right" }} color={t.muted} size={14} />}
             </Pressable>
           ))}
+          </Cells>
         </Card>
         {editor ? (
           <>

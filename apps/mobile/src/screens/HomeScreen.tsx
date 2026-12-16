@@ -2,7 +2,7 @@ import * as Location from "expo-location";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { ActionButton, Card, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
+import { ActionButton, Card, Columns, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
 import { clock, initials, serviceTime } from "../format";
 import { useRepeat } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
@@ -13,6 +13,7 @@ import { styles } from "./styles";
 export function HomeScreen() {
   const t = useTheme();
   const me = useCrewStore((s) => s.me);
+  const demo = useCrewStore((s) => !!s.session?.demo);
   const today = useCrewStore((s) => s.today);
   const plan = useCrewStore((s) => s.plan);
   const checkin = useCrewStore((s) => s.checkin);
@@ -33,13 +34,13 @@ export function HomeScreen() {
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (!permission.granted) {
-        setLocationNote("Allow location in this phone's settings to check in, then try again.");
+        setLocationNote("Allow location in this device's settings to check in, then try again.");
       } else {
         const { coords } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await checkIn({ lat: coords.latitude, lon: coords.longitude, accuracy: coords.accuracy ?? 0 });
       }
     } catch {
-      setLocationNote("This phone could not find where it is.");
+      setLocationNote("This device could not find where it is.");
     }
     setFinding(false);
   }
@@ -58,18 +59,21 @@ export function HomeScreen() {
         title={name ? `Hi, ${name.split(" ")[0]}` : "Home"}
         trailing={
           <Pressable onPress={() => setSheet(true)} accessibilityRole="button" accessibilityLabel="Open profile" hitSlop={8}>
-            <Text style={[local.avatar, { color: t.text, backgroundColor: t.surfaceRaised }]}>{initials(name)}</Text>
+            <Text maxFontSizeMultiplier={1} style={[local.avatar, { color: t.text, backgroundColor: t.surfaceRaised }]}>{initials(name)}</Text>
           </Pressable>
         }
       />
       <ScrollView contentContainerStyle={commonStyles.scroll}>
         {problem ? <Text style={{ color: t.warning }}>{problem}</Text> : null}
+        {demo ? <Muted>Demo with sample data. To leave it, open your profile.</Muted> : null}
 
+        <Columns
+          left={<>
         {plan && (now || next) ? (
           <View style={[local.hero, { backgroundColor: t.hero }]}>
             <Text style={[styles.meta, { color: t.heroMuted }]}>{[plan.title, serviceTime(plan.time)].filter(Boolean).join(" · ")}</Text>
             <Text style={[local.heroEyebrow, { color: t.heroAccent }]}>{now ? "ON STAGE NOW" : "NOT STARTED"}</Text>
-            <Text style={[local.heroTitle, { color: t.heroText }]}>{(now ?? next)?.title}</Text>
+            <Text maxFontSizeMultiplier={1.4} style={[local.heroTitle, { color: t.heroText }]}>{(now ?? next)?.title}</Text>
             {now && next ? <Text style={{ color: t.heroMuted }}>{`Up next: ${next.title} ${clock(next.planned, plan.zone)}`}</Text> : null}
           </View>
         ) : null}
@@ -92,6 +96,8 @@ export function HomeScreen() {
 
         {me?.permissions?.includes("crew.page") ? <ActionButton title="Team: arrivals, checklists, notify" secondary onPress={() => router.push("/team")} /> : null}
 
+          </>}
+          right={<>
         {plan?.notes.length ? (
           <Card>
             <SectionTitle title="Notes" />
@@ -114,6 +120,8 @@ export function HomeScreen() {
             <Muted>No plan for today.</Muted>
           )}
         </Card>
+          </>}
+        />
       </ScrollView>
       <ProfileSheet visible={sheet} onClose={() => setSheet(false)} />
     </Screen>

@@ -1,16 +1,18 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
-import { ActionButton, Card, commonStyles, Muted, Screen, SectionTitle } from "../components";
+import { ActionButton, Card, Columns, commonStyles, Muted, Screen, SectionTitle } from "../components";
 import { parseOrigin, parsePairing, spacedFingerprint, type Server } from "../data/pairing";
 import { explain, MustChangePassword, readFingerprint } from "../data/relay";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { Field } from "./Field";
+import { LegalLinks } from "./LegalLinks";
 
 export function ConnectScreen() {
   const t = useTheme();
   const signIn = useCrewStore((s) => s.signIn);
+  const tryDemo = useCrewStore((s) => s.tryDemo);
   const [server, setServer] = useState<Server | null>(null);
   const [typed, setTyped] = useState<Server | null>(null);
   const [address, setAddress] = useState("");
@@ -27,7 +29,7 @@ export function ConnectScreen() {
     setProblem(null);
     const granted = permission?.granted || (await askPermission()).granted;
     if (granted) setScanning(true);
-    else setProblem("Allow the camera in this phone's settings, or type Relay's address.");
+    else setProblem("Allow the camera in this device's settings, or type Relay's address.");
   }
 
   function scanned(text: string) {
@@ -72,10 +74,15 @@ export function ConnectScreen() {
     <Screen>
       <KeyboardAvoidingView style={local.fill} behavior={Platform.OS === "ios" ? "padding" : "height"}>
         <ScrollView contentContainerStyle={[commonStyles.scroll, local.page]} keyboardShouldPersistTaps="handled">
+          <Columns
+            center
+            left={<>
           <Text style={[local.title, { color: t.text }]}>Your crew, in sync.</Text>
           <Muted>Connect to your church&apos;s Relay to see your call time, team chat, checklist and files.</Muted>
           {problem ? <Text accessibilityLiveRegion="polite" style={{ color: t.danger }}>{problem}</Text> : null}
 
+            </>}
+            right={<>
           {server ? (
             <Card>
               <SectionTitle title="Sign in" detail={server.origin.replace("https://", "")} />
@@ -111,8 +118,16 @@ export function ConnectScreen() {
                 <Field placeholder="Relay address" value={address} onChangeText={setAddress} keyboardType="url" onSubmitEditing={() => void lookUp()} />
                 <ActionButton title={busy ? "Looking…" : "Continue"} secondary disabled={busy || !address} onPress={() => void lookUp()} />
               </Card>
+              <Card>
+                <SectionTitle title="No Relay yet?" />
+                <Muted>See how it works with sample data. Nothing is sent anywhere.</Muted>
+                <ActionButton title="Try the demo" secondary onPress={() => void tryDemo().catch(() => setProblem("The demo could not start."))} />
+              </Card>
             </>
           )}
+            </>}
+          />
+          <LegalLinks />
         </ScrollView>
       </KeyboardAvoidingView>
     </Screen>

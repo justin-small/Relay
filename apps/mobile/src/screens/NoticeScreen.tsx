@@ -1,3 +1,4 @@
+import { StatusBar } from "expo-status-bar";
 import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionButton } from "../components";
@@ -16,10 +17,12 @@ export function NoticeScreen() {
   if (!notice) return null;
   return (
     <Modal visible animationType="fade" onRequestClose={() => {}}>
+      {/* Dark status bar text on the amber page, in either appearance. */}
+      <StatusBar style="dark" />
       <SafeAreaView style={styles.page}>
         <ScrollView contentContainerStyle={styles.words}>
           <Text style={styles.from}>{[notice.sender, clock(notice.sent_ts)].filter(Boolean).join(" · ")}</Text>
-          <Text accessibilityRole="alert" style={styles.message}>{notice.message}</Text>
+          <Text accessibilityRole="alert" maxFontSizeMultiplier={1.4} style={styles.message}>{notice.message}</Text>
         </ScrollView>
         <View style={styles.foot}>
           {problem ? <Text style={styles.from}>{problem}</Text> : null}
