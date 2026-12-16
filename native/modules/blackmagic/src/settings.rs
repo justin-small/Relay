@@ -256,7 +256,7 @@ pub fn clean_config(raw: &Value) -> Value {
     for dev in out["devices"].as_array_mut().into_iter().flatten() {
         let id = dev["id"].as_str().unwrap_or("").to_owned();
         let said = given.iter().find(|g| g.get("id").and_then(Value::as_str) == Some(&id));
-        let obj = dev.as_object_mut().expect("a device is an object");
+        let Some(obj) = dev.as_object_mut() else { continue };
         for k in IDENTITY {
             if !said.is_some_and(|g| g.contains_key(k)) {
                 obj.remove(k);
@@ -267,7 +267,9 @@ pub fn clean_config(raw: &Value) -> Value {
         }
     }
     if out["cables"].as_array().is_some_and(Vec::is_empty) {
-        out.as_object_mut().expect("settings are an object").remove("cables");
+        if let Some(o) = out.as_object_mut() {
+            o.remove("cables");
+        }
     }
     out
 }

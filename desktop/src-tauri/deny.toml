@@ -30,6 +30,7 @@ allow = [
   "CDLA-Permissive-2.0",
   "IJG",   # jpeg-encoder, in the embedded server: ships with the credit in THIRD-PARTY-NOTICES.md (tools/stage_files.py)
   "ISC",
+  "LicenseRef-Proprietary",  # Relay's own crates (LICENSE); no third-party crate may come in under this
   "MIT",
   "MIT-0",
   "MPL-2.0",

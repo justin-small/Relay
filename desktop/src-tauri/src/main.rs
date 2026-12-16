@@ -11,6 +11,8 @@
 //! runs one command at the keyboard and exits, with Relay stopped.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// A panic in the shell takes Relay down with it, so shipped code returns errors (tests may still `expect`).
+#![cfg_attr(not(test), warn(clippy::expect_used))]
 
 mod backend;
 mod deeplink;
@@ -336,7 +338,7 @@ fn main() {
     }
     let minimized = std::env::args().any(|a| a == "--minimized");
 
-    let app = tauri::Builder::default()
+    let built = tauri::Builder::default()
         // First, so a second launch is caught before anything else. A link in its arguments is handed to the
         // deep-link plugin by this one, and `follow` decides whether the window opens.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -368,7 +370,7 @@ fn main() {
             backend::init_logging();
             let app_dir = backend::app_dir(app.path().resource_dir().ok());
             let version = app.package_info().version.to_string();
-            let backend = backend::spawn(move || relay_server::launch::Launch::standalone(app_dir.clone(), version.clone()));
+            let backend = backend::spawn(move || relay_server::launch::Launch::standalone(app_dir.clone(), version.clone()))?;
             app.manage(updater::Updates::new());
             let updates = handle.clone();
             let shell_routes: proxy::ShellRoutes = std::sync::Arc::new(move |method, path, token| updater::http(&updates, method, path, token));
@@ -376,7 +378,7 @@ fn main() {
             let autostart_on = handle.autolaunch().is_enabled().unwrap_or(false);
             app.manage(tray::build(&handle, autostart_on)?);
             // The main window is built here, not from the config alone, so it can answer links that open a window.
-            let main = app.config().app.windows.iter().find(|w| w.label == "main").cloned().expect("main window config");
+            let main = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window config")?;
             let built = WebviewWindowBuilder::from_config(&handle, &main)?.on_new_window(on_new_window(handle.clone(), proxy_port)).build()?;
             geometry::fit(&built);
             let splash = window(&handle).and_then(|w| w.url().ok());
@@ -436,8 +438,14 @@ fn main() {
                 explain_tray_once(w.app_handle());
             }
         })
-        .build(context)
-        .expect("error while building Relay");
+        .build(context);
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("error while building Relay: {e}");
+            std::process::exit(1);
+        }
+    };
 
     app.run(|handle, event| {
         // Closing the last window must not end the app, and an exit that did not come from Quit still

@@ -46,4 +46,11 @@ with section("the desktop app's lints are the workspace's"):
     eq("desktop/src-tauri/Cargo.toml [lints]", manifest(DESKTOP / "Cargo.toml").get("lints"), want)
     eq("desktop/src-tauri/clippy.toml", (DESKTOP / "clippy.toml").read_text(), (NATIVE / "clippy.toml").read_text())
 
+with section("shipped code may not call expect()"):
+    command = "cargo clippy --locked --lib --bins --workspace -- -D warnings -D clippy::expect_used"
+    eq("CI runs the pass", command in (ROOT / ".github" / "workflows" / "tests.yml").read_text(), True)
+    eq("run_all.py runs the pass", '"-D", "clippy::expect_used"' in (ROOT / "tests" / "run_all.py").read_text(), True)
+    attribute = "#![cfg_attr(not(test), warn(clippy::expect_used))]"
+    eq("the desktop app denies it", attribute in (DESKTOP / "src" / "main.rs").read_text(), True)
+
 done()

@@ -94,10 +94,10 @@ impl ServerCertVerifier for PinVerifier {
     }
 }
 
-pub fn client(pins: Arc<Pins>) -> reqwest::Client {
+pub fn client(pins: Arc<Pins>) -> std::io::Result<reqwest::Client> {
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()
-        .expect("TLS versions")
+        .map_err(std::io::Error::other)?
         .dangerous() // only to install PinVerifier, which accepts one fingerprint and nothing else
         .with_custom_certificate_verifier(Arc::new(PinVerifier::new(pins)))
         .with_no_client_auth();
@@ -106,7 +106,7 @@ pub fn client(pins: Arc<Pins>) -> reqwest::Client {
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
-        .expect("pinned client")
+        .map_err(std::io::Error::other)
 }
 
 const HOP_BY_HOP: [&str; 8] =
@@ -215,7 +215,7 @@ async fn forward(
 pub async fn start(pins: Arc<Pins>, shell: ShellRoutes) -> std::io::Result<u16> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let port = listener.local_addr()?.port();
-    let client = client(std::sync::Arc::clone(&pins));
+    let client = client(std::sync::Arc::clone(&pins))?;
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };

@@ -44,7 +44,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "LicenseRef-Proprietary"
 
 # The one lint set for every crate here; each takes it with `[lints] workspace = true`. Settings for it are in clippy.toml.
 [workspace.lints.rust]

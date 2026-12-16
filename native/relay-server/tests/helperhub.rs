@@ -60,7 +60,7 @@ async fn cookie(auth: &Auth, role: &str) -> String {
 
 /// One request over TLS, pinned the way the helper pins.
 async fn https(port: u16, pin: &str, method: &str, path: &str, cookie: &str, body: &str) -> (u16, Value) {
-    let Some(tokio_tungstenite::Connector::Rustls(config)) = relay_helper::tls::pinned_connector(pin) else { panic!("no connector") };
+    let Ok(Some(tokio_tungstenite::Connector::Rustls(config))) = relay_helper::tls::pinned_connector(pin) else { panic!("no connector") };
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut tls = TlsConnector::from(config).connect("localhost".try_into().unwrap(), tcp).await.unwrap();
     let cookie = if cookie.is_empty() { String::new() } else { format!("Cookie: {cookie}\r\n") };

@@ -74,12 +74,15 @@ pub fn inventory(found: &[Found]) -> Vec<Value> {
         }
         for ip in f.ips.iter().filter(|i| is_ipv4(i)) {
             if !d["ips"].as_array().is_some_and(|a| a.iter().any(|x| x == ip)) {
-                d["ips"].as_array_mut().expect("ips is a list").push(json!(ip));
+                if let Some(ips) = d["ips"].as_array_mut() {
+                    ips.push(json!(ip));
+                }
             }
         }
         if let Some(port) = f.port.filter(|p| *p != 0) {
-            let ports = d["ports"].as_object_mut().expect("ports is an object");
-            ports.entry(key_of_port.to_owned()).or_insert(json!(port));
+            if let Some(ports) = d["ports"].as_object_mut() {
+                ports.entry(key_of_port.to_owned()).or_insert(json!(port));
+            }
         }
         if f.service == VIA {
             d["via"] = json!(true);
@@ -92,8 +95,7 @@ pub fn inventory(found: &[Found]) -> Vec<Value> {
                 }
             }
         }
-        if !channel.is_empty() {
-            let list = d["transmit"].as_array_mut().expect("transmit is a list");
+        if let Some(list) = d["transmit"].as_array_mut().filter(|_| !channel.is_empty()) {
             if !list.iter().any(|c| c == &json!(channel)) && list.len() < MAX_CHANNELS {
                 list.push(json!(channel));
             }

@@ -159,16 +159,15 @@ pub fn init_logging() {
 }
 
 /// Start the server `launch` describes, and keep it running.
-pub fn spawn(launch: impl Fn() -> Launch + Send + 'static) -> Backend {
+pub fn spawn(launch: impl Fn() -> Launch + Send + 'static) -> std::io::Result<Backend> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), log_tail: String::new(), dropped: false });
     let pins = Arc::new(Pins::default());
     let shared = std::sync::Arc::clone(&pins);
     std::thread::Builder::new()
         .name("relay-supervisor".into())
-        .spawn(move || supervise(launch, cmd_rx, state_tx, shared))
-        .expect("the supervisor thread");
-    Backend { cmd: cmd_tx, state: state_rx, pins }
+        .spawn(move || supervise(launch, cmd_rx, state_tx, shared))?;
+    Ok(Backend { cmd: cmd_tx, state: state_rx, pins })
 }
 
 enum Outcome {
@@ -366,7 +365,7 @@ mod tests {
 
         let app = app_dir(None);
         let path = config;
-        let backend = spawn(move || Launch { config_path: path.clone(), app_dir: app.clone(), version: "test".into() });
+        let backend = spawn(move || Launch { config_path: path.clone(), app_dir: app.clone(), version: "test".into() }).expect("the supervisor thread");
         let up = until(&backend, "running", |s| s.status == Status::Running);
         let info = up.info.unwrap();
         assert_eq!((info.viewer_port, info.admin_port), (viewer, admin));

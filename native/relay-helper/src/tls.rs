@@ -73,18 +73,18 @@ impl ServerCertVerifier for PinVerifier {
 }
 
 /// A TLS client setup that trusts one certificate and nothing else. `None` when no pin is set, so the connection
-/// uses the usual public roots (a Relay behind a proxy with a real certificate).
-pub fn pinned_connector(pin: &str) -> Option<tokio_tungstenite::Connector> {
+/// uses the usual public roots (a Relay behind a proxy with a real certificate). A pinned setup that cannot be built
+/// is an error, never a fall back to the public roots.
+pub fn pinned_connector(pin: &str) -> Result<Option<tokio_tungstenite::Connector>, rustls::Error> {
     let pin = normalise(pin);
     if pin.is_empty() {
-        return None;
+        return Ok(None);
     }
     let provider = Arc::new(ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .expect("TLS versions")
+        .with_safe_default_protocol_versions()?
         .dangerous() // only to install PinVerifier, which accepts one fingerprint and nothing else
         .with_custom_certificate_verifier(Arc::new(PinVerifier { pin, provider }))
         .with_no_client_auth();
-    Some(tokio_tungstenite::Connector::Rustls(Arc::new(config)))
+    Ok(Some(tokio_tungstenite::Connector::Rustls(Arc::new(config))))
 }

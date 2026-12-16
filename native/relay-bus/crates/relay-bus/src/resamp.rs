@@ -10,7 +10,7 @@ use rubato::{
 /// An async sinc resampler. 64 taps with linear interpolation between 256 oversampled filters is the "fast"
 /// preset from rubato's own examples: for ratios within a fraction of a percent of 1 (our drift correction) the
 /// error is far below anything audible, and it costs a few MFLOPs per lane.
-pub(crate) fn new_async(ratio: f64, max_relative: f64, chunk: usize, channels: usize, fixed: FixedAsync) -> Async<f32> {
+pub(crate) fn new_async(ratio: f64, max_relative: f64, chunk: usize, channels: usize, fixed: FixedAsync) -> Option<Async<f32>> {
     let window = WindowFunction::Blackman2;
     let sinc_len = 64;
     let params = SincInterpolationParameters {
@@ -20,15 +20,16 @@ pub(crate) fn new_async(ratio: f64, max_relative: f64, chunk: usize, channels: u
         interpolation: SincInterpolationType::Linear,
         window,
     };
-    Async::<f32>::new_sinc(ratio, max_relative, &params, chunk, channels, fixed)
-        .expect("resampler parameters are fixed and valid")
+    // Refused only for a zero rate, chunk or channel count.
+    Async::<f32>::new_sinc(ratio, max_relative, &params, chunk, channels, fixed).ok()
 }
 
 /// Fixed-size input chunks in, a varying number of output frames out; the ratio never changes. Used to bring a
 /// device's rate to 48 kHz on the way in, and 48 kHz to a device's rate on the way out. Input of any length is
 /// accepted: it is staged until a whole chunk is there.
+/// A format no resampler can be built for (a zero rate) yields nothing: silent, not at the wrong pitch.
 pub(crate) struct FixedIn {
-    rs: Async<f32>,
+    rs: Option<Async<f32>>,
     channels: usize,
     chunk: usize,
     stage: Vec<f32>,
@@ -40,7 +41,7 @@ pub(crate) struct FixedIn {
 impl FixedIn {
     pub fn new(in_rate: u32, out_rate: u32, channels: usize, chunk: usize) -> Self {
         let rs = new_async(f64::from(out_rate) / f64::from(in_rate), 1.0, chunk, channels, FixedAsync::Input);
-        let out_frames_max = rs.output_frames_max();
+        let out_frames_max = rs.as_ref().map_or(0, Resampler::output_frames_max);
         Self { rs, channels, chunk, stage: vec![0.0; chunk * channels], filled: 0, out: vec![0.0; out_frames_max * channels], out_frames_max }
     }
 
@@ -62,14 +63,11 @@ impl FixedIn {
                 break;
             }
             self.filled = 0;
-            let produced = {
-                let input = InterleavedSlice::new(&self.stage[..], ch, self.chunk).expect("stage is chunk x channels");
-                let mut output = InterleavedSlice::new_mut(&mut self.out[..], ch, self.out_frames_max)
-                    .expect("out is out_frames_max x channels");
-                match self.rs.process_into_buffer(&input, &mut output, None) {
-                    Ok((_, n)) => n,
-                    Err(_) => 0,
-                }
+            let input = InterleavedSlice::new(&self.stage[..], ch, self.chunk);
+            let output = InterleavedSlice::new_mut(&mut self.out[..], ch, self.out_frames_max);
+            let produced = match (self.rs.as_mut(), input, output) {
+                (Some(rs), Ok(input), Ok(mut output)) => rs.process_into_buffer(&input, &mut output, None).map_or(0, |(_, n)| n),
+                _ => 0,
             };
             if produced > 0 {
                 emit(&self.out[..produced * ch]);
@@ -83,14 +81,17 @@ pub(crate) fn resample_offline(x: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || x.is_empty() {
         return x.to_vec();
     }
-    let mut rs = new_async(f64::from(to) / f64::from(from), 1.0, 1024, 1, FixedAsync::Input);
+    let Some(mut rs) = new_async(f64::from(to) / f64::from(from), 1.0, 1024, 1, FixedAsync::Input) else {
+        return Vec::new();
+    };
     let need = rs.process_all_needed_output_len(x.len());
     let mut out = vec![0.0f32; need];
-    let input = InterleavedSlice::new(x, 1, x.len()).expect("mono clip");
-    let mut output = InterleavedSlice::new_mut(&mut out[..], 1, need).expect("mono out");
-    match rs.process_all_into_buffer(&input, &mut output, x.len(), None) {
-        Ok((_, n)) => out.truncate(n.min(need)),
-        Err(_) => out.clear(),
-    }
+    let input = InterleavedSlice::new(x, 1, x.len());
+    let output = InterleavedSlice::new_mut(&mut out[..], 1, need);
+    let written = match (input, output) {
+        (Ok(input), Ok(mut output)) => rs.process_all_into_buffer(&input, &mut output, x.len(), None).map_or(0, |(_, n)| n),
+        _ => 0,
+    };
+    out.truncate(written.min(need));
     out
 }

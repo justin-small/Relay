@@ -2,7 +2,7 @@
 //!
 //! A poisoned lock here is a failed test, so it panics rather than recovering.
 //!
-#![allow(clippy::unwrap_used, reason = "a poisoned lock in this test backend fails the test")]
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a poisoned lock or a missing device in this test backend fails the test")]
 //!
 //! Devices are described up front (channels, nominal rate, a clock error in ppm, a block size). Time is virtual and
 //! moves only when the test calls `run_until` / `run_blocks`; each open stream's callback fires at the instant its
