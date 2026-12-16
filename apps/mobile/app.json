@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Relay Crew",
+    "slug": "relay-crew",
+    "version": "1.0.0",
+    "scheme": "relaycrew",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.relay.crew",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.relay.crew",
+      "adaptiveIcon": {
+        "backgroundColor": "#14161A",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      ["@livekit/react-native-expo-plugin", { "android": { "audioType": "communication" } }],
+      "@config-plugins/react-native-webrtc"
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

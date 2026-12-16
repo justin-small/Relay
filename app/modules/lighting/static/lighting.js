@@ -89,11 +89,12 @@
 
   /* ---------------------------------------------------------------- tabs */
   function showTab(name) {
-    if (!manage() && (name === 'pages' || name === 'screens')) name = 'fire';
+    const owned = ['pages', 'screens', 'builder'];
+    if (!manage() && owned.indexOf(name) >= 0) name = 'fire';
     tab = name;
     $('ltTabs').querySelectorAll('[data-lttab]').forEach(function (b) {
       b.setAttribute('aria-selected', String(b.dataset.lttab === name));
-      b.hidden = !manage() && (b.dataset.lttab === 'pages' || b.dataset.lttab === 'screens');
+      b.hidden = !manage() && owned.indexOf(b.dataset.lttab) >= 0;
     });
     document.querySelectorAll('#page-lighting [data-ltpane]').forEach(function (p) { p.hidden = p.dataset.ltpane !== name; });
     if (name === 'screens') renderScreens();
@@ -522,6 +523,123 @@
       const r = await send('POST', '/api/admin/lighting/test', { program: (progs[cur] || {}).id || '' });
       $('ltStatus').textContent = r.detail || '';
     } catch (e) { showError(e.message); }
+  };
+
+  /* ---------------------------------------------------------------- builder
+     Rows for new scenes, chasers and a timed show, sent with a QLC+ show file; Relay answers with a new copy of the
+     file. Nothing is kept: the file lives in this page. */
+  let ltbFile = null;                      // { name, text, fixtures, functions }
+
+  function ltbInput(type, value, label, attrs) {
+    const i = el('input', Object.assign({ type: type, 'aria-label': label }, attrs || {}));
+    i.value = value;
+    return i;
+  }
+  function ltbLabelled(text, control) { return el('label', 'ltbfield', el('span', '', text), control); }
+  function ltbNumber(value, label, max) { return ltbInput('number', value, label, { min: 0, max: max, step: 'any' }); }
+  function ltbRemovable(row) {
+    row.appendChild(relayUI.button('Remove', function () { row.remove(); }, 'sm'));
+    return row;
+  }
+  function ltbNamed(label) {
+    const i = ltbInput('text', '', label, { maxLength: 60, autocomplete: 'off' });
+    i.dataset.name = '';
+    return i;
+  }
+  // A select of the names a step can use: the file's own, then the ones being added here. Refilled when opened.
+  function ltbPicker(label, scenesOnly) {
+    const s = el('select', { ariaLabel: label });
+    function fill() {
+      const chosen = s.value;
+      const names = ltbFile.functions.filter(function (f) { return !scenesOnly || f.kind === 'scene'; }).map(function (f) { return f.name; });
+      (scenesOnly ? ['ltbScenes'] : ['ltbScenes', 'ltbChasers']).forEach(function (id) {
+        $(id).querySelectorAll('[data-name]').forEach(function (i) { if (i.value.trim()) names.push(i.value.trim()); });
+      });
+      s.textContent = '';
+      names.forEach(function (n) { s.appendChild(el('option', { value: n, text: n })); });
+      if (chosen) s.value = chosen;
+    }
+    fill();
+    s.onfocus = fill;
+    return s;
+  }
+
+  function ltbAddScene() {
+    const which = el('select', { multiple: true });
+    ltbFile.fixtures.forEach(function (f) { which.appendChild(el('option', { value: String(f.id), text: f.name })); });
+    const name = ltbNamed('Scene name');
+    const color = ltbInput('color', '#ffffff', 'Colour');
+    const level = ltbNumber(100, 'Brightness', 100);
+    const fade = ltbNumber(0, 'Fade seconds', 36000);
+    const row = el('div', 'ltbrow', ltbLabelled('Name', name), ltbLabelled('Colour', color), ltbLabelled('Brightness %', level),
+      ltbLabelled('Fade, s', fade), ltbLabelled('Fixtures (none picked: all)', which));
+    row.read = function () {
+      return { name: name.value, color: color.value, level: Number(level.value), fade: Number(fade.value),
+        fixtures: Array.from(which.selectedOptions).map(function (o) { return Number(o.value); }) };
+    };
+    $('ltbScenes').appendChild(ltbRemovable(row));
+  }
+  function ltbAddChaser() {
+    const name = ltbNamed('Chaser name');
+    const hold = ltbNumber(2, 'Hold seconds', 36000);
+    const fade = ltbNumber(0, 'Fade seconds', 36000);
+    const loop = ltbInput('checkbox', 'on', 'Loop');
+    loop.checked = true;
+    const steps = el('div', 'ltbsteps');
+    const add = relayUI.button('Add a scene to it', function () {
+      steps.appendChild(ltbRemovable(el('span', 'ltbstep', ltbPicker('Scene', true))));
+    }, 'sm');
+    const row = el('div', 'ltbrow', ltbLabelled('Name', name), ltbLabelled('Hold, s', hold), ltbLabelled('Fade, s', fade),
+      ltbLabelled('Loop', loop), steps, add);
+    row.read = function () {
+      return { name: name.value, hold: Number(hold.value), fade: Number(fade.value), loop: loop.checked,
+        steps: Array.from(steps.querySelectorAll('select')).map(function (s) { return s.value; }) };
+    };
+    $('ltbChasers').appendChild(ltbRemovable(row));
+  }
+  function ltbAddStep() {
+    const use = ltbPicker('Scene or chaser', false);
+    const start = ltbNumber(0, 'Start seconds', 36000);
+    const seconds = ltbNumber(10, 'Length seconds', 36000);
+    const row = el('div', 'ltbrow', ltbLabelled('Play', use), ltbLabelled('At, s', start), ltbLabelled('For, s', seconds));
+    row.read = function () { return { use: use.value, start: Number(start.value), seconds: Number(seconds.value) }; };
+    $('ltbSteps').appendChild(ltbRemovable(row));
+  }
+  function ltbRows(id) { return Array.from($(id).children).map(function (row) { return row.read(); }); }
+
+  $('ltbFile').onchange = async function () {
+    showError('');
+    const picked = $('ltbFile').files[0];
+    ltbFile = null;
+    $('ltbForm').hidden = true;
+    ['ltbScenes', 'ltbChasers', 'ltbSteps'].forEach(function (id) { $(id).textContent = ''; });
+    $('ltbRead').textContent = '';
+    if (!picked) return;
+    try {
+      const text = await picked.text();
+      const d = await send('POST', '/api/admin/lighting/builder/read', { show: text });
+      ltbFile = { name: picked.name, text: text, fixtures: d.fixtures, functions: d.functions };
+      $('ltbRead').textContent = d.fixtures.length + ' fixtures, ' + d.functions.length + ' scenes and chasers.';
+      $('ltbForm').hidden = false;
+    } catch (e) { showError(e.message); }
+  };
+  $('ltbAddScene').onclick = ltbAddScene;
+  $('ltbAddChaser').onclick = ltbAddChaser;
+  $('ltbAddStep').onclick = ltbAddStep;
+  $('ltbBuild').onclick = async function () {
+    showError('');
+    $('ltbStatus').textContent = 'Building…';
+    try {
+      const d = await send('POST', '/api/admin/lighting/builder', {
+        show: { file: ltbFile.text, name: $('ltbShowName').value, steps: ltbRows('ltbSteps') },
+        scenes: ltbRows('ltbScenes'), chasers: ltbRows('ltbChasers') });
+      const a = el('a');
+      a.href = URL.createObjectURL(new Blob([d.file], { type: 'application/xml' }));
+      a.download = ltbFile.name.replace(/\.qxw$/i, '') + '-relay.qxw';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      $('ltbStatus').textContent = 'Downloaded ' + a.download + '.';
+    } catch (e) { $('ltbStatus').textContent = ''; showError(e.message); }
   };
 
   /* ---------------------------------------------------------------- load */

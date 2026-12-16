@@ -394,6 +394,21 @@ impl Backend for QlcPlus {
         KIND.caps
     }
 
+    fn can_build(&self) -> bool {
+        true
+    }
+
+    fn channel_types(&self, universe: u32, start: u32, count: u32) -> Fut<'_, Vec<String>> {
+        Box::pin(async move {
+            let mut ws = self.session().await?;
+            let (u, s, n) = (universe.saturating_add(1).to_string(), start.saturating_add(1).to_string(), count.to_string());
+            let got = ws.ask(&["getChannelsValues", &u, &s, &n]).await;
+            ws.close().await;
+            // Four fields a channel: address, value, type, overridden.
+            Ok(got.map_err(|_| failure(None, REACH))?.chunks(4).filter_map(|c| c.get(2).cloned()).collect())
+        })
+    }
+
     fn list_cues(&self) -> Fut<'_, Vec<Cue>> {
         Box::pin(async move {
             self.fresh().await?;

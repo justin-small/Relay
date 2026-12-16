@@ -12,6 +12,7 @@
 pub const KEY: &str = "lighting";
 
 pub mod backend;
+pub mod builder;
 mod commands;
 pub mod layout;
 pub mod lightkey;
