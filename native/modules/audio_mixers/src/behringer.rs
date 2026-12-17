@@ -14,7 +14,10 @@ use crate::models::{db_to_pos, pos_to_db, OFF_DB};
 use crate::osc::Arg;
 
 pub const X32_COLOURS: [&str; 8] = ["off", "red", "green", "yellow", "blue", "purple", "cyan", "white"];
-pub const WING_COLOURS: [&str; 13] = ["off", "blue", "cyan", "green", "green", "yellow", "orange", "red", "pink", "purple", "purple", "white", "white"];
+/// The WING's own colour numbers, which count from 1: gray-blue, medium blue, dark blue, turquoise, green, olive, yellow,
+/// orange, red, coral, pink, mauve (proved on a desk: 7 is yellow, 9 is red). Slot 0 is "off" because the desk has no
+/// such colour; it is what an unknown number reads as.
+pub const WING_COLOURS: [&str; 13] = ["off", "blue", "blue", "blue", "cyan", "green", "green", "yellow", "orange", "red", "pink", "pink", "purple"];
 pub const X32_METERS: &str = "/meters/0";
 
 /// One of the four things Relay asks of a strip on an X32.
@@ -205,6 +208,17 @@ pub fn wing_number(args: &[Arg]) -> Option<f64> {
         return Some(OFF_DB);
     }
     t.parse().ok()
+}
+
+/// The colour number of a WING answer. The desk writes colours from 1 but its answer ends in the number counted from 0
+/// (`,sfi "7" 0.35 6`), so read the text the desk shows, not the last number.
+pub fn wing_colour_number(args: &[Arg]) -> Option<f64> {
+    if args.len() >= 3 {
+        if let Some(n) = args.first().and_then(Arg::text).and_then(|t| t.trim().parse::<f64>().ok()) {
+            return Some(n);
+        }
+    }
+    wing_number(args)
 }
 
 pub fn wing_text(args: &[Arg]) -> Option<String> {

@@ -164,6 +164,13 @@ fn x32_and_wing_addresses() {
     assert_eq!(bh::wing_number(&[Arg::from("-10.0"), Arg::Float(0.5), Arg::Float(-10.0)]), Some(-10.0));
     assert_eq!(bh::wing_number(&[Arg::Int(1)]), Some(1.0));
     assert_eq!(bh::wing_number(&[Arg::from("-oo")]), Some(OFF_DB));
+    // A real desk answered colour 7 (yellow) as `,sfi "7" 0.35 6`: the text counts from 1, the last number from 0.
+    let yellow = [Arg::from("7"), Arg::Float(0.353), Arg::Int(6)];
+    assert_eq!(bh::wing_colour_number(&yellow), Some(7.0));
+    assert_eq!(bh::wing_colour(bh::wing_colour_number(&yellow)), "yellow");
+    assert_eq!(bh::wing_colour(bh::wing_colour_number(&[Arg::from("9"), Arg::Float(0.47), Arg::Int(8)])), "red");
+    assert_eq!(bh::wing_colour(bh::wing_colour_number(&[Arg::Int(9)])), "red");
+    assert_eq!(bh::wing_colour_value("red"), 9.0);
     assert_eq!(bh::wing_scenes(&[Arg::from("$scenes list [Walk in, Worship ,Sermon]")]), Some(vec!["Walk in".to_owned(), "Worship".to_owned(), "Sermon".to_owned()]));
     assert_eq!(osc::parse(&osc::message("/meters/0", &[Arg::Blob(vec![1, 2, 3])])), vec![("/meters/0".to_owned(), vec![Arg::Blob(vec![1, 2, 3])])]);
 }
