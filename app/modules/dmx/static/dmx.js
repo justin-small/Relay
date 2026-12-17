@@ -70,6 +70,17 @@
     return row(parts);
   }
 
+  /* A node's universes as a list: 0, 1. */
+  function universes(list) { return list.length ? list.join(', ') : 'none'; }
+
+  function nodeRow(n) {
+    const about = el('div', 'dmx-name',
+      el('b', { text: n.name || n.ip }),
+      el('div', { className: 'note', text: n.ip + ', ' + n.mac + (n.long_name && n.long_name !== n.name ? ', ' + n.long_name : '') + ', firmware ' + n.firmware }),
+      el('div', { className: 'note', text: 'Sends out universe ' + universes(n.outputs) + '; takes in ' + universes(n.inputs) + '.' }));
+    return row([about, relayUI.pill(n.seen < 60 ? 'Answered' : 'Answered ' + Math.round(n.seen / 60) + ' min ago', n.seen < 60 ? 'ok' : 'off')]);
+  }
+
   function fill(id, nodes, empty) {
     const host = $(id);
     host.textContent = '';
@@ -81,10 +92,13 @@
     last = JSON.stringify(s);
     if (saved) dirty = false;
     fill('dmxUniverses', s.universes.map(universeRow), 'No universe is watched yet.');
+    fill('dmxNodes', s.nodes.map(nodeRow), 'No node has answered yet. Press Find nodes.');
+    $('dmxFind').disabled = !can('dmx.manage') || s.polling;
     fill('dmxSnapshots', s.snapshots.map(snapshotRow), 'No snapshots yet. Set the look on the console, then capture it.');
     if (!dirty) {
       $('dmxPriority').value = s.priority;
       $('dmxTo').value = s.send_to;
+      $('dmxPolls').value = s.poll_targets.join(', ');
       const choose = $('dmxAlert');
       choose.textContent = '';
       choose.appendChild(el('option', { value: '', text: 'No alert' }));
@@ -122,9 +136,11 @@
       draw(await send('GET', API));
     });
   };
-  ['dmxPriority', 'dmxTo', 'dmxAlert'].forEach(function (id) { $(id).oninput = function () { dirty = true; }; });
+  $('dmxFind').onclick = function () { run(async function () { draw(await send('POST', API + '/discover')); }); };
+  ['dmxPriority', 'dmxTo', 'dmxPolls', 'dmxAlert'].forEach(function (id) { $(id).oninput = function () { dirty = true; }; });
   $('dmxSave').onclick = function () {
-    run(function () { return save({ priority: +$('dmxPriority').value, send_to: $('dmxTo').value, alert_button: $('dmxAlert').value }); });
+    const polls = $('dmxPolls').value.split(',').map(function (a) { return a.trim(); }).filter(Boolean);
+    run(function () { return save({ priority: +$('dmxPriority').value, send_to: $('dmxTo').value, poll_targets: polls, alert_button: $('dmxAlert').value }); });
   };
 
   async function refresh() {

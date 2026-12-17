@@ -17,7 +17,7 @@ use relay_core::caps::{AlertButtons, AlertButtonsCap, ScheduleOpenCap, ALERT_BUT
 use relay_core::future::BoxFuture;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_dmx::monitor::{Watch, LOSS_HOLD, SOURCE_TIMEOUT};
-use relay_module_dmx::packet::{artnet, parse_sacn, sacn, Frame, Sender, ARTNET_PORT, SACN_PORT, SLOTS};
+use relay_module_dmx::packet::{art_poll, artnet, parse_poll_reply, parse_sacn, sacn, Frame, Sender, ARTNET_PORT, SACN_PORT, SLOTS};
 use relay_module_dmx::Dmx;
 use serde_json::{json, Value};
 use tokio::net::UdpSocket;
@@ -236,6 +236,36 @@ async fn a_look_is_captured_sent_back_and_released() {
     assert_eq!(rig.module.health().detail, "Not set up: add a universe to watch");
 }
 
+/// An `ArtPollReply` as an ENTTEC-style node sends it: two output ports, at Art-Net universes `first` and `first + 1`.
+fn reply(first: u8) -> Vec<u8> {
+    let mut p = vec![0u8; 239];
+    p[..8].copy_from_slice(b"Art-Net\0");
+    p[8..10].copy_from_slice(&[0x00, 0x21]);
+    p[10..14].copy_from_slice(&[10, 10, 251, 102]);
+    p[14..16].copy_from_slice(&ARTNET_PORT.to_le_bytes());
+    p[16..18].copy_from_slice(&[1, 5]);
+    p[26..34].copy_from_slice(b"Mainsanc");
+    p[44..49].copy_from_slice(b"ODE 3");
+    p[172..174].copy_from_slice(&[0, 2]);
+    p[174..176].copy_from_slice(&[0x80, 0x80]);
+    p[190..192].copy_from_slice(&[first, first + 1]);
+    p[201..207].copy_from_slice(&[0xd0, 0x9f, 0xd9, 0x90, 0x60, 0xd8]);
+    p
+}
+
+#[test]
+fn a_poll_reply_says_what_the_node_is_and_what_it_outputs() {
+    let node = parse_poll_reply(&reply(0)).unwrap();
+    assert_eq!((node.name.as_str(), node.long_name.as_str(), node.ip, node.firmware), ("Mainsanc", "ODE 3", Ipv4Addr::new(10, 10, 251, 102), 0x0105));
+    assert_eq!((node.outputs, node.inputs, node.mac), (vec![0, 1], vec![], [0xd0, 0x9f, 0xd9, 0x90, 0x60, 0xd8]));
+    let mut addressed = reply(0x12);
+    addressed[18..20].copy_from_slice(&[2, 0x03]);
+    assert_eq!(parse_poll_reply(&addressed).unwrap().outputs, vec![0x0232, 0x0233], "net, sub-net and port make the universe");
+    assert!(parse_poll_reply(&reply(0)[..200]).is_none(), "a short reply is refused");
+    assert!(parse_poll_reply(&artnet(1, 1, &at(1))).is_none(), "data is not a reply");
+    assert_eq!(art_poll(), b"Art-Net\0\x00\x20\x00\x0e\x00\x00");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn art_net_is_heard() {
     let rig = Rig::start().await;
@@ -243,5 +273,31 @@ async fn art_net_is_heard() {
     let console = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     until(&rig, &console, ARTNET_PORT, &artnet(3, 1, &at(90)), |u| u["levels"].as_str().is_some_and(|l| l.starts_with("5a"))).await;
     assert_eq!(rig.call(Method::PUT, &format!("{A}/settings"), json!({"universes": [{"proto": "artnet", "universe": 40000}]})).await.0, StatusCode::BAD_REQUEST);
+
+    // The same port, so the same test: a node answers the poll, and the universe it outputs shows which node sends it.
+    for bad in [json!(["nope"]), json!("10.0.0.1"), json!((0..17).map(|n| format!("10.0.0.{n}")).collect::<Vec<_>>())] {
+        assert_eq!(rig.call(Method::PUT, &format!("{A}/settings"), json!({"poll_targets": bad})).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (code, s) = rig.call(Method::PUT, &format!("{A}/settings"), json!({"poll_targets": ["127.0.0.1", " 127.0.0.1"]})).await;
+    assert_eq!((code, s["poll_targets"].clone()), (StatusCode::OK, json!(["127.0.0.1"])), "{s}");
+    let node = reply(3);
+    let answering = tokio::spawn(async move {
+        loop {
+            console.send_to(&node, ("127.0.0.1", ARTNET_PORT)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await; // allow-sleep: a node answers every so often, for as long as the poll waits
+        }
+    });
+    rig.gate.viewer.store(true, Ordering::SeqCst);
+    assert_eq!(rig.call(Method::POST, &format!("{A}/discover"), Value::Null).await.0, StatusCode::FORBIDDEN, "polling the network is for managers");
+    rig.gate.viewer.store(false, Ordering::SeqCst);
+    let (code, s) = rig.call(Method::POST, &format!("{A}/discover"), Value::Null).await;
+    answering.abort();
+    assert_eq!(code, StatusCode::OK, "{s}");
+    // The poll is also broadcast, so on a lighting network real nodes answer too: look for this one.
+    let found = s["nodes"].as_array().unwrap().iter().find(|n| n["ip"] == "10.10.251.102").unwrap_or_else(|| panic!("the node was not listed: {s}"));
+    assert_eq!((&found["name"], &found["outputs"], &found["mac"], &found["firmware"], &s["polling"]), (&json!("Mainsanc"), &json!([3, 4]), &json!("d0:9f:d9:90:60:d8"), &json!("1.5"), &json!(false)));
+    assert!(s["universes"][0]["outputs"].as_array().unwrap().contains(&json!("Mainsanc")), "the watched universe names the node that outputs it: {s}");
     rig.module.stop().await;
+    let (_, s) = rig.call(Method::GET, A, Value::Null).await;
+    assert_eq!(s["nodes"], json!([]), "stopping forgets the nodes");
 }

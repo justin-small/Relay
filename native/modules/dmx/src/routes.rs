@@ -12,7 +12,7 @@ use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::service::Service;
-use crate::settings::{name, send_to, universe_of, MAX_UNIVERSES};
+use crate::settings::{name, poll_target, send_to, universe_of, MAX_POLL_TARGETS, MAX_UNIVERSES};
 use crate::web::{detail, object};
 
 #[derive(Clone)]
@@ -39,6 +39,15 @@ fn problem(payload: &Value) -> Option<&'static str> {
     if payload.get("send_to").is_some_and(|v| v.as_str().and_then(send_to).is_none()) {
         return Some("Send to an IPv4 address such as 10.0.0.20, or leave it empty.");
     }
+    if let Some(list) = payload.get("poll_targets") {
+        let Some(list) = list.as_array() else { return Some("The addresses to poll are not valid.") };
+        if list.len() > MAX_POLL_TARGETS {
+            return Some("There is room for 16 addresses to poll.");
+        }
+        if list.iter().any(|t| t.as_str().and_then(poll_target).is_none()) {
+            return Some("Poll an IPv4 address such as 10.0.0.20.");
+        }
+    }
     if payload.get("priority").is_some_and(|v| !v.as_i64().is_some_and(|p| (1..=200).contains(&p))) {
         return Some("The sACN priority is 1 to 200.");
     }
@@ -55,7 +64,7 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
         return detail(400, why);
     }
     let saved = c.service.change(|settings| {
-        for key in ["universes", "priority", "send_to", "house", "alert_button"] {
+        for key in ["universes", "priority", "send_to", "poll_targets", "house", "alert_button"] {
             if let Some(v) = payload.get(key) {
                 settings[key] = v.clone();
             }
@@ -67,6 +76,16 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
     }
     c.service.restart();
     c.host.note(&parts, "dmx.settings", "Changed the DMX universes and playback", "", None).await;
+    Json(c.service.snapshot()).into_response()
+}
+
+/// Poll for Art-Net nodes and answer with what replied.
+async fn discover(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    if let Err(why) = c.service.discover().await {
+        return detail(409, why);
+    }
+    c.host.note(&parts, "dmx.discover", "Looked for Art-Net nodes", "", None).await;
     Json(c.service.snapshot()).into_response()
 }
 
@@ -153,6 +172,7 @@ pub fn router(c: Ctx) -> Router {
     Router::new()
         .route("/api/admin/dmx", view(get(state)))
         .route("/api/admin/dmx/settings", manage(put(save)))
+        .route("/api/admin/dmx/discover", manage(post(discover)))
         .route("/api/admin/dmx/snapshots", control(post(capture)))
         .route("/api/admin/dmx/snapshots/{id}", manage(delete(remove)))
         .route("/api/admin/dmx/recall", control(post(recall)))
