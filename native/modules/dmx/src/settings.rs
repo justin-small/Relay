@@ -1,5 +1,5 @@
 //! The settings under `dmx` in `config.json`: which universes to watch, what to send and where, and the captured snapshots. Everything is bounded:
-//! 16 universes, 24 snapshots.
+//! 16 universes, 24 snapshots, 16 addresses to poll for nodes.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -10,6 +10,7 @@ use crate::packet::{ARTNET_MAX, SACN_MAX, SLOTS};
 
 pub const MAX_UNIVERSES: usize = 16;
 pub const MAX_SNAPSHOTS: usize = 24;
+pub const MAX_POLL_TARGETS: usize = 16;
 pub const DEFAULT_PRIORITY: i64 = 150;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,7 +87,7 @@ pub fn from_hex(text: &str) -> Option<Box<[u8; SLOTS]>> {
 }
 
 pub fn defaults() -> Value {
-    json!({"universes": [], "priority": DEFAULT_PRIORITY, "send_to": "", "house": "", "alert_button": "", "snapshots": []})
+    json!({"universes": [], "priority": DEFAULT_PRIORITY, "send_to": "", "poll_targets": [], "house": "", "alert_button": "", "snapshots": []})
 }
 
 fn universes(raw: Option<&Value>) -> Vec<Value> {
@@ -136,11 +137,28 @@ pub fn send_to(text: &str) -> Option<&str> {
     (text.is_empty() || text.parse::<std::net::Ipv4Addr>().is_ok()).then_some(text)
 }
 
+/// An address to poll for Art-Net nodes, for a network the broadcast poll does not reach.
+pub fn poll_target(text: &str) -> Option<std::net::Ipv4Addr> {
+    text.trim().parse().ok()
+}
+
+fn poll_targets(raw: Option<&Value>) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    raw.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| poll_target(t.as_str()?))
+        .filter(|a| seen.insert(*a))
+        .map(|a| json!(a.to_string()))
+        .take(MAX_POLL_TARGETS)
+        .collect()
+}
+
 pub fn clean_settings(raw: &Value) -> Value {
     let snapshots = snapshots(raw.get("snapshots"));
     let house = raw.get("house").and_then(Value::as_str).filter(|h| snapshots.iter().any(|s| s["id"] == **h)).unwrap_or("");
     let priority = raw.get("priority").and_then(Value::as_i64).map_or(DEFAULT_PRIORITY, |p| p.clamp(1, 200));
     let button: String = raw.get("alert_button").and_then(Value::as_str).unwrap_or("").chars().take(64).collect();
     let to = raw.get("send_to").and_then(Value::as_str).and_then(send_to).unwrap_or("");
-    json!({"universes": universes(raw.get("universes")), "priority": priority, "send_to": to, "house": house, "alert_button": button, "snapshots": snapshots})
+    json!({"universes": universes(raw.get("universes")), "priority": priority, "send_to": to, "poll_targets": poll_targets(raw.get("poll_targets")), "house": house, "alert_button": button, "snapshots": snapshots})
 }

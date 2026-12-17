@@ -2,8 +2,8 @@
 //! Whatever bytes and settings arrive: the parsers never panic, what is built reads back, and the settings stay bounded and settle.
 
 use quickcheck::quickcheck;
-use relay_module_dmx::packet::{artnet, parse_artnet, parse_sacn, sacn, Sender, SLOTS};
-use relay_module_dmx::settings::{clean_settings, from_hex, to_hex, MAX_UNIVERSES};
+use relay_module_dmx::packet::{artnet, parse_artnet, parse_poll_reply, parse_sacn, sacn, Sender, SLOTS};
+use relay_module_dmx::settings::{clean_settings, from_hex, to_hex, MAX_POLL_TARGETS, MAX_UNIVERSES};
 use serde_json::{json, Value};
 
 fn levels(seed: &[u8]) -> Box<[u8; SLOTS]> {
@@ -16,8 +16,28 @@ fn levels(seed: &[u8]) -> Box<[u8; SLOTS]> {
 
 quickcheck! {
     fn junk_never_panics(data: Vec<u8>) -> bool {
-        let _ = (parse_artnet(&data), parse_sacn(&data));
+        let _ = (parse_artnet(&data), parse_sacn(&data), parse_poll_reply(&data));
         true
+    }
+
+    fn a_damaged_reply_never_panics(at: usize, value: u8, cut: usize, ports: u8) -> bool {
+        let mut reply = vec![0u8; 239];
+        reply[..8].copy_from_slice(b"Art-Net\0");
+        reply[8..10].copy_from_slice(&[0x00, 0x21]);
+        reply[173] = ports;
+        reply[174..178].fill(0xc0);
+        let at = at % reply.len();
+        reply[at] = value;
+        reply.truncate(cut % (reply.len() + 1));
+        parse_poll_reply(&reply).is_none_or(|n| n.outputs.len() <= 4 && n.inputs.len() <= 4 && n.outputs.iter().chain(&n.inputs).all(|u| *u <= 32767))
+    }
+
+    fn poll_targets_are_bounded_and_settle(targets: Vec<String>, octets: Vec<u8>) -> bool {
+        let mut list: Vec<Value> = targets.iter().map(|t| json!(t)).collect();
+        list.extend(octets.chunks(4).map(|o| json!(o.iter().map(u8::to_string).collect::<Vec<_>>().join("."))));
+        let once = clean_settings(&json!({"poll_targets": list}));
+        let kept = once["poll_targets"].as_array().unwrap();
+        kept.len() <= MAX_POLL_TARGETS && kept.iter().all(|t| t.as_str().is_some_and(|t| t.parse::<std::net::Ipv4Addr>().is_ok())) && clean_settings(&once) == once
     }
 
     fn a_damaged_packet_never_panics(at: usize, value: u8, cut: usize) -> bool {

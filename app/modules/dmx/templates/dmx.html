@@ -38,6 +38,14 @@
     </section>
 
     <section>
+      <h3>Art-Net nodes</h3>
+      <div id="dmxNodes"></div>
+      <div class="ctl"><button type="button" id="dmxFind">Find nodes</button></div>
+      <p class="note">Asks every Art-Net node on this network to say who it is and which universes its ports send out.
+        A node on another network or VLAN answers only if its address is listed under Sending and alerts.</p>
+    </section>
+
+    <section>
       <h3>Snapshots</h3>
       <div id="dmxSnapshots"></div>
       <div class="row" id="dmxCapture">
@@ -59,6 +67,10 @@
         <div class="field">
           <label for="dmxTo">Send to (empty for broadcast and multicast)</label>
           <input id="dmxTo" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.0.20">
+        </div>
+        <div class="field">
+          <label for="dmxPolls">Also look for nodes at (addresses, separated by commas)</label>
+          <input id="dmxPolls" autocomplete="off" spellcheck="false" placeholder="10.10.251.102, 10.10.251.103">
         </div>
         <div class="field">
           <label for="dmxAlert">When a marked universe stops during a service, press</label>

@@ -16,11 +16,15 @@ use tokio::task::JoinHandle;
 
 use crate::monitor::{source_label, Watch};
 use crate::output::{self, Look, TRAFFIC};
-use crate::packet::{parse_artnet, parse_sacn, Frame, ARTNET_PORT, MAX_PACKET, SACN_PORT, SLOTS};
-use crate::settings::{clean_settings, from_hex, to_hex, universe_id, universe_of, Protocol, Universe, MAX_SNAPSHOTS};
+use crate::packet::{art_poll, parse_artnet, parse_poll_reply, parse_sacn, Frame, Node, ARTNET_PORT, MAX_PACKET, SACN_PORT, SLOTS};
+use crate::settings::{clean_settings, from_hex, poll_target, to_hex, universe_id, universe_of, Protocol, Universe, MAX_SNAPSHOTS};
 use crate::KEY;
 
 const ERROR_PAUSE: Duration = Duration::from_millis(50);
+/// How long Relay listens for replies after it polls.
+const POLL_WAIT: Duration = Duration::from_secs(2);
+/// The most nodes kept; a reply from a new one past this is ignored.
+const MAX_NODES: usize = 64;
 const ALERT_SENDER: &str = "Lighting DMX";
 
 /// One universe of a look and what it is set to.
@@ -44,6 +48,23 @@ struct State {
     own_port: u16,
     /// The alert button pressed for silence, until the universe is heard again.
     alerted: Option<String>,
+    /// Art-Net nodes that have answered a poll, by the address they gave, and when they last did.
+    nodes: BTreeMap<Ipv4Addr, (Node, Instant)>,
+    /// A poll is going out, so another waits.
+    polling: bool,
+}
+
+/// Clears `polling` when the request that set it ends, even if the client leaves mid-poll.
+struct Polling<'a>(&'a Service);
+
+impl Drop for Polling<'_> {
+    fn drop(&mut self) {
+        self.0.lock().polling = false;
+    }
+}
+
+fn mac_text(mac: [u8; 6]) -> String {
+    mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
 }
 
 pub struct Service {
@@ -113,6 +134,10 @@ impl Service {
                         };
                         if let Some(frame) = frame {
                             s.heard(protocol, from.ip(), from.port(), frame);
+                        } else if protocol == Protocol::ArtNet {
+                            if let Some(node) = parse_poll_reply(data) {
+                                s.node_heard(node);
+                            }
                         }
                     }
                     // A UDP error says nothing about the next packet: keep listening, without spinning.
@@ -185,6 +210,50 @@ impl Service {
         if let Some(w) = st.watches.get_mut(&(protocol, frame.universe)) {
             w.packet(address, frame, Instant::now());
         }
+    }
+
+    /// One node's answer to a poll, from the listener or from a poll Relay sent.
+    pub fn node_heard(&self, node: Node) {
+        let mut st = self.lock();
+        if st.nodes.len() < MAX_NODES || st.nodes.contains_key(&node.ip) {
+            st.nodes.insert(node.ip, (node, Instant::now()));
+        }
+    }
+
+    /// Ask the Art-Net nodes to describe themselves: one broadcast, and one poll to each address chosen for networks the broadcast does not
+    /// reach. Waits a couple of seconds for the replies, which the page then shows.
+    pub async fn discover(&self) -> Result<(), &'static str> {
+        {
+            let mut st = self.lock();
+            if !st.running {
+                return Err("The module is not running.");
+            }
+            if st.polling {
+                return Err("Relay is already looking for nodes.");
+            }
+            st.polling = true;
+            st.nodes.clear();
+        }
+        let _polling = Polling(self);
+        let options = UdpOptions { port: ARTNET_PORT, broadcast: true, reuse: true, ..UdpOptions::default() };
+        let socket = self.host.net().udp(TRAFFIC, &options).map_err(|_| "Relay could not open the Art-Net port to look for nodes.")?;
+        let targets = self.settings()["poll_targets"].as_array().into_iter().flatten().filter_map(|t| poll_target(t.as_str()?)).collect::<Vec<_>>();
+        let poll = art_poll();
+        let mut sent = false;
+        for to in std::iter::once(Ipv4Addr::BROADCAST).chain(targets) {
+            sent |= socket.send_to(&poll, (to, ARTNET_PORT)).await.is_ok();
+        }
+        if !sent {
+            return Err("Relay could not send the poll. Check the network port.");
+        }
+        let end = tokio::time::Instant::now() + POLL_WAIT;
+        let mut buf = vec![0u8; MAX_PACKET];
+        while let Ok(got) = tokio::time::timeout_at(end, socket.recv_from(&mut buf)).await {
+            if let Some(node) = got.ok().and_then(|(n, _)| parse_poll_reply(buf.get(..n)?)) {
+                self.node_heard(node);
+            }
+        }
+        Ok(())
     }
 
     /// Raise the alert when a universe marked for it has gone silent during a scheduled service, and end it when it is heard again.
@@ -285,6 +354,7 @@ impl Service {
         let (tasks, alerted) = {
             let mut st = self.lock();
             st.watches.clear();
+            st.nodes.clear();
             st.error.clear();
             (std::mem::take(&mut st.tasks), st.alerted.take())
         };
@@ -349,7 +419,16 @@ impl Service {
             u["sources"] = json!(watch.into_iter().flat_map(|w| w.sources(now)).map(|s| json!({"name": source_label(key.0, s), "priority": s.priority})).collect::<Vec<_>>());
             u["active"] = json!(levels.as_ref().map(|l| l.iter().filter(|v| **v > 0).count()));
             u["levels"] = json!(levels.map(|l| to_hex(&l)));
+            // The nodes that send this Art-Net universe out as DMX, once a poll has found them.
+            let outputs = st.nodes.values().filter(|(n, _)| key.0 == Protocol::ArtNet && n.outputs.contains(&key.1)).map(|(n, _)| json!(n.name));
+            u["outputs"] = json!(outputs.collect::<Vec<_>>());
         }
+        out["nodes"] = json!(st
+            .nodes
+            .values()
+            .map(|(n, at)| json!({"ip": n.ip.to_string(), "name": n.name, "long_name": n.long_name, "mac": mac_text(n.mac), "firmware": format!("{}.{}", n.firmware >> 8, n.firmware & 0xff), "outputs": n.outputs, "inputs": n.inputs, "seen": now.saturating_duration_since(*at).as_secs()}))
+            .collect::<Vec<_>>());
+        out["polling"] = json!(st.polling);
         for s in out["snapshots"].as_array_mut().into_iter().flatten() {
             let universes = s["frames"].as_array().map_or(0, Vec::len);
             *s = json!({"id": s["id"], "name": s["name"], "universes": universes});

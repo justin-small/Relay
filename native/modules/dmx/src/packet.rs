@@ -1,5 +1,7 @@
 //! The two wire formats: Art-Net 4 `ArtDmx` and sACN (ANSI E1.31) data packets. Every byte comes from the network, so nothing is indexed unchecked.
 
+use std::net::Ipv4Addr;
+
 pub const SLOTS: usize = 512;
 pub const ARTNET_PORT: u16 = 6454;
 pub const SACN_PORT: u16 = 5568;
@@ -124,4 +126,62 @@ pub fn sacn(from: &Sender<'_>, universe: u16, sequence: u8, levels: &[u8; SLOTS]
     out.extend_from_slice(&[0x02, 0xa1, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x00]);
     out.extend_from_slice(levels);
     out
+}
+
+/// An `ArtPoll`: asks every Art-Net node that hears it to describe itself with an `ArtPollReply`.
+pub fn art_poll() -> Vec<u8> {
+    let mut out = ARTNET_ID.to_vec();
+    out.extend_from_slice(&[0x00, 0x20, 0, 14, 0, 0]);
+    out
+}
+
+/// What an Art-Net node says about itself in an `ArtPollReply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub ip: Ipv4Addr,
+    pub name: String,
+    pub long_name: String,
+    pub mac: [u8; 6],
+    /// The firmware version, high byte then low byte.
+    pub firmware: u16,
+    /// The Art-Net universes its ports send out as DMX.
+    pub outputs: Vec<u16>,
+    /// The Art-Net universes its ports take in from DMX.
+    pub inputs: Vec<u16>,
+}
+
+/// A name a node sent: up to the first zero byte, no control characters, at most 64 characters.
+fn node_text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    let text: String = String::from_utf8_lossy(bytes.get(..end).unwrap_or_default()).chars().filter(|c| !c.is_control()).take(64).collect();
+    text.trim().to_owned()
+}
+
+/// An `ArtPollReply`; anything else (`ArtDmx`, a poll, junk) is `None`. A node has up to four ports, and a port's universe is its 15-bit address.
+pub fn parse_poll_reply(data: &[u8]) -> Option<Node> {
+    if data.get(..8)? != ARTNET_ID || data.get(8..10)? != [0x00, 0x21] {
+        return None;
+    }
+    let ip = Ipv4Addr::from(<[u8; 4]>::try_from(data.get(10..14)?).ok()?);
+    let (net, sub) = (*data.get(18)?, *data.get(19)?);
+    let universe = |switch: u8| (u16::from(net & 0x7f) << 8) | (u16::from(sub & 0x0f) << 4) | u16::from(switch & 0x0f);
+    let mut node = Node {
+        ip,
+        name: node_text(data.get(26..44)?),
+        long_name: node_text(data.get(44..108)?),
+        mac: <[u8; 6]>::try_from(data.get(201..207)?).ok()?,
+        firmware: be16(data, 16)?,
+        outputs: Vec::new(),
+        inputs: Vec::new(),
+    };
+    for port in 0..usize::from(be16(data, 172)?).min(4) {
+        let kind = *data.get(174 + port)?;
+        if kind & 0x80 != 0 {
+            node.outputs.push(universe(*data.get(190 + port)?));
+        }
+        if kind & 0x40 != 0 {
+            node.inputs.push(universe(*data.get(186 + port)?));
+        }
+    }
+    Some(node)
 }
