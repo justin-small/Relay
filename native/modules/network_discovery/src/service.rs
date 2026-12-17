@@ -50,6 +50,17 @@ fn line(value: &snmp::Value, most: usize) -> String {
     value.text().chars().take(most).collect()
 }
 
+/// A neighbour's port as text. An LLDP port id is a name when the neighbour sends one, but many send the port's MAC
+/// address or another raw number instead, which is shown as a MAC (six bytes) or hex rather than as garbage characters.
+pub fn port_name(value: &snmp::Value) -> String {
+    let snmp::Value::Bytes(b) = value else { return line(value, 40) };
+    let text = std::str::from_utf8(b).ok().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+    if let Some(t) = text {
+        return t.trim().chars().take(40).collect();
+    }
+    mac(b).unwrap_or_else(|| b.iter().take(20).map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":"))
+}
+
 /// Everything asked of one device that answered.
 async fn details(host: Host, device: SocketAddr, community: String, mut seen: Seen) -> Seen {
     let Ok(socket) = host.net().udp(KEY, &UdpOptions::default()) else { return seen };
@@ -66,7 +77,7 @@ async fn details(host: Host, device: SocketAddr, community: String, mut seen: Se
     for (oid, name) in names {
         let Some(index) = oid.get(LLDP_NAME.len()..) else { continue };
         let Some(&local) = index.get(1) else { continue };
-        let their = ports.iter().find(|(o, _)| o.get(LLDP_PORT.len()..) == Some(index)).map_or_default(|(_, v)| line(v, 40));
+        let their = ports.iter().find(|(o, _)| o.get(LLDP_PORT.len()..) == Some(index)).map_or_default(|(_, v)| port_name(v));
         seen.neighbours.push((i64::from(local), line(&name, 80), their));
     }
     seen

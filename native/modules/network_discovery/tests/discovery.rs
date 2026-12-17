@@ -29,6 +29,15 @@ quickcheck! {
     }
 }
 
+#[test]
+fn a_neighbour_port_is_text_a_mac_or_hex_never_garbage() {
+    use relay_module_network_discovery::service::port_name;
+    assert_eq!(port_name(&Value::Bytes(b"Port 16".to_vec())), "Port 16");
+    assert_eq!(port_name(&Value::Bytes(vec![0x78, 0x45, 0x58, 0xe6, 0xf0, 0x7a])), "78:45:58:e6:f0:7a");
+    assert_eq!(port_name(&Value::Bytes(vec![0xd9, 0x20, 0x0a])), "d9:20:0a");
+    assert_eq!(port_name(&Value::Missing), "");
+}
+
 fn seen(ip: &str, name: &str, mac: &str) -> Seen {
     Seen { ip: ip.to_owned(), name: name.to_owned(), macs: if mac.is_empty() { Vec::new() } else { vec![mac.to_owned()] }, ..Seen::default() }
 }

@@ -24,6 +24,19 @@ fn two_sources_that_see_one_machine_make_one_device() {
 }
 
 #[test]
+fn a_name_that_is_only_an_address_gives_way_to_a_real_one() {
+    // A client list names a switch it has never heard of by its MAC; the source that knows it by name wins, in either order.
+    let by_mac = json!([{"name": "28:a2:4b:82:90:47", "kind": "client", "mac": "28:a2:4b:82:90:47", "ips": ["10.0.0.77"]}]);
+    let named = json!([{"name": "TKK-Switch.fac", "kind": "switch", "ips": ["10.0.0.77"], "mac": "28:a2:4b:82:90:47"}]);
+    let merged = netmap::merge(&[source("clients", None, by_mac.clone()), source("snmp", None, named.clone())]);
+    assert_eq!((merged.len(), &merged[0]["name"]), (1, &json!("TKK-Switch.fac")), "{merged:?}");
+    let merged = netmap::merge(&[source("snmp", None, named), source("clients", None, by_mac)]);
+    assert_eq!(merged[0]["name"], json!("TKK-Switch.fac"), "{merged:?}");
+    let kept = netmap::merge(&[source("a", None, json!([{"name": "desk", "mac": "aa:bb:cc:00:00:01"}])), source("b", None, json!([{"name": "other", "mac": "aa:bb:cc:00:00:01"}]))]);
+    assert_eq!(kept[0]["name"], json!("desk"), "a real name is not replaced: the first source still wins");
+}
+
+#[test]
 fn ids_name_gear_and_back() {
     for id in ["aa:bb:cc:00:00:01", "10.0.0.2", "mac:aa:bb:cc:00:00:01"] {
         if netmap::valid_id(id) {

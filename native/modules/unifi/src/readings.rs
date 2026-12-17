@@ -227,9 +227,11 @@ pub fn gear(devices: &[Value], clients: &[Value], before: &Counters) -> Vec<Valu
         let upgradable = truthy(&d["upgradable"]);
         let poe_total: f64 = ports.iter().map(|p| p["poe_w"].as_f64().unwrap_or(0.0)).sum();
         let any_poe = ports.iter().any(|p| p["poe_w"].as_f64().is_some_and(|w| w != 0.0));
+        // A gateway's `ip` is its address on the internet side; the one the network reaches it at is `lan_ip`.
+        let address = Some(text(&d["lan_ip"], 45)).filter(|a| !a.is_empty()).unwrap_or_else(|| text(&d["ip"], 45));
         out.push(json!({
             "mac": mac, "name": name, "model": t(&d["model"]), "kind": kind_of(&d["type"]),
-            "ip": text(&d["ip"], 45), "online": state_is_one(&d["state"]), "version": version,
+            "ip": address, "online": state_is_one(&d["state"]), "version": version,
             "update": if upgradable && !target.is_empty() { target } else if upgradable { "available".to_owned() } else { String::new() },
             "uptime_s": num(n(&d["uptime"])),
             "uplink": if truthy(uplink) { json!({"to": t(&uplink["uplink_device_name"]), "port": uplink["uplink_remote_port"].clone(), "speed": num(n(&uplink["speed"])), "type": text(&uplink["type"], 20)}) } else { Value::Null },

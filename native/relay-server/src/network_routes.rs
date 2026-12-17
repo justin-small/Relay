@@ -334,7 +334,10 @@ impl Ctx {
             let Some(top) = self.n.gear.port_by_key(up, &number.to_string()).await? else { continue };
             // The port a device is cabled by: the one its source flags as the uplink when it lists ports, else its one network port.
             let own = if netmap::SWITCHES.contains(&d["kind"].as_str().unwrap_or("")) && d["ports"].as_array().is_some_and(|p| !p.is_empty()) {
-                match d["ports"].as_array().into_iter().flatten().find(|p| p["uplink"] == json!(true)).and_then(|p| p["port"].as_i64()) {
+                // A device that lists one port (an access point's network port) is cabled by it even when its source does not flag it.
+                let listed: Vec<&Value> = d["ports"].as_array().into_iter().flatten().collect();
+                let flagged = listed.iter().find(|p| p["uplink"] == json!(true)).or(if let [only] = listed.as_slice() { Some(only) } else { None });
+                match flagged.and_then(|p| p["port"].as_i64()) {
                     Some(n) => self.n.gear.port_by_key(mine, &n.to_string()).await?,
                     None => None,
                 }

@@ -91,6 +91,11 @@ fn the_controllers_answers_become_what_the_page_shows() {
     let c = clients();
     let g = readings::gear(&devices(), &c, &std::collections::BTreeMap::default());
     assert_eq!(g.iter().map(|x| x["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["gateway", "switch", "access point"], "gateway first, then switch, then AP");
+    let mut gateway = devices()[0].clone();
+    gateway["ip"] = json!("203.0.113.7");
+    assert_eq!(readings::gear(std::slice::from_ref(&gateway), &c, &std::collections::BTreeMap::default())[0]["ip"], json!("203.0.113.7"), "no LAN address: its only one");
+    gateway["lan_ip"] = json!("10.10.0.1");
+    assert_eq!(readings::gear(&[gateway], &c, &std::collections::BTreeMap::default())[0]["ip"], json!("10.10.0.1"), "a gateway is at its LAN address, not the one on the internet");
     let sw = &g[1];
     assert_eq!(sw["update"], json!("2.1.7"), "firmware update");
     assert_eq!(sw["ports"][1]["client"], json!("Lobby TV"), "who is on the port");
