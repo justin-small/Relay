@@ -1272,11 +1272,17 @@ impl Family for Wing {
                 }
                 return;
             }
+            if what == "colour" {
+                if let Some(v) = bh::wing_colour_number(args) {
+                    m.set_colour(&key, bh::wing_colour(Some(v)));
+                }
+                return;
+            }
             let Some(v) = bh::wing_number(args) else { return };
-            match what {
-                "fader" => m.set_db(&key, v),
-                "mute" => m.set_muted(&key, v >= 0.5),
-                _ => m.set_colour(&key, bh::wing_colour(Some(v))),
+            if what == "fader" {
+                m.set_db(&key, v);
+            } else {
+                m.set_muted(&key, v >= 0.5);
             }
             return;
         }
