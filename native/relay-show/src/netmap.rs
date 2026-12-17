@@ -127,6 +127,14 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 fn fold(dev: &mut Dev, d: &Value, src: &Source) {
+    // A source that only knows a device by its address (a client list names it by MAC) is not the name a later source gives it.
+    let bare = |name: &str| {
+        let own = s(&dev.row, "mac");
+        name.eq_ignore_ascii_case(own) || dev.row.get("ips").and_then(Value::as_array).is_some_and(|ips| ips.iter().any(|i| i.as_str() == Some(name)))
+    };
+    if !s(&dev.row, "name").is_empty() && bare(s(&dev.row, "name")) && d["name"].as_str().is_some_and(|n| !n.is_empty() && !bare(n) && !n.eq_ignore_ascii_case(&mac_of(&d["mac"]))) {
+        dev.row.insert("name".into(), d["name"].clone());
+    }
     for key in ["mac", "host", "name", "kind", "uplink_mac", "port_name", "model"] {
         if s(&dev.row, key).is_empty() && d[key].as_str().is_some_and(|v| !v.is_empty()) {
             dev.row.insert(key.into(), d[key].clone());

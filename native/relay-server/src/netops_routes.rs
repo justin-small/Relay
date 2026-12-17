@@ -383,7 +383,14 @@ async fn settings_now(ctx: &Ctx) -> Value {
     let mut modules = Map::new();
     for m in ctx.n.modules.modules() {
         let manifest = m.manifest();
-        let raw = ctx.n.modules.config().get("modules").map_or(Value::Null, |v| v[manifest.settings_key].clone());
+        // A module's settings are saved under its own key at the top of the config, not under "modules" (which holds the on/off
+        // switches). Secrets are left out here whatever the module's `public` does, so a snapshot never holds one.
+        let mut raw = ctx.n.host.settings(manifest.settings_key).unwrap_or(Value::Null);
+        if let Some(map) = raw.as_object_mut() {
+            for secret in m.secret_settings() {
+                map.remove(*secret);
+            }
+        }
         modules.insert(manifest.id.to_owned(), json!({"on": ctx.n.modules.enabled(manifest.id), "settings": m.public(&m.clean(&raw))}));
     }
     let mut routes = Map::new();

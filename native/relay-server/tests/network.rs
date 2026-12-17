@@ -55,6 +55,9 @@ impl Module for Fake {
     fn network_map_adds(&self) -> &'static str {
         "A switch and the camera on it."
     }
+    fn secret_settings(&self) -> &'static [&'static str] {
+        &["token"]
+    }
 }
 
 fn devices() -> Value {
@@ -104,7 +107,8 @@ async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
     connections_routes::check_tables(&pool).await.unwrap();
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), config.clone());
-    let host = Host::new(relay_core::Shutdown::new());
+    let shared = Arc::new(relay_core::Config::load(&config).unwrap());
+    let host = Host::new(relay_core::Shutdown::new()).with_store(Arc::new(relay_core::store::PlainStore(Arc::clone(&shared))));
     host.provide("fakegear", "gear.fakegear", Arc::new(GearFeed(Box::new(move || Some(feed.lock().unwrap().clone()).filter(|f| !f.is_null())))));
     let renamed: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let heard = Arc::clone(&renamed);
@@ -531,6 +535,22 @@ async fn a_channel_group_makes_its_gear_and_one_silent_device_leaves_the_others_
 }
 
 #[tokio::test]
+async fn an_access_point_with_one_unflagged_port_is_still_cabled_by_it() {
+    let feed = Arc::new(Mutex::new(json!({"devices": [
+        {"name": "core-switch", "kind": "switch", "mac": "aa:bb:cc:00:00:01", "ips": ["10.9.0.2"], "identified_by": ["test"],
+         "ports": [{"port": 1, "label": "Port 1", "up": true}, {"port": 2, "label": "Port 2", "up": true}]},
+        {"name": "hall-ap", "kind": "ap", "mac": "aa:bb:cc:00:00:05", "ips": ["10.9.0.5"], "uplink_mac": "aa:bb:cc:00:00:01", "uplink_port": 2, "identified_by": ["test"],
+         "ports": [{"port": 1, "label": "Port 1", "up": true, "uplink": false}]},
+    ]})));
+    let s = site_with("oneport", feed, false).await;
+    let admin = s.cookie("pat", "admin").await;
+    s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let docs = s.get("/api/admin/network/docs", &admin).await;
+    let cables = docs["cables"].as_array().unwrap();
+    assert!(cables.iter().any(|c| c.to_string().contains("hall-ap") && c.to_string().contains("core-switch")), "{docs}");
+}
+
+#[tokio::test]
 async fn racks_lists_snapshots_and_checks_work_over_http() {
     let feed = Arc::new(Mutex::new(devices()));
     let s = site_with("netops", Arc::clone(&feed), false).await;
@@ -572,6 +592,16 @@ async fn racks_lists_snapshots_and_checks_work_over_http() {
     s.get("/api/admin/network/map?refresh=1", &admin).await;
     let differs = s.get(&format!("/api/admin/network/snapshots/{id}/compare"), &viewer).await;
     assert_eq!(differs["missing"][0]["name"], "camera", "{differs}");
+
+    // What a module is set to is part of the snapshot, and a secret never is.
+    s.host.save_settings("fakegear", &json!({"mode": "a", "token": "s3cret-token"})).unwrap();
+    let (_, kept) = s.post("/api/admin/network/snapshots", &admin, json!({"name": "Configured"})).await;
+    let kept_id = kept["snapshots"][0]["id"].as_i64().unwrap();
+    s.host.save_settings("fakegear", &json!({"mode": "b", "token": "other-token"})).unwrap();
+    let changed = s.get(&format!("/api/admin/network/snapshots/{kept_id}/compare"), &viewer).await;
+    let named: Vec<&str> = changed["settings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(named, ["modules.fakegear.settings.mode"], "{changed}");
+    assert!(!changed.to_string().contains("token"), "{changed}");
 
     // Alerts save and the check page answers with nothing chosen.
     let (status, alerts) = s.post("/api/admin/network/alerts", &admin, json!({"kinds": ["offline"], "after_s": 1})).await;
