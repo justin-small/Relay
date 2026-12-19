@@ -81,7 +81,7 @@ fn a_role_is_one_short_line() {
 #[test]
 fn settings_are_cleaned_as_python_cleans_them() {
     let c = clean(&json!({}));
-    assert_eq!(c, json!({"name": "Relay crew", "show_plan": true, "geofence": null, "join_port": 8095,
+    assert_eq!(c, json!({"name": "Relay crew", "show_plan": true, "geofence": null, "join_port": 8095, "remote_app": "off",
         "embed_hosts": ["youtube-nocookie.com", "youtube.com", "docs.google.com", "drive.google.com", "player.vimeo.com"]}));
     let c = clean(&json!({"name": "  Sunday   Crew  with a very long name indeed ", "show_plan": false, "join_port": "9000", "geofence": {"lat": 1.0, "lon": 200.0}}));
     assert_eq!(c["name"], "Sunday Crew with a very ", "squeezed and cut to 24 characters (it can end in a space, as in Python)");

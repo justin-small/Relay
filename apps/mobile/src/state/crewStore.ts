@@ -8,6 +8,7 @@ import {
   call,
   explain,
   forgetSession,
+  learnOutside,
   loadSession,
   RelayError,
   signIn,
@@ -28,6 +29,8 @@ import type {
   Resource,
   Today,
 } from "../data/types";
+import { clearDrafts } from "../hooks";
+import { useTalkStore } from "./talkStore";
 
 /** What Relay last answered. Kept on the phone so it can be shown with no connection. */
 type Answers = {
@@ -107,6 +110,8 @@ export const useCrewStore = create<CrewState>((set, get) => {
   /** Forgets everything about the account on this phone. */
   async function forget() {
     set({ ...empty, session: null, notices: [], problem: null });
+    clearDrafts();
+    await useTalkStore.getState().forget();
     await forgetAll().catch(() => {});
     await stopAlerts().catch(() => {});
   }
@@ -161,6 +166,12 @@ export const useCrewStore = create<CrewState>((set, get) => {
     }
   }
 
+  /** Lists this phone under the account in Relay. An older Relay has no such list: nothing is lost. */
+  function onPhonesList(session: Session) {
+    void call(session, "/crew/api/phone-app", "POST", {}).catch(() => {});
+  void learnOutside(session);
+  }
+
   function remind() {
     const { prefs, today, checkin } = get();
     if (prefs.reminders) void planCallReminders(today?.call?.ts ?? null, !!checkin?.arrived).catch(() => {});
@@ -180,6 +191,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
       const kept = session ? await recall().catch(() => ({})) : {};
       const prefs = await loadPrefs();
       set({ ...(kept as Partial<Answers>), prefs, session, ready: true });
+      if (session) onPhonesList(session);
     },
 
     signIn: async (server, username, password, newPassword) => {
@@ -187,6 +199,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
       await forgetAll().catch(() => {});
       set({ ...empty, session, channel: "team", problem: null });
       keep("me", me);
+      onPhonesList(session);
     },
 
     signOut: async () => {
@@ -271,14 +284,14 @@ export const useCrewStore = create<CrewState>((set, get) => {
         const data = await allowed(
           call<{ channels: Channel[]; moderator: boolean }>(s, "/crew/api/chat/channels"),
         );
-        // Talkback lanes are a live feed of their own, which the app does not read yet.
-        const channels = (data?.channels ?? []).filter((c) => !c.lane);
+        const channels = data?.channels ?? [];
         keep("channels", channels);
         keep("moderates", !!data?.moderator);
         const channel = channels.some((c) => c.id === get().channel) ? get().channel : (channels[0]?.id ?? "team");
         set({ channel });
         const histories = await Promise.all(
-          channels.map(async (c) => {
+          // A talkback lane keeps no history here: the chat follows it live.
+          channels.filter((c) => !c.lane).map(async (c) => {
             const history = await call<{ messages: Message[] }>(
               s,
               `/crew/api/chat/history?channel=${encodeURIComponent(c.id)}`,
@@ -294,7 +307,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
       await withSession(async (s) => {
         const data = await call<{ notifications: Notice[] }>(s, "/crew/api/notifications");
         const known = new Set(get().notices.map((n) => n.token));
-        if (data.notifications.some((n) => !known.has(n.token))) Vibration.vibrate([0, 500, 250, 500]);
+        if (get().prefs.pages && data.notifications.some((n) => !known.has(n.token))) Vibration.vibrate([0, 500, 250, 500]);
         set({ notices: data.notifications });
       });
     },

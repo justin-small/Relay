@@ -2,6 +2,9 @@ package com.relay.pinnedhttp
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.os.Bundle
+import android.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -27,6 +30,8 @@ private const val MAX_BODY = 8 * 1024 * 1024
 private const val MAX_FILE = 60 * 1024 * 1024
 private const val MAX_UPLOAD = 25L * 1024 * 1024
 private const val TIMEOUT_MS = 12_000
+/** Given instead of a fingerprint: check the certificate the ordinary way. */
+internal const val SYSTEM_TRUST = "system"
 
 class RequestOptions : Record {
   @Field var url: String = ""
@@ -38,7 +43,7 @@ class RequestOptions : Record {
 
 /** Trusts exactly the certificate whose SHA-256 is [pin]; with no pin it only notes what it sees. */
 @SuppressLint("CustomX509TrustManager")
-private class PinTrust(private val pin: String?) : X509TrustManager {
+internal class PinTrust(private val pin: String?) : X509TrustManager {
   var seen = ""
   var mismatch = false
 
@@ -80,9 +85,12 @@ private fun send(options: RequestOptions, pin: String?, limit: Int, file: File? 
   val trust = PinTrust(pin)
   val connection = url.openConnection() as HttpsURLConnection
   try {
-    connection.sslSocketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
-    // The pinned certificate is the identity: Relay is reached by whatever address it has today.
-    connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
+    // Relay's outside address has a certificate from a public authority, checked as any other, name and all.
+    if (pin != SYSTEM_TRUST) {
+      connection.sslSocketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
+      // The pinned certificate is the identity: Relay is reached by whatever address it has today.
+      connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
+    }
     connection.instanceFollowRedirects = false
     connection.useCaches = false
     connection.connectTimeout = TIMEOUT_MS
@@ -113,8 +121,37 @@ private fun send(options: RequestOptions, pin: String?, limit: Int, file: File? 
 }
 
 class RelayPinnedHttpModule : Module() {
+  private val links = ConcurrentHashMap<Int, PinnedLink>()
+
   override fun definition() = ModuleDefinition {
     Name("RelayPinnedHttp")
+
+    Events("onLink")
+
+    AsyncFunction("open") { id: Int, options: RequestOptions, socket: Boolean ->
+      val link = PinnedLink(options.fingerprint) { event ->
+        sendEvent("onLink", Bundle().apply {
+          putInt("id", id)
+          event.forEach { (key, value) -> if (value is Int) putInt(key, value) else putString(key, value.toString()) }
+        })
+        if (event["type"] == "close") links.remove(id)
+      }
+      val secure = options.url.startsWith("wss://") || options.url.startsWith("https://")
+      if (!secure || links.size >= 16) {
+        sendEvent("onLink", Bundle().apply { putInt("id", id); putString("type", "close"); putInt("code", 1006); putString("reason", "") })
+      } else {
+        links[id] = link
+        if (socket) link.openSocket(options) else link.openStream(options)
+      }
+    }
+
+    AsyncFunction("send") { id: Int, text: String -> links[id]?.send(text) }
+
+    AsyncFunction("sendBinary") { id: Int, base64: String -> links[id]?.send(Base64.decode(base64, Base64.DEFAULT)) }
+
+    AsyncFunction("close") { id: Int, code: Int, reason: String -> links[id]?.close(code, reason) }
+
+    OnDestroy { links.values.forEach { it.close(1001, "") } }
 
     AsyncFunction("request") Coroutine { options: RequestOptions ->
       withContext(Dispatchers.IO) {

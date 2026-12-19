@@ -436,6 +436,11 @@ impl Registry {
         self.modules.iter().flat_map(|m| m.panel_prefixes().iter().map(|p| (*p).to_owned())).collect()
     }
 
+    /// What the modules that are on let `caller` reach from outside (`outside_routes`).
+    pub fn outside_routes(&self, caller: &crate::access::Caller) -> Vec<(&'static str, &'static str)> {
+        self.active().flat_map(|m| m.outside_routes(caller).iter().copied()).collect()
+    }
+
     /// The page paths of the modules that are on that may use the location (`geolocation_pages`).
     pub fn geolocation_pages(&self) -> Vec<&'static str> {
         self.active().flat_map(|m| m.geolocation_pages().iter().copied()).collect()

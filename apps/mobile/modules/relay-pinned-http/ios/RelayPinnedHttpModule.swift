@@ -5,6 +5,8 @@ import Foundation
 private let maxBody = 8 * 1024 * 1024
 private let maxFile = 60 * 1024 * 1024
 private let maxUpload = 25 * 1024 * 1024
+/// Given instead of a fingerprint: check the certificate the ordinary way.
+let systemTrust = "system"
 
 struct RequestOptions: Record {
   @Field var url: String = ""
@@ -15,8 +17,47 @@ struct RequestOptions: Record {
 }
 
 public class RelayPinnedHttpModule: Module {
+  /// Open connections by the id the app gave. Only touched on `linksQueue`.
+  private var links: [Int: PinnedLink] = [:]
+  private let linksQueue = DispatchQueue(label: "relay.pinned.links")
+
   public func definition() -> ModuleDefinition {
     Name("RelayPinnedHttp")
+
+    Events("onLink")
+
+    AsyncFunction("open") { (id: Int, options: RequestOptions, socket: Bool) in
+      var options = options
+      // A WebSocket address is the same host over TLS.
+      if options.url.lowercased().hasPrefix("wss://") { options.url = "https://" + options.url.dropFirst(6) }
+      guard let request = makeRequest(options), self.links.count < 16 else {
+        return self.sendEvent("onLink", ["id": id, "type": "close", "code": 1006, "reason": ""])
+      }
+      let link = PinnedLink(pin: options.fingerprint) { [weak self] event in
+        var event = event
+        event["id"] = id
+        self?.sendEvent("onLink", event)
+        if event["type"] as? String == "close" { self?.linksQueue.async { self?.links[id] = nil } }
+      }
+      self.links[id] = link
+      link.open(request, socket: socket)
+    }.runOnQueue(linksQueue)
+
+    AsyncFunction("send") { (id: Int, text: String) in
+      self.links[id]?.send(text: text)
+    }.runOnQueue(linksQueue)
+
+    AsyncFunction("sendBinary") { (id: Int, base64: String) in
+      if let data = Data(base64Encoded: base64) { self.links[id]?.send(data: data) }
+    }.runOnQueue(linksQueue)
+
+    AsyncFunction("close") { (id: Int, code: Int, reason: String) in
+      self.links[id]?.close(code: code, reason: reason)
+    }.runOnQueue(linksQueue)
+
+    OnDestroy {
+      self.linksQueue.sync { self.links.values.forEach { $0.close(code: 1001, reason: "") } }
+    }
 
     AsyncFunction("request") { (options: RequestOptions, promise: Promise) in
       guard let request = makeRequest(options) else {
@@ -134,6 +175,8 @@ private final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Se
       let trust = challenge.protectionSpace.serverTrust,
       let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
     else { return completionHandler(.cancelAuthenticationChallenge, nil) }
+    // Relay's outside address has a certificate from a public authority: the system checks it, name and all.
+    if pin == systemTrust { return completionHandler(.performDefaultHandling, nil) }
     seen = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
     if let pin, pin != seen {
       mismatch = true

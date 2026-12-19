@@ -11,6 +11,7 @@ const ME = {
   name: "Alex Rivera",
   role: "Front of House",
   must_change_password: false,
+  permissions: ["crew.activity"],
 };
 
 const TEAMS = [{ name: "Production", people: 4 }];
@@ -132,6 +133,8 @@ export function demoAnswer(path: string, method: string, body?: unknown, now = M
   const at = route.replace(/\/\d+$/, "/:id").replace(/^\/crew\/notification\/.+$/, "/crew/notification/:token");
 
   switch (`${method} ${at}`) {
+    case "GET /api/admin/me/outside":
+      return ok({ url: "" });
     case "GET /api/admin/me":
       return ok({ user: ME, permissions: ["crew.page"] });
     case "GET /crew/api/today":
@@ -156,6 +159,20 @@ export function demoAnswer(path: string, method: string, body?: unknown, now = M
         },
       });
     }
+    case "POST /crew/api/phone-app":
+      return ok();
+    case "GET /crew/api/tally":
+      return ok({
+        cameras: [1, 2, 3].map((n) => ({ n, program: n === 1, preview: n === 2 })),
+      });
+    case "GET /crew/api/activity":
+      return ok({
+        entries: [
+          { id: 2, at: new Date((now - 600) * 1000).toISOString(), actor_name: "Jordan Lee", summary: "Checked in" },
+          { id: 1, at: new Date((now - 1800) * 1000).toISOString(), actor_name: ME.name, summary: "Sent a chat message" },
+        ],
+        more: false,
+      });
     case "GET /crew/api/checkin":
       return ok(checkin());
     case "POST /crew/api/checkin":

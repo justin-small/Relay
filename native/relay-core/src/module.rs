@@ -500,6 +500,13 @@ pub trait Module: Send + Sync + 'static {
         &[]
     }
 
+    /// The routes this module lets `caller` reach from outside the building, under `/remote-app` on the viewer port (which the
+    /// remote access tunnel points at): `(method, path)`, a path ending `/*` standing for everything below it. Empty, the
+    /// default, keeps the module inside: a module lists routes here only when the operator has switched that on.
+    fn outside_routes(&self, _caller: &crate::access::Caller) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// The names of the event feeds the module owns, answered on the viewer port's `/stream?stream=<name>` (Python's `Module.streams`).
     fn streams(&self) -> &'static [&'static str] {
         &[]

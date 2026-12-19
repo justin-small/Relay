@@ -156,6 +156,7 @@ pub struct Server {
     groups: Mutex<Vec<Group>>,
     hard: Arc<Hardening>,
     accepting: OnceLock<Option<Acceptor>>,
+    outside: OnceLock<Arc<crate::outside::Door>>,
 }
 
 /// A runtime on a thread of its own that only accepts. macOS holds at most 128 connections waiting to be accepted whatever
@@ -194,7 +195,14 @@ impl Server {
             groups: Mutex::new(Vec::new()),
             hard: Hardening::new(Limits::default()),
             accepting: OnceLock::new(),
+            outside: OnceLock::new(),
         }
+    }
+
+    /// Lets signed-in phones in on the viewer port under `/remote-app`. Set before any listener is opened.
+    pub fn with_outside(self, door: Arc<crate::outside::Door>) -> Self {
+        let _ = self.outside.set(door);
+        self
     }
 
     /// The limits, Host list and refusal log every listener shares (#691). Set before any listener is opened.
@@ -226,9 +234,17 @@ impl Server {
     fn router(&self, kind: &Kind) -> Router {
         let routes = self.routes.clone().fallback(|| async { nothing_here() });
         // The gate is inside, so the request layer sees every request first and puts its headers on the gate's 404 too.
+        let mut routes = routes.layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate));
+        let outside = self.outside.get().filter(|_| *kind == Kind::Viewer);
+        if let Some(door) = outside {
+            routes = routes.layer(from_fn_with_state(Arc::clone(door), crate::outside::check));
+        }
+        routes = routes.layer(from_fn_with_state(GuardState { hard: Arc::clone(&self.hard) }, guard));
+        if outside.is_some() {
+            // Around the whole router: a router's own layers run after it has chosen the route, too late to change the path.
+            routes = Router::new().fallback_service(routes).layer(axum::middleware::from_fn(crate::outside::rewrite));
+        }
         routes
-            .layer(from_fn_with_state(GateState { kind: kind.clone(), prefixes: Arc::clone(&self.prefixes) }, gate))
-            .layer(from_fn_with_state(GuardState { hard: Arc::clone(&self.hard) }, guard))
             // Outermost, so the request layer reads bodies as the routes wrote them.
             .layer(CompressionLayer::new().compress_when(SizeAbove::new(COMPRESS_ABOVE).and(compressible)))
     }

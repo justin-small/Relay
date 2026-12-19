@@ -1,10 +1,11 @@
 import { File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
-import PinnedHttp from "../../modules/relay-pinned-http";
+import PinnedHttp, { type PinnedRequest, type PinnedResponse } from "../../modules/relay-pinned-http";
+import { userAgent } from "./agent";
 import { demoAnswer, demoFile, resetDemo } from "./demo";
 import type { Server } from "./pairing";
 
-export type Session = Server & { cookie: string; demo?: boolean };
+export type Session = Server & { cookie: string; demo?: boolean; away?: boolean };
 
 /** Signed in to nothing: the sample data in `demo.ts` answers instead of a Relay. */
 export async function startDemo(): Promise<Session> {
@@ -67,7 +68,59 @@ export function explain(error: unknown): string {
   return "Relay could not be reached. Check that this device is on the church Wi-Fi.";
 }
 
-/** One JSON call with the session's cookie, on a connection pinned to Relay's certificate. */
+/** Given instead of a fingerprint for the outside address, whose certificate the system checks. */
+const SYSTEM_TRUST = "system";
+const PROBE_MS = 60_000;
+let probed = 0;
+
+/** Where Relay is right now: at the church, pinned to its certificate, or at its outside address. */
+export function at(session: Session): { origin: string; fingerprint: string } {
+  return session.away && session.remote
+    ? { origin: session.remote, fingerprint: SYSTEM_TRUST }
+    : { origin: session.origin, fingerprint: session.fingerprint };
+}
+
+/** Which certificate check a full address on this session's Relay needs. */
+export function trustFor(session: Session, url: string): string {
+  const outside = session.remote?.replace(/\/remote-app$/, "");
+  return outside && url.startsWith(`${outside}/`) ? SYSTEM_TRUST : session.fingerprint;
+}
+
+async function reaches(session: Session, origin: string, fingerprint: string): Promise<boolean> {
+  try {
+    const answered = await request({ url: `${origin}/api/admin/me`, fingerprint, headers: { Cookie: session.cookie } });
+    return answered.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+/** While away, looks now and then whether the phone is back on the church's network. */
+function lookHome(session: Session) {
+  if (!session.away || Date.now() - probed < PROBE_MS) return;
+  probed = Date.now();
+  void reaches(session, session.origin, session.fingerprint).then((home) => {
+    if (home) session.away = false;
+  });
+}
+
+/** Asks Relay for its outside address and keeps it. An operator switching it off takes it away here. */
+export async function learnOutside(session: Session): Promise<void> {
+  if (session.demo) return;
+  try {
+    const { url } = await call<{ url: string }>(session, "/api/admin/me/outside");
+    // Only an HTTPS address is ever trusted with the session.
+    const next = url.startsWith("https://") ? url : undefined;
+    // An empty answer from outside cannot take away the way the answer came.
+    if (next === session.remote || (!next && session.away)) return;
+    session.remote = next;
+    await keepSession(session);
+  } catch {
+    // An older Relay, or none in reach: what was known stays.
+  }
+}
+
+/** One JSON call with the session's cookie, on a connection Relay's certificate (or the system) vouches for. */
 export async function call<T>(
   session: Session,
   path: string,
@@ -75,18 +128,74 @@ export async function call<T>(
   body?: unknown,
 ): Promise<T> {
   if (session.demo) return pretend<T>(path, method, body);
-  const response = await PinnedHttp.request({
-    url: session.origin + path,
-    method,
-    fingerprint: session.fingerprint,
-    headers: {
-      Cookie: session.cookie,
-      Accept: "application/json",
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
+  lookHome(session);
+  const send = async () =>
+    request({
+      url: at(session).origin + path,
+      method,
+      fingerprint: at(session).fingerprint,
+      headers: {
+        Cookie: session.cookie,
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  // With the tunnel down it is Cloudflare that answers: that is Relay out of reach, not Relay refusing.
+  const heard = async () => {
+    const reply = await send();
+    if (session.away && fromTheGateway(reply.status)) throw Object.assign(new Error("gateway"), { code: "ERR_NETWORK" });
+    return reply;
+  };
+  try {
+    return answer<T>(await heard());
+  } catch (error) {
+    // Only a read is tried again: a change may have reached Relay before the line dropped.
+    if ((error as { code?: string })?.code !== "ERR_NETWORK") throw error;
+    if (!(await elsewhere(session)) || method !== "GET") throw error;
+    return answer<T>(await heard());
+  }
+}
+
+/** A status Cloudflare gives when it cannot reach the tunnel. Relay's own 503 is left alone. */
+function fromTheGateway(status: number): boolean {
+  return status === 502 || status === 504 || (status >= 520 && status <= 530);
+}
+
+/** Every request says which phone it is from. */
+async function request(options: PinnedRequest): Promise<PinnedResponse> {
+  return PinnedHttp.request({ ...options, headers: { ...options.headers, "User-Agent": await userAgent() } });
+}
+
+/**
+ * Relay did not answer: finds where it does. Its `.local` name with the same certificate comes first and becomes the
+ * address, the old one the fallback; then the outside address. A failure away from the church tries home again.
+ */
+async function elsewhere(session: Session): Promise<boolean> {
+  if (session.away) {
+    if (!(await reaches(session, session.origin, session.fingerprint))) return false;
+    session.away = false;
+    return true;
+  }
+  const other = session.alt;
+  if (other && (await reaches(session, other, session.fingerprint))) {
+    if (session.alt !== other) return true; // another call got there first
+    // Changed in place: the store knows this session by identity.
+    session.alt = session.origin;
+    session.origin = other;
+    await keepSession(session);
+    return true;
+  }
+  if (!session.remote || !(await reaches(session, session.remote, SYSTEM_TRUST))) return false;
+  session.away = true;
+  probed = Date.now();
+  return true;
+}
+
+function keepSession(session: Session): Promise<void> {
+  return SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session), {
+    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
   });
-  return answer<T>(response);
 }
 
 function answer<T>(response: { status: number; body: string }): T {
@@ -116,12 +225,13 @@ export async function upload<T>(
   return answer<T>(
     await PinnedHttp.upload(
       {
-        url: session.origin + path,
+        url: at(session).origin + path,
         method: "POST",
-        fingerprint: session.fingerprint,
+        fingerprint: at(session).fingerprint,
         headers: {
           Cookie: session.cookie,
           "Content-Type": "application/octet-stream",
+          "User-Agent": await userAgent(),
         },
       },
       fileUri,
@@ -160,7 +270,7 @@ export async function signIn(
   password: string,
   newPassword?: string,
 ): Promise<{ session: Session; me: Me }> {
-  const response = await PinnedHttp.request({
+  const response = await request({
     url: `${server.origin}/admin/login`,
     method: "POST",
     fingerprint: server.fingerprint,
@@ -189,9 +299,8 @@ export async function signIn(
     await changePassword(session, password, newPassword);
     user = await whoAmI(session);
   }
-  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session), {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
+  await keepSession(session);
+  await learnOutside(session);
   return { session, me: user };
 }
 
@@ -201,10 +310,10 @@ export async function signOut(session: Session): Promise<void> {
     return forgetSession();
   }
   try {
-    await PinnedHttp.request({
-      url: `${session.origin}/admin/logout`,
+    await request({
+      url: `${at(session).origin}/admin/logout`,
       method: "POST",
-      fingerprint: session.fingerprint,
+      fingerprint: at(session).fingerprint,
       headers: { Cookie: session.cookie },
     });
   } finally {
@@ -213,7 +322,7 @@ export async function signOut(session: Session): Promise<void> {
 }
 
 /** Fetches a crew file over the pinned connection and returns where it was put. */
-export function download(
+export async function download(
   session: Session,
   path: string,
   fileName: string,
@@ -226,9 +335,9 @@ export function download(
   }
   return PinnedHttp.download(
     {
-      url: session.origin + path,
-      fingerprint: session.fingerprint,
-      headers: { Cookie: session.cookie },
+      url: at(session).origin + path,
+      fingerprint: at(session).fingerprint,
+      headers: { Cookie: session.cookie, "User-Agent": await userAgent() },
     },
     fileName,
   );

@@ -33,6 +33,8 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="team" />
           <Stack.Screen name="edit-lists" />
+          <Stack.Screen name="tally" />
+          <Stack.Screen name="activity" />
         </Stack.Protected>
         <Stack.Protected guard={!signedIn}>
           <Stack.Screen name="connect" />

@@ -16,6 +16,7 @@ pub const PART: &str = "crew_checkin";
 pub(crate) enum Part {
     CheckIn,
     Push,
+    App,
 }
 const UA_MAX: usize = 200;
 const NAME_MAX: usize = 60;
@@ -98,6 +99,30 @@ pub async fn everyone(pool: &SqlitePool) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// The part that stands for the Relay Crew app on a phone.
+pub const APP_PART: &str = "crew_app";
+
+/// Puts the app on this phone on its person's phones list, once. The app's user agent names one install, so
+/// forgetting the phone ends that install's sessions and no other.
+pub async fn add_app(pool: &SqlitePool, user_id: i64, user_agent: &str) -> Result<()> {
+    let ua = agent(user_agent);
+    if ua.is_empty() {
+        return Err(Invalid::new("That request is not valid."));
+    }
+    let mut tx = pool.begin().await?;
+    let known: Option<i64> = sqlx::query_scalar("select p.id from crew_app_phones p join devices d on d.id = p.device_id where p.user_id = ? and d.user_agent = ?")
+        .bind(user_id)
+        .bind(&ua)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if known.is_none() {
+        let device = for_part(&mut tx, user_id, Part::App, "", &ua).await?;
+        sqlx::query("insert into crew_app_phones (user_id, device_id) values (?, ?)").bind(user_id).bind(device).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// The core device a new part belongs to: this user's device with the same, non-empty user agent that has no part in `crew_devices` yet, else a new one
 /// (`devices.for_part`).
 pub(crate) async fn for_part(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, user_id: i64, part: Part, name: &str, user_agent: &str) -> Result<i64> {
@@ -107,6 +132,7 @@ pub(crate) async fn for_part(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, user_
         let free: Option<i64> = sqlx::query_scalar(match part {
             Part::CheckIn => "select id from devices where user_id = ? and user_agent = ? and not exists (select 1 from crew_devices c where c.device_id = devices.id) order by id limit 1",
             Part::Push => "select id from devices where user_id = ? and user_agent = ? and not exists (select 1 from crew_push_subs c where c.device_id = devices.id) order by id limit 1",
+            Part::App => "select id from devices where user_id = ? and user_agent = ? and not exists (select 1 from crew_app_phones c where c.device_id = devices.id) order by id limit 1",
         })
         .bind(user_id)
         .bind(&ua)

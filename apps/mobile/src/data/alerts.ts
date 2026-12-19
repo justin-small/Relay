@@ -4,8 +4,9 @@ import { AndroidImportance } from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 import * as TaskManager from "expo-task-manager";
 import { AppState, Platform } from "react-native";
+import { loadPrefs } from "./prefs";
 import { call, loadSession } from "./relay";
-import type { Notice } from "./types";
+import type { Checkin, Notice } from "./types";
 
 // Alerts this phone raises for itself. Nothing here needs Apple's or Google's push services:
 // call-time reminders are planned ahead, and a background task asks Relay now and then, when
@@ -30,6 +31,11 @@ TaskManager.defineTask(TASK, async () => {
   try {
     const session = await loadSession();
     if (!session || session.demo) return BackgroundTask.BackgroundTaskResult.Success;
+    // Reaching Relay from here means being on the church network, which is arriving: Relay judges by the address.
+    await call<Checkin>(session, "/crew/api/checkin")
+      .then((checkin) => (checkin.lan && !checkin.arrived ? call(session, "/crew/api/checkin", "POST", {}) : null))
+      .catch(() => {});
+    if (!(await loadPrefs()).pages) return BackgroundTask.BackgroundTaskResult.Success;
     const { notifications } = await call<{ notifications: Notice[] }>(session, "/crew/api/notifications");
     const told = new Set<string>(JSON.parse((await SecureStore.getItemAsync(TOLD)) ?? "[]") as string[]);
     for (const notice of notifications.filter((n) => !told.has(n.token))) {

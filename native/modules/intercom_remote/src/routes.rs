@@ -127,7 +127,13 @@ async fn sign_in(State(c): State<Ctx>, parts: Parts, raw: Bytes) -> Response {
     let text = |k: &str| data[k].as_str().unwrap_or("");
     let no = || error(StatusCode::FORBIDDEN, NO);
     let Some(auth) = c.host.authorizer() else { return no() };
-    let Some((user, name)) = auth.password(text("username"), text("password")).await else { return no() };
+    // The phone app is already signed in and keeps no password: without a username, its session says who it is.
+    let known = if data.get("username").is_some() {
+        auth.password(text("username"), text("password")).await
+    } else {
+        auth.caller(&parts).await.map(|c| (c.id, c.shown().to_owned()))
+    };
+    let Some((user, name)) = known else { return no() };
     let pool = &running.shared.pool;
     if !store::allowed(pool, user).await.unwrap_or(false) || !c.host.user_can(user, "intercom.use").await {
         return no();

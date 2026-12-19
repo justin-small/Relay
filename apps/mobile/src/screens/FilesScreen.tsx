@@ -1,6 +1,7 @@
 import * as Sharing from "expo-sharing";
+import * as WebBrowser from "expo-web-browser";
 import { useState } from "react";
-import { Alert, Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { ActionButton, Card, Cells, commonStyles, Icon, Muted, PageHeader, Screen } from "../components";
 import { download, explain } from "../data/relay";
 import type { Resource } from "../data/types";
@@ -63,7 +64,8 @@ export function FilesScreen() {
         const uri = await download(session, `/crew/api/resources/${resource.id}/file`, `${resource.id}-${safe}.${resource.ext}`);
         await Sharing.shareAsync(uri);
       } else if (resource.url && /^https?:\/\//i.test(resource.url)) {
-        await Linking.openURL(resource.url);
+        // In the app's own browser view, so the person comes straight back.
+        await WebBrowser.openBrowserAsync(resource.url);
       } else {
         setNote("That link cannot be opened.");
       }

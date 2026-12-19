@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Text } from "react-native";
 import { ActionButton, Muted } from "../components";
 import { explain, upload } from "../data/relay";
+import { useDraft } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { Chips } from "./Chips";
@@ -19,8 +20,14 @@ export function AddFile({ picks, everyone, onClose }: { picks: Pick[]; everyone:
   const problem = useCrewStore((s) => s.problem);
   const choices: Pick[] = everyone ? [{ ref: "", label: "Everyone", name: "" }, ...picks] : picks;
   const [chosen, setChosen] = useState(0);
-  const [title, setTitle] = useState("");
-  const [url, setUrl] = useState("");
+  const [title, setTitle] = useDraft("add-file-title");
+  const [url, setUrl] = useDraft("add-file-url");
+  // Closing it, by either button, throws the words away.
+  function close() {
+    setTitle("");
+    setUrl("");
+    onClose();
+  }
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const pick = choices[chosen];
@@ -37,7 +44,7 @@ export function AddFile({ picks, everyone, onClose }: { picks: Pick[]; everyone:
       position_ref: pick.ref,
     });
     setBusy(false);
-    if (done) onClose();
+    if (done) close();
   }
 
   async function addFile() {
@@ -54,7 +61,7 @@ export function AddFile({ picks, everyone, onClose }: { picks: Pick[]; everyone:
     });
     try {
       await upload(session, `/crew/api/resources/file?${query.toString()}`, file.uri);
-      onClose();
+      close();
     } catch (error) {
       setNote(explain(error));
       setBusy(false);
@@ -62,7 +69,7 @@ export function AddFile({ picks, everyone, onClose }: { picks: Pick[]; everyone:
   }
 
   return (
-    <Sheet title="Add a file or link" action="Cancel" onClose={onClose}>
+    <Sheet title="Add a file or link" action="Cancel" onClose={close}>
           <Muted>Who is it for?</Muted>
           <Chips flush chips={choices.map((c, i) => ({ key: String(i), label: c.label, on: i === chosen }))} onPress={(key) => setChosen(Number(key))} />
           <Field placeholder="Title" value={title} onChangeText={setTitle} autoCapitalize="sentences" />

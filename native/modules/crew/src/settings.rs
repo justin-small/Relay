@@ -98,7 +98,17 @@ pub fn clean(raw: &Value) -> Value {
         "geofence": fence,
         "embed_hosts": clean_hosts(raw.get("embed_hosts").unwrap_or(&Value::Null)),
         "join_port": port,
+        "remote_app": remote_app(raw.get("remote_app")),
     })
+}
+
+/// Who may use the phone app from outside the building: `off` (the default), `operators` or `everyone`.
+pub fn remote_app(raw: Option<&Value>) -> &'static str {
+    match raw.and_then(Value::as_str) {
+        Some("operators") => "operators",
+        Some("everyone") => "everyone",
+        _ => "off",
+    }
 }
 
 pub fn defaults() -> Value {
