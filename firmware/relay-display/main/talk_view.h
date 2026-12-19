@@ -13,7 +13,8 @@
 esp_err_t talk_client_start(const relay_settings_t &settings);
 
 void talk_view_build(int pane, lv_obj_t *box, const char *lane, int w, int h);
-void talk_view_tick(int pane, uint32_t now_ms);
+// `offered`: whether Relay still offers this pane's lane (Talkback on, the lane there).
+void talk_view_tick(int pane, bool offered);
 // Lets go first: a pane taken down mid-press must not keep listening.
 void talk_view_teardown();
 void talk_view_report();

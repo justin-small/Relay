@@ -3977,6 +3977,8 @@ void check_talk()
         const char *set = "{\"type\":\"set_feed\",\"rev\":3,\"feeds\":[{\"stream\":\"talk\",\"lane\":\"talkback\"}]}";
     const panel_event ev = panel_parse_event(set, strlen(set));
     CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedTalk);
+    const uint8_t pcm[] = {0x10, 0x00, 0x00, 0x80, 0x05, 0x00};
+    CHECK(talk_peak(pcm, 2, 0) == 16 && talk_peak(pcm, sizeof pcm, 0) == 32768 && talk_peak(pcm, 2, 40) == 40);
     char req[640];
     CHECK(talk_request(req, sizeof req, "relay.local", 80, "p", "k", "i", 0, "talkback", 4800, true) > 0);
     CHECK(strstr(req, "x-talk-seq: 0\r\n") != nullptr && strstr(req, "x-talk-end: 1\r\n\r\n") != nullptr);

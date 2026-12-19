@@ -3,8 +3,8 @@
 // Push to talk (#827): what a panel says into talkback. No ESP-IDF calls, so `test_native.cpp` checks it.
 //
 // `targets` offers `"talk":[{"lane":"<id>","name":".."}]` while Talkback is on, and the panel's `service` carries
-// `talk_key` while the operator lets it talk. While the button is held the panel posts 100 ms of 24 kHz mono 16-bit
-// audio at a time to `POST /talkback/_panel/talk` on one connection; the headers say who, which press, which chunk
+// `talk_key` while the operator lets it talk. While the button is held the panel records 24 kHz mono 16-bit audio and
+// posts it, 100 to 200 ms at a time, to `POST /talkback/_panel/talk` on one connection; the headers say who, which press, which chunk
 // and which lane, and the last says `x-talk-end: 1`.
 
 #include <cstddef>
@@ -47,6 +47,17 @@ inline bool talk_lane_ok(const char *s)
         }
     }
     return true;
+}
+
+// The loudest of `len` bytes of 16-bit little-endian samples, or `peak` if that is louder.
+inline int talk_peak(const uint8_t *pcm, size_t len, int peak)
+{
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        const int v = static_cast<int16_t>(static_cast<uint16_t>(pcm[i] | (pcm[i + 1] << 8)));
+        const int a = v < 0 ? -v : v;
+        peak = a > peak ? a : peak;
+    }
+    return peak;
 }
 
 // The request line and headers of chunk `seq`. 0 when they do not fit.

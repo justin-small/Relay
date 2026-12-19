@@ -18,7 +18,7 @@ namespace {
 
 const char *TAG = "talk";
 
-constexpr float kGainDb = 30.0f;
+constexpr float kGainDb = 30.0f;   // speech on the 10.1" panel peaks well under full scale
 
 esp_codec_dev_handle_t s_mic = nullptr;
 
@@ -26,9 +26,11 @@ esp_codec_dev_handle_t s_mic = nullptr;
 esp_codec_dev_handle_t make()
 {
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    i2s_chan_handle_t tx = nullptr;
+    // 400 ms of DMA buffers, so a busy processor does not lose speech (the default is 60 ms). Receive only: the speaker is never used.
+    channel.dma_desc_num = 20;
+    channel.dma_frame_num = kTalkRate / 50;
     i2s_chan_handle_t rx = nullptr;
-    if (i2s_new_channel(&channel, &tx, &rx) != ESP_OK) {
+    if (i2s_new_channel(&channel, nullptr, &rx) != ESP_OK) {
         return nullptr;
     }
     i2s_std_config_t std_cfg = {};
@@ -37,17 +39,15 @@ esp_codec_dev_handle_t make()
     std_cfg.gpio_cfg.mclk = static_cast<gpio_num_t>(kPinI2sMclk);
     std_cfg.gpio_cfg.bclk = static_cast<gpio_num_t>(kPinI2sBclk);
     std_cfg.gpio_cfg.ws = static_cast<gpio_num_t>(kPinI2sWs);
-    std_cfg.gpio_cfg.dout = static_cast<gpio_num_t>(kPinI2sDout);
+    std_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
     std_cfg.gpio_cfg.din = static_cast<gpio_num_t>(kPinI2sDin);
-    if (i2s_channel_init_std_mode(tx, &std_cfg) != ESP_OK || i2s_channel_init_std_mode(rx, &std_cfg) != ESP_OK ||
-        i2s_channel_enable(tx) != ESP_OK || i2s_channel_enable(rx) != ESP_OK) {
+    if (i2s_channel_init_std_mode(rx, &std_cfg) != ESP_OK || i2s_channel_enable(rx) != ESP_OK) {
         return nullptr;
     }
 
     audio_codec_i2s_cfg_t i2s_cfg = {};
     i2s_cfg.port = I2S_NUM_0;
     i2s_cfg.rx_handle = rx;
-    i2s_cfg.tx_handle = tx;
     audio_codec_i2c_cfg_t i2c_cfg = {};
     i2c_cfg.addr = ES8311_CODEC_DEFAULT_ADDR;
     i2c_cfg.bus_handle = board_i2c_init();
@@ -87,6 +87,9 @@ bool talk_mic_open()
         return false;
     }
     esp_codec_dev_set_in_gain(s_mic, kGainDb);
+    // The codec starts with a full-scale click: the first 100 ms are thrown away.
+    static uint8_t click[kTalkChunkBytes];
+    esp_codec_dev_read(s_mic, click, sizeof click);
     return true;
 }
 

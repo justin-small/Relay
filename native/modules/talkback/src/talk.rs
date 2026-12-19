@@ -220,20 +220,40 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
     headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
+/// What one request says it is, before anyone checks who sent it.
+pub struct Request<'a> {
+    pub panel: &'a str,
+    pub key: &'a str,
+    pub id: &'a str,
+    /// `None` when `x-talk-seq` is not a number.
+    pub seq: Option<u64>,
+    pub lane: &'a str,
+    pub end: bool,
+}
+
+/// Read a request's headers, `header` giving `""` for one that is not there, and check its body's length.
+/// `None` for one that cannot be a chunk.
+pub fn request<'a>(header: impl Fn(&str) -> &'a str, len: usize) -> Option<Request<'a>> {
+    let (panel, id) = (header("x-panel"), header("x-talk-id"));
+    if !hex32(panel) || !hex32(id) || len > CHUNK_MAX || !len.is_multiple_of(2) {
+        return None;
+    }
+    let seq = header("x-talk-seq").parse().ok();
+    Some(Request { panel, key: header("x-talk-key"), id, seq, lane: header("x-talk-lane"), end: header("x-talk-end") == "1" })
+}
+
 async fn talk(State((c, talks)): State<(Ctx, Arc<Talks>)>, headers: HeaderMap, body: Bytes) -> Response {
     if ["cf-ray", "cf-connecting-ip", "cf-visitor"].iter().any(|h| headers.contains_key(*h)) {
         return no(No::NotAllowed);
     }
-    let (panel, id) = (header(&headers, "x-panel"), header(&headers, "x-talk-id"));
-    if !hex32(panel) || !hex32(id) || body.len() > CHUNK_MAX || !body.len().is_multiple_of(2) {
+    let Some(Request { panel, key, id, seq, lane, end }) = request(|n| header(&headers, n), body.len()) else {
         return answer(StatusCode::BAD_REQUEST, json!({"ok": false, "code": "bad_request"}));
-    }
+    };
     let Some(panels) = c.host.using::<PanelsCap>(PANELS) else { return no(No::NotAllowed) };
-    if !panels.0.talk_key(panel).is_some_and(|k| same_key(&k, header(&headers, "x-talk-key"))) {
+    if !panels.0.talk_key(panel).is_some_and(|k| same_key(&k, key)) {
         return no(No::NotAllowed);
     }
-    let Ok(seq) = header(&headers, "x-talk-seq").parse::<u64>() else { return no(No::Stale) };
-    let end = header(&headers, "x-talk-end") == "1";
+    let Some(seq) = seq else { return no(No::Stale) };
     let max = c.host.using::<TranscriptionCap>(TRANSCRIPTION).map_or(0, |t| t.0.max_sessions());
     let taken = lock(&talks.presses).chunk(panel, id, seq, body.len(), max, Instant::now());
     let first = match taken {
@@ -249,9 +269,10 @@ async fn talk(State((c, talks)): State<(Ctx, Arc<Talks>)>, headers: HeaderMap, b
         // The press this one replaces.
         let old = lock(&talks.live).remove(panel);
         if let Some(old) = old {
-            old.session.stop().await;
+            // Not waited for: the panel gives up on an answer after two seconds.
+            tokio::spawn(async move { old.session.stop().await });
         }
-        let Some(lane) = c.service.lane(header(&headers, "x-talk-lane")) else {
+        let Some(lane) = c.service.lane(lane) else {
             talks.close(panel, id);
             return answer(StatusCode::NOT_FOUND, json!({"ok": false, "code": "no_lane"}));
         };

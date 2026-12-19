@@ -1,6 +1,6 @@
-# Fuzz targets for Talkback's voice front end and roster files (cargo-fuzz, local only: needs nightly). They live here because
+# Fuzz targets for Talkback's voice front end, roster files and panel talk requests (cargo-fuzz, local only: needs nightly). They live here because
 # only the module may name itself. Run from native/modules/talkback:
-#   cargo +nightly fuzz run -s none talkback_voice        (or talkback_roster)
+#   cargo +nightly fuzz run -s none talkback_voice        (or talkback_roster, talkback_talk)
 # `-s none` because the macOS linker drops tract's static initialisers under ASan. Its own workspace, so the stable build never sees libfuzzer.
 [package]
 name = "relay-module-talkback-fuzz"
@@ -25,6 +25,13 @@ bench = false
 [[bin]]
 name = "talkback_roster"
 path = "fuzz_targets/talkback_roster.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "talkback_talk"
+path = "fuzz_targets/talkback_talk.rs"
 test = false
 doc = false
 bench = false

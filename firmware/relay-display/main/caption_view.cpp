@@ -543,7 +543,9 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         return;
     }
     if (p.talk) {
-        talk_view_tick(p.slot, now);
+        // A list cut short at its limit cannot say a lane is gone.
+        talk_view_tick(p.slot, !s_fv.options.known || s_fv.options.count >= kFeedOptionsMax ||
+                                   s_fv.options.has(feed_pick_make(kFeedTalk, p.talk_lane)));
         return;
     }
     if (p.paging) {
