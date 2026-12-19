@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="interface.css">
+<link rel="stylesheet" href="show.css"><body><div class="wrap">
+<div class="page" id="page-schedules" data-page="schedules">
+    <h2 class="title">Schedules</h2>
+    <p class="sub">Named schedules that start and stop capture and drive signage, boards and call times.</p>
+    
+    <section>
+      <h3>Schedules</h3>
+    <div class="note" style="margin:0 0 12px" id="schedStatus">No schedules set. The stream only starts when you press <em>Start</em>.</div>
+    <p class="note" style="margin:0 0 12px">Named, reusable schedules. Signage slots, board rotation rows and crew call times pick one by name, so changing it here moves every place that uses it. Times follow Relay's time zone: <strong id="schedZone"></strong> (Settings, System).</p>
+    <table>
+      <thead><tr><th>Schedule</th><th>Next start</th><th style="width:52px">On</th><th></th></tr></thead>
+      <tbody id="schedList"><tr><td colspan="4" class="muted">No schedules yet.</td></tr></tbody>
+    </table>
+    <button id="schedAdd" style="margin-top:12px">Add schedule</button>
+    <div class="field" id="schedCueBox" hidden><label for="schedCue">Start capture early when heard</label><select id="schedCue"></select>
+      <span class="hint">Only in the hour before a schedule that starts capture; that schedule then stops it.</span></div>
+    </section>
+
+    <form id="schedForm" class="formsec" hidden autocomplete="off">
+      <h3 id="schedFormTitle">New schedule</h3>
+      <div class="field">
+        <label for="schedName">Name</label>
+        <input id="schedName" type="text" maxlength="60" placeholder="Sunday services">
+      </div>
+      <h4>Windows</h4>
+      <div id="schedWindows"></div>
+      <div class="ctl"><button type="button" id="schedAddWindow">Add a window</button></div>
+      <h4>Also open</h4>
+      <div id="schedPlanBox">
+        <label class="check"><input type="checkbox" id="schedPlan"> Around each service time in today's Planning Center plan</label>
+        <div class="row" id="schedPlanTimes" hidden>
+          <div class="field"><label for="schedPlanBefore">Minutes before the service time</label><input id="schedPlanBefore" type="number" min="0" max="360" value="30"></div>
+          <div class="field"><label for="schedPlanAfter">Minutes after it</label><input id="schedPlanAfter" type="number" min="0" max="360" value="120"></div>
+        </div>
+        <p class="note" id="schedPlanOff" hidden>The Planning Center module is off, so plan times add nothing until it is on.</p>
+      </div>
+      <h4>Starts and stops capture</h4>
+      <label class="check"><input type="checkbox" id="schedEngine"> Capture starts and stops on this schedule</label>
+      <div id="schedUsedBox" hidden>
+        <h4>Used by</h4>
+        <ul id="schedUsed"></ul>
+        <p class="note">Delete is refused while anything is listed here; pick another schedule in those places first.</p>
+      </div>
+      <button class="primary" type="submit" id="schedSave">Save schedule</button>
+      <button type="button" id="schedCancel">Cancel</button>
+    </form>
+
+    <section>
+      <h3>How schedules work</h3>
+    <div class="note" style="margin-top:0">
+      Capture starts and stops on its own inside each window of the schedules ticked for it. If it is already running when a
+      window opens, it keeps running and stops at the window&rsquo;s end. Pressing <em>Stop</em>
+      during a window holds it until the next scheduled start. Starting by hand outside a window
+      is never stopped by a schedule. Windows that overlap or touch run as one session.
+      <br>Times follow Relay's time zone, including daylight saving. The machine and the
+      relay must be running for a schedule to fire; a window already under way when the relay
+      starts is picked up, and one missed entirely is skipped.
+    </div>
+    </section>
+  </div>
+
+
+  </div><output id="feedback" hidden></output>
+<script src="simulation.js"></script><script src="../../../../app/static/relay-ui.js"></script>
+<script src="show.js"></script></body></html>

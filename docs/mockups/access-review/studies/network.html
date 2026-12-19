@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="../../../../app/static/../modules/unifi/static/unifi.css">
+<link rel="stylesheet" href="interface.css">
+<body><div class="wrap">
+<div class="page" id="page-network" data-page="network">
+    <h2 class="title">Network <span class="sumstate" id="nmSum"></span></h2>
+    
+    <div class="tabs nmtabs" role="tablist" id="nmTabs">
+      <button type="button" role="tab" data-tab="racks" aria-selected="true">Racks</button>
+      <button type="button" role="tab" data-tab="map" data-alias="network_map" aria-selected="false">Map</button>
+      <button type="button" role="tab" data-tab="ports" aria-selected="false">Ports and notes</button>
+      <button type="button" role="tab" data-tab="computer" aria-selected="false">This computer</button>
+      <button type="button" role="tab" data-tab="find" aria-selected="false">Find and add</button>
+      <button type="button" role="tab" data-tab="print" aria-selected="false">Print and labels</button>
+      <button type="button" role="tab" data-tab="watch" aria-selected="false">Alerts and snapshots</button>
+      <button type="button" role="tab" data-tab="checks" aria-selected="false">Pre-service check</button>
+      <button type="button" role="tab" data-tab="unifi" aria-selected="false">Internet</button>
+      <button type="button" role="tab" data-tab="unifi_wifi" aria-selected="false">Wi-Fi and who's on</button>
+      <button type="button" role="tab" data-tab="unifi_av" aria-selected="false">NDI and Dante</button>
+      <button type="button" role="tab" data-tab="unifi_console" aria-selected="false">UniFi console</button>
+      
+    </div>
+
+    <div class="nmpane" data-pane="print" role="tabpanel">
+      <section>
+        <h3>Cable list, patch sheet and labels</h3>
+        <p class="note">Taken from the cables and ports Relay keeps. Each cable has an ID that never changes. <span id="nkDocSum" aria-live="polite"></span></p>
+        <div class="ctl"><button type="button" id="nkPrintCables">Print cable list</button><a href="/api/admin/network/docs/cables.csv" download="">Cable list CSV</a></div>
+        <div class="ctl"><select id="nkDevice" aria-label="Which devices"></select><button type="button" id="nkPrintPatch">Print patch sheet</button><a href="/api/admin/network/docs/patch.csv" download="">Patch sheet CSV</a></div>
+        <div class="ctl"><select id="nkLabel" aria-label="Label sheet"><option value="a5160">Avery 5160 (Letter, 30 to a sheet)</option><option value="l7160">Avery L7160 (A4, 21 to a sheet)</option></select><button type="button" id="nkPrintLabels">Print labels</button><a href="/api/admin/network/docs/labels.csv" download="">Labels CSV</a></div>
+        <p class="note">Print labels at actual size (100%), with no page margins added by the browser.</p>
+        <div class="err" id="nkDocErr" hidden=""></div>
+      </section>
+      <div id="nkPrint"></div>
+    </div>
+
+    <div class="nmpane" data-pane="watch" role="tabpanel">
+      <section>
+        <h3>Alerts</h3>
+        <p class="note">Problems the map finds, raised as an alert button you name, whether or not this page is open. All are off until you tick one. Make the button under <a href="#alerts">Alerts</a>.</p>
+        <div id="nkKinds"></div>
+        <div class="field"><label for="nkAfter">Alert after a problem has lasted (seconds)</label><input type="number" id="nkAfter" min="10" max="3600"></div>
+        <div class="field"><label for="nkButton">Alert button</label><select id="nkButton"></select></div>
+        <div class="field"><label for="nkDevices">Only these devices (IDs, one to a line; empty for all)</label><textarea id="nkDevices" rows="3"></textarea></div>
+        <div class="ctl"><button type="button" class="primary" id="nkAlertSave">Save</button></div>
+        <div class="tablescroll"><table class="dt"><thead><tr><th>Problem</th><th>Detail</th><th></th></tr></thead><tbody id="nkOpen"></tbody></table></div>
+        <div class="err" id="nkAlertErr" hidden=""></div>
+      </section>
+      <section>
+        <h3>Known-good snapshots</h3>
+        <p class="note">Save the network and settings when everything works, then see what moved. The newest 20 are kept.</p>
+        <div class="ctl"><input type="text" id="nkSnapName" maxlength="60" placeholder="Sunday 9am" aria-label="Snapshot name"><button type="button" class="primary" id="nkSnapSave">Save snapshot</button></div>
+        <div class="tablescroll"><table class="dt"><thead><tr><th>Name</th><th>Saved</th><th></th></tr></thead><tbody id="nkSnaps"></tbody></table></div>
+        <div id="nkDiff"></div>
+        <label class="check"><input type="checkbox" id="nkClients"> Ignore phones and laptops</label>
+        <div class="field"><label for="nkIgnore">Also ignore these devices (IDs, one to a line)</label><textarea id="nkIgnore" rows="2"></textarea></div>
+        <div class="ctl"><button type="button" id="nkIgnoreSave">Save what is ignored</button></div>
+        <div class="err" id="nkSnapErr" hidden=""></div>
+      </section>
+    </div>
+
+    <div class="nmpane" data-pane="checks" role="tabpanel">
+      <section>
+        <h3>Routes against their expected presets</h3>
+        <p class="note">Choose the preset each kind of route should match. Checking changes nothing.</p>
+        <div class="ctl"><button type="button" id="nkRun">Check now</button><span class="muted" id="nkChecked" aria-live="polite"></span></div>
+        <div id="nkRoutes"></div>
+        <div class="err" id="nkCheckErr" hidden=""></div>
+      </section>
+      <section>
+        <h3>Modules that are on</h3>
+        <div id="nkModules"></div>
+      </section>
+    </div>
+
+    <div class="nmpane on" data-pane="racks" role="tabpanel">
+      <div class="nmsplit">
+        <div class="nmstack">
+          <section class="nmlook" id="nmLook" hidden="">
+            <div class="nmbetween"><h3>Needs a look</h3><span class="muted" id="nmChecked"></span></div>
+            <div id="nmIssues"></div>
+          </section>
+          <section class="nmbetween">
+            <div><b>Every switch, drawn where it hangs</b> <span class="muted">Click a port to see what is plugged in. Hover for link, PoE and your note.</span></div>
+            <div class="seg nmhl" id="nmHl" role="group" aria-label="Show"><button type="button" data-v="all">All</button><button type="button" data-v="ndi">NDI</button><button type="button" data-v="dante">Dante</button><button type="button" data-v="poe">PoE</button><button type="button" data-v="check">Problems</button></div>
+          </section>
+          <div class="nmlegend"><span><i class="ok"></i>Link up</span><span><i class="warn"></i>Slow or errors</span><span><i class="poe"></i>Powered (PoE)</span><span><i class="ndi"></i>NDI</span><span><i class="dante"></i>Dante</span></div>
+          <div class="nmclosets" id="nmClosets"></div>
+          <p class="note" id="nmNoGear" hidden="">Switches are drawn from a module that reads them, such as UniFi. Turn one on in <a href="#modules">Modules</a>; the map and the device list work without one.</p>
+        </div>
+        <div class="nmstack nmdrawer" id="nmDrawer"></div>
+      </div>
+    </div>
+
+    <div class="nmpane" data-pane="map" role="tabpanel">
+      <div class="nmsplit">
+        <div class="nmstack">
+          <div class="nmtoolbar">
+            <div class="seg" id="nmFilter" role="group" aria-label="Show"><button type="button" data-v="all">All</button><button type="button" data-v="av">AV only</button><button type="button" data-v="ndi">NDI</button><button type="button" data-v="dante">Dante</button></div>
+            <span class="nmgrow"></span>
+            <span class="nmlegend"><span><i class="ndi"></i>NDI</span><span><i class="dante"></i>Dante</span><span><i class="warn"></i>Slow link</span></span>
+          </div>
+          <div class="nmframe" id="nmMap" tabindex="0" aria-label="Network map"></div>
+        </div>
+        <div class="nmstack nmdrawer" id="nmMapDetail"></div>
+      </div>
+    </div>
+
+    <div class="nmpane" data-pane="ports" role="tabpanel">
+      <section>
+        <h3>Every device and the port it is on</h3>
+        <p class="note">One row per device Relay can see. Where it is plugged in comes from the switches; the name and note are yours. Click a name to call it what your team calls it: the new name shows everywhere in Relay, but the device and the module that found it keep their own.</p>
+        <div class="nmtoolbar">
+          <input type="search" id="nmSearch" placeholder="Find name, IP or MAC" aria-label="Find name, IP or MAC" autocomplete="off">
+          <div class="seg" id="nmPortFilter" role="group" aria-label="Show"><button type="button" data-v="all">All</button><button type="button" data-v="av">AV only</button><button type="button" data-v="ndi">NDI</button><button type="button" data-v="dante">Dante</button><button type="button" data-v="check">Needs a look</button></div>
+          <span class="nmgrow"></span>
+          <select id="nmSwitch" aria-label="Switch"><option value="">Every switch</option></select>
+        </div>
+        <div class="tablescroll"><table class="dt nmdevs">
+          <thead><tr><th>Name in Relay</th><th>What</th><th>Address</th><th>Plugged into</th><th>Link</th><th>PoE</th><th>Carries</th><th>Note</th></tr></thead>
+          <tbody id="nmRows"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
+        </table></div>
+        <div class="ctl nmsave"><button type="button" class="primary" id="nmSaveNotes">Save notes</button><span class="muted">A name is saved when you press Enter. Names and notes are kept with the device’s MAC, so they survive a new address; nothing is sent to the device.</span></div>
+        <div class="err" id="nmErr" hidden=""></div>
+      </section>
+      <section id="nmCables">
+        <h3>Cables</h3>
+        <p class="note">A cable joins any two ports on any gear, and every page that draws cables draws this list: one recorded on the Blackmagic page shows here, and the other way round. A cable a module reports, such as a device on a UniFi switch port, cannot be removed here; add a note to it instead.</p>
+        <div class="tablescroll"><table class="dt nmcables">
+          <thead><tr><th>One end</th><th>The other end</th><th>Recorded by</th><th>Note</th><th></th></tr></thead>
+          <tbody id="nmCableRows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+        </table></div>
+        <div class="nmtoolbar nmaddcable">
+          <div class="nmpick" id="nmCableA"></div>
+          <div class="nmpick" id="nmCableB"></div>
+          <input type="text" id="nmCableNote" maxlength="300" placeholder="Note (optional)" aria-label="Note for the new cable">
+          <button type="button" class="primary" id="nmAddCable">Add cable</button>
+        </div>
+        <div class="err" id="nmCableErr" hidden=""></div>
+      </section>
+      <section id="nmTrace">
+        <h3>Signal path</h3>
+        <p class="note">Pick any connector or channel to see where its signal comes from and where it goes, along cables, routes and what the modules know. Each step says who said so; where Relay does not know, it says that instead of guessing.</p>
+        <div class="nmtoolbar">
+          <select id="nmTraceFrom" aria-label="Trace from"></select>
+          <button type="button" id="nmTraceRead">Read again</button>
+        </div>
+        <div id="nmTraceOut"></div>
+        <div class="err" id="nmTraceErr" hidden=""></div>
+      </section>
+      <section id="nmChannels">
+        <h3>Channels</h3>
+        <p class="note">A channel is one audio, video or talk signal, such as “Camera 2”. Each module reports its own: NDI a source, Blackmagic a switcher input, the audio bus a lane. Relay never joins two by itself; where two look like one it suggests the join and you decide. A name you type here shows on every page that uses the channel.</p>
+        <div id="nmChanSuggest"></div>
+        <div class="tablescroll"><table class="dt nmchannels">
+          <thead><tr><th>Name</th><th>Kind</th><th>Reported by</th><th>Note</th><th></th></tr></thead>
+          <tbody id="nmChanRows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+        </table></div>
+        <div class="err" id="nmChanErr" hidden=""></div>
+      </section>
+    </div>
+
+    <div class="nmpane" data-pane="computer" role="tabpanel">
+      <div class="nmwhat"><b>This computer’s network ports, and which one each kind of Relay traffic uses</b>
+        <p>Traffic with no port chosen uses the system’s default network. A change applies at once; one that would take the panel off the address you are using is refused.</p></div>
+      <div id="netWarnings" class="netwarn" hidden=""></div>
+    <section>
+      <h3>Ports</h3>
+      <table class="nettable">
+        <thead><tr><th>Port</th><th>Address</th><th>Link</th><th>Speed</th><th>Traffic on it</th><th></th></tr></thead>
+        <tbody id="netPorts"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table>
+      <div class="note">Updates by itself when a cable is pulled or an adapter plugged in.</div>
+    </section>
+    <section>
+      <h3>Traffic</h3>
+      <table class="nettable">
+        <thead><tr><th>Traffic</th><th>Network port</th><th>If the port is missing</th><th>Status</th><th></th></tr></thead>
+        <tbody id="netClasses"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+      </table>
+      <div class="note">A change applies at once: Relay moves its pages and tells each module. The operator panel
+        always answers on this computer too (127.0.0.1), and a change that would take it off the address you are
+        using is refused; make it on this computer instead.</div>
+      <div class="err" id="netError" hidden=""></div>
+    </section>
+    </div>
+
+    <div class="nmpane" data-pane="find" role="tabpanel">
+      <div class="nmwhat"><b>Where the map comes from</b>
+        <p>Relay merges what each source sees: a device seen by two sources is drawn once. Modules add more; turning one off removes only what it added.</p></div>
+      <section><div id="nmSources"></div></section>
+      <div class="ctl"><button type="button" id="nmRefresh">Look again now</button><span class="muted" id="nmStatus" aria-live="polite">Loading…</span></div>
+      <section>
+        <h3>Racks and closets</h3>
+        <p class="note">Which closet each switch is drawn in, top to bottom. A switch found later lands in Not placed until you give it one. A place with no switches in it goes when you save.</p>
+        <div class="tablescroll"><table class="dt">
+          <thead><tr><th>Order</th><th>Name</th><th>Model</th><th>Address</th><th>Where</th></tr></thead>
+          <tbody id="nmPlaceRows"></tbody>
+        </table></div>
+        <div class="nmtoolbar nmaddplace"><input type="text" id="nmNewPlace" maxlength="40" placeholder="Booth rack" aria-label="New place"><button type="button" id="nmAddPlace">Add a place</button><span class="nmgrow"></span><button type="button" class="primary" id="nmSavePlaces">Save places</button></div>
+      </section>
+    </div>
+    
+    <div class="nmpane" data-pane="unifi" role="tabpanel">
+
+    <div class="ufhead"><b>UniFi</b> <span class="sumstate" id="ufSum"></span></div>
+    <div class="note err" id="ufErr" hidden=""></div>
+    <p class="note ufnotlive" hidden="">UniFi is not connected yet. Set it up on the UniFi console tab.</p>
+    <section id="ufTrust" hidden="">
+      <h3>Trust the console's certificate</h3>
+      <p class="note">The console uses a certificate this computer does not know, which is normal for a UniFi console.
+        Check that this fingerprint matches the one your browser shows when you open the console's address, then trust
+        it. Relay connects only while the console shows this certificate.</p>
+      <p class="mono" id="ufFp"></p>
+      <div class="ctl"><button type="button" class="primary" id="ufTrustBtn">Trust this certificate</button></div>
+    </section>
+    <section id="ufLive" hidden="">
+      <div class="ufcards">
+        <div class="pcard mcard" id="ufConn"></div>
+        <div class="pcard mcard" id="ufNet"></div>
+      </div>
+      <div class="note warn" id="ufWarn" hidden=""></div>
+    </section>
+    <section id="ufHist" hidden="">
+      <h3>Internet over time</h3>
+      <div class="ctl" id="ufRange">
+        <button type="button" data-h="24" class="primary">24 hours</button>
+        <button type="button" data-h="168">7 days</button>
+        <button type="button" data-h="720">30 days</button>
+      </div>
+      <div id="ufCharts"></div>
+      <p class="note" id="ufPeaks"></p>
+    </section>
+    <section id="ufSpeedSect" hidden="">
+      <h3>Speed tests</h3>
+      <p class="note">The console's own speed tests (30 days). Relay only reads them; run one from the UniFi app.</p>
+      <div class="tablescroll"><table class="tbl" id="ufSpeed">
+        <thead><tr><th>When</th><th>Download</th><th>Upload</th><th>Ping</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+      <p class="note modfoot">UniFi module v1.1.0 · <a href="https://github.com/justin-small/relay#unifi" target="_blank" rel="noopener">Setup guide</a> · <a href="#modules">Switch it off on the Modules page</a></p>
+    </div>
+    
+    <div class="nmpane" data-pane="unifi_wifi" role="tabpanel">
+
+    <p class="note ufnotlive" hidden="">UniFi is not connected yet. Set it up on the UniFi console tab.</p>
+    <section id="ufWifiSect" hidden="">
+      <h3>Wi-Fi</h3>
+      <div class="tablescroll"><table class="tbl" id="ufRadios">
+        <thead><tr><th>Access point</th><th>Band</th><th>Channel</th><th>Clients</th><th>Busy</th><th>Retries</th><th>Other networks on it</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <p class="note" id="ufWeak"></p>
+    </section>
+    <section id="ufClientsSect" hidden="">
+      <h3>On the network <span class="muted" id="ufCount"></span></h3>
+      <div class="row" style="align-items:center;gap:12px">
+        <div class="field"><label for="ufFilter">Find</label>
+          <input id="ufFilter" placeholder="Name, address or MAC" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="tablescroll"><table class="tbl" id="ufClients">
+        <thead><tr><th>Device</th><th>Address</th><th>MAC</th><th>Where</th><th>Since</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+    <section id="ufEventsSect" hidden="">
+      <h3>Joins and leaves</h3>
+      <p class="note" id="ufEventsNote">Since Relay started reading the console. A phone that drops off for less than
+        the "counts as gone after" time is not a leave.</p>
+      <div class="tablescroll"><table class="tbl" id="ufEvents">
+        <thead><tr><th>When</th><th></th><th>Device</th><th>Where</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <p class="note" id="ufNoEvents">Nothing yet.</p>
+    </section>
+      <p class="note modfoot">UniFi module v1.1.0 · <a href="https://github.com/justin-small/relay#unifi" target="_blank" rel="noopener">Setup guide</a> · <a href="#modules">Switch it off on the Modules page</a></p>
+    </div>
+    
+    <div class="nmpane" data-pane="unifi_av" role="tabpanel">
+
+    <p class="note ufnotlive" hidden="">UniFi is not connected yet. Set it up on the UniFi console tab.</p>
+    <section id="ufAvSect" hidden="">
+      <h3>NDI and Dante</h3>
+      <p class="note">From the console's traffic flows over the last five minutes: NDI on TCP and UDP 5960 to 5999,
+        Dante on UDP 4440, 4444, 4455, 8700 to 8708, 8800 and 14336 to 14600, and PTP clocking on 319 and 320.</p>
+      <div class="tablescroll"><table class="tbl" id="ufAv">
+        <thead><tr><th>Device</th><th>Carries</th><th>Where</th><th>Traffic</th><th>Talking to</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <p class="note" id="ufAvNone"></p>
+    </section>
+      <p class="note modfoot">UniFi module v1.1.0 · <a href="https://github.com/justin-small/relay#unifi" target="_blank" rel="noopener">Setup guide</a> · <a href="#modules">Switch it off on the Modules page</a></p>
+    </div>
+    
+    <div class="nmpane" data-pane="unifi_console" role="tabpanel">
+
+    <p class="note">Relay reads the church's UniFi console, read-only. Switch ports, PoE and which device is on each port
+      are drawn on the Racks tab.</p>
+    <section id="ufGearSect" hidden="">
+      <h3>Network gear</h3>
+      <div id="ufGear"></div>
+    </section>
+    <section id="ufChangesSect" hidden="">
+      <h3>Changes on the console</h3>
+      <p class="note">What was changed on the console and by whom, from its own log (30 days).</p>
+      <p class="note" id="ufSignins"></p>
+      <div class="tablescroll"><table class="tbl" id="ufChanges">
+        <thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+
+    <details class="sect" id="ufSettings">
+      <summary>Simulation · Use sample settings only</summary>
+      <p class="note">Do not enter real credentials. This preview does not connect to the console or communicate
+        with it.</p>
+      <div class="row">
+        <div class="field"><label for="ufHost">Console address</label>
+          <input id="ufHost" placeholder="192.168.1.1" autocomplete="off" spellcheck="false" maxlength="253"></div>
+        <div class="field"><label for="ufPort">Port</label>
+          <input id="ufPort" type="number" min="1" max="65535" value="443"></div>
+        <div class="field"><label for="ufSite">Site</label>
+          <input id="ufSite" placeholder="default" autocomplete="off" spellcheck="false" maxlength="64"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="ufKey">API key</label>
+          <input id="ufKey" type="password" autocomplete="off" spellcheck="false" maxlength="200"></div>
+      </div>
+      <p class="note">Optional: a local, read-only user on the console (not a UI.com account). With it, Relay listens
+        to the console's live events, so a phone joining shows within seconds instead of at the next read.</p>
+      <div class="row">
+        <div class="field"><label for="ufUser">Local user</label>
+          <input id="ufUser" autocomplete="off" spellcheck="false" maxlength="120"></div>
+        <div class="field"><label for="ufPass">Password</label>
+          <input id="ufPass" type="password" autocomplete="new-password" maxlength="200"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="ufPoll">Read every (seconds)</label>
+          <input id="ufPoll" type="number" min="10" max="300"></div>
+        <div class="field"><label for="ufAway">Counts as gone after (seconds)</label>
+          <input id="ufAway" type="number" min="60" max="3600"></div>
+        <div class="field"><label for="ufTarget">Outside address Relay checks</label>
+          <input id="ufTarget" placeholder="1.1.1.1" autocomplete="off" spellcheck="false" maxlength="253"></div>
+      </div>
+      <p class="note" id="ufFpSaved" hidden=""></p>
+      <div class="ctl" style="display:flex;gap:12px;flex-wrap:wrap">
+        <button type="button" class="primary" id="ufSave">Save</button>
+        <button type="button" id="ufCheck">Read now</button>
+        <button type="button" id="ufClearUser" hidden="">Remove the local user</button>
+        <button type="button" id="ufForget" hidden="">Forget the trusted certificate</button>
+      </div>
+    </details>
+      <p class="note modfoot">UniFi module v1.1.0 · <a href="https://github.com/justin-small/relay#unifi" target="_blank" rel="noopener">Setup guide</a> · <a href="#modules">Switch it off on the Modules page</a></p>
+    </div>
+    
+  </div>
+</div><output id="feedback" hidden></output>
+<script src="simulation.js"></script>
+<script src="inventory.js"></script>
+<script src="../../../../app/static/relay-ui.js"></script>
+<script src="../../../../app/static/network.js"></script>
+<script src="../../../../app/static/network_map.js"></script>
+<script src="../../../../app/static/network_channels.js"></script>
+<script src="../../../../app/static/signal_trace.js"></script>
+<script src="../../../../app/static/netops.js"></script>
+<script src="../../../../app/static/../modules/unifi/static/unifi.js"></script>
+<script src="layout.js"></script></body></html>
