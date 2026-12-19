@@ -72,3 +72,11 @@ esp_err_t display_write_rect(int x1, int y1, int x2, int y2, const uint16_t *pix
 // frame buffer, which shows each write as it lands.
 esp_err_t display_present();
 
+// Video takes the glass: from `begin` to `end`, `display_write_rect` writes nothing. `buffer` is the whole frame buffer
+// that is not being shown (physical order, RGB565), ready to be written, and `flip` shows it. Null and an error where
+// there are not two frame buffers. After `end` the caller has the whole screen drawn again. Screen lock held.
+void display_video_begin();
+void *display_video_buffer();
+esp_err_t display_video_flip();
+void display_video_end();
+

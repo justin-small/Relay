@@ -16,6 +16,9 @@
 #if CONFIG_RELAY_QEMU
 #include "esp_heap_caps.h"
 #endif
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "driver/ppa.h"
+#endif
 
 namespace {
 
@@ -80,9 +83,52 @@ struct box {
 };
 box s_dirty;  // drawn into the back buffer since the last flip
 box s_stale;  // what the last flip changed, which the new back buffer has yet to receive
+bool s_video = false;  // video has the glass (`display_video_begin`)
+
+#if CONFIG_IDF_TARGET_ESP32P4
+// The chip's pixel engine: it turns and copies far faster than the CPU. Null when it did not register.
+ppa_client_handle_t s_ppa = nullptr;
+
+// Put the `w` x `h` block at (bx, by) of a `stride` x `rows` picture into `to`, a whole frame buffer, with its corner
+// at (x, y), turned `angle`. False when the engine did not.
+bool ppa_put(uint16_t *to, int x, int y, const uint16_t *from, int stride, int rows, int bx, int by, int w, int h,
+             ppa_srm_rotation_angle_t angle)
+{
+    if (s_ppa == nullptr) {
+        return false;
+    }
+    ppa_srm_oper_config_t op = {};
+    op.in.buffer = from;
+    op.in.pic_w = static_cast<uint32_t>(stride);
+    op.in.pic_h = static_cast<uint32_t>(rows);
+    op.in.block_offset_x = static_cast<uint32_t>(bx);
+    op.in.block_offset_y = static_cast<uint32_t>(by);
+    op.in.block_w = static_cast<uint32_t>(w);
+    op.in.block_h = static_cast<uint32_t>(h);
+    op.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.out.buffer = to;
+    op.out.buffer_size = static_cast<uint32_t>(kLcdWidth) * kLcdHeight * sizeof(uint16_t);
+    op.out.pic_w = kLcdWidth;
+    op.out.pic_h = kLcdHeight;
+    op.out.block_offset_x = static_cast<uint32_t>(x);
+    op.out.block_offset_y = static_cast<uint32_t>(y);
+    op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.rotation_angle = angle;
+    op.scale_x = 1.0F;
+    op.scale_y = 1.0F;
+    op.mode = PPA_TRANS_MODE_BLOCKING;
+    return ppa_do_scale_rotate_mirror(s_ppa, &op) == ESP_OK;
+}
+#endif
 
 void copy_box(uint16_t *to, const uint16_t *from, const box &b)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (ppa_put(to, b.x1, b.y1, from, kLcdWidth, kLcdHeight, b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1,
+                PPA_SRM_ROTATION_ANGLE_0)) {
+        return;
+    }
+#endif
     for (int y = b.y1; y < b.y2; ++y) {
         std::memcpy(to + y * kLcdWidth + b.x1, from + y * kLcdWidth + b.x1,
                     static_cast<size_t>(b.x2 - b.x1) * sizeof(uint16_t));
@@ -243,6 +289,14 @@ esp_err_t display_init(int rotation_deg)
         s_back = 1;
         ESP_LOGI(TAG, "panel: drawing into the back of two frame buffers");
     }
+#if CONFIG_IDF_TARGET_ESP32P4
+    ppa_client_config_t ppa = {};
+    ppa.oper_type = PPA_OPERATION_SRM;
+    if (ppa_register_client(&ppa, &s_ppa) != ESP_OK) {
+        ESP_LOGW(TAG, "panel: no pixel engine; a quarter turn is made by the CPU");
+        s_ppa = nullptr;
+    }
+#endif
     return ESP_OK;
 #endif
 }
@@ -331,6 +385,9 @@ esp_err_t display_write_rect(int x1, int y1, int x2, int y2, const uint16_t *pix
         stride < x2 - x1 + 1) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (s_video) {
+        return ESP_OK;
+    }
     if (panel_rotation_portrait(s_rotation)) {
         // A quarter turn: the glass rectangle is the picture's turned on its side, each glass strip read pixel by
         // pixel from where the turn puts it (`panel_logical_x`, `panel_logical_y`).
@@ -339,6 +396,32 @@ esp_err_t display_write_rect(int x1, int y1, int x2, int y2, const uint16_t *pix
         const int px1 = ax < bx ? ax : bx, px2 = ax < bx ? bx : ax;
         const int py1 = ay < by ? ay : by, py2 = ay < by ? by : ay;
         const int pw = px2 - px1 + 1;
+        // With frame buffers, straight into the back one, stepping through the source: a call a pixel and a second
+        // copy through `s_strip` made a whole redraw take most of its time here.
+        if (s_fb[0] != nullptr) {
+            settle();
+#if CONFIG_IDF_TARGET_ESP32P4
+            // The engine counts angles anticlockwise, and the picture's 90 is clockwise on the glass
+            // (`panel_format.h`).
+            if (ppa_put(s_fb[s_back], px1, py1, pixels, stride, y2 - y1 + 1, 0, 0, x2 - x1 + 1, y2 - y1 + 1,
+                        s_rotation == 90 ? PPA_SRM_ROTATION_ANGLE_270 : PPA_SRM_ROTATION_ANGLE_90)) {
+                s_dirty.add(px1, py1, px2 + 1, py2 + 1);
+                return ESP_OK;
+            }
+#endif
+            for (int py = py1; py <= py2; ++py) {
+                const int lx = panel_logical_x(px1, py, s_rotation), ly = panel_logical_y(px1, py, s_rotation);
+                const int step = (panel_logical_y(px1 + 1, py, s_rotation) - ly) * stride +
+                                 (panel_logical_x(px1 + 1, py, s_rotation) - lx);
+                const uint16_t *from = pixels + (ly - y1) * stride + (lx - x1);
+                uint16_t *to = s_fb[s_back] + py * kLcdWidth + px1;
+                for (int c = 0; c < pw; ++c, from += step) {
+                    to[c] = *from;
+                }
+            }
+            s_dirty.add(px1, py1, px2 + 1, py2 + 1);
+            return ESP_OK;
+        }
         for (int py0 = py1; py0 <= py2; py0 += kStripRows) {
             const int rows = (py2 - py0 + 1) < kStripRows ? (py2 - py0 + 1) : kStripRows;
             for (int r = 0; r < rows; ++r) {
@@ -400,4 +483,40 @@ int display_rotation()
 esp_err_t display_present()
 {
     return present();
+}
+
+void display_video_begin()
+{
+    // What is drawn is shown first, so the CPU holds no unwritten lines of either buffer for the decoder to lose to.
+    // The back buffer is not brought up to date: every frame fills it.
+    present();
+    s_stale = box();
+    s_video = true;
+}
+
+void *display_video_buffer()
+{
+    if (!s_video || s_fb[0] == nullptr) {
+        return nullptr;
+    }
+    settle();
+    return s_fb[s_back];
+}
+
+esp_err_t display_video_flip()
+{
+    if (!s_video || s_fb[0] == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_dirty.add(0, 0, kLcdWidth, kLcdHeight);
+    const esp_err_t err = present();
+    s_stale = box();
+    return err;
+}
+
+void display_video_end()
+{
+    s_video = false;
+    s_dirty = box();
+    s_stale = box();
 }

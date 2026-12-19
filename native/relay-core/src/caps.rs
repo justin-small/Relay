@@ -68,6 +68,11 @@ pub const PLAN_STARTS: &str = "core.plan_starts";
 
 /// `Arc<PanelScreens>`: the signage screens a panel may show (#211), as `(id, name)`, while signage is on.
 pub const PANEL_SCREENS: &str = "signage.panel_screens";
+
+/// `Arc<PanelVideo>`: the live video a panel may show full screen, as `(number, name)`. The panel reads number `n`
+/// from `/panel-video/{n}?turn={its rotation}` as MJPEG of its whole glass.
+pub const PANEL_VIDEO: &str = "video.panel_sources";
+pub struct PanelVideo(pub Box<dyn Fn() -> Vec<(i64, String)> + Send + Sync>);
 pub struct PanelScreens(pub Box<dyn Fn() -> Vec<(i64, String)> + Send + Sync>);
 
 pub struct PlanStartsCap(pub PlanStartsOf);

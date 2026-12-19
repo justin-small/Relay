@@ -100,8 +100,14 @@ void dns_name(const uint8_t *dns, int len, char *out, int out_size)
     out[o] = '\0';
 }
 
+// Off until `diag trace`: a log line a packet stalls drawing, touch and video whenever the network is busy.
+volatile bool s_packets = false;
+
 u8_t on_packet(void *, struct raw_pcb *, struct pbuf *p, const ip_addr_t *)
 {
+    if (!s_packets) {
+        return 0;
+    }
     uint8_t hdr[60 + 20 + 12 + 40];
     const int got = pbuf_copy_partial(p, hdr, sizeof hdr, 0);
     if (got < 20 || (hdr[0] >> 4) != 4) {
@@ -377,6 +383,10 @@ bool diag_set_mode(const char *name)
     } kModes[] = {{"on", Mode::on},       {"off", Mode::off},     {"quiet", Mode::quiet},
                   {"print", Mode::print}, {"tasks", Mode::tasks}, {"tasks0", Mode::tasks0}, {"tasks1", Mode::tasks1},
                   {"wifi", Mode::wifi}};
+    if (strcmp(name, "trace") == 0) {
+        s_packets = !s_packets;
+        return true;
+    }
     for (const auto &m : kModes) {
         if (strcmp(name, m.name) == 0) {
             s_mode = m.mode;

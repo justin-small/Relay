@@ -87,6 +87,46 @@ async fn stream(State(slot): State<Slot>, Path(source): Path<String>) -> Respons
     })
 }
 
+#[derive(serde::Deserialize)]
+struct PanelQuery {
+    #[serde(default)]
+    turn: u16,
+}
+
+/// Source number `n` of the panel list as MJPEG of a panel's glass, without a sign-in: a panel has none, and only the
+/// sources an operator listed for panels are reachable.
+async fn panel_stream(State(slot): State<Slot>, Path(n): Path<i64>, Query(q): Query<PanelQuery>) -> Response {
+    let gone = || error(StatusCode::NOT_FOUND, "That video is not available.");
+    let Ok(s) = svc(&slot) else { return gone() };
+    let Some(source) = s.panel_videos().into_iter().find(|(number, _)| *number == n).map(|(_, source)| source) else { return gone() };
+    if !s.running() || !s.known(&source) || ![0, 90, 180, 270].contains(&q.turn) {
+        return gone();
+    }
+    let opened = {
+        let s = Arc::clone(&s);
+        tokio::task::spawn_blocking(move || s.open_panel(&source, q.turn)).await.ok().flatten()
+    };
+    let Some(feed) = opened else { return error(StatusCode::SERVICE_UNAVAILABLE, "That video cannot be received.") };
+    let (s2, f2) = (Arc::clone(&s), Arc::clone(&feed));
+    mjpeg(feed, move || {
+        drop(tokio::task::spawn_blocking(move || s2.close_panel(&f2)));
+    })
+}
+
+/// Choose the sources panels may show.
+async fn admin_panel_video(State((host, slot)): State<Ctx>, request: Request) -> Response {
+    let (parts, p) = parts_and_payload(request).await;
+    let Ok(s) = svc(&slot) else { return bad("NDI is not available right now", StatusCode::SERVICE_UNAVAILABLE) };
+    let max = crate::settings::MAX_PANEL_VIDEO;
+    let names: Option<Vec<&str>> = p.get("sources").and_then(Value::as_array).filter(|a| a.len() <= max).and_then(|a| a.iter().map(Value::as_str).collect());
+    let Some(names) = names else { return bad(&format!("Choose at most {max} sources, by name."), StatusCode::BAD_REQUEST) };
+    let mut new = s.settings();
+    new["panel_video"] = crate::settings::number_panel_video(&new["panel_video"], &names);
+    s.save_settings(&new);
+    host.note(&parts, "ndi.settings", "Changed the video panels may show", "", None).await;
+    Json(s.snapshot_full().await).into_response()
+}
+
 /// The multipart body for one browser: each new JPEG as a part, until the source goes quiet or the browser leaves; then `close` runs.
 fn mjpeg<F: crate::viewer::Frames>(feed: Arc<F>, close: impl FnOnce() + Send + 'static) -> Response {
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::convert::Infallible>>(2);
@@ -719,12 +759,14 @@ pub fn router(host: Host, slot: Slot) -> Router {
         .route("/api/admin/ndi/analysis/reset", gate(&host, "ndi.view", post(analysis_reset)))
         .route("/api/admin/ndi/analysis/record/stop", gate(&host, "ndi.manage", post(analysis_record_stop)))
         .route("/api/admin/ndi/analysis/recording", gate(&host, "ndi.view", get(analysis_download)))
+        .route("/panel-video/{n}", get(panel_stream))
         .with_state(std::sync::Arc::clone(&slot))
         .merge(
             Router::new()
                 .route("/ndi/view/{*source}", get(view_page))
                 .route("/ndi/multiview/{mid}", get(multiview_page))
                 .route("/api/admin/ndi/settings", gate(&host, "ndi.manage", axum::routing::put(admin_settings)))
+                .route("/api/admin/ndi/panel-video", gate(&host, "ndi.manage", axum::routing::put(admin_panel_video)))
                 .route("/api/admin/ndi/bridge", gate(&host, "ndi.manage", axum::routing::put(admin_bridge)))
                 .route("/api/admin/ndi/outputs", gate(&host, "ndi.manage", axum::routing::put(admin_outputs)))
                 .route("/api/admin/ndi/tests", gate(&host, "ndi.manage", axum::routing::put(admin_tests)))

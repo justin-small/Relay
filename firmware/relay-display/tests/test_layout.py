@@ -11,7 +11,8 @@ import pytest
 from conftest import wait_ready
 from fake_relay import FakeRelay
 from qemu import Board
-from test_feed_picker import relay, wait_report  # noqa: F401 - `relay` is a fixture
+from layout import DONE, arrangement, feed_count
+from test_feed_picker import open_menu, relay, tap_and_wait, wait_report  # noqa: F401 - `relay` is a fixture
 from test_propresenter_view import wait_view
 
 FOUR = [{"stream": "transcription", "at": [0, 0, 6, 4]}, {"stream": "clock", "at": [6, 0, 6, 4]},
@@ -29,6 +30,19 @@ def panel(boot: Callable[[str | None], Board], relay: FakeRelay) -> Board:  # no
     machine.uart.wait_for_after(mark, r"console: relay set")
     relay.wait_checkins(1)
     return machine
+
+
+def test_the_settings_page_sets_the_count_and_the_arrangement(panel: Board, relay: FakeRelay) -> None:
+    """At the screen: four feeds, then three, then three the other way round, and back to one."""
+    wait_report(panel, lambda r: r.known, "Relay's live set")
+    open_menu(panel)
+    tap_and_wait(panel, feed_count(4), r"feeds: a layout of 4")
+    tap_and_wait(panel, feed_count(3), r"feeds: a layout of 3")
+    wait_view(panel, r"view: layout: pane 1 at 0,0 424x800", "three columns")
+    tap_and_wait(panel, arrangement(1), r"feeds: a layout of 3")
+    wait_view(panel, r"view: layout: pane 1 at 0,0 851x800", "one large pane on the left")
+    tap_and_wait(panel, feed_count(1), r"feeds: one feed")
+    tap_and_wait(panel, DONE, r"view: menu closed")
 
 
 def test_four_panes_then_one(panel: Board, relay: FakeRelay) -> None:

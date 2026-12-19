@@ -108,6 +108,8 @@ void describe(const feed_pick &p, char *out, size_t cap)
         snprintf(out, cap, "paging");
     } else if (p.stream == kFeedSignage) {
         snprintf(out, cap, "signage %s", p.lang);
+    } else if (p.stream == kFeedVideo) {
+        snprintf(out, cap, "video %s", p.lang);
     } else if (p.stream == kFeedStage) {
         snprintf(out, cap, "stage");
     } else if (p.stream == kFeedWall) {
@@ -409,7 +411,9 @@ esp_err_t feeds_start(const relay_settings_t &settings)
         }
     }
     settings_set_text(s_.url, sizeof s_.url, settings.relay_addr);
-    if (xTaskCreatePinnedToCore(task, "feeds", 6144, nullptr, 3, &s_.task, 0) != pdPASS ||
+    // The step makes a `feed_options` or two on its stack, which is three times the size on the four-pane panel.
+    constexpr uint32_t kStepStack = kFeedPanes > 2 ? 16384 : 6144;
+    if (xTaskCreatePinnedToCore(task, "feeds", kStepStack, nullptr, 3, &s_.task, 0) != pdPASS ||
         xTaskCreatePinnedToCore(poll_task, "feeds_poll", 5120, nullptr, 2, nullptr, 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -425,7 +429,8 @@ esp_err_t feeds_start(const relay_settings_t &settings)
 void feeds_snapshot(feeds_view *out)
 {
     if (!s_started) {
-        *out = feeds_view();
+        static const feeds_view kNone{};  // not a temporary: the caller's stack is small
+        *out = kNone;
         return;
     }
     lock();
@@ -500,7 +505,7 @@ uint16_t feeds_paging_port()
     return s_paging_port;
 }
 
-void feeds_apply(const feed_pick *picks, int count, const feed_cell *cells)
+void feeds_apply(const feed_pick *picks, int count, const feed_cell *cells, bool at_screen)
 {
     if (!s_started || picks == nullptr || count < 1 || count > kFeedPanes ||
         (cells == nullptr ? count > 2 : !feed_cells_ok(cells, count))) {
@@ -520,10 +525,11 @@ void feeds_apply(const feed_pick *picks, int count, const feed_cell *cells)
     s_.dirty = true;
     ++s_.view.revision;
     unlock();
+    const char *who = at_screen ? "" : "set from Relay, ";
     if (cells != nullptr) {
-        ESP_LOGI(TAG, "feeds: set from Relay, a layout of %d", count);
+        ESP_LOGI(TAG, "feeds: %sa layout of %d", who, count);
     } else {
-        ESP_LOGI(TAG, "feeds: set from Relay, %s", count == 2 ? "two feeds" : "one feed");
+        ESP_LOGI(TAG, "feeds: %s%s", who, count == 2 ? "two feeds" : "one feed");
     }
     wake();
 }
@@ -571,6 +577,7 @@ void feeds_report()
                       pick.stream == kFeedService                         ? "service:"
                       : pick.stream == kFeedSignage                       ? "signage:"
                       : pick.stream == kFeedTally                         ? "tally:"
+                      : pick.stream == kFeedVideo                         ? "video:"
                       : pick.stream == kFeedButtons && pick.lang[0] != '\0' ? "page:"
                                                                           : "",
                       pick.stream == kFeedTranscription ? "transcription"

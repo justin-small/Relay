@@ -41,6 +41,7 @@ pub const BUTTONS: &str = "buttons";
 pub const TALLY: &str = "tally";
 pub const PAGING: &str = "paging";
 pub const SIGNAGE: &str = "signage";
+pub const VIDEO: &str = "video";
 pub const STAGE: &str = "stage";
 /// A sound desk's channel wall and the micboard (#569).
 pub const WALL: &str = "wall";
@@ -113,6 +114,10 @@ fn tally_feed(item: &Map<String, Value>) -> Option<Value> {
 }
 
 /// A signage feed: which screen's pictures.
+fn video_feed(item: &Map<String, Value>) -> Option<Value> {
+    item.get("video").and_then(Value::as_i64).filter(|n| (1..=999).contains(n)).map(|n| json!({"stream": VIDEO, "video": n}))
+}
+
 fn signage_feed(item: &Map<String, Value>) -> Option<Value> {
     item.get("screen").and_then(Value::as_i64).filter(|n| (1..=I31).contains(n)).map(|n| json!({"stream": SIGNAGE, "screen": n}))
 }
@@ -174,6 +179,7 @@ pub fn clean_feeds(raw: &Value) -> Option<Vec<Value>> {
             Some(BUTTONS) => out.push(buttons_feed(item)?),
             Some(TALLY) => out.push(tally_feed(item)?),
             Some(SIGNAGE) => out.push(signage_feed(item)?),
+            Some(VIDEO) => out.push(video_feed(item)?),
             _ => return None,
         }
     }
@@ -220,6 +226,7 @@ fn reported_feeds(raw: Option<&Value>) -> Vec<Value> {
             Some(BUTTONS) => out.extend(buttons_feed(item)),
             Some(TALLY) => out.extend(tally_feed(item)),
             Some(SIGNAGE) => out.extend(signage_feed(item)),
+            Some(VIDEO) => out.extend(video_feed(item)),
             _ => {}
         }
         if let (Some(at), Some(feed)) = (at, out.get_mut(before)) {

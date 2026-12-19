@@ -12,6 +12,10 @@
 #include "esp_log.h"
 #include "panel_link.h"
 #include "panel_lock.h"
+#include "net.h"
+#include "provision.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "screen.h"
 #include "alert_view.h"
 #include "clock_view.h"
@@ -19,6 +23,7 @@
 #include "status_view.h"
 #include "paging_view.h"
 #include "signage_view.h"
+#include "video_view.h"
 #include "sound_view.h"
 #include "stage_view.h"
 #include "talk_view.h"
@@ -62,6 +67,7 @@ struct Pane {
     bool talk = false;      // push to talk (`talk_view.cpp`, #827)
     char talk_lane[kTalkLaneBytes] = {};
     bool signage = false;   // a signage screen's pictures (`signage_view.cpp`, #211)
+    bool video = false;     // live video (`video_view.cpp`)
     bool stage = false;     // the stage timer (`stage_view.cpp`, #930)
     bool sound = false;     // the room's meter (`sound_view.cpp`, #149)
     uint8_t desk = 0;       // a sound desk view (`desk_view.cpp`, #569): kFeedWall, kFeedMics or 0
@@ -108,6 +114,10 @@ struct Menu {
     lv_obj_t *card = nullptr;
     int turn_armed = -1;        // a rotation tapped once (0, 90, 180, 270); a second tap restarts the panel at it
     feed_pick rows[kFeedOptionsMax + 1];
+    int row_count = 0;
+    bool wifi_armed = false;    // Wi-Fi setup tapped once; a second tap opens it
+    lv_obj_t *list = nullptr;   // the feed list, to keep its place when the card is made again
+    int list_scroll = 0;
     // The operator's lock (#126): the keypad in place of the menu, the digits typed so far, and a short note (a
     // refused change, a wrong PIN) shown until the card is made again for another reason.
     bool keypad = false;
@@ -508,6 +518,12 @@ void tick_pane(Pane &p, uint32_t now, bool touching)
         refresh_pp_header(p, "Signage");
         return;
     }
+    if (p.video) {
+        p.state = captions_state(p.slot);
+        video_view_tick(now, s_v.menu.open);
+        refresh_pp_header(p, "Video");
+        return;
+    }
     if (p.desk != 0) {
         p.state = captions_state(p.slot);
         desk_view_tick(p.slot, now);
@@ -749,6 +765,14 @@ void build_pane(lv_obj_t *root, Pane &p, int index)
         p.built = true;
         return;
     }
+    p.video = s_fv.shown[index].pick.stream == kFeedVideo;
+    if (p.video) {
+        snprintf(p.talk_lane, sizeof p.talk_lane, "%.32s", s_fv.shown[index].pick.lang);
+        video_view_build(p.box, s_fv.shown[index].pick.lang, p.w, p.h, s_v.count == 1);
+        build_header(p, under_menu);
+        p.built = true;
+        return;
+    }
     p.desk = desk_kind(s_fv.shown[index].pick.stream);
     if (p.desk != 0) {
         desk_view_build(index, p.box, index, p.w, p.h);
@@ -863,6 +887,7 @@ void on_menu_turn(lv_event_t *e)
     panel_link_turn_from_screen(deg);
 }
 
+#if !CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C
 void on_menu_mode(lv_event_t *e)
 {
     if (locked_out()) {
@@ -874,6 +899,7 @@ void on_menu_mode(lv_event_t *e)
     feeds_set_split(two);
     s_v.menu.dirty = true;
 }
+#endif
 
 void on_menu_pane(lv_event_t *e)
 {
@@ -1018,7 +1044,7 @@ void keypad_build(Menu &m)
     lv_label_set_text(shown, line);
 
     lv_obj_t *grid = plain_box(m.card);
-    lv_obj_set_width(grid, lv_pct(100));
+    lv_obj_set_width(grid, ui_px(3 * 170 + 2 * 12));
     lv_obj_set_flex_grow(grid, 1);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
@@ -1040,10 +1066,10 @@ void keypad_build(Menu &m)
 }
 
 // The strip under the card's title while the screen is locked: what is refused, and the way in if there is one.
-void lock_strip(Menu &m)
+lv_obj_t *lock_strip(Menu &m, int width)
 {
     if (!panel_lock_refuses() && m.note[0] == '\0') {
-        return;
+        return nullptr;
     }
     lv_obj_t *strip = plain_box(m.card);
     lv_obj_set_size(strip, lv_pct(100), ui_px(48));
@@ -1051,13 +1077,404 @@ void lock_strip(Menu &m)
     lv_label_set_text(l, m.note[0] != '\0' ? m.note : LV_SYMBOL_WARNING "  Locked by the operator");
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     const bool unlock = panel_lock_refuses() && panel_lock_has_pin();
-    lv_obj_set_width(l, unlock ? kCardW - ui_px(32) - ui_px(150) : lv_pct(100));
+    lv_obj_set_width(l, unlock ? width - ui_px(150) : lv_pct(100));
     lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
     if (unlock) {
         lv_obj_t *b = menu_button(strip, "Unlock", ui_px(140), ui_px(48), false, on_unlock, nullptr);
         lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
     }
+    return strip;
 }
+
+// The feeds on offer as a column of buttons in `list`, the chosen pane's ticked.
+void add_feed_rows(Menu &m, lv_obj_t *list)
+{
+    const feed_pick &saved = s_fv.saved[m.pane];
+    const feed_pick current = saved.stream == kFeedNone ? feed_pick_make(kFeedTranscription, "") : saved;
+    int rows = 0;
+    auto add_row = [&](const feed_pick &pick, const char *label, bool dim) {
+        m.rows[rows] = pick;
+        const bool checked = feed_pick_same(pick, current);
+        lv_obj_t *b = menu_button(list, "", lv_pct(100), ui_px(56), checked, on_menu_row, &m.rows[rows]);
+        lv_obj_t *l = lv_obj_get_child(b, 0);
+        lv_label_set_text(l, label);
+        lv_obj_set_style_text_color(l, hex(dim ? kDimHex : 0xFFFFFF), 0);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, ui_px(18), 0);
+        if (checked) {
+            lv_obj_t *tick = text(b, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
+            lv_label_set_text(tick, LV_SYMBOL_OK);
+            lv_obj_align(tick, LV_ALIGN_RIGHT_MID, -ui_px(18), 0);
+        }
+        ++rows;
+    };
+    for (int i = 0; i < s_fv.options.count && rows < kFeedOptionsMax; ++i) {
+        add_row(s_fv.options.items[i].pick, s_fv.options.items[i].label, false);
+    }
+    // What was chosen and is not live now is listed, dim and ticked, so the menu says what is saved.
+    if (s_fv.options.known && current.stream == kFeedTranslation && !s_fv.options.has(current)) {
+        char words[kFeedLabelBytes] = {};
+        feed_language_words(current.lang, words, sizeof words);
+        char label[kFeedLabelBytes + 16];
+        snprintf(label, sizeof label, "%s (not live)", words);
+        add_row(current, label, true);
+    }
+    if (rows == 0) {
+        lv_obj_t *none = text(list, &RELAY_UI_FONT_MEDIUM, kDimHex);
+        lv_label_set_text(none, s_fv.options.known ? "Nothing is live" : "Waiting for Relay");
+    }
+    m.row_count = rows;
+}
+
+#if CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C
+
+// ---------------------------------------------------------------------------
+// The settings page (the 10.1" panel): the whole screen, with how many feeds show, how they are arranged, what each
+// place holds, the rotation and Wi-Fi setup
+// ---------------------------------------------------------------------------
+
+constexpr int kPagePad = ui_px(32);
+constexpr int kBarH = ui_px(64);
+constexpr int kLabelH = ui_px(36);
+constexpr int kGap = ui_px(16);
+constexpr int kCountW = ui_px(120);
+constexpr int kBtnH = ui_px(64);
+constexpr int kBtnGap = ui_px(12);
+constexpr int kThumbH = ui_px(104);
+constexpr int kTurnW = ui_px(128);
+constexpr int kLeftW = ui_px(940);   // the landscape page's left column
+
+void page_label(lv_obj_t *parent, int x, int y, int w, const char *words)
+{
+    lv_obj_t *l = text(parent, &RELAY_UI_FONT_SMALL, kDimHex);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(l, w, kLabelH);
+    lv_obj_set_pos(l, x, y);
+    lv_label_set_text(l, words);
+}
+
+// The preset on screen now, or -1 for a layout drawn on Relay that matches none.
+int preset_now()
+{
+    for (int i = 0; i < kFeedPresetCount; ++i) {
+        const feed_preset &p = kFeedPresets[i];
+        if (p.count != s_fv.count() || p.plain == s_fv.layout) {
+            continue;
+        }
+        if (p.plain || memcmp(p.cells, s_fv.cells, p.count * sizeof(feed_cell)) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void apply_preset(const feed_preset &p)
+{
+    feed_pick picks[kFeedPanes];
+    for (int i = 0; i < p.count && i < kFeedPanes; ++i) {
+        picks[i] = s_fv.saved[i];
+        if (picks[i].stream != kFeedNone) {
+            continue;
+        }
+        if (i == 0) {
+            picks[i] = feed_pick_make(kFeedTranscription, "");
+        } else if (i == 1) {
+            picks[i] = feed_default_second(s_fv.options, picks[0]);
+        } else {
+            // The first feed on offer that no earlier place holds.
+            picks[i] = picks[0];
+            for (int o = 0; o < s_fv.options.count; ++o) {
+                bool used = false;
+                for (int j = 0; j < i; ++j) {
+                    used = used || feed_pick_same(picks[j], s_fv.options.items[o].pick);
+                }
+                if (!used) {
+                    picks[i] = s_fv.options.items[o].pick;
+                    break;
+                }
+            }
+        }
+    }
+    feeds_apply(picks, p.count, p.plain ? nullptr : p.cells, true);
+}
+
+void on_page_count(lv_event_t *e)
+{
+    if (locked_out()) {
+        return;
+    }
+    s_v.menu.turn_armed = -1;
+    s_v.menu.dirty = true;
+    const int count = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    if (count == s_fv.count()) {
+        return;
+    }
+    for (const feed_preset &p : kFeedPresets) {
+        if (p.count == count) {
+            if (s_v.menu.pane >= count) {
+                s_v.menu.pane = 0;
+            }
+            apply_preset(p);
+            break;
+        }
+    }
+}
+
+void on_page_preset(lv_event_t *e)
+{
+    if (locked_out()) {
+        return;
+    }
+    s_v.menu.turn_armed = -1;
+    s_v.menu.dirty = true;
+    const int i = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    if (i != preset_now()) {
+        apply_preset(kFeedPresets[i]);
+    }
+}
+
+void wifi_setup_task(void *)
+{
+    provision_open_setup(true);
+    vTaskDelete(nullptr);
+}
+
+void on_page_wifi(lv_event_t *)
+{
+    Menu &m = s_v.menu;
+    if (locked_out()) {
+        return;
+    }
+    m.turn_armed = -1;
+    if (!m.wifi_armed) {
+        m.wifi_armed = true;
+        m.dirty = true;
+        return;
+    }
+    ESP_LOGI(TAG, "view: Wi-Fi setup asked for at the screen");
+    menu_close();
+    // Off the screen's task: opening the setup network takes a while and draws its own screen.
+    xTaskCreate(wifi_setup_task, "wifi_setup", 6144, nullptr, 3, nullptr);
+}
+
+// The pictures of the arrangements on offer for the count on screen, drawn with the screen's own arithmetic.
+void page_thumbs(Menu &m, int y)
+{
+    const int h = kThumbH;
+    const int w = h * display_width() / display_height();
+    const int in = ui_px(8);
+    const int now = preset_now();
+    int x = 0;
+    for (int i = 0; i < kFeedPresetCount; ++i) {
+        const feed_preset &p = kFeedPresets[i];
+        if (p.count != s_fv.count()) {
+            continue;
+        }
+        lv_obj_t *b = menu_button(m.card, "", w, h, i == now, on_page_preset,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        lv_obj_set_pos(b, x, y);
+        for (int k = 0; k < p.count; ++k) {
+            const feed_pane_rect r = p.plain ? feed_pane_rect_for(p.count == 2, k, w - 2 * in, h - 2 * in)
+                                             : feed_cell_rect(p.cells[k], w - 2 * in, h - 2 * in);
+            lv_obj_t *box = plain_box(b);
+            lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);  // the tap is the button's
+            lv_obj_set_pos(box, in + r.x + 1, in + r.y + 1);
+            lv_obj_set_size(box, r.w - 2, r.h - 2);
+            lv_obj_set_style_bg_color(box, hex(0xC8C8C8), 0);
+            lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(box, ui_px(4), 0);
+        }
+        x += w + kBtnGap;
+    }
+}
+
+// What a place on the drawing is called: the feed chosen for it.
+void feed_words(const feed_pick &saved, char *out, size_t cap)
+{
+    const feed_pick pick = saved.stream == kFeedNone ? feed_pick_make(kFeedTranscription, "") : saved;
+    for (int i = 0; i < s_fv.options.count; ++i) {
+        if (feed_pick_same(s_fv.options.items[i].pick, pick)) {
+            snprintf(out, cap, "%s", s_fv.options.items[i].label);
+            return;
+        }
+    }
+    if (pick.stream == kFeedTranslation) {
+        feed_language_words(pick.lang, out, cap);
+    } else {
+        snprintf(out, cap, "%s", pick.stream == kFeedTranscription ? "Transcription" : "Not offered");
+    }
+}
+
+// The screen in small, as it is arranged now: a tap on a place picks which one the feed list is for.
+void page_preview(Menu &m, int y, int max_w, int max_h)
+{
+    int h = max_h;
+    int w = h * display_width() / display_height();
+    if (w > max_w) {
+        w = max_w;
+        h = w * display_height() / display_width();
+    }
+    for (int i = 0; i < s_fv.count(); ++i) {
+        const feed_pane_rect r = s_fv.layout ? feed_cell_rect(s_fv.cells[i], w, h)
+                                             : feed_pane_rect_for(s_fv.split, i, w, h);
+        const bool chosen = m.pane == i;
+        lv_obj_t *b = menu_button(m.card, "", r.w - ui_px(6), r.h - ui_px(6), chosen, on_menu_pane,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        lv_obj_set_pos(b, r.x + ui_px(3), y + r.y + ui_px(3));
+        lv_obj_set_style_border_color(b, hex(chosen ? 0xFFFFFF : 0x555555), 0);
+        lv_obj_set_style_border_width(b, 2, 0);
+        char name[kFeedLabelBytes] = {};
+        feed_words(s_fv.saved[i], name, sizeof name);
+        char words[kFeedLabelBytes + 8];
+        snprintf(words, sizeof words, "%d\n%s", i + 1, name);
+        lv_obj_t *l = lv_obj_get_child(b, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(l, r.w - ui_px(22));
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(l, words);
+        lv_obj_center(l);
+    }
+}
+
+void page_turns(Menu &m, int y)
+{
+    static const int kTurns[] = {0, 90, 180, 270};
+    static const char *const kTurnWords[] = {"0", "90", "180", "270"};
+    for (int i = 0; i < 4; ++i) {
+        const bool armed = m.turn_armed == kTurns[i];
+        lv_obj_t *b = menu_button(m.card, armed ? "Sure?" : kTurnWords[i], kTurnW, kBtnH,
+                                  kTurns[i] == display_rotation(), on_menu_turn,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(kTurns[i])));
+        lv_obj_set_pos(b, i * (kTurnW + kBtnGap), y);
+        if (armed) {
+            lv_obj_set_style_bg_color(b, hex(0xB3261E), 0);
+        }
+    }
+}
+
+// The page's contents, made again from the feeds' state. Done from the tick, never from inside a button's own
+// event, so no object is deleted under its own callback.
+void menu_rebuild()
+{
+    Menu &m = s_v.menu;
+    if (m.card == nullptr) {
+        return;
+    }
+    m.dirty = false;
+    if (m.list != nullptr) {
+        m.list_scroll = lv_obj_get_scroll_y(m.list);
+        m.list = nullptr;
+    }
+    lv_obj_clean(m.card);
+    m.lock_rev = panel_lock_revision();
+    if (m.keypad && panel_lock_refuses()) {
+        lv_obj_set_flex_flow(m.card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(m.card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        keypad_build(m);
+        return;
+    }
+    lv_obj_set_layout(m.card, LV_LAYOUT_NONE);
+    m.keypad = false;
+    m.waiting = false;
+    if (m.pane >= s_fv.count()) {
+        m.pane = 0;
+    }
+
+    const bool upright = display_height() > display_width();
+    const int page_w = display_width() - 2 * kPagePad;
+    const int page_h = display_height() - 2 * kPagePad;
+
+    // The bar: the title, where the panel is on the network, Wi-Fi setup and Done.
+    lv_obj_t *title = text(m.card, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
+    lv_label_set_text(title, "Settings");
+    lv_obj_set_pos(title, 0, ui_px(16));
+    const int done_w = ui_px(180);
+    const int wifi_w = ui_px(220);
+    lv_obj_t *done = menu_button(m.card, "Done", done_w, kBtnH, true, on_menu_close, nullptr);
+    lv_obj_set_pos(done, page_w - done_w, 0);
+    lv_obj_t *wifi = menu_button(m.card, m.wifi_armed ? "Tap again" : "Wi-Fi setup", wifi_w, kBtnH, false,
+                                 on_page_wifi, nullptr);
+    lv_obj_set_pos(wifi, page_w - done_w - kBtnGap - wifi_w, 0);
+    if (m.wifi_armed) {
+        lv_obj_set_style_bg_color(wifi, hex(0xB3261E), 0);
+    }
+    if (!upright) {
+        char ip[16] = {};
+        int rssi = 0;
+        char words[64] = "Not on a network";
+        if (net_link_info(ip, sizeof ip, &rssi)) {
+            snprintf(words, sizeof words, "%s  %d dBm", ip, rssi);
+        }
+        page_label(m.card, ui_px(220), ui_px(20), ui_px(500), words);
+    }
+
+    int top = kBarH + kGap;
+    lv_obj_t *strip = lock_strip(m, page_w);
+    if (strip != nullptr) {
+        lv_obj_set_pos(strip, 0, top);
+        top += kBtnH;
+    }
+
+    const int left_w = upright ? page_w : kLeftW;
+    int y = top;
+    page_label(m.card, 0, y, left_w, "Feeds on screen");
+    y += kLabelH;
+    static const char *const kCounts[] = {"1", "2", "3", "4"};
+    for (int i = 0; i < kFeedPanes && i < 4; ++i) {
+        lv_obj_t *b = menu_button(m.card, kCounts[i], kCountW, kBtnH, s_fv.count() == i + 1, on_page_count,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(i + 1)));
+        lv_obj_set_pos(b, i * (kCountW + kBtnGap), y);
+    }
+    y += kBtnH + kGap;
+    page_label(m.card, 0, y, left_w, "Arrangement");
+    y += kLabelH;
+    page_thumbs(m, y);
+    y += kThumbH + kGap;
+    page_label(m.card, 0, y, left_w, "Tap a place, then pick its feed");
+    y += kLabelH;
+
+    const int turns_y = page_h - kBtnH;
+    const int turns_label_y = turns_y - kLabelH;
+    int list_x = 0;
+    int list_y = 0;
+    int list_w = page_w;
+    int list_h = 0;
+    char place[32];
+    snprintf(place, sizeof place, "Feed for place %d", m.pane + 1);
+    if (upright) {
+        const int preview_h = ui_px(420);
+        page_preview(m, y, page_w, preview_h);
+        y += preview_h + kGap;
+        page_label(m.card, 0, y, page_w, place);
+        list_y = y + kLabelH;
+        list_h = turns_label_y - kGap - list_y;
+    } else {
+        page_preview(m, y, left_w, turns_label_y - kGap - y);
+        list_x = left_w + kPagePad;
+        list_w = page_w - list_x;
+        page_label(m.card, list_x, top, list_w, place);
+        list_y = top + kLabelH;
+        list_h = page_h - list_y;
+    }
+    page_label(m.card, 0, turns_label_y, left_w, "Screen rotation (restarts the panel)");
+    page_turns(m, turns_y);
+
+    m.list = plain_box(m.card);
+    lv_obj_set_pos(m.list, list_x, list_y);
+    lv_obj_set_size(m.list, list_w, list_h);
+    lv_obj_add_flag(m.list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(m.list, LV_DIR_VER);
+    lv_obj_set_flex_flow(m.list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(m.list, ui_px(8), 0);
+    add_feed_rows(m, m.list);
+    lv_obj_update_layout(m.list);
+    lv_obj_scroll_to_y(m.list, m.list_scroll, LV_ANIM_OFF);
+
+    static const char *const kModes[] = {"one feed", "two feeds", "3 feeds", "4 feeds"};
+    const int n = s_fv.count();
+    ESP_LOGI(TAG, "view: menu %s, %d on offer, pane %d", kModes[n >= 1 && n <= 4 ? n - 1 : 0], m.row_count, m.pane + 1);
+}
+
+#else
 
 // The card's contents, made again from the feeds' state. Done from the tick, never from inside a button's own
 // event, so no object is deleted under its own callback.
@@ -1088,7 +1505,7 @@ void menu_rebuild()
     lv_obj_t *done = menu_button(top, "Done", ui_px(110), ui_px(48), false, on_menu_close, nullptr);
     lv_obj_set_ext_click_area(done, 8);
     lv_obj_align(done, LV_ALIGN_RIGHT_MID, 0, 0);
-    lock_strip(m);
+    lock_strip(m, kCardW - ui_px(32));
 
     // The screen's rotation: the one shown is highlighted; another, tapped, turns red and asks for a second tap.
     lv_obj_t *turn = plain_box(m.card);
@@ -1140,41 +1557,11 @@ void menu_rebuild()
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(list, ui_px(8), 0);
 
-    const feed_pick &saved = s_fv.saved[m.pane];
-    const feed_pick current = saved.stream == kFeedNone ? feed_pick_make(kFeedTranscription, "") : saved;
-    int rows = 0;
-    auto add_row = [&](const feed_pick &pick, const char *label, bool dim) {
-        m.rows[rows] = pick;
-        const bool checked = feed_pick_same(pick, current);
-        lv_obj_t *b = menu_button(list, "", lv_pct(100), ui_px(56), checked, on_menu_row, &m.rows[rows]);
-        lv_obj_t *l = lv_obj_get_child(b, 0);
-        lv_label_set_text(l, label);
-        lv_obj_set_style_text_color(l, hex(dim ? kDimHex : 0xFFFFFF), 0);
-        lv_obj_align(l, LV_ALIGN_LEFT_MID, ui_px(18), 0);
-        if (checked) {
-            lv_obj_t *tick = text(b, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
-            lv_label_set_text(tick, LV_SYMBOL_OK);
-            lv_obj_align(tick, LV_ALIGN_RIGHT_MID, -ui_px(18), 0);
-        }
-        ++rows;
-    };
-    for (int i = 0; i < s_fv.options.count && rows < kFeedOptionsMax; ++i) {
-        add_row(s_fv.options.items[i].pick, s_fv.options.items[i].label, false);
-    }
-    // What was chosen and is not live now is listed, dim and ticked, so the menu says what is saved.
-    if (s_fv.options.known && current.stream == kFeedTranslation && !s_fv.options.has(current)) {
-        char words[kFeedLabelBytes] = {};
-        feed_language_words(current.lang, words, sizeof words);
-        char label[kFeedLabelBytes + 16];
-        snprintf(label, sizeof label, "%s (not live)", words);
-        add_row(current, label, true);
-    }
-    if (rows == 0) {
-        lv_obj_t *none = text(list, &RELAY_UI_FONT_MEDIUM, kDimHex);
-        lv_label_set_text(none, s_fv.options.known ? "Nothing is live" : "Waiting for Relay");
-    }
-    ESP_LOGI(TAG, "view: menu %s, %d on offer, pane %d", s_fv.split ? "two feeds" : "one feed", rows, m.pane + 1);
+    add_feed_rows(m, list);
+    ESP_LOGI(TAG, "view: menu %s, %d on offer, pane %d", s_fv.split ? "two feeds" : "one feed", m.row_count, m.pane + 1);
 }
+
+#endif
 
 void menu_open()
 {
@@ -1192,6 +1579,13 @@ void menu_open()
     lv_obj_add_event_cb(m.scrim, on_menu_scrim, LV_EVENT_CLICKED, nullptr);
 
     m.card = plain_box(m.scrim);
+#if CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C
+    lv_obj_set_size(m.card, display_width(), display_height());
+    lv_obj_set_style_bg_color(m.card, hex(kBgHex), 0);
+    lv_obj_set_style_bg_opa(m.card, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(m.card, kPagePad, 0);
+    lv_obj_set_style_pad_row(m.card, ui_px(10), 0);
+#else
     lv_obj_set_size(m.card, kCardW, kCardH);
     lv_obj_center(m.card);
     lv_obj_set_style_bg_color(m.card, hex(kHeaderHex), 0);
@@ -1202,18 +1596,24 @@ void menu_open()
     lv_obj_set_style_pad_all(m.card, ui_px(16), 0);
     lv_obj_set_style_pad_row(m.card, ui_px(10), 0);
     lv_obj_set_flex_flow(m.card, LV_FLEX_FLOW_COLUMN);
+#endif
     // A tap on the card is the card's, not the dark around it.
     lv_obj_add_flag(m.card, LV_OBJ_FLAG_CLICKABLE);
-    m.pane = 0;
-    m.turn_armed = -1;
-    m.keypad = false;
-    m.note[0] = '\0';
+    m.list = nullptr;
     menu_rebuild();
     ESP_LOGI(TAG, "view: menu opened");
 }
 
 void on_menu_button(lv_event_t *)
 {
+    // A fresh visit starts at the first pane; the page going up again after a change of layout keeps its place.
+    Menu &m = s_v.menu;
+    m.pane = 0;
+    m.turn_armed = -1;
+    m.keypad = false;
+    m.wifi_armed = false;
+    m.list_scroll = 0;
+    m.note[0] = '\0';
     menu_open();
 }
 
@@ -1265,6 +1665,9 @@ void sync_feeds()
             (s_fv.shown[i].pick.stream == kFeedTalk) != s_v.pane[i].talk ||
             (s_v.pane[i].talk && strcmp(s_fv.shown[i].pick.lang, s_v.pane[i].talk_lane) != 0) ||
                        (s_fv.shown[i].pick.stream == kFeedSignage) != s_v.pane[i].signage ||
+                       (s_fv.shown[i].pick.stream == kFeedVideo) != s_v.pane[i].video ||
+                       // Another video source is another stream.
+                       (s_v.pane[i].video && strcmp(s_fv.shown[i].pick.lang, s_v.pane[i].talk_lane) != 0) ||
                        (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage ||
                        (s_fv.shown[i].pick.stream == kFeedSound) != s_v.pane[i].sound ||
                        desk_kind(s_fv.shown[i].pick.stream) != s_v.pane[i].desk;
@@ -1395,6 +1798,7 @@ void caption_view_teardown()
     paging_view_teardown();
     talk_view_teardown();
     signage_view_teardown();
+    video_view_teardown();
     stage_view_teardown();
     sound_view_teardown();
     desk_view_teardown();
@@ -1420,7 +1824,7 @@ void caption_view_report()
         for (int i = 0; i < s_v.count; ++i) {
             Pane &p = s_v.pane[i];
             if (p.service || p.alert || p.lyrics || p.timers || p.status || p.clock || p.buttons || p.tally || p.paging || p.talk ||
-                p.signage || p.stage || p.sound || p.desk != 0) {
+                p.signage || p.video || p.stage || p.sound || p.desk != 0) {
                 continue;  // service_view_report, alert_view_report and the ProPresenter views', below
             }
             char who[24] = "view";
@@ -1442,6 +1846,7 @@ void caption_view_report()
         paging_view_report();
     talk_view_report();
         signage_view_report();
+        video_view_report();
         stage_view_report();
         sound_view_report();
         desk_view_report();

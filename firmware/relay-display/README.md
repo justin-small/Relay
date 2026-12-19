@@ -49,7 +49,7 @@ The CrowPanel is feature-frozen: it is still built, checked and released, and on
 
 | `--board` | Board | Chip | Panel | State |
 |---|---|---|---|---|
-| `guition-jc8012p4a1c` | Guition JC8012P4A1C | ESP32-P4, Wi-Fi from an ESP32-C6 | 10.1" 800 x 1280, MIPI-DSI (JD9365), GSL3680 touch | It builds. **Not yet on a bench**, and not released |
+| `guition-jc8012p4a1c` | Guition JC8012P4A1C | ESP32-P4, Wi-Fi from an ESP32-C6 | 10.1" 800 x 1280, MIPI-DSI (JD9365), GSL3680 touch | It boots on a bench; most of the checklist below is open. Not released |
 | `crowpanel-adv7` (the default) | Elecrow CrowPanel Advance 7.0" (DIS02170A) | ESP32-S3 | 7.0" 800 x 480, RGB, GT911 touch | Released, frozen. Everything below this section is about it unless it says otherwise |
 
 **What a board is**, and so what a new one adds:
@@ -94,9 +94,12 @@ From the Mac, one command builds it on desktop-3f with the 6.1 installed there a
 python3 firmware/relay-display/tools/build_windows.py flash --dev --board guition-jc8012p4a1c
 ```
 
+On the board the GSL3680 sometimes does not answer a write while it starts, and the component gives up at the first
+one, so `touch.cpp` sends each write again until it is taken.
+
 To confirm on the first board:
 
-- [ ] The chip's silicon revision. The build is for revision 3.x; an older one needs
+- [x] The chip's silicon revision (3.2 on the first board). The build is for revision 3.x; an older one needs
       `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, and the image for one does not start
       on the other
 - [ ] The label on the back has "V2" after the material number. The start-up table is for that panel
@@ -107,7 +110,7 @@ To confirm on the first board:
       where it landed)
 - [ ] Touch still works after a restart without pulling the power (others have reported it stopping)
 - [ ] BOOT is GPIO35
-- [ ] The boot line reports `psram 33554432 bytes`
+- [x] The boot line reports `psram 33554432 bytes`
 - [ ] Wi-Fi: the ESP32-C6's factory firmware speaks to the pinned `esp_hosted` 2.11.7, as a station and as the setup
       network's access point
 - [ ] A signed update installs and a bad one rolls back
@@ -366,9 +369,11 @@ nothing appears word by word (the client asks for `finals=1`).
 
 ## Feed picker
 
-The menu button at the top right of the caption screen opens a card over the captions: **One feed / Two feeds**,
-which pane a pick is for (Left / Right, with two feeds), and the feeds on offer. A tap applies at once and the card
-stays up until **Done** (or a tap outside it). The rules are in `main/feed_format.h` (native checks); `main/feeds.cpp`
+The menu button at the top right of the caption screen opens the settings. On the 10.1" panel it is a full page:
+how many feeds show (1 to 4), how they are arranged (`kFeedPresets`), a small drawing of the screen where a tap picks
+a place, the feeds on offer for that place, the screen rotation and **Wi-Fi setup** (two taps). The CrowPanel keeps a
+card over the captions: **One feed / Two feeds**, which pane a pick is for (Left / Right), and the feeds. A tap applies
+at once and the settings stay up until **Done** (on the card, also a tap outside it). The rules are in `main/feed_format.h` (native checks); `main/feeds.cpp`
 keeps the choice and points the two caption slots at it; the menu and the panes are in `main/caption_view.cpp`.
 
 * **What is offered.** Transcription, then the live translations from Relay's `targets`, **only those the panel can
@@ -553,6 +558,16 @@ offered it. The feed names each picture, how long it stays and whether it fades.
 `/signage/_/panel/{w}x{h}/{fit|fill}/{file}` on the signage port, where Relay sends a baseline JPEG at the pane's size
 (sides in whole 16-pixel blocks), and decodes it with the P4's JPEG hardware (`main/signage_view.cpp`). Videos, web
 pages and countdowns are skipped. The rules are in `main/signage_format.h`, checked by the native test.
+
+## Video view (#828)
+
+`kFeedVideo`, `{"stream":"video","video":n}`: an NDI source chosen for panels on Relay's NDI page, listed in `targets`
+as `video`. Only the JC8012P4A1C, and only as the panel's one feed. The panel reads
+`/panel-video/{n}?turn={rotation}` on the captions port: MJPEG of its whole 800 x 1280 glass, already scaled and turned
+by Relay, at up to 30 frames a second. The JPEG hardware decodes each frame into the frame buffer that is not shown
+(`main/video_view.cpp`, `display_video_begin`); LVGL's drawing is held back meanwhile. A tap, the menu or a message
+over the screen brings the ordinary picture back. Wi-Fi power save is off while the video is up. No sound. The route
+has no sign-in, so anything on the network can watch a source chosen for panels.
 
 ## Stage timer (#930) and sound desk views (#569)
 

@@ -74,6 +74,8 @@ pub struct Service {
     open: Mutex<HashMap<String, Open>>,
     health: Mutex<HashMap<String, String>>,
     viewers: Viewers,
+    /// Room panels' video, apart so that they never take a browser's place.
+    panels: Viewers,
     multiviews: Multiviews,
     pub watch: Watch,
     pages: Outputs,
@@ -126,6 +128,9 @@ impl Service {
             move || kept.lock().map_or(first, |l| *l)
         });
         let viewers = Viewers::new(Arc::clone(&pool), Arc::clone(&limits));
+        // A panel's picture is its own size at its own rate and quality; only the number of feeds is a limit here.
+        // 33, not 30: a 30 fps source's frames are not evenly spaced, and a limit of exactly its rate drops the early ones.
+        let panels = Viewers::new(Arc::clone(&pool), Arc::new(|| Limits { fps: 33, width: 1280, quality: 50, max: 4, low: false }));
         let multiviews = Multiviews::new(Env {
             pool: Arc::clone(&pool),
             analysis: Arc::clone(&analysis),
@@ -207,6 +212,7 @@ impl Service {
             open: Mutex::default(),
             health: Mutex::default(),
             viewers,
+            panels,
             multiviews,
             watch: Watch::new(),
             pages,
@@ -329,6 +335,7 @@ impl Service {
             me.close_analyses();
             me.multiviews.close_all();
             me.viewers.close_all();
+            me.panels.close_all();
             me.pool.close_all();
             relay_ndi::find::close();
         })
@@ -632,6 +639,20 @@ impl Service {
 
     pub fn close_viewer(&self, feed: &Arc<crate::viewer::Feed>) {
         self.viewers.close(feed);
+    }
+
+    /// The sources panels may show, as `(number, source name)`.
+    pub fn panel_videos(&self) -> Vec<(i64, String)> {
+        let list = self.settings()["panel_video"].as_array().cloned().unwrap_or_default();
+        list.iter().filter_map(|i| Some((i["n"].as_i64()?, i["source"].as_str()?.to_owned()))).collect()
+    }
+
+    pub fn open_panel(&self, source: &str, turn: u16) -> Option<Arc<crate::viewer::Feed>> {
+        self.panels.open_glass(source, turn)
+    }
+
+    pub fn close_panel(&self, feed: &Arc<crate::viewer::Feed>) {
+        self.panels.close(feed);
     }
 
     /// Receive `source`'s pictures for another module (`ndi.subscribe`). `None` while not running or when it cannot be received.

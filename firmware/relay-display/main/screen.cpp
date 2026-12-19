@@ -30,7 +30,12 @@ constexpr int kMarginX = ui_px(32);
 constexpr int kLineGap = ui_px(18);
 // The draw buffer is this many rows of the panel. Sixteen rows is 25.6 KB and a full screen is thirty flushes, which
 // the board's PSRAM does not notice and the emulator, which has no PSRAM, has to fit in internal RAM.
+// The ESP32-P4 takes five times that: turned a quarter, a taller area puts more of each glass row in one write.
+#if CONFIG_IDF_TARGET_ESP32P4
+constexpr int kDrawRows = 80;
+#else
 constexpr int kDrawRows = 16;
+#endif
 constexpr uint32_t kTaskStackBytes = 8192;
 
 // The QR code on the left of the setup screen: a white field and the code inside it.

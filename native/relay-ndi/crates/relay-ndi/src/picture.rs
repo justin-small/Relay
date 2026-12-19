@@ -33,6 +33,8 @@ struct Scratch {
     acc: Vec<u16>,
     /// The picture `jpeg` encodes.
     rgb: Vec<u8>,
+    /// The panel's glass, which `glass_jpeg` encodes.
+    glass: Vec<u8>,
 }
 
 thread_local!(static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::default());
@@ -225,6 +227,53 @@ pub fn jpeg(data: &[u8], width: usize, height: usize, fourcc: &str, max_width: u
     })
 }
 
+/// A panel's glass as it is scanned: portrait, both sides a multiple of 16 so a hardware JPEG decoder writes exactly
+/// this many pixels.
+pub const GLASS: (usize, usize) = (800, 1280);
+
+/// The frame as a JPEG of a panel's whole glass: fitted into the panel as it hangs (`turn` is its rotation in degrees),
+/// black around it, and turned here so the panel only has to decode it. A smaller frame is not enlarged.
+pub fn glass_jpeg(data: &[u8], width: usize, height: usize, fourcc: &str, turn: u16, quality: u8) -> Option<Vec<u8>> {
+    SCRATCH.with_borrow_mut(|s| {
+        let mut rgb = std::mem::take(&mut s.rgb);
+        let mut glass = std::mem::take(&mut s.glass);
+        let (lw, lh) = if turn == 90 || turn == 270 { (GLASS.1, GLASS.0) } else { GLASS };
+        let fit = lw.min(width.checked_mul(lh)?.checked_div(height)?);
+        let out = render(data, width, height, fourcc, fit, s, &mut rgb).and_then(|(w, h)| {
+            place(&rgb, w, h.min(lh), (lw, lh), turn, &mut glass);
+            jpeg_rgb(&glass, GLASS.0, GLASS.1, quality)
+        });
+        s.rgb = rgb;
+        s.glass = glass;
+        out
+    })
+}
+
+/// Put a `w` by `h` picture in the middle of a black `logical` screen, written in the glass's own order.
+fn place(rgb: &[u8], w: usize, h: usize, logical: (usize, usize), turn: u16, glass: &mut Vec<u8>) {
+    let (gw, gh) = GLASS;
+    glass.clear();
+    glass.resize(gw * gh * 3, 0);
+    let (left, top) = (logical.0.saturating_sub(w) / 2, logical.1.saturating_sub(h) / 2);
+    for (y, row) in rgb.chunks_exact(w * 3).take(h).enumerate() {
+        for (x, pixel) in row.as_chunks::<3>().0.iter().enumerate() {
+            let (lx, ly) = (left + x, top + y);
+            let (px, py) = match turn {
+                90 => (gw.wrapping_sub(1 + ly), lx),
+                180 => (gw.wrapping_sub(1 + lx), gh.wrapping_sub(1 + ly)),
+                270 => (ly, gh.wrapping_sub(1 + lx)),
+                _ => (lx, ly),
+            };
+            if px < gw && py < gh {
+                let at = (py * gw + px) * 3;
+                if let Some(o) = glass.get_mut(at..at + 3) {
+                    o.copy_from_slice(pixel);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +324,24 @@ mod tests {
         assert!(to_rgb(&[0; 400], 7, 4, "UYVY", 4).is_none());
         assert!(to_rgb(&[0; 400], usize::MAX, 4, "BGRA", 4).is_none());
         assert!(to_rgb(&[0; 400], 1 << 40, 1 << 40, "BGRA", 4).is_none());
+    }
+
+    #[test]
+    fn a_landscape_frame_is_turned_onto_the_portrait_glass() {
+        let (mut glass, red) = (Vec::new(), [255u8, 0, 0]);
+        // A 2 by 1 picture: red then black, in the middle of the screen as the panel hangs.
+        place(&[255, 0, 0, 0, 0, 0], 2, 1, (1280, 800), 90, &mut glass);
+        // At 90 degrees the screen's left is the glass's top, so red is above black.
+        let at = |g: &[u8], x: usize, y: usize| [g[(y * 800 + x) * 3], g[(y * 800 + x) * 3 + 1], g[(y * 800 + x) * 3 + 2]];
+        assert_eq!((at(&glass, 400, 639), at(&glass, 400, 640)), (red, [0, 0, 0]));
+        place(&[255, 0, 0, 0, 0, 0], 2, 1, (1280, 800), 270, &mut glass);
+        assert_eq!((at(&glass, 399, 640), at(&glass, 399, 639)), (red, [0, 0, 0]));
+        let d = vec![90u8; 64 * 36 * 4];
+        for turn in [0, 90, 180, 270] {
+            let j = glass_jpeg(&d, 64, 36, "BGRA", turn, 60).unwrap();
+            assert_eq!(&j[..2], &[0xFF, 0xD8]);
+        }
+        assert!(glass_jpeg(&d, 64, 0, "BGRA", 0, 60).is_none());
     }
 
     #[test]

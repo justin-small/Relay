@@ -49,7 +49,7 @@ pub const MANIFEST: Manifest = Manifest {
     settings_key: "ndi",
     guide: "/docs/ndi",
     uses: &["blackmagic", "obs", "tally_arbiter"],
-    route_prefixes: &["/api/admin/ndi", "/ndi"],
+    route_prefixes: &["/api/admin/ndi", "/ndi", "/panel-video"],
     renamed_from: "",
     section: "Show",
 };
@@ -127,7 +127,7 @@ impl Module for Ndi {
     }
 
     fn admin_scripts(&self) -> &'static [&'static str] {
-        &["ndi.js", "ndi-router.js", "ndi-analysis.js", "ndi-tests.js", "ndi-watch.js", "ndi-bridge.js"]
+        &["ndi.js", "ndi-router.js", "ndi-analysis.js", "ndi-tests.js", "ndi-watch.js", "ndi-panels.js", "ndi-bridge.js"]
     }
 
     fn panel_prefixes(&self) -> &'static [&'static str] {
@@ -164,6 +164,8 @@ impl Module for Ndi {
             let sources = Arc::downgrade(&service);
             let known: pool::Known = Arc::new(move |name| sources.upgrade()?.source(name));
             host.provide(MANIFEST.id, relay_core::caps::PTZ_NDI, Arc::new(ptz::capability(known)));
+            let shown = Arc::downgrade(&service);
+            host.provide(MANIFEST.id, relay_core::caps::PANEL_VIDEO, Arc::new(relay_core::caps::PanelVideo(Box::new(move || shown.upgrade().map_or_default(|s| s.panel_videos())))));
             let gear = Arc::downgrade(&service);
             host.provide(MANIFEST.id, hooks::GEAR_NDI, Arc::new(relay_core::caps::GearFeed(Box::new(move || {
                 let s = gear.upgrade()?;

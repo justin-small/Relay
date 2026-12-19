@@ -58,7 +58,7 @@ if(_relay_target STREQUAL "esp32p4")
     # the chip (`esp_wifi_remote` over `esp_hosted`). The start-up table is a C file (it says why).
     set(_relay_board_srcs "board_dsi_jd9365.cpp" "boards/jc8012p4a1c_init.c")
     list(APPEND _relay_requires esp_driver_ledc esp_lcd_jd9365 esp_wifi_remote esp_hosted
-         esp_lcd_touch_gsl3680 esp_driver_jpeg esp_driver_i2s esp_codec_dev)
+         esp_lcd_touch_gsl3680 esp_driver_jpeg esp_driver_ppa esp_driver_i2s esp_codec_dev)
 elseif(CONFIG_RELAY_QEMU)
     set(_relay_board_srcs "")
 else()
@@ -82,9 +82,15 @@ endif()
 # `setup_format.h`, `setup_page.h`, `caption_format.h`, `feed_format.h`, `service_format.h`, `pp_format.h`, `discovery_format.h`, `panel_link_format.h`, `lock_format.h`) hold no ESP-IDF calls, so the same files serve both builds.
 idf_component_register(
     SRCS "main.cpp" "display.cpp" ${_relay_board_srcs} "board_i2c.cpp" "button.cpp" "net.cpp" "settings.cpp" "diag.cpp"
-         "provision.cpp" "screen.cpp" "boot_view.cpp" "boot_logo.c" "touch.cpp" "captions.cpp" "caption_view.cpp" "service_view.cpp" "service_control.cpp" "alert_view.cpp" "alert_client.cpp" "lyrics_view.cpp" "timers_view.cpp" "status_view.cpp" "clock_view.cpp" "surface_view.cpp" "surface_client.cpp" "tally_view.cpp" "paging_view.cpp" "paging_client.cpp" "signage_view.cpp" "stage_view.cpp" "sound_view.cpp""desk_view.cpp" "talk_view.cpp" "talk_mic.cpp" "feeds.cpp" "discovery.cpp" "panel_link.cpp" "panel_lock.cpp" "firmware_update.cpp"
+         "provision.cpp" "screen.cpp" "boot_view.cpp" "boot_logo.c" "touch.cpp" "captions.cpp" "caption_view.cpp" "service_view.cpp" "service_control.cpp" "alert_view.cpp" "alert_client.cpp" "lyrics_view.cpp" "timers_view.cpp" "status_view.cpp" "clock_view.cpp" "surface_view.cpp" "surface_client.cpp" "tally_view.cpp" "paging_view.cpp" "paging_client.cpp" "signage_view.cpp" "video_view.cpp" "stage_view.cpp" "sound_view.cpp""desk_view.cpp" "talk_view.cpp" "talk_mic.cpp" "feeds.cpp" "discovery.cpp" "panel_link.cpp" "panel_lock.cpp" "firmware_update.cpp"
          "fonts/relay_caption_27.c" "fonts/relay_caption_27_more.c" "fonts/relay_caption_23.c" "fonts/relay_caption_23_more.c" "fonts/relay_digits_140.c" "fonts/relay_digits_80.c"
          ${_relay_qemu_srcs}
     INCLUDE_DIRS "."
     REQUIRES ${_relay_requires}
 )
+
+# The 10.1" panel builds for speed, and at -O2 GCC sees further into `snprintf`'s bounded, truncating writes, which
+# are deliberate here.
+if(_relay_target STREQUAL "esp32p4")
+    target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-format-truncation)
+endif()

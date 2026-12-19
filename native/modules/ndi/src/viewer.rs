@@ -6,7 +6,7 @@
 //! last viewer leaves. `view_max` feeds can be open at once; a viewer beyond that is told to try later.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,23 @@ pub struct Feed {
     last: Mutex<Option<Instant>>,
     failed: AtomicBool,
     lease: Mutex<Option<Lease>>,
+    /// A panel's feed: the panel's rotation, and the quality that keeps its frames small enough for Wi-Fi.
+    glass: Option<(u16, AtomicU8)>,
+}
+
+/// A panel's link carries about 9 Mbit/s, which at 30 frames a second is this many bytes a frame.
+const PANEL_FRAME_BYTES: usize = 36 * 1024;
+const PANEL_QUALITY: (u8, u8) = (20, 75);
+
+/// The quality for the next frame, after one of `size` bytes at `quality`.
+fn next_quality(quality: u8, size: usize) -> u8 {
+    if size > PANEL_FRAME_BYTES {
+        quality.saturating_sub(5).max(PANEL_QUALITY.0)
+    } else if size < PANEL_FRAME_BYTES * 3 / 4 {
+        quality.saturating_add(2).min(PANEL_QUALITY.1)
+    } else {
+        quality
+    }
 }
 
 impl Feed {
@@ -76,7 +93,24 @@ impl Feed {
     }
 
     pub(crate) fn new(source: &str) -> Arc<Feed> {
-        Arc::new(Feed { source: source.to_owned(), viewers: AtomicI64::new(1), tx: watch::channel((0, Bytes::new())).0, last: Mutex::new(None), failed: AtomicBool::new(false), lease: Mutex::new(None) })
+        Feed::with_glass(source, None)
+    }
+
+    fn with_glass(source: &str, turn: Option<u16>) -> Arc<Feed> {
+        Arc::new(Feed {
+            source: source.to_owned(),
+            viewers: AtomicI64::new(1),
+            tx: watch::channel((0, Bytes::new())).0,
+            last: Mutex::new(None),
+            failed: AtomicBool::new(false),
+            lease: Mutex::new(None),
+            glass: turn.map(|t| (t, AtomicU8::new(50))),
+        })
+    }
+
+    /// What `Viewers` keeps this feed under: one source turned two ways is two feeds.
+    fn key(source: &str, turn: Option<u16>) -> String {
+        turn.map_or_else(|| source.to_owned(), |t| format!("{source}\u{1}{t}"))
     }
 
     /// Whether a picture arriving now would be encoded: a browser is waiting and `view_fps` allows another.
@@ -95,7 +129,15 @@ impl Feed {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(Instant::now());
         }
-        match relay_ndi::picture::jpeg(&v.data, v.width as usize, v.height as usize, v.fourcc, limits.width as usize, limits.quality) {
+        let (width, height) = (v.width as usize, v.height as usize);
+        let encoded = match &self.glass {
+            Some((turn, quality)) => {
+                let now = quality.load(Ordering::Relaxed);
+                relay_ndi::picture::glass_jpeg(&v.data, width, height, v.fourcc, *turn, now).inspect(|j| quality.store(next_quality(now, j.len()), Ordering::Relaxed))
+            }
+            None => relay_ndi::picture::jpeg(&v.data, width, height, v.fourcc, limits.width as usize, limits.quality),
+        };
+        match encoded {
             Some(jpeg) => self.publish(jpeg),
             None => self.failed.store(true, Ordering::SeqCst),
         }
@@ -181,8 +223,18 @@ impl Viewers {
 
     /// Start (or join) the feed for `source`. `None` when it cannot be received, or `view_max` other sources are already being watched.
     pub fn open(&self, source: &str) -> Option<Arc<Feed>> {
+        self.open_as(source, None)
+    }
+
+    /// As `open`, for a panel whose rotation is `turn`: pictures of its whole glass.
+    pub fn open_glass(&self, source: &str, turn: u16) -> Option<Arc<Feed>> {
+        self.open_as(source, Some(turn))
+    }
+
+    fn open_as(&self, source: &str, turn: Option<u16>) -> Option<Arc<Feed>> {
+        let key = Feed::key(source, turn);
         let mut feeds = self.feeds.lock().ok()?;
-        if let Some(f) = feeds.get(source) {
+        if let Some(f) = feeds.get(&key) {
             f.add_viewer();
             return Some(Arc::clone(f));
         }
@@ -190,7 +242,7 @@ impl Viewers {
         if feeds.len() >= limits.max {
             return None;
         }
-        let feed = Feed::new(source);
+        let feed = Feed::with_glass(source, turn);
         let (f2, settings) = (Arc::clone(&feed), Arc::clone(&self.settings));
         let (f3, s3) = (Arc::clone(&feed), Arc::clone(&settings));
         let picture = Picture { due: Arc::new(move || f3.due(s3())), on: Arc::new(move |v| f2.on_frame(v, settings())) };
@@ -198,7 +250,7 @@ impl Viewers {
         if !feed.hold(lease) {
             return None;
         }
-        feeds.insert(source.to_owned(), Arc::clone(&feed));
+        feeds.insert(key, Arc::clone(&feed));
         Some(feed)
     }
 
@@ -209,8 +261,9 @@ impl Viewers {
             if feed.remove_viewer() > 0 {
                 return;
             }
-            if feeds.get(&feed.source).is_some_and(|f| Arc::ptr_eq(f, feed)) {
-                feeds.remove(&feed.source);
+            let key = Feed::key(&feed.source, feed.glass.as_ref().map(|g| g.0));
+            if feeds.get(&key).is_some_and(|f| Arc::ptr_eq(f, feed)) {
+                feeds.remove(&key);
             }
             true
         };
@@ -228,5 +281,19 @@ impl Viewers {
         for f in all {
             f.end();
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_quality_tests {
+    use super::*;
+
+    #[test]
+    fn the_quality_follows_the_frame_size_within_its_bounds() {
+        assert_eq!(next_quality(50, PANEL_FRAME_BYTES + 1), 45);
+        assert_eq!(next_quality(50, PANEL_FRAME_BYTES), 50);
+        assert_eq!(next_quality(50, 1000), 52);
+        assert_eq!(next_quality(PANEL_QUALITY.0, usize::MAX), PANEL_QUALITY.0);
+        assert_eq!(next_quality(PANEL_QUALITY.1, 0), PANEL_QUALITY.1);
     }
 }

@@ -104,8 +104,10 @@ constexpr uint8_t kFeedTally = 10;
 constexpr uint8_t kFeedPaging = 11;
 // A signage screen's pictures (#211), on the 10.1" panel: `feed_lang` is the screen's number.
 constexpr uint8_t kFeedSignage = 12;
+// Live video on the whole glass, on the 10.1" panel: `feed_lang` is Relay's number for the source.
+constexpr uint8_t kFeedVideo = 18;
 // The highest feed this firmware knows; a stored one above it is no feed.
-constexpr uint8_t kFeedLast = 17;
+constexpr uint8_t kFeedLast = 18;
 // The stage timer and the message to the stage (#930), on the 10.1" panel.
 constexpr uint8_t kFeedStage = 13;
 // A sound desk's channel wall (#569), on the 10.1" panel: `feed_lang` is "<desk ref>:<page>".
