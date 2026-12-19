@@ -40,6 +40,7 @@ constexpr int kPad = kCaptionPadX;
 // Shared with the task.
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 std::atomic<bool> s_held{false};
+std::atomic<uint32_t> s_press{0};   // counts holds, so a quick second one is not mistaken for the first
 char s_lane[kTalkLaneBytes] = {};
 talk_result s_result = talk_result::idle;
 uint32_t s_result_at = 0;
@@ -50,6 +51,21 @@ char s_id[33] = {};
 char s_request[640];
 char s_reply[2048];
 uint8_t *s_chunk = nullptr;
+
+// The recording: the capture task fills it while the press task sends it, so a slow network delays words, never loses
+// them.
+constexpr size_t kRecordBytes = kTalkChunkBytes * kTalkMaxChunks;
+constexpr size_t kBlockBytes = kTalkChunkBytes / 5;    // 20 ms, one read of the microphone
+constexpr size_t kSendMax = 2 * kTalkChunkBytes;       // the most Relay takes in one request (`CHUNK_MAX`)
+uint8_t *s_record = nullptr;
+std::atomic<size_t> s_recorded{0};
+std::atomic<bool> s_capturing{false};
+std::atomic<bool> s_stop{false};       // the press is over, whatever the finger does
+std::atomic<bool> s_mic_bad{false};
+std::atomic<uint32_t> s_capture_press{0};
+std::atomic<bool> s_full{false};       // the recording stopped at 30 s with the button still held
+std::atomic<bool> s_busy{false};       // a press is still being sent
+TaskHandle_t s_capture = nullptr;
 
 uint32_t now_ms()
 {
@@ -62,6 +78,34 @@ void set_result(talk_result r)
     s_result = r;
     s_result_at = now_ms();
     taskEXIT_CRITICAL(&s_mux);
+}
+
+void capture(void *)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (!s_capturing.load()) {
+            continue;
+        }
+        const uint32_t mine = s_capture_press.load();
+        size_t n = 0;
+        // At least one chunk, so a quick tap still says something.
+        while (!s_stop.load() && n < kRecordBytes &&
+               (n < kTalkChunkBytes || (s_held.load() && s_press.load() == mine))) {
+            if (!talk_mic_read(s_record + n, kBlockBytes)) {
+                s_mic_bad.store(true);
+                break;
+            }
+            n += kBlockBytes;
+            s_recorded.store(n);
+        }
+        // Said now, not when the last of it arrives: a slow network is still sending long after this.
+        if (n >= kRecordBytes && s_held.load() && s_press.load() == mine) {
+            s_full.store(true);
+            set_result(talk_result::too_long);
+        }
+        s_capturing.store(false);
+    }
 }
 
 // One chunk and its answer on the press's connection. `lost` when there is none within two seconds.
@@ -88,8 +132,9 @@ talk_result send_chunk(int fd, size_t head, size_t len)
 }
 
 // From the first chunk until the button is let go, or something says stop.
-talk_result press(const char *lane)
+talk_result press(const char *lane, uint32_t mine)
 {
+    const auto held = [mine] { return s_held.load() && s_press.load() == mine; };
     const panel_service svc = panel_link_service();
     if (svc.talk_key[0] == '\0') {
         return talk_result::not_allowed;
@@ -108,32 +153,60 @@ talk_result press(const char *lane)
     if (!talk_mic_open()) {
         return talk_result::no_mic;
     }
+    // Recording starts before the connection, so the first words are not lost to it.
+    s_recorded.store(0);
+    s_stop.store(false);
+    s_mic_bad.store(false);
+    s_full.store(false);
+    s_capture_press.store(mine);
+    s_capturing.store(true);
+    xTaskNotifyGive(s_capture);
     const int fd = captions_connect(host, port);
     talk_result r = fd < 0 ? talk_result::lost : talk_result::talking;
     int seq = 0;
+    int peak = 0;   // the loudest sample heard, of 32767: says whether the microphone hears anything
+    size_t sent = 0;
     if (r == talk_result::talking) {
         ESP_LOGI(TAG, "talk: started into %s", lane);
     }
     while (r == talk_result::talking) {
-        if (!talk_mic_read(s_chunk, kTalkChunkBytes)) {
+        const bool done = !s_capturing.load();   // read before the length, so a done recording's length is its last
+        const size_t avail = s_recorded.load() - sent;
+        // While recording, a block is held back so there is always something left to carry the end.
+        if (!done && avail < kTalkChunkBytes + kBlockBytes) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        if (avail == 0) {   // only a microphone that gave nothing
             r = talk_result::no_mic;
             break;
         }
-        const bool end = !s_held.load() || seq + 1 >= kTalkMaxChunks;
-        const size_t head = talk_request(s_request, sizeof s_request, host, port, s_id, svc.talk_key, id, seq, lane,
-                                         kTalkChunkBytes, end);
-        r = head == 0 ? talk_result::lost : send_chunk(fd, head, kTalkChunkBytes);
+        size_t len = done ? avail : avail - kBlockBytes;
+        len = len > kSendMax ? kSendMax : len;
+        const bool end = done && len == avail;
+        memcpy(s_chunk, s_record + sent, len);
+        peak = talk_peak(s_chunk, len, peak);
+        const size_t head =
+            talk_request(s_request, sizeof s_request, host, port, s_id, svc.talk_key, id, seq, lane, len, end);
+        r = head == 0 ? talk_result::lost : send_chunk(fd, head, len);
         ++seq;
+        sent += len;
         if (r == talk_result::talking && end) {
-            r = s_held.load() ? talk_result::too_long : talk_result::sent;
+            r = s_mic_bad.load() ? talk_result::no_mic
+                : s_full.load()  ? talk_result::too_long
+                                 : talk_result::sent;
         }
+    }
+    s_stop.store(true);
+    while (s_capturing.load()) {
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
     talk_mic_close();
     if (fd >= 0) {
         shutdown(fd, SHUT_RDWR);
         close(fd);
     }
-    ESP_LOGI(TAG, "talk: %d chunks, %s", seq, talk_words(r));
+    ESP_LOGI(TAG, "talk: %d chunks, %s, peak %d", seq, talk_words(r), peak);
     return r;
 }
 
@@ -144,12 +217,19 @@ void task(void *)
         if (!s_held.load()) {
             continue;
         }
+        const uint32_t mine = s_press.load();
         char lane[kTalkLaneBytes];
         taskENTER_CRITICAL(&s_mux);
         memcpy(lane, s_lane, sizeof lane);
         taskEXIT_CRITICAL(&s_mux);
         set_result(talk_result::talking);
-        set_result(press(lane));
+        s_busy.store(true);
+        const talk_result r = press(lane, mine);
+        s_busy.store(false);
+        // A newer hold has the screen now; its own result follows.
+        if (s_press.load() == mine) {
+            set_result(r);
+        }
     }
 }
 
@@ -176,7 +256,8 @@ void on_touch(lv_event_t *e)
         }
         return;
     }
-    if (s_task == nullptr || s_held.load()) {
+    // Not while the last hold is still sending: the button would turn red with nothing recording.
+    if (s_task == nullptr || s_held.load() || s_busy.load()) {
         return;
     }
     if (panel_link_service().talk_key[0] == '\0') {
@@ -187,6 +268,8 @@ void on_touch(lv_event_t *e)
     memcpy(s_lane, p.lane, sizeof s_lane);
     taskEXIT_CRITICAL(&s_mux);
     p.since = now_ms();
+    set_result(talk_result::talking);   // not what the last hold ended with
+    s_press.fetch_add(1);
     s_held.store(true);
     xTaskNotifyGive(s_task);
 }
@@ -202,8 +285,11 @@ esp_err_t talk_client_start(const relay_settings_t &settings)
         return ESP_ERR_INVALID_STATE;
     }
     snprintf(s_id, sizeof s_id, "%s", settings.panel_id);
-    s_chunk = static_cast<uint8_t *>(heap_caps_malloc(kTalkChunkBytes, MALLOC_CAP_SPIRAM));
-    if (s_chunk == nullptr ||
+    s_chunk = static_cast<uint8_t *>(heap_caps_malloc(kSendMax, MALLOC_CAP_SPIRAM));
+    s_record = static_cast<uint8_t *>(heap_caps_malloc(kRecordBytes, MALLOC_CAP_SPIRAM));
+    if (s_chunk == nullptr || s_record == nullptr ||
+        xTaskCreatePinnedToCoreWithCaps(capture, "talk_mic", 4096, nullptr, 5, &s_capture, 0, MALLOC_CAP_SPIRAM) !=
+            pdPASS ||
         xTaskCreatePinnedToCoreWithCaps(task, "talk", 8192, nullptr, 4, &s_task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -249,10 +335,10 @@ void talk_view_build(int pane, lv_obj_t *box, const char *lane, int w, int h)
     lv_label_set_text(p.note, "");
 
     p.built = true;
-    talk_view_tick(pane, lv_tick_get());
+    talk_view_tick(pane, true);
 }
 
-void talk_view_tick(int pane, uint32_t)
+void talk_view_tick(int pane, bool offered)
 {
     if (pane < 0 || pane >= kFeedPanes || !s_p[pane].built) {
         return;
@@ -263,7 +349,21 @@ void talk_view_tick(int pane, uint32_t)
     const uint32_t at = s_result_at;
     taskEXIT_CRITICAL(&s_mux);
     const bool allowed = panel_link_service().talk_key[0] != '\0';
-    const bool talking = p.since != 0 && result != talk_result::too_long && result != talk_result::lost;
+    // With Talkback off, or the lane gone, there is no button. A panel that may not talk keeps it, to say so.
+    const bool gone = allowed && !offered;
+    if (gone != lv_obj_has_flag(p.button, LV_OBJ_FLAG_HIDDEN)) {
+        if (gone) {
+            lv_obj_add_flag(p.button, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(p.button, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (gone && p.since != 0) {
+        p.since = 0;
+        s_held.store(false);
+    }
+    // Red only while Relay is taking it: a refused or lost hold must not look heard.
+    const bool talking = p.since != 0 && result == talk_result::talking;
     const uint32_t colour = talking ? kTalkingHex : kReadyHex;
     if (colour != p.colour) {
         p.colour = colour;
@@ -280,7 +380,13 @@ void talk_view_tick(int pane, uint32_t)
     }
     ppv::set_text(p.words, words);
     const bool recent = result != talk_result::idle && result != talk_result::talking && now_ms() - at < kShowResultMs;
-    ppv::set_text(p.note, recent ? talk_words(result) : allowed ? "" : "Turn on talk for this panel in Relay");
+    const char *note = allowed ? "" : "Turn on talk for this panel in Relay";
+    if (gone) {
+        note = talk_words(talk_result::off);
+    } else if (recent) {
+        note = talk_words(result);
+    }
+    ppv::set_text(p.note, note);
 }
 
 void talk_view_teardown()
@@ -295,7 +401,11 @@ void talk_view_report()
 {
     for (int i = 0; i < kFeedPanes; ++i) {
         if (s_p[i].built) {
-            ESP_LOGI(TAG, "view: report: pane %d talk into %s", i + 1, s_p[i].lane);
+            const char *state = s_p[i].colour == kTalkingHex ? "talking" : "ready";
+            if (lv_obj_has_flag(s_p[i].button, LV_OBJ_FLAG_HIDDEN)) {
+                state = "no button";
+            }
+            ESP_LOGI(TAG, "view: report: pane %d talk into %s, %s", i + 1, s_p[i].lane, state);
         }
     }
 }

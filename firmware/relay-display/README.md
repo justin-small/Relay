@@ -593,12 +593,15 @@ it. Each pane has its own caption slot and stream. The CrowPanel stays at two.
 
 ## Push to talk (#827)
 
-`kFeedTalk` is a pane with one hold button (`talk_view.cpp`); it opens no stream. While held, the panel posts 100 ms
-of 24 kHz mono PCM at a time to `POST /talkback/_panel/talk` on one connection, with the `talk_key` from its `service`
+`kFeedTalk` is a pane with one hold button (`talk_view.cpp`); it opens no stream. While held, the panel records 24 kHz
+mono PCM and posts it, 100 to 200 ms at a time, to `POST /talkback/_panel/talk` on one connection (recording carries on
+while a reply is awaited, so a slow network delays words and loses none), with the `talk_key` from its `service`
 object; the rules and words are in `talk_format.h`. On the JC8012P4A1C the microphone is the ES8311's input through
 `esp_codec_dev` (`talk_mic.cpp`, I2S pins in `boards/jc8012p4a1c.h`; the speaker amplifier stays off). The emulator
-has no codec and sends silence. **Not yet tried on a board:** the pins come from public board-support code, and the
-gain (30 dB) is a first guess.
+has no codec and sends silence. The pane is red only while Relay is taking the hold; with Talkback off, or the lane
+gone, the button is not drawn. The console logs each hold as `talk: N chunks, <result>, peak P` (P of 32767, so a
+dead microphone reads near 0). Speech was tried on a board: at 24 dB gain normal speech peaked near 3500, so the gain
+is 30 dB. The codec opens with a full-scale click, so the first 100 ms of a hold are thrown away.
 
 ## Tests
 

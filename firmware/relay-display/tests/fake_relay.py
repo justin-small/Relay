@@ -109,6 +109,8 @@ class FakeRelay:
         self.talk_lanes: list[dict] = []
         self.talk: list[tuple[dict, bytes]] = []
         self.talk_ended = threading.Event()
+        self.talk_delay = 0.0
+        self.talk_refusal: str | None = None   # a 409 code to answer an allowed chunk with
         # The sound desks (#569): what Audio Mixers offers the menu (native/modules/audio_mixers/src/panel.rs).
         self.desks: list[dict] = []
         # The operator's buttons (#223): offered where a test sets some, and every press as (button id, body).
@@ -344,6 +346,12 @@ class FakeRelay:
             frame = _frame({"type": "service_mode", **self.service_mode})
             for _, q in self.panel_streams:
                 q.put(frame)
+
+    def wait_talk_chunks(self, count: int, *, timeout: float = 60.0) -> None:
+        deadline = time.monotonic() + timeout
+        while len(self.talk) < count:
+            assert time.monotonic() < deadline, f"waited {timeout}s for {count} chunks; got {len(self.talk)}"
+            time.sleep(0.02)
 
     def wait_talk_end(self, *, timeout: float = 60.0) -> list[tuple[dict, bytes]]:
         assert self.talk_ended.wait(timeout), f"waited {timeout}s for the last chunk; got {len(self.talk)}"
@@ -728,7 +736,11 @@ class FakeRelay:
             with self._lock:
                 self.talk.append((head, body))
             raw = json.dumps({"ok": True, "left_s": 30} if allowed else {"ok": False, "code": "not_allowed"}).encode()
-            handler.send_response(200 if allowed else 403)  # kept open, as Relay keeps it
+            status = 200 if allowed else 403
+            time.sleep(self.talk_delay)
+            if allowed and self.talk_refusal:
+                status, raw = 409, json.dumps({"ok": False, "code": self.talk_refusal}).encode()
+            handler.send_response(status)  # kept open, as Relay keeps it
             handler.send_header("Content-Type", "application/json")
             handler.send_header("Content-Length", str(len(raw)))
             handler.end_headers()
