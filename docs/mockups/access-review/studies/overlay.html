@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="interface.css">
+<link rel="stylesheet" href="broadcast.css"><body><div class="wrap">
+<div class="page" id="page-overlay" data-page="overlay">
+    <h2 class="title">Broadcast overlay</h2>
+    <p class="sub">Captions for your livestream as a browser source. Pick a layout, adjust it against the preview, then copy the link into OBS, vMix, ProPresenter or your switcher.</p>
+    
+    <div class="ovtabs" role="tablist">
+      <button type="button" role="tab" class="on" aria-selected="true" data-ovtab="build">Build</button>
+      <button type="button" role="tab" aria-selected="false" data-ovtab="guides">Setup guides</button>
+    </div>
+
+    <div id="ovBuild" class="ovb">
+      <div class="ovb-controls">
+        <div class="ovedit" id="ovEditing" hidden>Editing <strong id="ovEditingName"></strong>. Changes reach the browser source the next time it loads. <button type="button" id="ovEditDone">Start a new overlay</button></div>
+
+        <fieldset><legend>Layout</legend>
+          <div class="ovpresets" id="ovPresets"></div>
+        </fieldset>
+
+        <fieldset><legend>Captions</legend>
+          <div class="field"><span class="lbl">Show</span>
+            <div class="seg" data-k="stream"><button type="button" data-v="translation">Translation</button><button type="button" data-v="transcription">Original</button><button type="button" data-v="both">Two, stacked</button></div></div>
+          <div class="row">
+            <div class="field" id="ovLangF"><label for="ovLang" id="ovLangLbl">Language</label><select id="ovLang" data-k="lang"></select></div>
+            <div class="field" id="ovLang2F"><label for="ovLang2">Second language</label><select id="ovLang2" data-k="lang2"></select></div>
+          </div>
+          <div class="field"><label for="ovLines">Lines on screen</label><div class="rng"><input id="ovLines" type="range" min="1" max="8" data-k="lines"><output></output></div></div>
+          <label class="chk"><input type="checkbox" data-k="finals"><span>Finished lines only<small>Waits for each sentence to settle, so words never change on air. About a second later than live.</small></span></label>
+          <div class="field"><span class="lbl">Style</span>
+            <div class="seg" data-k="mode"><button type="button" data-v="rollup">Roll-up</button><button type="button" data-v="popon">Pop-on</button></div>
+            <p class="note" id="ovModeHint"></p></div>
+          <div class="field"><label for="ovHold">Hide after silence</label><div class="rng"><input id="ovHold" type="range" min="0" max="30000" step="1000" data-k="hold"><output></output></div></div>
+          <label class="chk" id="ovLabelsF"><input type="checkbox" data-k="labels"><span>Language names over each feed</span></label>
+        </fieldset>
+
+        <fieldset><legend>Position &amp; size</legend>
+          <div class="field"><span class="lbl">Position</span><div class="seg" data-k="pos"><button type="button" data-v="top">Top</button><button type="button" data-v="middle">Middle</button><button type="button" data-v="bottom">Bottom</button></div></div>
+          <div class="field"><span class="lbl">Alignment</span><div class="seg" data-k="align"><button type="button" data-v="left">Left</button><button type="button" data-v="center">Centre</button><button type="button" data-v="right">Right</button></div></div>
+          <div class="field"><label for="ovFont">Text size</label><div class="rng"><input id="ovFont" type="range" min="20" max="160" data-k="font"><output></output></div></div>
+          <div class="field"><label for="ovMaxw">Max width</label><div class="rng"><input id="ovMaxw" type="range" min="20" max="100" data-k="maxw"><output></output></div></div>
+          <div class="field"><label for="ovSafe">Title-safe margin</label><div class="rng"><input id="ovSafe" type="range" min="0" max="15" step="0.5" data-k="safe"><output></output></div></div>
+          <div class="field"><label for="ovRes">Canvas</label><select id="ovRes" data-k="res">
+            <option value="1920x1080">1920 × 1080 (1080p)</option><option value="1280x720">1280 × 720 (720p)</option>
+            <option value="3840x2160">3840 × 2160 (4K)</option><option value="1080x1920">1080 × 1920 (vertical)</option></select>
+            <p class="note">Match your OBS or vMix canvas. The overlay scales if the source is another size.</p></div>
+        </fieldset>
+
+        <fieldset><legend>Look</legend>
+          <div class="field"><label for="ovFamily">Font</label><select id="ovFamily" data-k="family">
+            <option value="sans">Sans (default)</option><option value="serif">Serif (Source Serif)</option>
+            <option value="rounded">Rounded</option><option value="hyper">Atkinson Hyperlegible (easiest to read)</option>
+            <option value="mono">Monospace (caption-box look)</option></select></div>
+          <div class="field"><span class="lbl">Text edge</span><div class="seg" data-k="edge"><button type="button" data-v="plate">Plate</button><button type="button" data-v="outline">Outline</button><button type="button" data-v="shadow">Shadow</button><button type="button" data-v="none">None</button></div></div>
+          <div class="row ovcolours">
+            <div class="field"><label for="ovColor">Text colour</label><input id="ovColor" type="color" data-k="color"></div>
+            <div class="field" id="ovPlatecF"><label for="ovPlatec">Plate colour</label><input id="ovPlatec" type="color" data-k="platec"></div>
+            <div class="field ovwide" id="ovPlateF"><label for="ovPlate">Plate opacity</label><div class="rng"><input id="ovPlate" type="range" min="0" max="1" step="0.05" data-k="plate"><output></output></div></div>
+          </div>
+        </fieldset>
+
+        <fieldset><legend>Output</legend>
+          <div class="field"><span class="lbl">Background</span>
+            <div class="seg" data-k="out"><button type="button" data-v="transparent">Transparent</button><button type="button" data-v="green">Chroma green</button><button type="button" data-v="matte">Key matte</button><button type="button" data-v="black">Black</button></div>
+            <p class="note" id="ovBgHint"></p></div>
+        </fieldset>
+      </div>
+
+      <div class="ovb-preview">
+        <div class="ovstagebar">
+          <span class="lbl">Preview</span>
+          <div class="seg seg-auto" id="ovBackdrop"><button type="button" data-v="program" class="on">Over video</button><button type="button" data-v="checker">Transparency</button><button type="button" data-v="black">Black</button></div>
+          <label class="chk chk-inline"><input type="checkbox" id="ovGuideLines" checked> Title-safe guide</label>
+        </div>
+        <div class="ovstage bk-program" id="ovStage">
+          <relay-preview id="ovFrame"><iframe title="Overlay preview" tabindex="-1"></iframe></relay-preview>
+          <div class="ovsafe" id="ovSafe-guide" aria-hidden="true"></div>
+        </div>
+        <label class="chk chk-inline" style="margin-top:8px"><input type="checkbox" id="ovSample" checked> Sample captions <span class="muted">(off simulates an idle feed)</span></label>
+
+        <div class="ovlink">
+          <span class="lbl">Browser source link</span>
+          <div class="ovurl mono" id="ovUrl"></div>
+          <div class="ovacts">
+            <button type="button" class="primary" id="ovCopy">Copy link</button>
+            <a class="btnlink" id="ovOpen" target="_blank" rel="noopener">Open</a>
+          </div>
+          <form class="ovsave" id="ovSaveForm" autocomplete="off">
+            <label for="ovName">Save as a named overlay: a short link that keeps working when you change it here</label>
+            <div class="ovsaverow">
+              <input id="ovName" type="text" maxlength="60" placeholder="Stream – Spanish">
+              <button type="submit" id="ovSave">Save</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="ovsaved">
+          <h3>Saved overlays</h3>
+          <table><thead><tr><th>Name</th><th>Link</th><th></th></tr></thead>
+            <tbody id="ovList"><tr><td colspan="3" class="muted">None saved yet.</td></tr></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <div id="ovGuides" class="ovguides" hidden>
+      <p class="sub">Copy the link from the Build tab first. Use the canvas size your switcher runs at; the overlay is transparent everywhere except the captions.</p>
+      <div class="ovrecipes">
+        <div><h3>OBS Studio</h3><p class="note">Browser source · your canvas size · transparent</p><ol>
+          <li>Sources → + → <strong>Browser</strong>. Name it “Relay captions”.</li>
+          <li>Paste the link into URL. Set width and height to your canvas (Settings → Video → Base resolution).</li>
+          <li>Untick <em>Shutdown source when not visible</em> so captions do not restart when you change scenes.</li>
+          <li>Drag it above your camera sources in every scene that needs captions, or put it in a nested scene shared by all of them.</li></ol></div>
+        <div><h3>vMix</h3><p class="note">Web Browser input · 1920 × 1080 · transparent</p><ol>
+          <li>Add Input → <strong>Web Browser</strong>, paste the link, and set the size to your output resolution.</li>
+          <li>Put it on an Overlay channel (1–4) and press it on.</li>
+          <li>To caption the stream only, take it on the stream output’s overlay channel and leave the projector output clean.</li></ol></div>
+        <div><h3>ProPresenter</h3><p class="note">Web Page object on a Prop · stream Look only</p><ol>
+          <li>Create a Prop with a <strong>Web Page</strong> object filling the slide; paste the link.</li>
+          <li>In <strong>Looks</strong>, turn Props on for the stream screen and off for the room screens.</li>
+          <li>Trigger the Prop at the start of the service; it stays up while slides change.</li></ol></div>
+        <div><h3>Blackmagic ATEM</h3><p class="note">Upstream key · switcher format</p><ol>
+          <li><strong>Chroma green</strong>: open the link full-screen on a computer whose HDMI feeds one ATEM input, then use a Chroma key on that input.</li>
+          <li><strong>Key matte</strong>: save two overlays, one with <em>Key matte</em> and one with <em>Black</em>; feed each to its own input and set a Luma key with the black one as fill and the matte as key.</li>
+          <li>Turn the key on for program. Keep the computer’s screen saver and notifications off.</li></ol></div>
+      </div>
+    </div>
+  </div>
+
+
+  </div><output id="alert" hidden></output><output id="feedback" hidden></output>
+<script src="simulation.js"></script><script src="../../../../app/static/relay-ui.js"></script>
+<template id="viewerGuide">
+  <p class="sub">Start with a layout, then check how the captions read on the screens your audience uses.</p>
+  <div class="ovrecipes">
+    <div><h3>Choose a layout</h3><ol>
+      <li>Use Bottom or Top to leave most of the screen clear. Choose Large text for a room display.</li>
+      <li>In Captions, choose the original speech, a translation or two languages together.</li>
+      <li>For two languages, check the order and turn on language names if needed.</li>
+    </ol></div>
+    <div><h3>Check readability</h3><ol>
+      <li>Under Position &amp; size, choose the screen size and adjust the text and margins.</li>
+      <li>Use the margin guide to check that words stay clear of the edges.</li>
+      <li>Under Text style, try a shaded box or outline to make captions easier to read.</li>
+    </ol></div>
+    <div><h3>Adjust timing</h3><ol>
+      <li>Choose scrolling captions for ongoing speech or complete sentences for steadier text.</li>
+      <li>Set how long captions stay visible after a pause.</li>
+      <li>Open Viewer &amp; timing to change line breaks, history and the time zone.</li>
+    </ol></div>
+    <div><h3>Save and apply</h3><ol>
+      <li>Open the preview to inspect the design at a larger size.</li>
+      <li>Give the design a name and save it to use again during this rehearsal.</li>
+      <li>Choose Apply to viewers, then open a preview in Viewer links to see the result.</li>
+    </ol></div>
+  </div>
+</template>
+<script src="viewer-copy.js"></script>
+<script src="options.js"></script><script src="broadcast.js"></script>
+<script src="../../../../app/static/overlay-builder.js"></script></body></html>

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="interface.css">
+<link rel="stylesheet" href="show.css"><body><div class="wrap">
+<div class="page" id="page-screens" data-page="screens">
+    
+    <h2 class="title">Screens</h2>
+    <p class="sub">Every TV, tablet and panel, once, with one name and one place. A screen shows a board or a signage playlist, and flashes for alerts.</p>
+    
+    <div class="note err" id="scErr" hidden></div>
+    <div class="note ok" id="scMsg" hidden></div>
+    <div class="ctl"><button type="button" id="scAddPlace">Add place</button></div>
+    <div id="scMain"><p class="muted">Loading&hellip;</p></div>
+    <section class="sc-edit" id="scEdit" hidden></section>
+  </div>
+
+
+  </div><output id="feedback" hidden></output>
+<script src="simulation.js"></script><script src="../../../../app/static/relay-ui.js"></script>
+<script src="show.js"></script></body></html>

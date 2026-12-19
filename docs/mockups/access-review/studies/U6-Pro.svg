@@ -1,0 +1,7 @@
+<svg viewBox="0 0 220 220" xmlns="http://www.w3.org/2000/svg">
+<radialGradient id="shell" cx=".46" cy=".38" r=".61"><stop stop-color="#f2f4f6"/><stop offset=".76" stop-color="#fafafa"/><stop offset=".93" stop-color="#d8dce2"/><stop offset="1" stop-color="#95989c"/></radialGradient>
+<circle cx="110" cy="110" r="105" fill="url(#shell)"/>
+<circle cx="110" cy="110" r="43" fill="#f7f7f7" stroke="#bbe6ff" stroke-width="9"/>
+<circle cx="110" cy="110" r="43" fill="none" stroke="#37a8ff" stroke-width="4"/>
+<path d="M100 99v14a10 10 0 0 0 20 0V99" fill="none" stroke="#bec4c9" stroke-width="5"/>
+</svg>

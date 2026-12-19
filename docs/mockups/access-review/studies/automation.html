@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="interface.css">
+<link rel="stylesheet" href="show.css"><body><div class="wrap">
+<div class="page" id="page-automation" data-page="automation">
+    <h2 class="title">Automation</h2>
+    <p class="sub">When something happens, do several things at once.</p>
+    
+    <div class="note err" id="autoError" role="alert" hidden></div>
+    <section>
+      <h3>Rehearsal mode</h3>
+      <label class="check"><input type="checkbox" id="autoRehearsal"> Only show what rules would do</label>
+      <p class="note" id="autoRehearsalNote"></p>
+    </section>
+    <section>
+      <h3>Rules</h3>
+      <p class="note">Rules run in the order listed.</p>
+      <table>
+        <thead><tr><th>Rule</th><th>On</th><th></th></tr></thead>
+        <tbody id="autoList"><tr><td colspan="3" class="muted">No rules yet.</td></tr></tbody>
+      </table>
+      <div class="ctl"><button type="button" id="autoAdd">Add rule</button></div>
+      <p class="note" id="autoPreview" role="status"></p>
+    </section>
+
+    <form id="autoForm" class="formsec" hidden autocomplete="off">
+      <h3 id="autoFormTitle">New rule</h3>
+      <div class="field"><label for="autoName">Name</label><input id="autoName" type="text" maxlength="200" placeholder="Sermon starts"></div>
+      <h4>When</h4>
+      <div class="row">
+        <div class="field"><label for="autoTrigger">This happens</label><select id="autoTrigger"></select></div>
+        <div class="field"><label for="autoValue">Named (empty for any)</label><input id="autoValue" type="text" maxlength="200" list="autoValues"><datalist id="autoValues"></datalist></div>
+      </div>
+      <h4>Only if</h4>
+      <div class="row">
+        <div class="field"><label for="autoOnly">During</label><select id="autoOnly"><option value="any">Services and rehearsals</option><option value="service">Services only</option><option value="rehearsal">Rehearsals only</option></select></div>
+        <div class="field"><label for="autoFrom">From</label><input id="autoFrom" type="time"></div>
+        <div class="field"><label for="autoTo">To</label><input id="autoTo" type="time"></div>
+      </div>
+      <div class="ctl" id="autoDays"></div>
+      <p class="note">No day ticked means every day.</p>
+      <div class="row">
+        <div class="field"><label for="autoLastKind">And the last of this</label><select id="autoLastKind"></select></div>
+        <div class="field"><label for="autoLastValue">Was named</label><input id="autoLastValue" type="text" maxlength="200"></div>
+      </div>
+      <h4>Then</h4>
+      <div id="autoSteps"></div>
+      <div class="ctl"><button type="button" id="autoAddStep">Add an action</button></div>
+      <div class="field"><label for="autoCooldown">Seconds before it can fire again</label><input id="autoCooldown" type="number" min="1" max="3600" value="5"></div>
+      <label class="check"><input type="checkbox" id="autoLive"> Run for real in rehearsal mode</label>
+      <button class="primary" type="submit">Save rule</button>
+      <button type="button" id="autoCancel">Cancel</button>
+    </form>
+
+    <section>
+      <h3>Recent activity</h3>
+      <table>
+        <thead><tr><th>Time</th><th>Rule</th><th>Result</th></tr></thead>
+        <tbody id="autoLog"><tr><td colspan="3" class="muted">Nothing yet.</td></tr></tbody>
+      </table>
+    </section>
+  </div>
+
+
+  </div><output id="feedback" hidden></output>
+<script src="simulation.js"></script><script src="../../../../app/static/relay-ui.js"></script>
+<script src="show.js"></script></body></html>

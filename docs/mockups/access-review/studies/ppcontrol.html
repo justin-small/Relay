@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="../../../../app/static/../modules/propresenter/static/propresenter.css">
+<link rel="stylesheet" href="../../../../app/static/../modules/propresenter/static/slideview.css">
+<link rel="stylesheet" href="interface.css">
+<body><div class="wrap">
+<div class="page" id="page-ppcontrol" data-page="ppcontrol">
+
+
+
+    <h2 class="title">ProPresenter control <span class="sumstate" id="pcSum"></span></h2>
+    <p class="sub">Run the slides from here. Needs ProPresenter connected under Settings; in view-only mode every button is off. Arrow keys and Page Up / Page Down move the slide while this page is open, and Shift + arrow keys move to the previous or next playlist item.</p>
+    <p class="note" id="ppCtlAccessNote" hidden="">You can view this page but not change it.</p>
+    <div class="note err" id="pcErr" hidden=""></div>
+    <div class="ppcols">
+      <div>
+        <section>
+          <h3>Now</h3>
+          <div id="pcView" data-style-exempt=""></div>
+          <div class="ppnow" id="pcNow"><div class="t muted">Nothing is up.</div></div>
+          <div class="ppbar">
+            <button type="button" class="big" id="pcPrev" title="Left arrow, up arrow or Page Up">← Previous</button>
+            <button type="button" class="big primary ppgrow" id="pcNext" title="Right arrow, down arrow or Page Down">Next →</button>
+            <button type="button" id="pcPrevPres" title="Shift + left arrow or Shift + up arrow">« Previous item</button>
+            <button type="button" id="pcNextPres" title="Shift + right arrow or Shift + down arrow">Next item »</button>
+          </div>
+        </section>
+        <section>
+          <h3>Slide grid <span class="count" id="pcGridName"></span></h3>
+          <div class="ppbar"><button type="button" class="sm" id="pcGridRefresh">Reload slides</button></div>
+          <div class="ppgrid" id="pcGrid"></div>
+          <div class="note" id="pcGridNote"></div>
+        </section>
+      </div>
+      <section class="pptabs">
+        <div class="tabs" role="tablist" aria-label="More controls" id="pcTabs">
+          <button type="button" role="tab" class="on" aria-selected="true" data-tab="pcTabPlaylist">Playlist</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabCues">Looks and macros</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabTimers">Timers</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabMessages">Messages</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabScreens">Screens</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabProps">Props and video</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabCheck">Check</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="pcTabEdit" id="pcEditTab" hidden="">Edit</button>
+        </div>
+        <div class="pptab" id="pcTabPlaylist" role="tabpanel">
+          <div class="ppbar"><select id="pcPlaylist" aria-label="Playlist"></select><button type="button" id="pcPlaylistRefresh">Reload</button><button type="button" id="pcDiag">Check this playlist</button></div>
+          <div class="ppdiag" id="pcDiagOut" hidden=""></div>
+          <div id="pcItems"></div>
+          <div class="note" id="pcPlaylistNote"></div>
+        </div>
+        <div class="pptab" id="pcTabCues" role="tabpanel" hidden="">
+          <h4 class="pph">Looks</h4>
+          <div class="ppbar" id="pcLooks"></div>
+          <h4 class="pph">Macros</h4>
+          <div class="ppbar" id="pcMacros"></div>
+          <div class="note" id="pcMacroNote"></div>
+          <div class="ctl"><button type="button" class="sm" id="pcMacroChoose">Choose what operators see</button></div>
+          <div id="pcMacroPick" hidden="" class="ppmacropick">
+            <label class="check"><input type="checkbox" id="pcMacroAll"> <span>Show every macro<br><span class="muted">Otherwise only the ticked ones appear and can be triggered.</span></span></label>
+            <div class="plist ppmacrolist" id="pcMacroList"></div>
+            <button type="button" class="primary" id="pcMacroSave">Save</button>
+          </div>
+        </div>
+        <div class="pptab" id="pcTabTimers" role="tabpanel" hidden="">
+          <div id="pcTimers"></div>
+          <h4 class="pph">Media position</h4>
+          <div class="ctl">
+            <input id="pcSeconds" type="number" min="0" step="0.1" value="0" class="ppsecs" aria-label="Seconds">
+            <button type="button" id="pcGoTo">Go to time (seconds)</button>
+          </div>
+          <div class="note">Moves the media playing on the presentation layer to that time.</div>
+        </div>
+        <div class="pptab" id="pcTabMessages" role="tabpanel" hidden="">
+          <div id="pcMessages"></div>
+        </div>
+        <div class="pptab" id="pcTabScreens" role="tabpanel" hidden="">
+          <div class="ppscreens" id="pcScreens">
+            <button type="button" id="pcAud" data-screens="audience">Audience screens</button>
+            <button type="button" id="pcStageScr" data-screens="stage">Stage screens</button>
+            <span class="muted" id="pcScreenList"></span>
+          </div>
+          <h4 class="pph">Stage layouts</h4>
+          <div id="pcStage"></div>
+          <div class="ppnow" id="pcAnn"><div class="t muted">No announcement is up.</div></div>
+          <div class="note">Turning screens on or off is a change to ProPresenter, so it is off in view-only mode. Announcements are shown here and cleared from the bar below.</div>
+        </div>
+        <div class="pptab" id="pcTabProps" role="tabpanel" hidden="">
+          <h4 class="pph">Props</h4>
+          <div id="pcProps"></div>
+          <h4 class="pph">Video inputs</h4>
+          <div class="ppbar" id="pcInputs"></div>
+          <div class="note">Clear a video input with the bar below.</div>
+        </div>
+        <div class="pptab" id="pcTabEdit" role="tabpanel" hidden="">
+          <div class="ppbar">
+            <select id="pcEditKind" aria-label="What to edit">
+              <option value="looks">Looks</option>
+              <option value="timers">Timers</option>
+              <option value="messages">Messages</option>
+              <option value="props">Props</option>
+            </select>
+            <button type="button" id="pcEditLoad">Reload</button>
+          </div>
+          <div class="note">Changes are saved in ProPresenter. A new look starts from what is on the screens now. ProPresenter cannot create a prop or a macro from outside; make those in the app.</div>
+          <div id="pcEditList"></div>
+        </div>
+        <div class="pptab" id="pcTabCheck" role="tabpanel" hidden="">
+          <div class="ppbar"><button type="button" class="primary" id="pcCheckRun">Run the check</button></div>
+          <div class="note">Reads ProPresenter only; nothing is triggered or changed.</div>
+          <div id="pcCheckOut"></div>
+          <div class="ctl"><button type="button" class="sm" id="pcExpectChoose">Choose what to expect</button></div>
+          <div id="pcExpect" hidden="" class="ppmacropick">
+            <label for="pcExpectPlaylist">Playlist</label>
+            <select id="pcExpectPlaylist"></select>
+            <div class="plist ppmacrolist" id="pcExpectList"></div>
+            <button type="button" class="primary" id="pcExpectSave">Save</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+<div id="ppDock" role="toolbar" aria-label="ProPresenter clear" hidden="">
+  <span class="dl">Clear</span>
+  <button type="button" class="sm" data-layer="slide">Slide</button>
+  <button type="button" class="sm" data-layer="media">Media</button>
+  <button type="button" class="sm" data-layer="props">Props</button>
+  <button type="button" class="sm" data-layer="messages">Messages</button>
+  <button type="button" class="sm" data-layer="audio">Audio</button>
+  <button type="button" class="sm" data-layer="video_input">Video input</button>
+  <button type="button" class="sm" data-layer="announcements">Announcements</button>
+</div>
+    <p class="note modfoot">ProPresenter module v1.2.0 · <a href="https://github.com/justin-small/relay#propresenter" target="_blank" rel="noopener">Setup guide</a> · <a href="#modules">Switch it off on the Modules page</a></p>
+  </div>
+</div><output id="feedback" hidden></output>
+<script src="simulation.js"></script>
+<script src="presentation.js"></script>
+<script src="../../../../app/static/relay-ui.js"></script>
+<script src="../../../../app/static/../modules/propresenter/static/slideview.js"></script>
+<script src="../../../../app/static/../modules/propresenter/static/ppcontrol.js"></script>
+<script src="layout.js"></script></body></html>

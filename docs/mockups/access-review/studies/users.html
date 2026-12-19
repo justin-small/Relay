@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" data-preset="relay" data-theme="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Relay · Rehearsal</title>
+<!-- Owner markup rendered by relay-server with the integration enabled. -->
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+<link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/static/admin.css">
+<link rel="stylesheet" href="../../../../app/static/layout.css">
+<link rel="stylesheet" href="interface.css">
+<body><div class="wrap">
+<div class="page" id="page-users" data-page="users">
+    <h2 class="title">Users <span class="sumstate" id="usersSum"></span></h2>
+    <p class="sub">The people who can sign in to this page, and what each of them may do.</p>
+    
+    <section>
+      <h3>People</h3>
+      <div class="dtbar"><input type="search" id="userFilter" placeholder="Filter people…" aria-label="Filter people" autocomplete="off" style="max-width:260px"></div>
+      <div class="tablescroll">
+        <table class="dt">
+          <thead><tr><th><button type="button" class="sort" data-sort="name">Name</button></th><th><button type="button" class="sort" data-sort="username">Username</button></th><th><button type="button" class="sort" data-sort="role">Role</button></th><th><button type="button" class="sort" data-sort="status">Status</button></th><th>PIN</th><th><button type="button" class="sort" data-sort="last_login">Last sign-in</button></th><th><span class="sr">Actions</span></th></tr></thead>
+          <tbody id="userList"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="pg" id="userPager" hidden=""></div>
+      <div class="shown" id="userSecret" hidden=""></div>
+      <div class="userform" id="userPanel" hidden=""></div>
+      <div class="ctl" style="margin-top:12px">
+        <button type="button" id="userAdd">Add user</button>
+      </div>
+      <div class="note">A new user signs in with the temporary password you give them and chooses their own at once.
+        Forgotten passwords are reset here: there is no email.</div>
+    </section>
+    <section>
+      <h3>Phones</h3>
+      <div class="note">Each phone or computer once, with everything it is set up for: PIN sign-in, the intercom, Wi-Fi check-in and crew
+        page alerts. Forgetting a phone ends all of them: it is signed out of the intercom, stops getting pages, is taken off check-in
+        and loses its PIN. If one phone shows up twice, join the two.</div>
+      <div class="tablescroll">
+        <table>
+          <thead><tr><th>Phone</th><th>Person</th><th>Set up for</th><th>Last seen</th><th><span class="sr">Actions</span></th></tr></thead>
+          <tbody id="phoneList"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h3>Trusted devices</h3>
+      <div class="note" style="margin:0 0 12px">People who have set a PIN can sign in with it on a trusted device only,
+        such as the sound booth iPad. Everywhere else they use their password.</div>
+      <div class="tablescroll">
+        <table>
+          <thead><tr><th>Device</th><th>Added by</th><th>Added</th><th>Last used</th><th><span class="sr">Actions</span></th></tr></thead>
+          <tbody id="deviceList"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="userform" id="devicePanel" hidden=""></div>
+      <div class="ctl" style="margin-top:12px">
+        <button type="button" id="deviceAdd">Trust this browser</button>
+      </div>
+    </section>
+    <section>
+      <h3>API tokens</h3>
+      <div class="note" style="margin:0 0 12px">Every API token anyone has made. Revoking one stops the script that uses it at once.
+        Turning a person off stops their tokens too.</div>
+      <div class="tablescroll">
+        <table>
+          <thead><tr><th>Token</th><th>Person</th><th>Starts with</th><th>Expires</th><th>Last used</th><th><span class="sr">Actions</span></th></tr></thead>
+          <tbody id="allTokenList"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h3>What each role can do</h3>
+      <div class="tablescroll" id="roleRef"><div class="muted">Loading…</div></div>
+    </section>
+  </div>
+<div hidden><span id="acctWho"></span><span id="pinState"></span><span id="pinSave"></span><span id="pinRemove"></span><span id="deviceState"></span></div>
+</div><output id="feedback" hidden></output>
+<script src="simulation.js"></script>
+<script src="../../../../app/static/relay-ui.js"></script>
+<script src="permissions.js"></script>
+<script src="directory.js"></script>
+<script src="../../../../app/static/users.js"></script>
+</body></html>
