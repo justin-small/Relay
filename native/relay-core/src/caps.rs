@@ -181,6 +181,10 @@ pub trait PageService: Send + Sync + 'static {
     fn admin_port(&self) -> u16;
     /// Relay's own certificate (public: the key never leaves the machine), for a phone to install, or `None` before there is one.
     fn certificate(&self) -> Option<Vec<u8>>;
+    /// The `.local` name Relay announces itself by, which stays when its address changes.
+    fn local_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// `Arc<PresenceCap>` provided as `unifi.presence` while a network-controller module is on and reading its clients: who is on the network right now.

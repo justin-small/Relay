@@ -1,6 +1,28 @@
 import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppState } from "react-native";
+
+const drafts = new Map<string, string>();
+
+/**
+ * Typed words, kept outside the screen: `Screen` makes its page again when the width changes (a Duo folding),
+ * and anything typed inside it would go with it.
+ */
+export function useDraft(key: string): [string, (next: string) => void] {
+  const [value, setValue] = useState(() => drafts.get(key) ?? "");
+  const set = useCallback(
+    (next: string) => {
+      drafts.set(key, next);
+      setValue(next);
+    },
+    [key],
+  );
+  return [value, set];
+}
+
+export function clearDrafts(): void {
+  drafts.clear();
+}
 
 /** Runs `work` now and every `seconds` while this screen is in front and the app is open. */
 export function useLive(work: () => Promise<void>, seconds: number) {

@@ -315,7 +315,7 @@ async fn devices_are_parts_of_core_devices_and_belong_to_one_person() {
     let parts = r.host.using_all::<relay_core::caps::DevicePart>(relay_core::caps::DEVICE_PART_PREFIX);
     let mut kinds: Vec<_> = parts.iter().map(|(k, p)| (k.clone(), p.label.clone(), p.table.clone())).collect();
     kinds.sort();
-    assert_eq!(kinds, vec![("crew_checkin".into(), "Wi-Fi check-in".into(), "crew_devices".into()), ("crew_push".into(), "Crew notifications".into(), "crew_push_subs".into())]);
+    assert_eq!(kinds, vec![("crew_app".into(), "Relay Crew app".into(), "crew_app_phones".into()), ("crew_checkin".into(), "Wi-Fi check-in".into(), "crew_devices".into()), ("crew_push".into(), "Crew notifications".into(), "crew_push_subs".into())]);
     let checkin = parts.iter().find(|(k, _)| k == "crew_checkin").unwrap();
     assert_eq!((checkin.1.describe)(core_id).await, vec!["Wi-Fi check-in by address 3c:22:fb:5e:90:40".to_owned()]);
     let push = parts.iter().find(|(k, _)| k == "crew_push").unwrap();
@@ -1412,4 +1412,29 @@ async fn the_schedules_page_is_told_which_call_times_pick_a_named_schedule() {
     let users = relay_module_crew::calltimes::schedule_users(&r.pool, "schedule:relay:svc1").await;
     assert_eq!(users, [json!({"where": "Crew", "what": "Call time for Band, 30 min before"}), json!({"where": "Crew", "what": "Call time for Video, 15 min before"})]);
     assert!(relay_module_crew::calltimes::schedule_users(&r.pool, "schedule:relay:none").await.is_empty());
+}
+
+#[tokio::test]
+async fn the_phone_app_lists_its_own_phone_and_reads_tally() {
+    struct Board;
+    impl relay_core::caps::TallyBoard for Board {
+        fn publish(&self, _source: &str, _cameras: Vec<Value>) {}
+        fn clear(&self, _source: &str) {}
+        fn cameras(&self) -> Vec<Value> {
+            vec![json!({"n": 2, "program": true, "preview": false})]
+        }
+    }
+    let r = rig().await;
+
+    assert_eq!(r.call(Method::POST, "/crew/api/phone-app", None, [10, 0, 0, 9], Some(json!({}))).await.0, StatusCode::UNAUTHORIZED);
+    for _ in 0..2 {
+        assert_eq!(r.as_user(Method::POST, "/crew/api/phone-app", "2", MEMBER, Some(json!({}))).await.0, StatusCode::OK);
+    }
+    let listed: Vec<i64> = sqlx::query_scalar("select user_id from crew_app_phones").fetch_all(&r.pool).await.unwrap();
+    assert_eq!(listed, [2], "once for each phone, however often it asks");
+
+    assert_eq!(r.call(Method::GET, "/crew/api/tally", None, [10, 0, 0, 9], None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.as_user(Method::GET, "/crew/api/tally", "2", MEMBER, None).await.1, json!({"cameras": []}), "no board, no cameras");
+    r.host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(Board))));
+    assert_eq!(r.as_user(Method::GET, "/crew/api/tally", "2", MEMBER, None).await.1, json!({"cameras": [{"n": 2, "program": true, "preview": false}]}));
 }

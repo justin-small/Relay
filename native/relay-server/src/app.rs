@@ -199,6 +199,7 @@ impl App {
         host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(crate::modcaps::TallyForModules(Arc::clone(&tally))))));
         // `/stream` is the caption engine's when it starts here, and `tally.rs`'s otherwise.
         let (mut captions_stream, mut feed_alerts) = (false, None);
+        let mut door = None;
         let mut engine_here = None;
         // Where a command sends its request: these routes, once they are all here.
         let mut command_router = None;
@@ -241,7 +242,7 @@ impl App {
                 let gear_registry = Arc::new(relay_show::gear::Registry::new(auth_pool.clone()));
                 provide_core(&host, &auth_pool, &gear_registry, &opts);
                 host.provide("core", crate::settings_routes::MODULE_VIEWS, Arc::new(crate::settings_routes::ModuleViews(Arc::clone(&registry))));
-                host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone() }))));
+                host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone(), install_name: opts.install_name.clone() }))));
                 let mut audio_api = None;
                 let mut scheduler_here = None;
                 if opts.audio {
@@ -479,6 +480,9 @@ impl App {
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry) });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
+                let entry = Arc::new(crate::outside::Door { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry) });
+                routes = routes.merge(axum::Router::new().route(crate::outside::ADDRESS, axum::routing::get(crate::outside::address)).with_state(Arc::clone(&entry)));
+                door = Some(entry);
                 routes = routes.merge(crate::accounts::phone_routes(accounts));
             }
             Err(e) => tracing::error!("accounts cannot be served: {e}"),
@@ -496,12 +500,14 @@ impl App {
             }
             all
         });
-        let server = Arc::new(
-            Server::new(routes)
-                .with_hardening(Arc::clone(&hard))
-                .with_prefixes(Prefixes { listener: registry.listener_prefixes(), panel: panel_prefixes })
-                .with_tls(panel.server_config()),
-        );
+        let mut server = Server::new(routes)
+            .with_hardening(Arc::clone(&hard))
+            .with_prefixes(Prefixes { listener: registry.listener_prefixes(), panel: panel_prefixes })
+            .with_tls(panel.server_config());
+        if let Some(door) = door {
+            server = server.with_outside(door);
+        }
+        let server = Arc::new(server);
 
         server.open(core_spec("viewers", "viewer pages", "viewers", false, &settings.host, settings.port), &net)?;
         if let Err(e) = server.open(core_spec("panel", "operator panel", "crew", true, &settings.admin_host, settings.admin_port), &net) {

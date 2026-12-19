@@ -365,7 +365,9 @@ impl LiveMedia {
     /// Pull another session's track into the bridge's incoming session. Returns its mid and the track.
     async fn pull(&self, cf_session: &str, name: &str) -> Result<(String, RtcAudioTrack), CloudFailure> {
         let mut conn = self.into.conn.lock().await;
-        let (pc, session) = self.into.ensure(&self.factory, &self.realtime, &mut conn).await?;
+        // A factory of its own each time: a connection made from one that has already received audio gets the packets but
+        // never hands out a frame, so a phone that connected its audio again was not heard.
+        let (pc, session) = self.into.ensure(&PeerConnectionFactory::default(), &self.realtime, &mut conn).await?;
         let out = self.realtime.tracks_new(&session, json!({"tracks": [{"location": "remote", "trackName": name, "sessionId": cf_session}]})).await?;
         let mid = out["tracks"]
             .as_array()

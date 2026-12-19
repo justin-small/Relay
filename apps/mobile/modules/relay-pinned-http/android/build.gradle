@@ -13,3 +13,8 @@ android {
     versionName "1.0.0"
   }
 }
+
+dependencies {
+  // Already in the app with React Native: named here for the WebSocket and streaming connections.
+  implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}

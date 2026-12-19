@@ -140,6 +140,7 @@ pub struct ModulePages {
     pub accounts: Shared,
     pub registry: Arc<relay_core::Registry>,
     pub config_path: std::path::PathBuf,
+    pub install_name: String,
 }
 
 impl relay_core::caps::PageService for ModulePages {
@@ -173,6 +174,10 @@ impl relay_core::caps::PageService for ModulePages {
 
     fn certificate(&self) -> Option<Vec<u8>> {
         std::fs::read(crate::tls::cert_dir().join("admin.crt")).ok()
+    }
+
+    fn local_name(&self) -> Option<String> {
+        Some(format!("{}.local", crate::announce::host_label(&self.install_name)))
     }
 }
 

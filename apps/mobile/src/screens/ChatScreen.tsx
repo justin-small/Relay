@@ -9,7 +9,9 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Muted, PageHeader, Screen, useWide } from "../components";
+import { follow } from "../data/link";
 import { clock } from "../format";
 import { useLive } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
@@ -17,10 +19,12 @@ import { useTheme } from "../theme";
 import { Chips } from "./Chips";
 import { Field } from "./Field";
 import { styles } from "./styles";
+import { TalkbackLane } from "./TalkbackLane";
 
 export function ChatScreen() {
   const t = useTheme();
   const wide = useWide();
+  const insets = useSafeAreaInsets();
   const me = useCrewStore((s) => s.me);
   const channels = useCrewStore((s) => s.channels);
   const channel = useCrewStore((s) => s.channel);
@@ -38,8 +42,17 @@ export function ChatScreen() {
   const [sending, setSending] = useState(false);
   const messages = all[channel];
 
-  useLive(refresh, 5);
+  // Relay says when something changed. The slow look is for a stream that dropped unnoticed, and the demo.
+  const session = useCrewStore((s) => s.session);
+  useLive(refresh, session?.demo ? 5 : 60);
+  useEffect(() => {
+    if (!session || session.demo) return;
+    return follow(session, "/crew/api/chat/stream", (event) => {
+      if ((event as { type?: string }).type !== "tick") void refresh();
+    });
+  }, [session, refresh]);
   useEffect(() => markSeen(), [channel, messages, markSeen]);
+  const lane = channels.find((c) => c.id === channel)?.lane;
 
   async function submit() {
     if (sending || !draft.trim()) return;
@@ -62,7 +75,9 @@ export function ChatScreen() {
     <Screen>
       <KeyboardAvoidingView
         style={local.fill}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        // Android draws edge to edge, so its window does not shrink for the keyboard: "height" left the box under it.
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === "android" ? insets.top : 0}
       >
         <PageHeader title="Chat" />
         <View style={[local.fill, wide && local.split]}>
@@ -80,6 +95,9 @@ export function ChatScreen() {
               }))}
             />
           </View>
+          {lane ? (
+            <TalkbackLane key={lane} lane={lane} />
+          ) : (
           <View style={local.fill}>
             <FlatList
               inverted={!!messages?.length}
@@ -155,6 +173,7 @@ export function ChatScreen() {
               </View>
             </View>
           </View>
+          )}
         </View>
       </KeyboardAvoidingView>
     </Screen>

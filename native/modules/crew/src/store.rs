@@ -42,7 +42,7 @@ const CORE: [(&str, &str); 2] = [
 ];
 
 /// Crew's own migrations, in order (`NNNN_name.sql`).
-pub const MIGRATIONS: [(&str, &str); 14] = [
+pub const MIGRATIONS: [(&str, &str); 15] = [
     ("0001_people", include_str!("../../../../app/modules/crew/migrations/0001_people.sql")),
     ("0002_paging", include_str!("../../../../app/modules/crew/migrations/0002_paging.sql")),
     ("0003_calltimes", include_str!("../../../../app/modules/crew/migrations/0003_calltimes.sql")),
@@ -57,6 +57,7 @@ pub const MIGRATIONS: [(&str, &str); 14] = [
     ("0012_calltime_schedule", include_str!("../../../../app/modules/crew/migrations/0012_calltime_schedule.sql")),
     ("0013_core_device", include_str!("../../../../app/modules/crew/migrations/0013_core_device.sql")),
     ("0014_iso_times_and_notifications", include_str!("../../../../app/modules/crew/migrations/0014_iso_times_and_notifications.sql")),
+    ("0015_app_phones", include_str!("../../../../app/modules/crew/migrations/0015_app_phones.sql")),
 ];
 
 async fn apply(pool: &SqlitePool, namespace: &str, list: &[(&'static str, &'static str)]) -> std::result::Result<(), sqlx::Error> {

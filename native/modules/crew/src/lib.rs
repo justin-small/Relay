@@ -84,6 +84,40 @@ const TABS: &[CrewTab] = &[
     CrewTab { id: "nosound", title: "No sound?", template: "nosound.html", permission: "crew.nosound" },
 ];
 
+/// What the Relay Crew phone app asks for, and so all that is reachable from outside when that is switched on. Each route
+/// still checks the caller's permission itself.
+const OUTSIDE: &[(&str, &str)] = &[
+    ("GET", "/crew/api/today"),
+    ("GET", "/crew/api/plan"),
+    ("GET", "/crew/api/tally"),
+    ("GET", "/crew/api/activity"),
+    ("GET", "/crew/api/checkin"),
+    ("POST", "/crew/api/checkin"),
+    ("GET", "/crew/api/checklists"),
+    ("PUT", "/crew/api/checklists/item/*"),
+    ("GET", "/crew/api/checklists/templates"),
+    ("POST", "/crew/api/checklists/templates"),
+    ("PUT", "/crew/api/checklists/templates/*"),
+    ("DELETE", "/crew/api/checklists/templates/*"),
+    ("GET", "/crew/api/resources"),
+    ("GET", "/crew/api/resources/*"),
+    ("POST", "/crew/api/resources/link"),
+    ("POST", "/crew/api/resources/file"),
+    ("DELETE", "/crew/api/resources/*"),
+    ("GET", "/crew/api/chat/channels"),
+    ("GET", "/crew/api/chat/history"),
+    ("GET", "/crew/api/chat/stream"),
+    ("GET", "/crew/api/chat/talkback"),
+    ("POST", "/crew/api/chat/send"),
+    ("DELETE", "/crew/api/chat/message/*"),
+    ("GET", "/crew/api/notifications"),
+    ("POST", "/crew/api/phone-app"),
+    ("GET", "/api/admin/crew/arrivals"),
+    ("GET", "/api/admin/crew/checklists"),
+    ("GET", "/api/admin/crew/notifications"),
+    ("POST", "/api/admin/crew/notifications"),
+];
+
 const USER_PAGES: &[UserPage] = &[UserPage { title: "Crew", path: "/crew", permission: "crew.use", note: "The plan and your team's tools" }];
 
 /// What the routes share once the module is attached.
@@ -179,6 +213,17 @@ impl Module for Crew {
         &["/crew"]
     }
 
+    fn outside_routes(&self, caller: &relay_core::access::Caller) -> &'static [(&'static str, &'static str)] {
+        let Some(ctx) = self.ctx.get() else { return &[] };
+        let saved = ctx.host.settings(KEY).unwrap_or(Value::Null);
+        let allowed = match settings::remote_app(saved.get("remote_app")) {
+            "everyone" => caller.can("crew.use"),
+            "operators" => caller.can("crew.use") && matches!(caller.role.as_str(), "operator" | "admin" | "owner"),
+            _ => false,
+        };
+        if allowed { OUTSIDE } else { &[] }
+    }
+
     fn listeners(&self) -> Vec<Listener> {
         // Phones join on the crew network: the plain-HTTP page the QR code points at (#236).
         vec![Listener { name: "join", label: "the crew join page", port_setting: "join_port", default_port: settings::JOIN_PORT, prefixes: &["/crew-join"], traffic: "crew" }]
@@ -242,7 +287,11 @@ impl Module for Crew {
                 }))),
             );
             // The parts of a phone this module holds, for core's phones list: Wi-Fi check-in and paging.
-            for (kind, label, table, push) in [(devices::PART, "Wi-Fi check-in", "crew_devices", false), (notifications::PART, "Crew notifications", "crew_push_subs", true)] {
+            for (kind, label, table) in [
+                (devices::PART, "Wi-Fi check-in", "crew_devices"),
+                (notifications::PART, "Crew notifications", "crew_push_subs"),
+                (devices::APP_PART, "Relay Crew app", "crew_app_phones"),
+            ] {
                 let part_pool = (*pool).clone();
                 host.provide(
                     MANIFEST.id,
@@ -256,8 +305,12 @@ impl Module for Crew {
                         describe: Box::new(move |id: i64| {
                             let pool = part_pool.clone();
                             Box::pin(async move {
-                                let found = if push { notifications::describe_core(&pool, id).await } else { devices::describe_core(&pool, id).await };
-                                found.unwrap_or_default()
+                                match kind {
+                                    notifications::PART => notifications::describe_core(&pool, id).await.unwrap_or_default(),
+                                    devices::PART => devices::describe_core(&pool, id).await.unwrap_or_default(),
+                                    // The phones list shows only parts that say something.
+                                    _ => vec!["Signed in with the Relay Crew app".to_owned()],
+                                }
                             })
                         }),
                     }),

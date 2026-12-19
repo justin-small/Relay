@@ -108,6 +108,8 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/resources/{rid}", gate(&h, "crew.resources", put(resources_change)).merge(gate(&h, "crew.resources", delete(resources_delete))))
         .route("/crew/api/resources/{rid}/file", gate(&h, "crew.resources", get(resources_file)))
         .route("/crew/api/notifications", gate(&h, "crew.use", get(notifications_waiting)))
+        .route("/crew/api/phone-app", gate(&h, "crew.use", post(phone_app)))
+        .route("/crew/api/tally", gate(&h, "crew.use", get(tally)))
         .route("/crew/api/push/key", gate(&h, "crew.use", get(push_key)))
         .route("/crew/api/push", gate(&h, "crew.use", get(push_state)).merge(gate(&h, "crew.use", post(push_subscribe))).merge(gate(&h, "crew.use", delete(push_unsubscribe))))
         .route("/crew/api/today", gate(&h, "crew.use", get(crew_today)))
@@ -442,12 +444,13 @@ async fn admin_save(State(ctx): State<Ctx>, req: Request) -> Response {
     if payload.get("embed_hosts").is_some() && !hosts.is_array() {
         return detail(400, "Give the allowed embed sites as a list.");
     }
-    let clean = settings::clean(&json!({"name": payload["name"], "show_plan": show, "geofence": fence, "embed_hosts": hosts, "join_port": saved["join_port"]}));
+    let remote = payload.get("remote_app").unwrap_or(&saved["remote_app"]);
+    let clean = settings::clean(&json!({"name": payload["name"], "show_plan": show, "geofence": fence, "embed_hosts": hosts, "join_port": saved["join_port"], "remote_app": remote}));
     if let Err(e) = ctx.host.replace_settings(KEY, &clean) {
         return e.into_response();
     }
     ctx.host
-        .note(&parts, "crew.change", "Changed the crew page's setup", "", Some(json!({"show_plan": clean["show_plan"], "geofence": !clean["geofence"].is_null()})))
+        .note(&parts, "crew.change", "Changed the crew page's setup", "", Some(json!({"show_plan": clean["show_plan"], "geofence": !clean["geofence"].is_null(), "remote_app": clean["remote_app"]})))
         .await;
     Json(current_settings(&ctx)).into_response()
 }
@@ -1265,7 +1268,9 @@ async fn join_get(State(ctx): State<Ctx>) -> Response {
     let mut out = join_addresses(&ctx, None);
     let fingerprint = pages(&ctx).ok().and_then(|p| p.0.certificate()).and_then(|pem| fingerprint(&pem));
     if let (Some(fp), Some(origin)) = (fingerprint, out["crew_url"].as_str().and_then(|u| u.strip_suffix("/crew")).map(str::to_owned)) {
-        out["app_url"] = json!(format!("relaycrew://pair?url={origin}&fp={fp}"));
+        // The machine's own name finds Relay again after its address changes.
+        let other = pages(&ctx).ok().and_then(|p| p.0.local_name().map(|name| format!("&alt={}", link("https", &name, p.0.admin_port(), "")))).unwrap_or_default();
+        out["app_url"] = json!(format!("relaycrew://pair?url={origin}&fp={fp}{other}"));
         out["fingerprint"] = json!(fp);
     }
     Json(out).into_response()
@@ -1278,6 +1283,21 @@ fn fingerprint(pem: &[u8]) -> Option<String> {
     let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
     let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body).ok().filter(|d| !d.is_empty())?;
     Some(ring::digest::digest(&ring::digest::SHA256, &der).as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The Relay Crew app saying which phone it is on, after sign-in.
+async fn phone_app(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    match devices::add_app(&c.pool, c.me.id, &user_agent(&c.parts)).await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// Which cameras are on program and preview, for the phone app's tally. None without a switcher.
+async fn tally(State(ctx): State<Ctx>) -> Response {
+    let cameras = ctx.host.using::<relay_core::caps::TallyCap>(relay_core::caps::TALLY).map_or_default(|t| t.0.cameras());
+    Json(json!({"cameras": cameras})).into_response()
 }
 
 /// This person's notifications still waiting for "Got it", for the phone app, which has no web push.

@@ -482,6 +482,20 @@ async fn only_an_allowed_user_signs_in_and_every_refusal_reads_the_same() {
 }
 
 #[tokio::test]
+async fn a_signed_in_app_needs_no_password_but_still_needs_to_be_allowed() {
+    let r = rig().await;
+    // The test's accounts know every request as Ada: that is a phone app holding Ada's session.
+    let send = || r.call("POST", "/intercom/remote/api/sign-in", false, Some(json!({"name": "Relay Crew app"})), "app");
+    let (status, body) = send().await;
+    assert_eq!((status, body["error"].as_str().unwrap()), (StatusCode::FORBIDDEN, routes::NO));
+    assert_eq!(r.allow(1, true).await, StatusCode::OK);
+    let (status, body) = send().await;
+    assert_eq!((status, body["user"]["id"].clone()), (StatusCode::OK, json!(1)), "{body}");
+    let (status, _) = r.sign_in("ada", "", "app").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a username is checked against its password, session or not");
+}
+
+#[tokio::test]
 async fn thirty_tries_from_one_address_then_even_the_right_password_waits() {
     assert_eq!(routes::SIGN_INS_PER_WINDOW, 30);
     let r = rig().await;

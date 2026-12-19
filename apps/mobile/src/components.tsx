@@ -12,7 +12,12 @@ export function Screen({
   const { width } = useWindowDimensions();
   return (
     <SafeAreaView
-      edges={["top", "left", "right"]}
+      // With the tabs down the side nothing else keeps the page clear of the system's gesture bar.
+      edges={
+        canvasFor(width) === "expanded"
+          ? ["top", "left", "right", "bottom"]
+          : ["top", "left", "right"]
+      }
       style={[styles.screen, { backgroundColor: backgroundColor ?? t.background }]}
     >
       {/*

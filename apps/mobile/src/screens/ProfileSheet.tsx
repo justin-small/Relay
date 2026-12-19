@@ -1,4 +1,5 @@
 import * as LocalAuthentication from "expo-local-authentication";
+import { router } from "expo-router";
 import { useState } from "react";
 import { Switch, Text, View } from "react-native";
 import { ActionButton, Muted, SectionTitle } from "../components";
@@ -31,6 +32,11 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
     if (!(await setPref(name, on))) setNote("Allow notifications for Relay Crew in this device's settings.");
   }
 
+  function open(path: "/tally" | "/activity") {
+    onClose();
+    router.push(path);
+  }
+
   async function savePassword() {
     if (!session) return;
     try {
@@ -45,7 +51,8 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
   }
 
   const choices: { name: keyof Prefs; title: string; detail: string }[] = [
-    { name: "reminders", title: "Reminders and alerts", detail: "Call-time reminders, and a check for notifications when the device allows." },
+    { name: "pages", title: "Notifications", detail: "Show and buzz for notifications sent to you." },
+    { name: "reminders", title: "Reminders and alerts", detail: "Call-time reminders. When the device allows, it also checks for notifications and checks you in on the church Wi-Fi." },
     { name: "lock", title: "Lock the app", detail: "Ask for your face, fingerprint or passcode." },
     { name: "awake", title: "Keep the screen on", detail: "For following the plan during a service." },
   ];
@@ -54,6 +61,8 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
     <Sheet title="Profile" action="Done" visible={visible} onClose={onClose}>
           <SectionTitle title={me?.name || me?.username || "You"} detail={me?.role} />
           <Muted>{session?.demo ? "Demo with sample data. Nothing is sent." : `Signed in to ${session?.origin.replace("https://", "")}`}</Muted>
+          <ActionButton title="Tally" secondary onPress={() => open("/tally")} />
+          {me?.permissions?.includes("crew.activity") ? <ActionButton title="Activity" secondary onPress={() => open("/activity")} /> : null}
           {choices.map((choice) => (
             <View key={choice.name} style={[styles.row, { borderBottomColor: t.border }]}>
               <View style={styles.grow}>

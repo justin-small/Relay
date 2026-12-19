@@ -4,7 +4,7 @@ import { ScrollView, Text, View } from "react-native";
 import { ActionButton, Card, Cells, Columns, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
 import type { Arrivals, ChecklistBoard, Sent } from "../data/types";
 import { clock } from "../format";
-import { useLive } from "../hooks";
+import { useDraft, useLive } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { Chips } from "./Chips";
@@ -104,7 +104,7 @@ export function TeamScreen() {
 function Notify({ sent, onSent }: { sent: Sent; onSent: () => Promise<void> }) {
   const t = useTheme();
   const request = useCrewStore((s) => s.request);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useDraft("notify");
   const [teams, setTeams] = useState<string[]>([]);
   const [people, setPeople] = useState<number[]>([]);
   const [note, setNote] = useState<string | null>(null);

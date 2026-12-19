@@ -1,16 +1,20 @@
-/** Which Relay this phone talks to: its address and the one certificate it trusts there. */
-export type Server = { origin: string; fingerprint: string };
+/**
+ * Which Relay this phone talks to: its address and the one certificate it trusts there. `alt` is Relay's own
+ * `.local` name, tried when the address has changed.
+ */
+/** `remote` is Relay's address from outside the building, when the operator allows this account to use it. */
+export type Server = { origin: string; fingerprint: string; alt?: string; remote?: string };
 
 const ORIGIN = /^https:\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:\d{1,5})?$/i;
 
-/** Reads the code on Relay's "Invite the crew": `relaycrew://pair?url=https://host:port&fp=<sha256>`. */
+/** Reads the code on Relay's "Invite the crew": `relaycrew://pair?url=https://host:port&fp=<sha256>[&alt=…]`. */
 export function parsePairing(text: string): Server | null {
-  const match = /^relaycrew:\/\/pair\?url=([^&]+)&fp=([0-9a-f]{64})$/i.exec(
-    text.trim(),
-  );
+  const match = /^relaycrew:\/\/pair\?url=([^&]+)&fp=([0-9a-f]{64})(?:&alt=([^&]+))?$/i.exec(text.trim());
   if (!match) return null;
   const origin = parseOrigin(match[1] ?? "");
-  return origin ? { origin, fingerprint: (match[2] ?? "").toLowerCase() } : null;
+  if (!origin) return null;
+  const alt = match[3] ? parseOrigin(match[3]) : null;
+  return { origin, fingerprint: (match[2] ?? "").toLowerCase(), ...(alt && alt !== origin ? { alt } : {}) };
 }
 
 /** A typed address: `https://` is assumed, a path is dropped. */

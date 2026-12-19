@@ -141,6 +141,10 @@
         </div>
         <div class="setrow crset"><span>Show today's plan<small>From Planning Center, when it is on.</small></span>
           <label class="switch"><input type="checkbox" id="crPlan" aria-label="Show today's plan"><span class="slider"></span></label></div>
+        <div class="field"><label for="crRemote">Phone app away from the building</label>
+          <select id="crRemote"><option value="off">Off</option><option value="operators">Operators and admins</option><option value="everyone">Everyone on the crew</option></select>
+          <span class="hint">Lets the Relay Crew app sign in over the internet through remote access, which must be on. Anyone who finds the address can try a password, so use strong ones.</span>
+        </div>
         <h4>Check-in by location <span class="muted">(optional)</span></h4>
         <div class="crform">
           <div class="field"><label for="crLat">Latitude</label><input id="crLat" inputmode="decimal" autocomplete="off"></div>

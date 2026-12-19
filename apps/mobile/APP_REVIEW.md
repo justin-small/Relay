@@ -8,9 +8,15 @@
 > To review: open the app and tap **Try the demo** on the first screen. No account or server is needed. The demo has
 > sample data for Home (plan, call time, check-in), Chat, Checklist, Files and notifications.
 >
+> The app connects to the church's own computer on its network and, only if the church switches it on, through the
+> church's own secure address from outside.
+>
 > Chat is private to one church's signed-in team. The sender or a moderator can delete a message (press and hold).
 >
-> The Talk tab points crew to the intercom on Relay's web page; the app does not use the microphone.
+> The Talk tab is the crew intercom: push-to-talk audio between signed-in members of one church, through that
+> church's own computer. The microphone is sent only while someone holds Talk or has latched it, and nothing is
+> recorded by the app. The app uses background audio so the intercom keeps working with the screen locked. In the
+> demo the channels and the talk button work, and no audio is captured.
 
 ## In App Store Connect
 

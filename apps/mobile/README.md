@@ -6,7 +6,10 @@ Shared React Native app for iOS and Android, built with Expo development builds.
 app store review.
 
 Otherwise it talks to a real Relay: scan the invite code (Crew app page, Setup, Invite the crew), sign in with a Relay account,
-and use Home (now and next, call time, check-in, plan), Chat, Checklist, Files and notifications.
+and use Home (now and next, call time, check-in, plan), Chat, Checklist, Files, Talk (the intercom: listen, hold or
+latch to talk) and notifications. The profile opens Tally and, for those allowed, Activity. Chat is live and shows
+talkback lanes. Each install is listed among the account's phones in Relay, where forgetting it signs it out. If
+Relay's address changes, the app finds it again by its `.local` name.
 
 - Someone who may page the crew gets **Team**: who has arrived, checklist progress and sending a notification.
 - Team leads and operators edit checklists, and add or remove files and links.
@@ -20,9 +23,21 @@ Not in the app yet:
 - **Push.** The background check runs only when the phone allows (at most about every 15 minutes) and only in reach of
   Relay. Reaching a closed app at once needs APNs and FCM
   ([Relay#503](https://github.com/justin-small/Relay/issues/503)).
-- **Talk.** The intercom needs its phone protocol and LiveKit over Relay's own certificate
-  ([Relay#505](https://github.com/justin-small/Relay/issues/505), #506). The LiveKit packages are configured, unused.
-- Finding Relay again when its address changes, talkback lanes in chat, and the watch apps.
+- **Talk with the screen locked on Android** needs a foreground service. iOS declares background audio; neither has
+  been tried on a physical phone.
+- The watch apps.
+
+## Away from the building
+
+An operator can switch on **Phone app away from the building** (Crew app page, Setup) for operators and admins or for
+everyone on the crew; it is off until then, and needs Relay's remote access (the Cloudflare tunnel). The phone signs in
+once on the church network, learns the outside address, and uses it when Relay cannot be reached at home. That address
+has a public certificate, checked the ordinary way; at home the pinned certificate is still the only one trusted. The
+server side is `/remote-app` (`native/relay-server/src/outside.rs`).
+
+Talk from outside also needs the Remote crew module, its "may connect from outside" switch for the person, and an
+enrolled install (audio goes through Cloudflare Realtime). Per-channel volume is not offered there. An intercom session
+that is already joined does not move between the two networks: leave and join again.
 
 ## Run
 
@@ -43,6 +58,7 @@ tcp:<port>` and type `127.0.0.1:<port>`, not `10.0.2.2`.
 
 - `src/app/` — Expo Router routes; `src/screens/` — the screens.
 - `src/state/crewStore.ts` — Zustand state: what Relay last answered and the calls that refresh it.
+- `src/state/talkStore.ts` — the intercom; `src/data/link.ts` — pinned WebSockets and event streams.
 - `src/data/demo.ts` — the demo's pretend Relay; add a path here when the app starts calling a new one.
 - `src/data/relay.ts` — sign-in, the session (kept in SecureStore) and JSON calls.
 - `src/data/localDatabase.ts` — the SQLCipher cache of the last answers, shown with no connection.

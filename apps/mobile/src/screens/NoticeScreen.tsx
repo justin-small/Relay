@@ -13,8 +13,9 @@ export function NoticeScreen() {
   const problem = useCrewStore((s) => s.problem);
   const refresh = useCrewStore((s) => s.refreshNotices);
   const gotIt = useCrewStore((s) => s.gotIt);
-  useRepeat(refresh, 10, signedIn);
-  if (!notice) return null;
+  const wanted = useCrewStore((s) => s.prefs.pages);
+  useRepeat(refresh, 10, signedIn && wanted);
+  if (!notice || !wanted) return null;
   return (
     <Modal visible animationType="fade" onRequestClose={() => {}}>
       {/* Dark status bar text on the amber page, in either appearance. */}

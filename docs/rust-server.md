@@ -269,6 +269,12 @@ Does not ship: a listener, TLS, templates, the database, accounts, or the front 
 | `_Gate` | `gate.rs`: admin routes refused on the viewer port, a module's port answers only its prefixes, the panel's headers, HSTS and the Permissions-Policy |
 | `app/announce.py` | `announce.rs`, `mdns-sd`, on the viewer port actually bound |
 
+**The phone app's way in (`outside.rs`).** The viewer port, which the remote access tunnel points at, also answers
+`/remote-app/…`: the prefix is taken off around the whole router (a router's own layers run after it has picked a
+route), then only the account routes a signed-in phone needs and the routes a module lists for that caller
+(`Module::outside_routes`) pass the gate. With no module listing any, sign-in answers like a wrong password and gives
+no session. `GET /api/admin/me/outside` tells a phone the address.
+
 TLS is `rustls` over a plain accept loop on hyper, not `axum-server`: `axum-server` serves one bound socket, and the listeners
 here must move (a routed port's address changes) and hot-swap a certificate, which is a few lines on a loop of our own.
 

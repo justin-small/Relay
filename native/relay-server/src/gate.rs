@@ -116,7 +116,9 @@ fn set(resp: &mut Response, name: &'static str, value: &str) {
 
 pub async fn gate(State(state): State<GateState>, req: Request, next: Next) -> Response {
     let path = decoded_path(req.uri().path());
-    let refused = refuses(&state.kind, &state.prefixes.read().unwrap_or_else(std::sync::PoisonError::into_inner), &path);
+    // A request the outside door has checked (`outside::check`) may reach the panel routes on its list.
+    let checked = state.kind == Kind::Viewer && req.extensions().get::<crate::outside::Outside>().is_some();
+    let refused = !checked && refuses(&state.kind, &state.prefixes.read().unwrap_or_else(std::sync::PoisonError::into_inner), &path);
     if refused {
         return not_found();
     }
