@@ -956,7 +956,9 @@ void slot_task(void *arg)
         unlock(s);
 
         // Paging (#313) is not a stream on this port: its view has its own client (`paging_client.cpp`).
-        const bool wanted = stream != kFeedNone && stream != kFeedPaging && stream != kFeedTalk && url[0] != '\0';
+        // Video is not one either: its view reads it (`video_view.cpp`).
+        const bool wanted = stream != kFeedNone && stream != kFeedPaging && stream != kFeedTalk && stream != kFeedVideo &&
+                            url[0] != '\0';
         if (gen != feed_gen) {
             // A different feed: start over, with an empty buffer and nothing to resume.
             feed_gen = gen;
@@ -1073,7 +1075,7 @@ esp_err_t captions_set_feed(int slot, const char *relay_url, uint8_t stream, con
         relay_url = "";
     }
     if (lang == nullptr || (stream != kFeedTranslation && stream != kFeedService && stream != kFeedButtons &&
-                            stream != kFeedTally && stream != kFeedSignage && stream != kFeedWall)) {
+                            stream != kFeedTally && stream != kFeedSignage && stream != kFeedVideo && stream != kFeedWall)) {
         lang = "";
     }
     Slot &s = s_slots[slot];

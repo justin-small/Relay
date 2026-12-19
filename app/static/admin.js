@@ -1451,7 +1451,7 @@
   // Followed Planning Center service types' names, for the panels' Service form and cards. Set by the Planning
   // Center module's script (RelayAdmin.setServiceNames); empty while that module is off.
   let serviceNames = {};
-  let panelOffers = { pages: [], cameras: [], paging: false, screens: [], stage: false, desks: [], talk: [] };
+  let panelOffers = { pages: [], cameras: [], paging: false, screens: [], videos: [], stage: false, desks: [], talk: [] };
 
   // `wall:<desk>:<page>`, named after the desk while Audio Mixers offers it.
   function talkName(lane) {
@@ -1463,6 +1463,11 @@
     const part = value.split(':');
     const hit = panelOffers.desks.find(function (d) { return d.ref === part[1]; });
     return (hit ? hit.name : 'Sound desk') + ' channel wall, page ' + part[2];
+  }
+
+  function videoName(id) {
+    const hit = panelOffers.videos.find(function (v) { return String(v.video) === String(id); });
+    return hit ? 'Video: ' + hit.name : 'Video ' + id + ' (not offered)';
   }
 
   function screenName(id) {
@@ -1500,6 +1505,7 @@
       if (f.stream === 'tally') return cameraName(f.camera);
       if (f.stream === 'paging') return 'Parent paging';
       if (f.stream === 'signage') return screenName(f.screen);
+      if (f.stream === 'video') return videoName(f.video);
       if (f.stream === 'stage') return 'Stage timer';
       if (f.stream === 'mics') return 'Micboard';
       if (f.stream === 'sound') return 'Sound';
@@ -1576,14 +1582,15 @@
     if (panelOffers.paging) extra.push(['paging', 'Parent paging']);
     if (panelOffers.stage) extra.push(['stage', 'Stage timer']);
     panelOffers.screens.forEach(function (s) { extra.push(['signage:' + s.screen, screenName(s.screen)]); });
+    panelOffers.videos.forEach(function (v) { extra.push(['video:' + v.video, videoName(v.video)]); });
     if (panelOffers.desks.length) extra.push(['mics', 'Micboard']);
     panelOffers.desks.forEach(function (d) {
       for (let page = 1; page <= d.pages; page++) extra.push(['wall:' + d.ref + ':' + page, wallName('wall:' + d.ref + ':' + page)]);
     });
     panelOffers.talk.forEach(function (l) { extra.push(['talk:' + l.lane, talkName(l.lane)]); });
-    if (value && /^(page:|tally:|signage:|wall:|talk:|paging$|stage$|mics$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
+    if (value && /^(page:|tally:|signage:|video:|wall:|talk:|paging$|stage$|mics$)/.test(value) && !extra.some(function (x) { return x[0] === value; })) {
       extra.push([value, value === 'paging' ? 'Parent paging' : value === 'stage' ? 'Stage timer' : value === 'mics' ? 'Micboard'
-        : value.indexOf('wall:') === 0 ? wallName(value) : value.indexOf('talk:') === 0 ? talkName(value.slice(5)) : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
+        : value.indexOf('video:') === 0 ? videoName(value.slice(6)) : value.indexOf('wall:') === 0 ? wallName(value) : value.indexOf('talk:') === 0 ? talkName(value.slice(5)) : value.indexOf('signage:') === 0 ? screenName(value.slice(8))
           : value.indexOf('page:') === 0 ? pageName(value.slice(5)) : cameraName(value.slice(6))]);
     }
     extra.forEach(function (x) {
@@ -1627,6 +1634,7 @@
     if (f.stream === 'buttons' && f.page) return 'page:' + f.page;
     if (f.stream === 'tally') return 'tally:' + f.camera;
     if (f.stream === 'signage') return 'signage:' + f.screen;
+    if (f.stream === 'video') return 'video:' + f.video;
     if (f.stream === 'wall') return 'wall:' + f.desk + ':' + f.page;
     if (f.stream === 'talk') return 'talk:' + f.lane;
     if (['alert', 'lyrics', 'timers', 'status', 'clock', 'sound', 'buttons', 'paging', 'stage', 'mics'].indexOf(f.stream) !== -1) return f.stream;
@@ -1641,6 +1649,7 @@
     if (v.indexOf('page:') === 0) return { stream: 'buttons', page: v.slice('page:'.length) };
     if (v.indexOf('tally:') === 0) return { stream: 'tally', camera: Number(v.slice('tally:'.length)) };
     if (v.indexOf('signage:') === 0) return { stream: 'signage', screen: Number(v.slice('signage:'.length)) };
+    if (v.indexOf('video:') === 0) return { stream: 'video', video: Number(v.slice('video:'.length)) };
     if (v.indexOf('service:') === 0) return { stream: 'service', service_type: v.slice('service:'.length) };
     return { stream: 'translation', lang: v.slice('translation:'.length) };
   }
@@ -2289,7 +2298,7 @@
     renderPanels();
     // Button pages, cameras and parent paging come and go with the modules (#380, #246, #313).
     api('/api/targets').then(function (t) {
-      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [], stage: !!t.stage, desks: t.desks || [], talk: t.talk || [] };
+      const offers = { pages: t.button_pages || [], cameras: t.tally || [], paging: !!t.paging, screens: t.signage || [], videos: t.video || [], stage: !!t.stage, desks: t.desks || [], talk: t.talk || [] };
       if (JSON.stringify(offers) === JSON.stringify(panelOffers)) return;
       panelOffers = offers;
       renderPanels();

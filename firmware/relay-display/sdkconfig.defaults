@@ -43,12 +43,10 @@ CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 # queue is cut to match, since a queue deeper than the buffers behind it only holds frames longer.
 # `SPIRAM_TRY_ALLOCATE_WIFI_LWIP` would move the buffers to PSRAM instead, and was not taken: it puts the radio's
 # traffic on the bus the panel reads its frame over, which is how the panel shifted sideways in the first place.
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
+# The two settings are in `sdkconfig.board.crowpanel-adv7` and `sdkconfig.qemu`: the 10.1" panel plays video and has
+# its own (`sdkconfig.board.guition-jc8012p4a1c`), and this file is read after a board's.
 
-# Size first. The display's rendering is one pass per strip and does not need
-# speed; a smaller image is the cheaper thing to hold over a slow link.
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# Size or speed is the board's: `sdkconfig.board.<name>` (and `sdkconfig.qemu`).
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
 # ---------------------------------------------------------------------------

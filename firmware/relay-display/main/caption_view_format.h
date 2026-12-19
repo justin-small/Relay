@@ -260,6 +260,10 @@ inline size_t caption_feed_title(uint8_t stream, const char *lang, char *out, si
         for (const char *p = "Signage"; *p != '\0'; ++p) {
             put(*p);
         }
+    } else if (stream == kFeedVideo) {
+        for (const char *p = "Video"; *p != '\0'; ++p) {
+            put(*p);
+        }
     } else if (stream == kFeedTalk) {
         snprintf(out, cap, "Push to talk");
     } else if (stream == kFeedSound) {

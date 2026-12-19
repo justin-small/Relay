@@ -285,6 +285,12 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
             out.insert("signage".to_owned(), Value::Array(screens));
         }
     }
+    if let Some(video) = host.using::<caps::PanelVideo>(caps::PANEL_VIDEO) {
+        let sources: Vec<Value> = (video.0)().into_iter().take(PANEL_SCREENS_MAX).map(|(id, name)| json!({"video": id, "name": name})).collect();
+        if !sources.is_empty() {
+            out.insert("video".to_owned(), Value::Array(sources));
+        }
+    }
     if host.using::<caps::PanelStage>(caps::PANEL_STAGE).is_some() {
         out.insert("stage".to_owned(), Value::Bool(true));
     }

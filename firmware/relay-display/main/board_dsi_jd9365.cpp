@@ -110,7 +110,8 @@ esp_err_t board_panel_init(int rotation_deg, esp_lcd_panel_handle_t *out)
     esp_lcd_dsi_bus_config_t bus_cfg = {};
     bus_cfg.bus_id = 0;
     bus_cfg.num_data_lanes = kDsiLanes;
-    bus_cfg.phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT;
+    // `phy_clk_src` stays 0, so the driver picks the clock the chip's revision has. IDF 6.1's
+    // `MIPI_DSI_PHY_CLK_SRC_DEFAULT` is the one for revisions before 3.0, and aborts on a 3.x chip.
     bus_cfg.lane_bit_rate_mbps = kDsiLaneMbps;
     ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bus_cfg, &bus), TAG, "DSI bus");
 

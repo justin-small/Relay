@@ -1978,7 +1978,7 @@ void check_feed_options()
 
     // More languages than the menu holds are cut, never overrun.
     std::string many = "{\"type\":\"targets\",\"source\":{\"script\":\"latin\"},\"live\":[";
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < kFeedOptionsMax + 16; ++i) {
         many += std::string(i ? "," : "") + "{\"target\":\"L" + std::to_string(i) + "\",\"label\":\"L\",\"script\":\"latin\"}";
     }
     many += "]}";
@@ -3941,6 +3941,30 @@ void check_signage()
     CHECK(signage_apply(&s, R"({"type":"signage","state":"gone","items":[]})", 44) && s.status == signage_status::gone);
 }
 
+void check_video()
+{
+    CHECK(kFeedVideo == 18 && kFeedLast >= kFeedVideo);
+    CHECK(feed_pick_make(kFeedVideo, "3").stream == kFeedVideo && feed_pick_make(kFeedVideo, "").stream == kFeedNone &&
+          feed_pick_make(kFeedVideo, "1&x").stream == kFeedNone);
+
+    static room_offers offers;
+    const char *json = R"({"video":[{"video":3,"name":"Stage camera"},{"video":0,"name":"No"}]})";
+    room_offers_parse(json, strlen(json), &offers);
+    CHECK(offers.video_count == 1 && strcmp(offers.videos[0].number, "3") == 0);
+    static feed_options menu;
+    menu = feed_options();
+    feed_options_add_room(&menu, offers, false);
+    CHECK(menu.count == 0);   // the 7" panel is not offered it
+    feed_options_add_room(&menu, offers, false, true);
+    CHECK(menu.count == 1 && menu.items[0].pick.stream == kFeedVideo &&
+          strcmp(menu.items[0].label, "Video: Stage camera") == 0);
+
+    const char *set = R"({"type":"set_feed","rev":5,"feeds":[{"stream":"video","video":3}]})";
+    panel_event ev = panel_parse_event(set, strlen(set));
+    CHECK(ev.kind == panel_message::set_feed && ev.feed.feeds[0].stream == kFeedVideo &&
+          strcmp(ev.feed.feeds[0].lang, "3") == 0);
+}
+
 void check_talk()
 {
     CHECK(kFeedTalk == 16 && kFeedLast >= kFeedTalk);
@@ -4021,6 +4045,18 @@ void check_layout()
     const feed_cell outside[] = {{8, 0, 6, 8}};
     CHECK(feed_cells_ok(halves, 2) && !feed_cells_ok(overlap, 2) && !feed_cells_ok(small, 1) && !feed_cells_ok(outside, 1));
     CHECK(!feed_cells_ok(halves, 0) && !feed_cells_ok(halves, kFeedPanes + 1));
+    // Every arrangement the settings page offers is a layout the panel accepts, and covers the whole screen.
+    for (const feed_preset &p : kFeedPresets) {
+        if (p.count > kFeedPanes) {
+            continue;
+        }
+        int area = 0;
+        for (int i = 0; i < p.count; ++i) {
+            area += p.cells[i].w * p.cells[i].h;
+        }
+        CHECK(feed_cells_ok(p.cells, p.count) && area == kLayoutCols * kLayoutRows);
+        CHECK(!p.plain || p.count <= 2);
+    }
 
     // Two halves are the two feeds' places, landscape and upright.
     for (const bool upright : {false, true}) {
@@ -4239,6 +4275,7 @@ int main()
     check_room_offers();
     check_paging();
     check_signage();
+    check_video();
     check_update();
 
     if (g_failures != 0) {

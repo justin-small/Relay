@@ -174,12 +174,20 @@ def test_two_feeds_side_by_side_each_scroll_on_their_own(panel: Board, relay: Fa
         time.sleep(0.5)
     assert views[0][0] and views[1][0], "both panes follow live"
 
-    # The two halves are drawn: the divider between them is lighter than the ground.
-    ground = pixel(panel, "ground", 100, 300)
-    divider = pixel(panel, "divider", WIDTH // 2 - 1, 300)
-    assert divider[0] > ground[0] + 20, (divider, ground)
+    # The two halves are drawn: the divider between them is lighter than the ground. The settings page covers the
+    # whole screen, so it is closed for the look and opened again.
+    tap_and_wait(panel, DONE, r"view: menu closed")
+    deadline = time.monotonic() + 30
+    while True:  # the captions are drawn again over the page a moment after it closes
+        ground = pixel(panel, "ground", 100, 300)
+        divider = pixel(panel, "divider", WIDTH // 2 - 1, 300)
+        if divider[0] > ground[0] + 20:
+            break
+        assert time.monotonic() < deadline, (divider, ground)
+        time.sleep(0.5)
 
     # The right pane's pick is its own: change it and the left does not move.
+    open_menu(panel)
     tap_and_wait(panel, RIGHT_TAB, r"view: menu two feeds, \d+ on offer, pane 2")
     tap_and_wait(panel, row(2, split=True), r"feeds: pane 2 chosen: translation SPANISH")
     r = wait_report(panel, lambda r: r.shows[1] == "translation SPANISH", "pane 2 on Spanish")

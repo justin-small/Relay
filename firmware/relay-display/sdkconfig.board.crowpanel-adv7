@@ -71,3 +71,10 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
 
 # The CrowPanel's partition table: 1.875 MB application slots.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Eight received frames in flight (`sdkconfig.defaults` says why).
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
+
+# Size first: a smaller image is the cheaper thing to hold over a slow link.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

@@ -21,6 +21,7 @@ pub const MAX_OUTPUTS: usize = 16;
 pub const MAX_MACHINES: usize = 8;
 pub const BRIDGE_PORT: i64 = 5990;
 pub const MAX_WATCH_SOURCES: usize = 32;
+pub const MAX_PANEL_VIDEO: usize = 8;
 
 /// The viewer's limits: key, lowest, highest, default.
 pub const VIEW_LIMITS: [(&str, i64, i64, i64); 4] = [("view_fps", 1, 30, 15), ("view_quality", 20, 90, 60), ("view_width", 320, 1920, 1280), ("view_max", 1, 8, 4)];
@@ -369,11 +370,38 @@ pub fn clean_settings(raw: &Value) -> Value {
     out.insert("tests_on".into(), json!(tests_on));
     out.insert("router_outputs".into(), clean_router_outputs(get("router_outputs")));
     out.insert("watch".into(), clean_watch(get("watch")));
+    out.insert("panel_video".into(), clean_panel_video(get("panel_video")));
     out.insert("bridge".into(), clean_machines(get("bridge")));
     // Saved before core routes (#544): carried as they are until the router has moved them.
     out.insert("routes".into(), get("routes").filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([])));
     out.insert("salvos".into(), get("salvos").filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([])));
     Value::Object(out)
+}
+
+/// The sources panels may show, each under the number a panel asks for it by. These are served without a sign-in, so
+/// only what an operator put here is.
+pub fn clean_panel_video(raw: Option<&Value>) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let (mut numbers, mut sources) = (Vec::new(), Vec::new());
+    for item in list(raw) {
+        let source = source_text(item.get("source"));
+        let Some(n) = int(item.get("n")).filter(|n| (1..=999).contains(n)) else { continue };
+        if out.len() >= MAX_PANEL_VIDEO || source.is_empty() || numbers.contains(&n) || sources.contains(&source) {
+            continue;
+        }
+        numbers.push(n);
+        sources.push(source.clone());
+        out.push(json!({"n": n, "source": source}));
+    }
+    Value::Array(out)
+}
+
+/// `names` as the panel list, each source keeping the number it had, so a panel's pick still means the same source.
+pub fn number_panel_video(before: &Value, names: &[&str]) -> Value {
+    let had = |name: &str| list(Some(before)).iter().find(|i| i["source"] == name).and_then(|i| int(i.get("n")));
+    let kept: Vec<i64> = names.iter().filter_map(|n| had(n)).collect();
+    let mut free = (1..=999).filter(move |n| !kept.contains(n));
+    clean_panel_video(Some(&Value::Array(names.iter().filter_map(|&name| had(name).or_else(|| free.next()).map(|n| json!({"n": n, "source": name}))).collect())))
 }
 
 pub fn defaults() -> Value {
@@ -391,4 +419,22 @@ pub fn sdk_config(net: &Value) -> Value {
     json!({"ndi": {"networks": {"ips": join("extra_ips"), "discovery": join("servers")},
                    "mdns": {"enable": net.get("mdns").and_then(Value::as_bool).unwrap_or(true)},
                    "groups": {"recv": join("groups")}}})
+}
+
+#[cfg(test)]
+mod panel_video_tests {
+    use super::*;
+
+    #[test]
+    fn a_source_keeps_its_number_and_the_list_is_bounded() {
+        let first = number_panel_video(&json!([]), &["Cam 1", "Cam 2"]);
+        assert_eq!(first, json!([{"n":1,"source":"Cam 1"},{"n":2,"source":"Cam 2"}]));
+        // The first one goes and another comes: the one that stays is still 2, so a panel's pick holds.
+        let next = number_panel_video(&first, &["Cam 2", "Cam 3", "Cam 3", ""]);
+        assert_eq!(next, json!([{"n":2,"source":"Cam 2"},{"n":1,"source":"Cam 3"}]));
+        let many: Vec<String> = (0..20).map(|i| format!("s{i}")).collect();
+        let names: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(number_panel_video(&json!([]), &names).as_array().map(Vec::len), Some(MAX_PANEL_VIDEO));
+        assert_eq!(clean_panel_video(Some(&json!([{"n":0,"source":"a"},{"source":"b"},"c"]))), json!([]));
+    }
 }

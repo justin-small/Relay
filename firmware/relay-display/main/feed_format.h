@@ -27,7 +27,9 @@
 #include "talk_format.h"
 
 constexpr size_t kFeedLangBytes = sizeof(relay_settings_t::feed_lang);
-constexpr int kFeedOptionsMax = 24;
+// The 10.1" panel offers desk pages, button pages, cameras and screens as well, which is past 24 in an ordinary room;
+// what does not fit is dropped from the end, the Alert buttons first.
+constexpr int kFeedOptionsMax = kFeedPanes > 2 ? 64 : 24;
 constexpr size_t kFeedLabelBytes = 32;
 
 // ---------------------------------------------------------------------------
@@ -50,13 +52,14 @@ inline feed_pick feed_pick_make(uint8_t stream, const char *lang)
     p.stream = stream;
     if ((stream == kFeedTranslation || stream == kFeedService || (stream == kFeedButtons && feed_page_ok(lang)) ||
          (stream == kFeedTally && feed_camera_ok(lang)) || (stream == kFeedSignage && feed_screen_ok(lang)) ||
+         (stream == kFeedVideo && feed_camera_ok(lang)) ||
          (stream == kFeedWall && desk_wall_pick_ok(lang)) ||
          (stream == kFeedTalk && talk_lane_ok(lang) && strlen(lang) < sizeof p.lang)) &&
         lang != nullptr) {
         settings_set_text(p.lang, sizeof p.lang, lang);
     }
     // A tally with no camera, signage with no screen or a wall with no desk is no feed: there is nothing to ask Relay for.
-    if ((stream == kFeedTally || stream == kFeedSignage || stream == kFeedWall || stream == kFeedTalk) && p.lang[0] == '\0') {
+    if ((stream == kFeedTally || stream == kFeedSignage || stream == kFeedVideo ||stream == kFeedWall || stream == kFeedTalk) && p.lang[0] == '\0') {
         p.stream = kFeedNone;
     }
     return p;
@@ -409,6 +412,11 @@ struct room_offers {
         char number[12];
         char name[kFeedLabelBytes];
     } screens[kFeedScreensMax] = {};
+    int video_count = 0;        // live video sources
+    struct {
+        char number[4];
+        char name[kFeedLabelBytes];
+    } videos[kFeedScreensMax] = {};
 };
 
 // Into `*out`, which the feeds task keeps in a static: it is too big to pass around its stack.
@@ -482,6 +490,27 @@ inline void room_offers_parse(const char *json, size_t len, room_offers *out)
             }
         }
     }
+    arr = caption_json::get(json, e, "video");
+    if (arr != nullptr && caption_json::array_begin(arr, e, &it)) {
+        while (out->video_count < kFeedScreensMax) {
+            const char *item = caption_json::array_next(&it);
+            if (item == nullptr) {
+                break;
+            }
+            uint64_t number = 0;
+            const char *v = caption_json::get(item, e, "video");
+            if (v == nullptr || !caption_json::read_uint(v, e, &number) || number < 1 || number > 999) {
+                continue;
+            }
+            auto &slot = out->videos[out->video_count++];
+            snprintf(slot.number, sizeof slot.number, "%u", static_cast<unsigned>(number));
+            char name[96] = {};
+            v = caption_json::get(item, e, "name");
+            if (v != nullptr && caption_json::read_string(v, e, name, sizeof name, &n)) {
+                caption_fold(name, strnlen(name, sizeof name), slot.name, sizeof slot.name);
+            }
+        }
+    }
     const char *paging = caption_json::get(json, e, "paging");
     if (paging != nullptr) {
         uint64_t port = 0;
@@ -518,6 +547,12 @@ inline void feed_options_add_room(feed_options *out, const room_offers &offers, 
         snprintf(label, sizeof label, "Signage: %s", offers.screens[i].name[0] != '\0' ? offers.screens[i].name
                                                                                    : offers.screens[i].number);
         add(kFeedSignage, offers.screens[i].number, label);
+    }
+    // The same builds that draw signage decode video.
+    for (int i = 0; signage && i < offers.video_count; ++i) {
+        snprintf(label, sizeof label, "Video: %s", offers.videos[i].name[0] != '\0' ? offers.videos[i].name
+                                                                                 : offers.videos[i].number);
+        add(kFeedVideo, offers.videos[i].number, label);
     }
 }
 
@@ -584,7 +619,7 @@ inline feed_resolved feed_resolve(const feed_pick &saved, const feed_options &op
         want.stream == kFeedTimers || want.stream == kFeedStatus || want.stream == kFeedClock ||
         want.stream == kFeedButtons || want.stream == kFeedTally || want.stream == kFeedPaging ||
         want.stream == kFeedSignage || want.stream == kFeedStage || want.stream == kFeedWall || want.stream == kFeedMics || want.stream == kFeedTalk ||
-        want.stream == kFeedSound) {
+        want.stream == kFeedSound || want.stream == kFeedVideo) {
         // **A Service pick never falls back to the transcription.** Nor does lyrics or timers: each pane says what is wrong. The Service pane says itself when there is
         // nothing to show (no service planned today, Relay does not follow it, Planning Center unreachable), so it
         // is shown whether or not the menu offers it right now.
@@ -710,6 +745,31 @@ inline bool feed_cells_ok(const feed_cell *cells, int count)
     }
     return true;
 }
+
+// The arrangements the panel's settings page offers for each number of panes. A `plain` preset is one feed or the
+// two-feed split, which are not layouts.
+struct feed_preset {
+    uint8_t count;
+    bool plain;
+    feed_cell cells[4];
+};
+
+constexpr feed_preset kFeedPresets[] = {
+    {1, true, {{0, 0, 12, 8}}},
+    {2, true, {{0, 0, 6, 8}, {6, 0, 6, 8}}},
+    {2, false, {{0, 0, 12, 4}, {0, 4, 12, 4}}},
+    {2, false, {{0, 0, 8, 8}, {8, 0, 4, 8}}},
+    {2, false, {{0, 0, 4, 8}, {4, 0, 8, 8}}},
+    {3, false, {{0, 0, 4, 8}, {4, 0, 4, 8}, {8, 0, 4, 8}}},
+    {3, false, {{0, 0, 8, 8}, {8, 0, 4, 4}, {8, 4, 4, 4}}},
+    {3, false, {{0, 0, 4, 4}, {0, 4, 4, 4}, {4, 0, 8, 8}}},
+    {3, false, {{0, 0, 12, 4}, {0, 4, 6, 4}, {6, 4, 6, 4}}},
+    {3, false, {{0, 0, 6, 4}, {6, 0, 6, 4}, {0, 4, 12, 4}}},
+    {4, false, {{0, 0, 6, 4}, {6, 0, 6, 4}, {0, 4, 6, 4}, {6, 4, 6, 4}}},
+    {4, false, {{0, 0, 12, 4}, {0, 4, 4, 4}, {4, 4, 4, 4}, {8, 4, 4, 4}}},
+    {4, false, {{0, 0, 4, 4}, {4, 0, 4, 4}, {8, 0, 4, 4}, {0, 4, 12, 4}}},
+};
+constexpr int kFeedPresetCount = static_cast<int>(sizeof kFeedPresets / sizeof kFeedPresets[0]);
 
 // A cell's place on the picture, with half a divider taken off each side that faces another cell.
 inline feed_pane_rect feed_cell_rect(const feed_cell &c, int panel_w, int panel_h)

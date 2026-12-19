@@ -1091,7 +1091,12 @@ enum class caption_change {
 };
 
 // The longest `targets` message kept. Relay's is a few hundred bytes per language.
+// The 10.1" panel's menu is offered desks and button pages too, and a truncated message offers nothing at all.
+#if defined(CONFIG_RELAY_BOARD_GUITION_JC8012P4A1C) || defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+constexpr size_t kCaptionTargetsMax = 8192;
+#else
 constexpr size_t kCaptionTargetsMax = 4096;
+#endif
 
 class caption_feed {
 public:

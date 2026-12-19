@@ -14,6 +14,8 @@
 #if defined(RELAY_TOUCH_GSL3680) && !CONFIG_RELAY_QEMU
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_io_interface.h"
+#include "freertos/task.h"
 #include "esp_lcd_touch_gsl3680.h"
 #endif
 
@@ -101,6 +103,25 @@ injected_touch s_injected;
 
 // The Silead GSL3680, through its component (`idf_component.yml`), which loads the controller's program at
 // every boot, scales its numbers to the glass and smooths a moving finger.
+
+// The component's own writes, kept so each can be tried again (see `begin`).
+esp_err_t (*s_gsl3680_tx)(esp_lcd_panel_io_t *, int, const void *, size_t) = nullptr;
+constexpr int kGsl3680WriteTries = 20;
+
+esp_err_t gsl3680_tx_retry(esp_lcd_panel_io_t *io, int reg, const void *data, size_t size)
+{
+    esp_err_t err = s_gsl3680_tx(io, reg, data, size);
+    int tries = 1;
+    for (; err != ESP_OK && tries < kGsl3680WriteTries; ++tries) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        err = s_gsl3680_tx(io, reg, data, size);
+    }
+    if (tries > 1) {
+        ESP_LOGW(TAG, "gsl3680: write 0x%02x took %d tries: %s", reg, tries, esp_err_to_name(err));
+    }
+    return err;
+}
+
 class gsl3680_touch : public touch_source {
 public:
     esp_err_t begin()
@@ -127,6 +148,10 @@ public:
         config.int_gpio_num = static_cast<gpio_num_t>(kPinTouchInt);
         config.flags.mirror_x = kTouchMirrorX;
         config.flags.mirror_y = kTouchMirrorY;
+        // On the board the controller sometimes does not answer a write while it starts, and the component gives
+        // up at the first one, so each write is sent again for a while.
+        s_gsl3680_tx = io->tx_param;
+        io->tx_param = gsl3680_tx_retry;
         const esp_err_t err = esp_lcd_touch_new_i2c_gsl3680(io, &config, &handle_);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "gsl3680: did not start (%s); the screen shows captions without touch", esp_err_to_name(err));

@@ -163,7 +163,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             f.stream != kFeedSound &&
             !(f.stream == kFeedTalk && talk_lane_ok(f.lang)) &&
             !(f.stream == kFeedWall && desk_wall_pick_ok(f.lang)) && !(f.stream == kFeedTally && f.lang[0] != '\0') &&
-            !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0')) {
+            !(f.stream == kFeedService && f.lang[0] != '\0') && !(f.stream == kFeedSignage && f.lang[0] != '\0') &&
+            !(f.stream == kFeedVideo && f.lang[0] != '\0')) {
             continue;
         }
         ok = raw(any ? "," : "");
@@ -204,6 +205,8 @@ inline size_t panel_checkin_body(char *out, size_t cap, const panel_status &st)
             ok = ok && raw("{\"stream\":\"paging\"}");
         } else if (f.stream == kFeedSignage) {
             ok = ok && raw("{\"stream\":\"signage\",\"screen\":") && raw(f.lang) && raw("}");
+        } else if (f.stream == kFeedVideo) {
+            ok = ok && raw("{\"stream\":\"video\",\"video\":") && raw(f.lang) && raw("}");
         } else {
             ok = ok && raw("{\"stream\":\"translation\",\"lang\":\"") && val(f.lang) && raw("\"}");
         }
@@ -491,6 +494,14 @@ inline bool panel_read_set_feed(const char *obj, const char *e, panel_set_feed *
             }
             snprintf(lang, sizeof lang, "%u", static_cast<unsigned>(screen));
             pick = feed_pick_make(kFeedSignage, lang);
+        } else if (strcmp(stream, "video") == 0) {
+            uint64_t video = 0;
+            const char *c = caption_json::get(item, e, "video");
+            if (c == nullptr || !caption_json::read_uint(c, e, &video) || video < 1 || video > 999) {
+                return false;
+            }
+            snprintf(lang, sizeof lang, "%u", static_cast<unsigned>(video));
+            pick = feed_pick_make(kFeedVideo, lang);
         } else {
             return false;
         }
