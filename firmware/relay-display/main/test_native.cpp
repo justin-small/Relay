@@ -52,6 +52,8 @@
 #include "paging_format.h"
 #include "signage_format.h"
 #include "stage_format.h"
+#include <math.h>
+#include "headset_format.h"
 #include "tally_format.h"
 #include "pp_format.h"
 #include "clock_format.h"
@@ -60,6 +62,7 @@
 #include "setup_format.h"
 #include "setup_page.h"
 #include "status_format.h"
+#include "intercom_format.h"
 #include "sound_format.h"
 #include "ota_format.h"
 #include "touch_format.h"
@@ -3965,6 +3968,36 @@ void check_video()
           strcmp(ev.feed.feeds[0].lang, "3") == 0);
 }
 
+void check_headset()
+{
+    CHECK(headset_volume_255(0) == 0 && headset_volume_255(100) == 255 && headset_volume_255(130) == 255);
+    CHECK(headset_volume_255(-4) == 0 && headset_volume_255(50) == 128);
+    int16_t loud[3] = {100, 20000, -20000};
+    headset_gain(loud, 3, 200);
+    CHECK(loud[0] == 200 && loud[1] == 32767 && loud[2] == -32768);
+    // 64 kHz to 24 kHz: three samples for every eight, a steady level kept, a tone above the new band removed.
+    static int16_t in[6400], out[2401];
+    for (int i = 0; i < 6400; ++i) {
+        in[i] = 10000;
+    }
+    headset_resampler flat;
+    size_t made = 0;
+    for (int at = 0; at < 6400; at += 480) {
+        made += flat.run(in + at, at + 480 <= 6400 ? 480 : 6400 - at, out + made);
+    }
+    CHECK(made == 2400 && out[2000] > 9900 && out[2000] < 10100);
+    for (int i = 0; i < 6400; ++i) {
+        in[i] = static_cast<int16_t>(10000.0 * sin(6.283185307 * 20000 * i / 64000));
+    }
+    headset_resampler high;
+    made = high.run(in, 6400, out);
+    int peak = 0;
+    for (size_t i = 100; i < made; ++i) {
+        peak = abs(out[i]) > peak ? abs(out[i]) : peak;
+    }
+    CHECK(peak < 200);
+}
+
 void check_talk()
 {
     CHECK(kFeedTalk == 16 && kFeedLast >= kFeedTalk);
@@ -3990,6 +4023,25 @@ void check_talk()
     CHECK(talk_reply("HTTP/1.1 200 OK\r\n\r\n", 19, &body) == -1);
     CHECK(talk_answer(200, "") == talk_result::talking && talk_answer(403, "") == talk_result::not_allowed);
     CHECK(talk_answer(409, "{\"code\":\"too_long\"}") == talk_result::too_long && talk_answer(0, "") == talk_result::lost);
+}
+
+void check_intercom()
+{
+    const char *welcome = "{\"type\":\"welcome\",\"channels\":[{\"id\":4,\"name\":\"House\",\"can_talk\":false,"
+                          "\"can_listen\":true},{\"id\":0},{\"id\":7,\"name\":\"Production\",\"can_talk\":true,"
+                          "\"can_listen\":true}]}";
+    char type[24];
+    intercom_type(welcome, strlen(welcome), type, sizeof type);
+    CHECK(strcmp(type, "welcome") == 0);
+    static intercom_channels c;
+    intercom_channels_parse(welcome, strlen(welcome), &c);
+    CHECK(c.count == 2 && c.items[0].id == 4 && !c.items[0].can_talk && c.items[0].can_listen);
+    CHECK(strcmp(c.items[1].name, "Production") == 0 && c.items[1].can_talk);
+    CHECK(intercom_pick(c, 0) == 1 && intercom_pick(c, 4) == 0 && intercom_pick(intercom_channels(), 4) == -1);
+    const char *offers = "{\"intercom\":{\"port\":8443}}";
+    static room_offers o;
+    room_offers_parse(offers, strlen(offers), &o);
+    CHECK(o.intercom_port == 8443 && o.paging_port == 0);
 }
 
 void check_stage()
@@ -4213,7 +4265,9 @@ int main()
     check_desk();
     check_layout();
     check_stage();
+    check_headset();
     check_talk();
+    check_intercom();
     check_panel_constants();
     check_board_pins();
     check_panel_timing();

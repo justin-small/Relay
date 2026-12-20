@@ -1,0 +1,2 @@
+# The only controller function the Classic radio replaces.
+ble_lll_sched.c.o r_ble_lll_sched_pop_executed_sch

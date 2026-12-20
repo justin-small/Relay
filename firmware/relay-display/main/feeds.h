@@ -55,6 +55,8 @@ bool feeds_relay_url(char *out, size_t cap);
 
 // The HTTPS port Relay offers parent paging on (#313), or 0 while it does not.
 uint16_t feeds_paging_port();
+// The same for the intercom; 0 while Relay offers none.
+uint16_t feeds_intercom_port();
 
 // The operator's setting, from Relay: one or two feeds, as one change. `count` 1 is one feed full screen with `picks[0]`;
 // 2 is two side by side. With `cells`, a layout of `count` panes. Saved and shown at once, and the newest change wins,

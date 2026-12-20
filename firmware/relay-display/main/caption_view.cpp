@@ -28,6 +28,7 @@
 #include "stage_view.h"
 #include "talk_view.h"
 #include "desk_view.h"
+#include "device_pages.h"
 #include "surface_view.h"
 #include "tally_view.h"
 #include "timers_view.h"
@@ -126,6 +127,8 @@ struct Menu {
     uint32_t lock_rev = 0;
     bool waiting = false;       // the keypad is counting down after too many wrong PINs
     uint32_t wait_s = 0;        // the seconds it showed, so the card is made again once a second, not every tick
+    settings_section section = settings_section::feeds;   // the 10.1" panel's page also has Bluetooth and Audio
+    uint32_t section_rev = 0;
 };
 
 struct View {
@@ -1353,6 +1356,27 @@ void page_turns(Menu &m, int y)
     }
 }
 
+void on_page_section(lv_event_t *e)
+{
+    Menu &m = s_v.menu;
+    const auto to = static_cast<settings_section>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    m.section = m.section == to ? settings_section::feeds : to;   // tapped again: back to the feeds
+    m.turn_armed = -1;
+    m.wifi_armed = false;
+    m.dirty = true;
+    device_page_reset();
+}
+
+bool page_locked()
+{
+    return locked_out();
+}
+
+void page_changed()
+{
+    s_v.menu.dirty = true;
+}
+
 // The page's contents, made again from the feeds' state. Done from the tick, never from inside a button's own
 // event, so no object is deleted under its own callback.
 void menu_rebuild()
@@ -1385,12 +1409,14 @@ void menu_rebuild()
     const int page_w = display_width() - 2 * kPagePad;
     const int page_h = display_height() - 2 * kPagePad;
 
-    // The bar: the title, where the panel is on the network, Wi-Fi setup and Done.
+    // The bar: the title, where the panel is on the network, the other sections, Wi-Fi setup and Done.
     lv_obj_t *title = text(m.card, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
     lv_label_set_text(title, "Settings");
     lv_obj_set_pos(title, 0, ui_px(16));
-    const int done_w = ui_px(180);
-    const int wifi_w = ui_px(220);
+    const int done_w = ui_px(upright ? 120 : 180);
+    const int wifi_w = ui_px(upright ? 180 : 220);
+    const int bt_w = ui_px(upright ? 160 : 200);
+    const int audio_w = ui_px(upright ? 120 : 160);
     lv_obj_t *done = menu_button(m.card, "Done", done_w, kBtnH, true, on_menu_close, nullptr);
     lv_obj_set_pos(done, page_w - done_w, 0);
     lv_obj_t *wifi = menu_button(m.card, m.wifi_armed ? "Tap again" : "Wi-Fi setup", wifi_w, kBtnH, false,
@@ -1406,14 +1432,29 @@ void menu_rebuild()
         if (net_link_info(ip, sizeof ip, &rssi)) {
             snprintf(words, sizeof words, "%s  %d dBm", ip, rssi);
         }
-        page_label(m.card, ui_px(220), ui_px(20), ui_px(500), words);
+        page_label(m.card, ui_px(200), ui_px(20), ui_px(220), words);
     }
+    const int audio_x = page_w - done_w - wifi_w - audio_w - 2 * kBtnGap;
+    lv_obj_t *audio = menu_button(m.card, "Audio", audio_w, kBtnH, m.section == settings_section::audio,
+                                  on_page_section,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(settings_section::audio)));
+    lv_obj_set_pos(audio, audio_x, 0);
+    lv_obj_t *bluetooth = menu_button(m.card, "Bluetooth", bt_w, kBtnH, m.section == settings_section::bluetooth,
+                                      on_page_section,
+                                      reinterpret_cast<void *>(static_cast<intptr_t>(settings_section::bluetooth)));
+    lv_obj_set_pos(bluetooth, audio_x - kBtnGap - bt_w, 0);
 
     int top = kBarH + kGap;
     lv_obj_t *strip = lock_strip(m, page_w);
     if (strip != nullptr) {
         lv_obj_set_pos(strip, 0, top);
         top += kBtnH;
+    }
+    if (m.section != settings_section::feeds) {
+        m.section_rev = device_page_revision(m.section);
+        device_page_build(m.section, {m.card, page_w, top, menu_button, page_locked, page_changed});
+        ESP_LOGI(TAG, "view: menu section %s", m.section == settings_section::audio ? "audio" : "bluetooth");
+        return;
     }
 
     const int left_w = upright ? page_w : kLeftW;
@@ -1614,6 +1655,7 @@ void on_menu_button(lv_event_t *)
     m.turn_armed = -1;
     m.keypad = false;
     m.wifi_armed = false;
+    m.section = settings_section::feeds;
     m.list_scroll = 0;
     m.note[0] = '\0';
     menu_open();
@@ -1702,6 +1744,10 @@ void on_tick(lv_timer_t *)
     if (s_v.menu.open && (s_v.menu.lock_rev != panel_lock_revision() ||
                           (s_v.menu.waiting && (panel_lock_wait_left_ms(now) + 999) / 1000 != s_v.menu.wait_s))) {
         s_v.menu.dirty = true;   // locked or unlocked from Relay, or the keypad's countdown
+    }
+    if (s_v.menu.open && s_v.menu.section != settings_section::feeds &&
+        s_v.menu.section_rev != device_page_revision(s_v.menu.section)) {
+        s_v.menu.dirty = true;
     }
     sync_feeds();
     for (int i = 0; i < s_v.count; ++i) {

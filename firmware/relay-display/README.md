@@ -369,6 +369,12 @@ nothing appears word by word (the client asks for `finals=1`).
 
 ## Feed picker
 
+**Bluetooth headset (10.1" panel).** Settings has **Bluetooth** and **Audio** sections. Bluetooth pairs a headset
+(tested with AirPods); push to talk then uses its microphone. The ESP32-C6 needs Relay's radio firmware first
+(`firmware/relay-radio`), sent from that page. Audio sets the headset's volume and both microphones' gain. Relay sends
+panels no audio yet, so only the test sound plays in the headset. The host stack is `components/relay_headset`; its
+AAC-ELD decoder, FDK AAC, is fetched at build time, and anyone given a built image is owed its NOTICE and source.
+
 The menu button at the top right of the caption screen opens the settings. On the 10.1" panel it is a full page:
 how many feeds show (1 to 4), how they are arranged (`kFeedPresets`), a small drawing of the screen where a tap picks
 a place, the feeds on offer for that place, the screen rotation and **Wi-Fi setup** (two taps). The CrowPanel keeps a

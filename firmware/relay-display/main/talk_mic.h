@@ -4,6 +4,10 @@
 // with no codec (the emulator) reads silence at the same pace.
 
 #include <cstddef>
+#include <cstdint>
+
+// Play on the panel's speaker, 24 kHz mono 16-bit, waiting for room (the intercom). Nothing where there is none.
+void talk_speaker_write(const int16_t *pcm, size_t samples);
 
 // Start listening. False when the codec does not answer.
 bool talk_mic_open();

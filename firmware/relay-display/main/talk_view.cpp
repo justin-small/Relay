@@ -21,6 +21,7 @@
 #include "lwip/sockets.h"
 #include "panel_link.h"
 #include "pp_view_util.h"
+#include "intercom_client.h"
 #include "talk_format.h"
 #include "talk_mic.h"
 #include "ui_fonts.h"
@@ -253,7 +254,13 @@ void on_touch(lv_event_t *e)
         if (p.since != 0) {
             p.since = 0;
             s_held.store(false);
+            intercom_client_press(false);
         }
+        return;
+    }
+    if (intercom_client_chosen()) {
+        p.since = now_ms();
+        intercom_client_press(true);
         return;
     }
     // Not while the last hold is still sending: the button would turn red with nothing recording.
@@ -272,6 +279,63 @@ void on_touch(lv_event_t *e)
     s_press.fetch_add(1);
     s_held.store(true);
     xTaskNotifyGive(s_task);
+}
+
+// The pane's button when talk goes to the intercom: what the panel is on, and what has to happen first.
+void intercom_tick(TPane &p)
+{
+    intercom_view v;
+    intercom_client_get(&v);
+    lv_obj_remove_flag(p.button, LV_OBJ_FLAG_HIDDEN);
+    const bool talking = p.since != 0 && v.talking;
+    const uint32_t colour = talking ? kTalkingHex : kReadyHex;
+    if (colour != p.colour) {
+        p.colour = colour;
+        lv_obj_set_style_bg_color(p.button, ppv::hex(colour), 0);
+    }
+    char words[160];
+    const char *note = v.note;
+    switch (v.phase) {
+    case intercom_phase::off:
+        snprintf(words, sizeof words, "Intercom is off in Relay");
+        break;
+    case intercom_phase::connecting:
+        snprintf(words, sizeof words, "Connecting to the intercom");
+        break;
+    case intercom_phase::unreachable:
+        snprintf(words, sizeof words, "Relay is not answering");
+        break;
+    case intercom_phase::waiting:
+        snprintf(words, sizeof words, "Add this panel to a channel\nin Relay > Intercom\n\nCode %s", v.code);
+        break;
+    case intercom_phase::cert_changed:
+        snprintf(words, sizeof words, "Relay's certificate changed\nRecover the panel to pair again");
+        break;
+    case intercom_phase::joining:
+        snprintf(words, sizeof words, "Joining %s", v.channel);
+        break;
+    case intercom_phase::ready:
+        if (talking) {
+            snprintf(words, sizeof words, "TALKING\n%s\nLet go to stop", v.channel);
+        } else if (v.can_talk) {
+            snprintf(words, sizeof words, "Hold to talk\n%s", v.channel);
+        } else {
+            snprintf(words, sizeof words, "Listening\n%s", v.channel);
+        }
+        if (note[0] == '\0' && v.channels > 1) {
+            note = "Tap here for the next channel";
+        }
+        break;
+    }
+    ppv::set_text(p.words, words);
+    ppv::set_text(p.note, note);
+}
+
+void on_note(lv_event_t *)
+{
+    if (intercom_client_chosen()) {
+        intercom_client_next_channel();
+    }
 }
 
 }  // namespace
@@ -333,6 +397,9 @@ void talk_view_build(int pane, lv_obj_t *box, const char *lane, int w, int h)
     lv_obj_set_style_text_align(p.note, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(p.note, kPad, h - note_h - ui_px(4));
     lv_label_set_text(p.note, "");
+    lv_obj_add_flag(p.note, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(p.note, ui_px(12));
+    lv_obj_add_event_cb(p.note, on_note, LV_EVENT_CLICKED, nullptr);
 
     p.built = true;
     talk_view_tick(pane, true);
@@ -344,6 +411,10 @@ void talk_view_tick(int pane, bool offered)
         return;
     }
     TPane &p = s_p[pane];
+    if (intercom_client_chosen()) {
+        intercom_tick(p);
+        return;
+    }
     taskENTER_CRITICAL(&s_mux);
     const talk_result result = s_result;
     const uint32_t at = s_result_at;
@@ -392,6 +463,7 @@ void talk_view_tick(int pane, bool offered)
 void talk_view_teardown()
 {
     s_held.store(false);
+    intercom_client_press(false);
     for (TPane &p : s_p) {
         p = TPane();   // the objects go with the screen
     }

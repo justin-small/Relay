@@ -3,8 +3,11 @@
 // brought up and shows the bench screen, and only then does the network decide what it
 // is: a stored network is joined, and with none the setup network opens (`provision.cpp`).
 
+#include <cstdio>
+
 #include "alert_client.h"
 #include "alert_view.h"
+#include "audio_levels.h"
 #include "button.h"
 #include "captions.h"
 #include "config.h"
@@ -27,8 +30,10 @@
 #include "service_control.h"
 #include "nvs_flash.h"
 #include "provision.h"
+#include "relay_headset.h"
 #include "screen.h"
 #include "settings.h"
+#include "intercom_client.h"
 #include "paging_client.h"
 #include "sdkconfig.h"
 #include "surface_client.h"
@@ -161,6 +166,12 @@ extern "C" void app_main(void)
     // the panel shows its passphrase. Either way `recover` on the serial console is there.
     ESP_ERROR_CHECK(provision_start(settings));
 
+    // The Bluetooth headset, through the co-processor the network has just brought up, and how loud things are.
+    audio_levels_load();
+    char headset_name[32];
+    snprintf(headset_name, sizeof headset_name, "Relay panel %.4s", settings.panel_id);
+    headset_start(headset_name);
+
     // The BOOT button holding it for five seconds opens the setup network, as `recover` does. It starts
     // after `provision_start`, so the function it calls is ready.
     // **A configured board may open its setup network here because a person is holding the button.** The I/O board's
@@ -225,6 +236,8 @@ extern "C" void app_main(void)
             if (talk_client_start(settings) != ESP_OK) {
                 ESP_LOGE(TAG, "boot: push to talk not started");
             }
+            // The intercom: joins when Relay offers it, so the panel hears its channel.
+            intercom_client_start(settings);
 #endif
         }
     }

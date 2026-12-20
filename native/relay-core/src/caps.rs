@@ -312,6 +312,23 @@ pub const PANEL_TALK: &str = "panel.talk";
 
 pub struct PanelTalk(pub Box<dyn Fn() -> serde_json::Value + Send + Sync>);
 
+/// The code a panel and the page that pairs it both show: from the panel's key and the certificate each of them saw, so
+/// it only matches when nothing stands between them.
+#[must_use]
+pub fn pairing_code(fingerprint: &str, key: &str) -> String {
+    let fp: String = fingerprint.chars().filter(char::is_ascii_hexdigit).map(|c| c.to_ascii_lowercase()).collect();
+    let digest = ring::digest::digest(&ring::digest::SHA256, format!("{fp}:{key}").as_bytes());
+    let hex: Vec<String> = digest.as_ref().chunks(2).take(4).map(|pair| pair.iter().map(|b| format!("{b:02X}")).collect()).collect();
+    hex.join(" ")
+}
+
+// ------------------------------------------------------------------------------------------------- talk groups on a panel (#498)
+/// `Arc<PanelIntercom>` provided as `panel.intercom` by the module a panel joins channels with over the operator (HTTPS)
+/// port, while it runs: the panels' menu offers it.
+pub const PANEL_INTERCOM: &str = "panel.intercom";
+
+pub struct PanelIntercom;
+
 /// `Arc<PanelCert>`: the operator port as a panel reaches it, and the certificate it serves (SHA-256, as the banner shows it).
 pub const PANEL_CERT: &str = "core.panel_cert";
 

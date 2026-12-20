@@ -79,3 +79,9 @@ CONFIRM_YES = (
     (WIDTH - ui_px(600)) // 2 + ui_px(30) + ui_px(250) // 2,
     (HEIGHT + ui_px(220)) // 2 - ui_px(24) - ui_px(72) // 2,
 )
+
+# The Settings page's other sections: the bar's Bluetooth and Audio buttons, and the first "+" under Audio.
+_after_done = _pad + _page_w - ui_px(180) - ui_px(220) - 2 * ui_px(12)
+AUDIO_SECTION = (_after_done - ui_px(160) // 2, _pad + _bar_h // 2)
+BLUETOOTH_SECTION = (_after_done - ui_px(160) - ui_px(12) - ui_px(200) // 2, _pad + _bar_h // 2)
+VOLUME_UP = (_pad + ui_px(340) + ui_px(120) + ui_px(160) + ui_px(120) // 2, _pad + _bar_h + ui_px(16) + ui_px(72) // 2)

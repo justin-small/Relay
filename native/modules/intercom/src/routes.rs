@@ -13,6 +13,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use relay_core::access::Peer;
+use relay_core::caps::{pairing_code, PanelCert, PanelsCap, PANELS, PANEL_CERT};
 use relay_core::fanout;
 use relay_core::gate::gate;
 use serde_json::{json, Value};
@@ -448,13 +449,75 @@ async fn channels_reorder(State(ctx): State<Ctx>, parts: Parts, body: Body) -> R
     }
 }
 
+fn panel_name(ctx: &Ctx, panel: &str) -> Option<String> {
+    ctx.host.using::<PanelsCap>(PANELS).filter(|p| p.0.known(panel)).map(|p| p.0.display_name(panel))
+}
+
+fn panel_code(ctx: &Ctx, key: &str) -> Option<String> {
+    ctx.host.using::<PanelCert>(PANEL_CERT).map(|c| pairing_code(&(c.fingerprint)(), key))
+}
+
+/// The panels that can be added to a channel: those asking to be paired (with the code each shows), then those
+/// already paired.
+async fn waiting_panels(ctx: &Ctx, pool: &SqlitePool) -> Vec<Value> {
+    let asking = presence(ctx).map_or_default(|p| p.panels.all());
+    let mut out: Vec<Value> = asking
+        .iter()
+        .filter_map(|(panel, key)| Some(json!({"panel": panel, "name": panel_name(ctx, panel)?, "code": panel_code(ctx, key)?})))
+        .collect();
+    for (panel, name) in crate::panels::known(pool).await.unwrap_or_default() {
+        if !asking.iter().any(|(p, _)| *p == panel) {
+            out.push(json!({"panel": panel, "name": name}));
+        }
+    }
+    out
+}
+
+/// The save's panels. One that sends the code of a waiting panel is paired with that panel's key.
+fn wanted_panels(ctx: &Ctx, list: &Value) -> Result<Vec<crate::panels::Wanted>, Invalid> {
+    let list = list.as_array().ok_or(Invalid::new("The panel list is missing."))?;
+    let asking = presence(ctx).map_or_default(|p| p.panels.all());
+    let mut want: Vec<crate::panels::Wanted> = Vec::new();
+    for item in list.iter().take(crate::panels::PENDING_MAX) {
+        let panel = item["panel"].as_str().ok_or(Invalid::new("A panel is missing."))?;
+        let pair = match item["code"].as_str() {
+            Some(code) => Some(
+                asking
+                    .iter()
+                    .find(|(p, key)| p == panel && panel_code(ctx, key).as_deref() == Some(code))
+                    .map(|(_, key)| key.clone())
+                    .ok_or(Invalid::with(409, "That panel is not waiting with that code. Open its intercom screen and try again."))?,
+            ),
+            None => None,
+        };
+        let priority = match item.get("priority") {
+            Some(v) => v.as_i64().filter(|p| (1..=9).contains(p)).ok_or(Invalid::new("Priority must be a whole number from 1 to 9."))?,
+            None => 5,
+        };
+        let on = |k: &str| item[k].as_bool().unwrap_or_else(|| item[k].as_i64().is_some_and(|i| i != 0));
+        want.retain(|w| w.panel != panel);
+        want.push(crate::panels::Wanted {
+            panel: panel.to_owned(),
+            name: panel_name(ctx, panel).unwrap_or_else(|| "Panel".to_owned()),
+            can_talk: on("can_talk"),
+            can_listen: on("can_listen"),
+            priority,
+            pair,
+        });
+    }
+    Ok(want)
+}
+
 async fn channel_get(State(ctx): State<Ctx>, Path(id): Path<i64>) -> Response {
     let pool = match pool(&ctx) {
         Ok(p) => p,
         Err(r) => return r,
     };
     match store::channel_view(&pool, id).await {
-        Ok(Some(row)) => Json(json!({"channel": row})).into_response(),
+        Ok(Some(mut row)) => {
+            row["waiting"] = Value::Array(waiting_panels(&ctx, &pool).await);
+            Json(json!({"channel": row})).into_response()
+        }
         Ok(None) => error(404, "That channel does not exist."),
         Err(e) => fail(e),
     }
@@ -466,8 +529,18 @@ async fn channel_save(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts,
         Err(r) => return r,
     };
     let d = object(body, 65536).await;
-    match store::update_channel(&pool, id, &d, actor(&ctx, &parts).await).await {
+    let wanted = match d.get("panels") {
+        Some(list) => match wanted_panels(&ctx, list) {
+            Ok(w) => Some(w),
+            Err(e) => return fail(e),
+        },
+        None => None,
+    };
+    match store::save_channel(&pool, id, &d, wanted.as_deref(), actor(&ctx, &parts).await).await {
         Ok(saved) => {
+            if let (Some(live), Some(wanted)) = (presence(&ctx), &wanted) {
+                crate::panels::paired(&live.panels, wanted);
+            }
             let mut who = saved.touched.clone();
             if saved.settings_changed {
                 who.extend(saved.members.iter().copied());

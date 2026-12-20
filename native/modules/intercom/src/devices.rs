@@ -130,6 +130,9 @@ pub struct Authenticated {
 /// and is replaced again so the phone ends up holding a live one.
 pub async fn authenticate(pool: &SqlitePool, credential: &Value) -> Result<Option<Authenticated>> {
     let Some(credential) = credential.as_str().filter(|c| (20..=200).contains(&c.chars().count())) else { return Ok(None) };
+    if let Some((panel, key)) = crate::panels::parts(credential) {
+        return crate::panels::authenticate(pool, panel, key).await;
+    }
     let h = hash(credential);
     let mut tx = pool.begin().await?;
     let found = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -308,6 +311,9 @@ pub async fn listing(pool: &SqlitePool, user_id: Option<i64>) -> Result<Vec<Valu
 
 /// What a phone is told it may use: the user's channels with their rights and their own choices.
 pub async fn phone_config(pool: &SqlitePool, user_id: i64) -> Result<Vec<Value>> {
+    if crate::panels::is_panel(user_id) {
+        return crate::panels::config(pool, user_id).await;
+    }
     let rows = sqlx::query(
         "select c.id, c.name, c.colour, c.mode, m.can_talk, m.can_listen, m.priority, coalesce(u.talk_selected, 0) as talk_selected, coalesce(u.listen_selected, 0) as listen_selected, \
          coalesce(u.volume, 100) as volume from intercom_channel_members m join intercom_channels c on c.id = m.channel_id \
@@ -328,6 +334,9 @@ pub async fn phone_config(pool: &SqlitePool, user_id: i64) -> Result<Vec<Value>>
 
 /// Remember what the user picked on a channel, so it follows them to another phone.
 pub async fn set_choice(pool: &SqlitePool, user_id: i64, channel_id: i64, talk_selected: bool, listen_selected: bool, volume: &Value) -> Result<()> {
+    if crate::panels::is_panel(user_id) {
+        return Ok(()); // a panel has no choices to keep
+    }
     let member: i64 = sqlx::query_scalar("select count(*) from intercom_channel_members where user_id = ? and channel_id = ?").bind(user_id).bind(channel_id).fetch_one(pool).await?;
     if member == 0 {
         return Err(Invalid::with(403, "You are not on that channel."));
@@ -358,6 +367,9 @@ pub struct Rights {
 
 /// A user's rights on a channel (`None` when not a member).
 pub async fn rights(pool: &SqlitePool, user_id: i64, channel_id: i64) -> Result<Option<Rights>> {
+    if crate::panels::is_panel(user_id) {
+        return crate::panels::rights(pool, user_id, channel_id).await;
+    }
     let row = sqlx::query(
         "select m.can_talk, m.can_listen, m.priority, coalesce(u.talk_selected, 0) as talk_selected from intercom_channel_members m \
          left join intercom_user_choices u on u.channel_id = m.channel_id and u.user_id = m.user_id where m.user_id = ? and m.channel_id = ?",

@@ -407,6 +407,7 @@ struct room_offers {
         char name[kFeedLabelBytes];
     } cameras[kFeedCamerasMax] = {};
     uint16_t paging_port = 0;   // Relay's HTTPS port for paging; 0 while paging is not offered
+    uint16_t intercom_port = 0; // the same port for the intercom; 0 while the intercom is off
     int screen_count = 0;       // signage screens (#211)
     struct {
         char number[12];
@@ -517,6 +518,14 @@ inline void room_offers_parse(const char *json, size_t len, room_offers *out)
         const char *v = caption_json::get(paging, e, "port");
         if (v != nullptr && caption_json::read_uint(v, e, &port) && port >= 1 && port <= 65535) {
             out->paging_port = static_cast<uint16_t>(port);
+        }
+    }
+    const char *intercom = caption_json::get(json, e, "intercom");
+    if (intercom != nullptr) {
+        uint64_t port = 0;
+        const char *v = caption_json::get(intercom, e, "port");
+        if (v != nullptr && caption_json::read_uint(v, e, &port) && port >= 1 && port <= 65535) {
+            out->intercom_port = static_cast<uint16_t>(port);
         }
     }
 }

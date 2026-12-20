@@ -119,6 +119,8 @@ pub struct Presence {
     changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Whether the link that lets crew in from outside is up; `None` while nothing provides one (#873).
     remote: Mutex<Option<bool>>,
+    /// Caption panels that asked and are not paired yet.
+    pub panels: crate::panels::Pending,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -140,6 +142,7 @@ impl Presence {
             start: std::time::Instant::now(),
             changed: Mutex::default(),
             remote: Mutex::default(),
+            panels: crate::panels::Pending::default(),
         });
         me.arbiter.bind(Arc::new(Fx(Arc::downgrade(&me))));
         me
@@ -492,6 +495,14 @@ impl Presence {
             }
             if !hooks.allow(Phone { device: auth.device_id, user: auth.user_id, conn: 0 }).await {
                 got = None;
+            }
+        }
+        // A panel that is not paired yet waits to be added to a channel; that is not somebody guessing.
+        if got.is_none() && hooks.is_none() {
+            if let Some((panel, key)) = data.as_ref().and_then(|d| d["credential"].as_str()).and_then(crate::panels::parts) {
+                self.panels.ask(panel, key);
+                Self::close(ws, CODE_BAD_CREDENTIAL, "sign_in_again").await;
+                return None;
             }
         }
         if got.is_none() {

@@ -38,13 +38,14 @@ impl From<sqlx::Error> for Invalid {
 pub type Result<T> = std::result::Result<T, Invalid>;
 
 /// Intercom's own migrations, in order (`NNNN_name.sql`).
-pub const MIGRATIONS: [(&str, &str); 6] = [
+pub const MIGRATIONS: [(&str, &str); 7] = [
     ("0001_intercom", include_str!("../../../../app/modules/intercom/migrations/0001_intercom.sql")),
     ("0002_device_lookup", include_str!("../../../../app/modules/intercom/migrations/0002_device_lookup.sql")),
     ("0003_channel_version", include_str!("../../../../app/modules/intercom/migrations/0003_channel_version.sql")),
     ("0004_watchdog", include_str!("../../../../app/modules/intercom/migrations/0004_watchdog.sql")),
     ("0005_core_device", include_str!("../../../../app/modules/intercom/migrations/0005_core_device.sql")),
     ("0006_browser_session", include_str!("../../../../app/modules/intercom/migrations/0006_browser_session.sql")),
+    ("0007_panels", include_str!("../../../../app/modules/intercom/migrations/0007_panels.sql")),
 ];
 
 /// Make the tables, recording each migration under the namespace `intercom`.
@@ -94,6 +95,12 @@ fn colour_of(v: &Value) -> String {
 
 /// Add a row to the connection and permission log. `detail` is plain values; audio, credentials and keys are never written.
 pub async fn log_event(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, kind: &str, user_id: Option<i64>, device_id: Option<i64>, channel_id: Option<i64>, actor_id: Option<i64>, detail: &Value) -> Result<()> {
+    // A panel has no account or signed-in phone for the log to point at, so the detail carries it.
+    let mut detail = detail.clone();
+    if let Some(panel) = user_id.filter(|u| crate::panels::is_panel(*u)) {
+        detail["panel"] = json!(panel - crate::panels::BASE);
+    }
+    let (user_id, device_id) = (user_id.filter(|u| !crate::panels::is_panel(*u)), device_id.filter(|d| !crate::panels::is_panel(*d)));
     sqlx::query(sqlx::AssertSqlSafe(format!("insert into intercom_events (at, kind, user_id, device_id, channel_id, actor_id, detail) values ({NOW}, ?, ?, ?, ?, ?, ?)")))
         .bind(kind)
         .bind(user_id)
@@ -154,7 +161,7 @@ fn channel_row(r: &sqlx::sqlite::SqliteRow) -> Map<String, Value> {
 
 /// Every channel in the order phones show them, each with its member count (`channel_table`).
 pub async fn channel_table(pool: &SqlitePool) -> Result<Vec<Value>> {
-    let rows = sqlx::query("select c.*, (select count(*) from intercom_channel_members m where m.channel_id = c.id) as members from intercom_channels c order by c.sort, c.id")
+    let rows = sqlx::query("select c.*, (select count(*) from intercom_channel_members m where m.channel_id = c.id) + (select count(*) from intercom_panel_members p where p.channel_id = c.id) as members from intercom_channels c order by c.sort, c.id")
         .fetch_all(pool)
         .await?;
     Ok(rows
@@ -194,6 +201,7 @@ pub async fn channel_view(pool: &SqlitePool, id: i64) -> Result<Option<Value>> {
                 .collect(),
         ),
     );
+    ch.insert("panels".into(), Value::Array(crate::panels::of_channel(pool, id).await?));
     Ok(Some(Value::Object(ch)))
 }
 
@@ -266,6 +274,11 @@ pub struct Saved {
 /// Save a channel's settings and its whole member list in one transaction. `version` is the version the editor loaded; a different one means
 /// someone else saved meanwhile and nothing is written. One `permission_change` event is logged per member added, changed or removed.
 pub async fn update_channel(pool: &SqlitePool, id: i64, form: &Value, actor: Option<i64>) -> Result<Saved> {
+    save_channel(pool, id, form, None, actor).await
+}
+
+/// [`update_channel`] with the channel's panels too; `None` leaves them as they are.
+pub async fn save_channel(pool: &SqlitePool, id: i64, form: &Value, panel_list: Option<&[crate::panels::Wanted]>, actor: Option<i64>) -> Result<Saved> {
     let (name, colour, mode, talkers, latch) = settings_of(
         form.get("name").unwrap_or(&Value::Null),
         form.get("mode").unwrap_or(&Value::Null),
@@ -345,9 +358,18 @@ pub async fn update_channel(pool: &SqlitePool, id: i64, form: &Value, actor: Opt
     if settings_changed {
         log_event(&mut tx, "channel_changed", None, None, Some(id), actor, &json!({"name": name})).await?;
     }
+    let mut on: Vec<i64> = want.iter().map(|w| w.0).collect();
+    if let Some(list) = panel_list {
+        let (changed, there) = crate::panels::save(&mut tx, id, list).await?;
+        for panel in &changed {
+            log_event(&mut tx, "permission_change", Some(*panel), None, Some(id), actor, &json!({"added": there.contains(panel), "removed": !there.contains(panel)})).await?;
+        }
+        touched.extend(changed);
+        on.extend(there);
+    }
     tx.commit().await?;
     let channel = channel_view(pool, id).await?.unwrap_or(Value::Null);
-    Ok(Saved { channel, touched, settings_changed, members: want.iter().map(|w| w.0).collect() })
+    Ok(Saved { channel, touched, settings_changed, members: on })
 }
 
 /// Set the order phones show channels in. `ids` must be every channel, once.
@@ -374,7 +396,11 @@ pub async fn reorder_channels(pool: &SqlitePool, ids: &Value, actor: Option<i64>
 pub async fn remove_channel(pool: &SqlitePool, id: i64, actor: Option<i64>) -> Result<Option<Vec<i64>>> {
     let mut tx = pool.begin().await?;
     let Some(name) = sqlx::query_scalar::<_, String>("select name from intercom_channels where id = ?").bind(id).fetch_optional(&mut *tx).await? else { return Ok(None) };
-    let users: Vec<i64> = sqlx::query_scalar("select user_id from intercom_channel_members where channel_id = ?").bind(id).fetch_all(&mut *tx).await?;
+    let users: Vec<i64> = sqlx::query_scalar("select user_id from intercom_channel_members where channel_id = ?1 union all select ?2 + n from intercom_panel_members where channel_id = ?1")
+        .bind(id)
+        .bind(crate::panels::BASE)
+        .fetch_all(&mut *tx)
+        .await?;
     sqlx::query("delete from intercom_channels where id = ?").bind(id).execute(&mut *tx).await?;
     log_event(&mut tx, "channel_deleted", None, None, None, actor, &json!({"name": name})).await?;
     tx.commit().await?;
@@ -440,12 +466,23 @@ pub async fn channel_ids(pool: &SqlitePool) -> Result<Vec<i64>> {
 
 /// A channel's members: `(user id, can talk, can listen)`.
 pub async fn members(pool: &SqlitePool, channel_id: i64) -> Result<Vec<(i64, bool, bool)>> {
-    let rows = sqlx::query("select user_id, can_talk, can_listen from intercom_channel_members where channel_id = ? order by priority, user_id").bind(channel_id).fetch_all(pool).await?;
+    let rows = sqlx::query(
+        "select user_id, can_talk, can_listen, priority from intercom_channel_members where channel_id = ?1 \
+         union all select ?2 + n, can_talk, can_listen, priority from intercom_panel_members where channel_id = ?1 order by priority, user_id",
+    )
+    .bind(channel_id)
+    .bind(crate::panels::BASE)
+    .fetch_all(pool)
+    .await?;
     Ok(rows.iter().map(|r| (r.get("user_id"), r.get::<i64, _>("can_talk") != 0, r.get::<i64, _>("can_listen") != 0)).collect())
 }
 
 /// A phone connected: one `intercom_sessions` row and a log line. Returns the session id.
 pub async fn open_session(pool: &SqlitePool, device_id: i64, user_id: i64, via: &str) -> Result<i64> {
+    if crate::panels::is_panel(user_id) {
+        record(pool, "device_connected", user_id, device_id, None, &json!({})).await?;
+        return Ok(0); // the history table is of accounts' phones
+    }
     let mut tx = pool.begin().await?;
     let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("insert into intercom_sessions (device_id, user_id, via, started_at) values (?, ?, ?, {NOW}) returning id")))
         .bind(device_id)

@@ -48,6 +48,16 @@ CONFIG_ESP_TLS_INSECURE=y
 CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
 CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y
 
+# **The intercom** (`intercom_client.cpp`): LiveKit's WebRTC needs DTLS-SRTP and certificates of its own.
+CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
+CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
+CONFIG_MBEDTLS_PEM_WRITE_C=y
+CONFIG_MBEDTLS_PK_WRITE_C=y
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
+# No public certificate authorities: the only server trusted is the Relay whose certificate was pinned.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+
 # **Video** (`video_view.cpp`) is about 9 Mbit/s of JPEG frames. With the default window and buffers it arrived at a
 # few frames a second; with a large window and the buffers in internal RAM, esp_hosted ran out of DMA memory and
 # asserted. These gave 29 frames a second on the bench (docs/panel-video-preview-spike.md).
