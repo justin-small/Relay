@@ -90,7 +90,7 @@ function networkLayout(){
  }
  get('page-network').dispatchEvent(new CustomEvent('relay:tab',{detail:'racks'}))
  get('page-network').addEventListener('click',e=>{
-  if(e.target.closest('.nmport,.nmunit,#nmIssues button')&&innerWidth<981)get('nmDrawer').scrollIntoView({block:'nearest'})
+  if(e.target.closest('.nmport,.nmunit,#nmIssues button')&&(innerWidth<981||get('nmDrawer').getBoundingClientRect().top<0))get('nmDrawer').scrollIntoView({block:'start'})
  })
  document.querySelectorAll('a[download]').forEach(a=>{
   a.addEventListener('click',()=>{
@@ -156,3 +156,18 @@ function presentationLayout(){
 }
 if(get('nmClosets'))networkLayout()
 else presentationLayout()
+
+// Keep live state, history and setup separate without reloading the network.
+if(get('nmTabs')){
+ const groups=[
+  ['ports',[':scope>section:first-child','#nmCables','#nmTrace','#nmChannels'],['Device ports','Cables','Signal path','Channels']],
+  ['unifi',['#ufLive','#ufHist','#ufSpeedSect'],['Overview','Internet history','Speed tests']],
+  ['unifi_wifi',['#ufWifiSect','#ufClientsSect','#ufEventsSect'],['Access points','Clients','Joins & leaves']],
+  ['unifi_console',['#ufGearSect','#ufChangesSect','#ufSettings'],['Network gear','Changes','Console settings']]
+ ]
+ for(const [key,selectors,labels] of groups){
+  const pane=document.querySelector('.nmpane[data-pane="'+key+'"]')
+  const sections=selectors.map(selector=>pane.querySelector(selector))
+  studyTabs.inner(pane,'network-'+key,sections,labels)
+ }
+}

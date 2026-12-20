@@ -676,3 +676,70 @@ main .rk-port.from{outline:2px solid var(--warn);outline-offset:1px}
   body.nk-printing #nkPrint{display:block;background:var(--qr-bg);color:var(--video-bg)}
   @page{margin:0}
 }
+
+/* Expanded navigation uses the same destinations as the compact icon rail. */
+#aside .sbin{filter:grayscale(1)}
+html:not(.cl) #nav.has-directory>:not(.qc,.directory){display:none}
+html.cl #nav .directory{display:none}
+.directory .grp{font-size:var(--fs-md);font-weight:600;margin-top:var(--sp-2);color:var(--muted)}
+.directory .nb,.directory a{height:auto;min-height:var(--ctl-h);padding:var(--sp-2) var(--sp-3);font-size:var(--fs-base)}
+.directory .nl{white-space:normal;overflow-wrap:anywhere}
+.directory .nb.act,.directory a[aria-current=page]{background:color-mix(in srgb,var(--fg) 14%,var(--sb));font-weight:600;color:var(--fg)}
+.directory :focus-visible{outline:solid var(--fg);outline-offset:calc(-1 * var(--sp-1))}
+.directory-group a{padding-inline-start:var(--sp-4)}
+#aside .qc .go{background:var(--fg);color:var(--sb)}
+#aside .qc .go.live{background:var(--hover);color:var(--fg);box-shadow:inset 0 0 0 var(--sp-1) var(--border)}
+.crumb{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:900px){
+  .directory .nb,.directory a{min-height:calc(var(--ctl-h) + var(--sp-3))}
+}
+
+/* Session health shares the page scroll, even with both histories open. */
+.health-head,.health-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-3);margin-bottom:var(--sp-3)}
+.health-head h2.title,.health-head h3{margin:0}
+.health-tools{margin-block:var(--sp-4);padding-block:var(--sp-3);border-block:thin solid var(--border)}
+.health-tools a{color:var(--fg);text-underline-offset:var(--sp-1)}
+.sound-check{margin-inline-end:auto;min-width:0}
+.sound-check[open]{flex-basis:100%}
+.sound-check summary{cursor:pointer;font-weight:600}
+#noSound{margin-top:var(--sp-3)}
+#noSound>button{white-space:nowrap}
+#page-health .feedbar label{display:flex;align-items:center;gap:var(--sp-2);margin:0;flex-wrap:wrap;max-width:100%}
+#page-health .feedbar select{min-width:0;max-width:100%}
+.health-feeds{display:grid;grid-template-columns:minmax(0,1fr);column-gap:var(--sp-4);align-items:start}
+.health-feeds section{min-width:0}
+.health-feeds .feedbox{height:auto;min-height:calc(3 * var(--ctl-h));background:none;border:0;padding:0;overflow:visible;overflow-wrap:anywhere}
+.health-feeds .feedbox p:last-child{color:var(--fg);font-size:var(--fs-xl);font-weight:500}
+#page-health:not(:has(#feedHistory:checked)) .feedbox p:nth-last-child(n+4){display:none}
+#page-health:not(:has(#feedScroll:checked)) .health-head .muted:is(#feedState,#translationState){display:none}
+@media(min-width:901px){
+  .health-feeds:has(#translationPanel:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.sbin .search{min-width:0;flex:none;height:var(--ctl-h);padding-inline:var(--sp-3)}
+#page-health .health-head .title{font-size:var(--fs-3xl)}
+#page-health .check{font-size:var(--fs-base)}
+#page-health input[type=checkbox]{accent-color:var(--fg)}
+.health-meter{display:flex;align-items:center;gap:var(--sp-2);flex:1 1 var(--sbw);font-variant-numeric:tabular-nums}
+.health-meter label{margin:0;color:var(--fg);font-size:var(--fs-base)}
+.health-meter meter{flex:1;min-width:var(--rail);max-width:var(--sbw);filter:grayscale(1)}
+.health-meter span{min-width:10ch;font-size:var(--fs-md)}
+#page-health:not(:has(#feedScroll:checked)) .health-feeds .health-head::after{content:"Paused";color:var(--muted)}
+@media(max-width:600px){
+  .health-tools{justify-content:flex-start;gap:var(--sp-3)}
+  .health-meter{flex-basis:100%}
+  .health-tools .sound-check{flex-basis:100%}
+  .health-feeds .feedbox{min-height:calc(2 * var(--ctl-h))}
+}
+
+/* Reserve the entire width for the dB scale on small meters. */
+#audio-source>section{container-type:inline-size}
+#audio-source a{color:var(--fg)}
+#audio-source #laneNote:not([hidden])+.note{display:none}
+@container (max-width:440px){
+  #audio-source .meterwrap{flex-direction:column;align-items:stretch}
+  #audio-source .meterside{flex:0 0 auto;flex-direction:row;align-items:center;justify-content:space-between}
+}
+@media(max-width:520px){
+  #page-audio .task-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #page-audiobus .task-tabs button{padding-inline:var(--sp-1)}
+}

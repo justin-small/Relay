@@ -447,7 +447,46 @@
     return { reload: load };
   }
 
-  root.relayUI = { can: can, api: api, client: client, el: el, say: say, confirm: confirm,
+  // Task panels stay mounted so fields, permission checks and device updates
+  // keep their original owners. Never reuse a nested control's hidden flag.
+  function taskTabs(page) {
+    const panels = Array.from(page.querySelectorAll(':scope > [data-task]'));
+    if (panels.length < 2) return;
+    const bar = el('div', 'tabs task-tabs');
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', page.querySelector('.title').textContent.trim());
+    const tabs = panels.map(function (panel, index) {
+      const tab = el('button', { type: 'button', id: panel.id + '-tab' }, panel.dataset.task);
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', panel.id);
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tab.id);
+      panel.tabIndex = 0;
+      tab.onclick = function () { select(index); };
+      tab.onkeydown = function (event) {
+        const count = panels.length;
+        const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 };
+        if (!Object.hasOwn(next, event.key)) return;
+        event.preventDefault();
+        select(next[event.key]);
+        tabs[next[event.key]].focus();
+      };
+      panel.addEventListener('invalid', function () { select(index); }, true);
+      bar.appendChild(tab);
+      return tab;
+    });
+    function select(index) {
+      tabs.forEach(function (tab, i) {
+        tab.setAttribute('aria-selected', String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        panels[i].hidden = i !== index;
+      });
+    }
+    panels[0].before(bar);
+    select(0);
+  }
+
+  root.relayUI = { taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm,
     button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
     portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor };

@@ -1020,6 +1020,7 @@ every standalone page whose script uses it load it first; a new page that uses i
 | `shown(node)` | True while the node's tab panel is open and the page is in front. |
 | `portPicker(host, opts)` | Choose one port by its core ref (#546). Opens a drawer: gear on the left, its ports on the right, with a kind filter. `opts`: `value`, `kind` (fixes the connector kind), `label`, `disabled`, `onChange(ref, item)`. Returns `{ value(), set(ref), lock(kind) }`. |
 | `channelPicker(host, opts)` | Choose one core channel by its ref. `opts`: `kind` (`audio`, `video` or `talk`) and `direction` (`source` or `destination`), either of which shows as text when fixed, plus `value`, `label`, `empty`, `disabled`, `onChange(ref, item)`. |
+| `taskTabs(page)` | Turns two or more direct children with `data-task` into a keyboard-accessible tab set. The operator panel calls this once for each `.page[data-tasks]`. |
 | `routeEditor(host, opts)` | Destinations down, sources across, one dot per route; audio takes a gain, video one source. Core stores the route and the module that owns the gear applies it. `opts`: `kind`, `provider` (only that module's ends), `gear` (only ends on that gear id), `anySource` (sources from every module), `perm` (the module permission that may route, as in its `routes.<id>`), `source(c)` and `destination(c)` (keep a channel), `extra(c)` (a node under a destination's name, such as a Remove button), `empty`, `onChange()`. Handle: `reload()`. Used by the NDI router, the Videohub routes on the Blackmagic page and the Audio bus page. |
 
 Use them by alias (`const el = relayUI.el;`), never by copying. A helper core lacks is added to `relay-ui.js`, not
@@ -1039,6 +1040,15 @@ Every control is drawn by `app/static/components.css` (#463) on the tokens in `a
 `.sm`), `.badge`, `.pill`/`.spill`, `.tabs` (mark the chosen tab with `aria-selected=true` or `.on`), `.seg`, tables
 (`table` or `.tbl`), `.note`, `.notice`, cards (`main section`, `.pcard`), `.lrow` list rows and the switch. A module
 places these; it does not redraw them.
+
+For separate tasks on an operator page, give the page a `data-tasks` attribute and a `.title`. Give each task
+a unique `id` and a `data-task` label. The first task opens by default. Left and Right switch tasks, and Home
+and End select the first and last. Keep related controls together in a `.task-pair` wrapper when they need to
+be visible side by side. Audio input in `app/templates/admin.html` shows both patterns.
+
+The tab helper owns the task wrapper's `hidden` attribute. Keep conditional sections inside the wrapper so
+permission and device state can still hide them independently. Switching tasks keeps the original controls and
+unsaved edits. For polling that only needs to run while visible, check the control's `closest('[hidden]')`.
 
 - A module's styles live in its `static/*.css`, named in `admin_styles` (loaded by the operator panel while the module
   is on, for a user who may see one of its pages) or `crew_styles` (loaded by the crew page with its tab).

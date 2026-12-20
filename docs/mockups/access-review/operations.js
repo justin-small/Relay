@@ -1,4 +1,9 @@
-for(const [id,title] of Object.entries(screens))$('screenSelect').add(new Option(title,id))
+for(const group of new Set(all.map(row=>row[2]))){
+ const section=document.createElement('optgroup')
+ section.label=group
+ for(const [id,,category] of all)if(category===group)section.append(new Option(screens[id],id))
+ $('screenSelect').append(section)
+}
 $('screenSelect').onchange=e=>go(e.target.value)
 const zones=[{"id":"America/New_York","label":"Eastern"},{"id":"America/Chicago","label":"Central"},{"id":"America/Denver","label":"Mountain"},{"id":"America/Phoenix","label":"Mountain – Arizona (no DST)"},{"id":"America/Los_Angeles","label":"Pacific"},{"id":"America/Anchorage","label":"Alaska"},{"id":"Pacific/Honolulu","label":"Hawaii"}]
 const displayPrefs={font:40,history:40,zone:0,idle:1,force:10}
@@ -28,7 +33,7 @@ function switchDisplayTab(settings){
 }
 function renderTuning(){
  $('tuning').innerHTML=tuningView(current)
- $('tuning').scrollTop=0
+ $('displayForm').querySelectorAll('[data-act^=editPref]').forEach((button,i)=>button.setAttribute('aria-pressed',String(i===displayStep)))
 }
 function tuningView(mode){
  const size=`<section class="panel stack"><h3>Viewer display</h3><div class="two">${numeric('font','Font size (px)',16,160,1)}${numeric('history','History lines per stream',1,500,1)}</div><small>Viewers see the new size on reload.</small></section>`
@@ -38,7 +43,8 @@ function tuningView(mode){
  ${viewerDesign?'<iframe class="viewerCanvas" id="tunedPreview" title="Applied viewer design"></iframe>':'<div class="screenSample"><div id="displaySample"></div></div>'}<div class="between"><small id="previewInfo"></small><small>${viewerDesign?'Applied design':'Scaled to a 960 px viewer'}</small></div></section>`
  const timeline=`<section class="panel stack"><div class="between"><h3>Sample line breaks</h3><small>1.2 s pause after “today.”</small></div><div id="lineSample"></div></section>`
  const save=`<div class="between applyBar"><small id="prefState"></small><div class="row">${btn('resetPrefs','Revert')}<button type="submit" class="primary">Save changes</button></div></div>`
- const body=mode===0?`<div class="two"><div class="stack">${size}${timing}${zone}</div><aside class="stack">${preview}${timeline}</aside></div>`:mode===1?`${choices('editPref',['Viewer','Timing','Clock'],displayStep)}${[size+preview,timing+timeline,zone][displayStep]}`:`<div class="three">${size}${timing}${zone}</div><div class="two">${preview}${timeline}</div>`
+ const content=[size+preview,timing+timeline,zone][displayStep]
+ const body=`${choices('editPref',['Viewer display','Line breaks','Relay clock'],displayStep)}<div class="${displayStep===2?'stack':'two'}">${content}</div>`
  requestAnimationFrame(paintSettings)
  return `<div class="${mode===1?'focus':''}"><form id="displayForm" class="stack displayMode${mode}">${body}${save}</form></div>`
 }
@@ -164,13 +170,17 @@ document.addEventListener('click',e=>{
  case 'appearanceTab':return switchDisplayTab(n)
  case 'resetPrefs':draft={...displayPrefs};return renderTuning()
  case 'sampleLang':showSpanish=!!n;paintSettings();document.querySelectorAll('[data-act^=sampleLang]').forEach((b,i)=>b.classList.toggle('on',i===n));return
- case 'editPref':if(!$('displayForm').reportValidity())return;displayStep=n;return renderTuning()
+ case 'editPref':
+  if(!$('displayForm').reportValidity())return
+  displayStep=n
+  renderTuning()
+  return $('displayForm').querySelector('[aria-pressed=true]').focus({preventScroll:true})
  case 'applyPrefs':return applySettings()
  case 'clearLog':Object.keys(filtersLog).forEach(k=>filtersLog[k]='');limitLog=12;break
  case 'older':limitLog+=12;$('eventResults').innerHTML=eventResults(current);return
  case 'event':selectedLog=n
  if(current===2||innerWidth<=780)return show('Event details',eventDetails(events.find(x=>x.id===n)))
- $('eventResults').innerHTML=eventResults(current);return
+ $('eventResults').innerHTML=eventResults(current);revealDetails('.logDetail');return
  default:return
  }
  refresh()

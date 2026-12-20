@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en"><head>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; img-src 'self' file: data: blob:; worker-src 'none'">
+<!-- Rendered with all modules enabled on a disposable Relay server. -->
+<script src="../studies/samples.js"></script><script src="fixtures.js"></script><script src="rehearsal.js"></script>
+
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex"><meta name="theme-color" content="#000000">
+<script>
+/* First in the head, and inline: when one of this page's own scripts or stylesheets does not arrive, say so (#835). A
+   file refused for asking too often is waited out and the page loaded again. */
+window.addEventListener('error', function (e) {
+  var t = e.target, url = t && (t.tagName === 'SCRIPT' ? t.src : t.tagName === 'LINK' && t.rel === 'stylesheet' ? t.href : '');
+  if (!url || window.relayLoadFailed || url.indexOf(location.origin + '/static/') !== 0) return;
+  window.relayLoadFailed = true;
+  var box = document.createElement('div');
+  box.id = 'loadFailed';
+  box.setAttribute('role', 'alert');
+  box.setAttribute('style', 'position:fixed;inset:0 0 auto 0;z-index:2147483647;padding:1em;background:Mark;color:MarkText;font-family:system-ui,sans-serif;text-align:center');
+  function show() { document.body.appendChild(box); }
+  if (document.body) show(); else document.addEventListener('DOMContentLoaded', show);
+  function broken() { box.textContent = 'Part of this page did not load. Reload to try again.'; }
+  fetch(url, { cache: 'no-store' }).then(function (res) {
+    if (res.status !== 429) return broken();
+    var left = Number(res.headers.get('Retry-After')) || 60;
+    (function tick() {
+      if (left <= 0) return location.reload();
+      box.textContent = 'Too many requests from this address. Retrying in ' + left + ' seconds.';
+      left -= 1;
+      setTimeout(tick, 1000);
+    })();
+  }).catch(broken);
+}, true);
+</script>
+<title>Relay crew</title>
+
+
+<link rel="stylesheet" href="../../../../app/static/viewer.css"><link rel="stylesheet" href="../../../../app/static/tokens.css">
+<link rel="stylesheet" href="../../../../app/static/components.css">
+<link rel="stylesheet" href="../../../../app/modules/crew/static/crew.css">
+<link rel="stylesheet" href="../../../../app/modules/planning_center/static/pccrew.css"><link rel="stylesheet" href="../../../../app/modules/propresenter/static/slideview.css"><link rel="stylesheet" href="../../../../app/modules/intercom/static/crew.css"><link rel="stylesheet" href="../../../../app/modules/talkback/static/viewer.css">
+<script src="../../../../app/static/look.js"></script>
+<link rel="stylesheet" href="workroom.css"></head><body class="crew-page">
+
+
+
+
+
+<div class="cr-app">
+<header class="cr-bar">
+  <img src="../../../../app/static/brand/relay-mark.svg" width="26" height="26" alt="">
+  <h1>Hello, Owner</h1>
+  <button type="button" class="cr-me" id="crMeBtn" aria-haspopup="dialog" aria-controls="crMe"
+          aria-label="Owner: your settings">O</button>
+</header>
+<noscript><p class="note">This page needs JavaScript. Turn it on and reload.</p></noscript>
+<p class="cr-offline" id="crInstall" hidden>Installing this page, offline use and notifications are off because this device does not trust Relay’s certificate.</p>
+<p class="cr-offline" id="crNet" hidden>Off the church Wi-Fi. Showing what you last saw.</p>
+<main class="cr-main" id="crMain">
+  <div role="tabpanel" class="cr-panel" id="panel-home" aria-labelledby="tab-home">
+    <section class="cr-card cr-now" id="crNow" hidden aria-live="polite">
+      <h2>Now <small id="crNowWhen"></small></h2>
+      <div class="cr-big" id="crNowTitle"></div>
+      <div class="cr-note" id="crNowSub"></div>
+      <div class="cr-line" id="crNext" hidden><span class="cr-time">Next</span><b id="crNextTitle"></b><span class="cr-end" id="crNextAt"></span></div>
+    </section>
+    <section class="cr-card" id="crDay" aria-live="polite">
+      <h2><span id="crDayHead">Today</span> <small id="crPos"></small></h2>
+      <ol class="cr-lines" id="crDayList"></ol>
+      <div class="cr-note" id="crInNote" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="cr-card" id="crPlanNotes" hidden>
+      <h2>Plan notes</h2>
+      <ol class="cr-lines cr-plan-notes" id="crPlanNoteList"></ol>
+    </section>
+    <details class="cr-card cr-plan" id="crPlan">
+      <summary id="crPlanNote">Plan</summary>
+      <ol class="cr-lines" id="crItems"></ol>
+    </details>
+
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-pcchart" aria-labelledby="tab-pcchart" hidden>
+
+<div id="pcChart" class="pcchart">
+  <div class="pcchart-pick">
+    <select id="pcChartType" aria-label="Service type" hidden></select>
+    <select id="pcChartItem" aria-label="Item"></select>
+    <button type="button" class="primary" id="pcChartLive" hidden>Back to live</button>
+  </div>
+  <p class="cr-note" id="pcChartState" role="status" aria-live="polite"></p>
+  <section class="cr-card" id="pcChartBox" hidden>
+    <h2><span id="pcChartTitle"></span> <small id="pcChartKey"></small></h2>
+    <p class="cr-note" id="pcChartNote"></p>
+    <div class="pcchart-files" id="pcChartFiles"></div>
+    <pre class="pcchart-text" id="pcChartText"></pre>
+  </section>
+</div>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-ppslides" aria-labelledby="tab-ppslides" hidden>
+
+<div id="ppCrew"></div>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-chat" aria-labelledby="tab-chat" hidden>
+
+<div id="chat" class="chat">
+  <div class="chat-top">
+    <label class="chat-pick"><span class="chat-lbl">Channel</span> <select id="chatChannel" aria-label="Channel"></select></label>
+    <label class="chat-push"><input type="checkbox" id="chatPush"> Quiet notification when I am not looking</label>
+  </div>
+  <div class="cr-note" id="chatNote" role="status" aria-live="polite"></div>
+  <ol class="chat-list" id="chatList" aria-live="polite" aria-label="Messages"></ol>
+  <form class="chat-form" id="chatForm" autocomplete="off">
+    <textarea class="prose" id="chatText" rows="2" maxlength="500" placeholder="Message" aria-label="Message"></textarea>
+    <button class="primary" type="submit" id="chatSend">Send</button>
+  </form>
+</div>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-checklists" aria-labelledby="tab-checklists" hidden>
+
+<div id="cl" class="cl">
+  <div class="cr-note" id="clNote" role="status" aria-live="polite"></div>
+  <div id="clLists"></div>
+  <section class="cr-card" id="clEditBox" hidden>
+    <h2>Edit checklists</h2>
+    <div id="clTemplates"></div>
+    <div class="cl-form">
+      <label class="chat-lbl" for="clTitle">Title</label>
+      <input id="clTitle" maxlength="60" autocomplete="off">
+      <label class="chat-lbl" for="clPos">Position</label>
+      <select id="clPos"></select>
+      <div class="cr-note">Choose a Planning Center team, or one position of it. Everyone serving sees a checklist set for no one in particular.</div>
+      <label class="chat-lbl" for="clItems">Items, one per line</label>
+      <textarea class="prose" id="clItems" rows="6"></textarea>
+      <div class="cl-btns">
+        <button class="primary" type="button" id="clSave">Save checklist</button>
+        <button type="button" id="clCancel" hidden>Cancel</button>
+      </div>
+    </div>
+  </section>
+</div>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-resources" aria-labelledby="tab-resources" hidden>
+
+<div id="rs" class="rs">
+  <div class="cr-note" id="rsNote" role="status" aria-live="polite"></div>
+  <div id="rsLists"></div>
+  <section class="cr-card" id="rsEditBox" hidden>
+    <h2>Add or change resources</h2>
+    <div id="rsManage"></div>
+    <div class="cl-form">
+      <label class="chat-lbl" for="rsKind">Kind</label>
+      <select id="rsKind"><option value="file">File from this phone</option><option value="link">Link</option><option value="embed">Embedded page</option></select>
+      <label class="chat-lbl" for="rsTitle">Title</label>
+      <input id="rsTitle" maxlength="80" autocomplete="off">
+      <label class="chat-lbl" for="rsPos">Position</label>
+      <select id="rsPos"></select>
+      <label class="chat-lbl" for="rsUrl" id="rsUrlLbl">Web address</label>
+      <input id="rsUrl" type="url" maxlength="500" autocomplete="off" inputmode="url">
+      <input id="rsFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.docx,.xlsx,.pptx" hidden>
+      <div class="cr-note" id="rsHint"></div>
+      <div class="cl-btns">
+        <button type="button" id="rsSave">Add</button>
+        <button type="button" id="rsCancel" hidden>Cancel</button>
+      </div>
+    </div>
+  </section>
+</div>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-activity" aria-labelledby="tab-activity" hidden>
+
+<div id="ac" class="ac">
+  <div class="cr-note" id="acNote" role="status" aria-live="polite"></div>
+  <section class="cr-card">
+    <h2>Crew activity</h2>
+    <div class="cl-form">
+      <label class="chat-lbl" for="acWho">Person</label>
+      <select id="acWho"><option value="">Everyone</option></select>
+      <label class="chat-lbl" for="acKind">What</label>
+      <select id="acKind">
+        <option value="">Everything</option>
+        <option value="chat">Chat</option>
+        <option value="checkin">Check-ins</option>
+        <option value="checklist">Checklists</option>
+        <option value="resource">Resources</option>
+        <option value="page">Notifications</option>
+        <option value="calltime">Call times</option>
+      </select>
+      <label class="chat-lbl" for="acDays">When</label>
+      <select id="acDays"><option value="1">Last day</option><option value="7" selected>Last week</option><option value="">All kept (90 days)</option></select>
+    </div>
+    <ul id="acList" class="rs-list"></ul>
+    <div class="cl-btns"><button type="button" id="acMore" hidden>Older</button></div>
+  </section>
+</div>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-nosound" aria-labelledby="tab-nosound" hidden>
+
+<section class="cr-card">
+  <h2>No sound?</h2>
+  <div class="cr-note">Relay walks back from its input and says where the sound stops and what to look at next.</div>
+  <div id="nsWalk"></div>
+</section>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-intercom" aria-labelledby="tab-intercom" hidden>
+
+<div id="ic" hidden>
+  <div class="chips" aria-label="Connection">
+    <span class="chip" id="icProd"></span>
+    <span class="chip" id="icLocal">Local: connecting</span>
+    <span class="chip" id="icRemote" hidden></span>
+    <span class="chip" id="icHeadset" hidden></span>
+  </div>
+  <div class="banner warn" id="icStop" role="alert" hidden>
+    <span id="icStopText"></span>
+    <button type="button" class="tog" id="icStopGo"></button>
+  </div>
+  <div class="banner warn" id="icDown" role="alert" hidden></div>
+  <div class="banner warn" id="icCut" role="alert" hidden></div>
+  <div class="banner warn" id="icMic" role="alert" hidden></div>
+  <div class="banner" id="icLatchWarn" role="status" hidden></div>
+  <div class="banner" id="icRoute" role="status" hidden></div>
+  <p class="note" id="icNoChannels" hidden>You are not on any channel yet. Ask an admin to add you.</p>
+  <div id="icChannels"></div>
+  <div class="foot">
+    <p class="to" id="icTo"></p>
+    <button type="button" id="icTalk" aria-pressed="false" disabled>Hold to talk</button>
+    <div class="row">
+      <button type="button" class="tog" id="icLatch" aria-pressed="false" disabled>Latch</button>
+      <button type="button" class="tog" id="icMuteAll" aria-pressed="false">Mute all listen</button>
+    </div>
+    <label class="note" style="display:block"><input type="checkbox" id="icKeep" checked>
+      Keep this phone signed in to the intercom</label>
+    <details class="note" id="icMine">
+      <summary>My phones</summary>
+      <ul id="icMyList" style="list-style:none;padding:0;margin:8px 0 0"></ul>
+      <p class="note" id="icMyEmpty" hidden>No phones are signed in to the intercom.</p>
+    </details>
+    <p class="note" id="icIos" hidden>On iPhone the intercom only works while this tab is in front. Keep the screen on.</p>
+    <p class="note">Space bar talks on a laptop. A headset's play/pause button toggles Latch where the browser allows it.</p>
+  </div>
+  <div class="sr" id="icLive" aria-live="polite" style="position:absolute;left:-9999px"></div>
+</div>
+<p class="note" id="icUnsupported" hidden>This browser cannot do the intercom. Use a current Safari or Chrome over https.</p>
+  </div>
+
+  <div role="tabpanel" class="cr-panel" id="panel-talkback" aria-labelledby="tab-talkback" hidden>
+
+<div id="tbv" class="tbv-tab" data-lanes="/talkback/member/lanes" data-stream="/talkback/member/stream?" data-tab="talkback">
+  <p class="note" id="tbvNone" hidden>You are not on any talkback lane. Ask an admin to add you.</p>
+  <div id="tbvRead" hidden>
+    <header>
+      <select id="tbvLane" aria-label="Talkback lane" hidden></select>
+      <span class="note" id="tbvState" role="status"></span>
+      <span class="grow"></span>
+      <button type="button" id="tbvSmaller" aria-label="Smaller text">A&minus;</button>
+      <button type="button" id="tbvBigger" aria-label="Bigger text">A+</button>
+    </header>
+    <div id="tbvScroll" tabindex="0" role="region" aria-label="Talkback text">
+      <ol id="tbvLines"></ol>
+      <p id="tbvPartial" aria-hidden="true"></p>
+    </div>
+    <button type="button" class="primary" id="tbvJump" hidden>Jump to live</button>
+    <div class="tbv-hidden" id="tbvSay" role="log" aria-live="polite"></div>
+  </div>
+</div>
+  </div>
+
+</main>
+<nav class="cr-tabs" role="tablist" aria-label="Crew tools">
+  <button role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true" type="button" data-tab="home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg><span>Home</span></button>
+
+  <button role="tab" id="tab-pcchart" aria-controls="panel-pcchart" aria-selected="false" tabindex="-1" type="button"
+          data-tab="pcchart"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg><span>Chart</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-ppslides" aria-controls="panel-ppslides" aria-selected="false" tabindex="-1" type="button"
+          data-tab="ppslides"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg><span>Slides</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="false" tabindex="-1" type="button"
+          data-tab="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11h-9l-5 4v-4H4z"/></svg><span>Chat</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-checklists" aria-controls="panel-checklists" aria-selected="false" tabindex="-1" type="button"
+          data-tab="checklists"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 3-4M4 15l2 2 3-4M12 7h8M12 15h8"/></svg><span>Checklist</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-resources" aria-controls="panel-resources" aria-selected="false" tabindex="-1" type="button"
+          data-tab="resources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg><span>Files</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-nosound" aria-controls="panel-nosound" aria-selected="false" tabindex="-1" type="button"
+          data-tab="nosound"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg><span>No sound?</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-intercom" aria-controls="panel-intercom" aria-selected="false" tabindex="-1" type="button"
+          data-tab="intercom"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13v-1a7 7 0 0114 0v1M5 13h3v6H5zM16 13h3v6h-3z"/></svg><span>Talk</span><i class="cr-ct" hidden></i></button>
+
+  <button role="tab" id="tab-talkback" aria-controls="panel-talkback" aria-selected="false" tabindex="-1" type="button"
+          data-tab="talkback"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg><span>Talkback</span><i class="cr-ct" hidden></i></button>
+
+
+  <button role="tab" id="tab-activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1" type="button"
+          data-tab="activity" hidden>Activity</button>
+
+</nav>
+</div>
+
+<dialog class="cr-sheet" id="crMe" aria-labelledby="crMeName">
+  <div class="cr-grab" aria-hidden="true"></div>
+  <div class="cr-head">
+    <div><b id="crMeName">Owner</b><div class="cr-note" id="crMeRole"></div></div>
+    <span class="badge" id="crMeIn" hidden></span>
+  </div>
+  <div class="cr-set" id="crAlerts" hidden>
+    <span><b>Notifications from the booth</b><small id="crAlertsNote">Buzzes until you confirm.</small></span>
+    <label class="switch"><input type="checkbox" id="crAlertsBtn" aria-label="Notifications from the booth"><span class="slider"></span></label>
+  </div>
+  <div id="crDev" hidden>
+    <div class="cr-set"><span><b>My phones</b><small id="crDevNote">When one of these joins the church Wi-Fi, you are
+      checked in without opening this page.</small></span></div>
+    <ul class="cr-lines" id="crDevList"></ul>
+    <button type="button" id="crDevThis" hidden>This is my phone</button>
+    <p class="cr-note" id="crDevPrivate" hidden>This phone uses a private Wi-Fi address. Turn on a fixed address for
+      the church Wi-Fi (on iPhone: Settings, Wi-Fi, the church network, Private Wi-Fi Address: Fixed), or Relay may
+      not know it next time.</p>
+  </div>
+
+
+
+  <button type="button" class="cr-set cr-link" data-open="activity"><span><b>Activity</b><small>Who did what on the crew page</small></span><span aria-hidden="true">›</span></button>
+
+  <div class="cr-sheet-foot">
+    <form method="post" action="/admin/logout"><button class="link" type="submit">Sign out</button></form>
+    <button type="button" id="crMeClose">Close</button>
+  </div>
+</dialog>
+<script>window.RELAY_CREW = { plan: true };</script>
+<script src="../../../../app/static/relay-ui.js"></script>
+<script src="../../../../app/modules/crew/static/crew.js"></script>
+<script src="../../../../app/modules/planning_center/static/pccrew.js" defer></script>
+<script src="../../../../app/modules/propresenter/static/slideview.js" defer></script>
+<script src="../../../../app/modules/propresenter/static/crew.js" defer></script>
+<script src="../../../../app/modules/crew/static/chat.js" defer></script>
+<script src="../../../../app/modules/crew/static/checklists.js" defer></script>
+<script src="../../../../app/modules/crew/static/resources.js" defer></script>
+<script src="../../../../app/modules/crew/static/activity.js" defer></script>
+<script src="../../../../app/modules/crew/static/nosound.js" defer></script>
+<script src="../../../../app/modules/talkback/static/viewer.js" defer></script>
+
+<script src="workroom.js"></script></body></html>
