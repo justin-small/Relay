@@ -1,13 +1,13 @@
 #pragma once
 
-// The Bluetooth and Audio sections of the 10.1" panel's Settings page. `caption_view.cpp` owns the page and its
-// bar; these draw the rest of it.
+// The Power, Bluetooth and Audio sections of the 10.1" panel's Settings page. `caption_view.cpp` owns the page and
+// its bar; these draw the rest of it.
 
 #include <cstdint>
 
 #include "lvgl.h"
 
-enum class settings_section { feeds, bluetooth, audio };
+enum class settings_section { feeds, bluetooth, audio, power };
 
 struct device_page {
     lv_obj_t *card;

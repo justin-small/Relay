@@ -24,7 +24,7 @@ in the root README ("Caption panels").
 | Panel ID | 32 random hex characters, made on first boot, kept until a factory reset. Names the panel to Relay |
 | Wi-Fi | Station with DHCP or a static address, with backoff when the network is down |
 | Setup | An access point and a page to join Wi-Fi (join code as a QR on the panel), with recovery |
-| BOOT button | Hold 5 s: open the setup network. Hold 15 s: factory reset |
+| BOOT button | Press: off and on (JC8012P4A1C). Hold 5 s and let go: open the setup network. Hold 15 s: factory reset |
 | Screen | LVGL: centred text with an optional QR code, the caption view (see "Caption view"), and the colour-bar bench picture |
 | Feed picker | A menu button on the caption screen: Transcription or a live translation, the Service, the Alert buttons, or ProPresenter's lyrics or timers (see "ProPresenter"), one feed or two side by side, saved in NVS (see "Feed picker") |
 | Panel link | Checks in with Relay every 30 s and keeps an event stream open; applies the feed the operator sets there (see "Panel registry link") |
@@ -226,11 +226,24 @@ one more serial flash, which starts it with fresh settings: an update cannot mov
 
 **Recovery.** If the network changes or the settings are wrong:
 
-* **Hold BOOT for 5 seconds**, or type `recover` on the serial console (115200 baud), to open the setup
+* **Hold BOOT for 5 seconds and let go**, or type `recover` on the serial console (115200 baud), to open the setup
   network again. A configured panel keeps its stored network until a new one works, and closes the setup
   network after 15 idle minutes.
 * **Hold BOOT for 15 seconds** to factory reset: every stored value is erased, the panel ID with it, and
-  the panel restarts blank. It is a new panel to Relay afterwards.
+  the panel restarts blank. It is a new panel to Relay afterwards. From one second the screen says what letting
+  go will do, and from five it counts down to the erase; letting go before the count ends erases nothing.
+* **Off and on** (JC8012P4A1C): press BOOT and let go within five seconds. Off means the backlight is dark,
+  and the screen controller, the radio chip (Wi-Fi and Bluetooth) and the speaker amplifier are held off; the
+  ESP32-P4 itself stays awake watching the button, so it still draws some power. Press BOOT again, or take the
+  power away and give it back, to turn it on. A panel checking a new firmware update does not turn off.
+* Holding BOOT while the panel is reset or powered up is the chip's download mode, not any of these.
+* On the JC8012P4A1C **the side button on the board's edge is not BOOT**. It is the power chip's key (SW1 to the
+  IP5306 in the maker's schematic) and reaches no pin of the ESP32-P4, so the firmware cannot see it. On battery,
+  tried on a panel, holding it cuts the power and a short press turns the panel back on; a tap does not wake it
+  from that.
+* So the JC8012P4A1C also does both on screen, under **Settings > Power**: **Turn off** (tapped twice; a tap on the
+  dark screen or a BOOT press turns it on) and **Factory reset** (tapped, then held for 3 s). A locked panel refuses
+  both.
 * `id` on the serial console prints the panel ID.
 
 ## Caption client

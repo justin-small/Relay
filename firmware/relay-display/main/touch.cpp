@@ -292,6 +292,33 @@ esp_err_t touch_start(int rotation_deg)
     return err;
 }
 
+esp_err_t touch_wake_start()
+{
+#if CONFIG_RELAY_QEMU
+    return ESP_ERR_NOT_SUPPORTED;
+#else
+    return s_chip.begin();
+#endif
+}
+
+bool touch_wake_pressed()
+{
+#if CONFIG_RELAY_QEMU
+    return false;
+#else
+    // The GT911 has nothing new between its reports, so the last answer stands.
+    static bool down = false;
+    touch_report report = touch_report::none;
+    touch_raw raw = {};
+    if (s_chip.read(&report, &raw) != ESP_OK) {
+        down = false;
+    } else if (report != touch_report::none) {
+        down = report == touch_report::pressed;
+    }
+    return down;
+#endif
+}
+
 void touch_inject(int x, int y, bool pressed)
 {
 #if CONFIG_RELAY_QEMU

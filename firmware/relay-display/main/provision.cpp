@@ -286,9 +286,9 @@ void draw_panel()
         p.add(panel_failure_text(last_drop), 3);
         p.add("Retrying in the background", 3);
         p.add("To change the network:", 3);
-        // The BOOT hint is the longest line the panel prints (56 characters), so the buffer is sized for it.
-        // A longer line is cut at the buffer, and the native check holds the hint to the width of its line.
-        p.add("Hold BOOT for 5 s, or type recover on the serial console", 3);
+        // The BOOT hint is the longest line the panel prints (51 characters), and the buffer has room for it.
+        // A longer line is cut at the buffer.
+        p.add("Hold BOOT 5 s and let go, or type recover on serial", 3);
     }
 
     if (p.count > 0) {

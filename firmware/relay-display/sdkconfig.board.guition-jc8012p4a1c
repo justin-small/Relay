@@ -21,6 +21,9 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_SPIRAM=y
 CONFIG_IDF_EXPERIMENTAL_FEATURES=y
 CONFIG_SPIRAM_SPEED_200M=y
+# Large static buffers marked `EXT_RAM_BSS_ATTR` live there. In internal RAM they left no room for the DMA pool
+# below (`SPIRAM_MALLOC_RESERVE_INTERNAL`), which is one block, and the panel boot-looped.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 
 # The DSI engine reads a frame buffer from PSRAM without stopping, and the larger L2 cache is what Guition's
 # examples give the CPU to share that bus with it.

@@ -41,7 +41,7 @@ _preview_y = _thumb_y + _thumb_h + _gap + _label_h
 _preview_h = _page_h - _btn_h - _label_h - _gap - _preview_y
 _preview_w = _preview_h * WIDTH // HEIGHT
 
-DONE = (_pad + _page_w - ui_px(180) // 2, _pad + _bar_h // 2)
+DONE = (_pad + _page_w - ui_px(140) // 2, _pad + _bar_h // 2)
 
 
 def feed_count(count: int) -> tuple[int, int]:
@@ -80,8 +80,13 @@ CONFIRM_YES = (
     (HEIGHT + ui_px(220)) // 2 - ui_px(24) - ui_px(72) // 2,
 )
 
-# The Settings page's other sections: the bar's Bluetooth and Audio buttons, and the first "+" under Audio.
-_after_done = _pad + _page_w - ui_px(180) - ui_px(220) - 2 * ui_px(12)
-AUDIO_SECTION = (_after_done - ui_px(160) // 2, _pad + _bar_h // 2)
-BLUETOOTH_SECTION = (_after_done - ui_px(160) - ui_px(12) - ui_px(200) // 2, _pad + _bar_h // 2)
+# The Settings page's other sections: the bar's Power, Bluetooth and Audio buttons, the first "+" under Audio, and
+# the buttons under Power.
+_after_done = _pad + _page_w - ui_px(140) - ui_px(200) - 2 * ui_px(12)
+AUDIO_SECTION = (_after_done - ui_px(130) // 2, _pad + _bar_h // 2)
+BLUETOOTH_SECTION = (_after_done - ui_px(130) - ui_px(12) - ui_px(170) // 2, _pad + _bar_h // 2)
+POWER_SECTION = (_after_done - ui_px(130) - ui_px(170) - 2 * ui_px(12) - ui_px(130) // 2, _pad + _bar_h // 2)
+_power_off_y = _pad + _bar_h + ui_px(16) + ui_px(96)
+TURN_OFF = (_pad + ui_px(420) // 2, _power_off_y + ui_px(72) // 2)
+FACTORY_RESET = (TURN_OFF[0], TURN_OFF[1] + ui_px(72) + ui_px(64) + ui_px(96))
 VOLUME_UP = (_pad + ui_px(340) + ui_px(120) + ui_px(160) + ui_px(120) // 2, _pad + _bar_h + ui_px(16) + ui_px(72) // 2)
