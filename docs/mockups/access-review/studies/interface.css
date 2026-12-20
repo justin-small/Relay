@@ -1,3 +1,4 @@
+@import "../review.css";
 html,body{height:auto;overflow:visible;background:var(--bg);color:var(--fg)}
 body{font-size:14px;line-height:1.45}
 .wrap{max-width:1440px;padding:8px 10px 30px}
@@ -20,10 +21,10 @@ body{font-size:14px;line-height:1.45}
 .taskbar{margin:12px 0}.taskbar button{flex:1}
 .page .nmtabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .tabGroup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
-.tabGroup strong{grid-column:1/-1;color:var(--dim);text-transform:uppercase;font-size:11px;letter-spacing:.1em}
+.tabGroup strong{grid-column:1/-1;color:var(--dim);font-size:13px;letter-spacing:normal}
 .console #page-network{display:grid;grid-template-columns:188px minmax(0,1fr);gap:0 20px;align-items:start}
 .console #page-network .title{grid-column:1/-1}
-.console .page .nmtabs{grid-template-columns:1fr;position:sticky;top:6px}
+.console .page .nmtabs{grid-template-columns:1fr}
 .console .tabGroup{grid-template-columns:1fr}
 .console .page .nmtabs button{text-align:left;background:transparent}
 .console .page .nmtabs button[aria-selected=true]{background:#153828}
@@ -71,7 +72,6 @@ body{font-size:14px;line-height:1.45}
 [hidden]{display:none!important}
 @media(max-width:1120px){
  .page .nmsplit{grid-template-columns:1fr}
- .page .nmdrawer{position:static}
  .console #page-network{grid-template-columns:158px minmax(0,1fr)}
 }
 @media(max-width:850px){
@@ -97,7 +97,7 @@ body{font-size:14px;line-height:1.45}
 .grid .page .thumbnails{grid-column:2;grid-row:1}
 .grid .page .thumbnails .ppgrid{grid-template-columns:repeat(3,minmax(0,1fr))}
 .grid .page .ppcols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-.grid .thumbnails{position:sticky;top:10px}
+
 .page .present,.page .thumbnails,.page .pptabs,.page .nmcard,.page .nmlook{background:var(--card);border:1px solid var(--border)}
 .page .nmlook{border-left:3px solid #eab760}
 .page .ppnow{margin-block:9px}
@@ -157,9 +157,9 @@ body{font-size:14px;line-height:1.45}
 #page-users .userform .ctl,.related{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}
 #page-users .tablescroll{overflow:auto;max-width:100%}
 #page-users .rolegrid thead{position:sticky;top:0;background:var(--card);z-index:1}
-#roleRef{max-height:62vh;margin-top:14px}
+#roleRef{margin-top:14px}
 #page-users .accountEditor{order:-1}
-.console #page-users .accountEditor{order:0;position:sticky;top:8px}
+.console #page-users .accountEditor{order:0}
 .accountEditor.empty{display:none}
 .console .directory:has(.empty){grid-template-columns:1fr}
 #page-users .title{margin-bottom:18px}
@@ -180,3 +180,14 @@ body:not(.grid) #userList td:nth-child(5):before{content:"PIN · "}
 body:not(.grid) #userList td:nth-child(6):before{content:"Last · "}
 .focus #userList{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:820px){.console .directory,.focus #userList{grid-template-columns:1fr}.console #page-users .accountEditor{position:static;order:-1}#page-users section,.accountEditor{padding:12px}body:not(.grid) #userList tr{padding:6px}}
+
+.page .nmdrawer{position:static;max-height:none;overflow:visible}
+
+/* The left column uses luminance for selection, without tinting media. */
+.console .directory .people,.console #nmTabs,.page .nmsplit>.nmstack:first-child,
+.page .ppcols>:first-child .ppbar,.page .ppcols>:first-child .ppnow{filter:grayscale(1)}
+#page-users #userList tr.chosen{background:#2a2a2e;box-shadow:none}
+.page .nmsplit,.page .ppcols{align-items:start}
+.page :is(.nmsplit,.ppcols,.directory)>*{margin-top:0}
+.page .nmlegend i:not(.ok,.warn,.err){display:none}
+.page :is(.tabGroup,.tabs) .dot:not(.ok,.warn,.err){display:none}

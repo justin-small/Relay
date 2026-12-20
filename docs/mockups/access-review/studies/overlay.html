@@ -79,7 +79,7 @@
       <div class="ovb-preview">
         <div class="ovstagebar">
           <span class="lbl">Preview</span>
-          <div class="seg seg-auto" id="ovBackdrop"><button type="button" data-v="program" class="on">Over video</button><button type="button" data-v="checker">Transparency</button><button type="button" data-v="black">Black</button></div>
+          <div class="seg seg-auto" id="ovBackdrop"><button type="button" data-v="program" class="on">Video</button><button type="button" data-v="checker">Transparency</button><button type="button" data-v="black">Black</button></div>
           <label class="chk chk-inline"><input type="checkbox" id="ovGuideLines" checked> Title-safe guide</label>
         </div>
         <div class="ovstage bk-program" id="ovStage">
@@ -115,12 +115,12 @@
     <div id="ovGuides" class="ovguides" hidden>
       <p class="sub">Copy the link from the Build tab first. Use the canvas size your switcher runs at; the overlay is transparent everywhere except the captions.</p>
       <div class="ovrecipes">
-        <div><h3>OBS Studio</h3><p class="note">Browser source · your canvas size · transparent</p><ol>
+        <div><h3>OBS Studio</h3><p class="note">Transparent browser source at your canvas size</p><ol>
           <li>Sources → + → <strong>Browser</strong>. Name it “Relay captions”.</li>
           <li>Paste the link into URL. Set width and height to your canvas (Settings → Video → Base resolution).</li>
           <li>Untick <em>Shutdown source when not visible</em> so captions do not restart when you change scenes.</li>
           <li>Drag it above your camera sources in every scene that needs captions, or put it in a nested scene shared by all of them.</li></ol></div>
-        <div><h3>vMix</h3><p class="note">Web Browser input · 1920 × 1080 · transparent</p><ol>
+        <div><h3>vMix</h3><p class="note">Transparent Web Browser input at 1920 × 1080</p><ol>
           <li>Add Input → <strong>Web Browser</strong>, paste the link, and set the size to your output resolution.</li>
           <li>Put it on an Overlay channel (1–4) and press it on.</li>
           <li>To caption the stream only, take it on the stream output’s overlay channel and leave the projector output clean.</li></ol></div>
@@ -165,5 +165,5 @@
   </div>
 </template>
 <script src="viewer-copy.js"></script>
-<script src="options.js"></script><script src="broadcast.js"></script>
+<script src="options.js"></script><link rel="stylesheet" href="../task-tabs.css"><script src="../task-tabs.js"></script><script src="broadcast.js"></script>
 <script src="../../../../app/static/overlay-builder.js"></script></body></html>

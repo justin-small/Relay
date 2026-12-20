@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; img-src 'self' file: data: blob:; worker-src 'none'">
+<!-- Rendered with all modules enabled on a disposable Relay server. -->
+<script src="../studies/samples.js"></script><script src="fixtures.js"></script><script src="rehearsal.js"></script>
+
+<title>Relay</title><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="../../../../app/static/viewer.css"><link rel="stylesheet" href="../../../../app/static/tokens.css"><link rel="stylesheet" href="../../../../app/static/components.css"><link rel="stylesheet" href="../../../../app/static/standalone.css">
+<script src="../../../../app/static/look.js"></script>
+<link rel="stylesheet" href="workroom.css"></head><body>
+<div class="card">
+  <img class="mark" src="../../../../app/static/brand/relay-mark.svg" width="52" height="52" alt="Relay">
+  <h1>Hello, Owner</h1>
+
+  <p class="sub">What you can use in Relay.</p>
+  <ul class="tools">
+
+    <li><a href="/alert"><strong>Alerts</strong><span>Flash a screen to get someone&#39;s attention</span></a></li>
+
+    <li><a href="/crew"><strong>Crew</strong><span>The plan and your team&#39;s tools</span></a></li>
+
+
+    <li><a href="/admin"><strong>Operator panel</strong><span>Control Relay</span></a></li>
+
+  </ul>
+
+</div>
+<form method="post" action="/admin/logout">
+  <a class="link" href="/home?password=1">Change my password</a>
+  <button class="link" type="submit">Sign out</button>
+</form>
+<script src="workroom.js"></script></body></html>

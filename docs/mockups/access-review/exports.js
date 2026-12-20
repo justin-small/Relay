@@ -123,7 +123,7 @@ document.addEventListener('click',e=>{
  switch(a.replace(/\d+$/,'')){
  case 'quickRec':$('recordForm').scrollIntoView({block:'center'});return
  case 'recTab':recTab=n;break
- case 'inspectRun':selectedRun=n;if(current===1||innerWidth<=780)return show('Export run',runInfo(r));break
+ case 'inspectRun':selectedRun=n;if(current===1||innerWidth<=780)return show('Export run',runInfo(r));refresh();revealDetails('aside');return
  case 'files':return show(r.name,`<p>Individual files · Sample data</p><div class="stack">${runFiles(r).slice(1).map(([name],j)=>`<button data-file="${j+1}" data-act="download${n}">${name}</button>`).join('')||'No lines recorded.'}${btn('zip'+n,'Download ZIP','primary')}${r.active?'':btn('deleteRun'+n,'Delete run','danger')}</div>`)
  case 'download':return downloadRun(n,Number(e.target.dataset.file))
  case 'zip':return downloadRun(n)

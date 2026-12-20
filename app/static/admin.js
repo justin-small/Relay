@@ -11,6 +11,7 @@
     })();
   };
   const can = relayUI.can;
+  document.querySelectorAll('.page[data-tasks]').forEach(relayUI.taskTabs);
   if (document.getElementById('noSound')) relayUI.noSoundWalk(document.getElementById('noSound'), '/api/admin/nosound');
   let cfg = null;
   let lastTargetsKey = '';
@@ -70,7 +71,7 @@
       o.textContent = 'No lane is patched';
       sel.appendChild(o);
       sel.disabled = true;
-      note.textContent = 'Nothing is patched to a lane yet. Patch an input to a lane on the Audio bus page, then pick it here.';
+      note.textContent = 'Use Patch inputs to assign a device to a lane, then select it here.';
       note.hidden = false;
       return;
     }
@@ -2349,6 +2350,14 @@
     const rms = (a.rms_dbfs === undefined || a.rms_dbfs === null) ? DB_FLOOR : a.rms_dbfs;
     const peak = (a.peak_dbfs === undefined || a.peak_dbfs === null) ? DB_FLOOR : a.peak_dbfs;
     const clipping = !!a.clipping;
+    const input = document.getElementById('healthInput');
+    if (input) {
+      input.value = rms;
+      const level = clipping ? 'Clipping' : rms > DB_FLOOR ? fmtDb(rms) + ' dBFS' : a.running ? 'Quiet' : 'Idle';
+      input.setAttribute('aria-valuetext', level);
+      $('healthLevel').textContent = level;
+      $('healthLevel').classList.toggle('err', clipping);
+    }
     $('meter').firstElementChild.style.width = dbPct(rms) + '%';
     const marker = $('meterPeak');
     marker.style.left = dbPct(peak) + '%';
@@ -2394,7 +2403,7 @@
     if (recRunning && !st.running) loadRuns();  // a run just ended: it is downloadable now
     recRunning = !!st.running;
     paintModulePills(st.pills);
-    $('viewerCount').textContent = st.viewers + (st.viewers === 1 ? ' viewer' : ' viewers');
+    $('viewerCount').textContent = st.viewers + (st.viewers === 1 ? ' connection' : ' connections');
 
     const a = st.audio || {};
     $('audioDot').className = 'dot ' + (a.error ? 'err' : a.running ? (a.speaking ? 'ok' : 'warn') : '');
@@ -2722,8 +2731,8 @@
     });
     load().catch(function () {});
     setInterval(async function () {
-      const pg = $('page-audio');
-      if (busy || document.hidden || !pg || pg.hidden) return;
+      const pg = document.getElementById('audio-meters');
+      if (busy || document.hidden || !pg || pg.closest('[hidden]')) return;
       busy = true;
       try { draw((await api('/api/admin/metering')).status); } catch (e) { /* the next tick tries again */ } finally { busy = false; }
     }, 1000);
@@ -2799,8 +2808,8 @@
     });
     load().catch(function () {});
     setInterval(async function () {
-      const pg = $('page-audio');
-      if (document.hidden || !pg || pg.hidden) return;
+      const pg = document.getElementById('audio-mix');
+      if (document.hidden || !pg || pg.closest('[hidden]')) return;
       try { state((await api('/api/admin/mixreport')).status); } catch (e) { /* the next tick tries again */ }
     }, 3000);
   })();
@@ -2887,8 +2896,8 @@
     });
     load().catch(function () {});
     setInterval(async function () {
-      const pg = $('page-audio');
-      if (document.hidden || !pg || pg.hidden) return;
+      const pg = document.getElementById('audio-log');
+      if (document.hidden || !pg || pg.closest('[hidden]')) return;
       try { state((await api(base)).status); } catch (e) { /* the next tick tries again */ }
     }, 5000);
   })();
@@ -2959,100 +2968,140 @@
   }
 
   /* ---- live transcript on Session health: the same /stream the viewers use ---- */
+  /* Each stream owns its cursor, partial line and retry timer. Pausing the display
+     leaves the bounded live log running so resuming needs no new subscription. */
   const FEED_MAX = 200;
-  let feedEs = null, feedKey = '', feedOpenEl = null, feedLast = 0, feedWanted = false, feedRetry = 500, feedTimer = null;
+  function transcript(box, state) {
+    let connection = null, retryTimer = null, retry = 500;
+    let openLine = null, last = 0, key = null, log = box;
+
+    function line(text, open) {
+      const p = el('p', open ? 'open' : 'settled', text);
+      log.appendChild(p);
+      while (log.children.length > FEED_MAX) log.firstChild.remove();
+      return p;
+    }
+
+    function apply(msg) {
+      if (msg.type === 'targets') return;
+      if (msg.type === 'snapshot') {
+        log.replaceChildren();
+        openLine = null;
+        (msg.lines || []).slice(-FEED_MAX).forEach(function (l) { line(l.text, false); });
+        if (msg.open) openLine = line(msg.open, true);
+        if (!log.children.length) log.appendChild(el('div', 'empty', 'Waiting for speech…'));
+        return;
+      }
+      if (msg.seq && msg.seq <= last) return;
+      last = msg.seq || last;
+      if (!msg.final && msg.text === '') {
+        if (openLine) openLine.remove();
+        openLine = null;
+        return;
+      }
+      const empty = log.querySelector('.empty');
+      if (empty) empty.remove();
+      if (!openLine) openLine = line('', true);
+      openLine.textContent = msg.text !== undefined ? msg.text : openLine.textContent + (msg.delta || '');
+      if (msg.final) { openLine.className = 'settled'; openLine = null; }
+    }
+
+    function follow(on) {
+      if (!on && log === box) {
+        log = document.createElement('div');
+        log.append(...box.childNodes);
+        box.append(...Array.from(log.children, node => node.cloneNode(true)));
+      } else if (on && log !== box) {
+        box.replaceChildren(...log.childNodes);
+        log = box;
+      }
+    }
+
+    function connect() {
+      last = 0;
+      const query = new URLSearchParams(key ? { stream: 'translation', lang: key } : { stream: 'transcription' });
+      const es = new EventSource('/stream?' + query.toString());
+      connection = es;
+      state.textContent = 'Connecting…';
+      es.onopen = function () {
+        if (connection !== es) return;
+        retry = 500;
+        state.textContent = 'Connected';
+      };
+      es.onmessage = function (ev) {
+        if (connection !== es) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        apply(msg);
+      };
+      es.onerror = function () {
+        if (connection !== es) return;
+        state.textContent = 'Reconnecting…';
+        es.close();
+        connection = null;
+        retryTimer = setTimeout(connect, retry);
+        retry = Math.min(5000, retry * 2);
+      };
+    }
+
+    function select(lang) {
+      if (lang === key) return;
+      clearTimeout(retryTimer);
+      if (connection) connection.close();
+      connection = null;
+      retry = 500;
+      state.textContent = '';
+      log.replaceChildren();
+      box.replaceChildren();
+      openLine = null;
+      key = lang;
+      if (key !== null) connect();
+    }
+    return { select, follow };
+  }
+
+  const sourceFeed = transcript($('feedBox'), $('feedState'));
+  const translationFeed = transcript($('translationBox'), $('translationState'));
+  let feedWanted = false, sourceOnly = false;
 
   function feedTargets(targets) {
-    const sel = $('feedSel');
+    const sel = document.getElementById('feedSel');
+    if (!sel) return;
     const keep = sel.value;
-    const live = (targets || []).filter(function (t) { return t.live || t.enabled; });
-    sel.innerHTML = '';
-    const src = el('option', '', 'Transcription (source)');
-    src.value = '';
-    sel.appendChild(src);
-    live.forEach(function (t) {
-      const o = el('option', '', t.language_label + ' (translation)');
-      o.value = t.target;
-      sel.appendChild(o);
-    });
-    sel.value = Array.prototype.some.call(sel.options, function (o) { return o.value === keep; }) ? keep : '';
-    if (feedKey !== (sel.value || '') && feedWanted) feedConnect();
+    const live = (targets || []).filter(t => t.live || t.enabled);
+    if (sel.options.length === live.length + 1 && live.every((t, i) =>
+      sel.options[i + 1].value === t.target && sel.options[i + 1].textContent === t.language_label)) return;
+    sel.replaceChildren(new Option('Source only', ''));
+    live.forEach(t => sel.add(new Option(t.language_label, t.target)));
+    sel.value = live.some(t => t.target === keep) ? keep : (!sourceOnly && live.length ? live[0].target : '');
+    if (feedWanted && sel.value !== keep) resumeFeeds();
+    if (feedWanted) feedSync(true);
   }
 
-  function feedLine(text, open) {
-    const box = $('feedBox');
-    const p = el('p', open ? 'open' : 'settled', text);
-    box.appendChild(p);
-    while (box.children.length > FEED_MAX) box.removeChild(box.firstChild);
-    return p;
-  }
-
-  function feedStick() { if ($('feedScroll').checked) { const b = $('feedBox'); b.scrollTop = b.scrollHeight; } }
-
-  function feedApply(msg) {
-    const box = $('feedBox');
-    if (msg.type === 'snapshot') {
-      box.innerHTML = '';
-      feedOpenEl = null;
-      (msg.lines || []).forEach(function (l) { feedLine(l.text, false); });
-      if (msg.open) feedOpenEl = feedLine(msg.open, true);
-      if (!box.children.length) box.appendChild(el('div', 'empty', 'Waiting for speech…'));
-      feedStick();
-      return;
-    }
-    if (msg.seq && msg.seq <= feedLast) return;
-    feedLast = msg.seq || feedLast;
-    // The unfinished line was taken back and will never be a caption.
-    if (!msg.final && msg.text === '') {
-      if (feedOpenEl) { feedOpenEl.remove(); feedOpenEl = null; }
-      return;
-    }
-    const empty = box.querySelector('.empty');
-    if (empty) empty.remove();
-    if (!feedOpenEl) feedOpenEl = feedLine('', true);
-    feedOpenEl.textContent = msg.text !== undefined ? msg.text : feedOpenEl.textContent + (msg.delta || '');
-    if (msg.final) { feedOpenEl.className = 'settled'; feedOpenEl = null; }
-    feedStick();
-  }
-
-  function feedClose() {
-    if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
-    if (feedEs) { feedEs.close(); feedEs = null; }
-  }
-
-  function feedConnect() {
-    feedClose();
-    const lang = $('feedSel').value;
-    feedKey = lang;
-    feedLast = 0;
-    feedOpenEl = null;
-    const qs = new URLSearchParams(lang ? { stream: 'translation', lang: lang } : { stream: 'transcription' });
-    const es = new EventSource('/stream?' + qs.toString());
-    feedEs = es;
-    $('feedState').textContent = 'Connecting…';
-    es.onopen = function () { feedRetry = 500; $('feedState').textContent = 'Live'; };
-    es.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type === 'targets') return;
-      feedApply(msg);
-    };
-    es.onerror = function () {
-      $('feedState').textContent = 'Reconnecting…';
-      es.close();
-      if (feedEs === es) feedEs = null;
-      if (!feedWanted) return;
-      feedTimer = setTimeout(feedConnect, feedRetry);
-      feedRetry = Math.min(5000, feedRetry * 2);
-    };
-  }
-
-  /* Only listen while Session health is on screen. */
   function feedSync(visible) {
+    if (visible && !feedWanted) resumeFeeds();
     feedWanted = visible;
-    if (visible) { if (!feedEs) feedConnect(); } else { feedClose(); $('feedState').textContent = ''; }
+    const sel = document.getElementById('feedSel');
+    if (!sel) return;
+    $('translationPanel').hidden = !sel.value;
+    if (sel.value) $('translationTitle').textContent = sel.selectedOptions[0].textContent;
+    sourceFeed.select(visible ? '' : null);
+    translationFeed.select(visible && sel.value ? sel.value : null);
   }
-  $('feedSel').addEventListener('change', function () { feedConnect(); });
+  function resumeFeeds() {
+    $('feedScroll').checked = true;
+    sourceFeed.follow(true);
+    translationFeed.follow(true);
+  }
+  $('feedSel').addEventListener('change', function () {
+    resumeFeeds();
+    sourceOnly = !this.value;
+    feedSync(feedWanted);
+  });
+  $('feedScroll').addEventListener('change', function () {
+    sourceFeed.follow(this.checked);
+    translationFeed.follow(this.checked);
+  });
 
   /* ---- what module scripts may use (app/modules/<id>/static/), loaded after this file ---- */
   window.RelayAdmin = {

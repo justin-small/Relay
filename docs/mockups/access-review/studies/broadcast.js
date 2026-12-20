@@ -57,7 +57,10 @@ function choose(i){
   pickerButtons[j].setAttribute('aria-pressed',String(i===j))
  })
 }
-if(variant!==2){
+if(variant===2){
+ controls.before(sections)
+ choose(0)
+}else{
  fields[0].before(sections)
  choose(0)
  if(variant===1){
@@ -72,10 +75,8 @@ if(variant!==2){
   controls.append(next)
   preview.after(document.querySelector('.ovlink'),document.querySelector('.ovsaved'))
  }
-}else{
- controls.before(fields[0],preview)
- controls.after(document.querySelector('.ovsaved'))
 }
+preview.after(document.querySelector('.ovsaved'))
 
 // Restore the last applied viewer design through the builder's own input handlers.
 function restoreDesign(query){
@@ -156,3 +157,7 @@ if(forViewers){
   get('ovFont').dispatchEvent(new Event('input',{bubbles:true}))
  })
 }
+
+const recipes=get('ovGuides').querySelector('.ovrecipes')
+const guides=[...recipes.children]
+studyTabs.inner(recipes,'guide',guides,guides.map(guide=>guide.querySelector('h3').textContent))

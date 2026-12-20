@@ -90,9 +90,8 @@ editor.prepend(el('h3','','Account details'))
 people.classList.add('people')
 const names=['People','Phones','Trusted devices','API tokens','Role permissions']
 function selectTab(i){
- const overview=variant===2&&i===0
  roster.hidden=i!==0
- areas.forEach((area,n)=>area.hidden=i!==n&&!(overview&&area===roles))
+ areas.forEach((area,n)=>area.hidden=i!==n)
  tabs.querySelectorAll('button').forEach((b,j)=>b.setAttribute('aria-selected',String(i===j)))
 }
 names.forEach((label,i)=>{
@@ -137,7 +136,7 @@ function syncEditor(){
  const opened=!get('userPanel').hidden||!get('userSecret').hidden
  editor.classList.toggle('empty',!opened)
  if(get('userPanel').hidden||get('newUserName'))links.replaceChildren()
- if(opened&&(variant!==0||innerWidth<=780))editor.scrollIntoView({block:'nearest'})
+ if(opened&&(variant!==0||innerWidth<=780||editor.getBoundingClientRect().top<0))editor.scrollIntoView({block:'start'})
 }
 new MutationObserver(syncEditor).observe(editor,{subtree:true,attributes:true,attributeFilter:['hidden']})
 syncEditor()

@@ -1,0 +1,31 @@
+/* Hallmark · Operate · Relay
+   Keep interface text legible alongside operator-selected output styling. */
+:root{
+ --review-canvas:#09090b;
+ --review-panel:#151518;
+ --review-rail:#111113;
+ --review-control:#1b1b1d;
+ --review-raised:#202024;
+ --review-hover:#252529;
+ --review-active:#303034;
+ --review-line:#303035;
+ --review-strong-line:#39393d;
+ --review-label:#dedede;
+ --review-secondary:#bbb;
+ --review-muted:#ababB4;
+ --review-ink:#fafafa;
+ --review-selected-edge:#85858a;
+ --review-warning:#ffca76;
+ --review-focus:#f4f4f5;--review-edge:#19191a;--review-hint:#b5b5bf}
+html,body{overflow-x:clip}
+:is(h1,h2,h3,.workHead .title){min-width:0;overflow-wrap:break-word;text-wrap:balance}
+:where(button,a,input,select,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--review-focus)!important;outline-offset:2px;box-shadow:0 0 0 2px var(--review-edge)}
+:where(input,textarea)::placeholder{opacity:1;color:var(--review-hint)}
+:where(table,time,output){font-variant-numeric:tabular-nums}
+a{text-underline-offset:.18em}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:0s!important;scroll-behavior:auto!important}
+}
+:root{--review-field:#787880}
+html body :is(input:not([type=checkbox],[type=radio],[type=color],[type=range],[type=hidden],[type=submit]),select,textarea):not(:disabled,:user-invalid,[aria-invalid=true]){border-color:var(--review-field)!important}
+.note.modfoot:not([hidden]){display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px;font-size:14px}

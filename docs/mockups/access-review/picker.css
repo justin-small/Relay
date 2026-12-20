@@ -1,98 +1,44 @@
-.proto-picker {
-  position: fixed;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2147483647;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(10, 10, 10, 0.82);
-  -webkit-backdrop-filter: blur(12px) saturate(1.4);
-  backdrop-filter: blur(12px) saturate(1.4);
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
-    0 8px 24px rgba(0, 0, 0, 0.24),
-    0 2px 6px rgba(0, 0, 0, 0.12);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 13px;
-  line-height: 1;
-  -webkit-font-smoothing: antialiased;
-  user-select: none;
-  -webkit-user-select: none;
+/* Hallmark · Operate · Relay review controls
+   The old floating switch covered bottom actions and reserved a blank strip. */
+:root{--switch-track:#19191c;--switch-current:#38383e;--switch-ink:#fbfbfc;--switch-inactive:#c4c4cb}
+.proto-picker{display:flex;align-items:center;gap:2px;padding:3px;background:var(--switch-track);border:1px solid var(--line);border-radius:9px}
+.study .proto-picker-item{display:block;min-height:34px;font:inherit;font-size:14px;font-weight:550;line-height:1.2;border-radius:6px;border:0;color:var(--switch-inactive);background:transparent;padding:6px 12px}
+.proto-picker-item:hover{color:var(--switch-ink)}
+.proto-picker-item[data-active]{background:var(--switch-current);color:var(--switch-ink)}
+.study{padding-bottom:0}
+.study header{padding-block:10px;min-height:62px}
+.study header .row{gap:14px}
+.study header .row a{color:var(--switch-inactive);font-size:14px}
+.study header .row a:hover{color:var(--switch-ink)}
+.study header #screenSelect{max-width:min(25vw,280px)}
+@media(min-width:1280px){.study header .nav{width:auto}}
+@media(max-width:1279px){.study header .nav{display:none!important}}
+.study #stage>.top:first-child,.study #stage>div:first-child>.top:first-child{margin-top:0}
+.study main:has(.studyFrame){padding-top:6px}
+@media(max-width:1000px){
+ .study header .row{gap:8px}
+ .study #jump span{display:none}
 }
-
-.proto-picker-highlight {
-  position: absolute;
-  top: 4px;
-  left: 0;
-  height: 28px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+@media(max-width:820px){
+ .study:not(.withRail) header{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;padding:7px 12px}
+ .study:not(.withRail) header #screenSelect{width:100%;max-width:none;min-width:0}
+ .study:not(.withRail) header .row{grid-column:1/-1;justify-content:space-between}
+ .study header .simLabel{font-size:12px}
+ .study:not(.withRail) #jump{padding:5px 8px}
+ .study .proto-picker-item{padding:5px 9px}
 }
-
-/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
-.proto-picker[data-ready] .proto-picker-highlight {
-  transition:
-    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
-    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+@media(max-width:510px){
+ .study:not(.withRail) .simLabel{grid-column:1;grid-row:1}
+ .study:not(.withRail) header .brand{display:none}
+ .study:not(.withRail) header .row{display:contents}
+ .study:not(.withRail) header{display:grid;grid-template-columns:auto 1fr auto auto;column-gap:8px}
+ .study:not(.withRail) header #screenSelect{grid-column:2/-1;grid-row:1}
+ .study:not(.withRail) #jump{font-size:13px}
+ .study .proto-picker{justify-self:start}.study .proto-picker-item{padding:5px 7px;font-size:13px}
+ .study.withRail header{gap:4px;padding:0 6px}
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
-}
-
-.proto-picker-item {
-  position: relative; /* sits above the highlight */
-  display: flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.55);
-  font: inherit;
-  cursor: pointer;
-  transition:
-    color 150ms ease-out,
-    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .proto-picker-item:hover {
-    color: rgba(255, 255, 255, 0.85);
-  }
-}
-
-.proto-picker-item:active {
-  transform: scale(0.97);
-}
-
-.proto-picker-item:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.4);
-  outline-offset: 2px;
-}
-
-.proto-picker-item[data-active] {
-  color: #fff;
-}
-
-.proto-picker-divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.proto-picker-replay {
-  padding: 0 10px;
-  font-size: 14px;
-}
-
-.proto-picker[data-position="top"] {
-  bottom: auto;
-  top: 24px;
+@media(max-width:360px){
+ .study:not(.withRail) header{column-gap:4px;padding-inline:5px}
+ .study header .row a{font-size:12px}
+ .study .proto-picker-item{padding-inline:4px}
 }

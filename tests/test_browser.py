@@ -77,20 +77,17 @@ TAB_TITLE = ("n => JSON.parse(document.querySelector(`#nav a[data-pages~='${n}']
 
 
 def nav_click(page, name):
-    """Click a page's sidebar link, opening the entry it sits under first (one module, or System)."""
-    page.evaluate("n => { const a = document.querySelector(`#nav a[data-page='${n}']`); const h = a && a.closest('.has'); "
-                  "if (h && !h.classList.contains('open')) h.querySelector('.nb').click(); }", name)
-    if page.locator(f"nav a[data-page='{name}']").count():
-        page.click(f"nav a[data-page='{name}']")
-        return
-    # A page that is a tab (System, ProPresenter: #591): when its bar is already on screen (the last page was one of the
-    # same entry's), click the tab there; otherwise open the entry from the sidebar first, and give the bar a moment to
-    # be drawn, because it is built again as the page shows and a click on the first one would find it gone.
-    tab = page.locator(".page:not([hidden]) .pagetabs").get_by_role("tab", name=page.evaluate(TAB_TITLE, name), exact=True)
-    if not tab.count():
-        page.click(f"nav a[data-pages~='{name}']")
-        page.wait_for_timeout(300)
-    tab.click()
+    """Use the operator directory, including pages that also have a tab bar."""
+    target = page.locator(f"#nav .directory a[data-destination='{name}']:visible")
+    if not target.count():
+        back = page.locator("#nav .directory-group:not([hidden]) > button")
+        if back.count():
+            back.click()
+    if not target.count():
+        group = page.locator(f"#nav .directory-group:has(a[data-destination='{name}']) .grp").inner_text()
+        page.get_by_role("button", name=group, exact=True).first.click()
+    target.click()
+    page.locator(f"#page-{name}").wait_for(state="visible")
 
 
 def visit(context, path, base=None):
@@ -170,6 +167,8 @@ try:
                 eq(f"{role}: the page knows the role's permissions",
                    sorted(page.evaluate("window.RELAY_ME.permissions")), sorted(allowed))
                 shown = set(page.eval_on_selector_all("nav a[data-page]", "as => as.flatMap(a => (a.dataset.pages || a.dataset.page).split(' '))"))
+                directory = set(page.locator("#nav [data-destination]").evaluate_all("as => as.map(a => a.dataset.destination)"))
+                eq(f"{role}: directory matches the permitted menu including tabs", sorted(directory), sorted(shown))
                 want = {name for name, perm in NAV.items() if perm in allowed}
                 eq(f"{role}: exactly the pages the role may open are in the menu", sorted(shown & set(NAV)),
                    sorted(want))
@@ -423,6 +422,52 @@ try:
                 eq(f"{label}: no script error", errors, [])
                 tctx.close()
 
+        with section("Session health: live feeds and diagnostics"):
+            octx, page, seen = owner_page()
+            nav_click(page, "health")
+            page.wait_for_selector("#translationPanel:not([hidden])")
+            page.wait_for_selector("#feedBox .empty")
+            page.wait_for_selector("#translationBox .empty")
+            source, translated = (page.locator(selector).bounding_box() for selector in ("#feedBox", "#translationBox"))
+            check("source and translation start level", abs(source["y"] - translated["y"]) < 1)
+            target = page.input_value("#feedSel")
+            page.uncheck("#feedScroll")
+            page.check("#feedHistory")
+            page.select_option("#feedSel", "")
+            check("source only keeps the transcript", page.locator("#feedBox").is_visible()
+                  and page.locator("#translationPanel").is_hidden())
+            page.select_option("#feedSel", target)
+            page.wait_for_selector("#translationBox .empty")
+            check("changing languages resumes the live feeds", page.is_checked("#feedScroll"))
+            page.click(".sound-check summary")
+            eq("audio check controls fit the token scale", page.evaluate(PROBE, EXEMPT), [])
+            page.click("#noSound button")
+            page.wait_for_selector("#noSound .nosound-steps")
+            check("diagnostics do not replace the transcript", page.locator("#feedBox").is_visible())
+            eq("monitor and diagnostics have no script errors", seen["errors"], [])
+            octx.close()
+
+        with section("Audio tasks: tab navigation preserves unsaved settings"):
+            octx, page, seen = owner_page()
+            nav_click(page, "audio")
+            page.locator("#audio-source-tab").press("ArrowRight")
+            page.wait_for_selector("#mtAdd")
+            page.click("#audio-mix-tab")
+            page.fill("#mrTarget", "-19.5")
+            page.locator("#audio-mix-tab").press("End")
+            page.wait_for_selector("#lvSave")
+            page.locator("#audio-log-tab").press("ArrowLeft")
+            eq("returning to stream mix keeps the draft", page.input_value("#mrTarget"), "-19.5")
+            nav_click(page, "audiobus")
+            page.click("#bus-routing-tab")
+            check("lanes and outputs share the save action", all(page.locator(selector).is_visible()
+                  for selector in ("#abAddLane", "#abAddOut", "#abSave")))
+            page.click("#bus-matrix-tab")
+            check("matrix has its own tab", page.locator("#bus-matrix").is_visible()
+                  and page.locator("#abSave").is_hidden())
+            eq("audio tasks have no script errors", seen["errors"], [])
+            octx.close()
+
         with section("shell: phone width"):
             octx, page, seen = owner_page(375, 812)
             check("phone: the sidebar starts closed", page.evaluate(
@@ -446,6 +491,12 @@ try:
 
         with section("shell: keyboard, preferences and the palette"):
             octx, page, seen = owner_page()
+            nav_click(page, "modules")
+            tab_title = page.evaluate(TAB_TITLE, "users")
+            page.locator("#page-modules .pagetabs").get_by_role("tab", name=tab_title, exact=True).click()
+            page.wait_for_selector("#page-users:not([hidden])")
+            check("switching system tabs updates the directory", page.locator(
+                "#nav .directory-group a[data-destination=users][aria-current=page]").is_visible())
             page.keyboard.press("Control+k")
             page.wait_for_timeout(200)
             check("Ctrl K opens the palette", page.locator("#pal.on").count() == 1)

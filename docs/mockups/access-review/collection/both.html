@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; img-src 'self' file: data: blob:; worker-src 'none'">
+<!-- Rendered with all modules enabled on a disposable Relay server. -->
+<script src="../studies/samples.js"></script><script src="fixtures.js"></script><script src="rehearsal.js"></script>
+
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Captions</title>
+
+<link rel="stylesheet" href="../../../../app/static/viewer.css">
+
+<link rel="stylesheet" href="workroom.css"></head><body class="">
+
+<div class="bar">
+  <span class="dot" id="statusDot"></span>
+  <a href="/transcription" class="">English</a>
+  <a href="/translation" class="">Translation</a>
+  <a href="/both" class="on">Both</a>
+  <span class="spacer"></span>
+
+  <select id="langPicker" aria-label="Translation language"></select>
+
+  <button id="themeToggle" aria-label="Toggle light or dark theme" title="Light / dark">&#9681;</button>
+  <button id="wakeToggle" aria-pressed="false" aria-label="Keep screen awake" title="Keep screen awake" hidden>&#9788;</button>
+  <button id="presentBtn" aria-label="Presentation mode" title="Presentation mode">&#9974;</button>
+  <button data-font="down" aria-label="Smaller text">A&minus;</button>
+  <button data-font="up" aria-label="Larger text">A+</button>
+</div>
+
+
+<div class="panes dual">
+
+  <div class="pane">
+    <div class="pane-label">English</div>
+    <div class="feed" data-stream="transcription" data-lang="ENGLISH" lang="en">
+      <div class="log" role="log" aria-live="polite" aria-atomic="false" aria-label="English transcript"></div>
+      <p class="empty">Waiting for audio&hellip;</p>
+    </div>
+    <button class="jump" type="button" hidden>Jump to live &#8595;</button>
+  </div>
+
+
+  <div class="pane">
+    <div class="pane-label">Translation</div>
+    <div class="feed" data-stream="translation" data-lang="">
+      <div class="log" role="log" aria-live="polite" aria-atomic="false" aria-label="Translation"></div>
+      <p class="empty">Waiting for audio&hellip;</p>
+    </div>
+    <button class="jump" type="button" hidden>Jump to live &#8595;</button>
+  </div>
+
+</div>
+
+
+
+
+<button id="presentExit" type="button" hidden aria-label="Exit presentation mode">&#10005;</button>
+
+
+
+
+
+<div class="toast" id="toast"></div>
+<script>window.RELAY = {fontPx: 40, sourceLanguage: "ENGLISH", sourceIso: "en", mode: "both", present: false, screen: false, screenLang: "", screenFont: 0, overlay: false, overlayLang: "", overlayW: 1920, overlayH: 1080, overlayFont: 54, overlayHold: 0, overlayPopOn: false, overlayDemo: null};</script>
+<script src="../../../../app/static/viewer.js"></script>
+
+
+<script src="workroom.js"></script></body></html>

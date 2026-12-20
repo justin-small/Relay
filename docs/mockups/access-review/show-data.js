@@ -680,7 +680,7 @@ const sampleWindows=[
 const assigned=(ref='')=>({kind:ref?ref.startsWith('p')?'signage':'board':'',ref})
 const sampleScreens=[
  ['Lobby TV',1,'p1','window-0','b2',''],
- ['Welcome desk',1,'b1','window-2','p2','p1'],
+ ['Welcome desk',1,'p1','window-2','p2','b1'],
  ['West entrance',1,'p2','','',''],
  ['Booth monitor',2,'b3','window-0','b2',''],
  ['Stage left',2,'','','',''],

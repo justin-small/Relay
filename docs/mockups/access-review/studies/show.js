@@ -14,7 +14,14 @@ const add=get('scAddPlace')||get('autoAdd')||get('schedAdd')
 const search=ui.el('input',{type:'search',placeholder:area==='screens'?'Find a screen or place…':area==='automation'?'Find a rule or action…':'Find a schedule…'})
 search.setAttribute('aria-label',search.placeholder)
 let state,zone,planning,loaded=false
-const commit=()=>parent.postMessage({showUpdate:state},'*')
+// A success message belongs after the parent has accepted the shared changes.
+function commit(){
+ return new Promise(resolve=>{
+  const channel=new MessageChannel()
+  channel.port1.onmessage=()=>{channel.port1.close();resolve()}
+  parent.postMessage({showUpdate:state},'*',[channel.port2])
+ })
+}
 const weekdays=['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
 const minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3))
 const day=86400000
@@ -50,7 +57,7 @@ function timing(item){
  }
  const active=merged.find(([a,b])=>a<=now&&now<b)
  const next=merged.find(([a])=>a>now)
- return {active:!!active&&item.enabled,next:item.enabled?next?.[0]:null,label:!item.enabled?'Off':active?'Live until '+timeLabel(active[1]):next?timeLabel(next[0]):expired&&!item.plan?'Finished':'No upcoming window'}
+ return {spans:merged,active:!!active&&item.enabled,next:item.enabled?next?.[0]:null,label:!item.enabled?'Off':active?'Live until '+timeLabel(active[1]):next?timeLabel(next[0]):expired&&!item.plan?'Finished':'No upcoming window'}
 }
 function updateFloor(){
  const f=state.floor
@@ -79,7 +86,13 @@ function modifyFloor(path,p,method){
   }
   return {took:online.length}
  }
- if(op==='hold')item.hold=method==='DELETE'?{kind:'',ref:''}:p
+ if(op==='hold'){
+  item.hold=method==='DELETE'?{kind:'',ref:''}:p
+  if(method==='DELETE'&&!editor.hidden&&editor.querySelector('h3')?.textContent===item.name){
+   const choices=editor.querySelectorAll('select')
+   if(choices.length===5)choices[4].value=''
+  }
+ }
  else if(method==='DELETE'){
   items.splice(items.indexOf(item),1)
   if(group==='places')for(const screen of f.screens)if(screen.place_id===item.id)screen.place_id=null
@@ -112,7 +125,9 @@ function ruleRequest(path,p,method){
   const detail=r.actions.map(s=>a.actions.find(x=>x.id===s.action).label+(s.value?' · '+s.value:'')).join(' → ')
   a.log.unshift({at:Date.now()/1000,rule:r.name,trigger:r.trigger.kind,value:r.trigger.value,outcome:'preview',detail})
   a.log.length=Math.min(a.log.length,40)
-  queueMicrotask(()=>get('autoLog').closest('section').querySelector('h3').textContent='Recent activity · Preview added')
+  const log=get('autoLog')
+  log.prepend(ui.el('tr','',ui.el('td','muted',new Date().toLocaleTimeString()),ui.el('td','',r.name),ui.el('td','',ui.pill('Rehearsal','idle'),ui.el('div','note',detail))))
+  if(log.rows.length>40)log.lastChild.remove()
   return {detail:'Would run '+detail}
  }else if(method==='PUT'){
   for(const rule of p.rules){
@@ -123,22 +138,51 @@ function ruleRequest(path,p,method){
  }
  return a
 }
-function simulate(path,p,method){
+async function simulate(path,p,method){
  const result=area==='screens'?modifyFloor(path,p,method):ruleRequest(path,p,method)
- if(method!=='GET')commit()
+ if(method!=='GET')await commit()
  return result
+}
+let scope='All'
+function paintScreens(){
+ const previews={p1:['THIS WEEK','Community lunch','Sunday · 12:30 PM'],p2:['WELCOME','Auditorium  →','←  Kids check-in'],b1:['WELCOME','Good morning','We’re glad you’re here'],b2:['SUNDAY','9:00  /  11:00','Service times'],b3:['ON STAGE','Morning light','Next · Welcome']}
+ for(const tile of list.querySelectorAll('.sc-tile')){
+  const screen=state.floor.screens.find(s=>s.name===tile.querySelector('.sc-cap strong').textContent)
+  tile.dataset.offline=String(!screen.online)
+  tile.dataset.held=String(!!screen.hold.kind)
+  const chip=tile.querySelector('.sc-cap .ctl')
+  const badge=ui.el('span','displayBadge',!screen.online?'Offline':screen.hold.kind?'Held':'Online')
+  if(screen.online)chip.firstElementChild.replaceWith(badge)
+  else chip.prepend(badge)
+  const sample=previews[screen?.now.ref]
+  if(!sample)continue
+  const pic=tile.querySelector('.sc-pic')
+  const bar=ui.el('div','programLabel',...pic.childNodes)
+  pic.classList.add('sample',screen.now.ref)
+  pic.append(ui.el('div','art',ui.el('small','',sample[0]),ui.el('strong','',sample[1]),ui.el('span','',sample[2])))
+  pic.after(bar)
+ }
 }
 function applySearch(){
  const term=search.value.trim().toLowerCase()
  if(area==='screens'){
   for(const group of list.querySelectorAll('.sc-place')){
    const match=group.querySelector('h3').textContent.toLowerCase().includes(term)
-   for(const tile of group.querySelectorAll('.sc-tile'))tile.hidden=!match&&!tile.textContent.toLowerCase().includes(term)
-   group.hidden=!match&&!group.querySelector('.sc-tile:not([hidden])')
+   for(const tile of group.querySelectorAll('.sc-tile')){
+    const statusMatches=displayStatus==='All'||tile.dataset[displayStatus.toLowerCase()]==='true'
+    tile.hidden=!statusMatches||(!match&&!tile.textContent.toLowerCase().includes(term))
+   }
+   group.hidden=(!match||displayStatus!=='All')&&!group.querySelector('.sc-tile:not([hidden])')
   }
- }else for(const row of list.querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(term)
- const visible=list.querySelector('.sc-place:not([hidden]),tbody tr:not([hidden])')
- get('emptySearch').hidden=!term||!!visible
+ }else for(const row of list.querySelectorAll('#schedList tr,#autoList tr')){
+  const item=state.windows[row.rowIndex-1]
+  const excluded=area==='schedules'&&item&&((scope==='Capture'&&!item.engine)||(scope==='Displays'&&!connected(item).length)||(scope==='Off'&&item.enabled))
+  row.hidden=excluded||(area==='schedules'&&dayFilter!==null&&(!item||!occupies(item,dayFilter)))||!row.textContent.toLowerCase().includes(term)
+ }
+ const visible=list.querySelector('.sc-place:not([hidden]),#schedList tr:not([hidden]),#autoList tr:not([hidden])')
+ const daySelected=area==='schedules'&&dayFilter!==null
+ if(area==='schedules')get('clearDay').hidden=!daySelected
+ get('emptySearch').hidden=(!term&&scope==='All'&&!daySelected&&displayStatus==='All')||!!visible
 }
 function metrics(){
  const f=state.floor,a=state.automation
@@ -150,7 +194,7 @@ function metrics(){
 function editorState(){
  overview.hidden=!editor.hidden
  if(variant===1)list.hidden=!editor.hidden
- if(!editor.hidden&&(variant!==0||innerWidth<900))editor.scrollIntoView({block:'start'})
+ if(!editor.hidden&&(variant!==0||innerWidth<900||editor.getBoundingClientRect().top<0))editor.scrollIntoView({block:'start'})
 }
 function buildRoom(){
  root.querySelector('.sub').remove()
@@ -160,11 +204,11 @@ function buildRoom(){
  root.append(bar,surface)
  surface.append(list,inspector)
  inspector.append(editor,overview)
- list.append(ui.el('p',{id:'emptySearch',hidden:true},'No matches. Try another search.'))
+ list.append(ui.el('p',{id:'emptySearch',hidden:true},'No matches. Clear the filters or try another search.'))
  search.oninput=applySearch
  new MutationObserver(editorState).observe(editor,{attributes:true,attributeFilter:['hidden']})
  if(area==='screens'){
-  list.append(get('scMain'))
+  addStatusFilter();list.append(get('scMain'))
   overview.append(ui.el('h3','','Room check'),ui.el('p','note','Flash a display to identify it. A hold stays in place until you choose Back to schedule.'))
   overview.append(ui.button('Schedules →',()=>parent.postMessage({page:'schedules'},'*')))
   const tabs=ui.el('div','tabs')
@@ -183,7 +227,7 @@ function buildRoom(){
   }
   let first=true
   new MutationObserver(()=>{
-   places();applySearch();metrics()
+   paintScreens();refreshStatus();places();applySearch();metrics()
    if(first&&variant===0&&innerWidth>=900){
     first=false
     list.querySelector('.sc-cap button')?.click()
@@ -202,7 +246,7 @@ function buildRoom(){
   new MutationObserver(()=>{
    if(note.textContent==='Rules run for real.')note.textContent='Rules enabled. This study only simulates actions.'
   }).observe(note,{childList:true})
-  new MutationObserver(()=>{applySearch();metrics()}).observe(get('autoList'),{childList:true})
+  new MutationObserver(()=>{describeRules();applySearch();metrics()}).observe(get('autoList'),{childList:true})
   if(variant===1){
    const tabs=ui.el('div','tabs')
    const rulesBtn=ui.button('Rules',()=>toggle(false)),activity=ui.button('Recent activity',()=>toggle(true))
@@ -227,3 +271,62 @@ window.addEventListener('message',event=>{
  document.body.append(script)
 })
 parent.postMessage('showReady','*')
+
+// Keep filters independent of the search term so a room and state can be combined.
+let displayStatus='All'
+function addStatusFilter(){
+ const group=ui.el('div','statusFilters')
+ group.setAttribute('role','group')
+ group.setAttribute('aria-label','Display status')
+ for(const stateName of ['All','Offline','Held']){
+  const button=ui.button(stateName,()=>{
+   displayStatus=stateName
+   for(const b of group.children)b.setAttribute('aria-pressed',String(b===button))
+   applySearch()
+  })
+  button.dataset.status=stateName
+  button.setAttribute('aria-pressed',String(stateName===displayStatus))
+  group.append(button)
+ }
+ search.after(group)
+}
+function refreshStatus(){
+ for(const b of root.querySelectorAll('[data-status]')){
+  const label=b.dataset.status
+  const count=state.floor.screens.filter(s=>label==='All'||(label==='Offline'?!s.online:!!s.hold.kind)).length
+  b.textContent=label+' '+count
+ }
+}
+function describeRules(){
+ const model=state.automation
+ for(const [i,row] of Array.from(get('autoList').rows).entries()){
+  const rule=model.rules[i]
+  if(!rule)continue
+  const summary=row.cells[0].querySelector('.note')
+  const flow=ui.el('div','ruleFlow')
+  const event=model.triggers.find(t=>t.kind===rule.trigger.kind)
+  const step=(title,label,value)=>{
+   const block=ui.el('div','flowStep',ui.el('small','',title),ui.el('span','',label))
+   if(value)block.append(ui.el('strong','',value))
+   flow.append(block)
+  }
+  step('When',event?.label||rule.trigger.kind,rule.trigger.value)
+  const {only,days,from,to,last}=rule.when
+  const guards=[only==='service'?'Services':only==='rehearsal'?'Rehearsals':'',days?.map(d=>weekdays[d]).join(' '),[from,to].filter(Boolean).join(' – ')]
+  if(last?.kind)guards.push('After '+(model.triggers.find(t=>t.kind===last.kind)?.label||last.kind)+' '+last.value)
+  if(guards.some(Boolean))step('Only',guards.filter(Boolean).join(' · '))
+  for(const [j,action] of rule.actions.entries()){
+   step(j?'Then':'Do',model.actions.find(a=>a.id===action.action)?.label||action.action,action.value)
+  }
+  summary.replaceWith(flow)
+  const name=row.cells[0].firstElementChild
+  name.classList.add('ruleName')
+  if(rule.rehearsal_live)name.append(ui.el('small','exception','Runs in rehearsal'))
+  row.classList.toggle('inactiveRule',!rule.enabled)
+  const buttons=row.querySelectorAll('button')
+  for(const b of buttons){
+   if(b.textContent==='Preview')b.classList.add('tryRule')
+   b.title=b.textContent+' · '+rule.name
+  }
+ }
+}

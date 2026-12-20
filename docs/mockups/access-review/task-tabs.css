@@ -1,0 +1,11 @@
+/* An inner switcher stays with its parent task when the page scrolls. */
+[data-parked],.subTasks[hidden],.subTasks .sectionChoice[hidden]{display:none!important}
+.subTasks,.desk .page .subTasks{display:flex;flex-wrap:wrap;grid-column:1/-1;gap:4px;align-items:stretch;margin:0 0 14px;padding:4px;background:var(--review-panel);border:1px solid var(--review-line);border-radius:10px}
+.subTasks .sectionChoice,.desk .page .subTasks .sectionChoice{flex:1 1 auto;margin:0;background:none;border:1px solid transparent;box-shadow:none;color:var(--review-secondary);padding:8px 12px;white-space:normal;border-radius:7px;font-size:14px;min-height:38px;line-height:1.35}
+.subTasks .sectionChoice:hover,.desk .page .subTasks .sectionChoice:hover{background:var(--review-hover);color:white}
+.subTasks .sectionChoice[aria-selected=true],.desk .page .subTasks .sectionChoice[aria-selected=true]{background:var(--review-active);color:var(--review-ink);border-color:var(--review-selected-edge);font-weight:600}
+.subTasks .sectionChoice:focus-visible{outline:2px solid white;outline-offset:1px}
+.ovrecipes:has(>.subTasks){display:block}
+@media(max-width:740px){
+ .subTasks .sectionChoice,.desk .page .subTasks .sectionChoice{flex:1 1 120px;min-height:44px}
+}

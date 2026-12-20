@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; img-src 'self' file: data: blob:; worker-src 'none'">
+<!-- Rendered with all modules enabled on a disposable Relay server. -->
+<script src="../studies/samples.js"></script><script src="fixtures.js"></script><script src="rehearsal.js"></script>
+
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Relay tally</title>
+
+<link rel="stylesheet" href="../../../../app/static/viewer.css"><link rel="stylesheet" href="../../../../app/static/tokens.css"><script src="../../../../app/static/look.js"></script>
+<link rel="stylesheet" href="workroom.css"></head><body class="tally-page tally-camera" data-view="camera" data-camera="0">
+
+
+<main class="ty-cam" id="cam" aria-live="polite">
+  <div class="ty-num" id="camNum">—</div>
+  <div class="ty-name" id="camName"></div>
+  <div class="ty-state" id="camState">Connecting…</div>
+</main>
+
+
+<script>document.body.dataset.camera=['1','2','3'].includes(new URLSearchParams(location.search).get('camera'))?new URLSearchParams(location.search).get('camera'):'1'</script>
+<script src="../../../../app/static/tally.js"></script>
+<script src="workroom.js"></script></body></html>

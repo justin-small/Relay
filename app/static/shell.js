@@ -86,6 +86,9 @@
   function isMobile() { return mq.matches; }
 
   var ICONS = {
+    pulse: '<path d="M1 8h3l2-6 4 12 2-6h3"/>',
+    link: '<path d="M6 6 4 8a3 3 0 0 0 4 4l2-2M10 10l2-2a3 3 0 0 0-4-4L6 6M6 10l4-4"/>',
+    back: '<path d="M10 3 5 8l5 5"/>',
     chev: '<path d="M6 3l5 5-5 5"/>', down: '<path d="M4 6l4 4 4-4"/>', check: '<path d="M3 8.5l3.2 3L13 4.5"/>',
     sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
     moon: '<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/>',
@@ -119,6 +122,12 @@
     html.classList.toggle('cl', !!S.ui_collapsed && !isMobile());
     try { root.localStorage.setItem('relayLook', JSON.stringify(S)); } catch (e) {}   // so look.js can match it on other pages
     html.style.setProperty('--font', FONTS[S.ui_font] || FONTS.system);
+    // Keep a single command palette trigger, reachable even when the rail is closed.
+    const search = $('searchBtn');
+    if (search) {
+      const before = isMobile() || html.classList.contains('cl') ? $('crumb') : $('nav');
+      if (before && search.nextElementSibling !== before) before.before(search);
+    }
     var t = $('themeBtn');
     if (t) {
       t.textContent = '';
@@ -299,12 +308,15 @@
 
   /* ---- navigation: breadcrumb, active parent, drawer ---- */
   function navLinks() { return Array.prototype.slice.call(doc.querySelectorAll('#nav a[data-page]')); }
+  // Distinguish the Screens and Modules pages from the sections provided by integrations.
+  const sectionNames = new Map([['Screens', 'Video'], ['Modules', 'Integrations'], ['Show', 'Show control']]);
   function groupOf(a) {
     var parent = a.closest('.has');
     var label = parent && parent.querySelector('.nb .nl');
+    if (parent && parent.dataset.group === 'translation') return 'Captions';
     if (label) return label.textContent.trim();   // a page under an entry: the entry's name (a module, System)
     var n = a;
-    while (n && n.previousElementSibling) { n = n.previousElementSibling; if (n.classList.contains('grp')) return n.textContent; }
+    while (n && n.previousElementSibling) { n = n.previousElementSibling; if (n.classList.contains('grp')) return sectionNames.get(n.textContent) || n.textContent; }
     return '';
   }
   /* An entry whose pages are tabs (System, ProPresenter: data-pages, data-tabs) is one sidebar link; each of its pages
@@ -330,7 +342,108 @@
     while (after && after.nextElementSibling && after.nextElementSibling.classList.contains('sub')) after = after.nextElementSibling;
     if (after) after.after(bar); else page.prepend(bar);
   }
+  /* The server already filters the sidebar by role and enabled modules. Keep those
+     links as the icon rail and the palette source. Expand their tabs here only. */
+  var syncDirectory = function () {};
+  function buildDirectory(nav) {
+    const directory = el('div', 'directory');
+    const home = el('div', 'directory-home');
+    const groups = new Map();
+    const pages = new Map();
+    let section = 'Captions';
+    for (const child of nav.children) {
+      if (child.classList.contains('grp')) { section = child.textContent.trim(); continue; }
+      if (child.classList.contains('qc')) continue;
+      const links = child.matches('a[data-page]') ? [child] : child.querySelectorAll('a[data-page]');
+      for (const link of links) {
+        if (link.classList.contains('dis')) continue;
+        const tabs = tabsOf(link);
+        const entries = tabs.length ? tabs : [[link.dataset.page, link.querySelector('.nl').textContent.trim()]];
+        const group = section === 'Settings' ? 'System' : sectionNames.get(section) || section;
+        const product = child.dataset.mod && (tabs.length || child.classList.contains('has'))
+          ? child.querySelector('.nl').textContent.trim() : '';
+        if (!groups.has(group)) groups.set(group, []);
+        for (const [id, title] of entries) {
+          const label = product && !title.startsWith(product) ? product + ' / ' + title : title;
+          const item = { id, title: label, group, image: child.querySelector('svg') };
+          groups.get(group).push(item);
+          pages.set(id, item);
+        }
+      }
+    }
+    function destination(item, quick) {
+      const a = el('a', '', el('span', 'nl', item.title));
+      a.href = '#' + item.id;
+      a.dataset.destination = item.id;
+      if (quick) {
+        const symbol = { health: 'pulse', urls: 'link' }[item.id];
+        a.prepend(symbol ? icon(symbol) : item.image.cloneNode(true));
+      }
+      return a;
+    }
+    const shortcuts = ['health', 'urls', 'screens', 'schedules', 'automation'].filter(id => pages.has(id));
+    if (shortcuts.length) {
+      home.append(el('div', 'grp', 'Quick access'));
+      for (const id of shortcuts) home.append(destination(pages.get(id), true));
+    }
+    home.append(el('div', 'grp', 'Browse'));
+    directory.append(home);
+    let currentGroup = null;
+    function back(focus) {
+      if (!currentGroup) return;
+      currentGroup.panel.hidden = true;
+      home.hidden = false;
+      nav.scrollTop = 0;
+      if (focus) currentGroup.button.focus();
+      currentGroup = null;
+    }
+    for (const [group, entries] of groups) {
+      const image = entries[0].image;
+      const button = el('button', 'nb', image ? image.cloneNode(true) : icon('page'), el('span', 'nl', group), icon('chev'));
+      button.type = 'button';
+      button.dataset.browse = group;
+      const panel = el('div', 'directory-group');
+      panel.hidden = true;
+      const up = el('button', 'nb', icon('back'), el('span', 'nl', 'All sections'));
+      up.type = 'button';
+      up.onclick = function () { back(true); };
+      panel.append(up, el('div', 'grp', group));
+      for (const item of entries) panel.append(destination(item, false));
+      button.onclick = function () {
+        currentGroup = { panel, button, group };
+        home.hidden = true;
+        panel.hidden = false;
+        nav.scrollTop = 0;
+        up.focus();
+      };
+      home.append(button);
+      directory.append(panel);
+    }
+    directory.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && currentGroup) {
+        event.stopPropagation();
+        back(true);
+      }
+    });
+    syncDirectory = function (name) {
+      const item = pages.get(name);
+      if (currentGroup && currentGroup.group !== item?.group) back(false);
+      directory.querySelectorAll('a').forEach(function (a) {
+        if (a.dataset.destination === name) a.setAttribute('aria-current', 'page');
+        else a.removeAttribute('aria-current');
+      });
+      home.querySelectorAll('button').forEach(function (b) {
+        b.classList.toggle('act', b.dataset.browse === item?.group && !shortcuts.includes(name));
+      });
+    };
+    nav.append(directory);
+    nav.classList.add('has-directory');
+    const visible = doc.querySelector('.page[data-page]:not([hidden])');
+    if (visible) syncDirectory(visible.dataset.page);
+  }
+
   function pageChanged(name) {
+    syncDirectory(name);
     var link = navLinks().filter(function (a) { return a.dataset.page === name || (a.dataset.pages || '').split(' ').indexOf(name) !== -1; })[0];
     var crumb = $('crumb');
     var tabs = link ? tabsOf(link) : [];
@@ -444,8 +557,9 @@
     });
     syncGo();
     var nav = $('nav');
+    if (nav) buildDirectory(nav);
     if (nav) nav.addEventListener('click', function (e) {
-      var nb = e.target.closest('.nb');
+      var nb = e.target.closest('.has > .nb');
       if (!nb) return;
       var p = nb.parentElement;
       if (html.classList.contains('cl') && html.dataset.collapse === 'icon') {
