@@ -135,7 +135,9 @@ typed `node_ip`, else the intercom class's network port, else `Net::lan_address(
 Where there is no binary and LiveKit publishes one (Linux, Windows), `download.rs` fetches the pinned release once, checks its SHA-256 and writes only
 `livekit-server`, under the traffic class `intercom.download`; `RELAY_LIVEKIT_NO_DOWNLOAD` stops it. On Windows the process is tied to a
 kill-on-close job object, so a hard crash of Relay does not leave it holding the ports (`tests/supervisor.rs` checks on Windows that closing the job
-ends the process).
+ends the process). On a Mac nothing is downloaded: a Homebrew install (`brew install livekit`) is found in `/opt/homebrew/bin` or
+`/usr/local/bin`. `RELAY_LIVEKIT` or the `binary_path` setting names another one; no page sets it, so that a signed-in admin cannot make the
+server run any program.
 
 The fourth slice is the watchdog (`watchdog.rs`: the app's cards and thresholds, every 5 s, `GET /api/admin/intercom/health`, the health line, the
 top bar pills), the live page (`live.rs`: the snapshot, its event stream and the operator's mutes, `/api/admin/intercom/live*`) and the plan label,

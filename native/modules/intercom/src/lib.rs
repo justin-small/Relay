@@ -282,9 +282,12 @@ impl Module for Intercom {
             // The live side: the talk leases, LiveKit's rooms and the phones' sockets.
             let (port, folder) = (self.signal_port.get().copied().unwrap_or(livekit::SIGNAL_PORT), self.key_folder.get().cloned().unwrap_or_else(livekit::state_folder));
             let server = supervisor::Supervisor::new(host.clone(), folder.clone(), port, supervisor::Timing::default());
-            // A test keeps its keys in a folder of its own, and must never fetch anything.
-            if self.key_folder.get().is_none() && std::env::var_os("RELAY_LIVEKIT_NO_DOWNLOAD").is_none() {
-                server.fetch_from(download::asset());
+            // A test keeps its keys in a folder of its own, and must never fetch anything or run what this computer has installed.
+            if self.key_folder.get().is_none() {
+                server.look_in(supervisor::HOMEBREW);
+                if std::env::var_os("RELAY_LIVEKIT_NO_DOWNLOAD").is_none() {
+                    server.fetch_from(download::asset());
+                }
             }
             let (restart_pool, restart_ctx) = ((*pool).clone(), c.clone());
             server.on_restart(Arc::new(move || {
