@@ -187,6 +187,12 @@ esp_err_t set_station(const net_sta_config &sta)
     // "found with no compatible security", reason 210. The bench's home network refused the panel exactly so
     // (2026-10-28). Both lets the panel join either kind, and a WPA2 network is unaffected.
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+    // **The strongest access point of the name, not the first heard.** ESP-IDF's default scan stops at the first
+    // one, which in a building with several can be a far one; this looks on every channel before joining.
+    cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+#endif
     return esp_wifi_set_config(WIFI_IF_STA, &cfg);
 }
 

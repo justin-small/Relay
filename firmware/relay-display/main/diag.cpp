@@ -218,10 +218,23 @@ void log_cpu(TaskStatus_t *before, UBaseType_t n_before, TaskStatus_t *now, UBas
     }
 }
 
+// The setup network's clients, asked for only while it is up. Asked for otherwise it fails, and on a panel whose
+// radio is a second chip the failure is logged as a warning every time (`Hosted RPC_Resp [0x237]`).
+bool ap_clients(wifi_sta_list_t *list)
+{
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    if (esp_wifi_get_mode(&mode) != ESP_OK || (mode != WIFI_MODE_AP && mode != WIFI_MODE_APSTA)) {
+        return false;
+    }
+#endif
+    return esp_wifi_ap_get_sta_list(list) == ESP_OK;
+}
+
 void log_wifi()
 {
     wifi_sta_list_t list = {};
-    if (esp_wifi_ap_get_sta_list(&list) == ESP_OK) {
+    if (ap_clients(&list)) {
         ESP_LOGI(TAG, "wifi ap: %d client(s)", list.num);
         for (int i = 0; i < list.num; ++i) {
             const uint8_t *m = list.sta[i].mac;
@@ -233,6 +246,11 @@ void log_wifi()
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         ESP_LOGI(TAG, "wifi sta: '%s' rssi %d dBm channel %d", reinterpret_cast<const char *>(ap.ssid), ap.rssi,
                  ap.primary);
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+        // Which access point of that name.
+        ESP_LOGI(TAG, "wifi sta: ap %02x:%02x:%02x:%02x:%02x:%02x", ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3],
+                 ap.bssid[4], ap.bssid[5]);
+#endif
     }
     wifi_ps_type_t ps = WIFI_PS_NONE;
     if (esp_wifi_get_ps(&ps) == ESP_OK) {
@@ -303,7 +321,7 @@ void diag_task(void *)
             wifi_sta_list_t list = {};
             wifi_ap_record_t ap = {};
             wifi_ps_type_t ps = WIFI_PS_NONE;
-            esp_wifi_ap_get_sta_list(&list);
+            ap_clients(&list);
             esp_wifi_sta_get_ap_info(&ap);
             esp_wifi_get_ps(&ps);
             continue;
