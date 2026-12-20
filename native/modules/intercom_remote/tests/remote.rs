@@ -491,7 +491,7 @@ async fn a_signed_in_app_needs_no_password_but_still_needs_to_be_allowed() {
     assert_eq!(r.allow(1, true).await, StatusCode::OK);
     let (status, body) = send().await;
     assert_eq!((status, body["user"]["id"].clone()), (StatusCode::OK, json!(1)), "{body}");
-    let (status, _) = r.sign_in("ada", "", "app").await;
+    let (status, _) = r.sign_in("ada", <&str>::default(), "app").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a username is checked against its password, session or not");
 }
 

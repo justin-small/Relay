@@ -139,11 +139,11 @@ async fn rig(name: &str) -> Rig {
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let accounts = Accounts::new(auth, Pages::new(&app_dir), dir.join("config.json"));
 
-    let obs = obs_fake::Fake::start("").await;
+    let obs = obs_fake::Fake::start(<&str>::default()).await;
     let pro = pro_fake::Fake::start().await;
     pro.lock().default_song();
     let store = Arc::new(obs_fake::Store(Mutex::new(HashMap::from([
-        ("obs".to_owned(), json!({"machines": [{"id": "m1", "name": "Stream PC", "host": "127.0.0.1", "port": obs.port}], "passwords": ""})),
+        ("obs".to_owned(), json!({"machines": [{"id": "m1", "name": "Stream PC", "host": "127.0.0.1", "port": obs.port}], "passwords": String::new()})),
         ("propresenter".to_owned(), json!({"enabled": true, "host": "127.0.0.1", "port": pro.port, "songs_library": "Songs"})),
     ]))));
     let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);

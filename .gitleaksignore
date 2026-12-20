@@ -31,3 +31,6 @@ ee55b62f8f554c819df3339e3b2e727c89675a4c:tests/js/flash_steps.test.mjs:generic-a
 # The squashed commit on main, and the same line on the branch it came from.
 3dbbc9d2d47d9120074aed43fec0e062913911c1:tests/test_parent_paging_live.py:generic-api-key:74
 156d31688edaed6eca83db0bd3c42ea8f83bcbad:tests/test_parent_paging_live.py:generic-api-key:74
+
+# The name of a storage slot ("relay.crew.intercom.v1") in a constant called CREDENTIAL, in the crew app: not a credential.
+f7537b398fb7fcd5e03b3fba2aac86d3ca734ec1:apps/mobile/src/state/talkStore.ts:generic-api-key:48

@@ -55,8 +55,8 @@ function sessionView(mode){
  return `<div class="${mode===1?'focus':''}">${headingRow}<div class="stack">${sessionControl()}${body}${sessions()}</div></div>`
 }
 function updateFeeds(){
- document.querySelectorAll('[data-stream]').forEach(x=>{
-  x.innerHTML=historyText(Number(x.dataset.stream))
+ for(const l of translations.keys())document.querySelectorAll(`[data-stream="${l}"]`).forEach(x=>{
+  x.innerHTML=historyText(l)
  })
 }
 setInterval(()=>{
