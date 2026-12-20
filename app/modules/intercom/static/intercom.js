@@ -143,9 +143,9 @@
   function renderMembers() {
     const body = $('icMembers');
     body.textContent = '';
-    editing.members.forEach(function (m) {
+    editing.members.concat(editing.panels).forEach(function (m) {
       const tr = document.createElement('tr');
-      tr.appendChild(cell(m.name));
+      tr.appendChild(cell(m.panel ? m.name + ' (panel' + (m.code ? ', code ' + m.code : '') + ')' : m.name));
       ['can_talk', 'can_listen'].forEach(function (k) {
         const td = document.createElement('td');
         const cb = document.createElement('input');
@@ -166,7 +166,8 @@
       tr.appendChild(pt);
       const rm = document.createElement('td');
       rm.appendChild(btn('Remove', function () {
-        editing.members = editing.members.filter(function (x) { return x.user_id !== m.user_id; });
+        editing.members = editing.members.filter(function (x) { return x !== m; });
+        editing.panels = editing.panels.filter(function (x) { return x !== m; });
         renderMembers();
       }));
       tr.appendChild(rm);
@@ -179,7 +180,16 @@
     editError('');
     try {
       const c = (await api('/api/admin/intercom/channels/' + id)).channel;
-      editing = { id: c.id, version: c.version, members: c.members.map(function (m) { return Object.assign({}, m); }), fresh: !!fresh };
+      const copy = function (m) { return Object.assign({}, m); };
+      editing = { id: c.id, version: c.version, members: c.members.map(copy), panels: c.panels.map(copy), waiting: c.waiting, fresh: !!fresh };
+      $('icPanelQ').textContent = '';
+      c.waiting.forEach(function (p) {
+        const o = document.createElement('option');
+        o.value = p.panel;
+        o.textContent = p.name + (p.code ? ', code ' + p.code : '');
+        $('icPanelQ').appendChild(o);
+      });
+      $('icPanelAdd').disabled = !c.waiting.length;
       $('icEditTitle').textContent = 'Edit ' + c.name;
       $('icEName').value = c.name;
       $('icEColour').value = /^#[0-9a-fA-F]{6}$/.test(c.colour) ? c.colour : '#3b82f6';
@@ -215,6 +225,17 @@
     $('icAddQ').value = '';
     renderMembers();
   });
+  $('icPanelAdd').addEventListener('click', function () {
+    const p = editing && editing.waiting.find(function (x) { return x.panel === $('icPanelQ').value; });
+    if (!p) return;
+    const has = editing.panels.find(function (x) { return x.panel === p.panel; });
+    if (has && !p.code) { editError(p.name + ' is already on this channel.'); return; }
+    editError('');
+    if (has) { has.code = p.code; } else {
+      editing.panels.push({ panel: p.panel, name: p.name, code: p.code, can_talk: 1, can_listen: 1, priority: 5 });
+    }
+    renderMembers();
+  });
   $('icEMode').addEventListener('change', function () {
     if ($('icEMode').value === 'queue' && Number($('icEMax').value) > 1 && editing && editing.fresh) $('icEMax').value = 1;
     syncPriority();
@@ -232,6 +253,9 @@
           max_talkers: Number($('icEMax').value), latch_seconds: Number($('icELatch').value),
           members: editing.members.map(function (m) {
             return { user_id: m.user_id, can_talk: !!m.can_talk, can_listen: !!m.can_listen, priority: m.priority };
+          }),
+          panels: editing.panels.map(function (m) {
+            return { panel: m.panel, code: m.code, can_talk: !!m.can_talk, can_listen: !!m.can_listen, priority: m.priority };
           })
         })
       })).channel;
@@ -244,8 +268,8 @@
 
   $('icEDelete').addEventListener('click', async function () {
     if (!editing) return;
-    const names = editing.members.map(function (m) { return m.name; });
-    const who = names.length ? ' These people will lose it: ' + names.join(', ') + '.' : '';
+    const names = editing.members.concat(editing.panels).map(function (m) { return m.name; });
+    const who = names.length ? ' These will lose it: ' + names.join(', ') + '.' : '';
     if (!(await relayUI.confirm('Delete ' + $('icEName').value + '?' + who + ' This cannot be undone.'))) return;
     try {
       await api('/api/admin/intercom/channels/' + editing.id, { method: 'DELETE' });

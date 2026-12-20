@@ -328,6 +328,11 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
             out.insert("paging".to_owned(), json!({"port": (cert.port)()}));
         }
     }
+    if host.using::<caps::PanelIntercom>(caps::PANEL_INTERCOM).is_some() {
+        if let Some(cert) = host.using::<caps::PanelCert>(caps::PANEL_CERT) {
+            out.insert("intercom".to_owned(), json!({"port": (cert.port)()}));
+        }
+    }
 }
 
 impl Outside for ServerOutside {

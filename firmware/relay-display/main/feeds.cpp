@@ -54,6 +54,7 @@ feed_options s_talk_parsed;
 room_offers s_room;              // button pages (#380), tallies (#246) and paging (#313)
 room_offers s_room_parsed;
 std::atomic<uint16_t> s_paging_port{0};
+std::atomic<uint16_t> s_intercom_port{0};
 feed_options s_combined;
 feed_options s_parsed;
 
@@ -186,6 +187,7 @@ bool take_targets(const char *json)
     if (memcmp(&s_room_parsed, &s_room, sizeof s_room) != 0) {
         memcpy(&s_room, &s_room_parsed, sizeof s_room);
         s_paging_port = s_room.paging_port;
+        s_intercom_port = s_room.intercom_port;
         changed = true;
     }
     return changed;
@@ -265,6 +267,12 @@ void step()
         s_combined.items[s_combined.count++] = s_talk.items[i];
     }
 #endif
+    // The intercom's talk button, with or without Talkback.
+    if (s_intercom_port != 0 && s_combined.count < kFeedOptionsMax) {
+        feed_option &t = s_combined.items[s_combined.count++];
+        t.pick = feed_pick_make(kFeedTalk, "intercom");
+        settings_set_text(t.label, sizeof t.label, "Intercom");
+    }
 #endif
     feed_options_add_buttons(&s_combined, s_buttons_offered);
 #if CONFIG_RELAY_PAGING
@@ -498,6 +506,11 @@ bool feeds_relay_url(char *out, size_t cap)
     snprintf(out, cap, "%s", s_.url);
     unlock();
     return out[0] != '\0';
+}
+
+uint16_t feeds_intercom_port()
+{
+    return s_intercom_port;
 }
 
 uint16_t feeds_paging_port()

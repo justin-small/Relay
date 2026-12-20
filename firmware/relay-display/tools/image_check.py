@@ -119,9 +119,18 @@ ALLOWED_HOSTS = {
     "192.168.4.1": "the setup network's fixed address, ESP-IDF's default access point on every board",
     # The ESP32-P4's 2D-DMA driver asserts on `group->hal.dev`, and the assert's text reaches the image.
     "hal.dev": "a C member name in an ESP-IDF assert (dma2d.c), not a host",
+    # WebRTC names its RTP header extensions with these URIs, in every offer and answer; nothing is fetched.
+    "www.ietf.org": "an RTP header extension's name in esp_peer's SDP (the intercom), not a server",
+}
+
+ALLOWED_UUIDS = {
+    # RFC 6455's one constant, the same in every WebSocket implementation.
+    "258EAFA5-E914-47DA-95CA-C5AB0DC85B11": "the WebSocket handshake's fixed GUID (the intercom's socket)",
 }
 
 ALLOWED_TOKENS = {
+    # A filler string inside Espressif's prebuilt WebRTC library (`esp_peer`, libpeer_default.a), the same on every chip.
+    "cB8Bcccccccccccccccccccccccccccccccccccccccccccccccccc": "a literal in esp_peer's library, not a secret",
     # mbedtls's base64 alphabet, as one 64-character literal. It is the alphabet
     # every base64 encoder holds; it is not a key.
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789": (
@@ -204,6 +213,8 @@ def scan(blob: bytes, image: str = "image") -> list[Finding]:
 
     for text in _strings(blob):
         for m in UUID.finditer(text):
+            if m.group(0) in ALLOWED_UUIDS:
+                continue
             findings.append(
                 Finding(
                     image,

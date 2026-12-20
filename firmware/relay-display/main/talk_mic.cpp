@@ -2,6 +2,9 @@
 
 #include "talk_mic.h"
 
+#include "audio_levels.h"
+#include "relay_headset.h"
+
 #include "sdkconfig.h"
 
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -18,20 +21,23 @@ namespace {
 
 const char *TAG = "talk";
 
-constexpr float kGainDb = 30.0f;   // speech on the 10.1" panel peaks well under full scale
 
 esp_codec_dev_handle_t s_mic = nullptr;
+esp_codec_dev_handle_t s_speaker = nullptr;
+bool s_on_headset = false;   // this press listens to the headset, not the codec
 
-// Once: the I2S channel, the codec on the board's I2C bus, and the device over both.
-esp_codec_dev_handle_t make()
+// Once: the I2S channels, the codec on the board's I2C bus, and a device each way over both.
+void make()
 {
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    // 400 ms of DMA buffers, so a busy processor does not lose speech (the default is 60 ms). Receive only: the speaker is never used.
+    // 400 ms of DMA buffers, so a busy processor does not lose speech (the default is 60 ms).
     channel.dma_desc_num = 20;
     channel.dma_frame_num = kTalkRate / 50;
+    channel.auto_clear_after_cb = true;   // silence, not the last block again, when nothing is played
+    i2s_chan_handle_t tx = nullptr;
     i2s_chan_handle_t rx = nullptr;
-    if (i2s_new_channel(&channel, nullptr, &rx) != ESP_OK) {
-        return nullptr;
+    if (i2s_new_channel(&channel, &tx, &rx) != ESP_OK) {
+        return;
     }
     i2s_std_config_t std_cfg = {};
     std_cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(kTalkRate);
@@ -39,54 +45,101 @@ esp_codec_dev_handle_t make()
     std_cfg.gpio_cfg.mclk = static_cast<gpio_num_t>(kPinI2sMclk);
     std_cfg.gpio_cfg.bclk = static_cast<gpio_num_t>(kPinI2sBclk);
     std_cfg.gpio_cfg.ws = static_cast<gpio_num_t>(kPinI2sWs);
-    std_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
+    std_cfg.gpio_cfg.dout = static_cast<gpio_num_t>(kPinI2sDout);
     std_cfg.gpio_cfg.din = static_cast<gpio_num_t>(kPinI2sDin);
-    if (i2s_channel_init_std_mode(rx, &std_cfg) != ESP_OK || i2s_channel_enable(rx) != ESP_OK) {
-        return nullptr;
+    if (i2s_channel_init_std_mode(tx, &std_cfg) != ESP_OK || i2s_channel_init_std_mode(rx, &std_cfg) != ESP_OK ||
+        i2s_channel_enable(tx) != ESP_OK || i2s_channel_enable(rx) != ESP_OK) {
+        return;
     }
 
     audio_codec_i2s_cfg_t i2s_cfg = {};
     i2s_cfg.port = I2S_NUM_0;
     i2s_cfg.rx_handle = rx;
+    i2s_cfg.tx_handle = tx;
     audio_codec_i2c_cfg_t i2c_cfg = {};
     i2c_cfg.addr = ES8311_CODEC_DEFAULT_ADDR;
     i2c_cfg.bus_handle = board_i2c_init();
     es8311_codec_cfg_t es = {};
     es.ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
     es.gpio_if = audio_codec_new_gpio();
-    es.codec_mode = ESP_CODEC_DEV_WORK_MODE_ADC;
-    es.pa_pin = -1;   // the speaker's amplifier stays off: this only listens
+    es.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH;
+    es.pa_pin = kPinSpeakerAmp;   // on only while the speaker is open
     es.use_mclk = true;
     esp_codec_dev_cfg_t dev = {};
-    dev.dev_type = ESP_CODEC_DEV_TYPE_IN;
     dev.codec_if = es8311_codec_new(&es);
     dev.data_if = audio_codec_new_i2s_data(&i2s_cfg);
-    return dev.codec_if != nullptr && dev.data_if != nullptr ? esp_codec_dev_new(&dev) : nullptr;
+    if (dev.codec_if == nullptr || dev.data_if == nullptr) {
+        return;
+    }
+    dev.dev_type = ESP_CODEC_DEV_TYPE_IN;
+    s_mic = esp_codec_dev_new(&dev);
+    dev.dev_type = ESP_CODEC_DEV_TYPE_OUT;
+    s_speaker = esp_codec_dev_new(&dev);
 }
 
-}  // namespace
-
-bool talk_mic_open()
+// The microphone's and the speaker's first use both come here, from different tasks: C++ runs it once.
+void ready()
 {
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        s_mic = make();
+    static const bool made = [] {
+        make();
         if (s_mic == nullptr) {
             ESP_LOGE(TAG, "talk: the audio codec did not start");
         }
-    }
-    if (s_mic == nullptr) {
-        return false;
-    }
+        return true;
+    }();
+    static_cast<void>(made);
+}
+
+esp_codec_dev_sample_info_t format()
+{
     esp_codec_dev_sample_info_t fs = {};
     fs.bits_per_sample = 16;
     fs.channel = 1;
     fs.sample_rate = kTalkRate;
+    return fs;
+}
+
+}  // namespace
+
+void talk_speaker_write(const int16_t *pcm, size_t samples)
+{
+    static bool open = false;
+    static int volume = -1;
+    ready();
+    if (s_speaker == nullptr) {
+        return;
+    }
+    if (!open) {
+        esp_codec_dev_sample_info_t fs = format();
+        open = esp_codec_dev_open(s_speaker, &fs) == ESP_CODEC_DEV_OK;
+        volume = -1;
+    }
+    if (!open) {
+        return;
+    }
+    if (volume != audio_level_get(audio_level::panel_speaker)) {
+        volume = audio_level_get(audio_level::panel_speaker);
+        esp_codec_dev_set_out_vol(s_speaker, volume);
+    }
+    esp_codec_dev_write(s_speaker, const_cast<int16_t *>(pcm), static_cast<int>(samples * sizeof pcm[0]));
+}
+
+bool talk_mic_open()
+{
+    // A connected headset with a microphone is the one spoken into.
+    s_on_headset = headset_mic_open(audio_level_get(audio_level::headset_mic));
+    if (s_on_headset) {
+        return true;
+    }
+    ready();
+    if (s_mic == nullptr) {
+        return false;
+    }
+    esp_codec_dev_sample_info_t fs = format();
     if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
         return false;
     }
-    esp_codec_dev_set_in_gain(s_mic, kGainDb);
+    esp_codec_dev_set_in_gain(s_mic, static_cast<float>(audio_level_get(audio_level::panel_mic)));
     // The codec starts with a full-scale click: the first 100 ms are thrown away.
     static uint8_t click[kTalkChunkBytes];
     esp_codec_dev_read(s_mic, click, sizeof click);
@@ -95,21 +148,33 @@ bool talk_mic_open()
 
 bool talk_mic_read(void *out, size_t len)
 {
+    if (s_on_headset) {
+        return headset_mic_read(out, len);
+    }
     return esp_codec_dev_read(s_mic, out, static_cast<int>(len)) == ESP_CODEC_DEV_OK;
 }
 
 void talk_mic_close()
 {
+    if (s_on_headset) {
+        headset_mic_close();
+        return;
+    }
     esp_codec_dev_close(s_mic);
 }
 
 #else
 
+#include <cstdint>
 #include <cstring>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "talk_format.h"
+
+void talk_speaker_write(const int16_t *, size_t)
+{
+}
 
 bool talk_mic_open()
 {

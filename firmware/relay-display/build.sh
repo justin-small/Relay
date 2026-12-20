@@ -137,6 +137,7 @@ for b in $boards; do
     -I "$here/components/relay_button/include" \
     -I "$here/components/relay_captive/include" \
     -I "$here/components/relay_form/include" \
+    -I "$here/components/relay_headset/include" \
     -o "$out/test_native" "$here/main/test_native.cpp"
   "$out/test_native"
 done

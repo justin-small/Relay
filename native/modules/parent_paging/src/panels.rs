@@ -49,11 +49,7 @@ pub fn sha256_hex(text: &str) -> String {
 /// What both ends show before pairing: the first 64 bits of SHA-256 over `<certificate fingerprint, 64 lowercase hex>:<key>`, in four
 /// groups. Long enough that no key can be searched for to match another certificate. `firmware/relay-display/main/paging_format.h` makes
 /// the same.
-pub fn pairing_code(fingerprint: &str, key: &str) -> String {
-    let fingerprint: String = fingerprint.chars().filter(char::is_ascii_hexdigit).map(|c| c.to_ascii_lowercase()).collect();
-    let full = sha256_hex(&format!("{fingerprint}:{key}")).to_ascii_uppercase();
-    format!("{} {} {} {}", &full[0..4], &full[4..8], &full[8..12], &full[12..16])
-}
+pub use relay_core::caps::pairing_code;
 
 /// The panels asking to be paired: id to the key it last sent.
 #[derive(Default)]

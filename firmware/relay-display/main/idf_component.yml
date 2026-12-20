@@ -29,6 +29,16 @@ dependencies:
     version: "1.5.4"
     rules:
       - if: "target == esp32p4"
+  # The intercom: its WebSocket, and Espressif's Opus codec (a prebuilt library, free to use on Espressif's chips
+  # only). `components/relay_livekit` names the rest of what LiveKit needs.
+  espressif/esp_websocket_client:
+    version: "~1.8.0"
+    rules:
+      - if: "target == esp32p4"
+  espressif/esp_audio_codec:
+    version: "2.3.0"
+    rules:
+      - if: "target == esp32p4"
   # The touch controller. The driver is MIT; the controller program it carries has no stated licence, so it is
   # fetched at build time and is not in this repository. It needs ESP-IDF 6.1, which this board is built with.
   guition-jc/esp_lcd_touch_gsl3680:

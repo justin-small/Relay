@@ -12,6 +12,7 @@ pub mod download;
 pub mod jwt;
 pub mod live;
 pub mod livekit;
+pub mod panels;
 pub mod presence;
 pub mod rooms;
 pub mod routes;
@@ -393,6 +394,8 @@ impl Module for Intercom {
                     }
                 }
             }));
+            // Caption panels join channels too (#498); their menu offers it while this runs.
+            host.provide(MANIFEST.id, relay_core::caps::PANEL_INTERCOM, Arc::new(relay_core::caps::PanelIntercom));
             commands::offer(&host);
             Ok(())
         })
