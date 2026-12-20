@@ -1012,8 +1012,7 @@ void check_origin_for_setup()
 
 // Samples the button every 20 ms over [from, to) with the level held at `pressed`, and counts the events of kind
 // `want`.
-int button_events(button::Hold &h, int64_t from, int64_t to, bool pressed,
-                  button::Event want = button::Event::recover)
+int button_events(button::Hold &h, int64_t from, int64_t to, bool pressed, button::Event want)
 {
     int events = 0;
     for (int64_t t = from; t < to; t += 20) {
@@ -1022,114 +1021,75 @@ int button_events(button::Hold &h, int64_t from, int64_t to, bool pressed,
     return events;
 }
 
-// The sample time at which `h` reports `want` while held at `pressed` over [from, to), or -1 for none.
-int64_t button_fire_time(button::Hold &h, int64_t from, int64_t to, bool pressed,
-                         button::Event want = button::Event::recover)
+// The one event of a press from 100 ms to `up` ms, and its release, on a fresh button.
+button::Event button_press(int64_t up)
 {
-    for (int64_t t = from; t < to; t += 20) {
-        if (h.sample(t, pressed) == want) {
-            return t;
+    button::Hold h;
+    button::Event got = button::Event::none;
+    for (int64_t t = 0; t < up + 200; t += 20) {
+        const button::Event e = h.sample(t, t >= 100 && t < up);
+        if (e != button::Event::none) {
+            CHECK(got == button::Event::none);  // one press, one event
+            got = e;
         }
     }
-    return -1;
+    return got;
 }
 
-// The BOOT hold (#1347), on a fake clock. Times are milliseconds, and the button is sampled every 20 ms.
+// The BOOT button, on a fake clock. Times are milliseconds, and the button is sampled every 20 ms.
 void check_button_hold()
 {
-    using button::Hold;
-    using button::kRecoverHoldMs;
-    CHECK(kRecoverHoldMs == 5000);
-
-    // A five-second hold fires once, on the sample that completes it, and the hold that goes on does not fire again.
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_fire_time(h, 100, 7000, true) == 5100);
-        CHECK(button_events(h, 5120, 20000, true) == 0);
-    }
-
-    // Held for 30 seconds, the button fires once. A second event needs a release first.
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_events(h, 100, 30100, true) == 1);
-    }
-
-    // A hold of 4.9 seconds does not fire, and the release after it arms nothing.
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_events(h, 100, 5000, true) == 0);
-        CHECK(button_events(h, 5000, 5200, false) == 0);
-    }
-
-    // A release shorter than the debounce window does not reset the hold. The 30 ms release at 2000 ms is a
-    // bounce: the hold still fires at five seconds from the press, not five seconds from the bounce.
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_events(h, 100, 2000, true) == 0);
-        CHECK(h.sample(2000, false) == button::Event::none);
-        CHECK(button_fire_time(h, 2020, 7000, true) == 5100);
-    }
-
-    // A release, then a new five-second hold: the second press fires again, five seconds after it began.
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_fire_time(h, 100, 6000, true) == 5100);
-        CHECK(button_events(h, 5120, 5400, false) == 0);
-        CHECK(button_fire_time(h, 5400, 11000, true) == 10400);
-    }
-
-    // A press already down at the first sample, as at boot, does not fire while it is held. It fires only
-    // after a release and a new press, five seconds after that press.
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 30000, true) == 0);
-        CHECK(button_events(h, 30000, 30100, false) == 0);
-        CHECK(button_fire_time(h, 30100, 40000, true) == 35100);
-    }
-
-    // The factory reset (#1481): the same press held on to fifteen seconds, once, after the recovery at five.
     using button::Event;
+    using button::Hold;
+    CHECK(button::kRecoverHoldMs == 5000);
     CHECK(button::kFactoryResetHoldMs == 15000);
-    {
-        Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_fire_time(h, 100, 6000, true) == 5100);
-        CHECK(button_fire_time(h, 5120, 20000, true, Event::factory_reset) == 15100);
-        CHECK(button_events(h, 15120, 60000, true, Event::factory_reset) == 0);
-    }
 
-    // Held for 30 seconds: one recovery and one reset, nothing else.
+    CHECK(button_press(400) == Event::power);
+    CHECK(button_press(5080) == Event::power);           // 4.98 s
+    CHECK(button_press(5100) == Event::recover);         // 5 s
+    CHECK(button_press(15000) == Event::recover);        // 14.9 s: warned, let go, nothing erased
+    CHECK(button_press(20000) == Event::factory_reset);  // and nothing more on the release
+    CHECK(button_press(120) == Event::none);             // shorter than the debounce
+
+    // Nothing happens while the button is down until the reset, which fires once, at fifteen seconds.
     {
         Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        int recover = 0;
-        int reset = 0;
+        CHECK(button_events(h, 0, 100, false, Event::power) == 0);
+        CHECK(h.held_ms(100) == -1);
+        int64_t fired = -1;
         for (int64_t t = 100; t < 30100; t += 20) {
             const Event e = h.sample(t, true);
-            recover += e == Event::recover ? 1 : 0;
-            reset += e == Event::factory_reset ? 1 : 0;
+            if (e != Event::none) {
+                CHECK(fired == -1);
+                CHECK(e == Event::factory_reset);
+                fired = t;
+            }
         }
-        CHECK(recover == 1);
-        CHECK(reset == 1);
+        CHECK(fired == 15100);
+        CHECK(h.held_ms(30100) == -1);
     }
 
-    // Released at 14.9 seconds: the recovery happened, the reset did not, and the release arms nothing.
+    // A release shorter than the debounce window does not end the press.
     {
         Hold h;
-        CHECK(button_events(h, 0, 100, false) == 0);
-        CHECK(button_events(h, 100, 15000, true, Event::factory_reset) == 0);
-        CHECK(button_events(h, 15000, 15200, false, Event::factory_reset) == 0);
+        CHECK(button_events(h, 0, 100, false, Event::power) == 0);
+        CHECK(button_events(h, 100, 2000, true, Event::power) == 0);
+        CHECK(h.sample(2000, false) == Event::none);
+        CHECK(button_events(h, 2020, 6000, true, Event::power) == 0);
+        CHECK(h.held_ms(6000) == 5900);
+        CHECK(button_events(h, 6000, 6200, false, Event::recover) == 1);
     }
 
-    // A press held from boot never resets, however long: the bootloader owns it until a release.
+    // A press already down at the first sample, as at boot, reports nothing: not held, and not on release.
     {
         Hold h;
         CHECK(button_events(h, 0, 60000, true, Event::factory_reset) == 0);
+        CHECK(h.held_ms(60000) == -1);
+        for (int64_t t = 60000; t < 60200; t += 20) {
+            CHECK(h.sample(t, false) == Event::none);
+        }
+        CHECK(button_events(h, 60200, 60600, true, Event::power) == 0);
+        CHECK(button_events(h, 60600, 60800, false, Event::power) == 1);
     }
 }
 

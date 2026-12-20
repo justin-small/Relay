@@ -1,49 +1,39 @@
 #pragma once
 
-// When a press of the BOOT button counts as a request to open the setup network, and when the same
-// press, held on, counts as a factory reset. Shared since #1480: the I/O board takes the factory reset
-// at the same fifteen seconds, so one gesture resets every VXP device, and ignores `recover`. Pure: the
-// caller reads the pin and the monotonic clock and passes them in, so `test_native.cpp` drives it
-// with a fake clock and a scripted level, and no ESP-IDF is needed.
+// What a press of the BOOT button asks for, by how long it is held:
+//
+//   let go before 5 s        `power`: turn the panel off (the caller turns an off panel on the same way)
+//   let go from 5 s to 15 s  `recover`: open the setup network
+//   still down at 15 s       `factory_reset`: erase everything, while the button is held
+//
+// Nothing happens while the button is down until the reset, so a person who reads the warning on the screen
+// and lets go has erased nothing. Pure: the caller reads the pin and the monotonic clock and passes them in,
+// so `test_native.cpp` drives it with a fake clock and a scripted level, and no ESP-IDF is needed.
 
 #include <cstdint>
 
 namespace button {
 
-// A press must be held this long, measured from the start of the debounced press, before it counts.
-// Five seconds is long enough that a person does it on purpose: a brush against the board or a
-// tap for a reset does not hold a button that long. The alternative was a tap pattern, which a
-// person can press by accident in a run of taps and which the bench would have to teach.
+// Let go after this long, and the press asks for the setup network rather than for off.
 constexpr int64_t kRecoverHoldMs = 5000;
 
-// **Held on to fifteen seconds, the same press is a factory reset.** Recovery at five keeps the stored network
-// and the VXP address, which is what the panel's own hints ask for when the network or the certificate needs
-// changing. A reset that wipes everything is a separate, rarer intent, so it is the same press held three times as
-// long rather than a second gesture to learn. The setup network the five-second mark opened is wiped with the rest.
-// The alternative was a full wipe at five seconds, which would make every hint the panel prints cost the installer
-// the network and the address too.
+// **Held on to fifteen seconds, the press is a factory reset.** It wipes everything, so it is the longest
+// gesture there is, and the screen counts down to it.
 constexpr int64_t kFactoryResetHoldMs = 15000;
 
-// What a sample reports. Each press reports `recover` at most once and then `factory_reset` at most once.
-enum class Event { none, recover, factory_reset };
+// Each press reports at most one of these.
+enum class Event { none, power, recover, factory_reset };
 
 // A level is believed only after it has been stable this long. A mechanical switch bounces for a few
 // milliseconds on every press and release, and a bounce must not start or end a hold.
 constexpr int64_t kDebounceMs = 50;
 
 // One button, sampled at a steady rate by the caller. `sample` takes the time in milliseconds on the
-// monotonic clock and whether the button is pressed. It returns `Event::recover` once per press, on the sample at
-// which the hold reaches `kRecoverHoldMs`, and `Event::factory_reset` once, on the sample at which the same hold
-// reaches `kFactoryResetHoldMs`.
+// monotonic clock and whether the button is pressed.
 //
-// **A press that is already down at the first sample does not count until it has been released.**
-// GPIO0 is a strapping pin: holding BOOT across a reset selects the ROM's download mode, so a button
-// that is down at power-on belongs to the bootloader, not to this firmware. The first sample is taken
-// as the level without debounce, and a press it finds is not armed. Without this a bootloader press
-// that a person releases a moment later would open the setup network as the firmware starts.
-//
-// **One press fires each event once.** Holding the button for thirty seconds opens the setup network once and resets
-// once, not every five seconds. A release arms the button again.
+// **A press that is already down at the first sample does not count, held or released.** BOOT is a strapping
+// pin: holding it across a reset selects the ROM's download mode, so a button that is down at power-on
+// belongs to the bootloader, not to this firmware.
 class Hold {
 public:
     Event sample(int64_t now_ms, bool pressed)
@@ -53,9 +43,6 @@ public:
             level_ = pressed;
             raw_ = pressed;
             raw_since_ms_ = now_ms;
-            held_since_ms_ = now_ms;
-            armed_ = !pressed;
-            reset_armed_ = !pressed;
             return Event::none;
         }
 
@@ -69,29 +56,28 @@ public:
             level_ = raw_;
             if (level_) {
                 held_since_ms_ = raw_since_ms_;
-            } else {
                 armed_ = true;
-                reset_armed_ = true;
+            } else if (armed_) {
+                armed_ = false;
+                return raw_since_ms_ - held_since_ms_ >= kRecoverHoldMs ? Event::recover : Event::power;
             }
         }
 
-        if (level_ && reset_armed_ && now_ms - held_since_ms_ >= kFactoryResetHoldMs) {
-            reset_armed_ = false;
-            return Event::factory_reset;
-        }
-        if (level_ && armed_ && now_ms - held_since_ms_ >= kRecoverHoldMs) {
+        if (level_ && armed_ && now_ms - held_since_ms_ >= kFactoryResetHoldMs) {
             armed_ = false;
-            return Event::recover;
+            return Event::factory_reset;
         }
         return Event::none;
     }
+
+    // How long the press that can still report an event has been down, or -1 with none: for the warning.
+    int64_t held_ms(int64_t now_ms) const { return level_ && armed_ ? now_ms - held_since_ms_ : -1; }
 
 private:
     bool started_ = false;
     bool level_ = false;        // the debounced level: true while the button is down
     bool raw_ = false;          // the level as last sampled
-    bool armed_ = false;        // a press may recover; cleared by the event, and by a press held at boot
-    bool reset_armed_ = false;  // a press may reset; cleared by the event, and by a press held at boot
+    bool armed_ = false;        // the press down now has not reported yet; never set by a press held at boot
     int64_t raw_since_ms_ = 0;  // when `raw_` last changed
     int64_t held_since_ms_ = 0; // when the debounced press began, on the raw change that started it
 };

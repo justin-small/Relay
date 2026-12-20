@@ -126,6 +126,8 @@ extern "C" void app_main(void)
     // First, before any other work. The STC8 is sent the backlight's off command so the
     // panel is dark for everything below. A board without the STC8 boots with the screen dark.
     ESP_ERROR_CHECK(display_backlight_init());
+    // Turned off with the BOOT button: it stays here, dark, until the button is pressed.
+    button_stay_off();
     ESP_LOGI(TAG, "boot: relay-display %s, %s", RELAY_FW_VERSION, RELAY_BOARD_NAME);
     ESP_LOGI(TAG, "boot: psram %u bytes", static_cast<unsigned>(esp_psram_get_size()));
 
@@ -172,8 +174,8 @@ extern "C" void app_main(void)
     snprintf(headset_name, sizeof headset_name, "Relay panel %.4s", settings.panel_id);
     headset_start(headset_name);
 
-    // The BOOT button holding it for five seconds opens the setup network, as `recover` does. It starts
-    // after `provision_start`, so the function it calls is ready.
+    // The BOOT button: off, the setup network, or a factory reset (`button.h`). It starts
+    // after `screen_start` and `provision_start`, so what it calls is ready.
     // **A configured board may open its setup network here because a person is holding the button.** The I/O board's
     // rule is that a configured board never opens an access point unattended. This is not unattended: the press is the
     // same act as typing `recover`, at the device. A stored network that fails is still only retried in the background

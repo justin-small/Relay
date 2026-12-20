@@ -4,6 +4,8 @@
 #include <cstring>
 
 #include "audio_levels.h"
+#include "button.h"
+#include "esp_log.h"
 #include "intercom_client.h"
 #include "relay_headset.h"
 #include "sdkconfig.h"
@@ -13,9 +15,14 @@
 namespace {
 
 device_page s_page;
-int s_armed = 0;   // a button that asks twice, tapped once: 1 forget, 2 radio firmware
+int s_armed = 0;   // a button that asks twice, tapped once: 1 forget, 2 radio firmware, 3 turn off, 4 factory reset
 
-enum action { kSearch, kSaved, kDisconnect, kForget, kTone, kUpdate };
+enum action { kSearch, kSaved, kDisconnect, kForget, kTone, kUpdate, kOff, kReset };
+
+// How long the last button of a factory reset is held before it erases.
+constexpr uint32_t kEraseHoldMs = 3000;
+uint32_t s_hold_from = 0;
+bool s_hold_done = false;
 
 lv_obj_t *words(int x, int y, int w, const lv_font_t *font, uint32_t colour, const char *s)
 {
@@ -35,7 +42,7 @@ void on_action(lv_event_t *e)
         return;
     }
     const int what = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    const int twice = what == kForget ? 1 : what == kUpdate ? 2 : 0;
+    const int twice = what == kForget ? 1 : what == kUpdate ? 2 : what == kOff ? 3 : what == kReset ? 4 : 0;
     s_page.changed();
     if (twice != 0 && s_armed != twice) {
         s_armed = twice;
@@ -61,6 +68,57 @@ void on_action(lv_event_t *e)
     case kUpdate:
         headset_update_radio();
         break;
+    case kOff:
+        button_request_off();
+        break;
+    case kReset:
+        s_armed = 4;   // stays on the hold-to-erase step; `on_erase_hold` does the rest
+        break;
+    }
+}
+
+void act(int x, int y, int w, const char *label, int what, bool selected = false)
+{
+    lv_obj_t *b = s_page.button(s_page.card, label, w, ui_px(72), selected, on_action,
+                                reinterpret_cast<void *>(static_cast<intptr_t>(what)));
+    lv_obj_set_pos(b, x, y);
+}
+
+// The last step of a factory reset: the finger stays on the button for `kEraseHoldMs`. Letting go or sliding off
+// starts it again.
+void on_erase_hold(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        s_hold_from = lv_tick_get();
+        s_hold_done = false;
+    } else if (!s_hold_done && lv_tick_elaps(s_hold_from) >= kEraseHoldMs) {
+        s_hold_done = true;
+        if (!s_page.locked()) {
+            button_request_factory_reset();
+        }
+    }
+}
+
+void power_page()
+{
+    const int bw = ui_px(420);
+    int y = s_page.top;
+    words(0, y, s_page.width, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF,
+          "Turn off: the screen and radios go dark. Tap the screen to turn the panel on again.");
+    y += ui_px(96);
+    act(0, y, bw, s_armed == 3 ? "Tap again to turn off" : "Turn off", kOff, s_armed == 3);
+    y += ui_px(72) + ui_px(64);
+    words(0, y, s_page.width, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF,
+          "Factory reset: erases Wi-Fi, the Relay address and every other setting on this panel.");
+    y += ui_px(96);
+    if (s_armed != 4) {
+        act(0, y, bw, "Factory reset", kReset);
+    } else {
+        lv_obj_t *b = s_page.button(s_page.card, "Hold 3 s to erase", bw, ui_px(72), false, on_erase_hold, nullptr);
+        lv_obj_set_pos(b, 0, y);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0xB3261E), 0);
+        lv_obj_add_event_cb(b, on_erase_hold, LV_EVENT_PRESSED, nullptr);
+        lv_obj_add_event_cb(b, on_erase_hold, LV_EVENT_PRESSING, nullptr);
     }
 }
 
@@ -70,13 +128,6 @@ void on_found(lv_event_t *e)
         headset_connect(static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e))));
         s_page.changed();
     }
-}
-
-void act(int x, int y, int w, const char *label, int what, bool selected = false)
-{
-    lv_obj_t *b = s_page.button(s_page.card, label, w, ui_px(72), selected, on_action,
-                                reinterpret_cast<void *>(static_cast<intptr_t>(what)));
-    lv_obj_set_pos(b, x, y);
 }
 
 void bluetooth_page()
@@ -220,12 +271,15 @@ void device_page_build(settings_section which, const device_page &page)
         bluetooth_page();
     } else if (which == settings_section::audio) {
         audio_page();
+    } else if (which == settings_section::power) {
+        power_page();
     }
 }
 
 uint32_t device_page_revision(settings_section which)
 {
-    if (which == settings_section::feeds) {
+    // Nothing on Power changes by itself, and a redraw would take the button from under a held finger.
+    if (which == settings_section::feeds || which == settings_section::power) {
         return 0;
     }
     static headset_status st;

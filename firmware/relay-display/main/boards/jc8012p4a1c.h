@@ -66,6 +66,8 @@ constexpr uint32_t kBacklightDutyMax = 1023;
 
 // **GPIO35 is the BOOT button, active low** (SW3 on BOOTMODE). Read only after the ROM has sampled it at reset.
 constexpr int kPinBoot = 35;
+// The ESP32-C6's enable line, the radio's reset (`esp_hosted` drives it). Held low while the panel is off.
+constexpr int kPinRadioReset = 54;
 
 // ---------------------------------------------------------------------------
 // The board's I2C bus (`board_i2c.cpp`): the touch controller, and the audio codec (push to talk).

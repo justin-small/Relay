@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "captions.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
 #include "panel_link.h"
@@ -37,8 +38,9 @@ struct State {
 };
 
 // The step's own, static for the task's stack: what Relay's `targets` offers (captions and service feeds apart), and
-// the menu made from them with the panel's service mode.
-feed_options s_base;
+// the menu made from them with the panel's service mode. The large ones are in PSRAM (`EXT_RAM_BSS_ATTR`), which
+// keeps internal RAM for the DMA pool.
+EXT_RAM_BSS_ATTR feed_options s_base;
 service_offers s_offers;
 pp_offers s_pp_offers;   // ProPresenter's lyrics and timers, from the same `targets`
 bool s_status_offered = false;   // the status view (#224), from the same `targets`
@@ -48,17 +50,17 @@ bool s_buttons_offered = false;  // and the operator's buttons (#223)
 desk_offers s_desks;             // the sound desks (#569)
 desk_offers s_desks_parsed;
 #if CONFIG_RELAY_PAGING          // the boards that can talk
-feed_options s_talk;             // push to talk's lanes (#827)
-feed_options s_talk_parsed;
+EXT_RAM_BSS_ATTR feed_options s_talk;  // push to talk's lanes (#827)
+EXT_RAM_BSS_ATTR feed_options s_talk_parsed;
 #endif
 room_offers s_room;              // button pages (#380), tallies (#246) and paging (#313)
 room_offers s_room_parsed;
 std::atomic<uint16_t> s_paging_port{0};
 std::atomic<uint16_t> s_intercom_port{0};
-feed_options s_combined;
-feed_options s_parsed;
+EXT_RAM_BSS_ATTR feed_options s_combined;
+EXT_RAM_BSS_ATTR feed_options s_parsed;
 
-State s_;
+EXT_RAM_BSS_ATTR State s_;
 bool s_started = false;
 
 // The `targets` message read from a slot, copied out under the slot's lock.
@@ -66,8 +68,8 @@ struct TargetsCopy {
     char json[kCaptionTargetsMax];
     uint32_t rev;
 };
-TargetsCopy s_copy;  // the step's only
-char s_poll_buf[kCaptionTargetsMax];  // the poll task's only
+EXT_RAM_BSS_ATTR TargetsCopy s_copy;  // the step's only
+EXT_RAM_BSS_ATTR char s_poll_buf[kCaptionTargetsMax];  // the poll task's only
 
 void lock()
 {

@@ -23,6 +23,11 @@ struct touch_source {
 // touch: the captions do not need it.
 esp_err_t touch_start(int rotation_deg);
 
+// While the panel is off: find the controller without LVGL, then ask whether a finger is on the glass. Instead
+// of `touch_start`, never beside it. The emulator has no controller, and refuses.
+esp_err_t touch_wake_start();
+bool touch_wake_pressed();
+
 // Emulator only: put the finger down at the panel position (x, y), or lift it. Coordinates are
 // the controller's own, so the rotation is applied to them the way it is to a real report.
 // No-ops on the board.

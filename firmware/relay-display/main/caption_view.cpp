@@ -1410,13 +1410,17 @@ void menu_rebuild()
     const int page_h = display_height() - 2 * kPagePad;
 
     // The bar: the title, where the panel is on the network, the other sections, Wi-Fi setup and Done.
-    lv_obj_t *title = text(m.card, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
-    lv_label_set_text(title, "Settings");
-    lv_obj_set_pos(title, 0, ui_px(16));
-    const int done_w = ui_px(upright ? 120 : 180);
-    const int wifi_w = ui_px(upright ? 180 : 220);
-    const int bt_w = ui_px(upright ? 160 : 200);
-    const int audio_w = ui_px(upright ? 120 : 160);
+    // Upright, the bar's buttons need the whole width.
+    if (!upright) {
+        lv_obj_t *title = text(m.card, &RELAY_UI_FONT_MEDIUM, 0xFFFFFF);
+        lv_label_set_text(title, "Settings");
+        lv_obj_set_pos(title, 0, ui_px(16));
+    }
+    const int done_w = ui_px(upright ? 100 : 140);
+    const int wifi_w = ui_px(upright ? 170 : 200);
+    const int bt_w = ui_px(upright ? 150 : 170);
+    const int audio_w = ui_px(upright ? 100 : 130);
+    const int power_w = ui_px(upright ? 100 : 130);
     lv_obj_t *done = menu_button(m.card, "Done", done_w, kBtnH, true, on_menu_close, nullptr);
     lv_obj_set_pos(done, page_w - done_w, 0);
     lv_obj_t *wifi = menu_button(m.card, m.wifi_armed ? "Tap again" : "Wi-Fi setup", wifi_w, kBtnH, false,
@@ -1432,7 +1436,7 @@ void menu_rebuild()
         if (net_link_info(ip, sizeof ip, &rssi)) {
             snprintf(words, sizeof words, "%s  %d dBm", ip, rssi);
         }
-        page_label(m.card, ui_px(200), ui_px(20), ui_px(220), words);
+        page_label(m.card, ui_px(140), ui_px(20), ui_px(240), words);
     }
     const int audio_x = page_w - done_w - wifi_w - audio_w - 2 * kBtnGap;
     lv_obj_t *audio = menu_button(m.card, "Audio", audio_w, kBtnH, m.section == settings_section::audio,
@@ -1443,6 +1447,10 @@ void menu_rebuild()
                                       on_page_section,
                                       reinterpret_cast<void *>(static_cast<intptr_t>(settings_section::bluetooth)));
     lv_obj_set_pos(bluetooth, audio_x - kBtnGap - bt_w, 0);
+    lv_obj_t *power = menu_button(m.card, "Power", power_w, kBtnH, m.section == settings_section::power,
+                                  on_page_section,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(settings_section::power)));
+    lv_obj_set_pos(power, audio_x - 2 * kBtnGap - bt_w - power_w, 0);
 
     int top = kBarH + kGap;
     lv_obj_t *strip = lock_strip(m, page_w);
@@ -1453,7 +1461,9 @@ void menu_rebuild()
     if (m.section != settings_section::feeds) {
         m.section_rev = device_page_revision(m.section);
         device_page_build(m.section, {m.card, page_w, top, menu_button, page_locked, page_changed});
-        ESP_LOGI(TAG, "view: menu section %s", m.section == settings_section::audio ? "audio" : "bluetooth");
+        ESP_LOGI(TAG, "view: menu section %s", m.section == settings_section::audio       ? "audio"
+                                               : m.section == settings_section::bluetooth ? "bluetooth"
+                                                                                          : "power");
         return;
     }
 

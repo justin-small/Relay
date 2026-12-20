@@ -22,6 +22,7 @@
 #include "esp_opus_dec.h"
 #include "esp_opus_enc.h"
 #include "esp_random.h"
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "esp_tls.h"
 #include "esp_websocket_client.h"
@@ -254,7 +255,7 @@ void play_task(void *)
         vTaskDelete(nullptr);
     }
     static uint8_t packet[kPacketBytes];
-    static int16_t pcm[kHeardSamples];
+    EXT_RAM_BSS_ATTR static int16_t pcm[kHeardSamples];
     for (;;) {
         const size_t n = xMessageBufferReceive(s_heard, packet, sizeof packet, pdMS_TO_TICKS(500));
         if (n == 0) {
@@ -440,7 +441,7 @@ void follow_channel(session &s)
 
 void join_room(session &s, const char *json, size_t len)
 {
-    static char token[2048];
+    EXT_RAM_BSS_ATTR static char token[2048];
     const char *e = json + len;
     size_t n = 0;
     const char *v = caption_json::get(json, e, "token");
@@ -537,8 +538,10 @@ void talk(session &s)
 
 void task(void *)
 {
-    static session s;
-    static char message[kMessageBytes];
+    // In PSRAM, as the other large buffers here: in internal RAM they left no room for the DMA pool, and the
+    // panel boot-looped.
+    EXT_RAM_BSS_ATTR static session s;
+    EXT_RAM_BSS_ATTR static char message[kMessageBytes];
     livekit_system_init();
     for (;;) {
         const uint16_t port = feeds_intercom_port();
