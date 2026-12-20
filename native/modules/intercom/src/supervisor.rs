@@ -1,7 +1,7 @@
 //! Runs livekit-server for the intercom and keeps it running while the module is on (`livekit.py`'s `Supervisor`, #238).
 //!
-//! The binary is `RELAY_LIVEKIT`, else the path in the settings, else the copy in Relay's state folder, which is downloaded on first start where LiveKit
-//! publishes one (`download.rs`). Signalling is bound to 127.0.0.1 only; media goes to one UDP and one TCP port. The API secret reaches LiveKit through
+//! The binary is `RELAY_LIVEKIT`, else the path in the settings, else the copy in Relay's state folder, else (on a Mac) Homebrew's. Where LiveKit
+//! publishes a download, the folder's copy is fetched on first start (`download.rs`). Signalling is bound to 127.0.0.1 only; media goes to one UDP and one TCP port. The API secret reaches LiveKit through
 //! its environment (`LIVEKIT_KEYS`), never `livekit.yaml` or the command line. On Windows the process is tied to a kill-on-close job object, so a hard
 //! crash of Relay does not leave it holding the ports.
 
@@ -27,6 +27,10 @@ pub const TCP_PORT: u16 = 7881;
 pub const UDP_PORT: u16 = 7882;
 const LOG_LINES: usize = 50;
 const GIVE_UP_AFTER: usize = 5;
+/// Where `brew install livekit` puts the binary (Apple silicon, then Intel). An app opened from Finder has neither on its `PATH`.
+pub const HOMEBREW: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin"] } else { &[] };
+const NOT_INSTALLED: &str = "livekit-server is not installed. Install it (on a Mac: brew install livekit), then press Restart LiveKit.";
+const BAD_PATH: &str = "There is no livekit-server at the path set in RELAY_LIVEKIT or in the settings.";
 
 /// How long the loop waits; a test makes these short.
 #[derive(Clone, Debug)]
@@ -90,6 +94,8 @@ pub struct Supervisor {
     restart: Notify,
     /// What to fetch when there is no binary; `None` fetches nothing.
     source: Mutex<Option<Asset>>,
+    /// Folders an installed `livekit-server` is looked for in, after Relay's own.
+    installed_in: Mutex<Vec<PathBuf>>,
     /// Told each time the loop restarts a server that stopped answering.
     restarted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -104,8 +110,8 @@ pub fn tie_to_this_process(child: &Child) -> Option<win32job::Job> {
     Some(job)
 }
 
-/// The binary to run. A path that was given and is not a file is no binary: the copy in the folder is not run in its place.
-pub fn find_binary(over: Option<&Path>, configured: &str, folder: &Path) -> Option<PathBuf> {
+/// The binary to run. A path that was given and is not a file is no binary: nothing else is run in its place.
+pub fn find_binary(over: Option<&Path>, configured: &str, folder: &Path, installed_in: &[PathBuf]) -> Option<PathBuf> {
     if let Some(p) = over.filter(|p| !p.as_os_str().is_empty()) {
         return p.is_file().then(|| p.to_owned());
     }
@@ -113,8 +119,7 @@ pub fn find_binary(over: Option<&Path>, configured: &str, folder: &Path) -> Opti
         let p = PathBuf::from(configured);
         return p.is_file().then_some(p);
     }
-    let mine = folder.join(EXE);
-    mine.is_file().then_some(mine)
+    std::iter::once(folder).chain(installed_in.iter().map(PathBuf::as_path)).map(|d| d.join(EXE)).find(|p| p.is_file())
 }
 
 /// `livekit.yaml`. JSON strings are valid YAML scalars, so nothing is escaped by hand. No `keys:` block.
@@ -187,7 +192,7 @@ async fn ping(net: &Net, port: u16) -> bool {
 impl Supervisor {
     pub fn new(host: Host, folder: PathBuf, signal_port: u16, timing: Timing) -> Arc<Self> {
         let inner = Inner { state: State::Off, detail: String::new(), started: None, log: VecDeque::new(), task: None, fails: 0 };
-        Arc::new(Self { host, folder, signal_port, timing, inner: Mutex::new(inner), restart: Notify::new(), source: Mutex::default(), restarted: Mutex::default() })
+        Arc::new(Self { host, folder, signal_port, timing, inner: Mutex::new(inner), restart: Notify::new(), source: Mutex::default(), installed_in: Mutex::default(), restarted: Mutex::default() })
     }
 
     pub fn on_restart(&self, f: Arc<dyn Fn() + Send + Sync>) {
@@ -208,6 +213,11 @@ impl Supervisor {
         *lock(&self.source) = asset;
     }
 
+    /// Also run a `livekit-server` found in one of these folders.
+    pub fn look_in(&self, folders: &[&str]) {
+        *lock(&self.installed_in) = folders.iter().map(PathBuf::from).collect();
+    }
+
     /// The binary to run, downloading it first when there is none and there is something to download. The state says why there is none.
     async fn obtain(&self) -> Option<PathBuf> {
         if let Some(found) = self.binary() {
@@ -216,7 +226,7 @@ impl Supervisor {
         let wanted = lock(&self.source).clone();
         let overridden = !self.setting("binary_path").is_empty() || std::env::var_os("RELAY_LIVEKIT").is_some_and(|v| !v.is_empty());
         let Some(asset) = wanted.filter(|_| !overridden) else {
-            self.set(State::Missing, "livekit-server is not installed. Install it (on a Mac: brew install livekit) and enter its path under Settings.");
+            self.set(State::Missing, if overridden { BAD_PATH } else { NOT_INSTALLED });
             return None;
         };
         self.set(State::Downloading, "Downloading LiveKit. This happens once.");
@@ -248,7 +258,7 @@ impl Supervisor {
     }
 
     fn binary(&self) -> Option<PathBuf> {
-        find_binary(std::env::var_os("RELAY_LIVEKIT").as_deref().map(Path::new), &self.setting("binary_path"), &self.folder)
+        find_binary(std::env::var_os("RELAY_LIVEKIT").as_deref().map(Path::new), &self.setting("binary_path"), &self.folder, &lock(&self.installed_in))
     }
 
     /// What the admin page shows. No key, secret or config text.

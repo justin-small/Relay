@@ -21,15 +21,38 @@ fn the_config_holds_no_secret_and_signalling_stays_on_this_computer() {
 fn a_given_path_is_used_or_nothing_is() {
     let folder = common::folder();
     let exe = if cfg!(windows) { "livekit-server.exe" } else { "livekit-server" };
-    assert_eq!(find_binary(None, "", &folder), None);
+    assert_eq!(find_binary(None, "", &folder, &[]), None);
     std::fs::write(folder.join(exe), "x").unwrap();
     std::fs::write(folder.join("mine"), "x").unwrap();
-    assert_eq!(find_binary(None, "", &folder), Some(folder.join(exe)));
+    assert_eq!(find_binary(None, "", &folder, &[]), Some(folder.join(exe)));
     let mine = folder.join("mine").display().to_string();
-    assert_eq!(find_binary(None, &mine, &folder), Some(folder.join("mine")));
-    assert_eq!(find_binary(None, "/not/there", &folder), None, "the copy is not run in place of a wrong path");
-    assert_eq!(find_binary(Some(&folder.join("mine")), "/not/there", &folder), Some(folder.join("mine")));
-    assert_eq!(find_binary(Some(&folder.join("no")), &mine, &folder), None);
+    assert_eq!(find_binary(None, &mine, &folder, &[]), Some(folder.join("mine")));
+    assert_eq!(find_binary(None, "/not/there", &folder, &[]), None, "the copy is not run in place of a wrong path");
+    assert_eq!(find_binary(Some(&folder.join("mine")), "/not/there", &folder, &[]), Some(folder.join("mine")));
+    assert_eq!(find_binary(Some(&folder.join("no")), &mine, &folder, &[]), None);
+}
+
+#[test]
+fn an_installed_copy_is_found_after_the_folders_own() {
+    let (folder, brew) = (common::folder(), common::folder());
+    let exe = if cfg!(windows) { "livekit-server.exe" } else { "livekit-server" };
+    let looked = [folder.join("empty"), brew.clone()];
+    std::fs::write(brew.join(exe), "x").unwrap();
+    assert_eq!(find_binary(None, "", &folder, &looked), Some(brew.join(exe)));
+    assert_eq!(find_binary(None, "/not/there", &folder, &looked), None, "an install is not run in place of a wrong path");
+    std::fs::write(folder.join(exe), "x").unwrap();
+    assert_eq!(find_binary(None, "", &folder, &looked), Some(folder.join(exe)));
+}
+
+#[tokio::test]
+async fn an_installed_copy_needs_no_setting() {
+    let brew = common::folder();
+    let exe = if cfg!(windows) { "livekit-server.exe" } else { "livekit-server" };
+    std::fs::write(brew.join(exe), "x").unwrap();
+    let server = Supervisor::new(Host::new(Shutdown::new()), common::folder(), 1, Timing::default());
+    assert_eq!(server.view()["binary"], false);
+    server.look_in(&[brew.to_str().unwrap()]);
+    assert_eq!(server.view()["binary"], true);
 }
 
 #[tokio::test]
@@ -38,6 +61,7 @@ async fn with_no_binary_it_says_so() {
     server.begin();
     wait_for(&server, State::Missing).await;
     assert_eq!(server.view()["binary"], false);
+    assert!(server.detail().ends_with("then press Restart LiveKit."), "{}", server.detail());
     server.end().await;
     assert_eq!(server.state(), State::Off);
 }
