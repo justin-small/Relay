@@ -6,7 +6,7 @@
       page only looks. Renaming, gain, sample rate, latency, clock leader and AES67 mode stay in Dante Controller. Works
       with Dante devices.</p>
 
-    <section>
+    <section data-task="Devices">
       <h3>Devices</h3>
       <div class="ctl"><button type="button" class="primary" id="danteScan">Look again</button></div>
       <div class="note" id="danteStatus"></div>
@@ -21,7 +21,7 @@
         Between the main network and a Dante VLAN, the router has to
         let UDP through to the control port (4440 for most devices, 24440 for Dante Via).</p>
     </section>
-    <section>
+    <section data-task="Routing">
       <h3>Routing</h3>
       <p class="note">Receive channels down, transmit channels across. A dot is a live subscription; click a cell to
         subscribe that receive channel to that transmit channel, or click the dot to clear it. Every change asks
@@ -46,7 +46,7 @@
         yet; the refusal is shown as it comes.</p>
     </section>
 
-    <section>
+    <section data-task="Routing">
       <h3>Routing presets</h3>
       <div class="ctl">
         <input type="text" id="dantePresetName" placeholder="Preset name" maxlength="80">
@@ -63,7 +63,7 @@
       <div id="dantePresetDiff"></div>
     </section>
 
-    <section>
+    <section data-task="Problems">
       <h3>Problems now</h3>
       <div class="note" id="danteProblems"></div>
       <p class="note" id="danteClock"></p>
@@ -71,7 +71,7 @@
         <strong>Dante</strong> under Alerts and it flashes on the panels too.</p>
     </section>
 
-    <section>
+    <section data-task="Levels">
       <h3>Levels</h3>
       <p class="note">Live levels for the channels on this computer and the channels you star below.</p>
       <div class="tablescroll">
@@ -82,12 +82,12 @@
       </div>
     </section>
 
-    <section>
+    <section data-task="Levels">
       <h3>Star channels</h3>
       <div id="danteStars"></div>
     </section>
 
-    <section>
+    <section data-task="History">
       <h3>History</h3>
       <div class="tablescroll">
         <table>

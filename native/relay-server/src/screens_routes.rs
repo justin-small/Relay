@@ -36,7 +36,7 @@ fn now() -> i64 {
     relay_captions::clock::wall() as i64
 }
 
-fn failed(e: Error) -> Response {
+pub(crate) fn failed(e: Error) -> Response {
     match e {
         Error::Refused(key) => {
             let status = if key.starts_with("no_") { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
@@ -92,6 +92,7 @@ async fn frame(ctx: &Ctx) -> Result<Value, Error> {
     let pick = |list: &[(String, Value)]| list.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>();
     Ok(json!({
         "places": ctx.show.screens.places().await?,
+        "buildings": ctx.show.org.buildings().await?,
         "screens": rows,
         "signage_on": signage.is_some(),
         "boards": pick(&boards),
@@ -238,7 +239,13 @@ async fn flash_screen(State(ctx): St, Path(sid): Path<i64>, conn: Ext, headers: 
 async fn place_create(State(ctx): St, conn: Ext, req: Request) -> Response {
     let who = managed!(ctx, conn, req.headers());
     let payload = body!(req);
-    let outcome = ctx.show.screens.place_add(payload.get("name").and_then(Value::as_str).unwrap_or("")).await.map(|_| ());
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+    // A place goes in the building the operator picked; with none picked, in the church's first building.
+    let outcome = match payload.get("building_id").and_then(Value::as_i64) {
+        Some(building) => ctx.show.screens.place_add_in(name, building).await,
+        None => ctx.show.screens.place_add(name).await,
+    }
+    .map(|_| ());
     done(&ctx, &who, outcome, "screens.place_create", "Added a place", "").await
 }
 

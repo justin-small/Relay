@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 242" font-family="sans-serif" font-weight="600">
+<title>Fairlight Live Audio Panel 40</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="2" y="3" width="556" height="236" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<text x="280" y="26" font-size="14" text-anchor="middle" fill="#eff2f5">Fairlight Live Audio Panel 40</text>
+<circle cx="19" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="19" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="541" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="538" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="541" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="538" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="26" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="26" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="30.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="23" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="14" y="120" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="64" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="64" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="68.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="61" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="52" y="131" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="102" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="102" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="106.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="99" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="90" y="142" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="140" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="140" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="144.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="137" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="128" y="153" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="178" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="178" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="182.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="175" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="166" y="164" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="216" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="216" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="220.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="213" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="204" y="120" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="254" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="254" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="258.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="251" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="242" y="131" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="292" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="292" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="296.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="289" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="280" y="142" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="330" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="330" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="334.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="327" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="318" y="153" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="368" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="368" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="372.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="365" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="356" y="164" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="406" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="406" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="410.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="403" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="394" y="120" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="444" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="444" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="448.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="441" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="432" y="131" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="482" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="482" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="486.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="479" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="470" y="142" width="24" height="23" rx="2" fill="url(#alu)"/>
+<circle cx="520" cy="62" r="12" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="520" cy="62" r="9.48" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="524.56" cy="58.52" r="1.92" fill="#111316"/>
+<rect x="517" y="88" width="6" height="119" rx="2" fill="#101215"/>
+<rect x="508" y="153" width="24" height="23" rx="2" fill="url(#alu)"/>
+</svg>

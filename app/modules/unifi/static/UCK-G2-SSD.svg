@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>UCK-G2-SSD</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient></defs>
+<rect x="12" y="90" width="296" height="106" rx="17" fill="url(#alu)" stroke="#82868a" stroke-width="1"/>
+<rect x="26" y="105" width="268" height="76" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="31" y="110" width="258" height="66" rx="3" fill="#17222b"/>
+<path d="M32 111h256l-136.68 64H32Z" fill="#202e38"/>
+</svg>

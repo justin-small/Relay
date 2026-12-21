@@ -3,7 +3,6 @@ import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -77,7 +76,8 @@ export function ChatScreen() {
         style={local.fill}
         // Android draws edge to edge, so its window does not shrink for the keyboard: "height" left the box under it.
         behavior="padding"
-        keyboardVerticalOffset={Platform.OS === "android" ? insets.top : 0}
+        // This view sits inside Screen's column, so it measures from there and cannot see the top inset.
+        keyboardVerticalOffset={insets.top}
       >
         <PageHeader title="Chat" />
         <View style={[local.fill, wide && local.split]}>

@@ -11,7 +11,19 @@
     })();
   };
   const can = relayUI.can;
-  document.querySelectorAll('.page[data-tasks]').forEach(relayUI.taskTabs);
+  const taskHosts = new Set(Array.from(document.querySelectorAll('.page [data-task]'), item => item.parentElement));
+  taskHosts.forEach(relayUI.taskTabs);
+  for (const [field, rows] of [['schedFilter', 'schedList'], ['ruleFilter', 'autoList']]) {
+    const search = document.getElementById(field);
+    if (!search) continue;
+    const list = $(rows);
+    function filterRows() {
+      const query = search.value.trim().toLowerCase();
+      for (const row of list.children) row.hidden = !row.textContent.toLowerCase().includes(query);
+    }
+    search.oninput = filterRows;
+    new MutationObserver(filterRows).observe(list, { childList: true });
+  }
   if (document.getElementById('noSound')) relayUI.noSoundWalk(document.getElementById('noSound'), '/api/admin/nosound');
   let cfg = null;
   let lastTargetsKey = '';
@@ -156,6 +168,9 @@
     if (key === lastTargetsKey) return;
     lastTargetsKey = key;
 
+    const selection = $('selectedLanguages');
+    selection.replaceChildren();
+    if (!on) selection.textContent = 'No languages enabled.';
     const grid = $('targets');
     grid.innerHTML = '';
     targets.forEach(function (t) {
@@ -170,8 +185,22 @@
       st.id = 'tstate-' + t.target;
       lab.appendChild(st);
       grid.appendChild(lab);
+      if (t.enabled) {
+        const remove = el('button', '', t.language_label + ' ×');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Disable ' + t.language_label);
+        remove.onclick = function () { setTarget(t.target, false); };
+        selection.appendChild(remove);
+      }
     });
+    filterLanguages();
   }
+
+  function filterLanguages() {
+    const query = ($('languageSearch').value || '').trim().toLowerCase();
+    for (const label of $('targets').children) label.hidden = !label.textContent.toLowerCase().includes(query);
+  }
+  $('languageSearch').addEventListener('input', filterLanguages);
 
   /* Select all / Clear apply one language at a time, the same call each tick box makes. */
   async function setAllTargets(enabled) {
@@ -207,8 +236,41 @@
     if (joined !== blocklistShown && document.activeElement !== $('blocklist')) {
       $('blocklist').value = joined;
       blocklistShown = joined;
+      previewBlocklist();
     }
   }
+
+  function previewBlocklist() {
+    const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    const words = text => Array.from(text.matchAll(/[\p{L}\p{M}\p{N}]+/gu));
+    const terms = new Set(($('blocklist').value || '').split(/\r?\n/).map(term => fold(term.trim())).filter(Boolean));
+    const sample = $('blockSample').value || '';
+    const tokens = words(sample);
+    let start = 0;
+    let result = '';
+    for (let i = 0; i < tokens.length; i++) {
+      const first = tokens[i].index;
+      let phrase = '';
+      let last = -1;
+      for (let j = i; j < tokens.length; j++) {
+        const end = tokens[j].index + tokens[j][0].length;
+        if (j > i && !/^\s+$/.test(sample.slice(tokens[j - 1].index + tokens[j - 1][0].length, tokens[j].index))) break;
+        phrase += (j === i ? '' : ' ') + fold(tokens[j][0]);
+        if (terms.has(phrase)) last = j;
+        if (end - first > 200) break;
+      }
+      if (last < 0) continue;
+      result += sample.slice(start, first);
+      start = tokens[last].index + tokens[last][0].length;
+      i = last;
+    }
+    $('blockPreview').textContent = (result + sample.slice(start)).replace(/\s+([,.!?])/g, '$1').replace(/ +/g, ' ').trim();
+  }
+  $('blockSample').oninput = $('blocklist').oninput = previewBlocklist;
+  $('revertBlocklist').onclick = function () {
+    $('blocklist').value = blocklistShown || '';
+    previewBlocklist();
+  };
 
   $('saveBlocklist').addEventListener('click', async function () {
     try {
@@ -2541,6 +2603,61 @@
     box.appendChild(sec);
   }
 
+  let viewerPath = null;
+  function buildViewerChoices(hosts) {
+    const choices = $('viewerChoices');
+    const host = $('viewerHost');
+    const previous = host.value;
+    choices.replaceChildren();
+    host.replaceChildren();
+    $('viewerDetail').hidden = !hosts.length;
+    if (!hosts.length || !host.add) return;
+    hosts.forEach(url => host.add(new Option(url, url)));
+    if (hosts.includes(previous)) host.value = previous;
+    const options = [];
+    for (const [group, rows] of VIEW_GROUPS) {
+      choices.appendChild(el('strong', 'muted', group));
+      for (const [name, path] of rows) {
+        const pick = el('button', '', name);
+        pick.type = 'button';
+        pick.onclick = function () {
+          viewerPath = path;
+          show();
+          if (matchMedia('(max-width:1149px)').matches) $('viewerDetail').scrollIntoView({ block: 'center' });
+        };
+        choices.appendChild(pick);
+        options.push({ name, path, pick });
+      }
+    }
+    function show() {
+      const selected = options.find(o => o.path === viewerPath) || options[0];
+      for (const o of options) o.pick.setAttribute('aria-pressed', String(o === selected));
+      $('viewerTitle').textContent = selected.name;
+      const url = host.value + selected.path;
+      const link = el('a', '', url);
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      const qr = el('div', 'urlqr');
+      qr.dataset.href = url;
+      const copy = el('button', 'urlcopy', 'Copy link');
+      copy.type = 'button';
+      copy.dataset.copy = url;
+      const address = $('viewerAddress');
+      address.replaceChildren(qr, link, copy);
+      paintQrs();
+      wireCopies(address);
+      $('viewerEnlarge').hidden = !qr.firstChild;
+    }
+    $('viewerEnlarge').onclick = function () {
+      const large = $('viewerDetail').classList.toggle('large');
+      this.setAttribute('aria-pressed', String(large));
+      this.textContent = large ? 'Reduce QR' : 'Enlarge QR';
+    };
+    host.onchange = show;
+    show();
+  }
+
   function renderUrls(urls) {
     // Only the LAN address is worth handing to a room; 127.0.0.1 works only on
     // the host. Keep it as a fallback if the LAN address could not be resolved.
@@ -2557,13 +2674,14 @@
       'here uses the defaults; to choose a layout, language, size and colours, or save it by name, use ' +
       '<a href="#overlay">Broadcast overlay</a>. Only the LAN address is shown; 127.0.0.1 works only on the machine ' +
       'running Relay.</div></section>';
-    wireCopies();
+    buildViewerChoices(hosts);
+    wireCopies($('urls'));
     paintQrs();
   }
 
   /* Copy-to-clipboard for each link, with a brief "Copied" acknowledgement. */
-  function wireCopies() {
-    document.querySelectorAll('.urlcopy[data-copy]').forEach(function (btn) {
+  function wireCopies(container = document) {
+    container.querySelectorAll('.urlcopy[data-copy]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const text = btn.dataset.copy;
         const done = function () {

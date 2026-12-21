@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 452 280" font-family="sans-serif" font-weight="600">
+<title>SmartView 4K</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient></defs>
+<rect x="2" y="3" width="448" height="274" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="14" y="14" width="424" height="235" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="19" y="19" width="414" height="225" rx="3" fill="#17222b"/>
+<path d="M20 20h412l-216.24 223H20Z" fill="#202e38"/>
+<text x="226" y="267" font-size="14" text-anchor="middle" fill="#eff2f5">SmartView 4K</text>
+</svg>

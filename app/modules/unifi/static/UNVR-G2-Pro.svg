@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>UNVR-G2-Pro</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#alu)" stroke="#91979c" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="54" y="27" width="56" height="56" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="59" y="32" width="46" height="46" rx="3" fill="#17222b"/>
+<path d="M60 33.0h44l-28.560000000000002 44H60Z" fill="#202e38"/>
+<rect x="135" y="16" width="198" height="78" rx="4" fill="url(#alu)" stroke="#707981" stroke-width="1"/>
+<rect x="145" y="21" width="5" height="68" rx="2" fill="#737981"/>
+<rect x="338" y="16" width="198" height="78" rx="4" fill="url(#alu)" stroke="#707981" stroke-width="1"/>
+<rect x="348" y="21" width="5" height="68" rx="2" fill="#737981"/>
+<rect x="541" y="16" width="198" height="78" rx="4" fill="url(#alu)" stroke="#707981" stroke-width="1"/>
+<rect x="551" y="21" width="5" height="68" rx="2" fill="#737981"/>
+<rect x="744" y="16" width="198" height="78" rx="4" fill="url(#alu)" stroke="#707981" stroke-width="1"/>
+<rect x="754" y="21" width="5" height="68" rx="2" fill="#737981"/>
+<text x="481" y="104" font-size="14" text-anchor="middle" fill="#454e57">UNVR-G2-Pro</text>
+</svg>

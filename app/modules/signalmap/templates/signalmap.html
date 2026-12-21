@@ -5,7 +5,7 @@
       module off the list shows as pasted, without the live column.</p>
     <div class="note err" id="smErr" hidden></div>
 
-    <section>
+    <section data-task="Patch list">
       <h3>Patch list</h3>
       <p class="note">One channel per line: CH, NAME, PORT, SOCKET, UPSTREAM, separated by commas, tabs or bars. A
         first line naming the columns is used when present. Relay matches NAME to a Dante transmit channel's name
@@ -27,7 +27,7 @@
       <div class="note" id="smSaved"></div>
     </section>
 
-    <section>
+    <section data-task="Check patch">
       <h3>Patch against the live routing</h3>
       <div class="note" id="smStatus"></div>
       <div class="tabs" role="group" id="smView"><button type="button" data-view="table" aria-pressed="true">Table</button><button type="button" data-view="graph" aria-pressed="false">Graph</button></div>
@@ -40,7 +40,7 @@
       </div>
     </section>
 
-    <section>
+    <section data-task="Network">
       <h3>On the network, not in the patch</h3>
       <div class="note" id="smUnpatched"></div>
     </section>

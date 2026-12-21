@@ -50,7 +50,7 @@
 .ndibw { font-weight:600; overflow-wrap:anywhere; }
 .ndibl { font-size:var(--fs-xs); color:var(--muted); }
 .ndiside { display:flex; flex-direction:column; gap:var(--sp-4); }
-.ndipalette { display:flex; flex-direction:column; gap:var(--sp-1); max-height:22rem; overflow:auto; padding:var(--sp-3);
+.ndipalette { display:flex; flex-direction:column; gap:var(--sp-1); padding:var(--sp-3);
               background:var(--inset); border:1px solid var(--border); border-radius:var(--r); }
 .ndipalette > b { margin-bottom:var(--sp-1); }
 .ndichip { justify-content:flex-start; text-align:left; min-height:var(--ctl-h-sm); padding:2px var(--sp-3); font-size:var(--fs-sm); cursor:grab; }

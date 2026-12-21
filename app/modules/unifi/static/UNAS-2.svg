@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 295 245" font-family="sans-serif" font-weight="600">
+<title>UNAS-2</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient></defs>
+<rect x="2" y="3" width="291" height="239" rx="14" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<rect x="53" y="15" width="107" height="215" rx="6" fill="url(#alu)" stroke="#727880" stroke-width="1"/>
+<rect x="165" y="15" width="107" height="215" rx="6" fill="url(#alu)" stroke="#727880" stroke-width="1"/>
+<rect x="10" y="22" width="35" height="35" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="15" y="27" width="25" height="25" rx="3" fill="#17222b"/>
+<path d="M16 28h23l-17.85 23H16Z" fill="#202e38"/>
+</svg>

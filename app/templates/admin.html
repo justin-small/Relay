@@ -307,15 +307,23 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
   <div class="page" id="page-targets" data-page="targets" hidden>
     <h2 class="title">Target languages <span class="sumstate" id="targetsSum"></span></h2>
     <p class="sub">Choose which languages are translated and offered to viewers.</p>
+    <div class="console-columns">
     <section>
       <h3>Enabled languages <span class="count" id="targetsCount"></span></h3>
       <div class="ctl" style="margin-bottom:10px">
+        <input type="search" id="languageSearch" aria-label="Find a language" placeholder="Find a language">
         <button type="button" id="targetsAll">Select all</button>
         <button type="button" id="targetsNone">Clear</button>
       </div>
       <div class="langgrid" id="targets"></div>
-    <div class="note" id="targetsNote">Every language is translated from the one transcription, a line at a time, so another language costs almost nothing. Turning one off takes effect from the next line.{% if 'settings.manage' in perms %} The models are picked on <a href="#aimodels">AI models</a>.{% endif %}</div>
     </section>
+    <section>
+      <h3>Selected languages</h3>
+      <div id="selectedLanguages" class="ctl"></div>
+    <div class="note" id="targetsNote">Every language is translated from the one transcription, a line at a time, so another language costs almost nothing. Turning one off takes effect from the next line.{% if 'settings.manage' in perms %} The models are picked on <a href="#aimodels">AI models</a>.{% endif %}</div>
+      {% if 'session.view' in perms %}<div class="ctl"><a href="#health">Session health</a><a href="#urls">Viewer links</a></div>{% endif %}
+    </section>
+    </div>
   </div>
 {% endif %}
 {% if 'panels.view' in perms %}
@@ -329,11 +337,11 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <span>Flash a new or recovered panel from Chrome or Edge with the release&rsquo;s <code>relay-display.bin</code>.</span></span>
       <span class="flashcta__go">Flash a panel &rarr;</span>
     </a>{% endif %}
-    <section>
+    <section data-task="Paired panels">
       <h3>Paired panels</h3>
       <div class="plist" id="panelList"><div class="muted">No panels have checked in yet.</div></div>
     </section>
-    <section>
+    <section data-task="Firmware">
       <h3>Panel firmware</h3>
     <div class="fwbox flat" id="fwBox">
       <div id="fwTypes"></div>
@@ -347,7 +355,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     </div>
 
     </section>
-    <section>
+    <section data-task="Panel guide">
       <h3>How panels work</h3>
       <div class="note">
       Caption panels on the venue network appear here by themselves. A feed you set is sent to the
@@ -368,7 +376,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       {% if 'alerts.manage' in perms %}<span class="muted" id="alertDirty" hidden>Unsaved changes</span>
       <button class="primary" type="button" id="alertSave">Save alerts</button>{% endif %}
     </div>
-    <section class="apatchsect">
+    <section data-task="Routing" class="apatchsect">
       <div class="tablescroll"><table class="apatch" id="alertList"></table></div>
       {% if 'alerts.manage' in perms %}<div class="ctl apatch-add">
         <button type="button" id="alertAdd">Add alert button</button>
@@ -383,7 +391,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         their own. A panel joins when it checks in; a browser screen joins when it is opened at its column&rsquo;s
         link. <b>Test</b> shows &ldquo;Test from Relay&rdquo; on that one screen for a few seconds.</div>
     </section>
-    <details class="sect" id="alertSettings">
+    <details data-task="Settings" class="sect" id="alertSettings">
       <summary>Settings <span class="sumstate" id="alertSetSum"></span></summary>
       <div class="row">
         <div class="field">
@@ -422,7 +430,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
           whose role can send alerts may use it, including a Member. Panels send as they always have.</div>
       </div>
     </details>
-    {% if 'alerts.history' in perms %}<details class="sect" id="alertHistory">
+    {% if 'alerts.history' in perms %}<details data-task="History" class="sect" id="alertHistory">
       <summary>History <span class="sumstate">kept for <span id="alertHistKeep">30</span> days</span></summary>
       <p class="note">Who sent what, to which screens, and how long until someone saw it.</p>
       <div class="tablescroll">
@@ -439,113 +447,134 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
   <div class="page" id="page-urls" data-page="urls" hidden>
     <h2 class="title">Viewer links</h2>
     <p class="sub">Open these on a screen or paste them into another app.</p>
-    <div class="urls" id="urls"></div>
-    <div class="urls" id="secure"></div>
+    <div class="console-columns">
+      <div class="console-list" id="viewerChoices"></div>
+      <div>
+        <section class="urls" id="viewerDetail">
+          <h3 id="viewerTitle"></h3>
+          <label for="viewerHost">Network address</label>
+          <select id="viewerHost"></select>
+          <div id="viewerAddress"></div>
+          <button type="button" id="viewerEnlarge" aria-pressed="false">Enlarge QR</button>
+        </section>
+        <div class="urls" id="secure"></div>
+      </div>
+    </div>
+    <details class="sect"><summary>All addresses and setup notes</summary>
+      <div class="urls" id="urls"></div>
+    </details>
   </div>
 {% endif %}
-{% if 'overlays.view' in perms %}
-  <div class="page" id="page-overlay" data-page="overlay" hidden>
-    <h2 class="title">Broadcast overlay</h2>
-    <p class="sub">Captions for your livestream as a browser source. Pick a layout, adjust it against the preview, then copy the link into OBS, vMix, ProPresenter or your switcher.</p>
-    {{ viewonly('overlays.manage') }}
+{% macro caption_builder(prefix, viewer) %}
     <div class="ovtabs" role="tablist">
       <button type="button" role="tab" class="on" aria-selected="true" data-ovtab="build">Build</button>
-      <button type="button" role="tab" aria-selected="false" data-ovtab="guides">Setup guides</button>
+      <button type="button" role="tab" aria-selected="false" data-ovtab="guides">{{ 'Viewer guide' if viewer else 'Setup guides' }}</button>
     </div>
 
-    <div id="ovBuild" class="ovb">
+    <div id="{{ prefix }}ovBuild" class="ovb">
       <div class="ovb-controls">
-        {% if 'overlays.manage' in perms %}<div class="ovedit" id="ovEditing" hidden>Editing <strong id="ovEditingName"></strong>. Changes reach the browser source the next time it loads. <button type="button" id="ovEditDone">Start a new overlay</button></div>{% endif %}
+        {% if 'overlays.manage' in perms %}<div class="ovedit" id="{{ prefix }}ovEditing" hidden>Editing <strong id="{{ prefix }}ovEditingName"></strong>. {{ 'Reload the display to see changes.' if viewer else 'Changes reach the browser source the next time it loads.' }} <button type="button" id="{{ prefix }}ovEditDone">{{ 'New design' if viewer else 'Start a new overlay' }}</button></div>{% endif %}
 
-        <fieldset><legend>Layout</legend>
-          <div class="ovpresets" id="ovPresets"></div>
+        <fieldset data-task="Layout"><legend>Layout</legend>
+          <div class="ovpresets" id="{{ prefix }}ovPresets"></div>
         </fieldset>
 
-        <fieldset><legend>Captions</legend>
+        <fieldset data-task="Captions"><legend>Captions</legend>
           <div class="field"><span class="lbl">Show</span>
             <div class="seg" data-k="stream"><button type="button" data-v="translation">Translation</button><button type="button" data-v="transcription">Original</button><button type="button" data-v="both">Two, stacked</button></div></div>
           <div class="row">
-            <div class="field" id="ovLangF"><label for="ovLang" id="ovLangLbl">Language</label><select id="ovLang" data-k="lang"></select></div>
-            <div class="field" id="ovLang2F"><label for="ovLang2">Second language</label><select id="ovLang2" data-k="lang2"></select></div>
+            <div class="field" id="{{ prefix }}ovLangF"><label for="{{ prefix }}ovLang" id="{{ prefix }}ovLangLbl">Language</label><select id="{{ prefix }}ovLang" data-k="lang"></select></div>
+            <div class="field" id="{{ prefix }}ovLang2F"><label for="{{ prefix }}ovLang2">Second language</label><select id="{{ prefix }}ovLang2" data-k="lang2"></select></div>
           </div>
-          <div class="field"><label for="ovLines">Lines on screen</label><div class="rng"><input id="ovLines" type="range" min="1" max="8" data-k="lines"><output></output></div></div>
+          <div class="field"><label for="{{ prefix }}ovLines">Lines on screen</label><div class="rng"><input id="{{ prefix }}ovLines" type="range" min="1" max="8" data-k="lines"><output></output></div></div>
           <label class="chk"><input type="checkbox" data-k="finals"><span>Finished lines only<small>Waits for each sentence to settle, so words never change on air. About a second later than live.</small></span></label>
           <div class="field"><span class="lbl">Style</span>
-            <div class="seg" data-k="mode"><button type="button" data-v="rollup">Roll-up</button><button type="button" data-v="popon">Pop-on</button></div>
-            <p class="note" id="ovModeHint"></p></div>
-          <div class="field"><label for="ovHold">Hide after silence</label><div class="rng"><input id="ovHold" type="range" min="0" max="30000" step="1000" data-k="hold"><output></output></div></div>
-          <label class="chk" id="ovLabelsF"><input type="checkbox" data-k="labels"><span>Language names over each feed</span></label>
+            <div class="seg" data-k="mode"><button type="button" data-v="rollup">{{ 'Scroll' if viewer else 'Roll-up' }}</button><button type="button" data-v="popon">{{ 'Replace' if viewer else 'Pop-on' }}</button></div>
+            <p class="note" id="{{ prefix }}ovModeHint"></p></div>
+          <div class="field"><label for="{{ prefix }}ovHold">Hide after silence</label><div class="rng"><input id="{{ prefix }}ovHold" type="range" min="0" max="30000" step="1000" data-k="hold"><output></output></div></div>
+          <label class="chk" id="{{ prefix }}ovLabelsF"><input type="checkbox" data-k="labels"><span>Language names over each feed</span></label>
         </fieldset>
 
-        <fieldset><legend>Position &amp; size</legend>
+        <fieldset data-task="Position &amp; size"><legend>Position &amp; size</legend>
           <div class="field"><span class="lbl">Position</span><div class="seg" data-k="pos"><button type="button" data-v="top">Top</button><button type="button" data-v="middle">Middle</button><button type="button" data-v="bottom">Bottom</button></div></div>
           <div class="field"><span class="lbl">Alignment</span><div class="seg" data-k="align"><button type="button" data-v="left">Left</button><button type="button" data-v="center">Centre</button><button type="button" data-v="right">Right</button></div></div>
-          <div class="field"><label for="ovFont">Text size</label><div class="rng"><input id="ovFont" type="range" min="20" max="160" data-k="font"><output></output></div></div>
-          <div class="field"><label for="ovMaxw">Max width</label><div class="rng"><input id="ovMaxw" type="range" min="20" max="100" data-k="maxw"><output></output></div></div>
-          <div class="field"><label for="ovSafe">Title-safe margin</label><div class="rng"><input id="ovSafe" type="range" min="0" max="15" step="0.5" data-k="safe"><output></output></div></div>
-          <div class="field"><label for="ovRes">Canvas</label><select id="ovRes" data-k="res">
+          <div class="field"><label for="{{ prefix }}ovFont">Text size</label><div class="rng"><input id="{{ prefix }}ovFont" type="range" min="20" max="160" data-k="font"><output></output></div></div>
+          <div class="field"><label for="{{ prefix }}ovMaxw">Max width</label><div class="rng"><input id="{{ prefix }}ovMaxw" type="range" min="20" max="100" data-k="maxw"><output></output></div></div>
+          <div class="field"><label for="{{ prefix }}ovSafe">{{ 'Screen margin' if viewer else 'Title-safe margin' }}</label><div class="rng"><input id="{{ prefix }}ovSafe" type="range" min="0" max="15" step="0.5" data-k="safe"><output></output></div></div>
+          <div class="field"><label for="{{ prefix }}ovRes">{{ 'Screen size' if viewer else 'Canvas' }}</label><select id="{{ prefix }}ovRes" data-k="res">
             <option value="1920x1080">1920 × 1080 (1080p)</option><option value="1280x720">1280 × 720 (720p)</option>
             <option value="3840x2160">3840 × 2160 (4K)</option><option value="1080x1920">1080 × 1920 (vertical)</option></select>
-            <p class="note">Match your OBS or vMix canvas. The overlay scales if the source is another size.</p></div>
+            <p class="note">{{ 'Choose the screen size to check wrapping and spacing.' if viewer else 'Match your OBS or vMix canvas. The overlay scales if the source is another size.' }}</p></div>
         </fieldset>
 
-        <fieldset><legend>Look</legend>
-          <div class="field"><label for="ovFamily">Font</label><select id="ovFamily" data-k="family">
+        <fieldset data-task="{{ 'Text style' if viewer else 'Look' }}"><legend>{{ 'Text style' if viewer else 'Look' }}</legend>
+          <div class="field"><label for="{{ prefix }}ovFamily">Font</label><select id="{{ prefix }}ovFamily" data-k="family">
             <option value="sans">Sans (default)</option><option value="serif">Serif (Source Serif)</option>
             <option value="rounded">Rounded</option><option value="hyper">Atkinson Hyperlegible (easiest to read)</option>
             <option value="mono">Monospace (caption-box look)</option></select></div>
-          <div class="field"><span class="lbl">Text edge</span><div class="seg" data-k="edge"><button type="button" data-v="plate">Plate</button><button type="button" data-v="outline">Outline</button><button type="button" data-v="shadow">Shadow</button><button type="button" data-v="none">None</button></div></div>
+          <div class="field"><span class="lbl">Text edge</span><div class="seg" data-k="edge"><button type="button" data-v="plate">{{ 'Shaded box' if viewer else 'Plate' }}</button><button type="button" data-v="outline">Outline</button><button type="button" data-v="shadow">Shadow</button><button type="button" data-v="none">None</button></div></div>
           <div class="row ovcolours">
-            <div class="field"><label for="ovColor">Text colour</label><input id="ovColor" type="color" data-k="color"></div>
-            <div class="field" id="ovPlatecF"><label for="ovPlatec">Plate colour</label><input id="ovPlatec" type="color" data-k="platec"></div>
-            <div class="field ovwide" id="ovPlateF"><label for="ovPlate">Plate opacity</label><div class="rng"><input id="ovPlate" type="range" min="0" max="1" step="0.05" data-k="plate"><output></output></div></div>
+            <div class="field"><label for="{{ prefix }}ovColor">Text colour</label><input id="{{ prefix }}ovColor" type="color" data-k="color"></div>
+            <div class="field" id="{{ prefix }}ovPlatecF"><label for="{{ prefix }}ovPlatec">{{ 'Box color' if viewer else 'Plate colour' }}</label><input id="{{ prefix }}ovPlatec" type="color" data-k="platec"></div>
+            <div class="field ovwide" id="{{ prefix }}ovPlateF"><label for="{{ prefix }}ovPlate">{{ 'Box opacity' if viewer else 'Plate opacity' }}</label><div class="rng"><input id="{{ prefix }}ovPlate" type="range" min="0" max="1" step="0.05" data-k="plate"><output></output></div></div>
           </div>
         </fieldset>
 
-        <fieldset><legend>Output</legend>
+        <fieldset data-task="{{ 'Background' if viewer else 'Output' }}"><legend>{{ 'Background' if viewer else 'Output' }}</legend>
           <div class="field"><span class="lbl">Background</span>
-            <div class="seg" data-k="out"><button type="button" data-v="transparent">Transparent</button><button type="button" data-v="green">Chroma green</button><button type="button" data-v="matte">Key matte</button><button type="button" data-v="black">Black</button></div>
-            <p class="note" id="ovBgHint"></p></div>
+            <div class="seg" data-k="out"><button type="button" data-v="transparent">Transparent</button><button type="button" data-v="green">{{ 'Green' if viewer else 'Chroma green' }}</button><button type="button" data-v="matte">{{ 'White on black' if viewer else 'Key matte' }}</button><button type="button" data-v="black">Black</button></div>
+            <p class="note" id="{{ prefix }}ovBgHint"></p></div>
         </fieldset>
       </div>
 
       <div class="ovb-preview">
         <div class="ovstagebar">
           <span class="lbl">Preview</span>
-          <div class="seg seg-auto" id="ovBackdrop"><button type="button" data-v="program" class="on">Over video</button><button type="button" data-v="checker">Transparency</button><button type="button" data-v="black">Black</button></div>
-          <label class="chk chk-inline"><input type="checkbox" id="ovGuideLines" checked> Title-safe guide</label>
+          <div class="seg seg-auto" id="{{ prefix }}ovBackdrop"><button type="button" data-v="program" class="on">{{ 'Scene' if viewer else 'Over video' }}</button><button type="button" data-v="checker">Transparency</button><button type="button" data-v="black">Black</button></div>
+          <label class="chk chk-inline"><input type="checkbox" id="{{ prefix }}ovGuideLines" checked> {{ 'Margin guide' if viewer else 'Title-safe guide' }}</label>
         </div>
-        <div class="ovstage bk-program" id="ovStage">
-          <iframe id="ovFrame" title="Overlay preview" tabindex="-1"></iframe>
-          <div class="ovsafe" id="ovSafe-guide" aria-hidden="true"></div>
+        <div class="ovstage bk-program" id="{{ prefix }}ovStage">
+          <iframe id="{{ prefix }}ovFrame" title="{{ 'Caption preview' if viewer else 'Overlay preview' }}" tabindex="-1"></iframe>
+          <div class="ovsafe" id="{{ prefix }}ovSafe-guide" aria-hidden="true"></div>
         </div>
-        <label class="chk chk-inline" style="margin-top:8px"><input type="checkbox" id="ovSample" checked> Sample captions <span class="muted">(off shows the live feed)</span></label>
+        <label class="chk chk-inline" style="margin-top:8px"><input type="checkbox" id="{{ prefix }}ovSample" checked> Sample captions <span class="muted">(off shows the live feed)</span></label>
 
         <div class="ovlink">
-          <span class="lbl">Browser source link</span>
-          <div class="ovurl mono" id="ovUrl"></div>
+          <span class="lbl">{{ 'Caption display link' if viewer else 'Browser source link' }}</span>
+          <div class="ovurl mono" id="{{ prefix }}ovUrl"></div>
           <div class="ovacts">
-            <button type="button" class="primary" id="ovCopy">Copy link</button>
-            <a class="btnlink" id="ovOpen" target="_blank" rel="noopener">Open</a>
+            <button type="button" class="primary" id="{{ prefix }}ovCopy">Copy link</button>
+            <a class="btnlink" id="{{ prefix }}ovOpen" target="_blank" rel="noopener">Open</a>
           </div>
-          {% if 'overlays.manage' in perms %}<form class="ovsave" id="ovSaveForm" autocomplete="off">
-            <label for="ovName">Save as a named overlay: a short link that keeps working when you change it here</label>
+          {% if 'overlays.manage' in perms %}<form class="ovsave" id="{{ prefix }}ovSaveForm" autocomplete="off">
+            <label for="{{ prefix }}ovName">{{ 'Design name' if viewer else 'Save as a named overlay: a short link that keeps working when you change it here' }}</label>
             <div class="ovsaverow">
-              <input id="ovName" type="text" maxlength="60" placeholder="Stream – Spanish">
-              <button type="submit" id="ovSave">Save</button>
+              <input id="{{ prefix }}ovName" type="text" maxlength="60" placeholder="{{ 'Auditorium – Spanish' if viewer else 'Stream – Spanish' }}">
+              <button type="submit" id="{{ prefix }}ovSave">Save</button>
             </div>
           </form>{% endif %}
         </div>
 
         <div class="ovsaved">
-          <h3>Saved overlays</h3>
-          <table><thead><tr><th>Name</th><th>Link</th><th></th></tr></thead>
-            <tbody id="ovList"><tr><td colspan="3" class="muted">None saved yet.</td></tr></tbody></table>
+          <h3>{{ 'Saved designs' if viewer else 'Saved overlays' }}</h3>
+          <table><thead><tr><th>Name</th><th>{{ 'Layout' if viewer else 'Link' }}</th><th></th></tr></thead>
+            <tbody id="{{ prefix }}ovList"><tr><td colspan="3" class="muted">None saved yet.</td></tr></tbody></table>
         </div>
       </div>
     </div>
 
-    <div id="ovGuides" class="ovguides" hidden>
+    <div id="{{ prefix }}ovGuides" class="ovguides" hidden>
+      {% if viewer %}
+      <section>
+        <h3>Using a caption design</h3>
+        <ol>
+          <li>Choose a layout and language. Check the text size against the preview at the intended screen size.</li>
+          <li>Turn off sample captions to check the live feed. Select Black for a dedicated caption screen.</li>
+          <li>Copy the link and open it full screen on the display. A saved design keeps the same link after edits. Reload the display to see changes.</li>
+        </ol>
+        <p class="note">Designs are shared with broadcast outputs. Editing a saved design changes it for everyone using its link. The standard viewer uses the defaults below.</p>
+      </section>
+      {% else %}
       <p class="sub">Copy the link from the Build tab first. Use the canvas size your switcher runs at; the overlay is transparent everywhere except the captions.</p>
       <div class="ovrecipes">
         <div><h3>OBS Studio</h3><p class="note">Browser source · your canvas size · transparent</p><ol>
@@ -566,7 +595,15 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
           <li><strong>Key matte</strong>: save two overlays, one with <em>Key matte</em> and one with <em>Black</em>; feed each to its own input and set a Luma key with the black one as fill and the matte as key.</li>
           <li>Turn the key on for program. Keep the computer’s screen saver and notifications off.</li></ol></div>
       </div>
+      {% endif %}
     </div>
+{% endmacro %}
+{% if 'overlays.view' in perms %}
+  <div class="page" id="page-overlay" data-page="overlay" hidden>
+    <h2 class="title">Broadcast overlay</h2>
+    <p class="sub">Captions for your livestream as a browser source. Pick a layout, adjust it against the preview, then copy the link into OBS, vMix, ProPresenter or your switcher.</p>
+    {{ viewonly('overlays.manage') }}
+    {{ caption_builder('', false) }}
   </div>
 {% endif %}
 {% if 'screens.view' in perms %}
@@ -577,9 +614,18 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     {{ viewonly('screens.manage') }}
     <div class="note err" id="scErr" hidden></div>
     <div class="note ok" id="scMsg" hidden></div>
-    <div class="ctl"><button type="button" id="scAddPlace">Add place</button></div>
-    <div id="scMain"><p class="muted">Loading&hellip;</p></div>
-    <section class="sc-edit" id="scEdit" hidden></section>
+    <div class="ctl console-tools">
+      <input id="screenSearch" type="search" aria-label="Find a screen or place" placeholder="Find a screen or place">
+      <select id="screenState" aria-label="Filter screens">
+        <option value="">All screens</option><option value="offline">Offline</option><option value="held">Held</option>
+      </select>
+      <select id="scBuilding" aria-label="Filter by building" hidden></select>
+      <button type="button" id="scAddPlace">Add place</button></div>
+    <div id="scChurch"></div>
+    <div class="console-columns">
+      <div id="scMain"><p class="muted">Loading&hellip;</p></div>
+      <div><section class="sc-edit" id="scEdit" hidden></section></div>
+    </div>
   </div>
 {% endif %}
 {% if 'boards.view' in perms %}
@@ -601,6 +647,18 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <h2 class="title">Recordings &amp; export</h2>
     <p class="sub">Save each run's transcript to disk and export it.</p>
     {{ viewonly('recordings.manage') }}
+    <div class="console-columns">
+      <div>
+    <section>
+      <h3>Runs</h3>
+    <table>
+      <thead><tr><th>Run</th><th>Duration</th><th>Lines</th><th>Download</th><th></th></tr></thead>
+      <tbody id="recRuns"><tr><td colspan="5" class="muted">Nothing recorded yet.</td></tr></tbody>
+    </table>
+    </section>
+
+      </div>
+      <div>
     <section>
       <h3>Recording</h3>
     <div class="note" style="margin:0 0 12px">
@@ -626,13 +684,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <span class="muted" style="margin-left:10px">Stored in <span class="mono" id="recDir">recordings/</span></span>
     </section>
     <section>
-      <h3>Runs</h3>
-    <table>
-      <thead><tr><th>Run</th><th>Duration</th><th>Lines</th><th>Download</th><th></th></tr></thead>
-      <tbody id="recRuns"><tr><td colspan="5" class="muted">Nothing recorded yet.</td></tr></tbody>
-    </table>
-    </section>
-    <section>
       <h3>What&rsquo;s in the export</h3>
     <div class="note" style="margin-top:0">
       The zip holds a timestamped <span class="mono">transcript-&lt;LANGUAGE&gt;.txt</span> per
@@ -646,6 +697,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       the fine-tuning file &mdash; the rest stay in the pairs file to be reviewed.
     </div>
     </section>
+      </div>
+    </div>
   </div>
 {% endif %}
 {% if 'schedules.view' in perms %}
@@ -653,8 +706,11 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <h2 class="title">Schedules</h2>
     <p class="sub">Named schedules that start and stop capture and drive signage, boards and call times.</p>
     {{ viewonly('schedules.manage') }}
+    <div class="console-columns">
+      <div>
     <section>
       <h3>Schedules</h3>
+      <input type="search" id="schedFilter" aria-label="Find a schedule" placeholder="Find a schedule">
     <div class="note" style="margin:0 0 12px" id="schedStatus">No schedules set. The stream only starts when you press <em>Start</em>.</div>
     <p class="note" style="margin:0 0 12px">Named, reusable schedules. Signage slots, board rotation rows and crew call times pick one by name, so changing it here moves every place that uses it. Times follow Relay's time zone: <strong id="schedZone"></strong> (Settings, System).</p>
     <table>
@@ -666,6 +722,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <span class="hint">Only in the hour before a schedule that starts capture; that schedule then stops it.</span></div>
     </section>
 
+      </div>
+      <div>
     {% if 'schedules.manage' in perms %}<form id="schedForm" class="formsec" hidden autocomplete="off">
       <h3 id="schedFormTitle">New schedule</h3>
       <div class="field">
@@ -707,6 +765,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       starts is picked up, and one missed entirely is skipped.
     </div>
     </section>
+      </div>
+    </div>
   </div>
 {% endif %}
 {% if 'automation.view' in perms %}
@@ -715,13 +775,11 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <p class="sub">When something happens, do several things at once.</p>
     {{ viewonly('automation.manage') }}
     <div class="note err" id="autoError" role="alert" hidden></div>
-    <section>
-      <h3>Rehearsal mode</h3>
-      <label class="check"><input type="checkbox" id="autoRehearsal"{% if 'automation.manage' not in perms %} disabled{% endif %}> Only show what rules would do</label>
-      <p class="note" id="autoRehearsalNote"></p>
-    </section>
+    <div class="console-columns">
+      <div>
     <section>
       <h3>Rules</h3>
+      <input type="search" id="ruleFilter" aria-label="Find a rule or action" placeholder="Find a rule or action">
       <p class="note">Rules run in the order listed.</p>
       <table>
         <thead><tr><th>Rule</th><th>On</th><th></th></tr></thead>
@@ -760,6 +818,13 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <button type="button" id="autoCancel">Cancel</button>
     </form>{% endif %}
 
+      </div>
+      <div>
+    <section>
+      <h3>Rehearsal mode</h3>
+      <label class="check"><input type="checkbox" id="autoRehearsal"{% if 'automation.manage' not in perms %} disabled{% endif %}> Only show what rules would do</label>
+      <p class="note" id="autoRehearsalNote"></p>
+    </section>
     <section>
       <h3>Recent activity</h3>
       <table>
@@ -767,12 +832,16 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <tbody id="autoLog"><tr><td colspan="3" class="muted">Nothing yet.</td></tr></tbody>
       </table>
     </section>
+      </div>
+    </div>
   </div>
 {% endif %}
 {% if 'blocklist.manage' in perms %}
   <div class="page" id="page-blocklist" data-page="blocklist" hidden>
     <h2 class="title">Blocked words</h2>
     <p class="sub">Removed from the transcript and every translation.</p>
+    <div class="console-columns">
+      <div>
     <section>
       <h3>Blocklist</h3>
     <div class="note" style="margin:0 0 12px">
@@ -784,8 +853,19 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <label for="blocklist">Blocked words, removed from the transcript and every translation</label>
       <textarea id="blocklist" rows="8" spellcheck="false" placeholder="bad word&#10;another bad word&#10;a phrase to drop"></textarea>
     </div>
+    <button type="button" id="revertBlocklist">Revert</button>
     <button class="primary" id="saveBlocklist">Save to file</button>
     <span id="blocklistCount" class="muted" style="margin-left:10px"></span>
+    </section>
+      </div>
+      <div>
+    <section>
+      <h3>Test a sentence</h3>
+      <label for="blockSample">Before</label>
+      <textarea id="blockSample" rows="3" maxlength="1000"></textarea>
+      <h4>Preview with current edits</h4>
+      <output id="blockPreview" for="blockSample blocklist"></output>
+      <p class="note">Approximate preview. Saving applies the server’s matching rules to live captions.</p>
     </section>
     <section>
       <h3>How matching works</h3>
@@ -797,13 +877,15 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       in each language.
     </div>
     </section>
+      </div>
+    </div>
   </div>
 {% endif %}
 {% if 'credentials.manage' in perms %}
   <div class="page" id="page-credentials" data-page="credentials" hidden>
     <h2 class="title">Credentials</h2>
     <p class="sub">Keys used by this relay.</p>
-    <section>
+    <section data-task="Provider keys">
       <h3>Keys</h3>
     <div class="field">
       <label for="apikey">OpenAI API key <span id="keyState" class="muted"></span></label>
@@ -820,7 +902,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <button class="primary" id="saveCreds">Save credentials</button>
     <div class="note">Stored server-side in <span class="mono">config.json</span> (0600), encrypted with a key kept in this computer's keychain (<span id="keyStore" class="mono"></span>). Never sent to viewer pages.</div>
     </section>
-    <section>
+    <section data-task="Backup passphrase">
       <h3>Backup passphrase</h3>
     <p class="sub">Relay backs up its database every day, encrypted with this computer's key. With a passphrase, a copy can also be restored on another computer. Relay keeps only a key made from it, never the passphrase, so write it down somewhere safe.</p>
     <div class="field">
@@ -839,24 +921,29 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <p class="sub">Every AI task goes through the one Vercel AI Gateway key. A task can be switched to the OpenAI key
       instead, and uses it on its own when the Vercel key is not saved. Switching translation does not stop captions.</p>
     <div class="field err" id="aiError" hidden></div>
-    <section>
+    <section data-task="Transcription">
       <h3>Live transcription</h3>
       <div id="aiTranscription"></div>
       <div class="note">Captions use ElevenLabs Scribe v2 Realtime through Vercel. Talkback speaker labels need
         Scribe v3 Live, which runs on your own ElevenLabs key: save one under Credentials and pick it for the
         talkback lane. Talkback uses this transcription unless its own page picks another.</div>
     </section>
-    <section>
+    <section data-task="Text &amp; speech">
       <h3>Text and speech</h3>
       <div id="aiTasks"></div>
     </section>
-    <div class="note" id="aiCatalogue"></div>
+    <div data-task="Text &amp; speech" class="note" id="aiCatalogue"></div>
   </div>
 {% endif %}
 {% if 'settings.manage' in perms %}
   <div class="page" id="page-appearance" data-page="appearance" hidden>
     <h2 class="title">Appearance &amp; tuning</h2>
-    <p class="sub">Viewer text size and how caption lines are broken.</p>
+    {% if 'overlays.view' in perms %}
+    <p class="sub">Design a full-screen caption link or change the defaults for standard viewers.</p>
+    {{ caption_builder('viewer-', true) }}
+    {% endif %}
+    <h3>Standard viewer defaults</h3>
+    <div class="task-pair">
     <section>
       <h3>Viewer display</h3>
     <div class="row">
@@ -887,7 +974,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <input id="segMaxIdle" type="number" min="1" max="60" step="0.5">
       </div>
     </div>
-    <button class="primary" id="saveAppearance">Save</button>
+
     <div class="note">A caption line is committed once its text has been quiet for
       <em>line break after silence</em> <strong>and</strong> it ends on a sentence boundary.
       A line that never reaches one is committed by the <em>force a line break</em> backstop,
@@ -896,6 +983,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       is already on screen as it streams, so a generous backstop costs nothing.
       Changing these restarts live sessions.</div>
     </section>
+    </div>
+    <button class="primary" id="saveAppearance">Save viewer defaults</button>
   </div>
 {% endif %}
 {% if 'modules.view' in perms %}
@@ -904,12 +993,17 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <p class="sub">Integrations with other products. Each is switched on and set up on its own; one that is off
       runs nothing and adds nothing to Relay.</p>
     {{ viewonly('modules.manage') }}
-    <section>
-      <h3>Installed modules</h3>
-      <div class="plist" id="moduleList"><div class="muted">Loading&hellip;</div></div>
-      <div class="note">Modules ship inside Relay&rsquo;s signed release and update with it. Switching one on or off
-        reloads this page so its settings pages appear or go.</div>
-    </section>
+    <div class="ctl console-tools">
+      <input id="moduleSearch" type="search" aria-label="Search modules" placeholder="Search modules">
+      <select id="moduleHealth" aria-label="Filter by module status"></select>
+    </div>
+    <div class="console-columns">
+      <div class="console-list" id="moduleList"><div class="muted">Loading&hellip;</div></div>
+      <div>
+        <div id="moduleDetail"></div>
+        <p class="note">Switching a module on or off reloads this page and updates navigation.</p>
+      </div>
+    </div>
   </div>
 {% endif %}
 {% if 'network.view' in perms %}
@@ -1046,7 +1140,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     </div>
 
     <div class="nmpane" data-pane="ports" role="tabpanel">
-      <section>
+      <section data-task="Device ports">
         <h3>Every device and the port it is on</h3>
         <p class="note">One row per device Relay can see. Where it is plugged in comes from the switches; the name and note are yours. Click a name to call it what your team calls it: the new name shows everywhere in Relay, but the device and the module that found it keep their own.</p>
         <div class="nmtoolbar">
@@ -1062,7 +1156,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <div class="ctl nmsave"><button type="button" class="primary" id="nmSaveNotes">Save notes</button><span class="muted">A name is saved when you press Enter. Names and notes are kept with the device&rsquo;s MAC, so they survive a new address; nothing is sent to the device.</span></div>
         <div class="err" id="nmErr" hidden></div>
       </section>
-      <section id="nmCables">
+      <section data-task="Cables" id="nmCables">
         <h3>Cables</h3>
         <p class="note">A cable joins any two ports on any gear, and every page that draws cables draws this list: one recorded on the Blackmagic page shows here, and the other way round. A cable a module reports, such as a device on a UniFi switch port, cannot be removed here; add a note to it instead.</p>
         <div class="tablescroll"><table class="dt nmcables">
@@ -1077,7 +1171,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </div>
         <div class="err" id="nmCableErr" hidden></div>
       </section>
-      <section id="nmTrace">
+      <section data-task="Signal path" id="nmTrace">
         <h3>Signal path</h3>
         <p class="note">Pick any connector or channel to see where its signal comes from and where it goes, along cables, routes and what the modules know. Each step says who said so; where Relay does not know, it says that instead of guessing.</p>
         <div class="nmtoolbar">
@@ -1087,7 +1181,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <div id="nmTraceOut"></div>
         <div class="err" id="nmTraceErr" hidden></div>
       </section>
-      <section id="nmChannels">
+      <section data-task="Channels" id="nmChannels">
         <h3>Channels</h3>
         <p class="note">A channel is one audio, video or talk signal, such as &ldquo;Camera 2&rdquo;. Each module reports its own: NDI a source, Blackmagic a switcher input, the audio bus a lane. Relay never joins two by itself; where two look like one it suggests the join and you decide. A name you type here shows on every page that uses the channel.</p>
         <div id="nmChanSuggest"></div>
@@ -1105,18 +1199,18 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div id="netWarnings" class="netwarn" hidden></div>
     <section>
       <h3>Ports</h3>
-      <table class="nettable">
+      <div class="tablescroll"><table class="nettable">
         <thead><tr><th>Port</th><th>Address</th><th>Link</th><th>Speed</th><th>Traffic on it</th><th></th></tr></thead>
         <tbody id="netPorts"><tr><td colspan="6" class="muted">Loading&hellip;</td></tr></tbody>
-      </table>
+      </table></div>
       <div class="note">Updates by itself when a cable is pulled or an adapter plugged in.</div>
     </section>
     <section>
       <h3>Traffic</h3>
-      <table class="nettable">
+      <div class="tablescroll"><table class="nettable">
         <thead><tr><th>Traffic</th><th>Network port</th><th>If the port is missing</th><th>Status</th><th></th></tr></thead>
         <tbody id="netClasses"><tr><td colspan="5" class="muted">Loading&hellip;</td></tr></tbody>
-      </table>
+      </table></div>
       <div class="note">A change applies at once: Relay moves its pages and tells each module. The operator panel
         always answers on this computer too (127.0.0.1), and a change that would take it off the address you are
         using is refused; make it on this computer instead.</div>
@@ -1158,7 +1252,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <h2 class="title">Users <span class="sumstate" id="usersSum"></span></h2>
     <p class="sub">The people who can sign in to this page, and what each of them may do.</p>
     {{ viewonly('users.manage') }}
-    <section>
+    <section data-task="People">
       <h3>People</h3>
       <div class="dtbar"><input type="search" id="userFilter" placeholder="Filter people&hellip;" aria-label="Filter people" autocomplete="off" style="max-width:260px"></div>
       <div class="tablescroll">
@@ -1176,7 +1270,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div class="note">A new user signs in with the temporary password you give them and chooses their own at once.
         Forgotten passwords are reset here: there is no email.</div>
     </section>
-    <section>
+    <section data-task="Phones">
       <h3>Phones</h3>
       <div class="note">Each phone or computer once, with everything it is set up for: PIN sign-in, the intercom, Wi-Fi check-in and crew
         page alerts. Forgetting a phone ends all of them: it is signed out of the intercom, stops getting pages, is taken off check-in
@@ -1188,7 +1282,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </table>
       </div>
     </section>
-    <section>
+    <section data-task="Trusted devices">
       <h3>Trusted devices</h3>
       <div class="note" style="margin:0 0 12px">People who have set a PIN can sign in with it on a trusted device only,
         such as the sound booth iPad. Everywhere else they use their password.</div>
@@ -1203,7 +1297,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <button type="button" id="deviceAdd">Trust this browser</button>
       </div>{% endif %}
     </section>
-    {% if 'tokens.manage' in perms %}<section>
+    {% if 'tokens.manage' in perms %}<section data-task="API tokens">
       <h3>API tokens</h3>
       <div class="note" style="margin:0 0 12px">Every API token anyone has made. Revoking one stops the script that uses it at once.
         Turning a person off stops their tokens too.</div>
@@ -1214,7 +1308,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </table>
       </div>
     </section>{% endif %}
-    <section>
+    <section data-task="Role permissions">
       <h3>What each role can do</h3>
       <div class="tablescroll" id="roleRef"><div class="muted">Loading&hellip;</div></div>
     </section>
@@ -1226,7 +1320,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <p class="sub">A helper is a small program on a show computer, such as the one running ProPresenter. It connects to
       Relay by itself, so Relay can reach things on that computer that it cannot reach from here. Install the Relay Helper
       there, then pair it with a code from this page.</p>
-    <section>
+    <section data-task="Install &amp; pair">
       <h3>Install the helper</h3>
       <p class="sub">Download the installer for the show computer. It starts the helper now and every time that computer
         signs in, and it reconnects by itself after sleep. Until the installers are signed, the computer warns once;
@@ -1237,7 +1331,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <li><a href="https://github.com/justin-small/Relay/releases/latest/download/Relay-Helper-macos-x64.pkg" rel="noopener">Mac with an Intel processor</a></li>
       </ul>
     </section>
-    <section>
+    <section data-task="Install &amp; pair">
       <h3>Pair a computer</h3>
       <p class="sub" id="helperPairHelp">Make a code, then run the <code>relay-helper pair</code> command shown under it on the show
         computer. On Windows, type it in <b>Relay Helper command prompt</b> from the Start menu; on a Mac, type it in
@@ -1246,7 +1340,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <p id="helperCodeBox" hidden><b class="mono" id="helperCode"></b> <span class="muted" id="helperCodeNote"></span></p>
       <p class="mono" id="helperCmd" hidden></p>
     </section>
-    <section>
+    <section data-task="Computers" data-task-first>
       <h3>Paired computers</h3>
       <div class="tablescroll">
         <table class="tbl">
@@ -1263,6 +1357,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <p class="sub">A connection is a way for Relay to talk to a device that is not on the network the usual way: a serial
       server (an RS-232 or RS-485 box with an Ethernet port), a serial port on this computer, a Modbus device or an MQTT
       broker. Add one here, press Test to see it answer, then pick it in the module that uses it.</p>
+    <div class="console-columns">
+      <div>
     <section>
       <h3>Connections</h3>
       <table class="tbl">
@@ -1271,6 +1367,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       </table>
       <div class="ctl"><button type="button" class="primary" id="connAddBtn">Add a connection</button></div>
     </section>
+      </div>
+      <div>
     <section id="connForm" hidden>
       <h3 id="connFormTitle">Add a connection</h3>
       <div id="connFields"></div>
@@ -1282,6 +1380,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div id="connNote" class="field err" hidden></div>
       <div id="connResult" aria-live="polite"></div>
     </section>
+      </div>
+    </div>
   </div>
 {% endif %}
 {% if hardening and 'settings.view' in perms %}
@@ -1289,7 +1389,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <h2 class="title">Security</h2>
     <p class="sub">What Relay does to keep a bad request out, the limits it holds requests to, and what it has refused. The limits are
       set under <code>security</code> in config.json and apply within a few seconds.</p>
-    <section>
+    <section data-task="Protections">
       <h3>Protections</h3>
       <div class="tablescroll">
         <table>
@@ -1298,7 +1398,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </table>
       </div>
     </section>
-    <section>
+    <section data-task="Protections">
       <h3>Limits in force</h3>
       <div class="tablescroll">
         <table>
@@ -1307,7 +1407,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </table>
       </div>
     </section>
-    <section>
+    <section data-task="Lockouts">
       <h3>Locked out now</h3>
       <div class="tablescroll">
         <table>
@@ -1316,7 +1416,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </table>
       </div>
     </section>
-    <section>
+    <section data-task="Refused requests">
       <h3>Refused requests</h3>
       <p class="sub" id="secCounts"></p>
       <div class="tablescroll">
@@ -1349,20 +1449,25 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <label class="sr" for="auditQ">Search</label>
         <input id="auditQ" type="search" maxlength="100" placeholder="Search" autocomplete="off">
       </div>
-      <div class="tablescroll" style="margin-top:12px">
+    </section>
+    <div class="console-columns">
+      <div>
+      <div class="tablescroll">
         <table class="audit">
           <thead><tr><th>When</th><th>Who</th><th>What</th><th>From</th></tr></thead>
           <tbody id="auditList"><tr><td colspan="4" class="muted">Loading&hellip;</td></tr></tbody>
         </table>
       </div>
       <div class="ctl" style="margin-top:12px" id="auditMoreRow" hidden><button type="button" id="auditMore">Show older</button></div>
-    </section>
+      </div>
+      <div><section id="auditDetail" hidden></section></div>
+    </div>
   </div>
 {% endif %}
   <div class="page" id="page-account" data-page="account" hidden>
     <h2 class="title">My account</h2>
     <p class="sub" id="acctWho"></p>
-    <section>
+    <section data-task="Sign-in">
       <h3>Password</h3>
       <form id="pwForm" class="acctform" autocomplete="off">
         <div class="field"><label for="pwCurrent">Current password</label><input id="pwCurrent" type="password" autocomplete="current-password" required></div>
@@ -1372,7 +1477,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <div class="note">At least 8 characters. Changing it signs you out of other browsers.</div>
       </form>
     </section>
-    <section>
+    <section data-task="Sign-in">
       <h3>PIN</h3>
       <div class="note" style="margin:0 0 12px">A PIN is 4 to 8 digits, for signing in quickly. It only works on a trusted device.
         <span id="pinState"></span></div>
@@ -1385,7 +1490,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </div>
       </form>
     </section>
-    <section>
+    <section data-task="Phones">
       <h3>My phones</h3>
       <div class="note">The phones and computers you have set up, with what each is set up for. Forgetting one signs it out of the intercom,
         stops its crew notifications, takes it off check-in and ends its PIN sign-in.</div>
@@ -1396,7 +1501,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         </table>
       </div>
     </section>
-    {% if 'tokens.own' in perms %}<section>
+    {% if 'tokens.own' in perms %}<section data-task="API tokens">
       <h3>API tokens</h3>
       <div class="note" style="margin:0 0 12px">For scripts and other programs that use Relay's API as you. A token can do what your role can,
         except manage users, passwords, devices, tokens or the OpenAI key. Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span>.</div>
@@ -1410,7 +1515,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div class="userform" id="tokenPanel" hidden></div>
       <div class="ctl" style="margin-top:12px"><button type="button" id="tokenAdd">New token</button></div>
     </section>{% endif %}
-    <section>
+    <section data-task="Browser">
       <h3>This browser</h3>
       <div class="note" style="margin-top:0" id="deviceState"></div>
     </section>

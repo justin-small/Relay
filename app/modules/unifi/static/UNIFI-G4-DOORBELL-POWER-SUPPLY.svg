@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>UNIFI-G4-DOORBELL-POWER-SUPPLY</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="lens" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#597a95"/><stop offset="0.25" stop-color="#1f2742"/><stop offset="0.5" stop-color="#0a141f"/><stop offset="0.75" stop-color="#101317"/><stop offset="1" stop-color="#22272d"/></radialGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="96" y="7" width="128" height="272" rx="24" fill="url(#black)" stroke="#838990" stroke-width="1"/>
+<circle cx="160" cy="60" r="33" fill="url(#lens)" stroke="#15171a" stroke-width="6"/>
+<rect x="117" y="112" width="86" height="71" rx="6" fill="#171c21" stroke="#454a50" stroke-width="1"/>
+<circle cx="160" cy="229" r="29" fill="url(#knob)" stroke="#a4abb2" stroke-width="2"/>
+</svg>

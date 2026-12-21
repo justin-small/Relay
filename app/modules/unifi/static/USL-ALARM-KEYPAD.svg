@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>USL-ALARM-KEYPAD</title>
+<defs><radialGradient id="white" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#ffffff"/><stop offset="0.333" stop-color="#f2f4f5"/><stop offset="0.667" stop-color="#dfe3e8"/><stop offset="1" stop-color="#babfc8"/></radialGradient></defs>
+<rect x="79.5" y="21" width="161" height="244" rx="19" fill="url(#white)" stroke="#92989e" stroke-width="1"/>
+<rect x="142" y="36" width="36" height="4" rx="2" fill="#77b5d9"/>
+<text x="160" y="143" font-size="22" text-anchor="middle" fill="#9aa4ae">U</text>
+</svg>

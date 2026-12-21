@@ -4,7 +4,7 @@
 .sngbar { display:flex; flex-wrap:wrap; justify-content:space-between; gap:var(--sp-3); margin:0 0 var(--sp-3); align-items:center; }
 .sngbar select.sm { width:auto; }
 .sngmain { display:grid; grid-template-columns:1fr 320px; gap:var(--sp-4); align-items:start; margin-bottom:var(--sp-3); }
-.snginsp { position:sticky; top:var(--sp-3); }
+.snginsp { position:static; top:var(--sp-3); }
 .snggrp { margin-bottom:var(--sp-4); }
 .snggh { display:flex; align-items:center; gap:var(--sp-2); margin-bottom:var(--sp-2); }
 .snggrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:var(--sp-3); }

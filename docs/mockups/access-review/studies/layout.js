@@ -15,7 +15,7 @@ function drawModels(){
   const device=[gateway,booth,ap].find(d=>d.model===model)
   if(!device)continue
   const img=document.createElementNS(svg.namespaceURI,'image')
-  img.setAttribute('href',model+'.svg')
+  img.setAttribute('href',device.model+'.svg')
   const size=device===ap?220:1000,height=device===ap?220:110
   img.setAttribute('width',size);img.setAttribute('height',height)
   svg.setAttribute('viewBox',`0 0 ${size} ${height}`)
@@ -40,7 +40,7 @@ function drawModels(){
   const face=node('div','','face')
   box.insertBefore(face,svg);face.append(svg)
   const title=node('div',device.name,'deviceTitle')
-  title.append(node('small',model+'  ·  '+device.ips[0]))
+  title.append(node('small',device.model+'  ·  '+device.ips[0]))
   box.querySelector('.cap').replaceWith(title)
   if(device!==ap){
    const zoom=control('Zoom',ev=>{

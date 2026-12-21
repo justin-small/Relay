@@ -3,7 +3,7 @@
 :root {
   --bg: #000;
   --fg: #f4f4f5;
-  --dim: #6b7280;
+  --dim: var(--muted, #a1a1aa);
   --line: #1f2024;
   --accent: #4ade80;
   --warn: #fbbf24;
@@ -498,3 +498,31 @@ body.tally-page { display: block; margin: 0; min-height: 100vh; box-sizing: bord
 .ty-empty { grid-column: 1 / -1; text-align: center; font-size: 28px; color: #bbb; padding: 10vh 0; }
 .ty-foot { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 12px; color: #bbb; font-size: 14px; }
 .ty-usb { margin-left: auto; font: inherit; }
+
+/* The public chooser uses the operator's selected palette. */
+.index p.sub,.choice span{color:var(--muted)}
+.index .choice{background:var(--card);border-color:var(--border);border-radius:var(--r)}
+.index .choice:is(:hover,:focus-visible){background:var(--hover);border-color:var(--fg)}
+@media(min-width:780px){
+  .index{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:var(--sp-5);grid-template-rows:auto auto 1fr;max-width:calc(var(--sbw)*3);padding-top:12vh}
+  .index .choices{grid-column:2;grid-row:1/4}
+  .index>:not(.choices){grid-column:1}
+  .status-page .st-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);grid-template-rows:repeat(3,1fr);min-height:calc(100dvh - var(--sp-4)*2)}
+  .st-grid #airCard{grid-row:1/4;display:flex;flex-direction:column;justify-content:center}
+  body.alert-page{max-width:calc(var(--sbw)*3)}
+}
+.st-grid .st-card{border-radius:var(--r)}
+.st-grid .st-card h2{text-transform:none;letter-spacing:normal}
+.tally-page .ty-num,.tally-page .ty-slot{font-variant-numeric:tabular-nums}
+.tally-page .ty-name,.tally-page .ty-state{max-width:100%;overflow-wrap:anywhere}
+body:not(.present,.screen,.overlay) .pane-label{letter-spacing:normal;text-transform:none;font-size:inherit;color:var(--fg)}
+body:not(.present,.screen,.overlay) .bar :is(button,select,a){min-height:2.5em;box-sizing:border-box;display:inline-flex;align-items:center}
+body:not(.present,.screen,.overlay) .bar [hidden]{display:none}
+@media(min-width:900px){
+  body:not(.present,.screen,.overlay) .panes.dual{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(max-content,1fr);overflow-y:auto;align-items:stretch}
+  body:not(.present,.screen,.overlay) .dual .pane{min-height:0}
+  body:not(.present,.screen,.overlay) .dual .feed{overflow:visible;display:flex;flex-direction:column;flex:auto;overflow-wrap:anywhere}
+  body:not(.present,.screen,.overlay) .dual .log{margin-top:auto}
+  body:not(.present,.screen,.overlay) .dual .jump{position:fixed}
+  body:not(.present,.screen,.overlay) .dual .pane+.pane .jump{display:none}
+}

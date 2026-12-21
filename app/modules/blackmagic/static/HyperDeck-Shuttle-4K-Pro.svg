@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 242" font-family="sans-serif" font-weight="600">
+<title>HyperDeck Shuttle 4K Pro</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><linearGradient id="keycap" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f6f7f7"/><stop offset="0.5" stop-color="#c2c8ce"/><stop offset="1" stop-color="#979fa7"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="2" y="3" width="556" height="236" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<text x="280" y="26" font-size="14" text-anchor="middle" fill="#eff2f5">HyperDeck Shuttle 4K Pro</text>
+<circle cx="19" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="19" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="541" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="538" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="541" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="538" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="31" y="53" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="78" y="53" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="125" y="53" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="172" y="53" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="219" y="53" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="31" y="100" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="78" y="100" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="125" y="100" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="172" y="100" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="219" y="100" width="35" height="35" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="31" y="171" width="33" height="33" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="74" y="171" width="33" height="33" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="117" y="171" width="33" height="33" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="160" y="171" width="33" height="33" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="203" y="171" width="33" height="33" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="246" y="171" width="33" height="33" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<circle cx="424" cy="128" r="88" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="424" cy="128" r="69.52" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="457.44" cy="102.48" r="14.08" fill="#111316"/>
+</svg>

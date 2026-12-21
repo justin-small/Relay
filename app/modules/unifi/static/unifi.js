@@ -3,6 +3,375 @@
    while the module is on. Built from the panel's own pieces; the rules below only lay them out. Every value from the
    console goes on the page as text. The live parts hold no buttons, so a redraw never eats a click. */
 (function () {
+  const artwork = relayUI.deviceArt('unifi', `
+    ECS-CORE
+    ECS-Aggregation
+    USW-Pro-XG-Aggregation
+    USW-Pro-Aggregation
+    USW-Aggregation
+    ECS-48S-PoE
+    ECS-24S-PoE
+    ECS-48S
+    ECS-24S
+    ECS-48-PoE
+    ECS-24-PoE
+    USW-Enterprise-48-PoE
+    USW-Enterprise-24-PoE
+    EAV-XG-24-PoE
+    EAV-Fiber
+    USW-Pro-XG-48-PoE
+    USW-Pro-XG-24-PoE
+    USW-Pro-XG-10-PoE
+    USW-Pro-XG-48
+    USW-Pro-XG-24
+    USW-Pro-HD-24-PoE
+    USW-Pro-HD-24
+    USW-Pro-Max-48-PoE
+    USW-Pro-Max-24-PoE
+    USW-Pro-Max-16-PoE
+    USW-Pro-Max-48
+    USW-Pro-Max-24
+    USW-Pro-Max-16
+    USW-Pro-48-PoE
+    USW-Pro-24-PoE
+    USW-Pro-48
+    USW-Pro-24
+    USW-48-PoE
+    USW-24-PoE
+    USW-16-PoE
+    USW-48
+    USW-24
+    US-48-500W
+    USW-WAN
+    USW-WAN-RJ45
+    USW-Industrial-DIN-8-PoE
+    USW-Industrial-DIN-2-5G-8-PoE
+    USW-Industrial-DIN-8
+    USW-LR-Switch-8-PoE
+    USW-Enterprise-8-PoE
+    USW-Pro-8-PoE
+    USW-Pro-XG-8-PoE
+    USW-Lite-16-PoE
+    USW-Lite-8-PoE
+    USW-Ultra
+    USW-Ultra-60W
+    USW-Ultra-210W
+    USW-Flex-2-5G-8-PoE
+    USW-Flex-2-5G-8
+    USW-Flex-2-5G-5
+    USW-Flex-XG
+    USW-Flex
+    USW-Flex-Mini
+    USW-Industrial
+    US-XG-6POE
+    US-8-150W
+    US-8-60W
+    USW-Mission-Critical
+    US-48-750W
+    US-24-500W
+    US-48
+    US-24
+    US-8
+    EF-CORE
+    EFG
+    UDM-Beast
+    UDM-Pro-Max
+    UDM-Pro
+    UDM-SE
+    UCG-Industrial
+    UCG-Fiber
+    UCG-Max
+    UCG-Ultra
+    UX7
+    UDR-5G-Max
+    UDR7
+    UX
+    UDW
+    UDR
+    US-16-150W
+    US-24-250W
+    US-16-XG
+    USW-ENTERPRISEXG-24
+    USW-Enterprise-24
+    USG-Pro-4
+    USG-XG-8
+    UXG-Pro
+    UXG-Fiber
+    UXG-Max
+    UXG-Lite
+    USG
+    USW-Flex-Mini-2.5G
+    UDM
+    U7-Pro-XGS
+    U7-Pro-XG
+    U7-Pro-Max
+    U7-Pro
+    U7-LR
+    U7-Lite
+    U7-Pro-XG-Wall
+    U7-Pro-Wall
+    U7-IW
+    U7-Industrial
+    U7-Pro-Outdoor
+    U7-Outdoor
+    E7-CAMPUS
+    E7-CAMPUS-INDOOR
+    E7
+    E7-AUDIENCE
+    E7-AUDIENCE-INDOOR
+    UDB-IOT
+    UDB-Switch
+    UDB-Pro
+    UDB-Pro-SECTOR
+    U6-Enterprise
+    U6-Pro
+    U6-LR
+    U6-Plus
+    U7-Mesh-Wall
+    U6-Enterprise-IW
+    U6-IW
+    U6-Extender
+    U7-Mesh
+    U6-Mesh-Pro
+    U6-Mesh
+    UK-Ultra
+    UAP-AC-Pro
+    UAP-AC-LR
+    UAP-AC-Lite
+    UAP-IW-HD
+    UAP-AC-IW
+    UAP-AC-Mesh-Pro
+    UAP-AC-Mesh
+    UWB-XG
+    UBB-XG
+    UBB
+    U-AIRWIRE
+    UTR
+    UTR-LR
+    UDB
+    U6-Lite
+    UAP
+    UAP-LR
+    UAP-Pro
+    UAP-AC
+    UAP-AC-HD
+    UAP-AC-SHD
+    UAP-NANOHD
+    UAP-FLEXHD
+    UAP-AC-IW-Pro
+    UAP-XG
+    UAP-BEACONHD
+    UAP-Outdoor
+    UAP-Outdoor-Plus
+    UAP-IW
+    UAP-EDU
+    UAP-AC-EDU
+    ENVR-CORE
+    ENVR
+    UNVR-G2-Pro
+    UNVR-G2
+    UNVR-Pro
+    UNVR
+    UNVR-INSTANT
+    AI-KEY
+    UP-AI-PORT
+    UFP-VIEWPORT
+    UCK-G2-SSD
+    UCK-G2-Plus
+    UVC-G6-Pro-TURRET
+    UVC-G6-Pro-DOME
+    UVC-G6-TURRET
+    UVC-G6-DOME
+    UVC-G6-EDGE-TURRET
+    UVC-G6-EDGE-DOME
+    UVC-G6-Mini-DOME
+    UVC-G6-Pro-360
+    UVC-G6-180
+    UVC-AI-MS-4
+    UVC-AI-MS-2
+    UVC-G5-TURRET-Ultra
+    UVC-G5-DOME-Ultra
+    UVC-G5-DOME
+    UVC-AI-TURRET
+    UVC-AI-DOME
+    UVC-AI-360
+    UVC-G4-DOME
+    UVC-G6-Pro-BULLET
+    UVC-G6-BULLET
+    UVC-G6-EDGE-BULLET
+    UVC-AI-LPR
+    UVC-AI-DSLR
+    UVC-AI-Pro
+    UVC-G5-Pro
+    UVC-G5-BULLET
+    UVC-G4-Pro
+    UVC-G4-BULLET
+    UVC-G6-INS
+    UVC-G5-Flex
+    UVC-G4-INS
+    UVC-G3-Flex
+    UVC-G3-INS
+    UVC-G6-PTZ
+    UVC-AI-PTZ
+    UVC-AI-PTZ-PRECISION
+    UVC-G5-PTZ
+    UVC-DOORBELL-Lite
+    UVC-G4-DOORBELL-Pro
+    UP-CHIME-US
+    UVC-AI-THETA-Pro
+    UVC-AI-THETA
+    UVC-AI-THETA-HUB
+    USL-G2-GATEWAY-HA
+    USL-GATEWAY
+    USL-RELAY
+    USL-ENTRY
+    USL-ENTRY-R
+    USL-MOTION
+    USL-GLASSBREAK
+    USL-ENVIRONMENTAL
+    USL-SMOKE
+    UP-AIRQUALITY
+    USL-ALARM-KEYPAD
+    USL-FOB
+    USL-BUTTON
+    USL-SIREN
+    UP-SIREN-PoE
+    UP-AI-SPEAKER
+    UP-AI-HORN-SPEAKER
+    UP-SENSE
+    UP-FLOODLIGHT
+    G4-DOME-ARM-MOUNT
+    UVC-G3-F-C
+    UVC-G3-F-PENDANT
+    UNIFI-G4-DOORBELL-POWER-SUPPLY
+    UVC-G3-BULLET
+    UVC-G3-Pro
+    UVC-G3-DOME
+    UVC-G3-MICRO
+    UVC-G4-PTZ
+    UVC-G4-DOORBELL
+    UCK-G2
+    UC-CK
+    UVC-G6-Pro-ENTRY
+    UVC-G6-ENTRY
+    UA-HUB-GATE
+    EAH-8
+    UA-RETROFIT-HUB-2
+    UA-HUB-DOOR
+    UA-HUB-DOOR-Mini
+    UA-Ultra
+    UA-G3-Flex
+    UA-G3-Pro
+    UA-G3
+    UA-G3-FINGERPRINT
+    UA-G2-Pro
+    UA-G2
+    UA-RETROFIT-READER-FINGERPRINT
+    UA-RETROFIT-READER
+    UA-G3-INTERCOM
+    UA-READER-Lite
+    UA-INTERCOM
+    UA-INTERCOM-VIEWER
+    UA-BUTTON
+    UA-HUB
+    UA-READER-Pro
+    USP-PDU-HD
+    UR
+    UMR
+    UPS-2U-Pro
+    UPS-2U
+    UPS-TOWER
+    USP-RPS
+    USP-PDU-Pro
+    UTP-G3-TOUCH-Enterprise
+    UTP-G3-TOUCH-Pro
+    UTP-G3-TOUCH-Wall
+    UTP-TOUCHMAX-U
+    UTP-TOUCH
+    UT-G3-HANDSET
+    UT-ATA
+    EAV-BRIDGE
+    UC-EV-STATION-Pro
+    UC-EV-STATION-Lite
+    UPL-AMP
+    UPL-PORT
+    UC-DISPLAY21
+    UC-CAST-Pro
+    UC-CAST-Lite
+    U5G-Max
+    U5G-Max-Outdoor
+    U5G
+    UMR-Ultra
+    ENAS
+    UMR-Industrial
+    UNAS-Pro
+    UNAS-Pro-8
+    UNAS-Pro-4
+    UNAS-4
+    UNAS-2
+    U-LTE-BACKUP-Pro
+    U-LTE
+  `, {
+    'UAP6PRO': 'U6-Pro',
+    'UAP6MP': 'U6-Pro',
+    'U6M': 'U6-Mesh',
+    'U6ENT': 'U6-Enterprise',
+    'UAP6': 'U6-LR',
+    'UAL6': 'U6-Lite',
+    'U7PG2': 'UAP-AC-Pro',
+    'U7LT': 'UAP-AC-Lite',
+    'U7HD': 'UAP-AC-HD',
+    'U7SHD': 'UAP-AC-SHD',
+    'U7NHD': 'UAP-NANOHD',
+    'UFLHD': 'UAP-FLEXHD',
+    'UHDIW': 'UAP-IW-HD',
+    'U7MSH': 'UAP-AC-Mesh',
+    'U7MP': 'UAP-AC-Mesh-Pro',
+    'UAP-AC-M': 'UAP-AC-Mesh',
+    'UAP-AC-M-Pro': 'UAP-AC-Mesh-Pro',
+    'UDMP': 'UDM-Pro',
+    'UDMPROSE': 'UDM-SE',
+    'UGW3': 'USG',
+    'USG3P': 'USG',
+    'UGW4': 'USG-Pro-4',
+    'UGWHD4': 'USG-Pro-4',
+    'US8P60': 'US-8-60W',
+    'US8P150': 'US-8-150W',
+    'US16P150': 'US-16-150W',
+    'US24P250': 'US-24-250W',
+    'US24P500': 'US-24-500W',
+    'US48P500': 'US-48-500W',
+    'US48P750': 'US-48-750W',
+    'USXG': 'US-16-XG',
+    'USMINI': 'USW-Flex-Mini',
+    'USFLEX': 'USW-Flex',
+    'USL8LP': 'USW-Lite-8-PoE',
+    'USL16LP': 'USW-Lite-16-PoE',
+    'USWPro8P': 'USW-Pro-8-PoE',
+    'USWEnterprise8P': 'USW-Enterprise-8-PoE',
+    'Dream Machine Pro': 'UDM-Pro',
+    'Dream Machine Special Edition': 'UDM-SE',
+    'Dream Machine Pro Max': 'UDM-Pro-Max',
+    'Dream Machine': 'UDM',
+    'Dream Router': 'UDR',
+    'Cloud Gateway Max': 'UCG-Max',
+    'Cloud Gateway Ultra': 'UCG-Ultra',
+    'Cloud Gateway Fiber': 'UCG-Fiber',
+    'CloudKey Gen2 Plus': 'UCK-G2-Plus',
+    'USW16P': 'USW-16-PoE',
+    'USWPro-Max-16P': 'USW-Pro-Max-16-PoE',
+    'USW24P': 'USW-24-PoE',
+    'USWPro-24P': 'USW-Pro-24-PoE',
+    'USWPro-Max-24P': 'USW-Pro-Max-24-PoE',
+    'USWEnterprise-24P': 'USW-Enterprise-24-PoE',
+    'USWPro-XG-24P': 'USW-Pro-XG-24-PoE',
+    'USW48P': 'USW-48-PoE',
+    'USWPro-48P': 'USW-Pro-48-PoE',
+    'USWPro-Max-48P': 'USW-Pro-Max-48-PoE',
+    'USWEnterprise-48P': 'USW-Enterprise-48-PoE',
+    'USWPro-XG-48P': 'USW-Pro-XG-48-PoE'
+  }, name => name.replace(/^UniFi\s+/i, '').replace(/-(US|EU|UK)$/i, ''));
+
   const R = window.RelayAdmin;
   if (!R || !document.getElementById('ufLive')) return;   // its tabs are on the Network page
   const $ = R.$;
@@ -157,6 +526,8 @@
   });
 
   // ------------------------------------------------------------------------------- gear, Wi-Fi, NDI and Dante
+  artwork.gallery(document.getElementById('ufModels'));
+
   function drawGear(d) {
     const box = $('ufGear'); box.replaceChildren();
     box.className = 'ufgear';
@@ -164,6 +535,7 @@
     d.gear.forEach(function (g) {
       const c = el('div', 'pcard mcard');
       head(c, g.name, g.online ? (g.warnings.length ? 'warn' : 'ok') : 'error', g.online ? (g.warnings.length ? 'Needs a look' : 'Online') : 'Offline');
+      artwork.attach(c, g.model, g.name);
       const up = g.uplink;
       c.appendChild(dl([
         ['Model', g.model + ' · ' + g.kind],
@@ -199,9 +571,11 @@
     const w = d.wifi;
     $('ufWifiSect').hidden = !w;
     if (!w) return;
+    const byName = new Map(d.gear.map(g => [g.name, g.model]));
     rows('ufRadios', w.radios, function (r) {
       const t = el('tr');
       [r.ap, r.band, r.channel, r.clients, num(r.busy_pct, '%'), num(r.retries_pct, '%'), r.neighbours].forEach(function (v) { t.appendChild(td(v)); });
+      artwork.attach(t.firstChild, byName.get(r.ap), r.ap);
       if (r.warn) t.lastChild.className = 'warn';
       return t;
     });
@@ -231,6 +605,8 @@
       return !q || [c.name, c.hostname, c.ip, c.mac, c.model].some(function (v) { return v && v.toLowerCase().indexOf(q) >= 0; });
     }), function (c) {
       const who = el('td'); who.appendChild(el('div', '', label(c)));
+      const img = relayUI.deviceFace(c.model, c.hostname, c.name);
+      if (img) who.appendChild(img);
       const tags = [];
       if (c.model) tags.push(c.model);
       if (c.hostname && c.hostname !== c.name) tags.push(c.hostname);

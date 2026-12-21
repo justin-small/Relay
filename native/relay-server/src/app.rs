@@ -118,6 +118,7 @@ fn provide_core(host: &relay_core::Host, pool: &sqlx::SqlitePool, gear: &Arc<rel
     directory.listen();
     host.provide("core", relay_core::caps::DIRECTORY, Arc::new(relay_core::caps::DirectoryCap(directory)));
     host.provide("core", SCREENS, Arc::new(ScreensCap(Arc::new(relay_show::screens::Screens::new(pool.clone())))));
+    host.provide("core", relay_core::screens::BUILDINGS, Arc::new(relay_core::screens::BuildingsCap(Arc::new(relay_show::org::Org::new(pool.clone())))));
     host.provide("core", APP_DIR, Arc::new(AppDir(opts.app_dir.clone())));
     let path = opts.config_path.clone();
     host.provide(
@@ -404,6 +405,7 @@ impl App {
                         routes = routes.merge(crate::system_routes::routes(crate::system_routes::Ctx { api: Arc::clone(&api), bus: Arc::clone(&audio.bus), serving: Arc::clone(&serving), mix }));
                         if let Some(show) = &show_api {
                             routes = routes.merge(crate::screens_routes::routes(Arc::clone(&api), Arc::clone(show)));
+        routes = routes.merge(crate::org_routes::routes(Arc::clone(&api), Arc::clone(show)));
                         }
                         if let Some(show) = &show_api {
                             routes = routes.merge(crate::boards_routes::routes(crate::boards_routes::Boards { api: Arc::clone(&api), show: Arc::clone(show), audio: Arc::clone(&audio), host: host.clone() }));

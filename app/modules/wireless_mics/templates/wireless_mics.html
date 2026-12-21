@@ -6,7 +6,7 @@
       strings and tested against a stand-in receiver. Check each reading against the receiver's own display before you
       rely on it.</div>
 
-    <section>
+    <section data-task="Receivers">
       <h3>Receivers</h3>
       <p class="note">Shure QLX-D, ULX-D and SLX-D receivers, reached on TCP port 2202. Relay must be able to reach the
         receiver's address.</p>
@@ -14,14 +14,14 @@
       <div class="ctl"><button type="button" id="wmAddReceiver">Add a receiver</button></div>
     </section>
 
-    <section>
+    <section data-task="Manual mics">
       <h3>Manual mics and packs</h3>
       <p class="note">Gear with no network. It shows a name and a position and no readings.</p>
       <div id="wmManual"></div>
       <div class="ctl"><button type="button" id="wmAddManual">Add a mic or pack</button></div>
     </section>
 
-    <section>
+    <section data-task="Warnings">
       <h3>Warnings</h3>
       <div class="row">
         <div class="field"><label for="wmLow">Low battery at (%)</label>
@@ -34,7 +34,7 @@
     <div class="ctl"><button type="button" class="primary" id="wmSave">Save</button></div>
     <div class="note err" id="wmErr" hidden></div>
 
-    <section>
+    <section data-task="Mics" data-task-first>
       <h3>Mics</h3>
       <div id="wmCards"></div>
       <p class="note" id="wmEmpty">None yet.</p>

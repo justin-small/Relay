@@ -3,13 +3,13 @@
     <p class="sub">Relay asks each UPS over SNMP (v2c) how it is doing, and flashes an alert button when it runs on
       battery, its battery is low or it stops answering. Relay only reads: it never shuts anything down.</p>
 
-    <section>
+    <section data-task="Live status">
       <h3>Now</h3>
       <div id="upsNow"></div>
       <div class="note err" id="upsErr" hidden></div>
     </section>
 
-    <section>
+    <section data-task="Watched units">
       <h3>What is watched</h3>
       <div id="upsUnits"></div>
       <div class="ctl"><button type="button" id="upsAdd">Add a UPS</button></div>
@@ -23,7 +23,7 @@
       <div class="ctl"><button type="button" class="primary" id="upsSave">Save</button></div>
     </section>
 
-    <section>
+    <section data-task="History">
       <h3>What happened</h3>
       <div id="upsEvents"></div>
     </section>

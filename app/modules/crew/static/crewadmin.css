@@ -1,6 +1,6 @@
 /* The Crew app admin page: its layout only. Controls come from components.css, sizes from tokens.css. */
 .crlive { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: var(--sp-4); align-items: start; }
-.crrail { display: flex; flex-direction: column; gap: var(--sp-4); position: sticky; top: var(--sp-4); }
+.crrail { display: flex; flex-direction: column; gap: var(--sp-4); position: static; top: var(--sp-4); }
 .crrail section, .crboard section { margin: 0; }
 .crbar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 var(--sp-3); }
 .crbar .seg { width: 15rem; }

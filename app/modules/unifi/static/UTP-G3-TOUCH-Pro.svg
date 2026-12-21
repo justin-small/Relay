@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>UTP-G3-TOUCH-Pro</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient></defs>
+<rect x="10" y="51" width="300" height="188" rx="12" fill="url(#black)"/>
+<rect x="72" y="62" width="226" height="164" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="77" y="67" width="216" height="154" rx="3" fill="#17222b"/>
+<path d="M78 68h214l-115.26 152H78Z" fill="#202e38"/>
+<rect x="17" y="30" width="48" height="226" rx="19" fill="url(#black)" stroke="#101215" stroke-width="1"/>
+</svg>

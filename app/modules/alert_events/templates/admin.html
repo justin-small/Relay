@@ -3,7 +3,7 @@
     <p class="sub">Tell other products when an alert or stage message is sent, and when an alert is acknowledged
       (with the reply, if one was picked).</p>
 
-    <section>
+    <section data-task="Webhook">
       <h3>Webhook</h3>
       <div class="field">
         <label class="chk chk-inline"><input type="checkbox" id="aeHookOn"> Send a webhook</label>
@@ -18,7 +18,7 @@
           <span class="mono">seen_on</span>, <span class="mono">seen_after_s</span> and <span class="mono">reply</span>.</div>
       </div>
     </section>
-    <section>
+    <section data-task="OSC">
       <h3>OSC</h3>
       <div class="field">
         <label class="chk chk-inline"><input type="checkbox" id="aeOscOn"> Send OSC messages</label>
@@ -34,7 +34,7 @@
         <span class="mono">/relay/alert/ended</span> button, state (missed or cancelled) &middot;
         <span class="mono">/relay/message/sent</span> text, from, level.</div>
     </section>
-    <section>
+    <section data-task="Talkback keywords">
       <h3>Talkback keywords</h3>
       <div class="field">
         <label class="chk chk-inline"><input type="checkbox" id="aeKeywords"> Also send keyword alerts heard on talkback</label>
@@ -48,7 +48,7 @@
       <button type="button" id="aeTest">Send a test event</button>
       <span class="muted" id="aeMsg"></span>
     </div>
-    <section>
+    <section data-task="Companion">
       <h3>Bitfocus Companion</h3>
       <p class="note" style="margin-top:0">Companion reads alert state from <span class="mono">GET /api/admin/alert-events/state</span>
         with an API token. It returns <span class="mono">variables</span> (<span class="mono">alerts_on</span>, <span class="mono">last_event</span>,

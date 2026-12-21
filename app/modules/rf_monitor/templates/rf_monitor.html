@@ -5,7 +5,7 @@
       <code>rtl_tcp</code>. It only listens.</p>
     <div class="note err" id="rfErr" hidden></div>
 
-    <section>
+    <section data-task="Monitor">
       <h3>Mics now</h3>
       <div id="rfMics"></div>
       <div class="ctl">
@@ -16,7 +16,7 @@
       <div id="rfPreOut"></div>
     </section>
 
-    <section>
+    <section data-task="Monitor">
       <h3>Band</h3>
       <div class="ctl">
         <button type="button" id="rfSweep" class="primary">Sweep the band</button>
@@ -36,7 +36,7 @@
       <div id="rfCleanOut"></div>
     </section>
 
-    <section>
+    <section data-task="Baseline">
       <h3>Venue baselines</h3>
       <p class="note">Save a sweep of the empty room, then compare a later sweep with it to see what is new.</p>
       <div class="row">
@@ -47,24 +47,24 @@
       <div id="rfBaseOut"></div>
     </section>
 
-    <section>
+    <section data-task="Baseline">
       <h3>Against the receivers</h3>
       <div id="rfCross"></div>
     </section>
 
-    <section>
+    <section data-task="Clips &amp; events">
       <h3>Dropout clips</h3>
       <p class="note">When a mic drops out Relay keeps the raw samples from just before and after, as 8-bit I/Q at the
         dongle's sample rate (<code>.cu8</code>), for a spectrum program.</p>
       <div id="rfClips"></div>
     </section>
 
-    <section>
+    <section data-task="Clips &amp; events">
       <h3>What happened</h3>
       <div id="rfEvents"></div>
     </section>
 
-    <section>
+    <section data-task="Receivers">
       <h3>SDRs</h3>
       <div id="rfDevices"></div>
       <div class="ctl">
@@ -74,13 +74,13 @@
       </div>
     </section>
 
-    <section>
+    <section data-task="Receivers">
       <h3>Mics watched</h3>
       <div id="rfRoster"></div>
       <div class="ctl"><button type="button" id="rfAddMic">Add a mic</button></div>
     </section>
 
-    <section>
+    <section data-task="Alerts">
       <h3>Alerts and limits</h3>
       <div class="row">
         <div class="field"><label for="rfBandStart">Band from (MHz)</label><input id="rfBandStart" type="number" step="0.1"></div>

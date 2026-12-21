@@ -37,6 +37,7 @@ pub(super) struct Shown<'a> {
     pub notice: &'a str,
     pub username: &'a str,
     pub name: &'a str,
+    pub church: &'a str,
 }
 
 impl Accounts {
@@ -61,7 +62,7 @@ impl Accounts {
         Accounts::render(
             self,
             "login.html",
-            json!({"mode": "setup", "error": shown.error, "notice": shown.notice, "username": shown.username, "name": shown.name,
+            json!({"mode": "setup", "error": shown.error, "notice": shown.notice, "username": shown.username, "name": shown.name, "church": shown.church,
                    "token_set": token_set, "code_set": code_set, "remote": !token_set && !code_set && !local(who)}),
             status,
         )
@@ -90,11 +91,11 @@ impl Accounts {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
         let f = form(&body);
-        let (username, name) = (field(&f, "username", 100), field(&f, "name", 200));
-        let again = |error: &'static str| Shown { error, username: &username, name: &name, ..Default::default() };
+        let (username, name, church) = (field(&f, "username", 100), field(&f, "name", 200), field(&f, "church", relay_show::org::NAME_MAX));
+        let again = |error: &'static str| Shown { error, username: &username, name: &name, church: &church, ..Default::default() };
         if let Some(left) = acc.locked_for(&who.ip, None, "/admin/setup") {
             let sentence = lockout::sentence(left);
-            return acc.setup_page(&who, Shown { error: &sentence, username: &username, name: &name, ..Default::default() }, 429);
+            return acc.setup_page(&who, Shown { error: &sentence, username: &username, name: &name, church: &church, ..Default::default() }, 429);
         }
 
         // One first-run setup at a time, so two valid posts arriving together cannot both create an Owner.
@@ -132,6 +133,16 @@ impl Accounts {
             Err(Error::Refused(r)) => return acc.setup_page(&who, again(r.message()), r.status()),
             Err(e) => return failure(e),
         };
+        // The church's name belongs to the organization in relay.db, not to config.json. A form without one (an old import) leaves it to be named later.
+        if !church.is_empty() {
+            if let Err(e) = relay_show::org::Org::new(acc.auth.pool().clone()).set_name(&church).await {
+                tracing::error!("the church's name could not be saved: {e:?}");
+                if let Err(e) = acc.auth.discard_first_owner(user.id).await {
+                    tracing::error!("the new Owner could not be taken back: {e:?}");
+                }
+                return detail(500, "Something went wrong inside Relay");
+            }
+        }
         let api_key: String = f.get("api_key").map_or_default(|k| k.trim().chars().take(300).collect());
         let mut changes = Map::new();
         if !api_key.is_empty() {
@@ -159,6 +170,9 @@ impl Accounts {
         acc.auth
             .record("setup.owner", "Set up Relay and made the first Owner", Record { actor: Some(&user), target: &user.username, detail: extra.as_ref(), ip: &who.ip })
             .await;
+        if !church.is_empty() {
+            acc.auth.record("org.rename", "Named the church at first-run setup", Record { actor: Some(&user), target: "", ip: &who.ip, ..Default::default() }).await;
+        }
         setupcode::clear(acc.state_dir());
         match acc.auth.start_session(&user, "password", None, who.user_agent()).await {
             Ok(s) => {

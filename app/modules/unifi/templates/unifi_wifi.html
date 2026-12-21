@@ -1,6 +1,6 @@
 {# A tab of the Network page (#358, the network redesign): Wi-Fi, who is on the network, and who joined and left. unifi.js fills it; the panel's own pieces only. #}
     <p class="note ufnotlive" hidden>UniFi is not connected yet. Set it up on the UniFi console tab.</p>
-    <section id="ufWifiSect" hidden>
+    <section data-task="Access points" id="ufWifiSect" hidden>
       <h3>Wi-Fi</h3>
       <div class="tablescroll"><table class="tbl" id="ufRadios">
         <thead><tr><th>Access point</th><th>Band</th><th>Channel</th><th>Clients</th><th>Busy</th><th>Retries</th><th>Other networks on it</th></tr></thead>
@@ -8,7 +8,7 @@
       </table></div>
       <p class="note" id="ufWeak"></p>
     </section>
-    <section id="ufClientsSect" hidden>
+    <section data-task="Clients" id="ufClientsSect" hidden>
       <h3>On the network <span class="muted" id="ufCount"></span></h3>
       <div class="row" style="align-items:center;gap:12px">
         <div class="field"><label for="ufFilter">Find</label>
@@ -19,7 +19,7 @@
         <tbody></tbody>
       </table></div>
     </section>
-    <section id="ufEventsSect" hidden>
+    <section data-task="Joins &amp; leaves" id="ufEventsSect" hidden>
       <h3>Joins and leaves</h3>
       <p class="note" id="ufEventsNote">Since Relay started reading the console. A phone that drops off for less than
         the "counts as gone after" time is not a leave.</p>

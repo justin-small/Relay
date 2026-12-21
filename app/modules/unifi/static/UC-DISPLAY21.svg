@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>UC-DISPLAY21</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient></defs>
+<rect x="10" y="51" width="300" height="188" rx="12" fill="url(#black)"/>
+<rect x="20" y="62" width="280" height="164" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="25" y="67" width="270" height="154" rx="3" fill="#17222b"/>
+<path d="M26 68h268l-142.8 152H26Z" fill="#202e38"/>
+</svg>

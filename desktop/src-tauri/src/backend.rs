@@ -9,7 +9,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU16, AtomicU32, Ordering},
         Arc, Mutex, OnceLock, PoisonError, RwLock,
     },
     time::Duration,
@@ -65,6 +65,9 @@ pub struct Snapshot {
 pub struct Pins {
     pub fingerprint: RwLock<String>,
     pub admin_port: AtomicU16,
+    /// How many times the supervisor has published `Starting`. A fast start passes through `Starting` between two
+    /// looks at the snapshot, so a test that needs to know a restart happened counts these instead.
+    pub starts: AtomicU32,
 }
 
 enum Cmd {
@@ -188,6 +191,7 @@ fn supervise(launch: impl Fn() -> Launch, mut cmds: mpsc::UnboundedReceiver<Cmd>
     let mut restarts = 0u32;
     loop {
         set(&state, Status::Starting, None, if restarts == 0 { String::new() } else { "Restarting Relay.".into() });
+        pins.starts.fetch_add(1, Ordering::SeqCst);
         let outcome = match tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("relay-server").build() {
             Ok(runtime) => {
                 let outcome = runtime.block_on(run_once(launch(), &mut cmds, &state, &pins));
@@ -361,7 +365,7 @@ mod tests {
         std::env::set_var("RELAY_HOME", &home);
         std::env::set_var("RELAY_ANNOUNCE", "0");
         std::env::set_var("RELAY_KEY_STORE", "file");
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::proxy::ring_provider().install_default();
 
         let app = app_dir(None);
         let path = config;
@@ -372,8 +376,10 @@ mod tests {
         assert_eq!(info.fingerprint, *backend.pins.fingerprint.read().unwrap());
         assert!(!info.fingerprint.is_empty());
 
+        // The restart can go from Starting to Running between two polls, so count the starts rather than look for Starting.
+        let starts = backend.pins.starts.load(Ordering::SeqCst);
         backend.restart();
-        until(&backend, "restarting", |s| s.status == Status::Starting);
+        until(&backend, "restarting", |_| backend.pins.starts.load(Ordering::SeqCst) > starts);
         until(&backend, "running again", |s| s.status == Status::Running);
 
         let runtime = tokio::runtime::Runtime::new().unwrap();

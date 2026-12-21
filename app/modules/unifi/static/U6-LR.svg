@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>U6-LR</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><radialGradient id="white" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#ffffff"/><stop offset="0.333" stop-color="#f2f4f5"/><stop offset="0.667" stop-color="#dfe3e8"/><stop offset="1" stop-color="#babfc8"/></radialGradient></defs>
+<circle cx="160" cy="142" r="134" fill="url(#alu)" stroke="#92999f" stroke-width="1"/>
+<circle cx="160" cy="140" r="131" fill="url(#white)"/>
+<circle cx="160" cy="142" r="42" fill="url(#white)" stroke="#c7ced5" stroke-width="2"/>
+<circle cx="160" cy="142" r="38" fill="url(#white)" stroke="#6cbff4" stroke-width="3"/>
+<text x="160" y="150" font-size="23" text-anchor="middle" fill="#98a0a9">U</text>
+</svg>

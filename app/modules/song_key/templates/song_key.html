@@ -3,7 +3,7 @@
     <p class="sub">When a song goes live, send its key to the front-of-house rig. The key is the one on the Planning
       Center plan; ProPresenter can say which song is up before LIVE moves.</p>
 
-    <section>
+    <section data-task="Last sent">
       <h3>Last sent</h3>
       <div class="note" id="skLast"></div>
       <div class="row">
@@ -12,7 +12,7 @@
       <div class="ctl"><button type="button" id="skSend">Send key</button></div>
     </section>
 
-    <section>
+    <section data-task="Last sent">
       <h3>When to send</h3>
       <div class="row">
         <label><input type="checkbox" id="skPc"> When a song goes LIVE in Planning Center</label>
@@ -23,7 +23,7 @@
       </div>
     </section>
 
-    <section>
+    <section data-task="OSC">
       <h3>OSC</h3>
       <p class="note">Sends <code>/key</code> (name and number) and <code>/key/pc</code> (number, C = 0).</p>
       <div class="row">
@@ -32,7 +32,7 @@
       </div>
     </section>
 
-    <section>
+    <section data-task="MIDI">
       <h3>MIDI</h3>
       <p class="note">Sends Program Change 0 to 11 (C = 0), and the same value on a Control Change if you set one.</p>
       <div class="row">

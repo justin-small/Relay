@@ -181,7 +181,7 @@
   $('lbStopClear').addEventListener('click', function () { run(function () { return post('/lobby/stop', { clear: true }); }); });
   // The three tiles at the top jump to their section; a button, not a link, so the page's address stays put.
   document.querySelectorAll('.ppjobtile').forEach(function (t) {
-    t.addEventListener('click', function () { $(t.dataset.job).scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+    t.addEventListener('click', function () { $(t.dataset.job).dispatchEvent(new Event('relay:reveal', { bubbles: true })); $(t.dataset.job).scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   });
   window.addEventListener('hashchange', function () { if (pageOpen()) { filled = false; poll(); } });
   view = window.RelaySlideView.create($('svRoot'), { base: BASE + '/live', active: pageOpen });

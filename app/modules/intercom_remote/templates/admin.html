@@ -3,13 +3,13 @@
     <p class="sub">Crew who may use the intercom from outside the building, through Cloudflare. Local phones and local audio never depend on this.</p>
     <div class="note" id="irState"></div>
 
-    <section>
+    <section data-task="People">
       <h3>Who may connect remotely</h3>
       <div class="note">Only people marked here can connect from outside, even with a valid account. They sign in at the install's remote address with their own Relay login and get the same channels and rights as on site.</div>
       <table class="grid" id="irPeople"><thead><tr><th>Person</th><th>Role</th><th>Remote phones</th><th></th></tr></thead><tbody></tbody></table>
     </section>
 
-    <section>
+    <section data-task="Program feed">
       <h3>Main-bus audio in a channel</h3>
       <div class="note">Pick a lane of the main audio bus to be heard in a channel's remote mix, for a program feed or a talkback return. A feed plays only while a remote phone is listening to that channel. The mixer has 32 lanes, shared by the room's talkers and these feeds.</div>
       <table class="grid" id="irFeeds"><thead><tr><th>Channel</th><th>Main-bus lane</th><th>Gain (dB)</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
@@ -17,13 +17,13 @@
       <div class="note" id="irFeedMsg" hidden></div>
     </section>
 
-    <section>
+    <section data-task="Mixer">
       <h3>Remote mixer</h3>
       <div class="note" id="irMixer"></div>
       <table class="grid" id="irMixOut"><thead><tr><th>Channel</th><th>Underruns</th><th>Resyncs</th><th>Buffered (ms)</th></tr></thead><tbody></tbody></table>
     </section>
 
-    <section>
+    <section data-task="Connections">
       <h3>Remote connections</h3>
       <table class="grid" id="irSessions"><thead><tr><th>Person</th><th>Started</th><th>Ended</th><th>Why</th></tr></thead><tbody></tbody></table>
     </section>

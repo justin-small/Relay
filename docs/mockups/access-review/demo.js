@@ -72,7 +72,8 @@ function render(i){
   const anchor=surface==='crew'?page.slice(6)||'home':page
   return `<iframe class="studyFrame" allow="camera 'none'; microphone 'none'; geolocation 'none'" title="${screens[page]}" src="collection/${surface}.html?mode=${i}#${anchor}"></iframe>`
  }
- return `${page==='urls'?btn('certificate','Operator access'):''}`+({screens:fullStudy,schedules:fullStudy,automation:fullStudy,audit:eventView,appearance:displayView,recordings:recordView,targets:languageView,blocklist:wordView,overlay:fullStudy,health:sessionView,urls:sharingView,users:fullStudy,network:fullStudy,ppcontrol:fullStudy}[page]?.(i) ?? [consoleView,focusView,gridView][i]())
+ const studies={screens:fullStudy,schedules:fullStudy,automation:fullStudy,audit:eventView,appearance:displayView,recordings:recordView,targets:languageView,blocklist:wordView,overlay:fullStudy,health:sessionView,urls:sharingView,users:fullStudy,network:fullStudy,ppcontrol:fullStudy}
+ return `${page==='urls'?btn('certificate','Operator access'):''}`+(Object.hasOwn(studies,page)?studies[page](i):[consoleView,focusView,gridView][i]())
 }
 const variants=[0,1,2].map(i=>()=>render(i))
 function refresh(){stage.innerHTML=render(current);if($('find'))$('find').value=query}

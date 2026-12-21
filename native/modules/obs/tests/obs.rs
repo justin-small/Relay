@@ -277,8 +277,8 @@ async fn a_slide_tag_switches_scenes_and_the_module_withdraws_it() {
 
 #[tokio::test]
 async fn sources_are_listed_and_shown_and_a_volume_set_each_saying_how_it_stands() {
-    let r = rig("").await;
-    r.configure(json!({}), "");
+    let r = rig(<&str>::default()).await;
+    r.configure(json!({}), <&str>::default());
     r.start().await;
     assert!(until(5.0, || r.machine().connected_conn().is_some()).await);
     let (st, body, text) = r.send(Method::GET, &format!("{A}/sources?machine=m1&scene=Worship"), None).await;
@@ -393,8 +393,8 @@ async fn the_connection_test_and_health_cover_every_computer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_touch_panel_sees_each_computers_scenes_and_switches_one() {
     use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES};
-    let r = rig("").await;
-    r.configure(json!({}), "");
+    let r = rig(<&str>::default()).await;
+    r.configure(json!({}), <&str>::default());
     r.start().await;
     let pages = r.host.using::<PanelPages>(&format!("{PANEL_PAGES}obs")).expect("offered while on");
     let page = page_ref("obs", "m1");

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 242" font-family="sans-serif" font-weight="600">
+<title>DaVinci Resolve Mini Panel</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="2" y="3" width="556" height="236" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<text x="280" y="26" font-size="14" text-anchor="middle" fill="#eff2f5">DaVinci Resolve Mini Panel</text>
+<circle cx="19" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="19" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="541" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="538" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="541" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="538" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="66" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="91" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="116" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="141" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="166" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<circle cx="124" cy="149" r="56" fill="url(#knob)" stroke="#909396" stroke-width="4"/>
+<circle cx="124" cy="149" r="39" fill="url(#black)" stroke="#18191a" stroke-width="4"/>
+<rect x="219" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="244" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="269" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="294" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="319" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<circle cx="277" cy="149" r="56" fill="url(#knob)" stroke="#909396" stroke-width="4"/>
+<circle cx="277" cy="149" r="39" fill="url(#black)" stroke="#18191a" stroke-width="4"/>
+<rect x="372" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="397" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="422" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="447" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="472" y="50" width="19" height="19" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<circle cx="430" cy="149" r="56" fill="url(#knob)" stroke="#909396" stroke-width="4"/>
+<circle cx="430" cy="149" r="39" fill="url(#black)" stroke="#18191a" stroke-width="4"/>
+</svg>

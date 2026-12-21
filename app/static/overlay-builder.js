@@ -3,11 +3,12 @@
    renderer), so what the operator sees here is what the switcher gets. Option names, defaults and presets come
    from the server (app/overlays.py); the server checks every value again whichever way it arrives. Everything
    from the server is set as text. */
-(function () {
-  if (!document.getElementById('page-overlay')) return;
+document.querySelectorAll('.page:has(.ovb)').forEach(function setup(page) {
+  const viewer = page.id === 'page-appearance';
+  const prefix = viewer ? 'viewer-' : '';
   // The saving controls are left out of the page for a role that may not change overlays; the code that
   // wires them runs against a detached stand-in for what is not there.
-  const $ = function (id) { return document.getElementById(id) || document.createElement('div'); };
+  const $ = function (id) { return document.getElementById(prefix + id) || document.createElement('div'); };
   const canManage = window.relayCan('overlays.manage');
 
   const request = relayUI.client({ cache: 'no-store', status: true, session: true });
@@ -25,7 +26,8 @@
   const HINTS = {
     mode: { rollup: 'Lines scroll up as new words arrive, like TV live captions.',
             popon: 'Finished sentences appear as a block and the next block replaces it. Calmer, a little later.' },
-    out: { transparent: 'For OBS, vMix and ProPresenter. Nothing behind the text.',
+    out: viewer ? { transparent: 'No solid background.', green: 'Solid green behind the captions.',
+      matte: 'White text and shading on black.', black: 'Solid black behind the captions.' } : { transparent: 'For OBS, vMix and ProPresenter. Nothing behind the text.',
            green: 'For a switcher input keyed on green.',
            matte: 'White-on-black key signal for an ATEM luma key. Pair it with a Black copy as the fill.',
            black: 'Solid black: a full-screen slate on its own output, or the fill for a key matte.' }
@@ -92,6 +94,7 @@
     });
   }
 
+  const viewerLabels = { lower: 'Bottom', top: 'Top', slate: 'Large text', dual: 'Two languages' };
   function renderPresets() {
     const box = $('ovPresets');
     box.innerHTML = '';
@@ -108,7 +111,8 @@
         th.appendChild(i);
       });
       b.appendChild(th);
-      b.appendChild(h('span', '', p.label));
+      const name = viewer && viewerLabels[k];
+      b.appendChild(h('span', '', name || p.label));
       const sub = { lower: 'Bottom, two lines', top: 'Top, one wide line', slate: 'Full screen, large type', dual: 'Two languages, labelled' }[k];
       if (sub) b.appendChild(h('small', '', sub));
       b.addEventListener('click', function () {
@@ -130,7 +134,7 @@
   }
 
   function wire() {
-    document.querySelectorAll('#ovBuild [data-k]').forEach(function (el) {
+    $('ovBuild').querySelectorAll('[data-k]').forEach(function (el) {
       const k = el.dataset.k;
       if (el.classList.contains('seg')) {
         el.querySelectorAll('button').forEach(function (b) {
@@ -152,7 +156,7 @@
         sync();
       });
     });
-    document.querySelectorAll('#ovBackdrop button').forEach(function (b) {
+    $('ovBackdrop').querySelectorAll('button').forEach(function (b) {
       b.addEventListener('click', function () { setBackdrop(b.dataset.v); });
     });
     $('ovGuideLines').addEventListener('change', guide);
@@ -160,9 +164,9 @@
     $('ovCopy').addEventListener('click', copy);
     $('ovSaveForm').addEventListener('submit', function (ev) { ev.preventDefault(); save(); });
     $('ovEditDone').addEventListener('click', function () { stopEditing(); sync(); });
-    document.querySelectorAll('[data-ovtab]').forEach(function (b) {
+    page.querySelectorAll('[data-ovtab]').forEach(function (b) {
       b.addEventListener('click', function () {
-        document.querySelectorAll('[data-ovtab]').forEach(function (x) {
+        page.querySelectorAll('[data-ovtab]').forEach(function (x) {
           x.classList.toggle('on', x === b);
           x.setAttribute('aria-selected', x === b ? 'true' : 'false');
         });
@@ -174,13 +178,13 @@
   }
 
   function setBackdrop(v) {
-    document.querySelectorAll('#ovBackdrop button').forEach(function (x) { x.classList.toggle('on', x.dataset.v === v); });
+    $('ovBackdrop').querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x.dataset.v === v); });
     $('ovStage').className = 'ovstage bk-' + v;
   }
 
   /* Reflect S into every control, then the link and the preview. */
   function sync() {
-    document.querySelectorAll('#ovBuild [data-k]').forEach(function (el) {
+    $('ovBuild').querySelectorAll('[data-k]').forEach(function (el) {
       const k = el.dataset.k;
       const v = k === 'out' ? outputOf(S) : k === 'res' ? S.w + 'x' + S.h : S[k];
       if (el.classList.contains('seg')) {
@@ -194,7 +198,7 @@
       const out = el.parentElement && el.parentElement.querySelector('output');
       if (out) out.textContent = fmt(k, S[k]);
     });
-    document.querySelectorAll('.ovpreset').forEach(function (b) { b.classList.toggle('on', b.dataset.p === S.preset); });
+    page.querySelectorAll('.ovpreset').forEach(function (b) { b.classList.toggle('on', b.dataset.p === S.preset); });
     const both = S.stream === 'both';
     $('ovLang2F').hidden = !both;
     $('ovLabelsF').hidden = !both;
@@ -203,12 +207,12 @@
     $('ovPlatecF').hidden = $('ovPlateF').hidden = S.edge !== 'plate';
     $('ovModeHint').textContent = HINTS.mode[S.mode] || '';
     $('ovBgHint').textContent = HINTS.out[outputOf(S)] || '';
-    const finals = document.querySelector('#ovBuild [data-k=finals]');
+    const finals = $('ovBuild').querySelector('[data-k=finals]');
     finals.disabled = S.mode === 'popon';      // pop-on is finished lines by definition
     if (S.mode === 'popon') finals.checked = true;
     $('ovStage').style.aspectRatio = S.w + ' / ' + S.h;
     const url = link();
-    $('ovUrl').textContent = url;
+    $('ovUrl').textContent = viewer ? [viewerLabels[S.preset] || 'Custom', S.font + ' px', S.w + ' × ' + S.h].join(' · ') : url;
     $('ovOpen').href = url;
     guide();
     preview();
@@ -244,6 +248,7 @@
       btn.textContent = 'Copied';
     } catch (e) {
       // Plain HTTP on a LAN address has no clipboard API: select the text instead.
+      $('ovUrl').textContent = link();
       const r = document.createRange();
       r.selectNodeContents($('ovUrl'));
       const sel = window.getSelection();
@@ -263,7 +268,7 @@
     $('ovEditingName').textContent = o.name;
     renderList();
     sync();
-    try { $('page-overlay').scrollIntoView({ block: 'start' }); } catch (e) {}
+    try { page.scrollIntoView({ block: 'start' }); } catch (e) {}
   }
   function stopEditing() {
     editing = null;
@@ -280,18 +285,20 @@
       const res = editing ? await send('PUT', '/api/admin/overlays/' + encodeURIComponent(editing), body)
                           : await send('POST', '/api/admin/overlays', body);
       info = res;
+      publish();
       const saved = info.overlays.filter(function (o) { return o.id === res.saved; })[0];
       if (saved) startEditing(saved);
-      flash('Saved. The link is ' + host + '/overlay/' + res.saved);
+      flash(viewer ? 'Design saved. Copy its link to open it on a display.' : 'Saved. The link is ' + host + '/overlay/' + res.saved);
     } catch (e) {
       flash(e.message, true);
     }
   }
 
   async function remove(o) {
-    if (!(await relayUI.confirm('Delete the overlay “' + o.name + '”? Any browser source using /overlay/' + o.id + ' will stop showing captions.'))) return;
+    if (!(await relayUI.confirm(viewer ? 'Delete “' + o.name + '”? Displays using its link will stop showing captions.' : 'Delete the overlay “' + o.name + '”? Any browser source using /overlay/' + o.id + ' will stop showing captions.'))) return;
     try {
       info = await send('DELETE', '/api/admin/overlays/' + encodeURIComponent(o.id));
+      publish();
       if (editing === o.id) stopEditing();
       renderList();
       sync();
@@ -302,7 +309,7 @@
 
   function flash(msg, bad) {
     // The page-wide message line admin.js uses (#alert); fall back to an alert if it is not there.
-    const box = $('alert');
+    const box = document.getElementById('alert');
     if (box) {
       box.className = 'field ' + (bad ? 'err' : 'ok');
       box.textContent = msg;
@@ -325,7 +332,7 @@
     info.overlays.forEach(function (o) {
       const tr = h('tr', o.id === editing ? 'on' : '');
       tr.appendChild(h('td', '', o.name));
-      tr.appendChild(h('td', 'mono', '/overlay/' + o.id));
+      tr.appendChild(h('td', 'mono', viewer ? viewerLabels[o.settings.preset] || 'Custom' : '/overlay/' + o.id));
       const td = h('td');
       const acts = h('div', 'rowacts');
       const cp = h('button', '', 'Copy link');
@@ -374,6 +381,23 @@
     sync();
   }
 
-  if (location.hash === '#overlay') load();
-  window.addEventListener('hashchange', function () { if (location.hash === '#overlay') load(); });
-})();
+  // Both editors share saved links. Keep separate unsaved drafts.
+  function publish() {
+    document.dispatchEvent(new CustomEvent('relay:designs', { detail: info }));
+  }
+  document.addEventListener('relay:designs', function (event) {
+    if (!loaded || info === event.detail) return;
+    info = event.detail;
+    if (editing && !info.overlays.some(o => o.id === editing)) stopEditing();
+    renderList();
+    sync();
+  });
+
+  function activate() {
+    if (location.hash !== '#' + page.dataset.page) return;
+    if (!loaded) load();
+    else guide();
+  }
+  activate();
+  window.addEventListener('hashchange', activate);
+});

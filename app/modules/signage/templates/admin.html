@@ -156,13 +156,13 @@
     </div>
 
     <div data-sgpane="takeover" hidden>
-      <section>
+      <section data-task="Active takeovers">
         <h3>Taken over now</h3>
         <div id="sgTaken"></div>
         <p class="note" id="sgNoTaken">No screen is taken over. Every screen is playing its playlist.</p>
         <div class="ctl sg-manage"><button type="button" class="primary" id="sgReturnAll">Return all to playlist</button></div>
       </section>
-      <section class="sg-manage">
+      <section data-task="Push a file" class="sg-manage">
         <h3>Push a file now</h3>
         <div class="row" style="align-items:flex-end">
           <div class="field"><label for="sgPushTarget">To</label><select id="sgPushTarget"></select></div>
@@ -175,7 +175,7 @@
         <p class="note">Once: a video plays to its end and a picture shows for 10 seconds. The screen then goes back to
           its playlist where it was.</p>
       </section>
-      <section class="sg-manage">
+      <section data-task="Live view" class="sg-manage">
         <h3>Live captions or service view</h3>
         <div class="row" style="align-items:flex-end">
           <div class="field"><label for="sgLiveTarget">On</label><select id="sgLiveTarget"></select></div>
@@ -185,7 +185,7 @@
         <p class="note">The screen shows Relay's own page until you return it to its playlist. The service rundown needs
           Planning Center; without it the screen shows the captions.</p>
       </section>
-      <section>
+      <section data-task="Alerts">
         <h3>Alerts</h3>
         <p class="note" id="sgAlertNow"></p>
       </section>
@@ -214,7 +214,7 @@
     </div>
 
     <div data-sgpane="settings" hidden>
-      <section>
+      <section data-task="Schedule">
         <h3>Schedule</h3>
         <div class="row" style="align-items:flex-end">
           <div class="field"><label for="sgOvUntil">A playlist put on by hand lasts</label>
@@ -223,7 +223,7 @@
         </div>
         <p class="note">Slots and dates follow Relay's time zone (Settings, System), and keep the same clock time through daylight saving changes.</p>
       </section>
-      <section>
+      <section data-task="Screen alerts">
         <h3>Alerts on screens</h3>
         <div class="row" style="align-items:flex-end">
           <div class="field"><label for="sgAlertMode">Show Relay's alerts on</label>
@@ -234,7 +234,7 @@
         <p class="note">An alert shows as a red banner over whatever the screen is playing and goes away when the alert
           ends. The playlist is not interrupted.</p>
       </section>
-      <section>
+      <section data-task="Screen port">
         <h3>Screen port</h3>
         <div class="row" style="align-items:flex-end">
           <div class="field"><label for="sgPort">Port</label><input id="sgPort" type="number" min="1024" max="65535"></div>

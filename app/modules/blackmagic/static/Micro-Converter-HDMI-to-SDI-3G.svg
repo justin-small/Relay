@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 414 195" font-family="sans-serif" font-weight="600">
+<title>Micro Converter HDMI to SDI 3G</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient></defs>
+<rect x="2" y="36" width="59" height="35" rx="5" fill="url(#alu)"/>
+<rect x="353" y="36" width="59" height="35" rx="5" fill="url(#alu)"/>
+<rect x="9" y="36" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="21" y="36" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="381" y="36" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="394" y="36" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="2" y="120" width="59" height="35" rx="5" fill="url(#alu)"/>
+<rect x="353" y="120" width="59" height="35" rx="5" fill="url(#alu)"/>
+<rect x="9" y="120" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="21" y="120" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="381" y="120" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="394" y="120" width="4" height="35" rx="2" fill="#85888d"/>
+<rect x="49" y="4" width="316" height="185" rx="12" fill="url(#black)" stroke="#737980" stroke-width="1"/>
+<circle cx="61" cy="18" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="58" y="17" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="61" cy="174" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="58" y="173" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="351" cy="18" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="348" y="17" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="351" cy="174" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="348" y="173" width="6" height="2" rx="2" fill="#525861"/>
+<text x="207" y="103" font-size="14" text-anchor="middle" fill="#eff2f5">Micro Converter HDMI to SDI 3G</text>
+<rect x="81" y="36" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="41" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="46" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="51" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="56" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="134" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="139" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="144" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="149" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="81" y="154" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="36" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="41" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="46" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="51" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="56" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="134" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="139" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="144" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="149" width="76" height="2" rx="1" fill="#6b747b"/>
+<rect x="259" y="154" width="76" height="2" rx="1" fill="#6b747b"/>
+</svg>

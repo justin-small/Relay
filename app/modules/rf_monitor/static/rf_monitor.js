@@ -209,6 +209,7 @@
   }
 
   async function drawCross() {
+    if (!state) return;
     const c = await ui.api('GET', BASE + '/crosscheck');
     if (!c.available) { $('rfCross').replaceChildren(el('p', 'note', 'Turn on the Wireless mics module to compare the SDR with each receiver.')); return; }
     $('rfCross').replaceChildren(
@@ -377,9 +378,14 @@
 
   if (manage) ui.api('GET', BASE + '/people').then(function (p) { people = p.people; drawNotify(); }).catch(function () {});
   ui.api('GET', BASE + '/sweep/last').then(function (s) { keep(s); drawSweeps(); }).catch(function () {});
-  refresh(); refreshHistory(); drawBases(); drawCross(); drawClips();
+  function compareReceivers() {
+    drawCross().catch(function (e) { showError(e.message); });
+  }
+  const page = $('rfMics').closest('.page');
+  refresh().then(compareReceivers);
+  refreshHistory(); drawBases(); drawClips();
   window.addEventListener('resize', function () { if (state && ui.shown($('rfSpectrum'))) drawSweeps(); });
-  setInterval(function () { if (ui.shown($('rfMics'))) refresh(); }, 1000);
-  setInterval(function () { if (ui.shown($('rfMics'))) { refreshHistory(); drawCross(); } }, 5000);
-  setInterval(function () { if (ui.shown($('rfMics'))) { drawClips(); } }, 15000);
+  setInterval(function () { if (ui.shown(page)) refresh(); }, 1000);
+  setInterval(function () { if (ui.shown(page)) { refreshHistory(); compareReceivers(); } }, 5000);
+  setInterval(function () { if (ui.shown(page)) { drawClips(); } }, 15000);
 })();

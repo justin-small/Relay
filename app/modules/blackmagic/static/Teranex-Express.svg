@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>Teranex Express</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><linearGradient id="keycap" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f6f7f7"/><stop offset="0.5" stop-color="#c2c8ce"/><stop offset="1" stop-color="#979fa7"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient><pattern id="mesh" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#303238"/><circle cx="3" cy="3" r="2" fill="#090a0c"/></pattern></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#black)" stroke="#17191b" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="48" y="14" width="144" height="78" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="53" y="19" width="134" height="68" rx="3" fill="#17222b"/>
+<path d="M54 20h132l-73.44 66H54Z" fill="#202e38"/>
+<circle cx="236" cy="54" r="31" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="236" cy="54" r="24.49" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="247.78" cy="45.01" r="4.96" fill="#111316"/>
+<rect x="325" y="21" width="360" height="57" rx="2" fill="url(#mesh)"/>
+<rect x="741" y="22" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="771" y="22" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="801" y="22" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="831" y="22" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="861" y="22" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="891" y="22" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="741" y="52" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="771" y="52" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="801" y="52" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="831" y="52" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="861" y="52" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="891" y="52" width="23" height="23" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<text x="500" y="102" font-size="14" text-anchor="middle" fill="#eff2f5">Teranex Express</text>
+</svg>

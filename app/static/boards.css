@@ -22,7 +22,7 @@
 
 /* The page: boards down the side, the chosen one beside. */
 .bp{display:grid;grid-template-columns:240px minmax(0,1fr);gap:var(--sp-4);align-items:start}
-.blist{background:var(--card);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;position:sticky;top:var(--sp-4)}
+.blist{background:var(--card);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;position:static}
 .blist .hd{display:flex;gap:var(--sp-2);padding:var(--sp-2);border-bottom:1px solid var(--border)}
 .blist .hd.ft{border-top:1px solid var(--border);border-bottom:0}
 .blist .hd input{flex:1;min-width:0}

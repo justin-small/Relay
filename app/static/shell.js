@@ -344,6 +344,66 @@
   }
   /* The server already filters the sidebar by role and enabled modules. Keep those
      links as the icon rail and the palette source. Expand their tabs here only. */
+  // Search the rendered page, so role-specific and dynamically loaded controls
+  // are included without indexing field values or triggering an action.
+  function addFinder(page) {
+    const title = page.querySelector(':scope > .title');
+    if (!title) return;
+    const box = el('div', 'page-find');
+    const input = el('input');
+    input.type = 'search';
+    input.placeholder = 'Find a control';
+    input.setAttribute('aria-label', 'Find a control on this page');
+    const matches = el('div', 'page-matches');
+    matches.setAttribute('aria-live', 'polite');
+    function clear() {
+      input.value = '';
+      matches.replaceChildren();
+    }
+    input.oninput = function () {
+      matches.replaceChildren();
+      const query = input.value.trim().toLowerCase();
+      if (!query) return;
+      const found = new Set();
+      for (const node of page.querySelectorAll('label,button,summary,h3,legend,[aria-label]:is(input,select,textarea)')) {
+        if (box.contains(node) || node.closest('.pagetabs,.page-index,[hidden]:not([role=tabpanel])')) continue;
+        const target = node.control || node;
+        if (target.hidden || found.has(target)) continue;
+        const panel = target.closest('[role=tabpanel]');
+        const task = target.closest('[data-task]');
+        if (!target.getClientRects().length && !task && !target.closest('details')) continue;
+        if (panel && panel.hidden && !panel.closest('.task-panel,[data-task]')) continue;
+        const name = (node.getAttribute('aria-label') || node.textContent).trim().replace(/\s+/g, ' ');
+        if (!name.toLowerCase().includes(query)) continue;
+        const result = el('button', '', (task ? task.dataset.task + ' / ' : '') + name.slice(0, 90));
+        result.type = 'button';
+        result.onclick = function () {
+          clear();
+          target.dispatchEvent(new Event('relay:reveal', { bubbles: true }));
+          for (let parent = target; parent && parent !== page; parent = parent.parentElement) {
+            if (parent.tagName === 'DETAILS') parent.open = true;
+          }
+          if (target.tabIndex < 0) target.tabIndex = -1;
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'center' });
+        };
+        found.add(target);
+        matches.append(result);
+        if (found.size === 8) break;
+      }
+      if (!found.size) matches.textContent = 'No matching controls';
+    };
+    box.onkeydown = function (event) {
+      if (event.key === 'Escape') { clear(); input.focus(); }
+      if (event.key === 'Enter' && event.target === input) {
+        event.preventDefault();
+        matches.querySelector('button')?.click();
+      }
+    };
+    box.append(input, matches);
+    title.before(box);
+  }
+
   var syncDirectory = function () {};
   function buildDirectory(nav) {
     const directory = el('div', 'directory');
@@ -436,6 +496,22 @@
         b.classList.toggle('act', b.dataset.browse === item?.group && !shortcuts.includes(name));
       });
     };
+    for (const page of doc.querySelectorAll('.page[data-page]')) {
+      addFinder(page);
+      const item = pages.get(page.dataset.page);
+      if (!item || page.querySelector('[data-task], [role=tablist], .console-columns, .task-heading, .health-head')) continue;
+      const links = groups.get(item.group).filter(other => other !== item).slice(0, 2);
+      const intro = page.querySelector(':scope > .sub');
+      if (!intro || !links.length) continue;
+      const index = el('nav', 'page-index', el('strong', '', item.group));
+      index.setAttribute('aria-label', 'Related pages');
+      for (const link of links) {
+        const a = el('a', '', link.title);
+        a.href = '#' + link.id;
+        index.append(a);
+      }
+      intro.after(index);
+    }
     nav.append(directory);
     nav.classList.add('has-directory');
     const visible = doc.querySelector('.page[data-page]:not([hidden])');

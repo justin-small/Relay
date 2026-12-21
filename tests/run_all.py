@@ -90,7 +90,9 @@ def main(argv: list[str] | None = None) -> int:
         print("cargo clippy found problems in native/; see above.")
         return 1
     # Built once here: a cold build inside a test file takes most of its time limit and starves the files beside it.
-    if shutil.which("cargo") and not cargo("build", "--locked", "-p", "relay-server"):
+    # That includes the relay-mock example (tests/test_mock_devices_live.py builds it): a cold build of it holds cargo's
+    # build lock, and every other file that starts the server waits behind it until its own 300 s limit.
+    if shutil.which("cargo") and not cargo("build", "--locked", "-p", "relay-server", "--bin", "relay-server", "--example", "relay-mock"):
         print("relay-server does not build; see above.")
         return 1
     results = []

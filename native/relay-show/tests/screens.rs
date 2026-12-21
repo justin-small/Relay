@@ -12,7 +12,7 @@ async fn open() -> (Screens, sqlx::SqlitePool, std::path::PathBuf) {
         .connect_with(SqliteConnectOptions::new().filename(&path).create_if_missing(true).foreign_keys(true))
         .await
         .unwrap();
-    for sql in [include_str!("../../../app/migrations/0008_screens_places.sql"), include_str!("../../../app/migrations/0005_alert_history.sql")] {
+    for sql in [include_str!("../../../app/migrations/0008_screens_places.sql"), include_str!("../../../app/migrations/0005_alert_history.sql"), include_str!("../../../app/migrations/0020_organization.sql")] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
     (Screens::new(pool.clone()), pool, path)

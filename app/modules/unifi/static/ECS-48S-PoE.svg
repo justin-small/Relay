@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>ECS-48S-PoE</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g><g id="sfp"><rect width="30" height="24" rx="2" fill="#52555a" stroke="#eee"/><rect x="3" y="4" width="24" height="17" fill="#181b20"/><path d="M5 18H25" stroke="#9f8760" stroke-width="2"/></g></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#alu)" stroke="#91979c" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="55" y="28" width="54" height="54" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="60" y="33" width="44" height="44" rx="3" fill="#17222b"/>
+<path d="M61 34.0h42l-27.54 42H61Z" fill="#202e38"/>
+<circle cx="82" cy="55" r="18" fill="#1c2732" stroke="#75b3d4" stroke-width="2"/>
+<text x="82" y="60" font-size="15" text-anchor="middle" fill="#e9edf0">U</text>
+<text x="82" y="94" font-size="10.8504" text-anchor="middle" fill="#454e57">ECS-48S-PoE</text>
+<use href="#jack" transform="translate(141 23) scale(0.8881 1)"/>
+<text x="154.321" y="18" font-size="9" text-anchor="middle" fill="#363d45">1</text>
+<use href="#jack" transform="translate(141 60) scale(0.8881 1)"/>
+<text x="154.321" y="95" font-size="9" text-anchor="middle" fill="#363d45">2</text>
+<use href="#jack" transform="translate(169.643 23) scale(0.8881 1)"/>
+<text x="182.964" y="18" font-size="9" text-anchor="middle" fill="#363d45">3</text>
+<use href="#jack" transform="translate(169.643 60) scale(0.8881 1)"/>
+<text x="182.964" y="95" font-size="9" text-anchor="middle" fill="#363d45">4</text>
+<use href="#jack" transform="translate(198.286 23) scale(0.8881 1)"/>
+<text x="211.607" y="18" font-size="9" text-anchor="middle" fill="#363d45">5</text>
+<use href="#jack" transform="translate(198.286 60) scale(0.8881 1)"/>
+<text x="211.607" y="95" font-size="9" text-anchor="middle" fill="#363d45">6</text>
+<use href="#jack" transform="translate(226.929 23) scale(0.8881 1)"/>
+<text x="240.25" y="18" font-size="9" text-anchor="middle" fill="#363d45">7</text>
+<use href="#jack" transform="translate(226.929 60) scale(0.8881 1)"/>
+<text x="240.25" y="95" font-size="9" text-anchor="middle" fill="#363d45">8</text>
+<use href="#jack" transform="translate(255.571 23) scale(0.8881 1)"/>
+<text x="268.893" y="18" font-size="9" text-anchor="middle" fill="#363d45">9</text>
+<use href="#jack" transform="translate(255.571 60) scale(0.8881 1)"/>
+<text x="268.893" y="95" font-size="9" text-anchor="middle" fill="#363d45">10</text>
+<use href="#jack" transform="translate(284.214 23) scale(0.8881 1)"/>
+<text x="297.536" y="18" font-size="9" text-anchor="middle" fill="#363d45">11</text>
+<use href="#jack" transform="translate(284.214 60) scale(0.8881 1)"/>
+<text x="297.536" y="95" font-size="9" text-anchor="middle" fill="#363d45">12</text>
+<use href="#jack" transform="translate(312.857 23) scale(0.8881 1)"/>
+<text x="326.179" y="18" font-size="9" text-anchor="middle" fill="#363d45">13</text>
+<use href="#jack" transform="translate(312.857 60) scale(0.8881 1)"/>
+<text x="326.179" y="95" font-size="9" text-anchor="middle" fill="#363d45">14</text>
+<use href="#jack" transform="translate(341.5 23) scale(0.8881 1)"/>
+<text x="354.821" y="18" font-size="9" text-anchor="middle" fill="#363d45">15</text>
+<use href="#jack" transform="translate(341.5 60) scale(0.8881 1)"/>
+<text x="354.821" y="95" font-size="9" text-anchor="middle" fill="#363d45">16</text>
+<use href="#jack" transform="translate(370.143 23) scale(0.8881 1)"/>
+<text x="383.464" y="18" font-size="9" text-anchor="middle" fill="#363d45">17</text>
+<use href="#jack" transform="translate(370.143 60) scale(0.8881 1)"/>
+<text x="383.464" y="95" font-size="9" text-anchor="middle" fill="#363d45">18</text>
+<use href="#jack" transform="translate(398.786 23) scale(0.8881 1)"/>
+<text x="412.107" y="18" font-size="9" text-anchor="middle" fill="#363d45">19</text>
+<use href="#jack" transform="translate(398.786 60) scale(0.8881 1)"/>
+<text x="412.107" y="95" font-size="9" text-anchor="middle" fill="#363d45">20</text>
+<use href="#jack" transform="translate(427.429 23) scale(0.8881 1)"/>
+<text x="440.75" y="18" font-size="9" text-anchor="middle" fill="#363d45">21</text>
+<use href="#jack" transform="translate(427.429 60) scale(0.8881 1)"/>
+<text x="440.75" y="95" font-size="9" text-anchor="middle" fill="#363d45">22</text>
+<use href="#jack" transform="translate(456.071 23) scale(0.8881 1)"/>
+<text x="469.393" y="18" font-size="9" text-anchor="middle" fill="#363d45">23</text>
+<use href="#jack" transform="translate(456.071 60) scale(0.8881 1)"/>
+<text x="469.393" y="95" font-size="9" text-anchor="middle" fill="#363d45">24</text>
+<use href="#jack" transform="translate(484.714 23) scale(0.8881 1)"/>
+<text x="498.036" y="18" font-size="9" text-anchor="middle" fill="#363d45">25</text>
+<use href="#jack" transform="translate(484.714 60) scale(0.8881 1)"/>
+<text x="498.036" y="95" font-size="9" text-anchor="middle" fill="#363d45">26</text>
+<use href="#jack" transform="translate(513.357 23) scale(0.8881 1)"/>
+<text x="526.679" y="18" font-size="9" text-anchor="middle" fill="#363d45">27</text>
+<use href="#jack" transform="translate(513.357 60) scale(0.8881 1)"/>
+<text x="526.679" y="95" font-size="9" text-anchor="middle" fill="#363d45">28</text>
+<use href="#jack" transform="translate(542 23) scale(0.8881 1)"/>
+<text x="555.321" y="18" font-size="9" text-anchor="middle" fill="#363d45">29</text>
+<use href="#jack" transform="translate(542 60) scale(0.8881 1)"/>
+<text x="555.321" y="95" font-size="9" text-anchor="middle" fill="#363d45">30</text>
+<use href="#jack" transform="translate(570.643 23) scale(0.8881 1)"/>
+<text x="583.964" y="18" font-size="9" text-anchor="middle" fill="#363d45">31</text>
+<use href="#jack" transform="translate(570.643 60) scale(0.8881 1)"/>
+<text x="583.964" y="95" font-size="9" text-anchor="middle" fill="#363d45">32</text>
+<use href="#jack" transform="translate(599.286 23) scale(0.8881 1)"/>
+<text x="612.607" y="18" font-size="9" text-anchor="middle" fill="#363d45">33</text>
+<use href="#jack" transform="translate(599.286 60) scale(0.8881 1)"/>
+<text x="612.607" y="95" font-size="9" text-anchor="middle" fill="#363d45">34</text>
+<use href="#jack" transform="translate(627.929 23) scale(0.8881 1)"/>
+<text x="641.25" y="18" font-size="9" text-anchor="middle" fill="#363d45">35</text>
+<use href="#jack" transform="translate(627.929 60) scale(0.8881 1)"/>
+<text x="641.25" y="95" font-size="9" text-anchor="middle" fill="#363d45">36</text>
+<use href="#jack" transform="translate(656.571 23) scale(0.8881 1)"/>
+<text x="669.893" y="18" font-size="9" text-anchor="middle" fill="#363d45">37</text>
+<use href="#jack" transform="translate(656.571 60) scale(0.8881 1)"/>
+<text x="669.893" y="95" font-size="9" text-anchor="middle" fill="#363d45">38</text>
+<use href="#jack" transform="translate(685.214 23) scale(0.8881 1)"/>
+<text x="698.536" y="18" font-size="9" text-anchor="middle" fill="#363d45">39</text>
+<use href="#jack" transform="translate(685.214 60) scale(0.8881 1)"/>
+<text x="698.536" y="95" font-size="9" text-anchor="middle" fill="#363d45">40</text>
+<use href="#jack" transform="translate(713.857 23) scale(0.8881 1)"/>
+<text x="727.179" y="18" font-size="9" text-anchor="middle" fill="#363d45">41</text>
+<use href="#jack" transform="translate(713.857 60) scale(0.8881 1)"/>
+<text x="727.179" y="95" font-size="9" text-anchor="middle" fill="#363d45">42</text>
+<use href="#jack" transform="translate(742.5 23) scale(0.8881 1)"/>
+<text x="755.821" y="18" font-size="9" text-anchor="middle" fill="#363d45">43</text>
+<use href="#jack" transform="translate(742.5 60) scale(0.8881 1)"/>
+<text x="755.821" y="95" font-size="9" text-anchor="middle" fill="#363d45">44</text>
+<use href="#jack" transform="translate(771.143 23) scale(0.8881 1)"/>
+<text x="784.464" y="18" font-size="9" text-anchor="middle" fill="#363d45">45</text>
+<use href="#jack" transform="translate(771.143 60) scale(0.8881 1)"/>
+<text x="784.464" y="95" font-size="9" text-anchor="middle" fill="#363d45">46</text>
+<use href="#jack" transform="translate(799.786 23) scale(0.8881 1)"/>
+<text x="813.107" y="18" font-size="9" text-anchor="middle" fill="#363d45">47</text>
+<use href="#jack" transform="translate(799.786 60) scale(0.8881 1)"/>
+<text x="813.107" y="95" font-size="9" text-anchor="middle" fill="#363d45">48</text>
+<use href="#jack" transform="translate(828.429 23) scale(0.8881 1)"/>
+<text x="841.75" y="18" font-size="9" text-anchor="middle" fill="#363d45">49</text>
+<use href="#sfp" transform="translate(869.071 23) scale(0.8881 1)"/>
+<text x="882.393" y="18" font-size="9" text-anchor="middle" fill="#363d45">50</text>
+<use href="#sfp" transform="translate(869.071 60) scale(0.8881 1)"/>
+<text x="882.393" y="95" font-size="9" text-anchor="middle" fill="#363d45">51</text>
+<use href="#sfp" transform="translate(897.714 23) scale(0.8881 1)"/>
+<text x="911.036" y="18" font-size="9" text-anchor="middle" fill="#363d45">52</text>
+<use href="#sfp" transform="translate(897.714 60) scale(0.8881 1)"/>
+<text x="911.036" y="95" font-size="9" text-anchor="middle" fill="#363d45">53</text>
+<use href="#sfp" transform="translate(926.357 23) scale(0.8881 1)"/>
+<text x="939.679" y="18" font-size="9" text-anchor="middle" fill="#363d45">54</text>
+<use href="#sfp" transform="translate(926.357 60) scale(0.8881 1)"/>
+<text x="939.679" y="95" font-size="9" text-anchor="middle" fill="#363d45">55</text>
+</svg>

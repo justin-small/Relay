@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>U-LTE</title>
+<defs><radialGradient id="white" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#ffffff"/><stop offset="0.333" stop-color="#f2f4f5"/><stop offset="0.667" stop-color="#dfe3e8"/><stop offset="1" stop-color="#babfc8"/></radialGradient></defs>
+<rect x="77.5" y="11" width="165" height="260" rx="46.2" fill="url(#white)" stroke="#a2abb3" stroke-width="1"/>
+<rect x="77.5" y="55" width="165" height="4" rx="2" fill="#64b8ef"/>
+<text x="160" y="199" font-size="20" text-anchor="middle" fill="#9ba3ac">U</text>
+</svg>

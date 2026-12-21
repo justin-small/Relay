@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 299" font-family="sans-serif" font-weight="600">
+<title>Blackmagic URSA Mini Pro 12K</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="lens" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#597a95"/><stop offset="0.25" stop-color="#1f2742"/><stop offset="0.5" stop-color="#0a141f"/><stop offset="0.75" stop-color="#101317"/><stop offset="1" stop-color="#22272d"/></radialGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient><pattern id="mesh" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#303238"/><circle cx="3" cy="3" r="2" fill="#090a0c"/></pattern></defs>
+<rect x="134" y="15" width="215" height="35" rx="14" fill="url(#black)"/>
+<rect x="157" y="37" width="40" height="32" rx="2" fill="url(#knob)"/>
+<rect x="42" y="69" width="93" height="173" rx="12" fill="url(#black)"/>
+<rect x="359" y="77" width="59" height="162" rx="9" fill="url(#mesh)"/>
+<rect x="96" y="55" width="268" height="223" rx="25" fill="url(#black)" stroke="#16191b" stroke-width="3"/>
+<circle cx="231" cy="161" r="102" fill="url(#knob)" stroke="#18191b" stroke-width="2"/>
+<circle cx="231" cy="161" r="90" fill="url(#alu)" stroke="#18191b" stroke-width="2"/>
+<circle cx="231" cy="161" r="81" fill="url(#black)" stroke="#18191b" stroke-width="2"/>
+<circle cx="231" cy="161" r="72" fill="url(#knob)" stroke="#18191b" stroke-width="2"/>
+<circle cx="231" cy="161" r="55" fill="url(#lens)" stroke="#18191b" stroke-width="2"/>
+<circle cx="215" cy="139" r="9" fill="#617484"/>
+<circle cx="316" cy="161" r="2" fill="#36383b"/>
+<circle cx="304.612" cy="203.5" r="2" fill="#36383b"/>
+<circle cx="273.5" cy="234.612" r="2" fill="#36383b"/>
+<circle cx="231" cy="246" r="2" fill="#36383b"/>
+<circle cx="188.5" cy="234.612" r="2" fill="#36383b"/>
+<circle cx="157.388" cy="203.5" r="2" fill="#36383b"/>
+<circle cx="146" cy="161" r="2" fill="#36383b"/>
+<circle cx="157.388" cy="118.5" r="2" fill="#36383b"/>
+<circle cx="188.5" cy="87.3878" r="2" fill="#36383b"/>
+<circle cx="231" cy="76" r="2" fill="#36383b"/>
+<circle cx="273.5" cy="87.3878" r="2" fill="#36383b"/>
+<circle cx="304.612" cy="118.5" r="2" fill="#36383b"/>
+<rect x="313" y="73" width="16" height="7" rx="2" fill="#ab7754"/>
+<text x="230" y="294" font-size="14" text-anchor="middle" fill="#eff2f5">URSA Mini Pro 12K</text>
+</svg>

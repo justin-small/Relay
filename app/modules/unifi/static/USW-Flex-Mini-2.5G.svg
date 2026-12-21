@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 365 130" font-family="sans-serif" font-weight="600">
+<title>USW-Flex-Mini-2.5G</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g></defs>
+<rect x="2" y="3" width="361" height="124" rx="14" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<text x="68" y="70" font-size="23" text-anchor="middle" fill="#838b93">U</text>
+<text x="64" y="115" font-size="9.85663" text-anchor="middle" fill="#454e57">USW-Flex-Mini-2.5G</text>
+<use href="#jack" x="163" y="53"/>
+<text x="178" y="48" font-size="9" text-anchor="middle" fill="#363d45">1</text>
+<use href="#jack" x="199" y="53"/>
+<text x="214" y="48" font-size="9" text-anchor="middle" fill="#363d45">2</text>
+<use href="#jack" x="235" y="53"/>
+<text x="250" y="48" font-size="9" text-anchor="middle" fill="#363d45">3</text>
+<use href="#jack" x="271" y="53"/>
+<text x="286" y="48" font-size="9" text-anchor="middle" fill="#363d45">4</text>
+<use href="#jack" x="307" y="53"/>
+<text x="322" y="48" font-size="9" text-anchor="middle" fill="#363d45">5</text>
+</svg>

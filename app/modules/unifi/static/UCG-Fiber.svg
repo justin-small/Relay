@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 405 130" font-family="sans-serif" font-weight="600">
+<title>UCG-Fiber</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g><g id="sfp"><rect width="30" height="24" rx="2" fill="#52555a" stroke="#eee"/><rect x="3" y="4" width="24" height="17" fill="#181b20"/><path d="M5 18H25" stroke="#9f8760" stroke-width="2"/></g></defs>
+<rect x="2" y="3" width="401" height="124" rx="14" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<rect x="15" y="38" width="54" height="54" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="20" y="43" width="44" height="44" rx="3" fill="#17222b"/>
+<path d="M21 44.0h42l-27.54 42H21Z" fill="#202e38"/>
+<circle cx="42" cy="65" r="18" fill="#1c2732" stroke="#75b3d4" stroke-width="2"/>
+<text x="42" y="70" font-size="15" text-anchor="middle" fill="#e9edf0">U</text>
+<text x="64" y="115" font-size="14" text-anchor="middle" fill="#454e57">UCG-Fiber</text>
+<use href="#jack" x="121" y="53"/>
+<text x="136" y="48" font-size="9" text-anchor="middle" fill="#363d45">1</text>
+<use href="#jack" x="156.714" y="53"/>
+<text x="171.714" y="48" font-size="9" text-anchor="middle" fill="#363d45">2</text>
+<use href="#jack" x="192.429" y="53"/>
+<text x="207.429" y="48" font-size="9" text-anchor="middle" fill="#363d45">3</text>
+<use href="#jack" x="228.143" y="53"/>
+<text x="243.143" y="48" font-size="9" text-anchor="middle" fill="#363d45">4</text>
+<use href="#jack" x="263.857" y="53"/>
+<text x="278.857" y="48" font-size="9" text-anchor="middle" fill="#363d45">5</text>
+<use href="#sfp" x="311.571" y="53"/>
+<text x="326.571" y="48" font-size="9" text-anchor="middle" fill="#363d45">6</text>
+<use href="#sfp" x="347.286" y="53"/>
+<text x="362.286" y="48" font-size="9" text-anchor="middle" fill="#363d45">7</text>
+</svg>

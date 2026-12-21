@@ -209,3 +209,26 @@ th[aria-sort=ascending] .sort,th[aria-sort=descending] .sort{color:var(--fg);fon
 @media(min-width:1101px){
   .task-pair{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+.task-panel,.task-panel>*{min-width:0}
+.task-panel[hidden],.tabs.task-tabs[hidden],.tabs.task-tabs button[hidden]{display:none!important}
+.task-panel>fieldset{margin-inline:0}
+
+/* A single scrolling workspace, with the editor and its references aligned. */
+.console-columns{display:grid;align-items:start;gap:var(--sp-4);grid-template-columns:minmax(0,1fr)}
+.console-columns>div{min-width:0;overflow-wrap:anywhere}
+.console-columns>div:not(:has(>:not([hidden]))){display:none}
+.console-columns>div:first-child:has(+div:not(:has(>:not([hidden])))){grid-column:1/-1}
+.console-columns section,.console-columns form.formsec,.task-panel>section{overflow-x:auto}
+.console-columns :is(input,textarea,select),.task-panel :is(input,textarea,select){max-width:100%}
+@media(min-width:1150px){
+  .console-columns{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+}
+
+/* Device illustrations are reference material, separate from live controls. */
+.device-art{display:block;width:100%;height:auto;max-height:calc(var(--ctl-h)*5);object-fit:contain;margin:var(--sp-3) auto}
+.device-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--sbw)),1fr));gap:var(--sp-3);margin-block:var(--sp-4)}
+.device-gallery a{display:grid;grid-template-rows:auto 1fr;gap:var(--sp-3);min-width:0;padding:var(--sp-4);background:var(--bg);border:thin solid var(--border);border-radius:var(--r);color:var(--fg);text-decoration:none;overflow-wrap:anywhere}
+.device-gallery a:is(:hover,:focus-visible){border-color:var(--muted);background:var(--hover)}
+.device-gallery .device-art{height:calc(var(--ctl-h)*3);margin:0}
+.device-gallery span{align-self:end;font-size:var(--fs-md);font-weight:600}
+td>.device-art{width:calc(var(--ctl-h)*3);max-width:100%;height:var(--ctl-h);object-position:left;margin:var(--sp-1) 0 0}

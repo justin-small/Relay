@@ -18,6 +18,7 @@ pub mod netdocs;
 pub mod netmap;
 pub mod netwatch;
 pub mod netsnap;
+pub mod org;
 pub mod routecheck;
 pub mod layout;
 pub mod overlays;

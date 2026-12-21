@@ -3,21 +3,21 @@
     <p class="sub">Your sound desks, live: channel names, mutes, faders and scenes, the sends into each mix, a
       watchdog for changes nobody made through Relay, and mic names from Planning Center.</p>
     <div class="note err" id="amErr" hidden></div>
-    <div id="amDesks"></div>
-    <section id="amNames" hidden>
+    <div data-task="Desks" id="amDesks"></div>
+    <section data-task="Mic names" id="amNames" hidden>
       <h3>Mic names from Planning Center</h3>
       <p class="note">The next service's mics, from the Planning Center page's Team and mics tab, give each desk
         channel the name of the person on it. Nothing goes to a desk until you confirm.</p>
       <div class="ctl"><button type="button" id="amPreview">Preview names</button></div>
       <div id="amNameRows"></div>
     </section>
-    <section id="amWatch" hidden>
+    <section data-task="Watchdog" id="amWatch" hidden>
       <h3>Watchdog</h3>
       <p class="note">Save what each desk should look like, then pick who hears when a name, a watched mute or the
         scene changes without Relay doing it. Their phone buzzes until they read it (Crew notifications).</p>
       <div id="amWatchForm"></div>
     </section>
-    <section id="amPatch" hidden>
+    <section data-task="I/O patch" id="amPatch" hidden>
       <h3>I/O patch from a show file</h3>
       <p class="note">The desk does not tell Relay what is patched to its inputs, so export the show (the .tar.gz
         from the desk's USB or Director) and choose it here. Relay lists each input channel's name and socket, and
@@ -25,7 +25,7 @@
         or the file.</p>
       <div id="amPatchRows"></div>
     </section>
-    <section id="amSetup" hidden>
+    <section data-task="Desks" id="amSetup" hidden>
       <h3>Desks</h3>
       <div id="amDeskForm"></div>
       <div class="ctl">

@@ -68,11 +68,12 @@ export function TalkScreen() {
           {c.can_listen ? toggle("Listen", !!c.listen_selected, () => talk.choose(c.id, { listen_selected: c.listen_selected ? 0 : 1 })) : null}
           {c.can_talk ? toggle("Talk", !!c.talk_selected, () => talk.choose(c.id, { talk_selected: c.talk_selected ? 0 : 1 })) : null}
           {c.can_listen && c.listen_selected && !talk.outside ? (
-            <>
+            // One group, so a narrow card moves all of the volume control down, never just "+".
+            <View style={styles.volume}>
               {toggle("−", false, () => talk.choose(c.id, { volume: Math.max(0, c.volume - 10) }))}
               <Muted>{c.volume}%</Muted>
               {toggle("+", false, () => talk.choose(c.id, { volume: Math.min(100, c.volume + 10) }))}
-            </>
+            </View>
           ) : null}
         </View>
       </Card>
@@ -127,6 +128,7 @@ export function TalkScreen() {
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  volume: { flexDirection: "row", alignItems: "center", gap: 8 },
   chip: { minHeight: 44, minWidth: 44, borderRadius: 22, borderWidth: 1, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
   bar: { borderTopWidth: 1, padding: 12, gap: 8 },
   talk: { minHeight: 76, borderRadius: 20, alignItems: "center", justifyContent: "center" },

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 670 306" font-family="sans-serif" font-weight="600">
+<title>HyperDeck Extreme 8K HDR</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient></defs>
+<rect x="2" y="3" width="666" height="300" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="15" y="13" width="640" height="255" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="20" y="18" width="630" height="245" rx="3" fill="#17222b"/>
+<path d="M21 19h628l-326.4 243H21Z" fill="#202e38"/>
+<text x="335" y="298" font-size="14" text-anchor="middle" fill="#eff2f5">HyperDeck Extreme 8K HDR</text>
+</svg>

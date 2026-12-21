@@ -58,6 +58,14 @@
                                    empty (the sentence when there is nothing to route), onChange(). Audio destinations
                                    mix several sources and take a gain; video takes one. Handle: { reload() }.
 
+     buildings()                   the church and its buildings from core: { organization, several, buildings: [{ id, ref,
+                                   name, places, equipment }] }. Modules never keep a list of buildings of their own.
+     buildingPicker(host, opts)    choose the building a piece of equipment is in (#1028). opts: value (a ref, "" for the
+                                   whole church), module and id (saves it into that module's settings and the audit log),
+                                   label, disabled, onChange(ref). Draws nothing while the church has one building.
+                                   Resolves to { select, value(), set(ref) } or null.
+     buildingName(frame, ref)      a building's name from its ref, "" for the whole church.
+
    Do not copy one of these into a module script: use it from here, and add what is missing here
    (tests/test_ui_contract.py enforces this). Loaded before every script that uses it. */
 (function (root) {
@@ -383,7 +391,47 @@
       load: function () { return list('/api/admin/network/channels').then(channelItems); } });
   }
 
-  const STATE_TEXT = { same: ['ok', 'Applied by the gear'], differs: ['warn', 'Gear differs'], wanted: ['info', 'Waiting for the gear'],
+  // ---- buildings (#1028) -----------------------------------------------------------------------------------------
+  // The church's buildings come from core and nowhere else. With one building nothing here draws anything.
+  function buildings() {
+    return list('/api/admin/buildings');
+  }
+
+  // A building's name from its ref ("building:relay:<id>"), '' for the whole church or a building that is gone.
+  function buildingName(frame, ref) {
+    const b = ((frame && frame.buildings) || []).filter(function (x) { return x.ref === ref; })[0];
+    return b ? b.name : '';
+  }
+
+  // Choose the building a piece of equipment is in. host: where to draw it. opts: value (a building ref, '' for the whole
+  // church), label, disabled, onChange(ref). With module and id set it also saves the choice: core writes it into that
+  // module's settings and the audit log. Draws nothing, and returns null, while the church has one building.
+  // Handle: { select, value(), set(ref) }.
+  function buildingPicker(host, opts) {
+    const o = opts || {};
+    return buildings().then(function (frame) {
+      if (!frame.several) return null;
+      const id = 'bp-' + Math.random().toString(36).slice(2, 8);
+      const select = el('select', { id: id, disabled: !!o.disabled || !can('settings.manage') },
+        [el('option', { value: '' }, 'Whole church')].concat(frame.buildings.map(function (b) {
+          return el('option', { value: b.ref }, b.name);
+        })));
+      select.value = o.value || '';
+      if (select.value !== (o.value || '')) select.value = '';
+      select.addEventListener('change', function () {
+        const chosen = select.value;
+        const done = o.module && o.id
+          ? SEND('PUT', '/api/admin/buildings/equipment', { module: o.module, id: String(o.id), building: chosen })
+          : Promise.resolve();
+        done.then(function () { delete lists['/api/admin/buildings']; if (o.onChange) o.onChange(chosen); },
+          function (e) { select.value = o.value || ''; if (o.onChange) o.onChange(null, e); });
+      });
+      host.appendChild(field(o.label || 'Building', select, id));
+      return { select: select, value: function () { return select.value; }, set: function (ref) { select.value = ref || ''; } };
+    });
+  }
+
+  const STATE_TEXT = { same:['ok', 'Applied by the gear'], differs: ['warn', 'Gear differs'], wanted: ['info', 'Waiting for the gear'],
     actual: ['muted', 'Set on the gear'], none: ['muted', 'No source'] };
 
   function routeEditor(host, opts) {
@@ -449,45 +497,177 @@
 
   // Task panels stay mounted so fields, permission checks and device updates
   // keep their original owners. Never reuse a nested control's hidden flag.
-  function taskTabs(page) {
-    const panels = Array.from(page.querySelectorAll(':scope > [data-task]'));
-    if (panels.length < 2) return;
+  let taskId = 0;
+  function taskTabs(host) {
+    const items = Array.from(host.querySelectorAll(':scope > [data-task]'));
+    if (items.length < 2) return;
     const bar = el('div', 'tabs task-tabs');
     bar.setAttribute('role', 'tablist');
-    bar.setAttribute('aria-label', page.querySelector('.title').textContent.trim());
-    const tabs = panels.map(function (panel, index) {
-      const tab = el('button', { type: 'button', id: panel.id + '-tab' }, panel.dataset.task);
-      tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-controls', panel.id);
-      panel.setAttribute('role', 'tabpanel');
-      panel.setAttribute('aria-labelledby', tab.id);
-      panel.tabIndex = 0;
-      tab.onclick = function () { select(index); };
-      tab.onkeydown = function (event) {
-        const count = panels.length;
-        const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 };
-        if (!Object.hasOwn(next, event.key)) return;
-        event.preventDefault();
-        select(next[event.key]);
-        tabs[next[event.key]].focus();
-      };
-      panel.addEventListener('invalid', function () { select(index); }, true);
-      bar.appendChild(tab);
-      return tab;
-    });
-    function select(index) {
-      tabs.forEach(function (tab, i) {
-        tab.setAttribute('aria-selected', String(i === index));
-        tab.tabIndex = i === index ? 0 : -1;
-        panels[i].hidden = i !== index;
-      });
+    const title = host.closest('.page').querySelector('.title');
+    bar.setAttribute('aria-label', title ? title.textContent.trim() : 'Tasks');
+    items[0].before(bar);
+    const groups = new Map();
+    const observer = new MutationObserver(refresh);
+    for (const item of items) {
+      const label = item.dataset.task;
+      if (!groups.has(label)) {
+        // Static task panels can own hidden. Live sections keep their own visibility
+        // (permissions, selected equipment, connection state) inside a separate panel.
+        const panel = host.hasAttribute('data-tasks') ? item : el('div', 'task-panel');
+        if (panel !== item) item.before(panel);
+        if (!panel.id) panel.id = 'task-panel-' + (++taskId);
+        const tab = el('button', { type: 'button', id: panel.id + '-tab' }, label);
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-controls', panel.id);
+        panel.setAttribute('role', 'tabpanel');
+        panel.setAttribute('aria-labelledby', tab.id);
+        panel.tabIndex = 0;
+        const group = { panel, tab, members: [] };
+        groups.set(label, group);
+        tab.onclick = function () { select(group); };
+        panel.addEventListener('invalid', function () { select(group); }, true);
+        panel.addEventListener('relay:reveal', function () { select(group); });
+      }
+      const group = groups.get(label);
+      group.members.push(item);
+      if (item !== group.panel) {
+        group.panel.appendChild(item);
+        observer.observe(item, { attributes: true, attributeFilter: ['hidden'] });
+      }
     }
-    panels[0].before(bar);
-    select(0);
+    const ordered = Array.from(groups.values());
+    const first = ordered.findIndex(g => g.members.some(m => m.hasAttribute('data-task-first')));
+    if (first > 0) ordered.unshift(ordered.splice(first, 1)[0]);
+    ordered.forEach(g => bar.appendChild(g.tab));
+    let current;
+    function select(active) {
+      current = active;
+      for (const group of ordered) {
+        const selected = group === active;
+        group.tab.setAttribute('aria-selected', String(selected));
+        group.tab.tabIndex = selected ? 0 : -1;
+        group.panel.hidden = !selected;
+        if (selected) {
+          for (const member of group.members) {
+            if (member.tagName === 'DETAILS') member.open = true;
+          }
+        }
+      }
+    }
+    function refresh() {
+      for (const group of ordered) {
+        const visible = group.members.filter(m => m === group.panel || !m.hidden);
+        group.tab.hidden = !visible.length;
+        if (group.panel !== group.members[0]) group.panel.classList.toggle('task-pair', visible.length === 2);
+      }
+      const available = ordered.filter(g => !g.tab.hidden);
+      bar.hidden = available.length < 2;
+      if (!current || current.tab.hidden) select(available[0]);
+    }
+    bar.onkeydown = function (event) {
+      const available = ordered.filter(g => !g.tab.hidden);
+      const index = available.indexOf(current);
+      const count = available.length;
+      const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 };
+      if (!Object.hasOwn(next, event.key)) return;
+      event.preventDefault();
+      select(available[next[event.key]]);
+      current.tab.focus();
+    };
+    refresh();
   }
 
-  root.relayUI = { taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm,
+  // The rack planner and network map share the catalogs of enabled modules.
+  const deviceCatalogs = new Map();
+  function deviceFace(...models) {
+    for (const model of models) {
+      if (!model) continue;
+      for (const catalog of deviceCatalogs.values()) {
+        const img = catalog.face(model);
+        if (img) return img;
+      }
+    }
+    return null;
+  }
+
+  function deviceModels() {
+    return Array.from(deviceCatalogs.values(), catalog => catalog.names).flat().sort();
+  }
+
+  // Only catalog entries can become image paths. Controller strings are lookup
+  // keys, never file names. An unknown model keeps the normal live schematic.
+  function deviceArt(moduleId, names, aliases, clean = name => name) {
+    const normal = name => String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const index = new Map();
+    const entries = names.trim().split(/\s*\n\s*/).map(name => {
+      const file = name.replaceAll(' ', '-').replaceAll('/', '');
+      const entry = { name, src: '/static/modules/' + moduleId + '/' + file + '.svg', key: normal(name) };
+      index.set(entry.key, entry);
+      return entry;
+    });
+    for (const [alias, name] of Object.entries(aliases)) {
+      const entry = index.get(normal(name));
+      if (entry) index.set(normal(alias), entry);
+    }
+    function image(entry) {
+      const img = el('img', { className: 'device-art', alt: entry.name, decoding: 'async', loading: 'lazy', draggable: false, src: entry.src });
+      img.onerror = function () { img.hidden = true; };
+      return img;
+    }
+    function face(...models) {
+      for (const model of models) {
+        if (!model) continue;
+        const entry = index.get(normal(model)) || index.get(normal(clean(String(model))));
+        if (entry) return image(entry);
+      }
+      return null;
+    }
+    function attach(container, ...models) {
+      const img = face(...models);
+      if (img) container.appendChild(img);
+    }
+    deviceCatalogs.set(moduleId, { face, names: entries.map(entry => entry.name) });
+    function gallery(container) {
+      if (!container) return;
+      const search = el('input', { type: 'search', placeholder: 'Find a model', maxLength: 100 });
+      search.setAttribute('aria-label', 'Find a model');
+      const count = el('span', 'muted');
+      count.setAttribute('role', 'status');
+      const grid = el('div', 'device-gallery');
+      const more = el('button', { type: 'button', text: 'Show more models' });
+      let results, shown;
+      function appendBatch() {
+        for (const entry of results.slice(shown, shown + 18)) {
+          const link = el('a', { href: entry.src, target: '_blank', rel: 'noopener' });
+          const img = image(entry);
+          img.alt = '';
+          link.append(img, el('span', '', entry.name));
+          grid.appendChild(link);
+          shown++;
+        }
+        count.textContent = shown + ' of ' + results.length + ' models';
+        more.hidden = shown >= results.length;
+      }
+      function filter() {
+        const query = normal(search.value);
+        const exact = index.get(query);
+        results = entries.filter(entry => entry !== exact && entry.key.includes(query));
+        if (exact) results.unshift(exact);
+        shown = 0;
+        grid.replaceChildren();
+        appendBatch();
+      }
+      search.oninput = filter;
+      more.onclick = appendBatch;
+      container.replaceChildren(el('div', 'ctl', search, count), grid, more);
+      filter();
+    }
+    return { attach, face, gallery };
+  }
+
+  root.relayUI = { deviceFace, deviceModels, deviceArt: deviceArt, taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm,
     button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
-    portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor };
+    portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor,
+    buildings: buildings, buildingName: buildingName, buildingPicker: buildingPicker };
 })(typeof window !== 'undefined' ? window : globalThis);

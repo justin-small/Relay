@@ -10,14 +10,14 @@
       <p class="mono" id="ufFp"></p>
       <div class="ctl"><button type="button" class="primary" id="ufTrustBtn">Trust this certificate</button></div>
     </section>
-    <section id="ufLive" hidden>
+    <section data-task="Overview" id="ufLive" hidden>
       <div class="ufcards">
         <div class="pcard mcard" id="ufConn"></div>
         <div class="pcard mcard" id="ufNet"></div>
       </div>
       <div class="note warn" id="ufWarn" hidden></div>
     </section>
-    <section id="ufHist" hidden>
+    <section data-task="Internet history" id="ufHist" hidden>
       <h3>Internet over time</h3>
       <div class="ctl" id="ufRange">
         <button type="button" data-h="24" class="primary">24 hours</button>
@@ -27,7 +27,7 @@
       <div id="ufCharts"></div>
       <p class="note" id="ufPeaks"></p>
     </section>
-    <section id="ufSpeedSect" hidden>
+    <section data-task="Speed tests" id="ufSpeedSect" hidden>
       <h3>Speed tests</h3>
       <p class="note">The console's own speed tests (30 days). Relay only reads them; run one from the UniFi app.</p>
       <div class="tablescroll"><table class="tbl" id="ufSpeed">

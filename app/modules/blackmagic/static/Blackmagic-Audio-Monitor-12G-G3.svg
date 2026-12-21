@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>Blackmagic Audio Monitor 12G G3</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient><pattern id="mesh" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#303238"/><circle cx="3" cy="3" r="2" fill="#090a0c"/></pattern></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#black)" stroke="#17191b" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="45" y="10" width="244" height="90" rx="6" fill="url(#mesh)"/>
+<rect x="711" y="10" width="244" height="90" rx="6" fill="url(#mesh)"/>
+<rect x="307" y="11" width="124" height="87" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="312" y="16" width="114" height="77" rx="3" fill="#17222b"/>
+<path d="M313 17h112l-63.24 75H313Z" fill="#202e38"/>
+<rect x="450" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="455" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="460" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="465" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="470" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="475" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="480" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="485" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="490" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="495" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="500" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="505" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="510" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="515" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="520" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="525" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="530" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="535" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="540" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="545" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="550" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="555" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="560" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="565" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="570" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="575" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="580" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="585" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="590" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="595" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="600" y="31" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="450" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="455" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="460" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="465" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="470" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="475" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="480" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="485" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="490" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="495" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="500" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="505" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="510" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="515" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="520" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="525" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="530" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="535" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="540" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="545" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="550" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="555" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="560" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="565" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="570" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="575" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="580" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="585" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="590" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="595" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<rect x="600" y="44" width="4" height="9" rx="2" fill="#3b4648"/>
+<circle cx="665" cy="55" r="33" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="665" cy="55" r="26.07" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="677.54" cy="45.43" r="5.28" fill="#111316"/>
+<text x="500" y="102" font-size="14" text-anchor="middle" fill="#eff2f5">Audio Monitor 12G G3</text>
+</svg>

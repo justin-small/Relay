@@ -328,7 +328,7 @@ fn main() {
     let context = tauri::generate_context!();
     let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
     prepare_environment(resources.as_deref());
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = proxy::ring_provider().install_default();
     if let Some(code) = command() {
         std::process::exit(code);
     }

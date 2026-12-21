@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 510 130" font-family="sans-serif" font-weight="600">
+<title>USW-Industrial</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g></defs>
+<rect x="2" y="3" width="506" height="124" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<text x="68" y="70" font-size="23" text-anchor="middle" fill="#838b93">U</text>
+<text x="64" y="115" font-size="12.6728" text-anchor="middle" fill="#eff2f5">USW-Industrial</text>
+<use href="#jack" x="133" y="53"/>
+<text x="148" y="48" font-size="9" text-anchor="middle" fill="#ddd">1</text>
+<use href="#jack" x="168.5" y="53"/>
+<text x="183.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">2</text>
+<use href="#jack" x="204" y="53"/>
+<text x="219" y="48" font-size="9" text-anchor="middle" fill="#ddd">3</text>
+<use href="#jack" x="239.5" y="53"/>
+<text x="254.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">4</text>
+<use href="#jack" x="275" y="53"/>
+<text x="290" y="48" font-size="9" text-anchor="middle" fill="#ddd">5</text>
+<use href="#jack" x="310.5" y="53"/>
+<text x="325.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">6</text>
+<use href="#jack" x="346" y="53"/>
+<text x="361" y="48" font-size="9" text-anchor="middle" fill="#ddd">7</text>
+<use href="#jack" x="381.5" y="53"/>
+<text x="396.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">8</text>
+<use href="#jack" x="417" y="53"/>
+<text x="432" y="48" font-size="9" text-anchor="middle" fill="#ddd">9</text>
+<use href="#jack" x="452.5" y="53"/>
+<text x="467.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">10</text>
+</svg>

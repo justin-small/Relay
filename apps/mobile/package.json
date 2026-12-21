@@ -61,5 +61,10 @@
   "engines": {
     "node": ">=22.13.0"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.8"
+    }
+  }
 }
