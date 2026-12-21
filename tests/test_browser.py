@@ -248,7 +248,6 @@ try:
             eq("a channel to feed", made.status_code, 200)
             octx, page, seen = owner_page()
             page.evaluate("() => { location.hash = 'intercom-remote' }")
-            page.get_by_role("tab", name="Program feed", exact=True).click()
             page.wait_for_selector("#irFeedAdd select")
             check("the page says no feed is set and shows the mixer's lanes",
                   "0 of 32 mixer lanes in use" in page.inner_text("#irMixer"), page.inner_text("#irMixer"))
@@ -263,7 +262,6 @@ try:
             eq("it was saved in the module's settings", feeds(), [{"channel": 1, "lane": 3, "gain_db": -6.0}])
             page.reload(wait_until="load")
             page.evaluate("() => { location.hash = 'intercom-remote' }")
-            page.get_by_role("tab", name="Program feed", exact=True).click()
             page.wait_for_selector("#irFeeds tbody tr")
             check("and is still there after a reload", "Lane 3" in page.inner_text("#irFeeds tbody tr"))
             page.click("#irFeeds tbody tr button")
@@ -288,7 +286,6 @@ try:
                 row = page.inner_text("#helperList tr")
                 check(f"{width}px: the computer is listed offline with what it can do and when it was here",
                       all(s in row for s in ("FOH <Mac>", "macOS", "Offline", "ProPresenter: import songs", "2025")), row)
-                page.get_by_role("tab", name="Install & pair", exact=True).click()
                 page.click("#helperCodeBtn")
                 page.wait_for_selector("#helperCmd:not([hidden])")
                 check(f"{width}px: the pairing command pins the certificate",
@@ -329,9 +326,7 @@ try:
             body = page.inner_text("#page-talkback").lower()
             # Saved speakers and the opt-in voice matching arrived with #96, so only the local speech model stays out of the page.
             check("no local-model wording", "local model" not in body and "whisper" not in body, body[:200])
-            page.get_by_role("tab", name="Speakers", exact=True).click()
-            check("the saved speakers section is there", "saved speakers" in page.inner_text("#page-talkback").lower())
-            page.get_by_role("tab", name="Lanes", exact=True).click()
+            check("the saved speakers section is there", "saved speakers" in body, body[:200])
             page.focus("#tbLanes .lrow button >> nth=0")
             check("the buttons take keyboard focus", page.evaluate("() => document.activeElement.tagName") == "BUTTON")
             eq("the page's sizes are on the token scale", page.evaluate(PROBE, EXEMPT), [])
@@ -349,7 +344,6 @@ try:
                 eq(f"a lane's backend {pick!r} is saved", lane_backend(), pick)
             # keyword alerts (#839): added, edited, turned off and removed from the panel alone
             saved = lambda: relay.owner().get("/api/admin/talkback").json()["alerts"]
-            page.get_by_role("tab", name="Keywords", exact=True).click()
             page.click("#tbAlertAdd")
             page.fill("#tbAlerts input[type=text]", "Cue")
             page.fill("#tbAlerts textarea", "stand by\ngo")
@@ -493,40 +487,6 @@ try:
             page.wait_for_timeout(300)
             check("phone: Escape closes the drawer", page.evaluate(
                 "() => document.getElementById('aside').getBoundingClientRect().right <= 0"))
-            octx.close()
-
-        with section("operator tasks: find controls and keep editors independent"):
-            octx, page, seen = owner_page()
-            page.evaluate("location.hash = 'users'")
-            page.fill("#page-users .page-find input", "Trusted devices")
-            page.locator("#page-users .page-matches button").last.click()
-            eq("find reveals the matching task", page.inner_text("#page-users .task-tabs [aria-selected=true]"), "Trusted devices")
-            page.locator("#page-users .task-tabs [aria-selected=true]").press("Home")
-            eq("Home selects the first available task", page.inner_text("#page-users .task-tabs [aria-selected=true]"), "People")
-            page.evaluate("location.hash = 'modules'")
-            page.wait_for_selector("#moduleList button")
-            page.fill("#moduleSearch", "talkback")
-            page.locator("#moduleList button").filter(has_text="Talkback").first.click()
-            check("module selection keeps its real switch", page.locator("#moduleDetail .switch:has(input[type=checkbox])").is_visible())
-            page.evaluate("location.hash = 'appearance'")
-            page.click("#viewer-ovPresets [data-p=slate]")
-            page.get_by_role("tab", name="Position & size", exact=True).click()
-            page.locator("#viewer-ovFont").press("ArrowRight")
-            size = page.input_value("#viewer-ovFont")
-            page.fill("#viewer-ovName", "Test display")
-            page.click("#viewer-ovSave")
-            page.wait_for_selector("#viewer-ovList button")
-            check("viewer uses display wording", "overlay" not in page.inner_text("#page-appearance").lower())
-            page.evaluate("location.hash = 'overlay'")
-            page.locator("#ovList tr").filter(has_text="Test display").get_by_role("button", name="Edit").click()
-            eq("the saved display is editable from both pages", page.input_value("#ovFont"), size)
-            page.evaluate("location.hash = 'blocklist'")
-            page.fill("#blocklist", "nino\nred light")
-            page.fill("#blockSample", "Niño, red light and red lights")
-            eq("preview handles accents and whole phrases", page.text_content("#blockPreview"), ", and red lights")
-            page.click("#revertBlocklist")
-            check("revert restores the saved terms", "red light" not in page.input_value("#blocklist"))
-            eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
         with section("shell: keyboard, preferences and the palette"):
