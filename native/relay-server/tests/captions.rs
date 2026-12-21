@@ -1325,12 +1325,13 @@ async fn the_church_and_its_buildings_are_named_moved_between_and_audited() {
     let youth_stage = frame["places"][1]["id"].as_i64().unwrap();
 
     // Equipment a module keeps is assigned from here, and the module's own settings hold it.
-    let move_gear = |building: &str| json!({"module": "blackmagic", "id": "aaaa1111", "building": building});
+    let move_gear = |building: &str| json!({"module": "blackmagic", "list": "devices", "id": "aaaa1111", "building": building});
     assert_eq!(call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(move_gear("building:relay:ffffffff"))).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(json!({"module": "blackmagic", "id": "nope", "building": youth_ref}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(json!({"module": "blackmagic", "list": "devices", "id": "nope", "building": youth_ref}))).await.0, StatusCode::NOT_FOUND);
     let (status, frame) = call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(move_gear(&youth_ref))).await;
     assert_eq!((status, frame["buildings"][1]["equipment"].clone(), frame["buildings"][0]["equipment"].clone()), (StatusCode::OK, json!(1), json!(0)), "{frame}");
     assert_eq!(s.api.settings.get_value()["blackmagic"]["devices"][0]["building"], json!(youth_ref));
+    assert_eq!(frame["assigned"]["blackmagic/devices/aaaa1111"], json!(youth_ref));
 
     // Removing a building that still has things asks where they go, and a name clash stops it.
     assert_eq!(call(Method::DELETE, format!("/api/admin/buildings/{youth}"), op.clone(), None).await, (StatusCode::BAD_REQUEST, json!({"error": "Choose which building its places and equipment go to."})));

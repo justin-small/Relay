@@ -33,7 +33,7 @@ async fn frame(ctx: &Ctx) -> Result<Value, Error> {
     for b in &mut buildings {
         b["equipment"] = json!(org::equipment_in(&cfg, b["ref"].as_str().unwrap_or("")));
     }
-    Ok(json!({"organization": ctx.show.org.organization().await?, "several": buildings.len() > 1, "buildings": buildings, "limits": {"name": org::NAME_MAX}}))
+    Ok(json!({"organization": ctx.show.org.organization().await?, "several": buildings.len() > 1, "buildings": buildings, "assigned": org::assignments(&cfg), "limits": {"name": org::NAME_MAX}}))
 }
 
 async fn done(ctx: &Ctx, who: &Caller, outcome: Result<(), Error>, action: &str, said: &str, target: &str) -> Response {
@@ -159,14 +159,15 @@ async fn move_place(State(ctx): St, Path(pid): Path<i64>, conn: Ext, req: Reques
     done(&ctx, &who, outcome, "buildings.move_place", &said, &target).await
 }
 
-/// Put one piece of a module's equipment in a building: `{"module", "id", "building"}`, `building` a ref or `""` for the whole church.
-/// The module keeps the field in its own settings; this checks the building and writes the audit entry.
+/// Put one piece of a module's equipment in a building: `{"module", "list", "id", "building"}`, `building` a ref or `""` for the whole
+/// church. The field is kept in the module's own settings, on the object with that id in that list; this checks the building and writes
+/// the audit entry.
 async fn assign(State(ctx): St, conn: Ext, req: Request) -> Response {
     let who = managed!(ctx, conn, req.headers());
     let payload = body!(req);
     let text = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-    let (module, id, wanted) = (text("module"), text("id"), text("building"));
-    if module.is_empty() || id.is_empty() {
+    let (module, list, id, wanted) = (text("module"), text("list"), text("id"), text("building"));
+    if module.is_empty() || list.is_empty() || id.is_empty() {
         return crate::accounts::detail(400, "Say which equipment to move.");
     }
     let building = if wanted.is_empty() {
@@ -181,9 +182,9 @@ async fn assign(State(ctx): St, conn: Ext, req: Request) -> Response {
         }
     };
     let (key, to) = (module.clone(), wanted.clone());
-    let wanted_id = id.clone();
+    let (in_list, wanted_id) = (list.clone(), id.clone());
     let changed = change_settings(&ctx.api.settings, move |cfg| {
-        let found = org::assign_equipment(&mut cfg[key.as_str()], &wanted_id, &to);
+        let found = cfg.get_mut(key.as_str()).is_some_and(|block| org::assign_equipment(block, &in_list, &wanted_id, &to));
         if found {
             Ok(())
         } else {
@@ -198,7 +199,7 @@ async fn assign(State(ctx): St, conn: Ext, req: Request) -> Response {
         Some(b) => format!("Moved equipment to {}", b["name"].as_str().unwrap_or("a building")),
         None => "Moved equipment to the whole church".to_owned(),
     };
-    ctx.api.acc.record(&who, "buildings.assign", &said, &format!("{module}:{id}"), Some(json!({"building": wanted}))).await;
+    ctx.api.acc.record(&who, "buildings.assign", &said, &format!("{module}:{list}:{id}"), Some(json!({"building": wanted}))).await;
     match frame(&ctx).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => crate::screens_routes::failed(e),

@@ -52,6 +52,27 @@ pub fn building_uid(text: &str) -> Option<&str> {
     (!rest.is_empty() && rest.len() <= 32 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(rest)
 }
 
+/// The `building` of a module's equipment belongs to core, which alone changes it (`PUT /api/admin/buildings/equipment`):
+/// a module's own save, which may not carry the field, keeps what `old` had. Equipment is an object with an `id` in a list
+/// directly under the module's settings; one `old` does not know is left as it is.
+pub fn keep_buildings(new: &mut Value, old: &Value) {
+    let Some(new) = new.as_object_mut() else { return };
+    for (list, items) in new {
+        let (Some(items), Some(before)) = (items.as_array_mut(), old.get(list).and_then(Value::as_array)) else { continue };
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            let Some(was) = item.get("id").and_then(|id| before.iter().find(|b| b.get("id") == Some(id))) else { continue };
+            match was.get("building") {
+                Some(building) => {
+                    item.insert("building".to_owned(), building.clone());
+                }
+                None => {
+                    item.remove("building");
+                }
+            }
+        }
+    }
+}
+
 /// What the server provides under [`BUILDINGS`].
 pub struct BuildingsCap(pub std::sync::Arc<dyn BuildingDirectory>);
 

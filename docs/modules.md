@@ -415,12 +415,14 @@ random id made once: it stays when the name changes and is never given to anothe
 - A **place** belongs to a building, and its name is unique inside that building only (two buildings can each have a Stage).
   Screens, gear and racks take their building from their place.
 - **Equipment a module keeps in its own settings** carries `"building": "building:relay:<id>"` on the device, mixer, universe,
-  lane and so on; none means the whole church. Keep the field in your cleaner only when
-  `relay_core::screens::building_uid` accepts it (Blackmagic's `clean_device` is the example).
+  lane and so on; none means the whole church. Give each piece of equipment an `id` and keep them in a list directly under
+  the module's settings. The field is core's: `Host::save_settings`, `replace_settings` and `update_settings` carry it over
+  from what is saved (`relay_core::screens::keep_buildings`), so a module's cleaner and page need not know it.
 - **Never keep a list of buildings.** In Rust ask `Host::using::<BuildingsCap>(BUILDINGS)` (`BuildingDirectory`: `all`, `get`,
-  `several`); in a page script use `relayUI.buildingPicker(host, { module, id, value })`, which draws a "Building" field, saves it
-  through core (settings and audit log) and draws nothing while the church has one building. `relayUI.buildings()` reads the list
-  for grouping or filtering. A page for a church with one building shows no building anywhere.
+  `several`); in a page script use `relayUI.buildingPicker(host, { module, list, id })`, which draws a "Building" field, saves it
+  through core (settings and audit log) and draws nothing while the church has one building. Mark the row or card that shows the
+  equipment with `relayUI.buildingTag(row, module, list, id)`: the page then gets a "Show building" control that filters by it.
+  A page for a church with one building shows no building anywhere.
 - Core writes the audit log for naming the church (`org.rename`), `buildings.create`, `buildings.rename`, `buildings.delete`,
   `buildings.move_place` and `buildings.assign` (moving equipment). Removing a building that still holds places or equipment
   needs `?move_to=<building id>`; its equipment is moved by walking the settings for a matching `building` field, so a module

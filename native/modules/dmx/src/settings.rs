@@ -97,7 +97,7 @@ fn universes(raw: Option<&Value>) -> Vec<Value> {
         .flatten()
         .filter_map(|u| {
             let key = universe_of(u)?;
-            seen.insert(key).then(|| json!({"proto": key.0.key(), "universe": key.1, "name": name(u.get("name")), "alert": u.get("alert") == Some(&Value::Bool(true))}))
+            seen.insert(key).then(|| json!({"id": universe_id(key), "proto": key.0.key(), "universe": key.1, "name": name(u.get("name")), "alert": u.get("alert") == Some(&Value::Bool(true))}))
         })
         .take(MAX_UNIVERSES)
         .collect()

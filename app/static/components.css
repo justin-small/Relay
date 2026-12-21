@@ -5,6 +5,8 @@
 button,input,select,textarea{font-family:inherit}
 /* Hidden means hidden: without this the display set on a button, label or row below shows it anyway. */
 [hidden]{display:none!important}
+/* Left out by a module page's building filter (relayUI.buildingFilter), whatever else shows or hides it. */
+.bfiltered{display:none!important}
 :focus-visible{outline:none;box-shadow:var(--focus-ring)}
 ::selection{background:color-mix(in srgb,var(--primary) 30%,transparent);color:inherit}
 

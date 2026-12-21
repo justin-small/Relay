@@ -88,5 +88,25 @@ fn settings_read_and_save_through_the_store() {
     host.save_settings("demo", &json!({ "b": 2 })).unwrap();
     assert_eq!(host.settings("demo"), Some(json!({ "a": 1, "b": 2 })));
     assert_eq!(host.settings("missing"), None);
+
+    // The building of a module's equipment is core's: none of the module's own writes drops or changes it (#1028).
+    let youth = "building:relay:bbbb";
+    config.update(|root| {
+        root.insert("gear".into(), json!({"units": [{"id": "u1", "building": youth}, {"id": "u2"}]}));
+    })
+    .unwrap();
+    let kept = json!([{"id": "u1", "name": "A", "building": youth}, {"id": "u2"}, {"id": "u3"}]);
+    let sent = json!({"units": [{"id": "u1", "name": "A"}, {"id": "u2", "building": youth}, {"id": "u3"}]});
+    host.save_settings("gear", &sent).unwrap();
+    assert_eq!(host.settings("gear").unwrap()["units"], kept);
+    host.replace_settings("gear", &sent).unwrap();
+    assert_eq!(host.settings("gear").unwrap()["units"], kept);
+    host.update_settings("gear", |v| {
+        *v = sent.clone();
+        Ok::<(), ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(host.settings("gear").unwrap()["units"], kept);
     let _ = std::fs::remove_dir_all(dir);
 }

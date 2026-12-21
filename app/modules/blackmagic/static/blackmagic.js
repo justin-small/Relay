@@ -461,6 +461,7 @@
         act: function (act) { if (d.id === cur) press(d, v, act); }
       });
       unit.addEventListener('click', function () { if (cur !== d.id) { cur = d.id; sel = null; all(); } });
+      relayUI.buildingTag(unit, 'blackmagic', 'devices', d.id);
       (placeOf(d, v) === 'shelf' ? shelf : box).append(unit);
     });
     if (shelf.children.length > 1) box.append(shelf);
@@ -708,7 +709,7 @@
     [['', 'Automatic'], ['rack', 'In the rack'], ['shelf', 'On the shelf']].forEach(function (o) { place.append(el('option', { value: o[0], text: o[1], selected: (d.place || '') === o[0] })); });
     box.append(field('Name', name), field('Address', host), field('Port', port), field('Drawing', drawing), field('Where it is drawn', place));
     // The building it is in (#1028): drawn only when the church has more than one, saved by core as soon as it is chosen.
-    relayUI.buildingPicker(box, { module: 'blackmagic', id: d.id, value: d.building || '', onChange: function (ref, e) { if (ref === null) showError(e && e.message); } });
+    relayUI.buildingPicker(box, { module: 'blackmagic', list: 'devices', id: d.id });
     if (d.version) box.append(el('p', { className: 'hint', text: 'Protocol ' + d.version + (d.uid ? ' · followed by its network id' : '') }));
     const on = el('input', { type: 'checkbox', checked: d.enabled });
     box.append(el('label', 'chk chk-inline', on, ' Connect to this device'));

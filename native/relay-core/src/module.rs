@@ -295,7 +295,11 @@ impl Host {
     /// Save changes to the module's settings (secrets sealed on disk).
     pub fn save_settings(&self, settings_key: &str, changes: &Value) -> Result<(), AppError> {
         match self.store.get() {
-            Some(store) => store.save(settings_key, changes),
+            Some(store) => {
+                let mut changes = changes.clone();
+                crate::screens::keep_buildings(&mut changes, &store.read(settings_key).unwrap_or(Value::Null));
+                store.save(settings_key, &changes)
+            }
             None => Err(AppError::new(crate::error::ErrorCode::Internal).because("no settings store")),
         }
     }
@@ -303,7 +307,11 @@ impl Host {
     /// Overwrite this module's whole settings object (secrets sealed on disk). `save_settings` merges, so a key could never be removed with it.
     pub fn replace_settings(&self, settings_key: &str, value: &Value) -> Result<(), AppError> {
         match self.store.get() {
-            Some(store) => store.replace(settings_key, value),
+            Some(store) => {
+                let mut value = value.clone();
+                crate::screens::keep_buildings(&mut value, &store.read(settings_key).unwrap_or(Value::Null));
+                store.replace(settings_key, &value)
+            }
             None => Err(AppError::new(crate::error::ErrorCode::Internal).because("no settings store")),
         }
     }
@@ -317,7 +325,9 @@ impl Host {
         let (mut change, mut out) = (Some(change), None);
         store.update(settings_key, &mut |value| {
             let Some(change) = change.take() else { return false };
+            let before = value.clone();
             let done = change(value);
+            crate::screens::keep_buildings(value, &before);
             let save = done.is_ok();
             out = Some(done);
             save

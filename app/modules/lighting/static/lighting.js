@@ -120,6 +120,7 @@
       const b = el('button', p.id === firePage ? 'on' : '', p.name);
       b.type = 'button'; b.setAttribute('aria-pressed', String(p.id === firePage));
       b.onclick = function () { firePage = p.id; renderFire(); };
+      relayUI.buildingTag(b, 'lighting', 'pages', p.id);
       pick.appendChild(b);
     });
     if (page) {
@@ -187,6 +188,7 @@
         el('div', 'ltname', el('b', '', page.name), el('small', '', describe(page))),
         el('span', page.key_on ? 'badge ok' : 'badge muted', page.key_on ? 'Screen on' : 'No screen'),
         el('span', 'ltmove', up, down), edit);
+      if (page.id) relayUI.buildingTag(row, 'lighting', 'pages', page.id);
       row.draggable = true;
       row.ondragstart = function (e) { dragFrom = pi; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'ltpage'); row.classList.add('ltdrag'); };
       row.ondragend = function () { row.classList.remove('ltdrag'); };
@@ -322,6 +324,7 @@
     $('ltEdScreen').checked = !!page.key_on;
     $('ltEdSum').textContent = '· ' + (page.key_on ? 'screen on' : 'no screen') + ' · ' + plural(page.cues.length, 'cue');
     $('ltEdMore').open = false;
+    relayUI.buildingPicker($('ltEdMore'), { module: 'lighting', list: 'pages', id: page.id });
     const holder = $('ltEditor'); holder.textContent = '';
     editor = window.RelayLayout.edit(holder, {
       title: '', noun: 'page', paletteName: 'Cues', inline: true, gap: 8, ratio: page.cols + '/' + page.rows, saveLabel: 'Save page',
@@ -463,6 +466,7 @@
     ['ltName', 'ltHost', 'ltPort', 'ltPass', 'ltFunctions', 'ltConsole', 'ltFade', 'ltSave', 'ltTest', 'ltAdd', 'ltRemove']
       .forEach(function (id) { $(id).disabled = !manage(); });
     $('ltStatus').textContent = p.error || (p.active ? 'Connected.' : '');
+    relayUI.buildingPicker($('ltConn'), { module: 'lighting', list: 'programs', id: p.id });
   }
   function renderProgram() {
     const list = $('ltList');
@@ -472,6 +476,7 @@
         el('span', '', (backendOf(p.backend) || {}).label || 'Choose a kind below'));
       b.type = 'button'; b.setAttribute('aria-pressed', String(i === cur));
       b.onclick = function () { readForm(); cur = i; fillForm(); renderProgram(); };
+      if (p.id) relayUI.buildingTag(b, 'lighting', 'programs', p.id);
       list.appendChild(b);
     });
     const root = $('ltProgs');
