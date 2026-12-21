@@ -5,7 +5,7 @@
   /* The one sans and one mono stack (#463): every page and module uses these, never a stack of its own. */
   --font:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
   /* Type scale. Body text uses xs-base only; lg and up are headings and figures. */
-  --fs-xs:11px;--fs-sm:12px;--fs-md:13px;--fs-base:14px;--fs-lg:15px;--fs-xl:18px;--fs-2xl:22px;--fs-3xl:24px;
+  --fs-xs:12px;--fs-sm:12px;--fs-md:13px;--fs-base:14px;--fs-lg:15px;--fs-input:16px;--fs-xl:18px;--fs-2xl:22px;--fs-3xl:24px;
   /* Control heights: regular, small, and the square icon button. */
   --ctl-h:34px;--ctl-h-sm:28px;--ctl-h-icon:32px;
   /* Spacing scale. */

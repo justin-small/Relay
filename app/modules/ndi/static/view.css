@@ -1,4 +1,6 @@
 /* The NDI viewer's sound controls (#301): one bar per channel, the loudness, and Listen. Tokens only. */
+#ndvBar, #ndvSound, #ndvChans { flex-wrap: wrap; overflow-wrap:anywhere; }
+#ndvBar [hidden], #ndvPic [hidden] { display:none; }
 #ndvSound { display: flex; align-items: center; gap: 1em; margin-left: auto; }
 #ndvMeters { display: flex; flex-direction: column; gap: 0.2em; width: 9em; }
 #ndvMeters .ch { position: relative; height: 0.5em; background: var(--hover); border-radius: var(--r-sm); overflow: hidden; }

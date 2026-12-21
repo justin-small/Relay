@@ -1,4 +1,6 @@
 /* The Intercom admin pages (#463: moved out of the template). */
+#icPhonesSection{overflow-x:auto}
+#icPhonesTable button{white-space:nowrap}
 #icLive .ic-warn{color:var(--warn);font-weight:600}
 #icLive .ic-bad{color:var(--err);font-weight:700}
 #icHealth .ic-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:8px 0 12px}

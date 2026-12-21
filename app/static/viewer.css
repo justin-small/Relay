@@ -288,7 +288,15 @@ body.overlay.overlay-matte .ov-label { color: #fff; }
 .choice span { color: var(--dim); font-size: 14px; }
 
 /* Narrow phones: the bar must never push the language picker off-screen. */
-#langPicker { max-width: 42vw; text-overflow: ellipsis; }
+#langPicker {
+  max-width: 42vw; text-overflow: ellipsis; appearance: none; padding-right: 2em;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-size: .35em .35em; background-repeat: no-repeat;
+  background-position: right 1em center, right .65em center;
+}
+@media (forced-colors: active) { #langPicker { appearance: auto; background-image: none; } }
+#nameInput::placeholder { color: var(--dim); }
+@media (max-width: 820px) { #levelPick { font-size: 1rem; } }
 @media (max-width: 520px) {
   /* The bar wraps to a second row rather than pushing A- and A+ (the text-size controls) off a 375px screen. */
   .bar { gap: 6px; padding: 7px 9px; font-size: 12px; flex-wrap: wrap; }

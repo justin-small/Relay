@@ -31,7 +31,7 @@
   <img src="/static/brand/relay-mark.svg" width="26" height="26" alt="">
   <h1>{% if first %}Hello, {{ first }}{% else %}{{ app_name }}{% endif %}</h1>
   <button type="button" class="cr-me" id="crMeBtn" aria-haspopup="dialog" aria-controls="crMe"
-          aria-label="{{ user.name }}: your settings">{{ initials[:2] }}</button>
+          aria-label="{{ initials[:2] }} — {{ user.name }}: your settings">{{ initials[:2] }}</button>
 </header>
 <noscript><p class="note">This page needs JavaScript. Turn it on and reload.</p></noscript>
 <p class="cr-offline" id="crInstall" hidden>Installing this page, offline use and notifications are off because this device does not trust Relay’s certificate.</p>

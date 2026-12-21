@@ -1,5 +1,6 @@
 /* The ProPresenter module's admin pages (#138, #157): loaded by its control page only while the module is on. */
 .ppbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+.ppbar:has(button.big) { align-items:stretch; }
 .ppbar button.big { padding:12px 22px; font-size:var(--fs-lg); }
 .ppnow { border:1px solid var(--line); border-radius:var(--r-ctl); padding:10px 12px; background:var(--inset); margin-bottom:10px; }
 .ppnow .t { white-space:pre-line; }
@@ -103,9 +104,8 @@ main section.ppjob { padding:0; overflow:hidden; scroll-margin-top:var(--sp-5); 
 .ppsettings:has(.task-tabs) .ppsnav{display:none}
 .ppcols>*,.ppcols .ppbar>*,.ppcols .tabs button,#ppDock>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .ppcols .pptabs .tabs{margin:0 0 var(--sp-3);padding:0;background:none;flex-wrap:wrap}
-.ppcols .pptabs .tabs button{flex:1 1 28%;padding-inline:var(--sp-2)}
+.ppcols .pptabs .tabs button{flex:1 1 auto;padding-inline:var(--sp-2)}
 .ppcols .pptab{overflow-x:auto}
 @media(max-width:780px){
   .ppcols{grid-template-columns:minmax(0,1fr)}
-  .ppcols .pptabs .tabs button{flex-basis:40%}
 }

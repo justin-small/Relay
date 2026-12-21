@@ -84,12 +84,12 @@ pub fn quote(text: &str) -> String {
 pub fn text_page(title: &str, body: &str) -> String {
     let b: String = body.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("<p>{}</p>", escape(l))).collect();
     format!(
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>\
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>\
          <style>html,body{{margin:0;height:100%;background:#0b1220;color:#f8fafc;font-family:system-ui,sans-serif}}\
          main{{box-sizing:border-box;height:100%;display:flex;flex-direction:column;justify-content:center;\
          align-items:center;text-align:center;padding:6vh 8vw;gap:3vh}}\
-         h1{{font-size:7vw;margin:0;line-height:1.1}}p{{font-size:3.6vw;margin:0;color:#cbd5e1;line-height:1.3}}\
-         </style><main><h1>{}</h1>{b}</main>",
+         h1{{font-size:7vw;margin:0;line-height:1.1}}p{{font-size:max(12px,3.6vw);margin:0;color:#cbd5e1;line-height:1.3}}\
+         </style><main><h1>{}</h1>{b}</main></html>",
         escape(title)
     )
 }

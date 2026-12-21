@@ -154,9 +154,11 @@
 
   function note(target) { return function (text) { say(target, text, true, { plain: true, hide: true }); }; }
 
+  let fieldSerial = 0;
   function field(label, control, id) {
     const l = el('label', '', label);
     if (id) control.id = id;
+    if (!control.id && /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName)) control.id = 'relay-field-' + (++fieldSerial);
     if (control.id) l.htmlFor = control.id;
     return el('div', 'field', l, control);
   }
@@ -300,7 +302,7 @@
   function browse(host, o) {
     const state = { value: o.value || null, items: [], fixed: o.fixed || {}, filter: {}, gear: '', ready: false, error: '' };
     const btn = el('button', 'pk-btn'); btn.type = 'button'; btn.disabled = !!o.disabled;
-    btn.setAttribute('aria-haspopup', 'dialog'); btn.setAttribute('aria-label', o.label);
+    btn.setAttribute('aria-haspopup', 'dialog');
     host.appendChild(btn);
 
     function current() { return state.items.filter(function (x) { return x.id === state.value; })[0]; }
@@ -310,6 +312,7 @@
       btn.appendChild(el('span', 'pk-val' + (c ? '' : ' muted'), c ? c.title : (state.error || o.empty)));
       if (c) btn.appendChild(el('span', 'badge muted', c.badge));
       btn.appendChild(el('span', 'muted', '…'));
+      btn.setAttribute('aria-label', o.label + ': ' + Array.from(btn.children, child => child.textContent).join(' '));
     }
     function load() {
       return o.load().then(function (items) { state.items = items; state.ready = true; state.error = ''; show(); })

@@ -34,7 +34,7 @@ WCAG 2.2 AA is the proposed target: keyboard operation, clear focus, accessible 
 
 | Scale | Tokens |
 |---|---|
-| Type | `--fs-xs` 11, `--fs-sm` 12, `--fs-md` 13, `--fs-base` 14 (body text uses only these four); `--fs-lg` 15, `--fs-xl` 18, `--fs-2xl` 22, `--fs-3xl` 24 for headings and figures |
+| Type | `--fs-xs` and `--fs-sm` 12, `--fs-md` 13, `--fs-base` 14 for body text. Fields use `--fs-input` 16 through 820px to prevent Safari zoom; `--fs-lg` 15, `--fs-xl` 18, `--fs-2xl` 22, `--fs-3xl` 24 for headings and figures |
 | Fonts | `--font` (the one sans stack), `--mono` (the one mono stack) |
 | Control heights | `--ctl-h` 34 (regular), `--ctl-h-sm` 28 (`.sm`), `--ctl-h-icon` 32 (icon buttons, menu rows) |
 | Radii | `--r-sm`, `--r-ctl`, `--r` (the preset's), `--r-lg`, `--r-pill`; Brutalist's `--r: 0` squares them all |
@@ -59,6 +59,7 @@ status tokens where they load `tokens.css`, and the ratchet stops them gaining l
 | Boards and cue canvases | `layout.css`, `board.html`, `modules/lighting/templates/screen.html`, `.cuebox` | Each button is the operator's own label, shape and colours |
 | Tally, stage and slide view | `tally.html`, `modules/propresenter/static/slideview.css`, `stage.html`, `#svRoot` | Displays for the stage and camera operators |
 | Screens for OBS and NDI | `modules/obs/static/screen.css`, `modules/ndi/templates/*.html` | Full-screen scene and video views |
+| NDI overview cards | `#page-ndi .ndistage` | The heading, description and live count need room to wrap. The browser test checks for clipping and a minimum height of 34px. |
 | ProPresenter control | `.ppcue` slide cards, `button.big` transport | Hit quickly during a live service |
 | Crew phone pages | `.cr-tabs`, `.cr-confirm`, `.cr-alerts`, the intercom tab (`#ic .tog`, `#icTalk`), `crew/templates/join.html`, `offline.html` | One-handed touch targets on a phone |
 | Pages that cannot load `tokens.css` | `crew/templates/join.html`, `offline.html`, `intercom_remote/static/phone.html`, `parent_paging/templates/room.html` | Served on their own listener, through the remote tunnel, or offline; they keep their own font stack |

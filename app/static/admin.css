@@ -69,7 +69,7 @@ kbd{margin-left:auto;font:var(--fs-xs) var(--mono);border:1px solid var(--border
 .crumb{color:var(--muted);white-space:nowrap;margin-left:8px}.crumb b{color:var(--fg);font-weight:600}
 .crumb:empty{display:none}
 #modulePills{display:contents}
-main{flex:1;padding:24px}
+main{flex:1;padding:24px 24px var(--sp-3)}
 .wrap{margin:0 auto;width:100%}html[data-layout=centered] .wrap{max-width:1536px}
 .page[hidden]{display:none}
 .page>*{animation:rise .2s ease-out both}.page>*:nth-child(2){animation-delay:.03s}.page>*:nth-child(3){animation-delay:.06s}.page>*:nth-child(n+4){animation-delay:.09s}
@@ -83,7 +83,7 @@ p.sub{margin:0 0 18px;color:var(--muted);max-width:70ch}
 
 /* Shell controls that are not standard buttons keep their own size. */
 .ib,.search,.user,.nav .nb,.mi,.tg button,.sel,.sort,.pgn button,.qc .go,.qc .inb{min-height:0}
-.bannerbar{position:sticky;bottom:0;margin:0 -24px -24px;background:var(--card);border-top:1px solid var(--border);padding:11px 24px;display:flex;gap:10px;align-items:center;z-index:4}
+.bannerbar{position:sticky;bottom:0;margin:0 -24px calc(-1 * var(--sp-3));background:var(--card);border-top:1px solid var(--border);padding:11px 24px;display:flex;gap:10px;align-items:center;z-index:4}
 .viewonly{margin:-6px 0 14px}
 .acct{display:none}
 
@@ -120,7 +120,7 @@ p.sub{margin:0 0 18px;color:var(--muted);max-width:70ch}
 @media(max-width:1100px){#viewerCount{display:none}}
 @media(max-width:900px){
 .search span,.search kbd{display:none}.search{min-width:0;width:32px;padding:0;justify-content:center}.crumb{display:none}
-.top{padding:0 14px}main{padding:16px}.bannerbar{margin:0 -16px -16px;padding:11px 16px}
+.top{padding:0 14px}main{padding:16px 16px var(--sp-2)}.bannerbar{margin:0 -16px calc(-1 * var(--sp-2));padding:11px 16px}
 aside#aside{position:fixed;z-index:20;inset:0 auto 0 0;width:var(--sbw)!important;padding:0!important;border:0!important;background:var(--sb);transform:translateX(-100%);transition:transform .2s ease-in-out;overflow:hidden}
 aside#aside .sbin{width:var(--sbw)!important;border:0!important;border-radius:0!important;transform:none!important;box-shadow:none!important}
 body.open aside#aside{transform:none}
@@ -153,7 +153,7 @@ html[data-sb] .inset{margin:0!important;border:0!important;border-radius:0!impor
                transition:left .08s linear, opacity .2s linear; pointer-events:none; }
 .clip { font-size:var(--fs-xs); font-weight:700; letter-spacing:.1em;
           padding:3px 8px; border-radius:var(--r-sm); border:1px solid var(--line);
-          color:var(--line); background:var(--inset); transition:none; }
+          color:var(--muted); background:var(--inset); transition:none; }
 .clip.on { color:var(--err-fg); background:var(--err); border-color:var(--err); }
 .meterscale { position:relative; display:block; height:12px; margin-top:3px; }
 .meterscale span { position:absolute; top:0; font-size:var(--fs-xs); color:var(--dim);
@@ -167,6 +167,7 @@ html[data-sb] .inset{margin:0!important;border:0!important;border-radius:0!impor
 .mtrta, .mtfall { display:block; width:100%; max-width:620px; height:140px; margin-top:var(--sp-2); }
 .mtrta[hidden] { display:none; }
 .urls a { color:var(--fg); }
+#secure a { display:inline-block; min-height:var(--ctl-h-sm); overflow-wrap:anywhere; }
 .urls .urlgroup { display:flex; gap:14px; align-items:baseline; padding:6px 0;
                     border-bottom:1px solid var(--line); }
 .urls .urlgroup:last-child { border-bottom:0; }
@@ -206,7 +207,7 @@ label.check { display:flex; align-items:center; gap:8px; font-weight:normal; min
 .mcard .mhealth.warn::before { background:var(--warn); }
 .mcard .mhealth.error::before { background:var(--err); }
 .mcard .mfoot a { color:var(--fg); }
-.modfoot { margin-top:18px; }
+.modfoot { margin:var(--sp-2) 0 0; }
 .modfoot a { color:var(--fg); }
 .pcard .phead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .pcard .pname { font-weight:600; font-size:var(--fs-lg); overflow-wrap:anywhere; }
@@ -497,7 +498,7 @@ table.audit tr.failed .what { color:var(--err); }
 .rolegrid th:first-child, .rolegrid td:first-child { text-align:left; }
 .rolegrid tr.grp td { color:var(--dim); font-size:var(--fs-sm); font-weight:600; padding-top:14px; }
 .rolegrid .yes { color:var(--ok); }
-.rolegrid .no { color:var(--dim); opacity:.5; }
+.rolegrid .no { color:var(--muted); }
 .thisdev { color:var(--ok); font-size:var(--fs-sm); margin-left:6px; }
 /* Wide pages use the card grid; the overlay builder keeps its own two columns inside the wrapper. */
 .pcard{padding:12px 14px;background:var(--inset);box-shadow:none}
@@ -525,7 +526,8 @@ table.audit tr.failed .what { color:var(--err); }
 .nmtoolbar input[type=search] { width:240px; }
 .nmtoolbar .nmpick { flex:1 1 220px; min-width:200px; }
 .nmgrow { flex:1; }
-.nmhl { min-width:320px; }
+.nmhl { width:min(100%,320px); }
+.nmhl, #nmPortFilter { flex-wrap:wrap; max-width:100%; }
 .nmwhat { padding:var(--sp-3) var(--sp-4); background:var(--card); border:1px solid var(--border); border-radius:var(--r); margin:0 0 var(--sp-3); }
 .nmwhat b { display:block; margin-bottom:2px; } .nmwhat p { margin:0; color:var(--muted); max-width:90ch; }
 .nmlegend { display:flex; gap:var(--sp-4); flex-wrap:wrap; font-size:var(--fs-sm); color:var(--muted); align-items:center; }
@@ -740,6 +742,12 @@ html.cl #nav .directory{display:none}
   #audio-source .meterside{flex:0 0 auto;flex-direction:row;align-items:center;justify-content:space-between}
 }
 @media(max-width:520px){
+  #page-network .nmcables th{white-space:normal}
+  #page-network .dt :is(td,th),
+  .task-panel :is(table.grid,.tablescroll>table:not([class])) :is(th,td){padding-inline:var(--sp-1)}
+  .page table.grid button{padding-inline:var(--sp-2)}
+  #myPhoneList .userrow-acts button{display:block;margin:0 0 0 auto;padding-inline:var(--sp-2)}
+  #myPhoneList .userrow-acts button+button{margin-top:var(--sp-1)}
   #page-audio .task-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   #page-audiobus .task-tabs button{padding-inline:var(--sp-1)}
 }
@@ -749,8 +757,17 @@ html.cl #nav .directory{display:none}
 .page .pagetabs,.page>.tabs:not(.task-tabs),.page>.ovtabs{background:none;gap:var(--sp-1);padding:0}
 .page :is(.pagetabs,.ovtabs,.tabs:not(.task-tabs)) button{white-space:normal;min-height:var(--ctl-h);border-radius:var(--r-ctl)}
 .page :is(.pagetabs,.ovtabs,.tabs:not(.task-tabs)) button:is(.on,[aria-selected=true]){background:var(--hover);box-shadow:none;color:var(--fg)}
-.page .ovb-controls .task-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.page .ovb-controls .task-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15ch),1fr))}
 .page .ovb-controls .task-tabs button{padding-inline:var(--sp-1)}
+.ovb-controls .seg[data-k=out]{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15ch),1fr))}
+.ovb-controls .seg[data-k=out] button{white-space:normal}
+.page p.note{max-width:90ch}
+.page .note,#secLimits td{overflow-wrap:anywhere}
+/* The shell already supplies a bottom gutter. Keep spacing between cards only. */
+.page>section:has(+.modfoot),
+.task-panel>:is(section,details.sect):last-child,
+.page>.console-columns:last-child>div>section:last-child,
+.task-pair>section>.row:last-child>.field{margin-bottom:0}
 .ovb-preview .ovsaved,.page .urls,.page .mono{overflow-wrap:anywhere}
 .ovb-preview .ovsaved{overflow-x:auto}
 @media(max-width:780px){
@@ -758,7 +775,7 @@ html.cl #nav .directory{display:none}
   .page .urls .urllinks{min-width:0;flex-basis:100%}
   .page .urls .urllink{gap:var(--sp-2)}
   .page .ovb-preview{order:initial}
-  .page>.tabs button{flex:1 1 40%}
+  .page>.tabs button{flex:1 1 auto}
   .page .field{min-width:0}
   .page section,.page details.sect{padding:var(--sp-3)}
 }
@@ -806,6 +823,9 @@ table.audit .mono,table.audit th:last-child{display:none}
   #targets{grid-template-columns:minmax(0,1fr)}
   .console-list>button{flex-wrap:wrap}
   table.audit .when{white-space:normal}
+  table.audit .who{min-width:8ch}
+  table.audit .what{min-width:12ch}
+  #myPhoneList td, #page-helpers :is(th,td), #page-health .tablescroll :is(th,td){padding-inline:calc(var(--sp-1) / 2)}
 }
 .console-list>button:is(:hover,[aria-pressed=true]),table.audit tr:has([aria-pressed=true]){background:color-mix(in srgb,var(--fg) 12%,var(--card));border-color:var(--muted)}
 #targets input[type=checkbox]{accent-color:var(--fg)}

@@ -55,19 +55,19 @@
     </section>
     <section data-task="Signage copy" class="ppjob" id="ppjob3">
       <div class="ppjobhead"><span class="ppnum on">3</span><div>
-        <h3>Signage copy <span class="count" id="sgSum"></span></h3>
+        <h3>Signage copy <span class="count" id="ppSgSum"></span></h3>
         <p class="what">Copies each slide of a playlist into Relay&rsquo;s signage as a picture, so TVs on Relay signage can show the announcements without ProPresenter. Use this when your lobby TVs are signage screens, not ProPresenter outputs. Needs the Signage module.</p>
       </div></div>
       <div class="ppjobbody">
         <div>
           <div class="ppflow"><span class="badge">ProPresenter playlist</span><span class="arr">copied every two minutes</span><span class="badge">Relay signage</span><span class="arr">&rarr;</span><span class="badge ok">Signage TVs</span></div>
-          <div class="field"><label for="sgPlaylist">Playlist to copy</label><select id="sgPlaylist"></select></div>
-          <label class="check"><input type="checkbox" id="sgOn"> <span>Keep the signage playlist up to date<br><span class="muted">Rewrites a signage playlist called <em>ProPresenter announcements</em> each time; a slide that stays keeps its time and dates. Slides are licensed content, so this is off until you switch it on.</span></span></label>
-          <div class="ppbar ppsave"><button type="button" class="primary" id="sgSave">Save</button><button type="button" id="sgSync">Sync now</button></div>
+          <div class="field"><label for="ppSgPlaylist">Playlist to copy</label><select id="ppSgPlaylist"></select></div>
+          <label class="check"><input type="checkbox" id="ppSgOn"> <span>Keep the signage playlist up to date<br><span class="muted">Rewrites a signage playlist called <em>ProPresenter announcements</em> each time; a slide that stays keeps its time and dates. Slides are licensed content, so this is off until you switch it on.</span></span></label>
+          <div class="ppbar ppsave"><button type="button" class="primary" id="ppSgSave">Save</button><button type="button" id="ppSgSync">Sync now</button></div>
         </div>
         <div class="ppstatus">
-          <div class="ppnow" id="sgState"><div class="t muted">Off.</div></div>
-          <div class="note" id="sgMsg"></div>
+          <div class="ppnow" id="ppSgState"><div class="t muted">Off.</div></div>
+          <div class="note" id="ppSgMsg"></div>
         </div>
       </div>
     </section>

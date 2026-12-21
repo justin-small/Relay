@@ -48,7 +48,11 @@ impl Accounts {
             return Err(Accounts::password_page(acc, "", 200, false));
         }
         if permission.is_some_and(|p| !user.can(p)) {
-            let mut r = (StatusCode::FORBIDDEN, Html("<!doctype html><title>Not allowed</title><p>Not allowed.</p>")).into_response();
+            let mut r = (
+                StatusCode::FORBIDDEN,
+                Html(r#"<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Not allowed</title><p>Not allowed.</p></html>"#),
+            )
+                .into_response();
             r = no_store(r);
             return Err(r);
         }

@@ -33,7 +33,7 @@ skip_without_server()
 # The limits themselves are tested in test_rust_hardening.py.
 ROOMY = {"rate": {"default": [6000, 60], "operator": [24000, 60], "login": [100, 60]}}
 relay = Live(config={"security": ROOMY,
-                     "modules": {"intercom": {"enabled": True}, "remote_access": {"enabled": True},
+                     "modules": {"ndi": {"enabled": True}, "intercom": {"enabled": True}, "remote_access": {"enabled": True},
                                  "intercom_remote": {"enabled": True}, "talkback": {"enabled": True}}})
 relay.start()
 ROLES = ["member", "viewer", "operator", "admin", "owner"]
@@ -166,6 +166,9 @@ try:
                 clean(f"{role} /admin", r, seen)
                 eq(f"{role}: the page knows the role's permissions",
                    sorted(page.evaluate("window.RELAY_ME.permissions")), sorted(allowed))
+                # Module templates share a document. Duplicate IDs can bind another page's buttons and labels.
+                eq(f"{role}: panel element IDs are unique", page.eval_on_selector_all(
+                    "[id]", "els => els.map(e => e.id).filter((id, i, ids) => ids.indexOf(id) !== i)"), [])
                 shown = set(page.eval_on_selector_all("nav a[data-page]", "as => as.flatMap(a => (a.dataset.pages || a.dataset.page).split(' '))"))
                 directory = set(page.locator("#nav [data-destination]").evaluate_all("as => as.map(a => a.dataset.destination)"))
                 eq(f"{role}: directory matches the permitted menu including tabs", sorted(directory), sorted(shown))
@@ -493,6 +496,19 @@ try:
             page.wait_for_timeout(300)
             check("phone: Escape closes the drawer", page.evaluate(
                 "() => document.getElementById('aside').getBoundingClientRect().right <= 0"))
+            octx.close()
+
+        with section("narrow phone: the panel and its tables fit"):
+            octx, page, seen = owner_page(320, 812)
+            for name in ("ndi", "security"):
+                page.evaluate("name => { location.hash = name; }", name)
+                panel = page.locator("#page-" + name)
+                panel.wait_for(state="visible")
+                check(f"{name}: the panel does not scroll sideways", page.locator("#inset").evaluate(
+                    "el => el.scrollWidth <= el.clientWidth"))
+            page.locator("#secLimits tr").first.wait_for(state="visible")
+            check("security: long upload paths wrap inside the limits table", page.locator("#secLimits").evaluate(
+                "el => { const box = el.closest('.tablescroll'); return box.scrollWidth <= box.clientWidth; }"))
             octx.close()
 
         with section("operator tasks: find controls and keep editors independent"):

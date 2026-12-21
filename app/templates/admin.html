@@ -68,14 +68,14 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <a href="#{{ sys[0][0] }}" data-page="{{ sys[0][0] }}" data-pages="{{ sys|map('first')|join(' ') }}" data-tabs='{{ sys|tojson }}' data-tip="System"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg><span class="nl">System</span></a>
     {% endif %}
   </nav>
-  <button type="button" class="user" id="userBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu"><span class="av">{{ me.user.name[:1] }}</span><span class="uinfo"><b>{{ me.user.name }}</b><small>{{ me.user.role }}</small></span></button>
+  <button type="button" class="user" id="userBtn" aria-haspopup="menu" aria-expanded="false" aria-label="{{ me.user.name }} {{ me.user.role }} account menu"><span class="av" aria-hidden="true">{{ me.user.name[:1] }}</span><span class="uinfo"><b>{{ me.user.name }}</b><small>{{ me.user.role }}</small></span></button>
 </div></aside>
 <div class="scrim" id="scrim"></div>
 <div class="inset" id="inset">
 <header class="top">
   <button type="button" class="ib" id="sbToggle" aria-label="Toggle sidebar"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/></svg></button>
   <span class="vsep"></span>
-  <button type="button" class="search" id="searchBtn" aria-label="Search pages and actions"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M11 11l3 3"/></svg><span>Search pages &amp; actions</span><kbd>&#8984;K</kbd></button>
+  <button type="button" class="search" id="searchBtn" aria-label="Search pages &amp; actions" aria-keyshortcuts="Meta+K Control+K"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M11 11l3 3"/></svg><span>Search pages &amp; actions</span><kbd aria-hidden="true">&#8984;K</kbd></button>
   <span class="crumb" id="crumb"></span>
   <span class="sp"></span>
   <a href="#health" class="spill off" id="streamPill" title="Open Session health" aria-live="polite"><span class="dot" id="masterDot"></span><span id="pillTxt">STOPPED</span></a>
@@ -909,8 +909,10 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <label for="backupPass">Passphrase <span id="backupPassState" class="muted"></span></label>
       <input id="backupPass" type="password" placeholder="10 characters or more" autocomplete="new-password" minlength="10">
     </div>
-    <button class="primary" id="saveBackupPass">Set passphrase</button>
-    <button id="clearBackupPass">Remove passphrase</button>
+    <div class="ctl">
+      <button class="primary" id="saveBackupPass">Set passphrase</button>
+      <button id="clearBackupPass">Remove passphrase</button>
+    </div>
     <div class="note">Applies from the next backup. Restore with <span class="mono">relay --restore-backup &lt;file&gt; --passphrase</span> with Relay stopped.</div>
     </section>
   </div>
