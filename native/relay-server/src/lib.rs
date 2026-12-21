@@ -24,6 +24,8 @@ pub mod connections_routes;
 pub mod netops_routes;
 pub mod outside;
 pub mod network_routes;
+pub mod campus;
+mod campus_routes;
 pub mod captions;
 pub mod commands;
 pub mod gate;

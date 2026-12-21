@@ -76,8 +76,12 @@ type Guard = Arc<dyn Fn(HeaderMap, Option<Conn>) -> Pin<Box<dyn Future<Output = 
 /// The building of whoever is asking, from the panel id it names or the address it asks from; `None` while there is one.
 type Locate = Arc<dyn Fn(Option<String>, Option<Conn>) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
+/// The hub and source language of a building's captions; `None` when the church has no such building.
+type Rooms = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<(Arc<Hub>, String)>> + Send>> + Send + Sync>;
+
 pub struct Streams {
     locate: Option<Locate>,
+    rooms: Option<Rooms>,
     pub hub: Arc<Hub>,
     pub show: Arc<dyn Show>,
     pub status: Arc<StreamStatus>,
@@ -96,6 +100,7 @@ impl Streams {
     pub fn new(hub: Arc<Hub>, show: Arc<dyn Show>, settings: Arc<Settings>, shutdown: Shutdown) -> Self {
         Self {
             locate: None,
+            rooms: None,
             hub,
             show,
             status: Arc::new(StreamStatus::new()),
@@ -129,6 +134,25 @@ impl Streams {
     {
         self.locate = Some(Arc::new(move |p, c| Box::pin(find(p, c))));
         self
+    }
+
+    /// The captions of each building, for a caption feed that names one or comes from a panel in one (#1025).
+    #[must_use]
+    pub fn rooms<F, Fut>(mut self, find: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<(Arc<Hub>, String)>> + Send + 'static,
+    {
+        self.rooms = Some(Arc::new(move |b| Box::pin(find(b))));
+        self
+    }
+
+    /// The building of a panel, by the id it names or the address it asks from.
+    pub async fn building_at(&self, panel: Option<String>, conn: Option<Conn>) -> Option<String> {
+        match &self.locate {
+            Some(locate) => locate(panel, conn).await,
+            None => None,
+        }
     }
 
     /// Shorter beats, for a test that cannot wait fifteen seconds.
@@ -216,10 +240,23 @@ async fn stream(State(s): State<Arc<Streams>>, req: Request) -> Response {
     if name != TRANSCRIPTION && name != TRANSLATION {
         return bad("unknown stream");
     }
+    // Which building's captions: the one named, else the one the panel asking is in, else the first.
+    let building = match q.get("building") {
+        Some(b) => Some(b.to_owned()),
+        None => s.building_at(q.get("panel").map(str::to_owned), req.extensions().get::<Conn>().copied()).await,
+    };
+    let room = match (&s.rooms, building.filter(|b| !b.is_empty())) {
+        (Some(rooms), Some(building)) => match rooms(building).await {
+            Some(room) => Some(room),
+            None => return bad("unknown building"),
+        },
+        _ => None,
+    };
     let lang = if name == TRANSCRIPTION {
-        match s.settings.get() {
-            Ok(cfg) => cfg["source_language"].as_str().unwrap_or("ENGLISH").to_owned(),
-            Err(e) => return e.into_response(),
+        match (&room, s.settings.get()) {
+            (Some((_, source)), _) => source.clone(),
+            (None, Ok(cfg)) => cfg["source_language"].as_str().unwrap_or("ENGLISH").to_owned(),
+            (None, Err(e)) => return e.into_response(),
         }
     } else {
         let lang = q.get("lang").unwrap_or("").to_uppercase();
@@ -228,12 +265,13 @@ async fn stream(State(s): State<Arc<Streams>>, req: Request) -> Response {
         }
         lang
     };
-    captions(&s, &name, &lang, last_id(req.headers(), &q), q.flag("finals"))
+    let hub = room.map_or_else(|| Arc::clone(&s.hub), |(hub, _)| hub);
+    captions(&s, &hub, &name, &lang, last_id(req.headers(), &q), q.flag("finals"))
 }
 
 /// A caption feed: the resume frames first, then each frame as it is published, with a heartbeat on a quiet stream.
-fn captions(s: &Arc<Streams>, name: &str, lang: &str, last: Option<u64>, finals: bool) -> Response {
-    let mut sub = s.hub.subscribe(name, lang, last, finals);
+fn captions(s: &Arc<Streams>, hub: &Arc<Hub>, name: &str, lang: &str, last: Option<u64>, finals: bool) -> Response {
+    let mut sub = hub.subscribe(name, lang, last, finals);
     let (beat, shutdown) = (s.heartbeat, s.shutdown.clone());
     event_stream(move |tx| async move {
         loop {

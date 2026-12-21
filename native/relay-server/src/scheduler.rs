@@ -22,13 +22,11 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use relay_captions::engine::Captions;
-use relay_core::caps::{PlanCap, CUE_HEARD, PLAN};
+use relay_captions::engine::{Captions, Settings};
+use relay_core::caps::{PlanBuildingTimesCap, PlanCap, CUE_HEARD, PLAN, PLAN_BUILDING_TIMES};
 use relay_core::schedules::{self, PlanSource, Window};
 use relay_core::Host;
 use serde_json::{json, Value};
-
-use crate::captions::ConfigSettings;
 
 const TICK: Duration = Duration::from_secs(5);
 /// How long before a window a cue may start the stream.
@@ -60,7 +58,9 @@ struct State {
 }
 
 pub struct Scheduler {
-    settings: Arc<ConfigSettings>,
+    settings: Arc<dyn Settings>,
+    /// The building whose service times this follows (#1025); `""` while the church has one.
+    building: Mutex<String>,
     host: Option<Host>,
     clock: Clock,
     /// Whether this is a rehearsal (`RELAY_DEMO=1`).
@@ -74,18 +74,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Scheduler {
-    pub fn new(settings: Arc<ConfigSettings>, host: Option<Host>) -> Arc<Self> {
+    pub fn new(settings: Arc<dyn Settings>, host: Option<Host>) -> Arc<Self> {
         Self::with_clock(settings, host, Arc::new(wall), Arc::new(relay_captions::demo::demo_mode))
     }
 
     /// As [`Scheduler::new`], with a clock of its own and its own answer to "is this a rehearsal" (a test moves both).
-    pub fn with_clock(settings: Arc<ConfigSettings>, host: Option<Host>, clock: Clock, demo: Arc<dyn Fn() -> bool + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self { settings, host, clock, demo, captions: OnceLock::new(), state: Mutex::new(State { owned_tz: schedules::DEFAULT_TIMEZONE.to_owned(), ..State::default() }) })
+    pub fn with_clock(settings: Arc<dyn Settings>, host: Option<Host>, clock: Clock, demo: Arc<dyn Fn() -> bool + Send + Sync>) -> Arc<Self> {
+        Arc::new(Self { settings, building: Mutex::default(), host, clock, demo, captions: OnceLock::new(), state: Mutex::new(State { owned_tz: schedules::DEFAULT_TIMEZONE.to_owned(), ..State::default() }) })
     }
 
     /// The engine whose stream this starts and stops.
     pub fn attach(&self, captions: &Arc<Captions>) {
         let _ = self.captions.set(Arc::downgrade(captions));
+    }
+
+    /// Follow this building's service times.
+    pub fn set_building(&self, building: &str) {
+        building.clone_into(&mut lock(&self.building));
     }
 
     fn engine(&self) -> Option<Arc<Captions>> {
@@ -113,6 +118,10 @@ impl Scheduler {
         let me = Arc::clone(self);
         tokio::spawn(async move {
             loop {
+                // A removed building's engine is gone, and its scheduler with it (#1025).
+                if me.captions.get().is_some_and(|c| c.strong_count() == 0) {
+                    break;
+                }
                 me.tick((me.clock)()).await;
                 tokio::select! {
                     () = shutdown.wait() => break,
@@ -124,7 +133,7 @@ impl Scheduler {
 
     /// The named schedules the operator picked to start and stop the engine, the time zone and the plan's service times.
     pub fn setup(&self) -> (Vec<Value>, String) {
-        let cfg = self.settings.get_value();
+        let cfg = self.settings.get();
         let picked = cfg["engine_schedules"].as_array().map_or(&[][..], Vec::as_slice);
         let scheds = picked.iter().filter_map(|r| r.as_str().and_then(|r| schedules::find(&cfg["schedules"], r))).cloned().collect();
         (scheds, schedules::clean_zone(cfg["timezone"].as_str().unwrap_or("")).to_owned())
@@ -132,6 +141,12 @@ impl Scheduler {
 
     /// Run `f` with today's Planning Center service times while that module is on.
     pub fn with_plan<T>(&self, f: impl FnOnce(PlanSource<'_>) -> T) -> T {
+        let building = lock(&self.building).clone();
+        let own = self.host.as_ref().filter(|_| !building.is_empty()).and_then(|h| h.using::<PlanBuildingTimesCap>(PLAN_BUILDING_TIMES));
+        if let Some(plan) = own {
+            let times = move |from: i64, to: i64| (plan.0)(&building, from, to);
+            return f(Some(&times));
+        }
         match self.host.as_ref().and_then(|h| h.using::<PlanCap>(PLAN)) {
             Some(plan) => {
                 let times = move |from: i64, to: i64| (plan.times)(from, to);
@@ -241,7 +256,7 @@ impl Scheduler {
     // ---- cues -----------------------------------------------------------------------------------------------------------------
     /// A module heard cue `id`. Starts the stream if it is the one picked and a picked window is open or about to open.
     pub async fn heard(&self, id: &str, now: i64) {
-        if id.is_empty() || self.settings.get_value()["engine_cue"].as_str() != Some(id) || self.running() {
+        if id.is_empty() || self.settings.get()["engine_cue"].as_str() != Some(id) || self.running() {
             return;
         }
         let (scheds, tz) = self.setup();

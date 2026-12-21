@@ -85,9 +85,11 @@ fn render(v: &Viewer, template: &str, mut ctx: Map<String, Value>, extra: Value)
     resp
 }
 
-/// The first language being translated now, for a screen nobody picks a language on.
-fn first_live(v: &Viewer) -> String {
-    v.api.captions.live_targets().first().and_then(|t| t["target"].as_str()).unwrap_or("").to_owned()
+/// The first language being translated now in `building` (`""`: the first), for a screen nobody picks a language on.
+fn first_live(v: &Viewer, building: &str) -> String {
+    let other = v.api.campus.others().into_iter().find(|s| s.building == building);
+    let captions = other.as_ref().map_or(&v.api.captions, |s| &s.captions);
+    captions.live_targets().first().and_then(|t| t["target"].as_str()).unwrap_or("").to_owned()
 }
 
 fn iso_of(target: &str) -> &'static str {
@@ -100,7 +102,10 @@ fn offers(v: &Viewer, stream: &str) -> bool {
 
 async fn index(State(v): State<Ctx>, conn: Ext, RawQuery(raw): RawQuery) -> Response {
     let q = query_of(raw.as_deref());
-    render(&v, "index.html", viewer_ctx(&v, &q), json!({"show_admin": on_admin_port(&conn)}))
+    // The links keep the building the visitor's link or QR code named (#1025).
+    let building = get_str(&q, "building");
+    let keep = if building.is_empty() { String::new() } else { format!("?{}", serde_urlencoded::to_string([("building", building)]).unwrap_or_default()) };
+    render(&v, "index.html", viewer_ctx(&v, &q), json!({"show_admin": on_admin_port(&conn), "building_query": keep}))
 }
 
 fn feed_page(v: &Viewer, raw: Option<&str>, mode: &str) -> Response {
@@ -144,7 +149,7 @@ async fn screen(State(v): State<Ctx>, RawQuery(raw): RawQuery) -> Response {
     let stream = FEEDS.into_iter().find(|f| get_str(&q, "stream") == *f).unwrap_or("translation");
     let mut lang = get_str(&q, "lang").to_uppercase();
     if !languages::is_target(&lang) {
-        lang = first_live(&v);
+        lang = first_live(&v, get_str(&q, "building"));
     }
     let number = |key: &str| q.get(key).and_then(|s| s.trim().parse::<i64>().ok());
     let lines = number("lines").unwrap_or(3).max(1);
@@ -214,7 +219,7 @@ fn overlay_page(v: &Viewer, q: &BTreeMap<String, String>, s: &Map<String, Value>
     let text = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     let (mut lang, lang2, stream) = (text("lang"), text("lang2"), text("stream"));
     if lang.is_empty() {
-        lang = first_live(v);
+        lang = first_live(v, s.get("building").and_then(Value::as_str).unwrap_or(""));
     }
     let feeds = match stream.as_str() {
         "transcription" => vec![overlay_feed(v, "transcription", "")],

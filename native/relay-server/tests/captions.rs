@@ -132,6 +132,8 @@ struct Site {
     captions: Arc<Captions>,
     scheduler: Arc<relay_server::scheduler::Scheduler>,
     settings: Arc<ConfigSettings>,
+    /// The lane a second building's microphone was opened on.
+    other_lane: Arc<Mutex<String>>,
 }
 
 impl Drop for Site {
@@ -159,6 +161,11 @@ async fn site(tag: &str, config: Value, events: Vec<Vec<Value>>) -> Site {
 
 /// `sound`: the room's meters are the audio bus's (on a fake sound card), as a running server has them.
 async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: bool) -> Site {
+    site_in(tag, config, events, sound, false).await
+}
+
+/// `campus`: the server's own buildings list is followed, so a building after the first has an engine of its own.
+async fn site_in(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: bool, campus: bool) -> Site {
     let dir = std::env::temp_dir().join(format!("relay-captions-routes-{tag}-{}-{}", std::process::id(), relay_auth::now().replace(':', "")));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
@@ -210,10 +217,31 @@ async fn site_with(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: boo
         m.register_source("osm", "Open Sound Meter").await;
         m.publish("osm", &json!({"a_fast": 70.5, "leq_a": 68}));
     }
-    let api = assemble(Assemble { offline: Arc::new(Offline::new(relay_core::Net::unrouted(), std::env::temp_dir().join("relay-no-offline"), Arc::new(relay_captions::net::WebSockets::new(relay_core::Net::unrouted())))), acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host: None, fetch: std::sync::Arc::clone(&gateway) as _ });
+    let other_lane = Arc::new(Mutex::new(String::new()));
+    let (host, buildings) = if campus {
+        let host = relay_core::Host::new(shutdown.clone());
+        host.provide("core", relay_core::screens::BUILDINGS, Arc::new(relay_core::screens::BuildingsCap(Arc::new(relay_show::org::Org::new(auth.pool().clone())))));
+        let lane = Arc::clone(&other_lane);
+        let make: relay_server::campus::Maker = Arc::new(move |settings, outside| {
+            Captions::new(Parts {
+                hub: Hub::with(relay_captions::redact::factory(), Box::new(clock::wall)),
+                settings,
+                capture: Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), starts: Arc::default(), lane: Arc::clone(&lane) }),
+                chat: Arc::new(Model),
+                connect: Arc::new(Socket { events: Mutex::new(vec![say("In the second room")].into()) }),
+                outside,
+                backends: Backends::builtin(),
+                recorder: Recorder::new(clock::wall, clock::relay_zone),
+            })
+        });
+        (Some(host), Some(make))
+    } else {
+        (None, None)
+    };
+    let api = assemble(Assemble { offline: Arc::new(Offline::new(relay_core::Net::unrouted(), std::env::temp_dir().join("relay-no-offline"), Arc::new(relay_captions::net::WebSockets::new(relay_core::Net::unrouted())))), acc, captions: Arc::clone(&captions), hub, config: cfg, settings: Arc::clone(&settings), show: None, sound, shutdown: shutdown.clone(), registry: None, host, fetch: std::sync::Arc::clone(&gateway) as _, buildings });
     let scheduler = Arc::clone(&api.scheduler);
     outside.set_scheduler(Arc::clone(&scheduler));
-    Site { api: Arc::clone(&api), dir, starts, lane, asked, gateway, auth, router: relay_server::viewer::routes(relay_server::viewer::Viewer { api: Arc::clone(&api), alerts: None, admin_port: Arc::new(std::sync::atomic::AtomicU16::new(8443)) }).merge(routes(api)), shutdown, captions, scheduler, settings }
+    Site { api: Arc::clone(&api), dir, starts, lane, asked, gateway, auth, router: relay_server::viewer::routes(relay_server::viewer::Viewer { api: Arc::clone(&api), alerts: None, admin_port: Arc::new(std::sync::atomic::AtomicU16::new(8443)) }).merge(routes(api)), shutdown, captions, scheduler, settings, other_lane }
 }
 
 impl Site {
@@ -763,7 +791,7 @@ async fn a_scheduled_start_is_skipped_in_rehearsal_and_retried_when_the_engine_r
     s.captions.stop().await;
 
     // Rehearsal: a scheduled start opens nothing.
-    let rehearsal = relay_server::scheduler::Scheduler::with_clock(Arc::clone(&s.settings), None, Arc::new(now), Arc::new(|| true));
+    let rehearsal = relay_server::scheduler::Scheduler::with_clock(Arc::clone(&s.settings) as _, None, Arc::new(now), Arc::new(|| true));
     rehearsal.attach(&s.captions);
     s.scheduler.manual_stop();
     rehearsal.tick(t + 10).await;
@@ -1352,4 +1380,58 @@ async fn the_church_and_its_buildings_are_named_moved_between_and_audited() {
     for action in ["org.rename", "buildings.create", "buildings.rename", "buildings.assign", "buildings.delete", "buildings.move_place"] {
         assert!(audit.iter().any(|a| a == action), "{action} was not audited: {audit:?}");
     }
+}
+
+// ---------------------------------------------------------------- captions in two buildings at once (#1025)
+
+#[tokio::test]
+async fn two_buildings_caption_at_once_and_one_stops_without_the_other() {
+    let mut cfg = config(true);
+    cfg["targets"]["FRENCH"] = json!({"enabled": false});
+    let s = site_in("twobuildings", cfg, vec![say("In the first room")], false, true).await;
+    let op = s.cookie("pat", "admin").await;
+    let org = relay_show::org::Org::new(s.auth.pool().clone());
+    let youth = org.building_add("Youth Hall").await.unwrap()["ref"].as_str().unwrap().to_owned();
+    s.settings.save_checked(&json!({"building_captions": {youth.as_str(): {"audio_lane": "2", "targets": {"FRENCH": {"enabled": true}}}}})).unwrap();
+
+    assert_eq!(s.admin(Method::POST, "/api/admin/start", &op, None).await.status, StatusCode::OK);
+    assert_eq!(s.admin(Method::POST, &format!("/api/admin/start?building={youth}"), &op, None).await.status, StatusCode::OK);
+    let both = s.api.campus.all();
+    assert_eq!(both.len(), 2);
+    until("both run at once", || both.iter().all(|b| b.captions.stream_status()["running"] == true)).await;
+    assert_eq!((s.lane.lock().unwrap().clone(), s.other_lane.lock().unwrap().clone()), ("1".to_owned(), "2".to_owned()), "each hears its own lane");
+
+    // Each building offers its own languages, and a building that is not one is refused.
+    let first = s.viewer("/api/targets").await.json().to_string();
+    let second = s.viewer(&format!("/api/targets?building={youth}")).await.json().to_string();
+    assert!(first.contains("SPANISH") && !first.contains("FRENCH"), "{first}");
+    assert!(second.contains("FRENCH") && !second.contains("SPANISH"), "{second}");
+    assert_eq!(s.admin(Method::POST, "/api/admin/start?building=Gym", &op, None).await.status, StatusCode::NOT_FOUND);
+
+    assert_eq!(s.admin(Method::POST, &format!("/api/admin/stop?building={youth}"), &op, None).await.status, StatusCode::OK);
+    assert_eq!(both[0].captions.stream_status()["running"], true, "the first building carries on");
+    assert_eq!(both[1].captions.stream_status()["running"], false);
+
+    assert_eq!(s.admin(Method::POST, &format!("/api/admin/start?building={youth}"), &op, None).await.status, StatusCode::OK);
+    assert_eq!(s.admin(Method::POST, "/api/admin/stop", &op, None).await.status, StatusCode::OK);
+    assert_eq!(both[0].captions.stream_status()["running"], false);
+    assert_eq!(both[1].captions.stream_status()["running"], true, "stopping the first leaves the other running");
+    both[1].captions.stop().await;
+
+    // What another building captions is changed here; the first building's is not, and a role without the permission is refused.
+    let uri = format!("/api/admin/captions/buildings/{youth}");
+    let changed = s.admin(Method::PUT, &uri, &op, Some(json!({"audio_lane": 3, "schedules": ["schedule:relay:none"]}))).await;
+    assert_eq!(changed.status, StatusCode::OK);
+    let second = changed.json()["buildings"][1].clone();
+    assert_eq!((second["audio_lane"].clone(), second["schedules"].clone(), second["name"].clone()), (json!("3"), json!([]), json!("Youth Hall")));
+    assert_eq!(s.settings.get_value()["audio_lane"], 1, "the first building keeps its lane");
+    assert_eq!(s.admin(Method::PUT, &uri, &op, Some(json!({"audio_lane": "40"}))).await.status, StatusCode::BAD_REQUEST);
+    let viewer = s.cookie("view1", "viewer").await;
+    assert_eq!(s.admin(Method::PUT, &uri, &viewer, Some(json!({"audio_lane": "4"}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(org.ref_of_key("place:relay:999999").await.unwrap(), None);
+
+    let base = s.settings.recordings_path_for(&s.settings.get_value());
+    let own = base.join("buildings").join(youth.rsplit(':').next().unwrap());
+    let runs = |folder: &Path| std::fs::read_dir(folder).map_or(0, |d| d.filter_map(Result::ok).filter(|e| e.file_name() != "buildings").count());
+    assert!(runs(&base) >= 1 && runs(&own) >= 1, "each building records into its own folder");
 }

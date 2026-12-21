@@ -94,6 +94,14 @@ document.querySelectorAll('.page:has(.ovb)').forEach(function setup(page) {
     });
   }
 
+  /* Which building's captions it shows; drawn only while the church has several. '' is the first building. */
+  async function buildingOptions() {
+    const frame = await relayUI.buildings().catch(function () { return null; });
+    if (!frame || !frame.several) return;
+    frame.buildings.forEach(function (b, i) { $('ovBuilding').appendChild(new Option(b.name, i ? b.ref : '')); });
+    $('ovBuildingF').hidden = false;
+  }
+
   const viewerLabels = { lower: 'Bottom', top: 'Top', slate: 'Large text', dual: 'Two languages' };
   function renderPresets() {
     const box = $('ovPresets');
@@ -116,7 +124,7 @@ document.querySelectorAll('.page:has(.ovb)').forEach(function setup(page) {
       const sub = { lower: 'Bottom, two lines', top: 'Top, one wide line', slate: 'Full screen, large type', dual: 'Two languages, labelled' }[k];
       if (sub) b.appendChild(h('small', '', sub));
       b.addEventListener('click', function () {
-        const keep = { lang: S.lang, lang2: S.lang2, w: S.w, h: S.h };
+        const keep = { building: S.building, lang: S.lang, lang2: S.lang2, w: S.w, h: S.h };
         S = Object.assign(base(k), keep, { preset: k });
         if (k === 'slate') setBackdrop('black'); else setBackdrop('program');
         sync();
@@ -375,6 +383,7 @@ document.querySelectorAll('.page:has(.ovb)').forEach(function setup(page) {
     if (info.live.length) S.lang = info.live[0];
     langOptions($('ovLang'), false);
     langOptions($('ovLang2'), true);
+    await buildingOptions();
     renderPresets();
     wire();
     renderList();

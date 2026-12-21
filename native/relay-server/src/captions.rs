@@ -35,6 +35,7 @@ use relay_core::Net;
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Shared};
+use crate::campus::{Campus, Maker, Site};
 use crate::scheduler::Scheduler;
 use crate::serve::Conn;
 use crate::show;
@@ -172,6 +173,9 @@ fn lane_number(selector: &str) -> Option<usize> {
 impl Capture for TapCapture {
     fn start(&self, lane: &str, gate_silence: bool) -> Result<(), String> {
         self.stop();
+        if lane == crate::campus::NO_LANE {
+            return Err("Choose the audio lane for this building, then press Start.".to_owned());
+        }
         let n = lane_number(lane).unwrap_or(1);
         let Some(tap) = self.bus.open_tap_at(n, TARGET_RATE) else {
             return Err("The audio bus is not running, so there is no input to caption. Set up the audio bus first.".to_owned());
@@ -256,16 +260,24 @@ pub struct ServerOutside {
     registry: Option<Arc<relay_core::Registry>>,
     /// Their health, kept for `HEALTH_FOR` because the status it rides on is built on every change.
     health: Mutex<Option<(Instant, Map<String, Value>)>>,
+    /// Another building's captions (#1025): the modules that follow Start and Stop follow the first building's only.
+    quiet: bool,
 }
 
 const HEALTH_FOR: Duration = Duration::from_secs(5);
 
 impl ServerOutside {
     pub fn new(host: Option<relay_core::Host>, registry: Option<Arc<relay_core::Registry>>) -> Arc<Self> {
-        Arc::new(Self { scheduler: OnceLock::new(), host, registry, health: Mutex::default() })
+        Arc::new(Self { scheduler: OnceLock::new(), host, registry, health: Mutex::default(), quiet: false })
     }
 
-    /// Show this scheduler's status as the schedule.
+    /// For another building's captions: it says nothing to the modules.
+    pub fn for_building(host: Option<relay_core::Host>, registry: Option<Arc<relay_core::Registry>>, scheduler: Arc<Scheduler>) -> Arc<Self> {
+        let made = Self { scheduler: OnceLock::new(), host, registry, health: Mutex::default(), quiet: true };
+        made.set_scheduler(scheduler);
+        Arc::new(made)
+    }
+
     pub fn set_scheduler(&self, scheduler: Arc<Scheduler>) {
         let _ = self.scheduler.set(scheduler);
     }
@@ -381,7 +393,7 @@ impl Outside for ServerOutside {
     }
     fn announce(&self, event: &str) {
         // The modules that follow Start and Stop.
-        if let Some(host) = &self.host {
+        if let Some(host) = self.host.as_ref().filter(|_| !self.quiet) {
             host.announce(event, "");
         }
     }
@@ -446,6 +458,20 @@ pub struct CaptionsApi {
     pub fetch: Arc<dyn Get>,
     /// Transcription on this computer, and the connection every session is opened through.
     pub offline: Arc<Offline>,
+    /// Every building's captions (#1025); the fields above are the first building's.
+    pub campus: Arc<Campus>,
+}
+
+impl CaptionsApi {
+    /// The captions of the building `which` names (`""`: the first), or the answer to send instead.
+    pub(crate) async fn site(&self, which: &str) -> Result<Arc<Site>, Response> {
+        self.campus.find(which).await.ok_or_else(|| detail(404, "unknown building"))
+    }
+}
+
+/// The `building` a request's query names; `""` when it names none.
+pub(crate) fn building_of(query: Option<&str>) -> String {
+    crate::streams::Query::parse(query).get("building").unwrap_or("").to_owned()
 }
 
 pub type Api = Arc<CaptionsApi>;
@@ -471,17 +497,34 @@ pub fn start(s: Start) -> Api {
     let offline = Arc::new(Offline::new(s.net.clone(), s.state_dir.join("stt"), Arc::new(WebSockets::new(s.net.clone()))));
     let settings = Arc::new(ConfigSettings::new(Arc::clone(&s.config), s.state_dir));
     let fetch: Arc<dyn Get> = Arc::new(Https::new(s.net.clone()));
+    let bus = s.bus;
     let outside = ServerOutside::new(s.host.clone(), s.registry.clone());
     let captions = Captions::new(Parts {
         hub: Arc::clone(&s.hub),
         settings: std::sync::Arc::clone(&settings) as _,
-        capture: TapCapture::new(s.bus),
+        capture: TapCapture::new(Arc::clone(&bus)),
         chat: Arc::new(Https::new(s.net.clone())),
         connect: Arc::clone(&offline) as _,
         outside: std::sync::Arc::clone(&outside) as _,
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
+    // Another building's engine: its own capture, hub and recorder, with the same key stores, models and offline program.
+    let make: Maker = {
+        let (bus, net, offline) = (Arc::clone(&bus), s.net.clone(), Arc::clone(&offline));
+        Arc::new(move |settings, outside| {
+            Captions::new(Parts {
+                hub: Hub::with(relay_captions::redact::factory(), Box::new(clock::wall)),
+                settings,
+                capture: TapCapture::new(Arc::clone(&bus)),
+                chat: Arc::new(Https::new(net.clone())),
+                connect: Arc::clone(&offline) as _,
+                outside,
+                backends: Backends::builtin(),
+                recorder: Recorder::new(clock::wall, clock::relay_zone),
+            })
+        })
+    };
     // Where the recordings are, known before the first start: the list would otherwise be empty after every restart.
     let cfg = settings.get();
     captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).configure(&settings.recordings_path_for(&cfg), cfg.pointer("/recording/keep_runs").and_then(Value::as_i64).unwrap_or(20));
@@ -496,7 +539,7 @@ pub fn start(s: Start) -> Api {
     }
     let host = s.host.clone();
     let hub = Arc::clone(&s.hub);
-    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host, fetch, offline });
+    let api = assemble(Assemble { acc: s.acc, captions, hub: s.hub, config: s.config, settings, show: s.show, sound: s.sound, shutdown: s.shutdown, registry: s.registry, host: s.host, fetch, offline, buildings: Some(make) });
     outside.set_scheduler(Arc::clone(&api.scheduler));
     // What a module that watches the stream (OBS) reports to and reads from: the stream status and the lines the hub commits.
     if let Some(host) = host {
@@ -527,6 +570,8 @@ pub struct Assemble {
     /// Where the model list is read from.
     pub fetch: Arc<dyn Get>,
     pub offline: Arc<Offline>,
+    /// Makes the engine of a building after the first; `None` captions the first building only.
+    pub buildings: Option<Maker>,
 }
 
 pub fn assemble(a: Assemble) -> Api {
@@ -536,7 +581,28 @@ pub fn assemble(a: Assemble) -> Api {
     let view: Arc<dyn Show> = Arc::new(CaptionsShow { captions: Arc::clone(&captions), show: a.show.clone(), sound: a.sound.clone() });
     let acc = Arc::clone(&a.acc);
     let (modules_host, panels) = (a.host.clone(), a.show.as_ref().map(|s| Arc::clone(&s.panels)));
+    let host = a.host.clone();
+    let scheduler = Scheduler::new(Arc::clone(&a.settings) as _, a.host.clone());
+    scheduler.attach(&captions);
+    let (pages_host, pages_registry) = (a.host.clone(), a.registry.clone());
+    let campus = Campus::new(
+        Arc::clone(&a.settings),
+        a.host.clone(),
+        (Arc::clone(&captions), Arc::clone(&scheduler)),
+        a.buildings,
+        Box::new(move |scheduler| ServerOutside::for_building(pages_host.clone(), pages_registry.clone(), scheduler) as _),
+        a.shutdown.clone(),
+    );
+    let rooms = Arc::clone(&campus);
     let streams = Streams::new(a.hub, view, a.config, a.shutdown.clone())
+        .rooms(move |building| {
+            let rooms = Arc::clone(&rooms);
+            async move {
+                let site = rooms.find(&building).await?;
+                let source = site.settings.get()["source_language"].as_str().unwrap_or("ENGLISH").to_owned();
+                Some((Arc::clone(site.captions.hub()), source))
+            }
+        })
         .guarded(move |headers, conn| {
             let acc = Arc::clone(&acc);
             async move { acc.caller(&headers, conn, Some("session.view")).await.map(|_| ()) }
@@ -567,12 +633,10 @@ pub fn assemble(a: Assemble) -> Api {
     if relay_captions::demo::demo_mode() {
         rehearse(&captions, &a.settings, a.shutdown.clone());
     }
-    let host = a.host.clone();
-    let scheduler = Scheduler::new(Arc::clone(&a.settings), a.host);
-    scheduler.attach(&captions);
     scheduler.run(a.shutdown.clone());
-    watch_blocklist(&captions, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), fetch: a.fetch, offline: a.offline })
+    campus.run();
+    watch_blocklist(&campus, &a.settings, a.shutdown);
+    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), fetch: a.fetch, offline: a.offline, campus })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.
@@ -594,8 +658,8 @@ fn rehearse(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shutdown: 
 
 /// The blocklist file, reloaded when it changes on disk (`app/main.py`'s `_watch_blocklist`): an operator may edit it by hand. Saving it
 /// in the settings panel is `POST /api/admin/config`, which applies it at once.
-fn watch_blocklist(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shutdown: relay_core::Shutdown) {
-    let (captions, settings) = (Arc::clone(captions), Arc::clone(settings));
+fn watch_blocklist(campus: &Arc<Campus>, settings: &Arc<ConfigSettings>, shutdown: relay_core::Shutdown) {
+    let (campus, settings) = (Arc::clone(campus), Arc::clone(settings));
     tokio::spawn(async move {
         let mut mtime = relay_captions::redact::file_mtime(&settings.blocklist_path());
         loop {
@@ -606,11 +670,13 @@ fn watch_blocklist(captions: &Arc<Captions>, settings: &Arc<ConfigSettings>, shu
             let now = relay_captions::redact::file_mtime(&settings.blocklist_path());
             if now != mtime {
                 mtime = now;
-                captions.hub().set_blocklist(&relay_captions::redact::read_blocklist_file(&settings.blocklist_path()));
-                captions.push_status();
+                for site in campus.all() {
+                    site.captions.hub().set_blocklist(&relay_captions::redact::read_blocklist_file(&settings.blocklist_path()));
+                    site.captions.push_status();
+                }
             }
         }
-        captions.shutdown().await;
+        campus.first().captions.shutdown().await;
     });
 }
 
@@ -623,6 +689,8 @@ pub fn routes(api: Api) -> Router {
         .route("/api/admin/start", post(admin_start))
         .route("/api/admin/stop", post(admin_stop))
         .route("/api/admin/target/{target}", post(admin_target))
+        .route("/api/admin/captions/buildings", get(crate::campus_routes::list))
+        .route("/api/admin/captions/buildings/{building}", axum::routing::put(crate::campus_routes::update))
         .route("/api/admin/config", post(crate::settings_routes::admin_config))
         .route("/api/admin/ai", get(crate::settings_routes::admin_ai))
         .route("/api/admin/ai/models", get(crate::settings_routes::admin_ai_models))
@@ -643,16 +711,36 @@ pub(crate) async fn guard(api: &Api, conn: Ext, headers: &HeaderMap, perm: &'sta
     api.acc.caller(headers, conn.map(|c| c.0), Some(perm)).await
 }
 
-/// First paint and resync for the viewer picker; the live set is pushed over the caption feed.
-async fn api_targets(State(api): State<Api>) -> Response {
-    Json(api.captions.api_targets()).into_response()
+/// First paint and resync for the viewer picker; the live set is pushed over the caption feed. A panel is answered for the building
+/// it is in; anyone else names one, or gets the first.
+async fn api_targets(State(api): State<Api>, conn: Ext, req: Request) -> Response {
+    let mut building = building_of(req.uri().query());
+    if building.is_empty() {
+        building = api.streams.building_at(None, conn.map(|c| c.0)).await.unwrap_or_default();
+    }
+    match api.site(&building).await {
+        Ok(site) => Json(site.captions.api_targets()).into_response(),
+        Err(r) => r,
+    }
 }
 
 async fn admin_status(State(api): State<Api>, conn: Ext, req: Request) -> Response {
     if let Err(r) = guard(&api, conn, req.headers(), "session.view").await {
         return r;
     }
-    Json(api.captions.status()).into_response()
+    match api.site(&building_of(req.uri().query())).await {
+        Ok(site) => Json(site.captions.status()).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// What the audit entry adds for another building.
+fn in_building(site: &Site) -> String {
+    if site.first {
+        String::new()
+    } else {
+        format!(" in {}", site.name)
+    }
 }
 
 async fn admin_start(State(api): State<Api>, conn: Ext, req: Request) -> Response {
@@ -660,15 +748,19 @@ async fn admin_start(State(api): State<Api>, conn: Ext, req: Request) -> Respons
         Ok(w) => w,
         Err(r) => return r,
     };
-    api.scheduler.manual_start();
-    match api.captions.start().await {
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    site.scheduler.manual_start();
+    match site.captions.start().await {
         Ok(status) => {
-            api.acc.record(&who, "session.start", "Started captions", "", None).await;
+            api.acc.record(&who, "session.start", &format!("Started captions{}", in_building(&site)), "", None).await;
             Json(status).into_response()
         }
         Err(refused) => {
             // The refusal last: the status carries its own `error` (the sticky last error), which must not mask why this press failed.
-            let mut body = api.captions.status();
+            let mut body = site.captions.status();
             body["error"] = json!(relay_captions::engine::start_message(refused.key).map_or(refused.message, str::to_owned));
             (StatusCode::BAD_REQUEST, Json(body)).into_response()
         }
@@ -680,16 +772,24 @@ async fn admin_stop(State(api): State<Api>, conn: Ext, req: Request) -> Response
         Ok(w) => w,
         Err(r) => return r,
     };
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     // Before the stop, so the status it pushes already shows the window held.
-    api.scheduler.manual_stop();
-    let status = api.captions.stop().await;
-    api.acc.record(&who, "session.stop", "Stopped captions", "", None).await;
+    site.scheduler.manual_stop();
+    let status = site.captions.stop().await;
+    api.acc.record(&who, "session.stop", &format!("Stopped captions{}", in_building(&site)), "", None).await;
     Json(status).into_response()
 }
 
 async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: Ext, req: Request) -> Response {
     let who = match guard(&api, conn, req.headers(), "targets.manage").await {
         Ok(w) => w,
+        Err(r) => return r,
+    };
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
         Err(r) => return r,
     };
     let raw = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
@@ -702,9 +802,9 @@ async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: 
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
     };
-    match api.captions.set_target(&target.to_uppercase(), enabled).await {
+    match site.captions.set_target(&target.to_uppercase(), enabled).await {
         Ok(status) => {
-            api.acc.record(&who, "session.target", "Changed a target language", "", None).await;
+            api.acc.record(&who, "session.target", &format!("Changed a target language{}", in_building(&site)), "", None).await;
             Json(status).into_response()
         }
         Err(_) => detail(404, "unknown target"),
@@ -714,15 +814,15 @@ async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: 
 // ---------------------------------------------------------------- recordings
 
 /// Ask about the recordings on a blocking thread, holding no lock on the recorder: captions are written through it.
-async fn recordings<T: Default + Send + 'static>(api: &Api, ask: impl FnOnce(&Library) -> T + Send + 'static) -> T {
-    let library = api.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).library();
+async fn recordings<T: Default + Send + 'static>(site: &Site, ask: impl FnOnce(&Library) -> T + Send + 'static) -> T {
+    let library = site.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).library();
     tokio::task::spawn_blocking(move || ask(&library)).await.unwrap_or_default()
 }
 
 /// A run's folder and its metadata.
-async fn run_or_404(api: &Api, run_id: &str) -> Result<(PathBuf, Value), Response> {
+async fn run_or_404(site: &Site, run_id: &str) -> Result<(PathBuf, Value), Response> {
     let id = run_id.to_owned();
-    let found = recordings(api, move |library| library.run_dir(&id).map(|dir| (dir, library.list_run(&id).unwrap_or_else(|| json!({"run_id": id}))))).await;
+    let found = recordings(site, move |library| library.run_dir(&id).map(|dir| (dir, library.list_run(&id).unwrap_or_else(|| json!({"run_id": id}))))).await;
     found.ok_or_else(|| detail(404, "unknown run"))
 }
 
@@ -746,12 +846,16 @@ async fn admin_recordings(State(api): State<Api>, conn: Ext, req: Request) -> Re
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let cfg = api.settings.get();
-    let runs = recordings(&api, Library::list_runs).await;
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let cfg = site.settings.get();
+    let runs = recordings(&site, Library::list_runs).await;
     Json(json!({
         "enabled": cfg.pointer("/recording/enabled").cloned().unwrap_or(json!(false)),
         "keep_runs": cfg.pointer("/recording/keep_runs").cloned().unwrap_or(json!(20)),
-        "dir": api.settings.recordings_path().display().to_string(),
+        "dir": site.settings.recordings_path().display().to_string(),
         "runs": runs,
     }))
     .into_response()
@@ -763,11 +867,15 @@ async fn admin_recording(State(api): State<Api>, Path(run_id): Path<String>, con
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let (dir, meta) = match run_or_404(&api, &run_id).await {
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let (dir, meta) = match run_or_404(&site, &run_id).await {
         Ok(found) => found,
         Err(r) => return r,
     };
-    let built = tokio::task::spawn_blocking({
+    let built =tokio::task::spawn_blocking({
         let meta = meta.clone();
         move || build_exports(&meta, &rows_of(&dir), clock::relay_zone)
     })
@@ -781,11 +889,15 @@ async fn admin_recording_zip(State(api): State<Api>, Path(run_id): Path<String>,
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let (dir, meta) = match run_or_404(&api, &run_id).await {
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let (dir, meta) = match run_or_404(&site, &run_id).await {
         Ok(found) => found,
         Err(r) => return r,
     };
-    let body = tokio::task::spawn_blocking(move || {
+    let body =tokio::task::spawn_blocking(move || {
         let raw = std::fs::read_to_string(dir.join("lines.jsonl")).unwrap_or_default();
         zip_bytes(&meta, &rows_of(&dir), &raw, clock::relay_zone, clock::wall())
     })
@@ -799,11 +911,15 @@ async fn admin_recording_file(State(api): State<Api>, Path((run_id, name)): Path
     if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
         return r;
     }
-    let (dir, meta) = match run_or_404(&api, &run_id).await {
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let (dir, meta) = match run_or_404(&site, &run_id).await {
         Ok(found) => found,
         Err(r) => return r,
     };
-    let mut files = tokio::task::spawn_blocking(move || build_exports(&meta, &rows_of(&dir), clock::relay_zone)).await.unwrap_or_default();
+    let mut files =tokio::task::spawn_blocking(move || build_exports(&meta, &rows_of(&dir), clock::relay_zone)).await.unwrap_or_default();
     let Some(text) = files.remove(&name) else { return detail(404, "unknown file") };
     let media = if name.ends_with(".jsonl") { "application/x-ndjson" } else { "text/plain" };
     download(text.into_bytes(), &format!("{run_id}-{name}"), &format!("{media}; charset=utf-8"))
@@ -814,11 +930,15 @@ async fn admin_recording_delete(State(api): State<Api>, Path(run_id): Path<Strin
         Ok(w) => w,
         Err(r) => return r,
     };
-    if let Err(r) = run_or_404(&api, &run_id).await {
+    let site = match api.site(&building_of(req.uri().query())).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Err(r) = run_or_404(&site, &run_id).await {
         return r;
     }
     let id = run_id.clone();
-    let (deleted, runs) = recordings(&api, move |library| (library.delete_run(&id), library.list_runs())).await;
+    let (deleted, runs) = recordings(&site, move |library| (library.delete_run(&id), library.list_runs())).await;
     if !deleted {
         return detail(409, "that run is still being recorded");
     }

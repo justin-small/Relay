@@ -9,9 +9,9 @@
   <h1>Live Captions</h1>
   <p class="sub">Pick a view. Nothing to install &mdash; the page updates itself.</p>
   <div class="choices">
-    <a class="choice" href="/translation"><strong>Translation</strong><span>Read along in your language</span></a>
-    <a class="choice" href="/transcription"><strong>Transcription</strong><span>Live {{ source_label }} of what is being said</span></a>
-    <a class="choice" href="/both"><strong>Both</strong><span>{{ source_label }} and translation, side by side</span></a>
+    <a class="choice" href="/translation{{ building_query }}"><strong>Translation</strong><span>Read along in your language</span></a>
+    <a class="choice" href="/transcription{{ building_query }}"><strong>Transcription</strong><span>Live {{ source_label }} of what is being said</span></a>
+    <a class="choice" href="/both{{ building_query }}"><strong>Both</strong><span>{{ source_label }} and translation, side by side</span></a>
     {% if show_admin %}
     <a class="choice" href="/admin"><strong>Operator panel</strong><span>Token required</span></a>
     {% endif %}
