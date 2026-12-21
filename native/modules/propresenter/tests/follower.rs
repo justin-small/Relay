@@ -374,3 +374,46 @@ async fn the_admin_routes_save_test_and_send_the_stage_message() {
     r.module.stop().await;
     let _ = Duration::from_secs(0);
 }
+
+// -------------------------------------------------------------------------------------------------------------------- buildings
+const NORTH: &str = "building:relay:00000000000000aa";
+const SOUTH: &str = "building:relay:00000000000000bb";
+
+/// The first frame of the lyrics stream a screen in `building` gets.
+async fn lyrics_frame(r: &fake::Rig, building: &str) -> String {
+    let query = std::collections::BTreeMap::from([("building".to_owned(), building.to_owned()), ("for".to_owned(), "screen".to_owned())]);
+    let res = r.module.stream("lyrics", &query, &axum::http::HeaderMap::new()).expect("lyrics stream");
+    let mut body = res.into_body();
+    let frame = http_body_util::BodyExt::frame(&mut body).await.expect("a frame").expect("body");
+    String::from_utf8_lossy(frame.data_ref().expect("data")).into_owned()
+}
+
+#[tokio::test]
+async fn each_building_hears_its_own_computer() {
+    let r = rig().await;
+    r.fake.lock().default_song();
+    let south = Fake::start().await;
+    south.lock().song("South Song", "Songs", vec![("Verse 1", vec!["south line"])]);
+    r.configure(json!({"primary": "n", "computers": [
+        {"id": "n", "name": "North", "host": "127.0.0.1", "port": r.fake.port, "building": NORTH},
+        {"id": "s", "name": "South", "host": "127.0.0.1", "port": south.port, "building": SOUTH},
+    ]}));
+    r.start().await;
+
+    let mut seen = String::new();
+    for _ in 0..100 {
+        seen = lyrics_frame(&r, SOUTH).await;
+        if seen.contains("south line") {
+            break;
+        }
+        until(0.05, || false).await;
+    }
+    assert!(seen.contains("south line"), "the south building hears its own computer: {seen}");
+    let church = Arc::clone(&r.ctx().follower);
+    assert!(until(6.0, || church.lyrics()["text"] == "line one\nline two").await, "the primary is followed");
+    for building in [NORTH, "", "building:relay:00000000000000cc"] {
+        let frame = lyrics_frame(&r, building).await;
+        assert!(frame.contains("line one") && !frame.contains("south line"), "{building:?} hears the primary: {frame}");
+    }
+    r.module.stop().await;
+}

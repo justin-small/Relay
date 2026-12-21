@@ -44,6 +44,8 @@ pub trait BuildingDirectory: Send + Sync + 'static {
     fn get<'a>(&'a self, building: &'a str) -> BoxFuture<'a, ScreenResult<Option<Value>>>;
     /// Whether the church has more than one building. With one, no page shows buildings.
     fn several(&self) -> BoxFuture<'_, ScreenResult<bool>>;
+    /// The building ref of the screen known by `key` (`panel:<id>`); `None` when it has no place.
+    fn of_key<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ScreenResult<Option<String>>>;
 }
 
 /// The id in `building:relay:<id>`, or `None` for anything else. A module keeps a `building` field only when this accepts it.

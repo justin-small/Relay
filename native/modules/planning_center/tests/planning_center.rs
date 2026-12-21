@@ -232,7 +232,7 @@ async fn send(r: &Rig, method: Method, uri: &str, body: Option<Value>) -> (Statu
 const URL: &str = "/api/admin/planning-center";
 
 fn off() -> Value {
-    json!({"connected": false, "service_types": [], "show_notes": false, "rundown_screen": false})
+    json!({"connected": false, "service_types": [], "building_types": {}, "show_notes": false, "rundown_screen": false})
 }
 
 #[tokio::test]
@@ -245,7 +245,7 @@ async fn connecting_testing_following_and_disconnecting() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "saving only an ID is refused");
 
     let (st, body, text) = send(&r, Method::POST, URL, Some(json!({"app_id": APP_ID, "secret": SECRET}))).await;
-    assert_eq!((st, &body), (StatusCode::OK, &json!({"planning_center": {"connected": true, "service_types": [], "show_notes": false, "rundown_screen": false}})));
+    assert_eq!((st, &body), (StatusCode::OK, &json!({"planning_center": {"connected": true, "service_types": [], "building_types": {}, "show_notes": false, "rundown_screen": false}})));
     assert!(!text.contains(SECRET), "the secret is not in the response");
     let (st, body, _) = send(&r, Method::POST, &format!("{URL}/test"), Some(json!({}))).await;
     assert_eq!(st, StatusCode::OK);

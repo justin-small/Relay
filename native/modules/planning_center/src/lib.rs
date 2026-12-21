@@ -266,7 +266,7 @@ impl Module for PlanningCenter {
         let zoned = std::sync::Arc::clone(&ctx.follower);
         let plan = Arc::new(PlanCap {
             zone: Box::new(move || zoned.zone().name),
-            service_types: Box::new(move || f1.settings()["service_types"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
+            service_types: Box::new(move || settings::followed(&f1.settings())),
             offered: Box::new(move || feed.offered()),
             label: Box::new(move || plan_label(&f2)),
             starts_at: Box::new(move || starts_at(&f3)),
@@ -434,7 +434,7 @@ impl Module for PlanningCenter {
         if plan::s(&st, "app_id").is_empty() || plan::s(&st, "secret").is_empty() {
             return Health::new(HealthState::Warn, "No token saved");
         }
-        let n = st["service_types"].as_array().map_or(0, Vec::len);
+        let n = settings::followed(&st).len();
         if n == 0 {
             return Health::new(HealthState::Warn, "Connected, no service types followed");
         }
@@ -449,10 +449,14 @@ impl Module for PlanningCenter {
 fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
     let names = f.names();
     let zone = f.zone();
+    let stored = f.settings();
+    let lists = |list: &Value, st: &str| list.as_array().is_some_and(|a| a.iter().any(|v| v == st));
     f.tracks()
         .into_iter()
         .map(|t| LinkTrack {
             name: names.get(&t.st).cloned().unwrap_or_default(),
+            buildings: stored["building_types"].as_object().into_iter().flatten().filter(|(_, l)| lists(l, &t.st)).map(|(b, _)| b.clone()).collect(),
+            whole_church: lists(&stored["service_types"], &t.st),
             service_type: t.st,
             plan: t.plan.as_ref().map(|p| json!({"id": p["id"], "title": p["title"], "dates": p["dates"]})),
             day: t.day.map_or_default(|d| d.to_string()),
@@ -465,9 +469,10 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
         .collect()
 }
 
-/// The time left of the LIVE item of service type `st`, or with `""` of the first followed one that has an item running.
+/// The time left of the LIVE item of service type `st`, or of the first one with an item running among those a building
+/// (`st` is its ref) follows, or with `""` among all followed.
 fn item_left(f: &Follower, st: &str) -> Option<ItemLeft> {
-    let types = if st.is_empty() { f.followed() } else { vec![st.to_owned()] };
+    let types = if st.is_empty() || relay_core::screens::building_uid(st).is_some() { settings::types_in(&f.settings(), st) } else { vec![st.to_owned()] };
     types.iter().find_map(|st| {
         let state = f.state(st, None)?;
         let timers = &state["timers"];

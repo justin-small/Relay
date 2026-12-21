@@ -18,6 +18,7 @@ use http_body_util::BodyExt;
 use relay_core::caps::{ChannelsCap, DirectoryCap, CHANNELS, DIRECTORY};
 use relay_core::fanout::{self, Framed, Sent};
 use relay_core::gate::gate;
+use relay_core::screens::{BuildingsCap, BUILDINGS};
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -88,6 +89,7 @@ pub fn public(settings: &Value) -> Value {
     json!({
         "connected": !s(settings, "app_id").is_empty() && !s(settings, "secret").is_empty(),
         "service_types": settings["service_types"],
+        "building_types": settings["building_types"],
         "show_notes": settings["show_notes"] == Value::Bool(true),
         "rundown_screen": settings["rundown"]["screen"] == Value::Bool(true),
     })
@@ -163,6 +165,7 @@ async fn save_token(State(c): State<Ctx>, req: Request) -> Response {
         saved["secret"] = json!(secret);
         if changed {
             saved["service_types"] = json!([]);
+            saved["building_types"] = json!({});
             saved["plan_overrides"] = json!({});
             saved["note_categories"] = json!([]);
         }
@@ -214,12 +217,28 @@ async fn service_types(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    // With `building`, the service types that building follows as its own; without, the whole church's.
+    let building = s(&payload, "building");
+    if !building.is_empty() {
+        let known = match c.host.using::<BuildingsCap>(BUILDINGS) {
+            Some(cap) => cap.0.get(&building).await.ok().flatten().is_some(),
+            None => false,
+        };
+        if !known {
+            return error(400, "That building does not exist.");
+        }
+    }
     let done = change(&c, |saved| {
         if s(saved, "app_id").is_empty() || s(saved, "secret").is_empty() {
             return Err(error(400, "Connect to Planning Center first."));
         }
         let Some(ids) = payload["ids"].as_array() else { return Err(error(400, "ids must be a list.")) };
-        saved["service_types"] = Value::Array(ids.clone());
+        let list = Value::Array(ids.clone());
+        if building.is_empty() {
+            saved["service_types"] = list;
+        } else {
+            saved["building_types"][building.as_str()] = list;
+        }
         // Cleaned on the way back in: only numeric ids, once each.
         *saved = crate::settings::clean_stored(saved);
         Ok(())
@@ -317,7 +336,7 @@ async fn pick_plan(State(c): State<Ctx>, req: Request) -> Response {
     // Read before the change below, which may not read settings.
     let day = c.follower.track(&st).and_then(|t| t.day).unwrap_or_else(|| c.follower.zone().day_of(now()));
     let done = change(&c, |saved| {
-        if !saved["service_types"].as_array().is_some_and(|a| a.iter().any(|v| v == st.as_str())) {
+        if !crate::settings::followed(saved).contains(&st) {
             return Err(error(400, "Relay is not following that service type."));
         }
         if !plan_id.is_empty() && !plan_id.bytes().all(|b| b.is_ascii_digit()) {
@@ -360,11 +379,12 @@ async fn live_action(State(c): State<Ctx>, Path(action): Path<String>, req: Requ
 }
 
 // ----------------------------------------------------------------------------------------------------------------- rundown
-fn rundown_track(c: &Ctx, st: &str) -> Option<crate::follower::Track> {
+fn rundown_track(c: &Ctx, st: &str, building: &str) -> Option<crate::follower::Track> {
     if !st.is_empty() {
         return c.follower.track(st);
     }
-    let with_plan: Vec<_> = c.follower.tracks().into_iter().filter(|t| t.plan.is_some()).collect();
+    let types = crate::settings::types_in(&c.follower.settings(), building);
+    let with_plan: Vec<_> = c.follower.tracks().into_iter().filter(|t| t.plan.is_some() && types.contains(&t.st)).collect();
     let at = now();
     let running = with_plan.iter().position(|t| plan::running(t.live.as_ref(), at));
     with_plan.into_iter().nth(running.unwrap_or(0))
@@ -372,8 +392,13 @@ fn rundown_track(c: &Ctx, st: &str) -> Option<crate::follower::Track> {
 
 /// The rundown as it stands; a changed mic draw is saved, so it holds across restarts.
 pub fn rundown_now(c: &Ctx, st: &str, want: &str) -> Value {
+    rundown_in(c, st, want, "")
+}
+
+/// [`rundown_now`] for one building: with no service type named, the one of its plans that is running.
+fn rundown_in(c: &Ctx, st: &str, want: &str, building: &str) -> Value {
     let at = now();
-    let Some(tr) = rundown_track(c, st) else {
+    let Some(tr) = rundown_track(c, st, building) else {
         return json!({"type": "rundown", "service_type": if st.is_empty() { Value::Null } else { json!(st) }, "now": at, "plan": null, "items": [], "times": [],
                       "time": null, "header": null, "people": [], "mics": [], "notes": null, "plan_notes": [], "live": false, "controller": null, "heard": c.follower.flagged(at)});
     };
@@ -587,7 +612,7 @@ async fn rundown_redraw(State(c): State<Ctx>, req: Request) -> Response {
 // ------------------------------------------------------------------------------------------------------------------ signage
 fn signage_body(c: &Ctx) -> Value {
     let mut out = c.sync.state();
-    out["service_types"] = Value::Array(c.follower.settings()["service_types"].as_array().into_iter().flatten().map(|id| json!({"id": id, "name": c.follower.label(id.as_str().unwrap_or(""))})).collect());
+    out["service_types"] = crate::settings::followed(&c.follower.settings()).iter().map(|id| json!({"id": id, "name": c.follower.label(id)})).collect();
     out
 }
 
@@ -716,7 +741,11 @@ pub fn rundown_stream(c: &Ctx, query: &BTreeMap<String, String>, headers: &Heade
         return detail(404, "not a followed service type");
     }
     let want = four_digits(query.get("time").map_or("", |t| t.trim()));
-    let key = (st, want);
+    let building = query.get("building").map_or("", |t| t.trim()).to_owned();
+    if !building.is_empty() && relay_core::screens::building_uid(&building).is_none() {
+        return detail(400, "not a building");
+    }
+    let key = (st, want, building);
     let mut shared = c.feed.rundowns.subscribe(key.clone(), |out| rundown_produce(out, c.clone(), key.clone()));
     shared.borrow_and_update();
     // This screen's own first frame: it counts from the frame's `now`.
@@ -739,13 +768,16 @@ pub fn rundown_stream(c: &Ctx, query: &BTreeMap<String, String>, headers: &Heade
     sse(Body::from_stream(stream))
 }
 
-fn rundown_frame(c: &Ctx, (st, want): &(String, String)) -> Framed {
-    let msg = rundown_now(c, st, want);
+fn rundown_frame(c: &Ctx, (st, want, building): &RundownKey) -> Framed {
+    let msg = rundown_in(c, st, want, building);
     Framed { sig: Arc::from(rundown::signature(&msg)), frame: Bytes::from(format!("data: {msg}\n\n")) }
 }
 
+/// The service type, service time and building a screen asked for.
+pub type RundownKey = (String, String, String);
+
 /// The one producer for the screens asking for the same rundown.
-async fn rundown_produce(out: watch::Sender<Option<Framed>>, c: Ctx, key: (String, String)) {
+async fn rundown_produce(out: watch::Sender<Option<Framed>>, c: Ctx, key: RundownKey) {
     let (mut last, mut sent): (Option<Arc<str>>, tokio::time::Instant) = (None, tokio::time::Instant::now());
     loop {
         let next = rundown_frame(&c, &key);

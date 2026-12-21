@@ -73,7 +73,11 @@ pub type Provider = Arc<dyn Fn(&Query, &HeaderMap) -> Option<Response> + Send + 
 
 type Guard = Arc<dyn Fn(HeaderMap, Option<Conn>) -> Pin<Box<dyn Future<Output = Result<(), Response>> + Send>> + Send + Sync>;
 
+/// The building of whoever is asking, from the panel id it names or the address it asks from; `None` while there is one.
+type Locate = Arc<dyn Fn(Option<String>, Option<Conn>) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
 pub struct Streams {
+    locate: Option<Locate>,
     pub hub: Arc<Hub>,
     pub show: Arc<dyn Show>,
     pub status: Arc<StreamStatus>,
@@ -91,6 +95,7 @@ pub struct Streams {
 impl Streams {
     pub fn new(hub: Arc<Hub>, show: Arc<dyn Show>, settings: Arc<Settings>, shutdown: Shutdown) -> Self {
         Self {
+            locate: None,
             hub,
             show,
             status: Arc::new(StreamStatus::new()),
@@ -112,6 +117,17 @@ impl Streams {
         Fut: Future<Output = Result<(), Response>> + Send + 'static,
     {
         self.guard = Some(Arc::new(move |h, c| Box::pin(check(h, c))));
+        self
+    }
+
+    /// Tell a module's stream which building is asking (`&building=`), when the request does not say (#1026).
+    #[must_use]
+    pub fn located<F, Fut>(mut self, find: F) -> Self
+    where
+        F: Fn(Option<String>, Option<Conn>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<String>> + Send + 'static,
+    {
+        self.locate = Some(Arc::new(move |p, c| Box::pin(find(p, c))));
         self
     }
 
@@ -184,8 +200,18 @@ async fn stream(State(s): State<Arc<Streams>>, req: Request) -> Response {
         return status_feed(&s, q.flag("sound"), local && q.flag("desk"));
     }
     let owned = s.providers.lock().unwrap_or_else(|e| e.into_inner()).get(&name).cloned();
-    if let Some(resp) = owned.and_then(|p| p(&q, req.headers())) {
-        return resp;
+    let mut q = q;
+    if let Some(provider) = owned {
+        let headers = req.headers().clone();
+        if let Some(locate) = s.locate.as_ref().filter(|_| q.get("building").is_none()) {
+            let conn = req.extensions().get::<Conn>().copied();
+            if let Some(building) = locate(q.get("panel").map(str::to_owned), conn).await {
+                q.params.insert("building".to_owned(), building);
+            }
+        }
+        if let Some(resp) = provider(&q, &headers) {
+            return resp;
+        }
     }
     if name != TRANSCRIPTION && name != TRANSLATION {
         return bad("unknown stream");

@@ -271,7 +271,7 @@ impl Follower {
 
     async fn tick_locked(&self, now: f64) {
         let stored = self.settings();
-        let ids: Vec<String> = stored["service_types"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let ids = settings::followed(&stored);
         let token = (s(&stored, "app_id"), s(&stored, "secret"));
         let has_token = !token.0.is_empty() && !token.1.is_empty();
         if !has_token || ids.is_empty() {

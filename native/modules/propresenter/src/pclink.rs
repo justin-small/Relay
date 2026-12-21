@@ -226,7 +226,8 @@ impl Link {
     }
 
     fn tracks(&self) -> Vec<LinkTrack> {
-        self.plan().map_or_default(|p| (p.tracks)())
+        // Only the plans of the building this link's computer is in (#1026).
+        self.plan().map_or_default(|p| relay_core::caps::tracks_in((p.tracks)(), &self.f.building()))
     }
 
     // -- lifecycle -------------------------------------------------------------------------------------------------------------

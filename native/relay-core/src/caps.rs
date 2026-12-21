@@ -80,7 +80,8 @@ pub struct PlanStartsCap(pub PlanStartsOf);
 pub type PlanStartsOf = Box<dyn Fn(i64, i64) -> Vec<i64> + Send + Sync>;
 
 /// `Arc<PlanItemLeftCap>` provided as `plan.item_left` while Planning Center is on: the time left of the item that is LIVE, for the
-/// panels' speaker timer (#222). The argument is the service type a panel is set to, `""` for whichever followed one has an item up.
+/// panels' speaker timer (#222). The argument is the service type a panel is set to, the ref of the panel's building for whichever
+/// that building follows, or `""` for whichever followed one has an item up.
 pub const PLAN_ITEM_LEFT: &str = "plan.item_left";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -636,6 +637,20 @@ pub struct LinkTrack {
     pub times: Vec<Value>,
     /// The zone plan days are read in (an IANA id such as `America/New_York`): Planning Center's, else Relay's. The same on every track.
     pub zone: String,
+    /// The building refs that follow this service type as their own (#1026).
+    pub buildings: Vec<String>,
+    /// The service type is followed for the whole church: it is the plan of a building that picked none of its own.
+    pub whole_church: bool,
+}
+
+/// The tracks a building follows: the ones it picked, else the whole church's. `""` (no building) is all of them.
+pub fn tracks_in(mut tracks: Vec<LinkTrack>, building: &str) -> Vec<LinkTrack> {
+    if building.is_empty() {
+        return tracks;
+    }
+    let own = tracks.iter().any(|t| t.buildings.iter().any(|b| b == building));
+    tracks.retain(|t| if own { t.buildings.iter().any(|b| b == building) } else { t.whole_church });
+    tracks
 }
 
 /// How a try at moving LIVE ended: a fixed code, the steps pressed, and the name of whoever holds control when it was someone else.

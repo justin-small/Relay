@@ -32,7 +32,7 @@
       b.hidden = !pc.connected && b.dataset.pctab !== 'connection';
     });
     document.querySelectorAll('#page-planningcenter [data-pcpane]').forEach(function (p) { p.hidden = p.dataset.pcpane !== name; });
-    $('pcCtx').hidden = !pc.connected || !(pc.service_types || []).length || CTX_TABS.indexOf(name) < 0;
+    $('pcCtx').hidden = !pc.connected || !pcAny() || CTX_TABS.indexOf(name) < 0;
   }
   $('pcTabs').addEventListener('click', function (e) {
     const b = e.target.closest('[data-pctab]');
@@ -51,7 +51,30 @@
   let pcLoading = false;
   let pcError = '';            // why the last read from Planning Center failed, "" when it worked
 
-  function pcFollowed() { return ((C() && C().planning_center && C().planning_center.service_types) || []).slice(); }
+  // With several buildings each picks its own types; '' is the whole church's list.
+  let pcBuilding = '', pcPickerMade = false;
+  function pcFollowed() {
+    const pc = (C() && C().planning_center) || {};
+    return ((pcBuilding ? (pc.building_types || {})[pcBuilding] : pc.service_types) || []).slice();
+  }
+  // Whether any type is followed, for the whole church or a building.
+  R.pcAny = pcAny;
+  function pcAny() {
+    const pc = (C() && C().planning_center) || {};
+    return (pc.service_types || []).length > 0 || Object.keys(pc.building_types || {}).length > 0;
+  }
+  function pcBuildingPicker() {
+    if (pcPickerMade) return;
+    pcPickerMade = true;
+    relayUI.buildingPicker($('pcBuildingPick'), {
+      label: 'Building', disabled: !can('planning_center.manage'),
+      onChange: function (building) {
+        pcBuilding = building || '';
+        pcPending = pcFollowed(); pcDirty = false;
+        renderPcTypes();
+      }
+    });
+  }
 
   function renderPc() {
     const pc = (C() && C().planning_center) || { connected: false, service_types: [] };
@@ -80,6 +103,7 @@
     const list = $('pcTypeList');
     if (!pc.connected || !pcTypes) { $('pcTypes').hidden = true; return; }
     $('pcTypes').hidden = false;
+    pcBuildingPicker();
     list.innerHTML = '';
     if (!pcTypes.length) {
       list.appendChild(el('div', 'muted', 'This account has no service types.'));
@@ -108,7 +132,8 @@
     $('pcTypesSave').disabled = !pcDirty;
     $('pcTypesNote').textContent = pcDirty
       ? 'Unsaved changes. Save selection to apply them.'
-      : (pcFollowed().length ? pcFollowed().length + ' followed.' : 'None followed yet.');
+      : (pcFollowed().length ? pcFollowed().length + ' followed.'
+        : pcBuilding ? 'None of its own: this building follows the whole church’s.' : 'None followed yet.');
   }
 
   /* Read the service types from Planning Center. Quiet reads (the periodic refresh)
@@ -164,7 +189,7 @@
   $('pcTypesSave').addEventListener('click', async function () {
     $('pcTypesSave').disabled = true;
     try {
-      const body = await post('/api/admin/planning-center/service-types', { ids: pcPending });
+      const body = await post('/api/admin/planning-center/service-types', { ids: pcPending, building: pcBuilding });
       C().planning_center = body.planning_center;
       pcPending = pcFollowed();
       pcDirty = false;
@@ -284,7 +309,7 @@
 
   async function pcLivePoll() {
     const on = C() && C().planning_center && C().planning_center.connected
-      && C().planning_center.service_types.length && !$('page-planningcenter').hidden;
+      && pcAny() && !$('page-planningcenter').hidden;
     if (!on) return;
     try { renderPcLive(await api('/api/admin/planning-center/live')); } catch (e) { /* next tick */ }
   }

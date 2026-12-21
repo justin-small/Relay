@@ -30,6 +30,7 @@ use relay_captions::recorder::{read_lines, Library, Recorder};
 use relay_captions::session::AudioFeed;
 use relay_captions::transcribe::Backends;
 use relay_core::hub::Hub;
+use relay_core::screens::{BuildingsCap, BUILDINGS};
 use relay_core::Net;
 use serde_json::{json, Map, Value};
 
@@ -534,10 +535,24 @@ pub fn assemble(a: Assemble) -> Api {
     captions.attach();
     let view: Arc<dyn Show> = Arc::new(CaptionsShow { captions: Arc::clone(&captions), show: a.show.clone(), sound: a.sound.clone() });
     let acc = Arc::clone(&a.acc);
-    let streams = Streams::new(a.hub, view, a.config, a.shutdown.clone()).guarded(move |headers, conn| {
-        let acc = Arc::clone(&acc);
-        async move { acc.caller(&headers, conn, Some("session.view")).await.map(|_| ()) }
-    });
+    let (modules_host, panels) = (a.host.clone(), a.show.as_ref().map(|s| Arc::clone(&s.panels)));
+    let streams = Streams::new(a.hub, view, a.config, a.shutdown.clone())
+        .guarded(move |headers, conn| {
+            let acc = Arc::clone(&acc);
+            async move { acc.caller(&headers, conn, Some("session.view")).await.map(|_| ()) }
+        })
+        .located(move |panel, conn| {
+            // The panel it names, else the one at this address; its place says which building.
+            let panel = panel.or_else(|| panels.as_ref().zip(conn).and_then(|(p, c)| p.at_address(&c.peer.ip().to_canonical().to_string())));
+            let cap = modules_host.as_ref().and_then(|h| h.using::<BuildingsCap>(BUILDINGS));
+            async move {
+                let (cap, panel) = cap.zip(panel)?;
+                if !cap.0.several().await.unwrap_or(false) {
+                    return None;
+                }
+                cap.0.of_key(&format!("panel:{panel}")).await.ok().flatten()
+            }
+        });
     if let Some(api) = a.show {
         // The alert feed is the alerts' own: this server's `/stream` hands it on.
         streams.provide("alert", Arc::new(move |_, _| Some(show::sender_stream(&api))));

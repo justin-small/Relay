@@ -10,6 +10,7 @@
 
 pub const KEY: &str = "propresenter";
 
+pub mod buildings;
 pub mod check;
 pub mod client;
 mod commands;
@@ -125,6 +126,8 @@ pub struct ProPresenter {
     maker: Mutex<Option<MakeClient>>,
     timing: Mutex<Timing>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The followers of buildings that have a computer of their own.
+    buildings: Arc<crate::buildings::Buildings>,
 }
 
 impl Default for ProPresenter {
@@ -135,7 +138,7 @@ impl Default for ProPresenter {
 
 impl ProPresenter {
     pub fn new() -> Self {
-        Self { parts: OnceLock::new(), maker: Mutex::new(None), timing: Mutex::new(Timing::default()), tasks: Mutex::new(Vec::new()) }
+        Self { parts: OnceLock::new(), maker: Mutex::new(None), timing: Mutex::new(Timing::default()), tasks: Mutex::new(Vec::new()), buildings: Arc::default() }
     }
 
     /// With the client the caller builds for a saved address, in place of the real one.
@@ -143,6 +146,14 @@ impl ProPresenter {
         let me = Self::new();
         *me.maker.lock().unwrap_or_else(PoisonError::into_inner) = Some(maker);
         me
+    }
+
+    /// The client factory given, else one that opens the module's network port.
+    fn make_client(&self, host: &Host) -> MakeClient {
+        self.maker.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| {
+            let net = host.net().clone();
+            Arc::new(move |h: &str, port: u16, view_only| Client::new(&net, h, port, view_only))
+        })
     }
 
     /// With shorter waits (a test makes the stall and the backoff seconds, not minutes).
@@ -280,7 +291,8 @@ impl Module for ProPresenter {
     }
 
     fn stream(&self, name: &str, query: &BTreeMap<String, String>, _headers: &HeaderMap) -> Option<Response> {
-        let c = &self.parts.get()?.ctx;
+        // `building` is named by the screen asking, or filled in by the server from where its panel is.
+        let c = &self.buildings.ctx(&self.parts.get()?.ctx, query.get("building").map_or("", String::as_str));
         match name {
             LYRICS_STREAM => {
                 let audience = query.get("for").map_or("viewer", String::as_str);
@@ -306,10 +318,7 @@ impl Module for ProPresenter {
     }
 
     fn attach(&self, host: &Host) {
-        let maker: MakeClient = self.maker.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| {
-            let net = host.net().clone();
-            Arc::new(move |h: &str, port: u16, view_only| Client::new(&net, h, port, view_only))
-        });
+        let maker = self.make_client(host);
         let timing = self.timing.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let follower = Follower::new(host.clone(), maker, timing, Tags::new());
         let lyrics = LyricsFeed::new(Arc::clone(&follower));
@@ -346,16 +355,18 @@ impl Module for ProPresenter {
             let (follower, seen) = (Arc::clone(&c.follower), Arc::new(Mutex::new(Vec::<String>::new())));
             host.provide(MANIFEST.id, &format!("{BOARD_FOLLOW}propresenter"), Arc::new(BoardFollow(Box::new(move || Some(board_follow(&follower, &seen))))));
             // An alert flashing on the panels is shown on ProPresenter's stage screens too.
-            let follower = Arc::clone(&c.follower);
+            let (follower, others) = (Arc::clone(&c.follower), Arc::clone(&self.buildings));
             host.listen(
                 MANIFEST.id,
                 ALERT_STAGE,
                 Arc::new(move |arg: &str| {
                     let Ok(v) = serde_json::from_str::<Value>(arg) else { return };
                     let id = v["id"].as_str().unwrap_or("").to_owned();
-                    match v["text"].as_str() {
-                        Some(text) => follower.alert_started(&id, text),
-                        None => follower.alert_ended(&id),
+                    for follower in std::iter::once(Arc::clone(&follower)).chain(others.followers()) {
+                        match v["text"].as_str() {
+                            Some(text) => follower.alert_started(&id, text),
+                            None => follower.alert_ended(&id),
+                        }
                     }
                 }),
             );
@@ -371,11 +382,20 @@ impl Module for ProPresenter {
             c.sync.start();
             // Idle until the Planning Center link is switched on (follow the plan, or ProPresenter drives LIVE).
             c.link.start();
+            // Idle until a computer is put in a building other than the church primary's.
+            tasks.push(tokio::spawn(Arc::clone(&self.buildings).run(c.clone(), self.make_client(&host), self.timing.lock().unwrap_or_else(PoisonError::into_inner).clone())));
             // The Service feed asks which plan item ProPresenter has up; the link answers while it is following the plan.
-            let link = Arc::clone(&c.link);
-            host.provide(MANIFEST.id, FEED_EXTRA, Arc::new(FeedExtra(Box::new(move |st: &str| link.feed_extra(st)))));
-            let again = Arc::clone(&c.link);
-            host.listen(MANIFEST.id, PLAN_CHANGED, Arc::new(move |_: &str| again.changed()));
+            let (link, others) = (Arc::clone(&c.link), Arc::clone(&self.buildings));
+            host.provide(MANIFEST.id, FEED_EXTRA, Arc::new(FeedExtra(Box::new(move |st: &str| link.feed_extra(st).or_else(|| others.links().iter().find_map(|l| l.feed_extra(st)))))));
+            let (again, others) = (Arc::clone(&c.link), Arc::clone(&self.buildings));
+            host.listen(
+                MANIFEST.id,
+                PLAN_CHANGED,
+                Arc::new(move |_: &str| {
+                    again.changed();
+                    others.links().iter().for_each(|l| l.changed());
+                }),
+            );
             // What a slide-note tag does in Relay, and what a tag may put on a screen (signage asks for the layer while it is on).
             tagactions::install(c.follower.tags(), &host, &c.signage, &c.control);
             // Stage layouts, props and video inputs on a panel's button pages (#810).
@@ -404,6 +424,7 @@ impl Module for ProPresenter {
                 t.abort();
                 let _ = t.await;
             }
+            self.buildings.clear();
             if let Some(p) = self.parts.get() {
                 p.ctx.follower.tags().reset();
                 p.ctx.follower.tags().clear_actions();
@@ -448,8 +469,9 @@ impl Module for ProPresenter {
     fn network_changed(&self) {
         // Its port went away, came back or was re-chosen: open the live connection again through where it goes now.
         if let Some(p) = self.parts.get() {
-            let follower = Arc::clone(&p.ctx.follower);
-            tokio::spawn(async move { follower.reconnect().await });
+            for follower in std::iter::once(Arc::clone(&p.ctx.follower)).chain(self.buildings.followers()) {
+                tokio::spawn(async move { follower.reconnect().await });
+            }
         }
     }
 

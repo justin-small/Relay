@@ -655,6 +655,14 @@ impl Registry {
         }
     }
 
+    /// The panel that last checked in from `ip`; `None` when none or more than one did.
+    pub fn at_address(&self, ip: &str) -> Option<String> {
+        let st = self.st();
+        let mut at = st.panels.values().filter(|p| p.ip == ip && p.last_seen > 0.0);
+        let first = at.next()?;
+        at.next().is_none().then(|| first.id.clone())
+    }
+
     /// Record a check-in. Returns what the panel should be told: its name, the interval, and the operator's feed if it has not
     /// applied it yet. `Invalid` is the body's own fault (`id` must be 32 hex characters).
     pub fn checkin(&self, body: &Value, peer_ip: &str) -> Result<Value, PanelError> {
