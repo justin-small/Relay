@@ -151,8 +151,17 @@ with section("relay-mock and Relay together"):
             does("ProPresenter stage message", "propresenter/stage", {"text": "Two minutes"}, said("propresenter", "stage message", "Two minutes"))
             does("ATEM program", "blackmagic/program", {"device": "atem", "source": 2}, said("atem", "commands from Relay", "CPgI"))
             does("HyperDeck record", "blackmagic/hyperdeck/record", {"device": "hyperdeck"}, said("hyperdeck", "commands from Relay", "record"))
-            # Not checked: a Videohub route. Relay answers 409 "No module that is on can apply this" because core lists the
-            # router's ports as channels but no module offers to apply them (see docs/mock-server.md).
+            # A Videohub route asked of core, as the route editor does it, reaches the router (#836).
+            def hub_channel(key: str) -> str:
+                chans = owner.get("/api/admin/network/channels").json()["channels"]
+                return next((c["ref"] for c in chans if any(e["key"] == key and not e["missing"] for e in c["ends"])), "")
+
+            check("the router's ports are channels", wait_for(lambda: bool(hub_channel("videohub:vout0") and hub_channel("videohub:vin1")), timeout=5))
+            does("Videohub route", "routes", {"destination": hub_channel("videohub:vout0"), "source": hub_channel("videohub:vin1")},
+                 lambda now: now["videohub"]["state"]["routing (output: input)"]["0"] == 1)
+            # And TAKE on the Blackmagic page (#1017).
+            does("Videohub TAKE", "blackmagic/videohub/route", {"device": "videohub", "output": 1, "input": 2},
+                 lambda now: now["videohub"]["state"]["routing (output: input)"]["1"] == 2)
 
             if "allen_heath" in d:
                 reads("the WING answers", "audio_mixers", lambda x: x["desks"][3]["connected"] and x["desks"][3]["strips"][0]["name"] == "Pastor")
