@@ -48,12 +48,51 @@ A fake says what we believe the device says. Passing against it shows Relay agre
 on real gear before relying on a change to a protocol. Planning Center's and YouTube's stand-ins answer only the reading calls a
 service needs; they do not keep what Relay writes.
 
-Known gaps:
+What Relay changes, the fakes hold: the ATEM's program and preview, and the desks' mutes and faders. An Avantis cannot be
+asked for either (its protocol only answers names and colours), so only the control page shows what it was told. The ATEM fake
+keeps one mix effect; keyers, macros and fade to black are listed as heard but change nothing.
 
-- The ATEM, desk and WING cards show what Relay sent, not a changed value, because those fakes keep no program or fader state.
-- Lightkey, Vista and Open Sound Meter have no offline button (they only receive or send UDP), and REAPER's feedback goes
-  straight to Relay, so taking it offline does not stop that.
-- The Alert events out webhook is typed against an alert button, so the end-to-end test does not exercise it.
+## Testing against real gear
+
+**Test against my gear**, on the Audio mixers page (under each desk) and the Wireless mics page (under Receivers), checks one
+device step by step on a connection of its own: connect, model, names, mutes and faders, meters, scene, and whether a change
+made on the device is heard. A desk's test mutes a channel only when one is picked and confirmed, and puts it back. **Download
+report** saves the results, with the protocol trace when asked for; names, host names and addresses are left out of it, so it
+can be attached to an issue. It runs against relay-mock too. A desk that accepts only one control connection fails at
+*Connect* while Relay holds the other: not yet tried on real hardware.
+
+## Emulators other people wrote
+
+A fake of ours repeats what we believe. `tools/emulators.py` fetches emulators written by others, each pinned to a commit,
+into the ignored folder `.emulators/`, and starts one:
+
+```bash
+python3 tools/emulators.py list
+python3 tools/emulators.py start x32
+```
+
+Read an emulator before starting it: it is other people's code, and it runs as you. `fetch` only downloads. None runs in
+CI: they are other people's code, and some do not behave as their device does. For each, enter in Relay
+what `list` says, try the reading and control actions, file a bug for every difference, and fix our fake if it was wrong.
+WING, Allen & Heath, Yamaha, Shure, UniFi, Planning Center, YouTube, ProPresenter, TheLightingController, Lightkey, Vista
+and Open Sound Meter have no such emulator: check those on real gear.
+
+Tried against Relay on 21 December 2026, on a Mac:
+
+| Emulator | Result |
+| --- | --- |
+| `x32` | Names, mutes, faders, meters, scene, mute and level writes, and "Test against my gear" work. |
+| `bmd` | ATEM program and Videohub routing work. |
+| `videohub` | Routing works. Its `config.json` ports need a privileged user, so the tool names others. |
+| `hyperdeck` | Record and transport state work once our launcher gives the library one command at a time. The library otherwise waits for a blank line that a HyperDeck does not need. |
+| `vircam` | ONVIF adding, preset store, recall and import work. Video fails: it sends an RTP sequence number twice and its H.264 does not decode cleanly in ffmpeg. It also listens on every interface. |
+| `tabula` | Names, mutes, faders, meters, mute and level writes, and "Test against my gear" work. No current scene is reported. |
+| `mediamtx` | RTSP video works. |
+| `onvif` | ONVIF adding and video work once Relay takes the media service's address rather than the first one listed. It has no PTZ. |
+| `inferno` | Not run: Linux only. |
+
+On a Mac, `sandbox-exec` can keep one away from your files and the internet while it runs. It cannot keep other computers
+on your network from one that listens on every interface (`vircam`, `onvif`): run those on a network you trust.
 
 ## Adding one
 

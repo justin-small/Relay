@@ -111,6 +111,25 @@
       drawForm();
     }
     drawCards();
+    drawBenches();
+  }
+
+  // One guided test per saved receiver, built once so a redraw keeps its results.
+  const benches = new Map();
+  function drawBenches() {
+    if (!ui.can('wireless_mics.manage')) return;
+    const box = $('wmBench');
+    const ids = state.receivers.map(function (r) { return r.id; });
+    benches.forEach(function (node, id) { if (ids.indexOf(id) < 0) { node.remove(); benches.delete(id); } });
+    state.receivers.forEach(function (r) {
+      let node = benches.get(r.id);
+      if (!node) {
+        node = ui.el('div', '', ui.el('h4'), ui.bench('/api/admin/wireless-mics/' + encodeURIComponent(r.id) + '/bench'));
+        benches.set(r.id, node);
+        box.appendChild(node);
+      }
+      node.firstChild.textContent = r.name;
+    });
   }
 
   async function save(assign) {

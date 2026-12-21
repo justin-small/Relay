@@ -47,7 +47,8 @@ pub struct Device {
     pub setup: Vec<(String, String)>,
     /// Environment variables Relay needs to reach it.
     pub env: Vec<(&'static str, String)>,
-    link: Option<Arc<Link>>,
+    /// The way in first, then any way back the fake has to Relay, so offline stops both.
+    links: Vec<Arc<Link>>,
     state: Box<dyn Fn() -> Value + Send + Sync>,
     actions: Vec<(&'static str, &'static str, Option<&'static str>)>,
     act: Option<Act>,
@@ -55,7 +56,7 @@ pub struct Device {
 
 impl Device {
     pub fn new(id: &'static str, name: &str, module: &'static str) -> Self {
-        Self { id, name: name.to_owned(), module, setup: Vec::new(), env: Vec::new(), link: None, state: Box::new(|| json!({})), actions: Vec::new(), act: None }
+        Self { id, name: name.to_owned(), module, setup: Vec::new(), env: Vec::new(), links: Vec::new(), state: Box::new(|| json!({})), actions: Vec::new(), act: None }
     }
 
     pub fn setup(mut self, fields: &[(&str, &str)]) -> Self {
@@ -69,7 +70,7 @@ impl Device {
     }
 
     pub fn link(mut self, link: Arc<Link>) -> Self {
-        self.link = Some(link);
+        self.links.push(link);
         self
     }
 
@@ -85,9 +86,9 @@ impl Device {
     }
 
     pub fn act(&self, action: &str, value: &str) -> Result<(), String> {
-        match (action, &self.link) {
-            ("offline" | "online", Some(link)) => {
-                link.set_online(action == "online");
+        match action {
+            "offline" | "online" if !self.links.is_empty() => {
+                self.links.iter().for_each(|l| l.set_online(action == "online"));
                 Ok(())
             }
             _ => match &self.act {
@@ -101,8 +102,8 @@ impl Device {
         json!({
             "id": self.id, "name": self.name, "module": self.module,
             "setup": self.setup, "env": self.env,
-            "online": self.link.as_ref().map(|l| l.online()),
-            "heard": self.link.as_ref().map(|l| l.heard()),
+            "online": self.links.first().map(|l| l.online()),
+            "heard": self.links.first().map(|l| l.heard()),
             "state": (self.state)(),
             "actions": self.actions.iter().map(|(n, l, t)| json!({"name": n, "label": l, "takes": t})).collect::<Vec<_>>(),
         })
