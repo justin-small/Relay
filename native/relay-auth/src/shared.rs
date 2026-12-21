@@ -9,7 +9,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 use crate::error::{Refusal, Result};
-use crate::perms::User;
+use crate::perms::{building_role_permissions, User};
 
 const UA_MAX: usize = 200;
 
@@ -17,9 +17,10 @@ pub const PIN_ATTEMPTS: i64 = 5;
 /// Who holds `tokens.own`; a user moved below it loses their tokens.
 pub const TOKEN_MIN_ROLE: &str = "admin";
 
-pub(crate) const COLS: &str = "id, username, name, role, disabled, must_change_password, (pin_hash is not null) as pin_set";
-pub(crate) const COLS_U: &str =
-    "u.id, u.username, u.name, u.role, u.disabled, u.must_change_password, (u.pin_hash is not null) as pin_set";
+pub(crate) const COLS: &str = "id, username, name, role, disabled, must_change_password, (pin_hash is not null) as pin_set, \
+    (select group_concat(b.uid || '=' || r.role, ' ') from building_roles r join buildings b on b.id = r.building_id where r.user_id = users.id) as in_buildings";
+pub(crate) const COLS_U: &str = "u.id, u.username, u.name, u.role, u.disabled, u.must_change_password, (u.pin_hash is not null) as pin_set, \
+    (select group_concat(b.uid || '=' || r.role, ' ') from building_roles r join buildings b on b.id = r.building_id where r.user_id = u.id) as in_buildings";
 
 pub(crate) fn user_of(row: &SqliteRow) -> User {
     User {
@@ -32,6 +33,13 @@ pub(crate) fn user_of(row: &SqliteRow) -> User {
         pin_set: row.get::<i64, _>("pin_set") != 0,
         token_id: 0,
         scope: None,
+        in_buildings: row
+            .get::<Option<String>, _>("in_buildings")
+            .unwrap_or_default()
+            .split(' ')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(uid, role)| (format!("building:relay:{uid}"), building_role_permissions(role)))
+            .collect(),
     }
 }
 

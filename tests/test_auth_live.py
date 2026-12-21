@@ -175,7 +175,7 @@ with Live() as relay:
         check("…including core's", {"settings.manage", "users.manage", "audit.view", "credentials.manage"} <= universe)
         for role in ROLE_NAMES:
             me = clients[role].get("/api/admin/me").json()
-            eq(f"{role}: /me has the contract's shape", sorted(me), ["device", "permissions", "pin_set", "prefs", "user"])
+            eq(f"{role}: /me has the contract's shape", sorted(me), ["buildings", "device", "permissions", "pin_set", "prefs", "user"])
             eq(f"{role}: user fields", sorted(me["user"]), ["id", "must_change_password", "name", "role", "username"])
             eq(f"{role}: device", me["device"], {"trusted": False, "name": None})
             want = sorted(p for p in universe if RANK[role] >= RANK[MIN_ROLE[p]])

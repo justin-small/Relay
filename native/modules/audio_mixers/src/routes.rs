@@ -13,7 +13,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use relay_core::gate::gate;
+use relay_core::gate::{building_of_item, gate, gate_in, Buildings};
 use relay_core::Host;
 use serde_json::{json, Value};
 
@@ -304,6 +304,11 @@ pub fn router(c: Ctx) -> Router {
     let view = |r| gate(&h, "audio_mixers.view", r);
     let control = |r| gate(&h, "audio_mixers.control", r);
     let manage = |r| gate(&h, "audio_mixers.manage", r);
+    // For one desk, a role in its building is enough (#1024).
+    let settings = h.clone();
+    let of_desk: Buildings = Arc::new(move |asked| building_of_item(settings.settings(KEY).as_ref(), "desks", asked.path.get("did")?).map(|b| vec![b]));
+    let desk_control = |r| gate_in(&h, "audio_mixers.control", Arc::clone(&of_desk), r);
+    let desk_manage = |r| gate_in(&h, "audio_mixers.manage", Arc::clone(&of_desk), r);
     let base = format!("/api/admin/{KEY}");
     Router::new()
         .route(&base, view(get(admin_state)))
@@ -311,8 +316,8 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/settings"), manage(put(admin_settings)))
         .route(&format!("{base}/people"), manage(get(admin_people)))
         .route(&format!("{base}/names"), control(get(admin_names_preview)).merge(control(post(admin_names_push))))
-        .route(&format!("{base}/{{did}}/control"), control(post(admin_control)))
-        .route(&format!("{base}/{{did}}/baseline"), manage(post(admin_baseline)))
-        .route(&format!("{base}/{{did}}/patch"), view(get(admin_patch)).merge(manage(post(admin_patch_read))).merge(manage(delete(admin_patch_clear))))
+        .route(&format!("{base}/{{did}}/control"), desk_control(post(admin_control)))
+        .route(&format!("{base}/{{did}}/baseline"), desk_manage(post(admin_baseline)))
+        .route(&format!("{base}/{{did}}/patch"), view(get(admin_patch)).merge(desk_manage(post(admin_patch_read))).merge(desk_manage(delete(admin_patch_clear))))
         .with_state(c)
 }

@@ -7,7 +7,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use relay_core::gate::gate;
+use relay_core::gate::{gate, gate_in, Buildings};
 use relay_core::Host;
 use serde_json::{json, Value};
 
@@ -168,6 +168,10 @@ pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "dmx.view", r);
     let control = |r| gate(&h, "dmx.control", r);
+    // Recalling or releasing a look takes a role in the building of every universe it touches (#1024).
+    let (recalled, released) = (c.clone(), c.clone());
+    let of_recall: Buildings = Arc::new(move |asked| recalled.service.buildings_of(Some(asked.body.get("what")?.as_str()?)));
+    let of_release: Buildings = Arc::new(move |_| released.service.buildings_of(None));
     let manage = |r| gate(&h, "dmx.manage", r);
     Router::new()
         .route("/api/admin/dmx", view(get(state)))
@@ -175,7 +179,7 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/dmx/discover", manage(post(discover)))
         .route("/api/admin/dmx/snapshots", control(post(capture)))
         .route("/api/admin/dmx/snapshots/{id}", manage(delete(remove)))
-        .route("/api/admin/dmx/recall", control(post(recall)))
-        .route("/api/admin/dmx/release", control(post(release)))
+        .route("/api/admin/dmx/recall", gate_in(&h, "dmx.control", of_recall, post(recall)))
+        .route("/api/admin/dmx/release", gate_in(&h, "dmx.control", of_release, post(release)))
         .with_state(c)
 }

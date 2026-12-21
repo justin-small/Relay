@@ -50,8 +50,15 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// Church-wide. A building role's entries are `permission@building ref`, so they never match here.
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.contains(permission)
+    }
+
+    /// Church-wide, or in at least one building. For what to offer someone; the route that does it still asks about the
+    /// building it acts in.
+    pub fn can_anywhere(&self, permission: &str) -> bool {
+        self.can(permission) || self.permissions.iter().any(|p| p.split_once('@').is_some_and(|(held, _)| held == permission))
     }
 
     /// The name to show: the display name, else the username.
@@ -63,6 +70,12 @@ impl Caller {
 pub trait Authorizer: Send + Sync + 'static {
     /// Is the caller of this request signed in (or holding an API token) with `permission`? `Err` is the response to send.
     fn require<'a>(&'a self, request: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>>;
+
+    /// As [`Authorizer::require`], for something that belongs to `building` (#1024): a role held there counts too. The default
+    /// asks about the whole church, so nothing opens by accident.
+    fn require_in<'a>(&'a self, request: &'a Parts, permission: &'static str, _building: &'a str) -> BoxFuture<'a, Result<(), Response>> {
+        self.require(request, permission)
+    }
 
     /// Write an audit entry for whoever made `request`, once the change succeeded. Never fails the request; the default writes nothing.
     fn note<'a>(&'a self, _request: &'a Parts, _action: &'a str, _summary: &'a str, _target: &'a str, _detail: Option<serde_json::Value>) -> BoxFuture<'a, ()> {

@@ -14,6 +14,11 @@ const ME = {
   permissions: ["crew.activity"],
 };
 
+const BUILDINGS = [
+  { ref: "building:relay:main", name: "Main Sanctuary", role: "Front of House" },
+  { ref: "building:relay:youth", name: "Youth Sanctuary", role: "operator" },
+];
+
 const TEAMS = [{ name: "Production", people: 4 }];
 
 const PEOPLE = [
@@ -137,7 +142,7 @@ export function demoAnswer(path: string, method: string, body?: unknown, now = M
     case "GET /api/admin/me/outside":
       return ok({ url: "" });
     case "GET /api/admin/me":
-      return ok({ user: ME, permissions: ["crew.page"] });
+      return ok({ user: ME, permissions: ["crew.page"], buildings: BUILDINGS });
     case "GET /crew/api/today":
       return ok({ running: true, teams: ["Production"], role: ME.role, zone: null, call: { ts: call, team: "Production" } });
     case "GET /crew/api/plan": {

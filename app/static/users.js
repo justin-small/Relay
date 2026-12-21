@@ -239,7 +239,7 @@
   }
 
   /* ---- Users ---- */
-  let users = [], roles = [], perms = [];
+  let users = [], roles = [], perms = [], buildings = [], buildingRoles = [];
   let devices = [], thisDevice = null, allPhones = [];
   let secretText = '';
 
@@ -438,6 +438,43 @@
     uname.focus();
   }
 
+  /* A higher role in each building (#1024), offered only above the church-wide one. Nothing for a church with one building. */
+  function buildingSelects(form, u, churchRole) {
+    const held = u.building_roles || {};
+    const all = buildings.map(function (b, i) {
+      const sel = el('select');
+      form.appendChild(field('Role in ' + b.name, sel, 'editUserIn' + i));
+      return { building: b.ref, select: sel };
+    });
+    function fill() {
+      all.forEach(function (x) {
+        const keep = x.select.options.length ? x.select.value : (held[x.building] || '');
+        x.select.textContent = '';
+        const none = el('option', '', 'Same as church-wide');
+        none.value = '';
+        x.select.appendChild(none);
+        roles.filter(function (r) { return buildingRoles.indexOf(r.id) !== -1 && r.rank > rankOf(churchRole.value) && r.rank <= myRank(); }).forEach(function (r) {
+          const o = el('option', '', r.label);
+          o.value = r.id;
+          x.select.appendChild(o);
+        });
+        x.select.value = keep;
+        if (x.select.selectedIndex < 0) x.select.value = '';
+      });
+    }
+    churchRole.addEventListener('change', fill);
+    fill();
+    if (all.length) form.appendChild(el('div', 'note', 'A building role only adds to the church-wide role. It covers the equipment and captions of that building.'));
+    return all;
+  }
+
+  /* "Operator in Youth Sanctuary", one line for each building where this person has more. */
+  function inBuildings(u) {
+    const held = u.building_roles || {};
+    return buildings.filter(function (b) { return rankOf(held[b.ref]) > rankOf(u.role); })
+      .map(function (b) { return roleLabel(held[b.ref]) + ' in ' + b.name; });
+  }
+
   function openEdit(u) {
     const self = u.id === ME.user.id;
     const lastOwner = isLastOwner(u);
@@ -449,7 +486,8 @@
     name.required = true;
     const role = roleSelect(u.role);
     form.appendChild(field('Name', name, 'editUserName'));
-    form.appendChild(field('Role', role, 'editUserRole'));
+    form.appendChild(field(buildings.length ? 'Church-wide role' : 'Role', role, 'editUserRole'));
+    const extra = self ? [] : buildingSelects(form, u, role);
     if (self || lastOwner) {
       role.disabled = true;
       form.appendChild(el('div', 'note', self ? 'You cannot change your own role.'
@@ -461,9 +499,14 @@
       const body = {};
       if (name.value.trim() !== u.name) body.name = name.value.trim();
       if (!role.disabled && role.value !== u.role) body.role = role.value;
-      if (!Object.keys(body).length) { closePanel(); return; }
+      const wanted = {};
+      extra.forEach(function (x) { if (x.select.value) wanted[x.building] = x.select.value; });
+      const held = u.building_roles || {};
+      const moved = extra.some(function (x) { return (wanted[x.building] || '') !== (held[x.building] || ''); });
+      if (!Object.keys(body).length && !moved) { closePanel(); return; }
       try {
-        const r = await send('PUT', '/api/admin/users/' + encodeURIComponent(u.id), body);
+        const r = Object.keys(body).length ? await send('PUT', '/api/admin/users/' + encodeURIComponent(u.id), body) : {};
+        if (moved) await send('PUT', '/api/admin/users/' + encodeURIComponent(u.id) + '/buildings', { roles: wanted });
         if (self && r.user) {
           ME.user.name = r.user.name;
           const nm = document.querySelector('#acctLink .acctname');
@@ -621,6 +664,7 @@
       tr.appendChild(el('td', 'mono', u.username));
       const roleTd = el('td');
       roleTd.appendChild(el('span', 'rolepill', roleLabel(u.role)));
+      inBuildings(u).forEach(function (line) { roleTd.appendChild(el('div', 'muted', line)); });
       tr.appendChild(roleTd);
       const st = statusOf(u);
       tr.appendChild(el('td', st.cls, st.text));
@@ -874,6 +918,8 @@
       allTokens = both[2].tokens || [];
       users = both[0].users || [];
       roles = both[0].roles || [];
+    buildings = both[0].buildings || [];
+    buildingRoles = both[0].building_roles || [];
       perms = both[0].permissions || [];
       devices = both[1].devices || [];
       thisDevice = both[1].this === undefined ? null : both[1].this;

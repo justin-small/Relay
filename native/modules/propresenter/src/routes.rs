@@ -11,7 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use relay_core::caps::OFFERED_CHANGED;
-use relay_core::gate::gate;
+use axum::routing::MethodRouter;
+use relay_core::gate::{gate, gate_in, Buildings as InBuildings};
 use relay_core::timers::timer_fields;
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -307,10 +308,21 @@ pub fn refuse_audience(c: &Ctx, audience: &str) -> Option<Response> {
     None
 }
 
+/// Control drives the church's primary computer, so a role in that computer's building is enough (#1024).
+pub(crate) fn control_gate(h: &Host) -> impl Fn(MethodRouter<Ctx>) -> MethodRouter<Ctx> + '_ {
+    let settings = h.clone();
+    let of_primary: InBuildings =Arc::new(move |_| {
+        let block = settings.settings("propresenter")?;
+        let building = crate::settings::primary_computer(&block)?.get("building")?.as_str()?;
+        (!building.is_empty()).then(|| vec![building.to_owned()])
+    });
+    move |r| gate_in(h, "propresenter.control", Arc::clone(&of_primary), r)
+}
+
 pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "propresenter.view", r);
-    let control = |r| gate(&h, "propresenter.control", r);
+    let control = control_gate(&h);
     let manage = |r| gate(&h, "propresenter.manage", r);
     let base = "/api/admin/propresenter";
     Router::new()

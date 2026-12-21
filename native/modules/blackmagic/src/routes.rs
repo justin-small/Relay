@@ -12,7 +12,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use relay_core::gate::gate;
+use relay_core::gate::{building_of_item, gate, gate_in, Buildings};
 use relay_core::gear::{GearError, PortEnd};
 use relay_core::routes::{RouteError, Routes};
 use relay_core::text::same_name;
@@ -836,7 +836,13 @@ async fn admin_hub_preset_apply(State(c): State<Ctx>, req: Request) -> Response 
 pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "blackmagic.view", r);
-    let control = |r| gate(&h, "blackmagic.control", r);
+    // A role in the building of the device the body names is enough to run it (#1024).
+    let settings = h.clone();
+    let of_device: Buildings = Arc::new(move |asked| {
+        let id = asked.body.get("device")?.as_str()?;
+        building_of_item(settings.settings("blackmagic").as_ref(), "devices", id).map(|b| vec![b])
+    });
+    let control = |r| gate_in(&h, "blackmagic.control", Arc::clone(&of_device), r);
     let manage = |r| gate(&h, "blackmagic.manage", r);
     let b = "/api/admin/blackmagic";
     Router::new()

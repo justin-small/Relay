@@ -83,7 +83,7 @@ impl Door {
             username: c.user.username.clone(),
             name: c.user.name.clone(),
             role: c.user.role.clone(),
-            permissions: c.user.permissions(),
+            permissions: c.user.all_permissions(),
         })
     }
 }

@@ -711,6 +711,20 @@ pub(crate) async fn guard(api: &Api, conn: Ext, headers: &HeaderMap, perm: &'sta
     api.acc.caller(headers, conn.map(|c| c.0), Some(perm)).await
 }
 
+/// [`guard`] for one building's captions, the building `?building=` names: a role held there counts (#1024).
+async fn guard_in(api: &Api, conn: Ext, headers: &HeaderMap, perm: &'static str, building: &str) -> Result<crate::accounts::Caller, Response> {
+    let conn = conn.map(|c| c.0);
+    let refusal = match api.acc.caller(headers, conn, Some(perm)).await {
+        Ok(who) => return Ok(who),
+        Err(r) => r,
+    };
+    if refusal.status() != StatusCode::FORBIDDEN {
+        return Err(refusal);
+    }
+    let Ok(site) = api.site(building).await else { return Err(refusal) };
+    api.acc.caller_in(headers, conn, perm, &site.building).await
+}
+
 /// First paint and resync for the viewer picker; the live set is pushed over the caption feed. A panel is answered for the building
 /// it is in; anyone else names one, or gets the first.
 async fn api_targets(State(api): State<Api>, conn: Ext, req: Request) -> Response {
@@ -725,10 +739,11 @@ async fn api_targets(State(api): State<Api>, conn: Ext, req: Request) -> Respons
 }
 
 async fn admin_status(State(api): State<Api>, conn: Ext, req: Request) -> Response {
-    if let Err(r) = guard(&api, conn, req.headers(), "session.view").await {
+    let building = building_of(req.uri().query());
+    if let Err(r) = guard_in(&api, conn, req.headers(), "session.view", &building).await {
         return r;
     }
-    match api.site(&building_of(req.uri().query())).await {
+    match api.site(&building).await {
         Ok(site) => Json(site.captions.status()).into_response(),
         Err(r) => r,
     }
@@ -744,11 +759,12 @@ fn in_building(site: &Site) -> String {
 }
 
 async fn admin_start(State(api): State<Api>, conn: Ext, req: Request) -> Response {
-    let who = match guard(&api, conn, req.headers(), "session.control").await {
+    let building = building_of(req.uri().query());
+    let who = match guard_in(&api, conn, req.headers(), "session.control", &building).await {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -768,11 +784,12 @@ async fn admin_start(State(api): State<Api>, conn: Ext, req: Request) -> Respons
 }
 
 async fn admin_stop(State(api): State<Api>, conn: Ext, req: Request) -> Response {
-    let who = match guard(&api, conn, req.headers(), "session.control").await {
+    let building = building_of(req.uri().query());
+    let who = match guard_in(&api, conn, req.headers(), "session.control", &building).await {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -784,11 +801,12 @@ async fn admin_stop(State(api): State<Api>, conn: Ext, req: Request) -> Response
 }
 
 async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: Ext, req: Request) -> Response {
-    let who = match guard(&api, conn, req.headers(), "targets.manage").await {
+    let building = building_of(req.uri().query());
+    let who = match guard_in(&api, conn, req.headers(), "targets.manage", &building).await {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
