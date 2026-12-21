@@ -1,7 +1,7 @@
 import * as Location from "expo-location";
 import { router } from "expo-router";
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { ActionButton, Card, Columns, commonStyles, Muted, PageHeader, Screen, SectionTitle } from "../components";
 import { clock, initials, serviceTime } from "../format";
 import { useRepeat } from "../hooks";
@@ -137,10 +137,12 @@ function until(ts: number): string {
 
 function Line({ when, what, strong, faded }: { when: string; what: string; strong?: boolean; faded?: boolean }) {
   const t = useTheme();
+  // At large text there is no room beside the time: the words go under it rather than break apart.
+  const large = useWindowDimensions().fontScale > 1.3;
   return (
-    <View style={[styles.row, local.line, { borderBottomColor: t.border }]}>
+    <View style={[styles.row, local.line, large && local.stacked, { borderBottomColor: t.border }]}>
       <Text style={[styles.time, { color: t.muted }]}>{when}</Text>
-      <Text style={[styles.body, styles.grow, { color: faded ? t.muted : t.text, fontWeight: strong ? "700" : "400" }]}>{what}</Text>
+      <Text style={[styles.body, !large && local.beside, { color: faded ? t.muted : t.text, fontWeight: strong ? "700" : "400" }]}>{what}</Text>
     </View>
   );
 }
@@ -151,4 +153,6 @@ const local = StyleSheet.create({
   heroEyebrow: { fontSize: 11, fontWeight: "800", letterSpacing: 1.2, marginTop: 8 },
   heroTitle: { fontSize: 30, lineHeight: 35, fontWeight: "700" },
   line: { minHeight: 40 },
+  stacked: { flexDirection: "column", alignItems: "flex-start", gap: 2 },
+  beside: { flex: 1 },
 });
