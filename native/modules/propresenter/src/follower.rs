@@ -236,6 +236,8 @@ pub struct Follower {
     hangup: Notify,
     stop: Mutex<Option<Arc<AtomicBool>>>,
     tags: Arc<Tags>,
+    /// The building whose computer this one follows (#1026); `""` follows the church's primary.
+    building: String,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -244,7 +246,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Follower {
     pub fn new(host: Host, make_client: MakeClient, timing: Timing, tags: Arc<Tags>) -> Arc<Self> {
+        Self::for_building(host, make_client, timing, tags, "")
+    }
+
+    /// A follower of one building's computer: the same settings, led by that building's primary.
+    pub fn for_building(host: Host, make_client: MakeClient, timing: Timing, tags: Arc<Tags>, building: &str) -> Arc<Self> {
         Arc::new(Self {
+            building: building.to_owned(),
             host,
             make_client,
             timing,
@@ -273,9 +281,22 @@ impl Follower {
         &self.timing
     }
 
-    /// The saved settings, cleaned.
+    /// The saved settings, cleaned. For a building's follower, `primary`, `host`, `port` and `helper` are its building's computer's.
     pub fn settings(&self) -> Value {
-        clean_stored(&self.host.settings(KEY).unwrap_or_else(|| json!({})))
+        let raw = self.host.settings(KEY).unwrap_or_else(|| json!({}));
+        if self.building.is_empty() {
+            return clean_stored(&raw);
+        }
+        settings::for_building(&raw, &self.building)
+    }
+
+    /// The building this follower's computer is in: its own, or the one the church's primary computer was put in; `""` for neither.
+    pub fn building(&self) -> String {
+        if !self.building.is_empty() {
+            return self.building.clone();
+        }
+        let st = self.settings();
+        settings::primary_computer(&st).map_or_default(|c| settings::s(c, "building"))
     }
 
     pub fn configured(&self) -> bool {
@@ -308,8 +329,9 @@ impl Follower {
     }
 
     fn build_client(&self, s: &Value) -> Client {
-        let host = self.host.clone();
-        let view_only = Arc::new(move || clean_stored(&host.settings(KEY).unwrap_or_else(|| json!({})))["view_only"] == Value::Bool(true));
+        // A building's computer is only read: control stays with the church's primary.
+        let (host, always) = (self.host.clone(), !self.building.is_empty());
+        let view_only = Arc::new(move || always || clean_stored(&host.settings(KEY).unwrap_or_else(|| json!({})))["view_only"] == Value::Bool(true));
         let helper = settings::s(s, "helper");
         if !helper.is_empty() {
             return Client::through_helper(&self.host, &helper, view_only);
@@ -1129,7 +1151,8 @@ impl Follower {
             st.announced = uuid;
             pres.map(|p| p.name).filter(|n| !n.is_empty())
         };
-        if let Some(name) = name {
+        // Recording marks follow the church's ProPresenter only.
+        if let Some(name) = name.filter(|_| self.building.is_empty()) {
             self.host.announce(PRESENTATION_UP, &name);
         }
     }

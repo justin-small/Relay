@@ -148,3 +148,18 @@ fn equipment_a_module_keeps_is_counted_assigned_and_moved_by_the_building_field(
     assert!(!org::assign_equipment(&mut cfg["blackmagic"], "cables", "d3", main), "only the named list");
     assert_eq!(cfg["boards"], Value::from(vec![json!({"id": "lobby", "name": "Lobby"})]), "what is not equipment is left alone");
 }
+
+#[tokio::test]
+async fn a_screen_is_in_its_places_building() {
+    let (pool, path) = open(&[PLACES, ORGANIZATION]).await;
+    let (org, screens) = (Org::new(pool.clone()), Screens::new(pool.clone()));
+    let youth = org.building_add("Youth Sanctuary").await.unwrap();
+    let place = screens.place_add_in("Stage", youth["id"].as_i64().unwrap()).await.unwrap();
+    let tv = screens.adopt("panel:tv", "Stage panel", "panel", "", "", true).await.unwrap();
+    assert_eq!(org.ref_of_key("panel:tv").await.unwrap(), None, "a screen in no place is in no building");
+    screens.set_place(tv["id"].as_i64().unwrap(), place["id"].as_i64()).await.unwrap();
+    assert_eq!(org.ref_of_key("panel:tv").await.unwrap().as_deref(), youth["ref"].as_str());
+    assert_eq!(org.ref_of_key("panel:other").await.unwrap(), None);
+    pool.close().await;
+    let _ = std::fs::remove_file(path);
+}

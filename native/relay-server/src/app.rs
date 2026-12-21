@@ -348,9 +348,11 @@ impl App {
                                 let panel = q.get("panel").unwrap_or("").to_owned();
                                 let (scheduler, host, shown) = (Arc::clone(&clock_scheds), clock_host.clone(), clock_show.clone());
                                 let feeds = Arc::clone(&clocks);
+                                // A panel set to no service type times its own building's (#1026).
+                                let building = q.get("building").unwrap_or("").to_owned();
                                 let source = crate::clock::Source {
                                     key: Box::new(move || crate::clock::Key {
-                                        service_type: shown.as_ref().and_then(|s| s.panels.service_type(&panel)).unwrap_or_default(),
+                                        service_type: shown.as_ref().and_then(|s| s.panels.service_type(&panel)).filter(|t| !t.is_empty()).unwrap_or_else(|| building.clone()),
                                         thresholds: shown.as_ref().and_then(|s| s.panels.timer_settings(&panel)).map_or_default(|t| t.to_string()),
                                     }),
                                     read: Box::new(move |key| {

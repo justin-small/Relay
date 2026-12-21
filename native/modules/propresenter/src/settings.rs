@@ -1,6 +1,7 @@
 //! The saved settings (`propresenter.py`'s `default_settings` and the `clean_*` functions): anything malformed is dropped rather than refused, so a
 //! hand edit cannot stop Relay, and an existing `config.json` loads unchanged.
 
+use relay_core::screens::building_uid;
 use relay_core::text::squeeze;
 use relay_core::timers::timer_fields;
 use serde_json::{json, Map, Value};
@@ -366,6 +367,10 @@ pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
         if !helper.is_empty() {
             computer["helper"] = json!(helper);
         }
+        // Core's field (which building it is in, #1028), kept so this module can follow each building's computer.
+        if let Some(building) = item["building"].as_str().filter(|b| building_uid(b).is_some()) {
+            computer["building"] = json!(building);
+        }
         out.push(computer);
     }
     let chosen = match primary.as_str() {
@@ -377,6 +382,35 @@ pub fn clean_computers(raw: &Value, primary: &Value) -> (Vec<Value>, String) {
 
 pub fn primary_computer(st: &Value) -> Option<&Value> {
     st["computers"].as_array()?.iter().find(|c| c["id"] == st["primary"])
+}
+
+/// The computer a building follows: the church's primary when it is in that building, else the first one put there. `None`
+/// when the building has none, and then it follows the church's primary.
+pub fn building_computer<'a>(st: &'a Value, building: &str) -> Option<&'a Value> {
+    let in_it = |c: &&Value| c["building"] == building;
+    primary_computer(st).filter(in_it).or_else(|| st["computers"].as_array()?.iter().find(in_it))
+}
+
+/// The settings as a building's follower reads them: its computer is the one that leads.
+pub fn for_building(raw: &Value, building: &str) -> Value {
+    let st = clean_stored(raw);
+    let Some(id) = building_computer(&st, building).map(|c| s(c, "id")) else { return st };
+    let mut own = raw.clone();
+    own["computers"] = st["computers"].clone();
+    own["primary"] = json!(id);
+    clean_stored(&own)
+}
+
+/// The buildings that have a computer of their own, apart from the one the church's primary already serves.
+pub fn buildings_with_computers(st: &Value) -> Vec<String> {
+    let lead = primary_computer(st).map_or_default(|c| s(c, "building"));
+    let mut out: Vec<String> = Vec::new();
+    for b in st["computers"].as_array().into_iter().flatten().filter_map(|c| c["building"].as_str()) {
+        if b != lead && !out.iter().any(|x| x == b) {
+            out.push(b.to_owned());
+        }
+    }
+    out
 }
 
 pub fn tag_fields(raw: &Value) -> (Map<String, Value>, &'static str) {

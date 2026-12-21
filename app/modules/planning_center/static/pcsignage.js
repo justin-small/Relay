@@ -41,7 +41,7 @@
   }
   async function load() {
     const pc = C() && C().planning_center;
-    const on = pc && pc.connected && pc.service_types.length && !$('page-planningcenter').hidden;
+    const on = pc && pc.connected && R.pcAny() && !$('page-planningcenter').hidden;
     $('sgBox').hidden = !on;
     if (!on) { filled = false; return; }
     try { render(await api('/api/admin/planning-center/signage')); } catch (e) { /* the next poll tries again */ }

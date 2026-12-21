@@ -156,3 +156,39 @@ async fn the_time_left_of_the_live_item_is_offered_while_the_module_is_on() {
     module.stop().await;
     assert!(ask("").is_none(), "switched off, nothing is offered");
 }
+
+const NORTH: &str = "building:relay:00000000000000aa";
+const SOUTH: &str = "building:relay:00000000000000bb";
+
+#[test]
+fn a_building_follows_its_own_service_types_or_the_whole_churchs() {
+    use relay_module_planning_center::settings::{clean_stored, followed, types_in};
+    let st = clean_stored(&json!({"service_types": ["7"], "building_types": {(SOUTH): ["8", "8", "x"], (NORTH): [], "nonsense": ["9"]}}));
+    assert_eq!(st["building_types"], json!({(SOUTH): ["8"]}), "only real buildings and ids, one with none dropped");
+    assert_eq!(followed(&st), ["7", "8"]);
+    assert_eq!((types_in(&st, SOUTH), types_in(&st, NORTH), types_in(&st, "")), (vec!["8".to_owned()], vec!["7".to_owned()], followed(&st)));
+}
+
+#[tokio::test]
+async fn each_buildings_rundown_is_its_own_plan() {
+    let (module, host, _store) = rig(&json!({"service_types": ["7"], "building_types": {(SOUTH): ["8"]}, "rundown": {"screen": true}}));
+    let follower = Arc::clone(&module.ctx().unwrap().follower);
+    for (st, title) in [("7", "Main"), ("8", "South")] {
+        let mut track = live_track(st, "i", title);
+        track.plan = Some(json!({"id": st, "title": title, "times": []}));
+        follower.put_track(track);
+    }
+    for (building, service_type) in [(SOUTH, "8"), (NORTH, "7")] {
+        let query = std::collections::BTreeMap::from([("building".to_owned(), building.to_owned())]);
+        let res = module.stream("rundown", &query, &axum::http::HeaderMap::new()).expect("rundown stream");
+        let frame = http_body_util::BodyExt::frame(&mut res.into_body()).await.unwrap().unwrap();
+        let msg: Value = serde_json::from_str(String::from_utf8_lossy(frame.data_ref().unwrap()).trim().strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(msg["service_type"], service_type, "{building}: {msg}");
+    }
+    module.start(host.clone(), json!({})).await.unwrap();
+    let title = |who: &str| host.using::<PlanItemLeftCap>(PLAN_ITEM_LEFT).and_then(|c| (c.0)(who)).map(|i| i.title);
+    for (building, want) in [(SOUTH, "South"), (NORTH, "Main")] {
+        assert_eq!(title(building).as_deref(), Some(want), "the speaker timer of {building}");
+    }
+    module.stop().await;
+}

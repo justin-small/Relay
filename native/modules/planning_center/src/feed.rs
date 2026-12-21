@@ -64,8 +64,8 @@ pub struct ServiceFeed {
     inner: Mutex<Inner>,
     /// Called when the list of service feeds a panel can pick changes (the server re-sends the `targets` message).
     on_offered_change: Mutex<Option<Listener>>,
-    /// The `/screen` rundown's feeds, one producer per `(service type, service time)` asked for.
-    pub(crate) rundowns: Arc<Fanout<(String, String), Framed>>,
+    /// The `/screen` rundown's feeds, one producer per `(service type, service time, building)` asked for.
+    pub(crate) rundowns: Arc<Fanout<crate::routes::RundownKey, Framed>>,
 }
 
 impl ServiceFeed {

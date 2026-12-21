@@ -37,3 +37,17 @@ to list one building's equipment only. Captions belong to the whole church.
 
 Click **Remove** next to the building. If it still has places or equipment,
 Relay asks which building to move them to.
+
+## ProPresenter and Planning Center in each building
+
+**Planning Center.** One connection serves every building. On the **Planning
+Center** page, under **Connection**, pick a building in **Building** and tick
+the service types it follows. **Whole church** is the list used by any building
+that has ticked none of its own.
+
+**ProPresenter.** On ProPresenter's **Settings** page, add each building's
+computer and choose its **Building**. A panel in that building shows that
+computer's lyrics and timers. A panel takes its building from its place on the
+**Screens** page. A building with no computer of its own shows the primary
+computer. The **Control**, **Songs** and **Slide view and lobby** pages, signage
+and slide tags work with the primary computer only.

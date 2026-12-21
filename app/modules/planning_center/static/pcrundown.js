@@ -215,7 +215,7 @@
   // -- polling ----------------------------------------------------------------------------------------------------
   async function load() {
     const pc = C() && C().planning_center;
-    const on = pc && pc.connected && pc.service_types.length && !$('page-planningcenter').hidden;
+    const on = pc && pc.connected && R.pcAny() && !$('page-planningcenter').hidden;
     ['rdBox', 'pcChBox', 'rdSetBox'].forEach(function (id) { $(id).hidden = !on; });
     if (!on) return;
     try {
