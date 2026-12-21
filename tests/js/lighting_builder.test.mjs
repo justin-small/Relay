@@ -41,7 +41,7 @@ test('the builder sends its rows with the show file and downloads the answer', a
     const answer = path.endsWith('/read') ? { fixtures: [{ id: 0, name: 'Par' }], functions: [{ name: 'Old', kind: 'scene' }] } : { file: '<Workspace/>' };
     return { ok: true, status: 200, json: async () => answer };
   };
-  const context = vm.createContext({ window, document, location: window.location, Blob, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, setTimeout, clearTimeout });
+  const context = vm.createContext({ window, document, location: window.location, Blob, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, setTimeout, clearTimeout, setInterval: () => 0 });
   vm.runInContext(read('app/static/relay-ui.js'), context);
   context.relayUI = window.relayUI;
   vm.runInContext(read('app/modules/lighting/static/lighting.js'), context);

@@ -132,7 +132,7 @@ with section("relay-mock and Relay together"):
             reads("both lighting programs list their cues", "lighting", lambda x: {c["program"] for c in x["cues"]} == {"tlc", "qlcplus"})
             reads("the wireless channels are read", "wireless-mics", lambda x: x["cards"][0]["name"] == "Pastor")
             reads("the tally is read", "tally-arbiter", lambda x: x["cameras"][0]["program"])
-            reads("the analyser is read", "prodmesh-rta", lambda x: x["connected"] and x["signal"] == "Present")
+            reads("the analyser is read", "prodmesh-rta", lambda x: x["connected"] and x["signal"] == "ok")
             reads("Open Sound Meter's packets are read", "open-sound-meter", lambda x: x["heard"])
             reads("YouTube's account is connected", "youtube", lambda x: x["account"]["account"] == "Mock Church")
             reads("the UniFi console is read", "unifi", lambda x: x["configured"] and x["api"] == "v2")

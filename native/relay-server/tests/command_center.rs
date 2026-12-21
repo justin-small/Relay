@@ -181,7 +181,7 @@ impl Rig {
     }
 
     fn stepped(&self) -> usize {
-        self.pro.requests("GET").iter().filter(|(path, _)| path.contains("/trigger/next")).count()
+        self.pro.requests("GET").iter().filter(|(path, _)| path.starts_with("/v1/presentation/active/next/trigger")).count()
     }
 
     /// Both fakes are being followed.

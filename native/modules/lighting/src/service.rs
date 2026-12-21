@@ -240,6 +240,7 @@ impl Service {
             let b = self.backend(id);
             if let Some(row) = out["programs"].as_array_mut().and_then(|rows| rows.iter_mut().find(|r| r["id"] == json!(id))) {
                 row["active"] = json!(b.is_some());
+                row["can_report_state"] = json!(b.as_ref().is_some_and(|b| b.caps().state));
             }
             let Some(b) = b else { continue };
             let caps = b.caps();

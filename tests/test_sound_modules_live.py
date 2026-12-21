@@ -31,7 +31,8 @@ connections: list = []
 
 async def handler(ws):
     connections.append(ws)
-    await ws.send(json.dumps({"spl": 77.0, "signal": "Present", "rta": BANDS}))
+    # The shape ProdMesh Remote RTA sends.
+    await ws.send(json.dumps({"slow_db": 77.0, "fast_db": 77.0, "weighting": "A", "bands_db": BANDS, "signal": {"state": "ok"}}))
     await ws.send("not json")
     try:
         await ws.wait_closed()
@@ -96,7 +97,7 @@ with Live(config={"modules": {"open_sound_meter": {"enabled": True}, "prodmesh_r
         eq("saved, with the address cleaned", (r.status_code, r.json()["url"]), (200, ANALYSER))
         check("it connects and reads", wait_for(lambda: admin.get(PM).json()["connected"] and admin.get(PM).json()["messages"] >= 2), admin.get(PM).json())
         state = admin.get(PM).json()
-        eq("the signal, and the message nobody can read", (state["signal"], state["unknown"], state["samples"]), ("Present", 1, ["not json"]))
+        eq("the signal, and the message nobody can read", (state["signal"], state["unknown"], state["samples"]), ("ok", 1, ["not json"]))
         eq("the test says connected", admin.post("/api/admin/modules/prodmesh_rta/test").json(), {"ok": True, "detail": "Connected."})
 
         async def hang_up():

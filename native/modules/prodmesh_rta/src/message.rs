@@ -1,12 +1,13 @@
 //! What an analyser's message says (`client.py` `parse_message`): JSON, and which fields it has varies, so the parser looks (case-insensitively, at any
 //! depth up to three) for the level as `spl` / `dba` / `laeq`, loudness as `lufs` / `loudness`, a signal state as `signal` / `state`, and the analyser as a
-//! list of 31 numbers under `bands` / `rta` / `analyser` / `spectrum`. Not verified against a real ProdMesh install: the shape is the one the issue describes.
+//! list of 31 numbers under `bands` / `rta` / `analyser` / `spectrum`. A real ProdMesh install (checked 2026-12-21) sends `slow_db`, `fast_db`, `leq_db`,
+//! `weighting`, `bands_db` and the signal as `{"signal": {"state": "ok"}}`.
 
 use serde_json::{Map, Value};
 
 pub const BAND_N: usize = 31;
 const SPL: [&str; 5] = ["spl", "dba", "laeq", "la", "level"];
-const BANDS: [&str; 5] = ["bands", "rta", "analyser", "analyzer", "spectrum"];
+const BANDS: [&str; 6] = ["bands", "bands_db", "rta", "analyser", "analyzer", "spectrum"];
 const MAX_DEPTH: usize = 3;
 const SIGNAL_MAX: usize = 20;
 
@@ -42,6 +43,13 @@ pub fn parse_message(text: &str) -> Option<Message> {
     if let Some(spl) = number(find(&obj, &SPL, 0)) {
         reading.insert("a_slow".into(), Value::from(spl));
         reading.insert("a_fast".into(), Value::from(spl));
+    } else if find(&obj, &["weighting"], 0).and_then(Value::as_str).is_none_or(|w| w.eq_ignore_ascii_case("a")) {
+        // ProdMesh's own fields are in whatever weighting it is set to; only A-weighted ones are dBA.
+        for (key, name) in [("a_slow", "slow_db"), ("a_fast", "fast_db"), ("leq_a", "leq_db")] {
+            if let Some(v) = number(find(&obj, &[name], 0)) {
+                reading.insert(key.into(), Value::from(v));
+            }
+        }
     }
     if let Some(bands) = find(&obj, &BANDS, 0).and_then(Value::as_array).filter(|b| b.len() == BAND_N) {
         let all: Option<Vec<f64>> = bands.iter().map(|b| number(Some(b))).collect();
@@ -51,7 +59,7 @@ pub fn parse_message(text: &str) -> Option<Message> {
     }
     let lufs = number(find(&obj, &["lufs", "loudness"], 0));
     let signal: String = find(&obj, &["signal", "state", "signalstate"], 0)
-        .and_then(Value::as_str)
+        .and_then(|v| v.as_str().or_else(|| v.get("state").and_then(Value::as_str)))
         .map_or_default(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).take(SIGNAL_MAX).collect());
     if reading.is_empty() && lufs.is_none() && signal.is_empty() {
         return None;

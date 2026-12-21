@@ -87,6 +87,8 @@ pub struct Inner {
     pub pres_names: HashMap<String, String>,
     /// Playlists made through the API.
     pub created: u32,
+    /// The presentation highlighted in ProPresenter's window, when it is not the one on screen.
+    pub selected: Option<String>,
 }
 
 pub struct Fake {
@@ -154,6 +156,28 @@ impl Inner {
     pub fn nothing(&mut self) {
         self.clear();
         self.pending.extend(["presentation/current", "presentation/slide_index", "status/slide"]);
+    }
+
+    /// The two ways to step a slide, as ProPresenter 22 does them (tried 2026-12-21): `trigger/next` follows what is highlighted in the window, even when
+    /// something else is on screen; `presentation/active/next/trigger` moves what is on screen. `None` for any other path.
+    fn step_trigger(&mut self, path: &str) -> Option<u16> {
+        let (live_only, by) = match path {
+            "/v1/trigger/next" => (false, 1),
+            "/v1/trigger/previous" => (false, -1),
+            "/v1/presentation/active/next/trigger" => (true, 1),
+            "/v1/presentation/active/previous/trigger" => (true, -1),
+            _ => return None,
+        };
+        if let Some(name) = self.selected.take_if(|_| !live_only) {
+            self.present(&format!("P-{name}"), &name);
+        } else if self.presentation.is_none() {
+            return Some(if live_only { 404 } else { 204 });
+        } else {
+            let last = self.texts().len().saturating_sub(1);
+            self.index = self.index.map(|i| i.saturating_add_signed(by).min(last));
+            self.pending.extend(["presentation/slide_index", "status/slide"]);
+        }
+        Some(204)
     }
 
     pub fn default_song(&mut self) {
@@ -525,6 +549,7 @@ impl Fake {
                 libs: Vec::new(),
                 pres_names: HashMap::new(),
                 created: 0,
+                selected: None,
             }),
             out: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
@@ -637,11 +662,14 @@ impl Fake {
         }
         match method {
             "GET" => {
+                if let Some(status) = inner.step_trigger(path) {
+                    return (status, Vec::new(), "application/json");
+                }
                 if let Some(uuid) = path.strip_prefix("/v1/presentation/").filter(|u| inner.slides.contains_key(*u)) {
                     let texts = inner.slides[uuid].clone();
                     return j(&json!({"presentation": {"id": {"uuid": uuid, "name": uuid}, "groups": [{"name": "Slides", "slides": texts.iter().map(|t| json!({"text": t})).collect::<Vec<_>>()}]}}));
                 }
-                let x = if path == "/v1/trigger/next" || path == "/v1/trigger/previous" { None } else { inner.extra_get(path) };
+                let x = inner.extra_get(path);
                 if let Some(x) = x.filter(|_| !(path.starts_with("/v1/presentation/") && !path.contains("/thumbnail/") && !path.contains("/trigger"))) {
                     return x;
                 }
@@ -655,7 +683,7 @@ impl Fake {
                     "/v1/transport/presentation/current" => inner.media.clone().map_or((404, Vec::new(), "application/json"), |m| j(&m.1)),
                     p if p.starts_with("/v1/presentation/") && inner.missing.contains(p.rsplit('/').next().unwrap_or("")) => (404, Vec::new(), "application/json"),
                     p if p.starts_with("/v1/presentation/") && inner.presentation.is_some() => j(&inner.detail()),
-                    p if p.starts_with("/v1/trigger/") || p.starts_with("/v1/clear/") => (204, Vec::new(), "application/json"),
+                    p if p.starts_with("/v1/clear/") => (204, Vec::new(), "application/json"),
                     _ => (404, Vec::new(), "application/json"),
                 }
             }
