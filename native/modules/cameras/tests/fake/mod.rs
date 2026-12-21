@@ -302,7 +302,10 @@ async fn onvif_call(mut socket: TcpStream, address: String, video: String, login
     }
     let called = asked.split("<s:Body><").nth(1).and_then(|b| b.split([' ', '/', '>']).next()).unwrap_or("").to_owned();
     let body = match called.as_str() {
-        "GetCapabilities" => format!("<tt:XAddr>{address}</tt:XAddr>"),
+        // As some devices answer: every service, whatever category was asked for, the device's own first.
+        "GetCapabilities" => format!(
+            "<tt:Device><tt:XAddr>http://127.0.0.1:1/onvif/device_service</tt:XAddr></tt:Device><tt:Media><tt:XAddr>{address}</tt:XAddr></tt:Media><tt:PTZ><tt:XAddr>{address}</tt:XAddr></tt:PTZ>"
+        ),
         "GetProfiles" => r#"<trt:Profiles token="main" fixed="true"/>"#.to_owned(),
         "GetStreamUri" => format!("<tt:Uri>{video}</tt:Uri>"),
         "GetPresets" => r#"<tptz:Preset token="p1"><tt:Name>Wide</tt:Name></tptz:Preset><tptz:Preset token="p2"><tt:Name>Pulpit &amp; choir</tt:Name></tptz:Preset>"#.to_owned(),

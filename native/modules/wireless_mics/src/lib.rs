@@ -10,6 +10,7 @@
 
 pub const KEY: &str = "wireless_mics";
 
+pub mod bench;
 pub mod routes;
 pub mod service;
 pub mod settings;
@@ -107,7 +108,7 @@ impl Module for WirelessMics {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), service: service::Wireless::new(host.clone()) });
+        let _ = self.ctx.set(Ctx { host: host.clone(), service: service::Wireless::new(host.clone()), bench: Arc::default() });
         *self.host.lock().unwrap_or_else(PoisonError::into_inner) = Some(host.clone());
     }
 

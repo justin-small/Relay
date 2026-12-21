@@ -28,6 +28,7 @@ Thumbs.db
 site/.impeccable/hook.cache.json
 .ignore
 /graft/
+/.emulators/
 
 # The signed panel firmware an operator uploaded to this Relay (app/panelfw.py).
 panel-firmware/

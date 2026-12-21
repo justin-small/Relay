@@ -13,10 +13,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use relay_core::backoff::Backoff;
+use relay_core::bench::{Dir, Tap};
 use relay_core::net::{resolve_v4, Net, UdpOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -208,6 +209,8 @@ pub struct Driver {
     aux: Mutex<Option<JoinHandle<()>>>,
     stopping: AtomicBool,
     ahnet_state: Mutex<String>,
+    /// Set only on a bench check's own connection (#936); a live desk's driver never records.
+    tap: OnceLock<Arc<Tap>>,
 }
 
 pub fn make(cfg: Cfg, mirror: Arc<Mirror>, net: Net, tuning: Tuning) -> Arc<Driver> {
@@ -233,10 +236,22 @@ pub fn make(cfg: Cfg, mirror: Arc<Mirror>, net: Net, tuning: Tuning) -> Arc<Driv
         aux: Mutex::new(None),
         stopping: AtomicBool::new(false),
         ahnet_state: Mutex::new(ahnet.to_owned()),
+        tap: OnceLock::new(),
     })
 }
 
 impl Driver {
+    /// Record everything this connection sends and hears. Before [`Driver::start`].
+    pub fn record(&self, tap: Arc<Tap>) {
+        let _ = self.tap.set(tap);
+    }
+
+    fn tapped(&self, dir: Dir, bytes: &[u8]) {
+        if let Some(tap) = self.tap.get() {
+            tap.record(dir, bytes);
+        }
+    }
+
     // -- life --------------------------------------------------------------------------------------------------------------------
     pub fn start(self: &Arc<Self>) {
         self.stopping.store(false, Ordering::SeqCst);
@@ -370,6 +385,7 @@ impl Driver {
         let udp = lock(&self.udp);
         let Some((sock, peer)) = udp.as_ref() else { return NOT_CONNECTED.to_owned() };
         let bytes = osc::message(address, args);
+        self.tapped(Dir::Sent, &bytes);
         match sock.try_send_to(&bytes, *peer) {
             Ok(_) => String::new(),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -415,7 +431,9 @@ impl Driver {
                         return Err(SessErr::Io);
                     }
                     last = Instant::now();
+                    self.tapped(Dir::Heard, &buf[..n]);
                     for reply in self.family.tcp_feed(self, &buf[..n]).map_err(|()| SessErr::Io)? {
+                        self.tapped(Dir::Sent, &reply);
                         wr.write_all(&reply).await.map_err(|_| SessErr::Io)?;
                     }
                     if let (Some((d, true)), Some(_)) = (mode, next_tick) {
@@ -423,6 +441,7 @@ impl Driver {
                     }
                 }
                 Some(data) = rx.recv() => {
+                    self.tapped(Dir::Sent, &data);
                     wr.write_all(&data).await.map_err(|_| SessErr::Io)?;
                 }
                 () = sleep_to(pace_at), if pace_at.is_some() => {
@@ -433,6 +452,7 @@ impl Driver {
                             None => break,
                         }
                     }
+                    self.tapped(Dir::Sent, &chunk);
                     wr.write_all(&chunk).await.map_err(|_| SessErr::Io)?;
                     next_pace = Instant::now() + self.tuning.pace;
                 }
@@ -471,7 +491,9 @@ impl Driver {
         let _guard = Abort(reader);
         self.family.osc_keepalive(self);
         for (i, q) in self.family.osc_queries(self).iter().enumerate() {
-            let _ = sock.send_to(&osc::message(q, &[]), peer).await;
+            let ask = osc::message(q, &[]);
+            self.tapped(Dir::Sent, &ask);
+            let _ = sock.send_to(&ask, peer).await;
             if i % PACE == PACE - 1 {
                 tokio::time::sleep(self.tuning.pace).await;
             }
@@ -492,6 +514,7 @@ impl Driver {
     }
 
     fn packet(&self, data: &[u8]) {
+        self.tapped(Dir::Heard, data);
         let msgs = osc::parse(data);
         if msgs.is_empty() {
             return;

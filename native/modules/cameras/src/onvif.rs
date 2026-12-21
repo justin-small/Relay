@@ -134,14 +134,23 @@ async fn call(net: &Net, address: &str, username: &str, password: &str, body: &s
     Ok(String::from_utf8_lossy(&reply.body).into_owned())
 }
 
+/// The address of one service in a `GetCapabilities` reply. Some devices answer with every service whatever was asked
+/// for, the device's own first; one that answers only what was asked may not name it.
+fn service_address(reply: &str, category: &str) -> Option<String> {
+    let named = |tag: &str| tag.split(['>', ' ']).next().and_then(|t| t.rsplit(':').next()) == Some(category);
+    let from = reply.match_indices('<').find(|(at, _)| reply.get(at + 1..).is_some_and(|tag| !tag.starts_with('/') && named(tag)));
+    let within = from.and_then(|(at, _)| reply.get(at..)).unwrap_or(reply);
+    elements(within, "XAddr").first().map(|a| unescape(a))
+}
+
 /// The service of one kind (`Media`, `PTZ`) and the first media profile's token.
 async fn service_and_profile(net: &Net, device: &str, username: &str, password: &str, category: &str) -> Result<(String, String), &'static str> {
     let ask = |category: &str| format!(r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>{category}</Category></GetCapabilities>"#);
-    let at = |reply: &str| elements(reply, "XAddr").first().map_or_else(|| device.to_owned(), |a| unescape(a));
-    let media = at(&call(net, device, username, password, &ask("Media")).await?);
+    let at = |reply: &str, category: &str| service_address(reply, category).unwrap_or_else(|| device.to_owned());
+    let media = at(&call(net, device, username, password, &ask("Media")).await?, "Media");
     let profiles = call(net, &media, username, password, r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
     let token = profile_tokens(&profiles).into_iter().next().ok_or("The camera offered no video stream.")?;
-    let service = if category == "Media" { media } else { at(&call(net, device, username, password, &ask(category)).await?) };
+    let service = if category == "Media" { media } else { at(&call(net, device, username, password, &ask(category)).await?, category) };
     Ok((service, token))
 }
 

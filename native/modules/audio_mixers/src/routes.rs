@@ -17,6 +17,7 @@ use relay_core::gate::{building_of_item, gate, gate_in, Buildings};
 use relay_core::Host;
 use serde_json::{json, Value};
 
+use crate::bench;
 use crate::models::{model, COLOURS, FAMILIES, MODELS, TESTED};
 use crate::service::Service;
 use crate::settings::{clean_settings, new_id, strip, MAX_DESKS};
@@ -31,6 +32,8 @@ const ACTIONS: [&str; 8] = ["mute", "level", "name", "colour", "scene", "send", 
 pub struct Ctx {
     pub host: Host,
     pub service: Arc<Service>,
+    /// One bench check at a time: each opens another connection to a desk.
+    pub bench: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn models() -> Vec<Value> {
@@ -230,6 +233,40 @@ async fn admin_names_push(State(c): State<Ctx>, req: Request) -> Response {
     Json(got).into_response()
 }
 
+// -- "Test against my gear" (#936) ----------------------------------------------------------------------------------------
+async fn admin_bench(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
+    let write = match payload["strip"].as_str().filter(|s| !s.is_empty()) {
+        Some(key) => {
+            let Some(strip) = d.mirror.strip(key) else { return bad("The desk has no such channel.", 400) };
+            if payload["confirm"] != json!(true) {
+                return bad("Confirm before the test mutes a channel.", 400);
+            }
+            Some((key.to_owned(), strip.muted))
+        }
+        None => None,
+    };
+    let Ok(running) = Arc::clone(&c.bench).try_lock_owned() else { return bad("A test is already running.", 409) };
+    let what = write.as_ref().map_or_else(String::new, |(key, _)| format!(", muting {key}"));
+    c.host.note(&parts, "audio_mixers.bench", &format!("Tested the desk {}{what}", d.cfg.name), "", None).await;
+    let options = bench::Options { capture: payload["capture"] == json!(true), watch: payload["watch"].as_u64().unwrap_or(0).min(bench::MAX_WATCH), write };
+    let (net, tuning) = (c.host.net().clone(), c.service.tuning());
+    // A task of its own: a browser that goes away must not leave the test channel muted.
+    let done = tokio::spawn(async move {
+        let _running = running;
+        bench::run(d.cfg.clone(), d.mirror.model, net, tuning, options).await
+    });
+    match done.await {
+        Ok(report) => Json(report).into_response(),
+        Err(_) => bad("The test could not be run.", 500),
+    }
+}
+
 // -- I/O patch from an exported show file (#261) --------------------------------------------------------------------------
 fn desk_entry(c: &Ctx, did: &str) -> Option<Value> {
     c.service.settings()["desks"].as_array()?.iter().find(|d| d["id"] == json!(did)).cloned()
@@ -318,6 +355,7 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/names"), control(get(admin_names_preview)).merge(control(post(admin_names_push))))
         .route(&format!("{base}/{{did}}/control"), desk_control(post(admin_control)))
         .route(&format!("{base}/{{did}}/baseline"), desk_manage(post(admin_baseline)))
+        .route(&format!("{base}/{{did}}/bench"), desk_manage(post(admin_bench)))
         .route(&format!("{base}/{{did}}/patch"), view(get(admin_patch)).merge(desk_manage(post(admin_patch_read))).merge(desk_manage(delete(admin_patch_clear))))
         .with_state(c)
 }

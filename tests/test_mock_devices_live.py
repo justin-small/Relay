@@ -184,6 +184,31 @@ with section("relay-mock and Relay together"):
                      lambda now: now["allen_heath"]["state"]["channel 1 muted"] is True)
                 reads("Relay reads the mutes back", "audio_mixers", lambda x: all(desk["strips"][0]["muted"] for desk in x["desks"]))
 
+            # "Test against my gear" (#936): each step's result, and a trace that names nobody.
+            def bench(path: str, **body) -> dict:
+                r = owner.post(f"/api/admin/{path}/bench", json={"capture": True, "watch": 0, **body})
+                check(f"{path} is tested", r.status_code == 200, f"{r.status_code} {r.text[:300]}")
+                report = r.json()
+                text = json.dumps(report)
+                eq(f"{path}'s report names nobody and no address", [s for s in ("Pastor", "127.0.0.1") if s in text], [])
+                check(f"{path}'s trace holds what crossed the connection",
+                      {"sent", "heard"} <= {m["dir"] for m in report["trace"]},
+                      f"{len(report['trace'])} messages: " + json.dumps(report["trace"][:4] + report["trace"][-4:]))
+                eq(f"{path} fails no step", [s for s in report["steps"] if s["result"] == "fail"], [])
+                return {s["label"]: s["result"] for s in report["steps"]}
+
+            receiver = bench("wireless-mics/a1")
+            eq("the receiver connects and reads its names", (receiver["Connect"], receiver["Channel names"]), ("pass", "pass"))
+            if "allen_heath" in d:
+                for desk, wrote in [("a", "check"), ("y", "pass"), ("x", "pass"), ("w", "pass")]:
+                    steps = bench(f"audio_mixers/{desk}")
+                    eq(f"desk {desk} connects, and changes nothing unasked", (steps["Connect"], steps["Mute a test channel"]), ("pass", "skipped"))
+                    strip = strips[desk][0]["key"]
+                    unconfirmed = owner.post(f"/api/admin/audio_mixers/{desk}/bench", json={"strip": strip})
+                    eq(f"desk {desk}: a write check needs confirming", unconfirmed.status_code, 400)
+                    eq(f"desk {desk}: the test channel is written", bench(f"audio_mixers/{desk}", strip=strip, confirm=True)["Mute a test channel"], wrote)
+                reads("the test channel is left muted, as it was", "audio_mixers", lambda x: all(desk["strips"][0]["muted"] for desk in x["desks"]))
+
             # The first button of each: QLC+ also lists its grand master and "stop all" after the console's own buttons.
             cues = {c["program"]: c["id"] for c in reversed(owner.get("/api/admin/lighting").json()["cues"]) if c["kind"] == "button"}
             for program in ("tlc", "qlcplus"):

@@ -100,6 +100,12 @@
     };
     root.appendChild(v.routes);
     if (d.can_assign && can('audio_mixers.control')) { root.appendChild(assignForm(d, v)); root.appendChild(preampForm(d)); }
+    if (can('audio_mixers.manage')) {
+      root.appendChild(relayUI.bench('/api/admin/audio_mixers/' + encodeURIComponent(d.id) + '/bench', {
+        channels: d.strips.filter(function (s) { return kindOf(s.key) === 'in'; })
+          .map(function (s) { return { value: s.key, label: s.key + (s.name ? ' ' + s.name : '') }; }),
+      }));
+    }
     showTab(v);
     return v;
   }

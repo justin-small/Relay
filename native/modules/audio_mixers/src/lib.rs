@@ -14,6 +14,7 @@ pub const KEY: &str = "audio_mixers";
 
 pub mod ah;
 pub mod behringer;
+pub mod bench;
 pub mod board;
 mod commands;
 pub mod drivers;
@@ -214,7 +215,7 @@ impl Module for AudioMixers {
     }
 
     fn attach(&self, host: &Host) {
-        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()) };
+        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()), bench: Arc::default() };
         Self::offer(host, &ctx.service);
         let _ = self.ctx.set(ctx);
     }
