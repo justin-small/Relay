@@ -481,6 +481,9 @@ pub fn start(s: Start) -> Api {
         backends: Backends::builtin(),
         recorder: Recorder::new(clock::wall, clock::relay_zone),
     });
+    // Where the recordings are, known before the first start: the list would otherwise be empty after every restart.
+    let cfg = settings.get();
+    captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).configure(&settings.recordings_path_for(&cfg), cfg.pointer("/recording/keep_runs").and_then(Value::as_i64).unwrap_or(20));
     // A service type followed or dropped in Planning Center reaches open panel pickers at once (`feed.on_offered_change`).
     if let Some(host) = &s.host {
         let engine = Arc::downgrade(&captions);

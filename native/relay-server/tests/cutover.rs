@@ -178,3 +178,24 @@ fn an_upgrade_leaves_what_it_does_not_own() {
     assert_eq!(std::fs::read_to_string(dir.at("words.txt")).unwrap(), "kept\n");
     assert!(!std::fs::read_to_string(&config).unwrap().contains("old"));
 }
+
+#[test]
+fn a_v2_schedule_becomes_a_named_one_that_still_starts_the_captions() {
+    let dir = Dir::new("flat-schedules");
+    let config = dir.at("config.json");
+    std::fs::write(
+        &config,
+        r#"{"schedules": [{"id": "60b2a5ce", "name": "", "enabled": true, "repeat": "weekly", "days": [6, 0], "start_time": "09:00", "stop_time": "10:30", "timezone": "America/Chicago"}]}"#,
+    )
+    .unwrap();
+    upgrade::config(&config).unwrap();
+    let once = std::fs::read_to_string(&config).unwrap();
+    let cfg: serde_json::Value = serde_json::from_str(&once).unwrap();
+    let schedule = &cfg["schedules"][0];
+    assert_eq!((&schedule["name"], &schedule["windows"][0]["start_time"]), (&serde_json::json!("Every Sun, Sat"), &serde_json::json!("09:00")));
+    assert!(schedule.get("start_time").is_none() && schedule.get("timezone").is_none());
+    assert_eq!(cfg["timezone"], "America/Chicago");
+    assert_eq!(cfg["engine_schedules"], serde_json::json!(["schedule:relay:60b2a5ce"]));
+    upgrade::config(&config).unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), once, "a second run changes nothing");
+}
