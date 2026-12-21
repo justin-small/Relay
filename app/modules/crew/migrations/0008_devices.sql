@@ -21,6 +21,11 @@ create table crew_arrivals_new (
     method      text    not null check (method in ('network', 'geofence', 'wifi')),
     primary key (plan_id, user_id)
 );
-insert into crew_arrivals_new select plan_id, user_id, arrived_ts, method from crew_arrivals;
+insert into crew_arrivals_new select
+    plan_id,
+    user_id,
+    arrived_ts,
+    method
+from crew_arrivals;
 drop table crew_arrivals;
 alter table crew_arrivals_new rename to crew_arrivals;

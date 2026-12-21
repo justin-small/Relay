@@ -1,5 +1,6 @@
--- The auth tables as they stand after app/migrations 0001 to 0004, 0009, 0010 and 0019 (#655). A new database gets them in one
--- go; those migrations are not replayed, and the other core ones in app/migrations are then applied (relay-auth `db.rs`).
+-- The auth tables as they stand after app/migrations 0001 to 0004, 0009, 0010 and 0019 (#655). A new database gets them
+-- in one go; those migrations are not replayed, and the other core ones in app/migrations are then applied (relay-auth
+-- `db.rs`).
 -- An existing database is never changed by this file: it gets the migrations it has not recorded in schema_migrations.
 -- The tables are identical to what Python's migrations build, so either server can open the file.
 
@@ -78,7 +79,7 @@ create table audit_log (
     actor_name     text    not null default '',
     actor_username text    not null default '',
     token_name     text    not null default '',
-    action         text    not null,
+    action         text    not null, -- noqa: RF04
     summary        text    not null,
     target         text    not null default '',
     detail         text    not null default '',

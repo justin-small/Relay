@@ -13,7 +13,12 @@ create table crew_notifications (
     created_at  text    not null
 );
 insert into crew_notifications (id, message, sent_by, created_at)
-    select id, message, sent_by, strftime('%Y-%m-%dT%H:%M:%SZ', sent_ts, 'unixepoch') from crew_pages;
+select
+    id,
+    message,
+    sent_by,
+    strftime('%Y-%m-%dT%H:%M:%SZ', sent_ts, 'unixepoch') as created_at
+from crew_pages;
 
 create table crew_notification_recipients (
     notification_id  integer not null references crew_notifications (id) on delete cascade,
@@ -25,7 +30,14 @@ create table crew_notification_recipients (
     primary key (notification_id, user_id)
 );
 insert into crew_notification_recipients (notification_id, user_id, token, pushes, delivered, confirmed_at)
-    select page_id, user_id, token, pushes, delivered, confirmed_at from crew_page_recipients;
+select
+    page_id,
+    user_id,
+    token,
+    pushes,
+    delivered,
+    confirmed_at
+from crew_page_recipients;
 
 create table crew_calltime_runs_new (
     rule_id          integer not null references crew_calltimes (id) on delete cascade,
@@ -36,8 +48,13 @@ create table crew_calltime_runs_new (
     primary key (rule_id, occasion)
 );
 insert into crew_calltime_runs_new (rule_id, occasion, fired_at, notification_id, people)
-    select rule_id, occasion, strftime('%Y-%m-%dT%H:%M:%SZ', fired_ts, 'unixepoch'), page_id, people
-    from crew_calltime_runs;
+select
+    rule_id,
+    occasion,
+    strftime('%Y-%m-%dT%H:%M:%SZ', fired_ts, 'unixepoch') as fired_at,
+    page_id,
+    people
+from crew_calltime_runs;
 
 drop table crew_page_recipients;
 drop table crew_calltime_runs;
@@ -54,8 +71,15 @@ create table crew_chat_messages_new (
     created_at  text    not null
 );
 insert into crew_chat_messages_new (id, channel, user_id, author, role, body, created_at)
-    select id, channel, user_id, author, role, body, strftime('%Y-%m-%dT%H:%M:%SZ', created_ts, 'unixepoch')
-    from crew_chat_messages;
+select
+    id,
+    channel,
+    user_id,
+    author,
+    role,
+    body,
+    strftime('%Y-%m-%dT%H:%M:%SZ', created_ts, 'unixepoch') as created_at
+from crew_chat_messages;
 drop table crew_chat_messages;
 alter table crew_chat_messages_new rename to crew_chat_messages;
 create index crew_chat_channel on crew_chat_messages (channel, id);
@@ -69,7 +93,12 @@ create table crew_checklist_done_new (
     primary key (plan_id, item_id, user_id)
 );
 insert into crew_checklist_done_new (plan_id, item_id, user_id, done_at)
-    select plan_id, item_id, user_id, strftime('%Y-%m-%dT%H:%M:%SZ', done_ts, 'unixepoch') from crew_checklist_done;
+select
+    plan_id,
+    item_id,
+    user_id,
+    strftime('%Y-%m-%dT%H:%M:%SZ', done_ts, 'unixepoch') as done_at
+from crew_checklist_done;
 drop table crew_checklist_done;
 alter table crew_checklist_done_new rename to crew_checklist_done;
 create index crew_checklist_done_age on crew_checklist_done (done_at);
@@ -82,7 +111,12 @@ create table crew_arrivals_new (
     primary key (plan_id, user_id)
 );
 insert into crew_arrivals_new (plan_id, user_id, arrived_at, method)
-    select plan_id, user_id, strftime('%Y-%m-%dT%H:%M:%SZ', arrived_ts, 'unixepoch'), method from crew_arrivals;
+select
+    plan_id,
+    user_id,
+    strftime('%Y-%m-%dT%H:%M:%SZ', arrived_ts, 'unixepoch') as arrived_at,
+    method
+from crew_arrivals;
 drop table crew_arrivals;
 alter table crew_arrivals_new rename to crew_arrivals;
 
@@ -98,8 +132,16 @@ create table crew_devices_new (
     unique (kind, value)
 );
 insert into crew_devices_new (id, user_id, kind, value, label, added_at, added_by, device_id)
-    select id, user_id, kind, value, label, strftime('%Y-%m-%dT%H:%M:%SZ', added_ts, 'unixepoch'), added_by, device_id
-    from crew_devices;
+select
+    id,
+    user_id,
+    kind,
+    value,
+    label,
+    strftime('%Y-%m-%dT%H:%M:%SZ', added_ts, 'unixepoch') as added_at,
+    added_by,
+    device_id
+from crew_devices;
 drop table crew_devices;
 alter table crew_devices_new rename to crew_devices;
 create index crew_devices_user on crew_devices (user_id);
@@ -111,7 +153,7 @@ create table crew_resources_new (
     kind         text    not null check (kind in ('file', 'link', 'embed')),
     title        text    not null,
     url          text,
-    stored       text,
+    stored       text, -- noqa: RF04
     ext          text,
     size         integer,
     created_by   integer references users (id) on delete set null,
@@ -119,9 +161,19 @@ create table crew_resources_new (
     position_ref text    not null default ''
 );
 insert into crew_resources_new (id, position, kind, title, url, stored, ext, size, created_by, created_at, position_ref)
-    select id, position, kind, title, url, stored, ext, size, created_by,
-           strftime('%Y-%m-%dT%H:%M:%SZ', created_ts, 'unixepoch'), position_ref
-    from crew_resources;
+select
+    id,
+    position,
+    kind,
+    title,
+    url,
+    stored,
+    ext,
+    size,
+    created_by,
+    strftime('%Y-%m-%dT%H:%M:%SZ', created_ts, 'unixepoch') as created_at,
+    position_ref
+from crew_resources;
 drop table crew_resources;
 alter table crew_resources_new rename to crew_resources;
 create index crew_resources_position on crew_resources (position);

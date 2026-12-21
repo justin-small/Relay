@@ -8,7 +8,7 @@ create table alert_history (
     at          text    not null,
     kind        text    not null,            -- 'alert' or 'message'
     name        text    not null default '', -- the button's name (empty for a message)
-    text        text    not null default '', -- a message's words
+    text        text    not null default '', -- a message's words -- noqa: RF04
     level       text    not null default '',
     sender      text    not null default '',
     targets     text    not null default '[]',

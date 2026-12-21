@@ -1,9 +1,9 @@
 -- Network alerts and known-good snapshots (#822, #823).
 --
--- `network_problems` holds what is wrong now, so one problem alerts once, across restarts. `alerted` is 1 once the alert
--- was raised. `network_snapshots.body` is JSON (relay_show::netsnap); the oldest go past the cap.
+-- `network_problems` holds what is wrong now, so one problem alerts once, across restarts. `alerted` is 1 once the
+-- alert was raised. `network_snapshots.body` is JSON (relay_show::netsnap); the oldest go past the cap.
 create table network_problems (
-    key      text primary key,
+    key      text primary key, -- noqa: RF04
     title    text not null,
     detail   text not null default '',
     since    integer not null,

@@ -12,7 +12,7 @@ create table signage_takeovers (
     target     text    not null check (target in ('screen', 'group', 'all')),
     target_id  integer not null default 0,
     media_id   text    not null default '',
-    view       text    not null default '',
+    view       text    not null default '', -- noqa: RF04
     mode       text    not null default 'cleared',
     seconds    integer not null default 0,
     set_at     text    not null,

@@ -1,15 +1,15 @@
--- Channels (#542, part of the gear/ports/channels epic #539): one row per channel an operator thinks in, such as "Camera 2"
--- (video), "Vocal 1" (audio) or "Stage" (talk). A ref is "channel:relay:<id>".
+-- Channels (#542, part of the gear/ports/channels epic #539): one row per channel an operator thinks in, such as
+-- "Camera 2" (video), "Vocal 1" (audio) or "Stage" (talk). A ref is "channel:relay:<id>".
 --
--- A channel is made of ends: what each module reports (NDI's "BOOTH (Camera 2)", a Videohub input, an ATEM input, a tally
--- camera). One channel can have several ends, so every page shows it under one name. A module reports ends with
+-- A channel is made of ends: what each module reports (NDI's "BOOTH (Camera 2)", a Videohub input, an ATEM input, a
+-- tally camera). One channel can have several ends, so every page shows it under one name. A module reports ends with
 -- channels.sync; an operator confirms which ends are one channel (a suggestion is never merged on its own).
 --
--- `name` is a Relay-only name an operator typed ("" shows the first reporting end's own name). `merged_into` is set on a
--- channel whose ends were moved onto another: its ref keeps working and follows the link.
--- An end is known by (provider, key): the module id and that module's own id for it. `gear_id` is the gear it is on, when
--- there is one; `number` is its number on the gear (an input number, a console channel). `missing` is 1 when its source no
--- longer reports it: the row and its name stay until an operator forgets it.
+-- `name` is a Relay-only name an operator typed ("" shows the first reporting end's own name). `merged_into` is set on
+-- a channel whose ends were moved onto another: its ref keeps working and follows the link.
+-- An end is known by (provider, key): the module id and that module's own id for it. `gear_id` is the gear it is on,
+-- when there is one; `number` is its number on the gear (an input number, a console channel). `missing` is 1 when its
+-- source no longer reports it: the row and its name stay until an operator forgets it.
 -- `channel_apart` holds pairs of channels an operator said are not the same, so they are not suggested again.
 
 create table channels (
@@ -26,7 +26,7 @@ create table channel_ends (
     id          integer primary key autoincrement,
     channel_id  integer not null references channels (id) on delete cascade,
     provider    text not null,
-    key         text not null,
+    key         text not null, -- noqa: RF04
     gear_id     integer references gear (id) on delete set null,
     direction   text not null default 'source' check (direction in ('source', 'destination')),
     number      integer,

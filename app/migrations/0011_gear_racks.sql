@@ -39,7 +39,7 @@ create index gear_place on gear (place_id);
 create index gear_rack on gear (rack_id);
 
 create table gear_keys (
-    key      text primary key,
+    key      text primary key, -- noqa: RF04
     gear_id  integer not null references gear (id) on delete cascade
 );
 create index gear_keys_gear on gear_keys (gear_id);
