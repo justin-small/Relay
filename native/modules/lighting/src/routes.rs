@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use relay_core::access::Peer;
-use relay_core::gate::gate;
+use relay_core::gate::{gate, gate_in, Buildings};
 use relay_core::Host;
 use serde_json::{json, Map, Value};
 
@@ -478,10 +478,27 @@ async fn screen_press(State(c): State<Ctx>, Path(page_id): Path<String>, RawQuer
     }
 }
 
+/// The buildings `cue` acts in: those of the pages it is on and of its program (`program:cue`, else the first). `None` when
+/// none of them is in a building.
+fn cue_buildings(settings: &Value, cue: &str) -> Option<Vec<String>> {
+    let building = |item: &Value| item.get("building").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
+    let programs = settings["programs"].as_array();
+    let program = match cue.split_once(':') {
+        Some((id, _)) => programs.into_iter().flatten().find(|p| p["id"] == id),
+        None => programs.and_then(|p| p.first()),
+    };
+    let on = |page: &&Value| page["cues"].as_array().into_iter().flatten().any(|c| c["id"] == cue);
+    let found: Vec<String> = settings["pages"].as_array().into_iter().flatten().filter(on).filter_map(building).chain(program.and_then(building)).collect();
+    (!found.is_empty()).then_some(found)
+}
+
 pub fn router(c: Ctx) -> Router {
     let h = c.host.clone();
     let view = |r| gate(&h, "lighting.view", r);
-    let control = |r| gate(&h, "lighting.control", r);
+    // A role in the building of the cue's page and program is enough to run the cue (#1024).
+    let settings = h.clone();
+    let of_cue: Buildings = Arc::new(move |asked| cue_buildings(&settings.settings("lighting")?, asked.body.get("cue")?.as_str()?));
+    let control = |r| gate_in(&h, "lighting.control", Arc::clone(&of_cue), r);
     let manage = |r| gate(&h, "lighting.manage", r);
     let base = "/api/admin/lighting";
     Router::new()

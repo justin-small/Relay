@@ -40,7 +40,8 @@ pub struct Tool {
 
 impl Tool {
     pub fn may(&self, who: &Caller) -> bool {
-        self.needs.iter().all(|p| who.can(p))
+        // A role in one building offers the tool; the route it calls still asks about the building it acts in (#1024).
+        self.needs.iter().all(|p| who.can_anywhere(p))
     }
 }
 
@@ -131,7 +132,7 @@ pub fn listed(host: &Host, settings: &Value, who: &Caller) -> Vec<Value> {
             json!({
                 "id": id, "name": name_of(&id), "group": name_of(&id).split_once('-').map_or("", |p| p.0), "label": c.label, "description": c.about,
                 "risk": c.risk.as_str(), "permission": c.permission, "reads_only": c.reads_only(), "available": c.available(),
-                "on": !off.contains(id.as_str()), "mine": who.can(c.permission),
+                "on": !off.contains(id.as_str()), "mine": who.can_anywhere(c.permission),
                 "args": c.args.iter().map(|a| json!({"name": a.name, "about": a.about, "required": a.required, "list": matches!(a.kind, Kind::List), "choices": choices(a)})).collect::<Vec<_>>(),
             })
         })

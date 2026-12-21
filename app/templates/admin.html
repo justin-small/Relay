@@ -12,7 +12,8 @@
   if (window.matchMedia('(max-width:900px)').matches) h.classList.remove('cl');
 })();
 window.RELAY_ME = {{ me|tojson }};
-window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(perm) !== -1; };
+// A role in one building shows the control too; the server checks the building it acts in.
+window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(perm) !== -1 || (window.RELAY_ME.buildings || []).some(function (b) { return (b.added || []).indexOf(perm) !== -1; }); };
 </script>
 </head><body>
 <noscript><p class="note">This page needs JavaScript. Turn it on and reload.</p></noscript>

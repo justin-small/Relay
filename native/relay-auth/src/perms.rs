@@ -1,7 +1,7 @@
 //! Five fixed roles on top of named permissions (app/users.py). Code asks `user.can("settings.manage")`, never "is the role
 //! at least admin". [`role_permissions`] is the one place that decides what a role holds.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{OnceLock, RwLock};
 
 /// Member < viewer < operator < admin < owner; the rank is the index plus one.
@@ -130,6 +130,19 @@ pub fn role_permissions(role: &str) -> BTreeSet<String> {
     catalogue().into_iter().filter(|p| r > 0 && rank(&p.min_role) <= r).map(|p| p.id).collect()
 }
 
+/// The roles a person can hold in one building on top of their church-wide role (#1024).
+pub const BUILDING_ROLES: [&str; 3] = ["viewer", "operator", "admin"];
+
+/// Areas that belong to the whole church: no building role ever grants one of these.
+const CHURCH_ONLY: [&str; 9] = ["users", "network", "settings", "modules", "credentials", "tokens", "audit", "connections", "helpers"];
+
+/// The permissions a role held in one building grants there.
+pub fn building_role_permissions(role: &str) -> BTreeSet<String> {
+    let mut all = role_permissions(role);
+    all.retain(|p| !CHURCH_ONLY.contains(&p.split('.').next().unwrap_or("")));
+    all
+}
+
 /// A signed-in person, or one of their API tokens (`token_id` is not 0).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct User {
@@ -145,6 +158,9 @@ pub struct User {
     /// The permissions this sign-in is narrowed to: a token made with its own list. `None` is everything the role holds.
     #[serde(skip)]
     pub scope: Option<BTreeSet<String>>,
+    /// What this person's building roles grant, by building ref. Only [`User::can_in`] reads it.
+    #[serde(skip)]
+    pub in_buildings: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl User {
@@ -157,6 +173,36 @@ impl User {
             return false;
         }
         self.scope.as_ref().is_none_or(|s| s.contains(perm)) && role_permissions(&self.role).contains(perm)
+    }
+
+    /// Whether this holds `perm` for something in `building`: by the church-wide role, or by a role in that building. Ask it
+    /// only about things that belong to a building; [`User::can`] is for the whole church.
+    pub fn can_in(&self, perm: &str, building: &str) -> bool {
+        self.can(perm) || (self.may_use(perm) && self.in_buildings.get(building).is_some_and(|held| held.contains(perm)))
+    }
+
+    /// Whether a token's limits leave `perm` open.
+    fn may_use(&self, perm: &str) -> bool {
+        !(self.is_token() && TOKEN_BARRED.contains(&perm)) && self.scope.as_ref().is_none_or(|s| s.contains(perm))
+    }
+
+    /// What each building adds to the church-wide role, by building ref; a building that adds nothing is left out.
+    pub fn added_in_buildings(&self) -> BTreeMap<String, BTreeSet<String>> {
+        self.in_buildings
+            .iter()
+            .map(|(b, held)| (b.clone(), held.iter().filter(|p| self.may_use(p) && !self.can(p)).cloned().collect::<BTreeSet<_>>()))
+            .filter(|(_, added)| !added.is_empty())
+            .collect()
+    }
+
+    /// [`User::permissions`], plus `permission@building ref` for what each building role adds: what a module's `Caller` and a
+    /// command carry.
+    pub fn all_permissions(&self) -> BTreeSet<String> {
+        let mut all = self.permissions();
+        for (building, added) in self.added_in_buildings() {
+            all.extend(added.into_iter().map(|p| format!("{p}@{building}")));
+        }
+        all
     }
 
     pub fn permissions(&self) -> BTreeSet<String> {

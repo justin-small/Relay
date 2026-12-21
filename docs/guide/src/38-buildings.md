@@ -62,6 +62,29 @@ name a building.
 each building's transcription and translation is charged separately. See
 [Offline captions](#offline-captions) for running offline in two buildings.
 
+## Give someone a role in one building
+
+Each person has one **Church-wide role**. It works in every building. You can
+also give them a higher role in one building. This only adds. It never takes
+anything away.
+
+You need permission to manage users, and at least two buildings.
+
+1. Open the **Users** page and click **Edit** on the person.
+2. Next to **Role in** and the building's name, choose **Viewer**, **Operator**
+   or **Admin**.
+3. Click **Save**. The list shows the extra role under their church-wide role,
+   such as "Operator in Youth Sanctuary".
+
+A building role works for that building's captions, Blackmagic devices, audio
+mixers, DMX looks, lighting cues and ProPresenter control. Everything else
+still needs the church-wide role. That includes users, settings and the network.
+A building role does not open the admin pages for someone whose church-wide role
+cannot.
+
+API keys and commands follow the same roles as their owner. The phone app lists
+your buildings in your profile, with your role in each.
+
 ## Remove a building
 
 Click **Remove** next to the building. If it still has places or equipment,

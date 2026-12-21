@@ -465,7 +465,8 @@ pub fn allowed(host: &Host, id: &str, who: &Caller) -> Result<Arc<Command>, Stri
     if command.risk == Risk::Blocked {
         return Err("That can only be done by a person, on its own page.".to_owned());
     }
-    if !who.permissions.contains(command.permission) {
+    // A role in one building lets the command be tried; the route it calls asks about the building it acts in (#1024).
+    if !who.can_anywhere(command.permission) {
         return Err("Your role cannot do that.".to_owned());
     }
     if !command.available() {

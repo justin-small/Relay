@@ -91,7 +91,8 @@ async fn list(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
         .into_iter()
         .map(|(id, command)| {
             let mut v = command.describe(&id);
-            v["allowed"] = json!(command.risk != Risk::Blocked && who.user.can(command.permission));
+            let somewhere = || who.user.added_in_buildings().values().any(|held| held.contains(command.permission));
+            v["allowed"] = json!(command.risk != Risk::Blocked && (who.user.can(command.permission) || somewhere()));
             v
         })
         .collect();

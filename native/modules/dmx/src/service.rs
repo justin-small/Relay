@@ -285,6 +285,24 @@ impl Service {
         }
     }
 
+    /// The buildings of the universes that recalling `what` (`None`: releasing) touches: the new look's and whatever is being
+    /// sent now, which it replaces. `None` when any of them belongs to the whole church, or nothing is touched.
+    pub fn buildings_of(&self, what: Option<&str>) -> Option<Vec<String>> {
+        let settings = self.settings();
+        let mut touched: Vec<Universe> = self.lock().sending.as_ref().map_or_else(Vec::new, |s| s.look.frames.iter().map(|f| f.0).collect());
+        match what {
+            Some("blackout") => touched.extend(chosen(&settings)),
+            Some(what) => {
+                let id = if what == "house" { settings["house"].as_str().unwrap_or("") } else { what };
+                let look = settings["snapshots"].as_array()?.iter().find(|s| s["id"] == id)?;
+                touched.extend(look["frames"].as_array()?.iter().filter_map(universe_of));
+            }
+            None => {}
+        }
+        let block = self.host.settings(KEY);
+        touched.into_iter().map(|u| relay_core::gate::building_of_item(block.as_ref(), "universes", &universe_id(u))).collect()
+    }
+
     /// Start sending a look, in place of any other: `blackout`, `house` or a snapshot's id. Answers the look's name.
     pub async fn recall(self: &Arc<Self>, what: &str) -> Result<String, &'static str> {
         let settings = self.settings();

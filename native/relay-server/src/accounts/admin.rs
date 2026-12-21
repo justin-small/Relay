@@ -3,6 +3,7 @@
 use super::request::{title, Who, Need, SIGNED, failure, body_object, text, detail, text_opt, set_cookie};
 use super::{json, Value, User, Map, Accounts, State, Arc, Conn, Request, Response, IntoResponse, Json, NewUser, Path, BAD_REQUEST, UserChanges, Refusal, NOT_ALLOWED, DEVICE_COOKIE_MAX_AGE};
 use super::DEVICE_COOKIE;
+use std::collections::BTreeMap;
 
 fn roles() -> Value {
     Value::Array(relay_auth::perms::ROLES.iter().enumerate().map(|(i, r)| json!({"id": r, "label": title(r), "rank": i + 1})).collect())
@@ -37,10 +38,60 @@ impl Accounts {
     pub(super) async fn api_users(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let _ = need!(acc, who, Need { perm: Some("users.view"), ..SIGNED });
-        match acc.auth.list_users().await {
-            Ok(users) => Json(json!({"users": users, "roles": roles(), "permissions": relay_auth::perms::catalogue()})).into_response(),
-            Err(e) => failure(e),
+        let users = match acc.auth.list_users().await {
+            Ok(users) => users,
+            Err(e) => return failure(e),
+        };
+        let mut buildings = match acc.auth.buildings().await {
+            Ok(b) => b,
+            Err(e) => return failure(e),
+        };
+        // A church with one building shows none.
+        if buildings.len() < 2 {
+            buildings.clear();
         }
+        let buildings: Vec<Value> = buildings.into_iter().map(|(id, name)| json!({"ref": id, "name": name})).collect();
+        Json(json!({"users": users, "buildings": buildings, "building_roles": relay_auth::perms::BUILDING_ROLES, "roles": roles(), "permissions": relay_auth::perms::catalogue()}))
+            .into_response()
+    }
+
+    /// Replace a person's roles in buildings: `{"roles": {"<building ref>": "operator"}}`; a building left out has none.
+    pub(super) async fn api_user_buildings(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, Path(id): Path<i64>, req: Request) -> Response {
+        let who = Who::of(req.headers(), conn.map(|c| c.0));
+        let actor = need!(acc, who, Need { perm: Some("users.manage"), ..SIGNED });
+        let body = match body_object(&axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default()) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let Some(Value::Object(sent)) = body.get("roles") else { return detail(400, BAD_REQUEST) };
+        let mut wanted = BTreeMap::new();
+        for (building, role) in sent {
+            let Some(role) = role.as_str() else { return detail(400, BAD_REQUEST) };
+            if !role.is_empty() {
+                wanted.insert(building.clone(), role.to_owned());
+            }
+        }
+        let before = match acc.auth.set_building_roles(id, &wanted, Some(&actor)).await {
+            Ok(before) => before,
+            Err(e) => return failure(e),
+        };
+        if before != wanted {
+            let target = match acc.auth.get_user(id).await {
+                Ok(Some(t)) => t,
+                Ok(None) => return failure(Refusal::NotFound.into()),
+                Err(e) => return failure(e),
+            };
+            let names = acc.auth.buildings().await.unwrap_or_default();
+            let words: Vec<String> = names
+                .iter()
+                .filter(|(b, _)| before.get(b) != wanted.get(b))
+                .map(|(b, name)| wanted.get(b).map_or_else(|| format!("no extra role in {name}"), |r| format!("{} in {name}", title(r))))
+                .collect();
+            let summary = format!("Changed {}'s building roles: {}", target.name, words.join(", "));
+            let changes = json!({"changes": {"building_roles": [before, wanted]}});
+            acc.note(&who, &actor, "user.building_roles", &summary, &target.username, Some(changes)).await;
+        }
+        Json(json!({"building_roles": wanted})).into_response()
     }
 
     pub(super) async fn api_user_create(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {

@@ -609,7 +609,7 @@ async fn songs_split(State(c): State<Ctx>, req: Request) -> Response {
 pub fn router(c: &Ctx) -> Router<Ctx> {
     let h = c.host.clone();
     let view = |r| gate(&h, "propresenter.view", r);
-    let control = |r| gate(&h, "propresenter.control", r);
+    let control = crate::routes::control_gate(&h);
     let manage = |r| gate(&h, "propresenter.manage", r);
     let b = "/api/admin/propresenter";
     Router::new()

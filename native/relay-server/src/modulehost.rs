@@ -75,9 +75,13 @@ impl Authorizer for AccountsAuthorizer {
                 username: c.user.username.clone(),
                 name: c.user.name.clone(),
                 role: c.user.role.clone(),
-                permissions: c.user.permissions(),
+                permissions: c.user.all_permissions(),
             })
         })
+    }
+
+    fn require_in<'a>(&'a self, request: &'a Parts, permission: &'static str, building: &'a str) -> BoxFuture<'a, Result<(), Response>> {
+        Box::pin(async move { self.0.caller_in(&request.headers, request.extensions.get::<Conn>().copied(), permission, building).await.map(drop) })
     }
 
     fn session<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<(i64, String)>> {

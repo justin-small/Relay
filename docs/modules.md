@@ -429,6 +429,12 @@ random id made once: it stays when the name changes and is never given to anothe
   needs no code for that.
 - An upgrade makes one building, "Main building" (renamed after the church the first time its name is saved), and puts every
   place in it.
+- **Roles per building** (#1024). A user's role is church-wide; `building_roles` only adds to it. A route that acts on a
+  building's equipment opts in with `relay_core::gate::gate_in(host, permission, buildings, route)`, where `buildings`
+  names every building the request touches (`None` for anything church-wide; `building_of_item` reads it from settings).
+  The church-wide role is asked first; only its 403 asks about the buildings. A route on plain `gate` or `require` takes
+  the church-wide role only. Commands are listed to anyone who can run them somewhere (`Caller::can_anywhere`), so a
+  command's own route must still ask about its building.
 
 ## Gear, ports and channels
 

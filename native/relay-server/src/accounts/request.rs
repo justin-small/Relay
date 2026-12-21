@@ -107,9 +107,11 @@ pub(super) struct Need {
     pub(super) perm: Option<&'static str>,
     pub(super) pending_ok: bool,
     pub(super) tokens: bool,
+    /// The building what is asked about belongs to, so a role held there counts (#1024). `None` asks about the whole church.
+    pub(super) building: Option<String>,
 }
 
-pub(super) const SIGNED: Need = Need { perm: None, pending_ok: false, tokens: true };
+pub(super) const SIGNED: Need = Need { perm: None, pending_ok: false, tokens: true, building: None };
 // ---------------------------------------------------------------- bodies
 
 pub(super) fn body_object(body: &Bytes) -> Result<Map<String, Value>, Response> {

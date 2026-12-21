@@ -20,6 +20,10 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
   const prefs = useCrewStore((s) => s.prefs);
   const setPref = useCrewStore((s) => s.setPref);
   const signOut = useCrewStore((s) => s.signOut);
+  const picked = useCrewStore((s) => s.building);
+  const openBuilding = useCrewStore((s) => s.openBuilding);
+  const buildings = me?.buildings ?? [];
+  const here = buildings.find((b) => b.ref === picked) ?? buildings[0];
   const [note, setNote] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [current, setCurrent] = useState("");
@@ -73,6 +77,10 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
     <Sheet title="Profile" action="Done" visible={visible} onClose={onClose}>
           <SectionTitle title={me?.name || me?.username || "You"} detail={me?.role} />
           <Muted>{session?.demo ? "Demo with sample data. Nothing is sent." : `Signed in to ${session?.origin.replace("https://", "")}`}</Muted>
+          {buildings.length ? <SectionTitle title="Your buildings" /> : null}
+          {buildings.map((b) => (
+            <ActionButton key={b.ref} title={`${b.name} · ${b.role}`} secondary={b.ref !== here?.ref} onPress={() => openBuilding(b.ref)} />
+          ))}
           <ActionButton title="Tally" secondary onPress={() => open("/tally")} />
           {me?.permissions?.includes("crew.activity") ? <ActionButton title="Activity" secondary onPress={() => open("/activity")} /> : null}
           {choices.map((choice) => (

@@ -49,14 +49,14 @@ with Live() as relay:
 
     with section("the list"):
         body = admin.get("/api/admin/users").json()
-        eq("the users list has the contract's shape", sorted(body), ["permissions", "roles", "users"])
+        eq("the users list has the contract's shape", sorted(body), ["building_roles", "buildings", "permissions", "roles", "users"])
         eq("roles", body["roles"], [{"id": "member", "label": "Member", "rank": 1}, {"id": "viewer", "label": "Viewer", "rank": 2},
                                     {"id": "operator", "label": "Operator", "rank": 3}, {"id": "admin", "label": "Admin", "rank": 4},
                                     {"id": "owner", "label": "Owner", "rank": 5}])
         eq("permissions carry id, label, group, min_role", sorted(body["permissions"][0]), ["group", "id", "label", "min_role"])
         row = next(u for u in body["users"] if u["username"] == "owner")
-        eq("a user row", sorted(row), ["created", "disabled", "id", "last_login", "must_change_password", "name", "pin_set",
-                                       "role", "username"])
+        eq("a user row", sorted(row), ["building_roles", "created", "disabled", "id", "last_login", "must_change_password", "name",
+                                       "pin_set", "role", "username"])
         check("timestamps are ISO 8601 strings", isinstance(row["created"], str) and "T" in row["created"], row)
         for role, c in (("viewer", viewer), ("operator", operator)):
             eq(f"{role} cannot list users", c.get("/api/admin/users").status_code, 403)
