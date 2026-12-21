@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 370 110" font-family="sans-serif" font-weight="600">
+<title>HyperDeck Studio Mini</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><linearGradient id="keycap" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f6f7f7"/><stop offset="0.5" stop-color="#c2c8ce"/><stop offset="1" stop-color="#979fa7"/></linearGradient></defs>
+<rect x="2" y="3" width="366" height="104" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="19" y="27" width="69" height="8" rx="2" fill="#101113" stroke="#85888e" stroke-width="1"/>
+<rect x="101" y="12" width="96" height="80" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="106" y="17" width="86" height="70" rx="3" fill="#17222b"/>
+<path d="M107 18h84l-48.96 68H107Z" fill="#202e38"/>
+<rect x="209" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="235" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="261" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="209" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="235" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="261" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<text x="185" y="102" font-size="14" text-anchor="middle" fill="#eff2f5">HyperDeck Studio Mini</text>
+</svg>

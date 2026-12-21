@@ -37,8 +37,8 @@
         </section>
         <div class="bmstack bmdrawer">
           <section id="bmWireInsp"></section>
-          <section><h4>On air now</h4><div class="bmchain" id="bmChain"></div></section>
-          <section><h4>How cables get here</h4>
+          <section data-task="On air"><h4>On air now</h4><div class="bmchain" id="bmChain"></div></section>
+          <section data-task="Cable suggestions"><h4>How cables get here</h4>
             <p class="hint" style="margin-top:0">Relay cannot see a cable. It suggests one when a Videohub output's label names a switcher input (like "ATEM 1", or the input's own name), and you confirm it; or press Add a cable and click its two ends.</p>
             <div class="bmgap" id="bmSuggest"></div>
           </section>
@@ -114,9 +114,8 @@
       </section>
 
       <section>
-        <h3>Models Relay can draw</h3>
-        <p class="note">Relay picks the drawing from the model each device reports; change it in a device's Settings. A
-          model Relay does not know yet is drawn as the nearest panel of its kind, and still connects.</p>
-        <div class="bmmodels" id="bmModels"></div>
+        <h3>Blackmagic model library</h3>
+        <p class="note">Open an illustration to see it full size. These are visual references. Live controls are available for supported ATEM, HyperDeck and Videohub devices.</p>
+        <div id="bmModels"></div>
       </section>
     </div>

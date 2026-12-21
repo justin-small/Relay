@@ -80,6 +80,17 @@
 
   function section(place, rows) {
     const head = el('div', 'ctl sc-head', el('h3', 'grow', place ? place.name : 'No place'));
+    if (place && several()) {
+      // The building this place is in; changing it moves the place, and its screens, gear and racks follow.
+      const where = el('select', { disabled: !canManage });
+      where.setAttribute('aria-label', 'Building of ' + place.name);
+      B.buildings.forEach(function (b) { const o = el('option', '', b.name); o.value = String(b.id); where.appendChild(o); });
+      where.value = String(place.building_id);
+      where.addEventListener('change', function () {
+        churchSend('PUT', '/api/admin/places/' + place.id + '/building', { building_id: Number(where.value) }).catch(function (e) { showError(e.message); where.value = String(place.building_id); });
+      });
+      head.appendChild(where);
+    }
     if (place && canManage) {
       head.appendChild(button('Flash all', async function () {
         const got = await api('POST', '/api/admin/places/' + place.id + '/flash');
@@ -101,12 +112,24 @@
       main.appendChild(el('p', 'muted', 'No screens yet. A TV that opens a Relay board, a signage address or an alert link, and every panel that checks in, shows up here by itself.'));
       return;
     }
-    F.places.forEach(function (p) {
-      main.appendChild(section(p, F.screens.filter(function (s) { return s.place_id === p.id; })));
-    });
-    const loose = F.screens.filter(function (s) { return !s.place_id; });
-    if (loose.length) main.appendChild(section(null, loose));
+    const query = $('screenSearch').value.trim().toLowerCase();
+    const state = $('screenState').value;
+    const building = several() ? Number($('scBuilding').value) || 0 : 0;
+    const order = function (p) { return B.buildings.findIndex(function (b) { return b.id === p.building_id; }); };
+    const places = F.places.filter(function (p) { return !building || p.building_id === building; });
+    if (several()) places.sort(function (a, b) { return order(a) - order(b); });
+    for (const place of [...places, ...(building ? [] : [null])]) {
+      const name = place ? place.name : 'No place';
+      const rows = F.screens.filter(function (s) {
+        if (place ? s.place_id !== place.id : s.place_id) return false;
+        if (state === 'offline' && s.online || state === 'held' && !s.hold.kind) return false;
+        return [name, s.name, s.address].join(' ').toLowerCase().includes(query);
+      });
+      if (rows.length || (place && !state && name.toLowerCase().includes(query))) main.appendChild(section(place, rows));
+    }
+    if (!main.children.length) main.appendChild(el('p', 'muted', 'No matching screens.'));
   }
+  $('screenSearch').oninput = $('screenState').onchange = $('scBuilding').onchange = function () { if (F) draw(); };
 
   /* ---------------------------------------------------------------- editing one screen */
   function edit(id) {
@@ -177,9 +200,12 @@
 
   /* ---------------------------------------------------------------- places */
   async function addPlace() {
-    const name = window.prompt('Name this place (Foyer, Stage, Kids)');
+    // With several buildings a new place goes in the one chosen in the filter, else the first.
+    const building = several() ? Number($('scBuilding').value) || B.buildings[0].id : 0;
+    const where = building ? ' in ' + B.buildings.filter(function (b) { return b.id === building; })[0].name : '';
+    const name = window.prompt('Name this place' + where + ' (Foyer, Stage, Kids)');
     if (!name) return;
-    F = await api('POST', '/api/admin/places', { name: name });
+    F = await api('POST', '/api/admin/places', building ? { name: name, building_id: building } : { name: name });
     draw();
   }
 
@@ -202,10 +228,77 @@
     draw();
   }
 
+  /* ---------------------------------------------------------------- the church and its buildings (#1028) */
+  // The church's name is always here. Buildings are drawn only once there is more than one: until then a place has no building to show.
+  const canChurch = relayUI.can('settings.manage');
+  let B = null;          // GET /api/admin/buildings: the church and its buildings
+  let moving = 0;        // the id of the building being removed, while its form is open
+  const several = function () { return !!(B && B.several); };
+
+  async function churchSend(method, path, body) {
+    B = await api(method, path, body);
+    F = await api('GET', '/api/admin/screens');
+    drawChurch();
+    draw();
+  }
+
+  function drawChurch() {
+    const box = $('scChurch');
+    box.textContent = '';
+    if (!B) return;
+    const name = el('input'); name.value = B.organization.name; name.maxLength = B.limits.name; name.disabled = !canChurch;
+    const row = el('div', 'ctl', relayUI.field('Church name', name));
+    if (canChurch) {
+      row.appendChild(button('Save name', function () { return churchSend('PUT', '/api/admin/organization', { name: name.value }); }, 'sm'));
+      row.appendChild(button('Add a building', async function () {
+        const text = window.prompt('Name this building (Main Sanctuary, Youth Sanctuary, Fellowship Hall)');
+        if (text) await churchSend('POST', '/api/admin/buildings', { name: text });
+      }, 'sm'));
+    }
+    box.appendChild(row);
+    if (!B.several) return;
+    B.buildings.forEach(function (b) {
+      const line = el('div', 'ctl', el('strong', 'grow', b.name),
+        el('small', 'muted', plural(b.places, 'place', 'places') + ', ' + plural(b.equipment, 'piece of equipment', 'pieces of equipment')));
+      if (canChurch) {
+        line.appendChild(button('Rename', async function () {
+          const text = window.prompt('Rename this building', b.name);
+          if (text && text !== b.name) await churchSend('PUT', '/api/admin/buildings/' + b.id, { name: text });
+        }, 'sm'));
+        line.appendChild(button('Remove', async function () {
+          if (b.places || b.equipment) { moving = b.id; return drawChurch(); }
+          if (await relayUI.confirm('Remove ' + b.name + '?', { danger: true })) await churchSend('DELETE', '/api/admin/buildings/' + b.id);
+        }, 'sm danger'));
+      }
+      box.appendChild(line);
+      if (moving === b.id) {
+        const to = el('select');
+        B.buildings.filter(function (x) { return x.id !== b.id; }).forEach(function (x) { const o = el('option', '', x.name); o.value = String(x.id); to.appendChild(o); });
+        box.appendChild(el('div', 'ctl', relayUI.field('Move its places and equipment to', to),
+          button('Move and remove ' + b.name, async function () { moving = 0; await churchSend('DELETE', '/api/admin/buildings/' + b.id + '?move_to=' + to.value); }, 'sm danger'),
+          button('Keep it', function () { moving = 0; drawChurch(); }, 'sm')));
+      }
+    });
+  }
+
+  // The toolbar's building filter: shown only with several buildings, and the building a new place goes in.
+  function drawBuildingFilter() {
+    const sel = $('scBuilding');
+    const had = sel.value;
+    sel.textContent = '';
+    sel.hidden = !several();
+    if (!several()) { sel.value = ''; return; }
+    const all = el('option', '', 'All buildings'); all.value = ''; sel.appendChild(all);
+    B.buildings.forEach(function (b) { const o = el('option', '', b.name); o.value = String(b.id); sel.appendChild(o); });
+    sel.value = B.buildings.some(function (b) { return String(b.id) === had; }) ? had : '';
+  }
+
   async function load() {
     try {
       F = await api('GET', '/api/admin/screens');
+      B = await api('GET', '/api/admin/buildings');
       showError('');
+      if (!moving || !$('scChurch').contains(document.activeElement)) { drawChurch(); drawBuildingFilter(); }
       draw();   // the open form is a separate card, so it keeps what is typed in it while the tiles move
     } catch (e) { showError(e.message); }
   }

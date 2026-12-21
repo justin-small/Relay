@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>Blackmagic Ethernet Switch 360P</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#black)" stroke="#17191b" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<use href="#jack" x="290" y="44"/>
+<use href="#jack" x="326" y="44"/>
+<use href="#jack" x="362" y="44"/>
+<use href="#jack" x="398" y="44"/>
+<use href="#jack" x="434" y="44"/>
+<use href="#jack" x="470" y="44"/>
+<use href="#jack" x="506" y="44"/>
+<use href="#jack" x="542" y="44"/>
+<use href="#jack" x="578" y="44"/>
+<use href="#jack" x="614" y="44"/>
+<use href="#jack" x="650" y="44"/>
+<use href="#jack" x="686" y="44"/>
+<use href="#jack" x="722" y="44"/>
+<use href="#jack" x="758" y="44"/>
+<use href="#jack" x="794" y="44"/>
+<use href="#jack" x="830" y="44"/>
+<rect x="59" y="12" width="154" height="82" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="64" y="17" width="144" height="72" rx="3" fill="#17222b"/>
+<path d="M65 18h142l-78.54 70H65Z" fill="#202e38"/>
+<circle cx="252" cy="54" r="27" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="252" cy="54" r="21.33" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="262.26" cy="46.17" r="4.32" fill="#111316"/>
+<text x="500" y="102" font-size="14" text-anchor="middle" fill="#eff2f5">Ethernet Switch 360P</text>
+</svg>

@@ -20,7 +20,8 @@ export function Chips({ chips, onPress, flush, vertical }: { chips: Chip[]; onPr
           onPress={() => onPress(c.key)}
           style={[styles.chip, chipStyle(t, c.on)]}
         >
-          <Text style={[styles.chipText, { color: c.on ? t.accentText : t.text }]}>
+          {/* A long name at large text shrinks to its column, never breaks inside a word. */}
+          <Text numberOfLines={1} adjustsFontSizeToFit={vertical} style={[styles.chipText, { color: c.on ? t.accentText : t.text }]}>
             {c.dot ? `● ${c.label}` : c.label}
           </Text>
         </Pressable>

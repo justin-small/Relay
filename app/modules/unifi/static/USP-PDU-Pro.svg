@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>USP-PDU-Pro</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#alu)" stroke="#91979c" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="54" y="27" width="56" height="56" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="59" y="32" width="46" height="46" rx="3" fill="#17222b"/>
+<path d="M60 33.0h44l-28.560000000000002 44H60Z" fill="#202e38"/>
+<rect x="145" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="153" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="195" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="203" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="245" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="253" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="295" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="303" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="345" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="353" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="395" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="403" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="445" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="453" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="495" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="503" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="545" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="553" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="595" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="603" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="645" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="653" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="695" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="703" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="745" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="753" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="795" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="803" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="845" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="853" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<rect x="895" y="31" width="43" height="48" rx="5" fill="#24272b"/>
+<rect x="903" y="40" width="26" height="26" rx="2" fill="#111419"/>
+<text x="481" y="104" font-size="14" text-anchor="middle" fill="#454e57">USP-PDU-Pro</text>
+</svg>

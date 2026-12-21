@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 510 130" font-family="sans-serif" font-weight="600">
+<title>USW-Industrial-DIN-8</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g><g id="sfp"><rect width="30" height="24" rx="2" fill="#52555a" stroke="#eee"/><rect x="3" y="4" width="24" height="17" fill="#181b20"/><path d="M5 18H25" stroke="#9f8760" stroke-width="2"/></g></defs>
+<rect x="2" y="3" width="506" height="124" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<text x="68" y="70" font-size="23" text-anchor="middle" fill="#838b93">U</text>
+<text x="64" y="115" font-size="8.87097" text-anchor="middle" fill="#eff2f5">USW-Industrial-DIN-8</text>
+<use href="#jack" x="121" y="53"/>
+<text x="136" y="48" font-size="9" text-anchor="middle" fill="#ddd">1</text>
+<use href="#jack" x="156.5" y="53"/>
+<text x="171.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">2</text>
+<use href="#jack" x="192" y="53"/>
+<text x="207" y="48" font-size="9" text-anchor="middle" fill="#ddd">3</text>
+<use href="#jack" x="227.5" y="53"/>
+<text x="242.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">4</text>
+<use href="#jack" x="263" y="53"/>
+<text x="278" y="48" font-size="9" text-anchor="middle" fill="#ddd">5</text>
+<use href="#jack" x="298.5" y="53"/>
+<text x="313.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">6</text>
+<use href="#jack" x="334" y="53"/>
+<text x="349" y="48" font-size="9" text-anchor="middle" fill="#ddd">7</text>
+<use href="#jack" x="369.5" y="53"/>
+<text x="384.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">8</text>
+<use href="#sfp" x="417" y="53"/>
+<text x="432" y="48" font-size="9" text-anchor="middle" fill="#ddd">9</text>
+<use href="#sfp" x="452.5" y="53"/>
+<text x="467.5" y="48" font-size="9" text-anchor="middle" fill="#ddd">10</text>
+</svg>

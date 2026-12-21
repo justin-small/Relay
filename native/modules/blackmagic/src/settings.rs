@@ -218,6 +218,10 @@ pub fn clean_device(raw: &Value, fallback_id: &str) -> Option<Value> {
         "enabled": get("enabled") != &Value::Bool(false), "uid": uid, "model": text(get("model"), 60),
         "drawing": drawing, "place": place, "notes": clean_notes(get("notes")),
     });
+    // The building it is in (`building:relay:<id>`, #1028); none means the whole church.
+    if let Some(building) = get("building").as_str().filter(|b| relay_core::screens::building_uid(b).is_some()) {
+        out["building"] = json!(building);
+    }
     if kind == "atem" {
         out["tally"] = json!(get("tally") != &Value::Bool(false));
         out["tally_offset"] = json!(clean_offset(get("tally_offset")));

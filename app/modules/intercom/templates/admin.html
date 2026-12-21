@@ -2,7 +2,7 @@
     <h2 class="title">Intercom <span class="sumstate" id="icSum"></span></h2>
     <p class="sub">The media server behind the crew intercom. Relay runs it on this computer; nothing leaves your network.</p>
 
-    <section id="icLive">
+    <section data-task="Live &amp; health" id="icLive">
       <h3>Live <span class="sumstate" id="icLiveSum"></span></h3>
       <div class="ctl" id="icLiveBar">
         <label class="note">Production label
@@ -30,7 +30,7 @@
       <div class="note err" id="icLiveErr" hidden></div>
     </section>
 
-    <section id="icHealth">
+    <section data-task="Live &amp; health" id="icHealth">
       <h3>Health <span class="sumstate" id="icHealthSum"></span></h3>
       <p class="note">Checked every 5 seconds. Relay restarts LiveKit when it stops answering; nothing else is restarted.</p>
       <div class="ic-cards" id="icCards"></div>
@@ -61,7 +61,7 @@
       <div class="note err" id="icHealthErr" hidden></div>
     </section>
 
-    <section>
+    <section data-task="LiveKit">
       <h3>LiveKit</h3>
       <div class="note" id="icState"></div>
       <div class="note" id="icFacts"></div>
@@ -74,7 +74,7 @@
       </div>
     </section>
 
-    <section id="icChannelsSection">
+    <section data-task="Channels" id="icChannelsSection">
       <h3>Channels</h3>
       <p class="note">Standing channels with a standing member list. A production never changes who is on which channel.
         Drag rows to set the order phones show.</p>
@@ -129,7 +129,7 @@
       </div>
     </section>
 
-    <section>
+    <section data-task="Log">
       <h3>LiveKit log</h3>
       <pre class="mono" id="icLog" style="max-height:260px;overflow:auto;white-space:pre-wrap"></pre>
     </section>

@@ -26,3 +26,14 @@ code{font-size:var(--fs-sm);color:var(--muted)}
 .tools span{display:block;color:var(--muted);font-size:var(--fs-md);margin-top:2px}
 .tools a:hover span{color:inherit}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Sign-in and the authenticated tool chooser share the same reading order. */
+body:has(.tools) .card,body:has(.tools) .card+form{width:min(100%,calc(var(--sbw)*3))}
+.tools{display:grid;gap:var(--sp-2)}
+.tools a{margin:0;background:var(--bg);overflow-wrap:anywhere}
+body>form:first-of-type:not([action="/admin/logout"]) h1,.card h1{font-size:var(--fs-3xl);overflow-wrap:anywhere}
+@media(min-width:780px){
+  body:has(.tools) .card{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:var(--sp-5);grid-template-rows:auto auto 1fr}
+  .card .tools{grid-column:2;grid-row:1/4}
+  .card .mark,.card h1,.card p.sub{grid-column:1}
+}

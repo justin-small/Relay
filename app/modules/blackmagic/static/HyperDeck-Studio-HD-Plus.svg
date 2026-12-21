@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 110" font-family="sans-serif" font-weight="600">
+<title>HyperDeck Studio HD Plus</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><linearGradient id="keycap" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f6f7f7"/><stop offset="0.5" stop-color="#c2c8ce"/><stop offset="1" stop-color="#979fa7"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="2" y="3" width="556" height="104" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<rect x="19" y="27" width="69" height="8" rx="2" fill="#101113" stroke="#85888e" stroke-width="1"/>
+<rect x="101" y="12" width="132" height="80" rx="5" fill="#0b0c0f" stroke="#62636a" stroke-width="1"/>
+<rect x="106" y="17" width="122" height="70" rx="3" fill="#17222b"/>
+<path d="M107 18h120l-67.32000000000001 68H107Z" fill="#202e38"/>
+<circle cx="458" cy="53" r="39" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="458" cy="53" r="30.81" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="472.82" cy="41.69" r="6.24" fill="#111316"/>
+<rect x="256" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="282" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="308" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="334" y="26" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="256" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="282" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="308" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="334" y="52" width="20" height="20" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="521" y="17" width="18" height="18" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="521" y="41" width="18" height="18" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="521" y="65" width="18" height="18" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<text x="280" y="102" font-size="14" text-anchor="middle" fill="#eff2f5">HyperDeck Studio HD Plus</text>
+</svg>

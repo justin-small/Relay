@@ -35,6 +35,29 @@ pub trait ScreenDirectory: Send + Sync + 'static {
 /// What the server provides under [`SCREENS`]: the directory, boxed so a module can name the type.
 pub struct ScreensCap(pub std::sync::Arc<dyn ScreenDirectory>);
 
+/// The church's buildings as a module sees them (#1028). A module keeps a building as the ref `building:relay:<id>` in a
+/// `building` field on its equipment (none means the whole church) and never keeps a list of buildings of its own.
+pub trait BuildingDirectory: Send + Sync + 'static {
+    /// Every building as `{"id", "uid", "ref", "name"}`, the oldest first.
+    fn all(&self) -> BoxFuture<'_, ScreenResult<Vec<Value>>>;
+    /// The building a ref (`building:relay:<id>`) names; `None` for a ref that is not a building of this church.
+    fn get<'a>(&'a self, building: &'a str) -> BoxFuture<'a, ScreenResult<Option<Value>>>;
+    /// Whether the church has more than one building. With one, no page shows buildings.
+    fn several(&self) -> BoxFuture<'_, ScreenResult<bool>>;
+}
+
+/// The id in `building:relay:<id>`, or `None` for anything else. A module keeps a `building` field only when this accepts it.
+pub fn building_uid(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("building:relay:")?;
+    (!rest.is_empty() && rest.len() <= 32 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(rest)
+}
+
+/// What the server provides under [`BUILDINGS`].
+pub struct BuildingsCap(pub std::sync::Arc<dyn BuildingDirectory>);
+
+/// Capability name for [`BuildingsCap`].
+pub const BUILDINGS: &str = "core.buildings";
+
 /// Capability names the server provides to modules (`Host::provide`, `Host::using`).
 pub const SCREENS: &str = "core.screens";
 /// `Arc<sqlx::SqlitePool>`: relay.db, opened by the server.

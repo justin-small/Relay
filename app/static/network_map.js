@@ -293,8 +293,12 @@
       var rack = el('div', 'nmrack');
       c.gear.forEach(function (g) {
         var u = el('div', 'nmunit' + (pick.sw === g.id ? ' on' : ''));
-        u.appendChild(el('span', 'cap', [g.model, (g.ips || [])[0]].filter(Boolean).join(' · ') || g.name));
-        u.appendChild((g.ports && g.ports.length) ? drawSwitch(g) : drawAp(g));
+        var face = root.relayUI.deviceFace(g.model, g.name);
+        u.appendChild(el('span', 'cap', [g.name, g.model, (g.ips || [])[0]].filter(Boolean).join(' · ')));
+        if (face) u.appendChild(face);
+        if (g.ports && g.ports.length) u.appendChild(drawSwitch(g));
+        else if (!face) u.appendChild(drawAp(g));
+        else face.onerror = function () { face.replaceWith(drawAp(g)); };
         u.addEventListener('click', function (e) { if (!e.target.closest('.nmport')) { pick = { sw: g.id, port: null }; paintRacks(); } });
         rack.appendChild(u);
       });
@@ -398,6 +402,8 @@
     hd.appendChild(el('b', '', d.name));
     hd.appendChild(el('span', 'badge ' + (stale(d) ? 'err' : warn ? 'warn' : 'ok'), stale(d) ? 'Not answering' : warn ? 'Check' : 'Online'));
     c.appendChild(hd);
+    var illustration = root.relayUI.deviceFace(d.model, d.own_name, d.name);
+    if (illustration) c.appendChild(illustration);
     if (d.own_name && d.own_name !== d.name) c.appendChild(el('p', 'note', 'Calls itself ' + d.own_name));
     if (at) c.appendChild(el('p', 'note', 'On ' + at.sw.name + ', port ' + at.info.port + '.'));
     var w = what(d);
@@ -578,7 +584,7 @@
     var sw = $('nmSwitch').value;
     if (sw && d.parent !== sw) return false;
     var q = query.trim().toLowerCase();
-    return !q || [d.name, d.own_name, d.mac].concat(d.ips || []).join(' ').toLowerCase().indexOf(q) !== -1;
+    return !q || [d.name, d.own_name, d.model, d.mac].concat(d.ips || []).join(' ').toLowerCase().indexOf(q) !== -1;
   }
 
   function nameCell(td, d) {
@@ -609,6 +615,8 @@
       });
       td.appendChild(b);
     }
+    var img = root.relayUI.deviceFace(d.model, d.own_name, d.name);
+    if (img) td.appendChild(img);
     if (d.own_name && d.own_name !== d.name) td.appendChild(el('small', 'hint', 'Device calls itself ' + d.own_name));
     if (stale(d)) td.appendChild(el('span', 'badge err', 'Not answering'));
   }

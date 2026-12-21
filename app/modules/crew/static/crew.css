@@ -1,5 +1,4 @@
-/* The crew page (#226): a phone app. A home screen and the module tabs scroll in the middle, the bar of tabs sits at
-   the bottom, and the person's own settings open in a sheet from their initials. Sizes come from tokens.css. */
+/* The crew page (#226): a phone app. The tab bar wraps above the home screen and module panels, and the person's own settings open in a sheet from their initials. Sizes come from tokens.css. */
 .crew-page { margin: 0; font: var(--fs-lg)/1.4 var(--font); background: var(--bg); color: var(--fg); }
 .cr-app { display: flex; flex-direction: column; width: 100%; box-sizing: border-box; min-height: 100vh; min-height: 100dvh; max-width: 640px; margin: 0 auto;
   padding: env(safe-area-inset-top) 0 0; }
@@ -39,7 +38,7 @@
 .cr-plan[open] summary { margin-bottom: var(--sp-2); }
 
 /* The bar of tabs. */
-.cr-tabs { position: sticky; bottom: 0; z-index: 2; display: flex; background: var(--card); border-top: 1px solid var(--border);
+.cr-tabs { position: static; z-index: 2; display: flex; background: var(--card); border-top: 1px solid var(--border);
   padding-bottom: env(safe-area-inset-bottom); }
 .cr-tabs [role=tab] { position: relative; flex: 1; min-width: 0; min-height: 58px; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 3px; padding: var(--sp-1) 2px; border: 0; border-radius: 0;
@@ -115,3 +114,22 @@
 a.cr-confirm { display: block; text-decoration: none; text-align: center; line-height: 32px; }
 /* Anything hidden stays hidden (flex rows above would show it again). */
 .crew-page [hidden] { display: none !important; }
+
+/* Keep every available crew tool in one wrapping tab bar above its panel. */
+.crew-page .cr-app{max-width:calc(var(--sbw)*4);padding-inline:var(--sp-2)}
+.cr-app .cr-bar{position:static}
+.cr-app .cr-tabs{position:static;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--sp-1);padding:var(--sp-2);border:0;background:none}
+.cr-app .cr-tabs [role=tab]:not([hidden]){flex-direction:row;gap:var(--sp-2);min-height:calc(var(--ctl-h) + var(--sp-3));padding:var(--sp-2);border-radius:var(--r-ctl);background:var(--card);font-size:var(--fs-md);overflow-wrap:anywhere}
+.cr-app .cr-tabs [role=tab][aria-selected=true]{background:var(--hover);color:var(--fg);box-shadow:inset 0 calc(-1 * var(--sp-1) / 2) var(--fg)}
+.cr-app .cr-tabs [hidden]{display:none}
+.cr-app .cr-main{order:1;padding:var(--sp-2) var(--sp-2) calc(var(--sp-5) + env(safe-area-inset-bottom))}
+.cr-app .chat-form{bottom:0}
+.cr-main .cr-panel>*{min-width:0;overflow-wrap:anywhere}
+@media(min-width:761px){
+  .cr-main .cr-panel:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
+  .cr-panel>:not(.cr-card),.cr-panel>.cr-card:only-of-type{grid-column:1/-1}
+}
+@media(max-width:760px){
+  .cr-app .cr-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .cr-app .cr-tabs [role=tab]:not([hidden]){flex-direction:column;gap:var(--sp-1);font-size:var(--fs-sm)}
+}

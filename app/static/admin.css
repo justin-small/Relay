@@ -391,7 +391,7 @@ main form.formsec h3 { font-size:var(--fs-lg); font-weight:600; margin:0 0 14px;
 #drawer .pactions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .ovb { display:grid; grid-template-columns:minmax(300px,380px) minmax(0,1fr); gap:28px; align-items:start; }
 .ovb[hidden], .ovguides[hidden] { display:none; }
-.ovb-preview { position:sticky; top:72px; min-width:0; }
+.ovb-preview { position:static; min-width:0; }
 .ovb fieldset { border:0; border-top:1px solid var(--line); margin:0 0 6px; padding:14px 0 6px; min-width:0; }
 .ovb legend { font-size:var(--fs-lg); font-weight:600; padding:0 0 10px; float:left; width:100%; }
 .ovb legend + * { clear:both; }
@@ -518,7 +518,7 @@ table.audit tr.failed .what { color:var(--err); }
 @media (max-width:980px) { .nmsplit { grid-template-columns:minmax(0,1fr); } }
 .nmstack { display:flex; flex-direction:column; gap:var(--sp-3); min-width:0; }
 .nmstack > section, .nmdrawer > section { margin:0; }
-.nmdrawer { position:sticky; top:var(--sp-4); }
+.nmdrawer { min-width:0; }
 .nmbetween { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3); flex-wrap:wrap; }
 .nmbetween h3 { margin:0; }
 .nmtoolbar { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; margin:0 0 var(--sp-3); }
@@ -743,3 +743,83 @@ html.cl #nav .directory{display:none}
   #page-audio .task-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   #page-audiobus .task-tabs button{padding-inline:var(--sp-1)}
 }
+
+.page:not(#page-health) h2.title{font-size:var(--fs-3xl);letter-spacing:-.025em}
+.page>.sub{max-width:80ch;margin-bottom:var(--sp-4)}
+.page .pagetabs,.page>.tabs:not(.task-tabs),.page>.ovtabs{background:none;gap:var(--sp-1);padding:0}
+.page :is(.pagetabs,.ovtabs,.tabs:not(.task-tabs)) button{white-space:normal;min-height:var(--ctl-h);border-radius:var(--r-ctl)}
+.page :is(.pagetabs,.ovtabs,.tabs:not(.task-tabs)) button:is(.on,[aria-selected=true]){background:var(--hover);box-shadow:none;color:var(--fg)}
+.page .ovb-controls .task-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.page .ovb-controls .task-tabs button{padding-inline:var(--sp-1)}
+.ovb-preview .ovsaved,.page .urls,.page .mono{overflow-wrap:anywhere}
+.ovb-preview .ovsaved{overflow-x:auto}
+@media(max-width:780px){
+  .page .urls .urlgroup{flex-wrap:wrap;gap:var(--sp-2)}
+  .page .urls .urllinks{min-width:0;flex-basis:100%}
+  .page .urls .urllink{gap:var(--sp-2)}
+  .page .ovb-preview{order:initial}
+  .page>.tabs button{flex:1 1 40%}
+  .page .field{min-width:0}
+  .page section,.page details.sect{padding:var(--sp-3)}
+}
+
+.page-find{float:right;width:min(26%,18rem);margin:0 0 var(--sp-3) var(--sp-4)}
+.page-find input{width:100%;background:var(--card)}
+.page-matches:not(:empty){display:grid;gap:var(--sp-1);margin-top:var(--sp-1);color:var(--muted)}
+.page-matches button{white-space:normal;text-align:left;overflow-wrap:anywhere}
+.page-find~:not(.title,.sub){clear:both}
+.page-index{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-3);margin-bottom:var(--sp-4);color:var(--muted);font-size:var(--fs-md)}
+.page-index a{color:var(--fg);text-underline-offset:var(--sp-1)}
+@media(max-width:780px){
+  .page-find{float:none;width:100%;margin:0 0 var(--sp-3)}
+}
+
+.page:has(.pagetabs)>.page-index{display:none}
+.console-tools{margin-bottom:var(--sp-4)}
+.console-tools :is(select,input),#languageSearch{width:auto;max-width:100%;flex:1 1 auto}
+.console-list{display:grid;gap:var(--sp-2)}
+.console-list>button{display:flex;justify-content:space-between;gap:var(--sp-3);align-items:center;white-space:normal;text-align:left;min-height:var(--ctl-h);padding:var(--sp-1) var(--sp-3);background:var(--card);color:var(--fg)}
+.console-list>strong{margin-top:var(--sp-2)}
+.console-list>strong:first-child{margin-top:0}
+.console-columns>section,.console-list>*{min-width:0;overflow-wrap:anywhere}
+#moduleDetail .mcard{padding:var(--sp-4)}
+#moduleDetail .mfoot{margin-block:var(--sp-4)}
+#targets{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-2)}
+#targets label.check{display:flex;flex-wrap:wrap;padding:var(--sp-3);border:thin solid var(--border);border-radius:var(--r-ctl);color:var(--fg)}
+#targets label.check[hidden]{display:none}
+#targets .tstate{overflow-wrap:anywhere}
+#targetsNote{margin-block:var(--sp-4)}
+#viewerAddress{display:grid;justify-items:center;gap:var(--sp-3);margin:var(--sp-3) 0}
+#viewerAddress .urlqr{width:min(100%,var(--sbw));height:auto;aspect-ratio:1;padding:var(--sp-3)}
+#viewerDetail.large .urlqr{width:100%}
+#viewerDetail{text-align:center}
+#viewerDetail label{text-align:left}
+#viewerAddress a{max-width:100%;overflow-wrap:anywhere}
+#scMain .sc-place:first-child,#scEdit{margin-top:0}
+#page-screens:has(#scEdit:not([hidden])) .sc-tiles{grid-template-columns:minmax(0,1fr)}
+#page-screens:has(#scEdit:not([hidden])) .sc-tile{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:center}
+.audit-detail{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--sp-3)}
+.audit-detail dd{margin:0;text-align:right}
+table.audit .what button{text-align:left;white-space:normal;color:inherit}
+table.audit .mono,table.audit th:last-child{display:none}
+@media(max-width:780px){
+  #targets{grid-template-columns:minmax(0,1fr)}
+  .console-list>button{flex-wrap:wrap}
+  table.audit .when{white-space:normal}
+}
+.console-list>button:is(:hover,[aria-pressed=true]),table.audit tr:has([aria-pressed=true]){background:color-mix(in srgb,var(--fg) 12%,var(--card));border-color:var(--muted)}
+#targets input[type=checkbox]{accent-color:var(--fg)}
+.page{scroll-margin-top:calc(var(--ctl-h)*2)}
+
+/* Keep port buttons usable even on crowded single-unit switches. */
+.rk-item>.device-art{width:var(--rail);height:var(--sp-5);margin:0;flex:none}
+.rk-item span,.rk-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rk-item small{flex:none}
+.rk-dev>.device-art{height:100%;width:30%;min-width:var(--rail);margin:0;flex:1 0 30%;pointer-events:none}
+.rk-dev .rk-ports{justify-content:flex-start;flex-wrap:nowrap;overflow-x:auto;min-width:0}
+.rk-dev .rk-port{flex:none}
+.rk-dev .rk-name{max-width:30%;flex-shrink:0}
+.rk-art{margin-bottom:var(--sp-3)}
+.rk-art select{max-width:100%}
+.nmunit .device-art{margin:0 auto}
+.nmunit .cap{max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

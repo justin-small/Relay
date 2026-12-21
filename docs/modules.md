@@ -405,6 +405,29 @@ keeps its identity across the move.
 every panel and browser screen in that place. Boards keep the place's name beside its ref (`place_ref`), and renaming a
 place carries over.
 
+## The church and its buildings
+
+One Relay serves one church (the **organization**) with one or more **buildings** (Main Sanctuary, Youth Sanctuary, Fellowship
+Hall), #1028. Both are in `relay.db` (`app/migrations/0020_organization.sql`, `relay_show::org`), not in `config.json`. Each has a
+random id made once: it stays when the name changes and is never given to another building. Refs are `org:relay:<id>` and
+`building:relay:<id>`; the cloud, licences and the phone app use them later.
+
+- A **place** belongs to a building, and its name is unique inside that building only (two buildings can each have a Stage).
+  Screens, gear and racks take their building from their place.
+- **Equipment a module keeps in its own settings** carries `"building": "building:relay:<id>"` on the device, mixer, universe,
+  lane and so on; none means the whole church. Keep the field in your cleaner only when
+  `relay_core::screens::building_uid` accepts it (Blackmagic's `clean_device` is the example).
+- **Never keep a list of buildings.** In Rust ask `Host::using::<BuildingsCap>(BUILDINGS)` (`BuildingDirectory`: `all`, `get`,
+  `several`); in a page script use `relayUI.buildingPicker(host, { module, id, value })`, which draws a "Building" field, saves it
+  through core (settings and audit log) and draws nothing while the church has one building. `relayUI.buildings()` reads the list
+  for grouping or filtering. A page for a church with one building shows no building anywhere.
+- Core writes the audit log for naming the church (`org.rename`), `buildings.create`, `buildings.rename`, `buildings.delete`,
+  `buildings.move_place` and `buildings.assign` (moving equipment). Removing a building that still holds places or equipment
+  needs `?move_to=<building id>`; its equipment is moved by walking the settings for a matching `building` field, so a module
+  needs no code for that.
+- An upgrade makes one building, "Main building" (renamed after the church the first time its name is saved), and puts every
+  place in it.
+
 ## Gear, ports and channels
 
 One seam, for everything a module has that is a piece of equipment, a connector on it, or a signal through it (#545).
@@ -1020,7 +1043,7 @@ every standalone page whose script uses it load it first; a new page that uses i
 | `shown(node)` | True while the node's tab panel is open and the page is in front. |
 | `portPicker(host, opts)` | Choose one port by its core ref (#546). Opens a drawer: gear on the left, its ports on the right, with a kind filter. `opts`: `value`, `kind` (fixes the connector kind), `label`, `disabled`, `onChange(ref, item)`. Returns `{ value(), set(ref), lock(kind) }`. |
 | `channelPicker(host, opts)` | Choose one core channel by its ref. `opts`: `kind` (`audio`, `video` or `talk`) and `direction` (`source` or `destination`), either of which shows as text when fixed, plus `value`, `label`, `empty`, `disabled`, `onChange(ref, item)`. |
-| `taskTabs(page)` | Turns two or more direct children with `data-task` into a keyboard-accessible tab set. The operator panel calls this once for each `.page[data-tasks]`. |
+| `taskTabs(page)` | Turns two or more direct children with `data-task` into a keyboard-accessible tab set. The operator panel calls this once per parent of labeled sections. |
 | `routeEditor(host, opts)` | Destinations down, sources across, one dot per route; audio takes a gain, video one source. Core stores the route and the module that owns the gear applies it. `opts`: `kind`, `provider` (only that module's ends), `gear` (only ends on that gear id), `anySource` (sources from every module), `perm` (the module permission that may route, as in its `routes.<id>`), `source(c)` and `destination(c)` (keep a channel), `extra(c)` (a node under a destination's name, such as a Remove button), `empty`, `onChange()`. Handle: `reload()`. Used by the NDI router, the Videohub routes on the Blackmagic page and the Audio bus page. |
 
 Use them by alias (`const el = relayUI.el;`), never by copying. A helper core lacks is added to `relay-ui.js`, not
@@ -1041,8 +1064,10 @@ Every control is drawn by `app/static/components.css` (#463) on the tokens in `a
 (`table` or `.tbl`), `.note`, `.notice`, cards (`main section`, `.pcard`), `.lrow` list rows and the switch. A module
 places these; it does not redraw them.
 
-For separate tasks on an operator page, give the page a `data-tasks` attribute and a `.title`. Give each task
-a unique `id` and a `data-task` label. The first task opens by default. Left and Right switch tasks, and Home
+For separate tasks on an operator page, give sibling sections a `data-task` label. Two sections with the
+same label share a panel. The first available task opens by default unless a section has `data-task-first`.
+The helper observes changes to each section’s `hidden` attribute. Use `data-tasks` on the parent only for
+static panels with unique labels and IDs where the tab bar itself can control `hidden`. Left and Right switch tasks, and Home
 and End select the first and last. Keep related controls together in a `.task-pair` wrapper when they need to
 be visible side by side. Audio input in `app/templates/admin.html` shows both patterns.
 

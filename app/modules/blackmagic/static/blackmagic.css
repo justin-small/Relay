@@ -15,7 +15,7 @@
 .bmstack { display:flex; flex-direction:column; gap:var(--sp-3); }
 .bmstack > section { margin:0; }
 .bmdrawer section > .field, .bmdrawer section > details { margin-top:var(--sp-3); }
-.bmdrawer { position:sticky; top:var(--sp-4); }
+.bmdrawer { position:static; top:var(--sp-4); }
 .bmkv { display:grid; grid-template-columns:max-content 1fr; gap:var(--sp-1) var(--sp-3); margin:var(--sp-3) 0; font-size:var(--fs-sm); }
 .bmkv dt { color:var(--muted); }
 .bmkv dd { margin:0; overflow-wrap:anywhere; }
@@ -115,7 +115,4 @@
 .hw-tip dd { margin:0; }
 
 /* Find and add: the models Relay can draw */
-.bmmodels { display:grid; grid-template-columns:repeat(auto-fill,minmax(15rem,1fr)); gap:var(--sp-3); }
-.bmmodel { display:flex; flex-direction:column; gap:var(--sp-2); border:1px solid var(--border); border-radius:var(--r); padding:var(--sp-3); background:var(--card); }
-.bmmodel .hw-port, .bmmodel .hw-btn { pointer-events:none; }
 .bmhandle { white-space:nowrap; }

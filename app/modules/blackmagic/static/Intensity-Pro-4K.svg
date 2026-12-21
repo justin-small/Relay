@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 437 210" font-family="sans-serif" font-weight="600">
+<title>Intensity Pro 4K</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="38" y="16" width="383" height="154" rx="7" fill="#282d2d"/>
+<rect x="82" y="170" width="173" height="16" rx="2" fill="#be9958"/>
+<rect x="24" y="7" width="17" height="190" rx="2" fill="url(#alu)"/>
+<rect x="3" y="19" width="42" height="25" rx="3" fill="url(#alu)" stroke="#797878" stroke-width="1"/>
+<rect x="3" y="58" width="42" height="25" rx="3" fill="url(#alu)" stroke="#797878" stroke-width="1"/>
+<rect x="3" y="97" width="42" height="25" rx="3" fill="url(#alu)" stroke="#797878" stroke-width="1"/>
+<rect x="3" y="136" width="42" height="25" rx="3" fill="url(#alu)" stroke="#797878" stroke-width="1"/>
+<rect x="133" y="29" width="164" height="103" rx="2" fill="url(#black)"/>
+<circle cx="215" cy="81" r="48" fill="url(#black)" stroke="#111316" stroke-width="2"/>
+<circle cx="215" cy="81" r="37.92" fill="url(#knob)" stroke="#646871" stroke-width="1"/>
+<circle cx="233.24" cy="67.08" r="7.68" fill="#111316"/>
+<rect x="322" y="26" width="74" height="12" rx="2" fill="#0d0f10"/>
+<rect x="322" y="46" width="74" height="12" rx="2" fill="#0d0f10"/>
+<rect x="322" y="66" width="74" height="12" rx="2" fill="#0d0f10"/>
+<rect x="322" y="86" width="74" height="12" rx="2" fill="#0d0f10"/>
+<rect x="322" y="106" width="74" height="12" rx="2" fill="#0d0f10"/>
+<text x="238" y="156" font-size="14" text-anchor="middle" fill="#eff2f5">Intensity Pro 4K</text>
+</svg>

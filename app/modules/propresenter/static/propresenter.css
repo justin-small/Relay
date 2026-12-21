@@ -68,7 +68,7 @@
 .ppcheck { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center; padding:var(--sp-2) 0; border-top:1px solid var(--line); }
 .ppcheck ul, .ppcheck .note { flex-basis:100%; margin:0; }
 .ppcols .sv { margin-bottom:var(--sp-3); }
-#ppDock { position:sticky; bottom:0; margin-top:var(--sp-3); z-index:9; background:var(--card); border:1px solid var(--border);
+#ppDock { flex-wrap:wrap; margin-top:var(--sp-3); z-index:9; background:var(--card); border:1px solid var(--border);
           border-radius:var(--r); box-shadow:var(--shadow-pop); padding:var(--sp-2) var(--sp-3); }
 #ppDock .dl { margin-right:var(--sp-2); }
 .ppjobs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--sp-3); margin-bottom:var(--sp-4); }
@@ -99,3 +99,13 @@ main section.ppjob { padding:0; overflow:hidden; scroll-margin-top:var(--sp-5); 
 .ppbar [hidden] { display:none; }
 .pptabs .tabs { flex-wrap:nowrap; }
 .pptabs .tabs button { padding:4px var(--sp-2); font-size:var(--fs-md); white-space:nowrap; }
+.ppsettings:has(.task-tabs){display:block}
+.ppsettings:has(.task-tabs) .ppsnav{display:none}
+.ppcols>*,.ppcols .ppbar>*,.ppcols .tabs button,#ppDock>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.ppcols .pptabs .tabs{margin:0 0 var(--sp-3);padding:0;background:none;flex-wrap:wrap}
+.ppcols .pptabs .tabs button{flex:1 1 28%;padding-inline:var(--sp-2)}
+.ppcols .pptab{overflow-x:auto}
+@media(max-width:780px){
+  .ppcols{grid-template-columns:minmax(0,1fr)}
+  .ppcols .pptabs .tabs button{flex-basis:40%}
+}

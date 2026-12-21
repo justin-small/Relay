@@ -108,9 +108,39 @@
     const list = $('moduleList');
     try {
       const data = await call('/api/admin/modules');
-      list.textContent = '';
-      if (!data.modules.length) list.appendChild(h('div', 'muted', 'No modules are installed.'));
-      data.modules.forEach(function (m) { list.appendChild(card(m)); });
+      const search = $('moduleSearch');
+      const filter = $('moduleHealth');
+      const detail = $('moduleDetail');
+      const rows = data.modules.map(function (m) {
+        const state = m.enabled ? m.health.state : 'off';
+        const pick = h('button', '', h('strong', '', m.name), h('span', 'muted', HEALTH[state] || (m.enabled ? state : 'Off')));
+        pick.type = 'button';
+        const entry = { pick, state, text: (m.name + ' ' + m.summary).toLowerCase(), panel: card(m) };
+        pick.onclick = function () {
+          select(entry);
+          if (matchMedia('(max-width:1149px)').matches) detail.scrollIntoView({ block: 'center' });
+        };
+        return entry;
+      });
+      for (const [state, label] of Object.entries({ '': 'All modules', ...HEALTH, off: 'Off' })) {
+        const count = rows.filter(row => !state || state === row.state).length;
+        if (count || !state) filter.add(new Option(label + ' (' + count + ')', state));
+      }
+      let selected;
+      function select(entry) {
+        selected = entry;
+        rows.forEach(row => row.pick.setAttribute('aria-pressed', String(row === entry)));
+        detail.replaceChildren(...(entry ? [entry.panel] : []));
+      }
+      function refresh() {
+        const query = search.value.trim().toLowerCase();
+        const shown = rows.filter(row => (!filter.value || row.state === filter.value) && row.text.includes(query));
+        list.replaceChildren(...shown.map(row => row.pick));
+        if (!shown.length) list.appendChild(h('p', 'muted', rows.length ? 'No matching modules.' : 'No modules are installed.'));
+        select(shown.includes(selected) ? selected : shown[0]);
+      }
+      search.oninput = filter.onchange = refresh;
+      refresh();
     } catch (e) {
       list.textContent = '';
       list.appendChild(h('div', 'err', 'Could not load the modules: ' + e.message));

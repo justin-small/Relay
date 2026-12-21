@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110">
+ <defs>
+ <linearGradient id="metal" x2="0" y2="1"><stop stop-color="#fafbfc"/><stop offset=".06" stop-color="#d8dbe0"/><stop offset=".78" stop-color="#b8bcc3"/><stop offset=".98" stop-color="#a5a8ae"/><stop offset="1" stop-color="#85898f"/></linearGradient>
+ <pattern id="pins" width="3" height="6" patternUnits="userSpaceOnUse"><rect width="1.6" height="6" fill="#c9a669"/></pattern>
+ <g id="rj"><rect width="35" height="30" rx="2" fill="#696e74" stroke="#eee"/><path d="M2 4H33V24H25V28H10V24H2Z" fill="#171b23"/><rect x="6" y="5" width="23" height="6" fill="url(#pins)"/></g>
+ <g id="sfp"><rect width="35" height="30" rx="2" fill="#4a4e52" stroke="#edeff0"/><rect x="3" y="4" width="29" height="22" fill="#101217"/><path d="M7 22H28" stroke="#71777f" stroke-width="4"/></g>
+ </defs>
+ <rect x="1" y="4" width="998" height="102" rx="5" fill="url(#metal)"/>
+ <rect x="39" y="4" width="922" height="102" rx="5" stroke="#93979c" fill="url(#metal)"/>
+ <g fill="#23272a" stroke="#888" stroke-width="4"><circle cx="19" cy="23" r="8"/><circle cx="19" cy="87" r="8"/><circle cx="981" cy="23" r="8"/><circle cx="981" cy="87" r="8"/></g>
+ <rect x="62" y="25" width="60" height="60" rx="6" fill="#1a1e25"/>
+ <circle cx="92" cy="55" r="20" fill="#182635" stroke="#4bbcff" stroke-width="2"/>
+ <text x="92" y="60" fill="white" text-anchor="middle" font-size="15" font-family="sans-serif">U</text>
+ <text x="141" y="60" fill="#646972" font-family="sans-serif" font-size="17">UDM-Pro</text><rect x="278" y="19" width="296" height="72" rx="4" fill="url(#metal)" stroke="#72777d" stroke-width="2"/><rect x="284" y="24" width="4" height="61" rx="2" fill="#65d4ff"/><path d="M547 25V85" stroke="#949ba2" stroke-width="2"/><text x="806" y="39" font-family="sans-serif" font-size="12" fill="#454951">WAN</text><use href="#rj" x="601" y="23"/><text x="618" y="19" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">1</text>
+<use href="#rj" x="601" y="56"/><text x="618" y="99" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">2</text>
+<use href="#rj" x="645" y="23"/><text x="662" y="19" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">3</text>
+<use href="#rj" x="645" y="56"/><text x="662" y="99" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">4</text>
+<use href="#rj" x="689" y="23"/><text x="706" y="19" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">5</text>
+<use href="#rj" x="689" y="56"/><text x="706" y="99" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">6</text>
+<use href="#rj" x="733" y="23"/><text x="750" y="19" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">7</text>
+<use href="#rj" x="733" y="56"/><text x="750" y="99" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">8</text>
+<use href="#rj" x="819" y="39"/><text x="836" y="82" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">9</text>
+<use href="#sfp" x="897" y="23"/><text x="914" y="19" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">10</text>
+<use href="#sfp" x="897" y="56"/><text x="914" y="99" font-family="sans-serif" text-anchor="middle" font-weight="600" font-size="13" fill="#333944">11</text>
+</svg>

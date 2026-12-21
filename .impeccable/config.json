@@ -74,6 +74,24 @@
         ],
         "createdAt": "2026-11-19T19:27:25.751Z",
         "reason": "assistant judgment: index.html has no marquee; the rule matched the shared base.css it loads, whose scrolling strips the user asked to keep"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "app/templates/admin.html"
+        ],
+        "createdAt": "2026-12-21T00:16:22.216Z",
+        "reason": "assistant: false positive, the detector cannot follow the Jinja static() stylesheet links and assumes 16px; with them resolved (body 14px, h2.title 24px, 1.71x) detect does not report it"
+      },
+      {
+        "rule": "monotonous-spacing",
+        "value": "*",
+        "files": [
+          "app/templates/admin.html"
+        ],
+        "createdAt": "2026-12-21T00:16:22.240Z",
+        "reason": "assistant: false positive, only sees the template's inline 12px margins; with static() stylesheets resolved (spacing scale 4/8/12/16/24) detect does not report it"
       }
     ]
   }

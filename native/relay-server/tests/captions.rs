@@ -1270,3 +1270,85 @@ async fn the_cue_is_picked_on_the_schedules_page_from_what_is_offered() {
     assert_eq!(s.admin(Method::PUT, path, &admin, Some(json!({"cue": ""}))).await.status, StatusCode::OK);
     assert_eq!(saved(&s)["engine_cue"], "");
 }
+
+#[tokio::test]
+async fn the_church_and_its_buildings_are_named_moved_between_and_audited() {
+    let mut cfg = config(false);
+    cfg["blackmagic"] = json!({"devices": [{"id": "aaaa1111", "kind": "atem", "name": "Main ATEM"}]});
+    let s = site("buildings", cfg, vec![]).await;
+    let acc = Arc::clone(&s.api.acc);
+    let show = relay_server::show::start(s.auth.pool().clone(), acc, Arc::new(relay_config::Settings::new(&s.dir.join("config.json"))), s.shutdown.clone()).await.expect("the tables are there");
+    let routes = relay_server::screens_routes::routes(Arc::clone(&s.api), Arc::clone(&show)).merge(relay_server::org_routes::routes(Arc::clone(&s.api), Arc::clone(&show)));
+    let op = s.cookie("pat", "admin").await;
+    let viewer = s.cookie("view1", "viewer").await;
+    let call = |method: Method, uri: String, cookie: String, body: Option<Value>| {
+        let routes = routes.clone();
+        async move {
+            let mut req = Request::builder().method(method).uri(uri).header("cookie", cookie).header(header::CONTENT_TYPE, "application/json").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+            req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+            let (parts, body) = routes.oneshot(req).await.unwrap().into_parts();
+            (parts.status, serde_json::from_slice::<Value>(&body.collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+        }
+    };
+
+    // A new install has one building and an unnamed church, and shows no buildings.
+    let (status, frame) = call(Method::GET, "/api/admin/buildings".into(), viewer.clone(), None).await;
+    assert_eq!(status, StatusCode::OK, "{frame}");
+    assert_eq!((frame["several"].clone(), frame["buildings"][0]["name"].clone(), frame["organization"]["name"].clone()), (json!(false), json!("Main building"), json!("")));
+    let (org_ref, first_ref) = (frame["organization"]["ref"].as_str().unwrap().to_owned(), frame["buildings"][0]["ref"].as_str().unwrap().to_owned());
+    assert!(org_ref.starts_with("org:relay:") && first_ref.starts_with("building:relay:"), "{org_ref} {first_ref}");
+    let first = frame["buildings"][0]["id"].as_i64().unwrap();
+    assert_eq!(call(Method::GET, "/api/admin/buildings".into(), String::new(), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(Method::POST, "/api/admin/buildings".into(), viewer.clone(), Some(json!({"name": "x"}))).await.0, StatusCode::FORBIDDEN);
+
+    // Naming the church names the one building too, and neither ref changes.
+    let (_, frame) = call(Method::PUT, "/api/admin/organization".into(), op.clone(), Some(json!({"name": "Grace Church"}))).await;
+    assert_eq!((frame["organization"]["name"].clone(), frame["buildings"][0]["name"].clone()), (json!("Grace Church"), json!("Grace Church")));
+    assert_eq!((frame["organization"]["ref"].clone(), frame["buildings"][0]["ref"].clone()), (json!(org_ref), json!(first_ref)));
+    assert_eq!(call(Method::PUT, "/api/admin/organization".into(), op.clone(), Some(json!({"name": "  "}))).await.0, StatusCode::BAD_REQUEST);
+
+    // A second building; the refs stay put when a name changes, and a name is used once.
+    let (status, frame) = call(Method::POST, "/api/admin/buildings".into(), op.clone(), Some(json!({"name": "Youth Sanctuary"}))).await;
+    assert_eq!((status, frame["several"].clone()), (StatusCode::OK, json!(true)));
+    let (youth, youth_ref) = (frame["buildings"][1]["id"].as_i64().unwrap(), frame["buildings"][1]["ref"].as_str().unwrap().to_owned());
+    assert_eq!(call(Method::POST, "/api/admin/buildings".into(), op.clone(), Some(json!({"name": "youth sanctuary"}))).await.0, StatusCode::BAD_REQUEST);
+    let (_, frame) = call(Method::PUT, format!("/api/admin/buildings/{youth}"), op.clone(), Some(json!({"name": "Youth Hall"}))).await;
+    assert_eq!((frame["buildings"][1]["name"].clone(), frame["buildings"][1]["ref"].clone()), (json!("Youth Hall"), json!(youth_ref)));
+
+    // Two buildings can each have a Stage.
+    for (building, expected) in [(first, StatusCode::OK), (youth, StatusCode::OK)] {
+        assert_eq!(call(Method::POST, "/api/admin/places".into(), op.clone(), Some(json!({"name": "Stage", "building_id": building}))).await.0, expected);
+    }
+    let (_, frame) = call(Method::GET, "/api/admin/screens".into(), viewer.clone(), None).await;
+    let stages: Vec<(Value, Value)> = frame["places"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["building_id"].clone())).collect();
+    assert_eq!(stages, vec![(json!("Stage"), json!(first)), (json!("Stage"), json!(youth))]);
+    let youth_stage = frame["places"][1]["id"].as_i64().unwrap();
+
+    // Equipment a module keeps is assigned from here, and the module's own settings hold it.
+    let move_gear = |building: &str| json!({"module": "blackmagic", "id": "aaaa1111", "building": building});
+    assert_eq!(call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(move_gear("building:relay:ffffffff"))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(json!({"module": "blackmagic", "id": "nope", "building": youth_ref}))).await.0, StatusCode::NOT_FOUND);
+    let (status, frame) = call(Method::PUT, "/api/admin/buildings/equipment".into(), op.clone(), Some(move_gear(&youth_ref))).await;
+    assert_eq!((status, frame["buildings"][1]["equipment"].clone(), frame["buildings"][0]["equipment"].clone()), (StatusCode::OK, json!(1), json!(0)), "{frame}");
+    assert_eq!(s.api.settings.get_value()["blackmagic"]["devices"][0]["building"], json!(youth_ref));
+
+    // Removing a building that still has things asks where they go, and a name clash stops it.
+    assert_eq!(call(Method::DELETE, format!("/api/admin/buildings/{youth}"), op.clone(), None).await, (StatusCode::BAD_REQUEST, json!({"error": "Choose which building its places and equipment go to."})));
+    assert_eq!(call(Method::DELETE, format!("/api/admin/buildings/{youth}?move_to={first}"), op.clone(), None).await.0, StatusCode::BAD_REQUEST, "both have a Stage");
+    assert_eq!(call(Method::PUT, format!("/api/admin/places/{youth_stage}"), op.clone(), Some(json!({"name": "Youth stage"}))).await.0, StatusCode::OK);
+    let (status, frame) = call(Method::DELETE, format!("/api/admin/buildings/{youth}?move_to={first}"), op.clone(), None).await;
+    assert_eq!((status, frame["several"].clone(), frame["buildings"][0]["equipment"].clone(), frame["buildings"][0]["places"].clone()), (StatusCode::OK, json!(false), json!(1), json!(2)), "{frame}");
+    assert_eq!(s.api.settings.get_value()["blackmagic"]["devices"][0]["building"], json!(first_ref));
+    assert_eq!(call(Method::DELETE, format!("/api/admin/buildings/{first}"), op.clone(), None).await, (StatusCode::BAD_REQUEST, json!({"error": "The church needs at least one building."})));
+
+    // A place moves between buildings; moving it back to a building that has its name is refused.
+    let (_, frame) = call(Method::POST, "/api/admin/buildings".into(), op.clone(), Some(json!({"name": "Fellowship Hall"}))).await;
+    let hall = frame["buildings"][1]["id"].as_i64().unwrap();
+    assert_eq!(call(Method::PUT, format!("/api/admin/places/{youth_stage}/building"), op.clone(), Some(json!({"building_id": hall}))).await.0, StatusCode::OK);
+    assert_eq!(call(Method::PUT, format!("/api/admin/places/{youth_stage}/building"), op.clone(), Some(json!({"building_id": 999}))).await.0, StatusCode::NOT_FOUND);
+
+    let audit = s.audited("").await;
+    for action in ["org.rename", "buildings.create", "buildings.rename", "buildings.assign", "buildings.delete", "buildings.move_place"] {
+        assert!(audit.iter().any(|a| a == action), "{action} was not audited: {audit:?}");
+    }
+}

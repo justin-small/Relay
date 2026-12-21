@@ -36,7 +36,7 @@
 
     {# ---------------------------------------------------------------- Coming in #}
     <div data-ndipane="in" hidden>
-      <section>
+      <section data-task="Sources">
         <div class="ndihead"><div><h3>Sources</h3>
           <p class="note">Every NDI video feed on the network shows up here by itself: cameras, converters, ProPresenter,
             OBS. Give a camera its switcher number and it gets a red border when it is on air and a green one on
@@ -52,7 +52,7 @@
         <p class="note">Picture size and rate show while something in Relay is watching the source. Feeds marked Sent by
           Relay are Relay's own, set up under Going out.</p>
       </section>
-      <section id="ndiWatch">
+      <section data-task="Service monitoring" id="ndiWatch">
         <h3>Watch the sources you rely on</h3>
         <p class="note">Relay can keep an eye on the sources the booth needs during a service, and flash the stage alert
           button named “NDI” (make one on the Alerts page) when one goes offline, drops frames, goes silent or clips. A
@@ -72,7 +72,7 @@
         <div class="ctl"><button type="button" class="primary" id="ndiWatchSave">Save</button>
           <span class="muted" id="ndiWatchState"></span></div>
       </section>
-      <section id="ndiPanelVideo">
+      <section data-task="Panel video" id="ndiPanelVideo">
         <h3>Video on room panels</h3>
         <p class="note">A 10 inch panel can show one of these sources full screen, chosen on the panel as its only feed.
           Choose at most 8.</p>
@@ -185,7 +185,7 @@
 
     {# ---------------------------------------------------------------- Going out #}
     <div data-ndipane="out" hidden>
-      <section>
+      <section data-task="TV routing">
         <h3>Switch what TVs show</h3>
         <p class="note">Each row is an NDI feed Relay sends, named <code>Relay - &lt;name&gt;</code>. Set a TV or decoder to
           receive it once, then click a square to change what it shows. Nothing is re-encoded, and the choices come back
@@ -202,7 +202,7 @@
         <p class="note">Decoders such as the Magewell Pro Convert cannot be switched from here: point them at one of these
           feeds instead.</p>
       </section>
-      <section>
+      <section data-task="Page outputs">
         <h3>Relay pages as NDI</h3>
         <p class="note">Turn on a caption screen or overlay and it appears as an NDI source for your switcher,
           ProPresenter, OBS or vMix. Overlays keep their transparency. Each one draws the page in a hidden browser and
@@ -218,7 +218,7 @@
         </div>
         <div class="ctl"><button type="button" class="primary" id="ndiPagesSave">Save</button></div>
       </section>
-      <section id="ndiTestSect">
+      <section data-task="Test patterns" id="ndiTestSect">
         <h3>Test patterns</h3>
         <p class="note">Colour bars, a grid, a moving bar, a tone or your own picture, sent as NDI sources so you can line
           up projectors, TVs, switchers and sound before a service. Each shows up in the router like any other source,
@@ -232,7 +232,7 @@
 
     {# ---------------------------------------------------------------- Setup #}
     <div data-ndipane="setup" hidden>
-      <section>
+      <section data-task="Discovery">
         <h3>Finding sources</h3>
         <p class="note">Leave this alone unless a source is missing. On one network NDI finds sources by itself.</p>
         <label class="check"><input type="checkbox" id="ndiMdns"> Find sources on this network by themselves (multicast DNS; does not cross VLANs)</label>
@@ -254,7 +254,7 @@
           to apply the change.</div>
         <div class="ctl"><button type="button" class="primary" id="ndiSave">Save</button></div>
       </section>
-      <section id="ndiBridge">
+      <section data-task="NDI Bridge" id="ndiBridge">
         <h3>Other sites (NDI Bridge)</h3>
         <p class="note">NDI Bridge, NDI's own tool, carries NDI between buildings over one encrypted TCP port. Relay does
           not run it: list the machines that do, and Relay checks that a Host answers (a forgotten port forward shows here
@@ -266,7 +266,7 @@
         <p class="note">Steps for two sites: see <a href="https://docs.ndi.video/all/using-ndi/ndi-tools/ndi-tools-for-windows/bridge" target="_blank" rel="noopener noreferrer">NDI's Bridge guide</a>
           and Relay's NDI Bridge guide in docs/ndi-bridge.md.</p>
       </section>
-      <section>
+      <section data-task="Browser preview">
         <h3>Picture in the browser</h3>
         <p class="note">For the single-source pages and multiviews. Lower these if this computer is busy during a service.</p>
         <div class="row">

@@ -123,6 +123,7 @@ pub struct ShowApi {
     pub alerts: Arc<Alerts>,
     pub panels: Arc<Registry>,
     pub screens: Arc<Screens>,
+    pub org: Arc<relay_show::org::Org>,
     fw: Arc<firmware::Store>,
     pool: SqlitePool,
     clock: Arc<dyn relay_show::Clock>,
@@ -190,7 +191,8 @@ pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Se
         });
     }
     prune(&pool).await;
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, fw, pool, clock, followed: std::sync::OnceLock::default(), shutdown }))
+    let org = Arc::new(relay_show::org::Org::new(pool.clone()));
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, org, fw, pool, clock, followed: std::sync::OnceLock::default(), shutdown }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {

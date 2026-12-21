@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 110" font-family="sans-serif" font-weight="600">
+<title>USW-WAN</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g><g id="sfp"><rect width="30" height="24" rx="2" fill="#52555a" stroke="#eee"/><rect x="3" y="4" width="24" height="17" fill="#181b20"/><path d="M5 18H25" stroke="#9f8760" stroke-width="2"/></g></defs>
+<rect x="2" y="3" width="996" height="104" rx="5" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<rect x="34" y="3" width="932" height="104" rx="3" fill="url(#alu)" stroke="#91979c" stroke-width="1"/>
+<circle cx="18" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="18" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="15" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="23" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="22" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="982" cy="87" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="979" y="86" width="6" height="2" rx="2" fill="#525861"/>
+<text x="68" y="60" font-size="23" text-anchor="middle" fill="#838b93">U</text>
+<text x="175" y="45" font-size="14" text-anchor="middle" fill="#454e57">USW-WAN</text>
+<use href="#jack" x="799" y="43"/>
+<text x="814" y="38" font-size="9" text-anchor="middle" fill="#363d45">1</text>
+<use href="#sfp" x="847" y="43"/>
+<text x="862" y="38" font-size="9" text-anchor="middle" fill="#363d45">2</text>
+<use href="#sfp" x="883" y="43"/>
+<text x="898" y="38" font-size="9" text-anchor="middle" fill="#363d45">3</text>
+<use href="#sfp" x="919" y="43"/>
+<text x="934" y="38" font-size="9" text-anchor="middle" fill="#363d45">4</text>
+</svg>

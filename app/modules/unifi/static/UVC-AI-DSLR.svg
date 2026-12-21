@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>UVC-AI-DSLR</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="lens" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#597a95"/><stop offset="0.25" stop-color="#1f2742"/><stop offset="0.5" stop-color="#0a141f"/><stop offset="0.75" stop-color="#101317"/><stop offset="1" stop-color="#22272d"/></radialGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<circle cx="160" cy="142" r="108" fill="url(#black)" stroke="#848b91" stroke-width="1"/>
+<circle cx="160" cy="142" r="96" fill="url(#knob)" stroke="#17191b" stroke-width="3"/>
+<circle cx="236.8" cy="142" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="226.511" cy="180.4" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="198.4" cy="208.511" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="160" cy="218.8" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="121.6" cy="208.511" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="93.4892" cy="180.4" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="83.2" cy="142" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="93.4892" cy="103.6" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="121.6" cy="75.4892" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="160" cy="65.2" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="198.4" cy="75.4892" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="226.511" cy="103.6" r="4.992" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="160" cy="142" r="53.76" fill="#101214" stroke="#363b3f" stroke-width="4"/>
+<circle cx="160" cy="142" r="40.32" fill="url(#lens)" stroke="#202329" stroke-width="3"/>
+<circle cx="146.56" cy="126.64" r="5.76" fill="#839dab"/>
+</svg>

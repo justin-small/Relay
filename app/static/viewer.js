@@ -154,6 +154,14 @@
   }
 
   /* ---- one pane = one subscription ---- */
+  // Side-by-side captions share one scroll position. On a phone the feeds
+  // stack, so each needs its own viewport to keep both live lines visible.
+  const dual = document.querySelector('.panes.dual');
+  const wide = window.matchMedia('(min-width: 900px)');
+  function scrollBox(feed) {
+    return dual && wide.matches && !document.body.matches('.present,.screen,.overlay') ? dual : feed;
+  }
+
   function Pane(el, stream, lang) {
     this.feed = el;
     this.log = el.querySelector('.log');   // aria-live region: settled lines only
@@ -179,20 +187,25 @@
     this.jumpBtn = pane ? pane.querySelector('.jump') : null;
 
     const self = this;
-    el.addEventListener('scroll', function () {
-      const slack = el.scrollHeight - el.scrollTop - el.clientHeight;
+    function track(event) {
+      const box = scrollBox(el);
+      if (box !== event.currentTarget) return;
+      const slack = box.scrollHeight - box.scrollTop - box.clientHeight;
       // Slack scales with type size: a single 140px line is taller than a fixed
       // 260px, which would unpin the pane permanently at large font sizes.
       self.pinned = slack < Math.max(120, 3 * fontPx);
       self.reflectJump();
-    }, { passive: true });
+    }
+    el.addEventListener('scroll', track, { passive: true });
+    if (dual) dual.addEventListener('scroll', track, { passive: true });
 
     if (this.jumpBtn) this.jumpBtn.addEventListener('click', function () {
       self.pinned = true;
       // The one place a smooth scroll is welcome -- a deliberate jump, not the
       // continuous live tracking. Honour reduced-motion.
       const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      self.feed.scrollTo({ top: self.feed.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+      const box = scrollBox(self.feed);
+      box.scrollTo({ top: box.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
       self.reflectJump();
     });
   }
@@ -202,7 +215,8 @@
   };
 
   Pane.prototype.stick = function () {
-    if (this.pinned) this.feed.scrollTop = this.feed.scrollHeight;
+    const box = scrollBox(this.feed);
+    if (this.pinned) box.scrollTop = box.scrollHeight;
     this.reflectJump();
   };
 
@@ -365,6 +379,14 @@
   const panes = [];
   document.querySelectorAll('[data-stream]').forEach(function (el) {
     panes.push(new Pane(el, el.dataset.stream, el.dataset.lang || ''));
+  });
+
+  if (dual) wide.addEventListener('change', function () {
+    if (wide.matches) {
+      const pinned = panes.every(p => p.pinned);
+      panes.forEach(p => { p.pinned = pinned; });
+    }
+    panes.forEach(p => p.stick());
   });
 
   const picker = document.getElementById('langPicker');

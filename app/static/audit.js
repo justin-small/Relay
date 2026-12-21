@@ -76,10 +76,30 @@
     }
     tr.appendChild(cell('who', who, whoExtra));
     const d = e.detail || {};
-    tr.appendChild(cell('what', e.summary, [
-      e.target, d.device ? 'Device: ' + d.device : '', d.with ? 'With ' + d.with : ''
-    ]));
+    tr.appendChild(el('td', 'what'));
     tr.appendChild(cell('mono', e.ip || '', []));
+    const pick = el('button', 'quiet', e.summary);
+    pick.type = 'button';
+    tr.querySelector('.what').appendChild(pick);
+    pick.onclick = function () {
+      display();
+      if (matchMedia('(max-width:1149px)').matches) g('auditDetail').scrollIntoView({ block: 'center' });
+    };
+    function display() {
+      const panel = g('auditDetail');
+      panel.hidden = false;
+      panel.replaceChildren(el('h3', '', e.summary));
+      const list = el('dl', 'audit-detail');
+      for (const [label, value] of [['When', when(e.at)], ['Person', who], ['Username', e.actor_username],
+        ['API token', e.token_name], ['Target', e.target], ['From', e.ip], ['Device', d.device], ['With', d.with]]) {
+        if (value) list.append(el('dt', 'muted', label), el('dd', '', String(value)));
+      }
+      panel.append(list);
+      const old = g('auditList').querySelector('[aria-pressed=true]');
+      if (old) old.setAttribute('aria-pressed', 'false');
+      pick.setAttribute('aria-pressed', 'true');
+    }
+    if (!g('auditList').children.length) display();
     return tr;
   }
 
@@ -91,6 +111,7 @@
       const body = await A.api(query(more ? oldest : 0));
       if (!more) {
         tb.textContent = '';
+        g('auditDetail').hidden = true;
         fillFilters(body);
       }
       body.entries.forEach(function (e) { tb.appendChild(row(e)); });

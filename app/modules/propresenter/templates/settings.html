@@ -17,7 +17,7 @@
       <button type="button" class="quiet" data-job="ppLink">Planning Center link</button>
     </nav>
     <div class="ppsbody">
-    <section id="ppConn">
+    <section data-task="Connection" id="ppConn">
       <h3>Connection</h3>
       <div class="note">Relay can know several ProPresenter computers. The <em>primary</em> one drives the
         show: lyrics, timers, slide tags, the lobby and the Planning Center link all follow it. Make another computer the
@@ -65,12 +65,12 @@
         port.
       </div>
     </section>
-    <section id="ppSafety">
+    <section data-task="Safety" id="ppSafety">
       <h3>Safety</h3>
       <label class="check"><input type="checkbox" id="ppViewOnly"> <span>View-only<br>
         <span class="muted">Relay reads ProPresenter but never changes anything in it: no stage message, no triggers, no clears. For a second computer, or a church that runs the slides from ProPresenter itself.</span></span></label>
     </section>
-    <section id="ppLyrics">
+    <section data-task="Lyrics feed" id="ppLyrics">
       <h3>Lyrics feed</h3>
       <div class="note" style="margin-top:0">Song lyrics are licensed. The feed is off for the public phone viewer unless you switch it on, and anyone on the network who opens the link can read it when it is on.</div>
       <div class="plist">
@@ -87,7 +87,7 @@
       </div>
       <button type="button" class="primary" id="ppLyricsSave">Save lyrics settings</button>
     </section>
-    <section id="ppTimers">
+    <section data-task="Timers" id="ppTimers">
       <h3>Timers on panels</h3>
       <div class="note" style="margin-top:0">A caption panel set to <em>Timers</em> shows ProPresenter timers large: white while one runs, amber and then red as a countdown nears zero, and red with a minus sign once it is over. The panel counts the seconds itself between Relay's updates. A panel can use its own settings instead: open it under Panels.</div>
       <div class="ctl">
@@ -108,7 +108,7 @@
       </div>
       <button type="button" class="primary" id="ppTimersSave">Save timer settings</button>
     </section>
-    <section id="ppStage">
+    <section data-task="Stage message" id="ppStage">
       <h3>Stage message</h3>
       <div class="field">
         <label for="ppStageText">Message for the stage display</label>
@@ -121,7 +121,7 @@
       <div class="note" id="ppStageNote"></div>
       <div class="note">An alert can also appear here: tick <em>Also show on the ProPresenter stage display</em> on its button under Alerts. It is cleared when the alert is acknowledged.</div>
     </section>
-    <section id="ppTags">
+    <section data-task="Slide notes" id="ppTags">
       <h3>Slide-note tags</h3>
       <div class="note" style="margin-top:0">A tag in a slide's notes in ProPresenter does something in Relay when that slide goes live. Relay only reads the notes, it never changes them. <span class="mono">[relay:lyrics]</span> on a slide, or <span class="mono">[relay-deck:lyrics]</span> in any slide of a presentation for every slide of it that has no tag of its own. The tags are <span class="mono">capture-start</span>, <span class="mono">capture-stop</span> (Relay's own captioning, not ProPresenter's capture), <span class="mono">lyrics</span>, <span class="mono">captions</span>, <span class="mono">lang=es</span> and <span class="mono">alert=Button name</span>. With the Signage module on, <span class="mono">signage-screen=Screen:Playlist</span>, <span class="mono">signage-group=Group:Playlist</span> and <span class="mono">signage-all=Playlist</span> switch what screens play; <span class="mono">signage-push</span>, <span class="mono">signage-captions</span>, <span class="mono">signage-service</span> and <span class="mono">signage-resume</span> (each also as <span class="mono">-screen</span> and <span class="mono">-group</span>) take a screen over and give it back. The guide has the full list.</div>
       <label class="check"><input type="checkbox" id="ppTagsOn"> <span>Run slide-note tags<br><span class="muted">Off until you switch it on. Needs Follow ProPresenter, above.</span></span></label>
@@ -133,7 +133,7 @@
       <button type="button" class="primary" id="ppTagsSave">Save tag settings</button>
       <div id="ppTagsSeen" class="plist" ></div>
     </section>
-    <section id="ppLink">
+    <section data-task="Planning Center" id="ppLink">
       <h3>Planning Center link</h3>
       <div class="note" style="margin-top:0">Matches the plan's items to ProPresenter's presentations, shows both sides while a service runs, and can let ProPresenter move Planning Center's LIVE item. Both switches are off until you turn them on. Needs ProPresenter and Planning Center connected.</div>
       <label class="check"><input type="checkbox" id="plkFollow"> <span>Follow the plan<br><span class="muted">Read ProPresenter's lists in the background, match them to the plan, and tell panels which item ProPresenter has up.</span></span></label>

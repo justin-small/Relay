@@ -1,11 +1,11 @@
 {# A tab of the Network page (#358, the network redesign): the gear's firmware, the console's change log and the connection settings. unifi.js fills it; the panel's own pieces only. #}
     <p class="note">Relay reads the church's UniFi console, read-only. Switch ports, PoE and which device is on each port
       are drawn on the Racks tab.</p>
-    <section id="ufGearSect" hidden>
+    <section data-task="Network gear" id="ufGearSect" hidden>
       <h3>Network gear</h3>
       <div id="ufGear"></div>
     </section>
-    <section id="ufChangesSect" hidden>
+    <section data-task="Changes" id="ufChangesSect" hidden>
       <h3>Changes on the console</h3>
       <p class="note">What was changed on the console and by whom, from its own log (30 days).</p>
       <p class="note" id="ufSignins"></p>
@@ -15,7 +15,7 @@
       </table></div>
     </section>
 
-    <details class="sect" id="ufSettings">
+    <details data-task="Console settings" class="sect" id="ufSettings">
       <summary>Settings</summary>
       <p class="note">Make a read-only API key on the console under Control Plane, Integrations. Relay only ever reads
         with it.</p>
@@ -55,3 +55,8 @@
         <button type="button" id="ufForget" hidden>Forget the trusted certificate</button>
       </div>
     </details>
+    <section data-task="Model library">
+      <h3>UniFi model library</h3>
+      <p class="note">Search by model name or controller code. Open an illustration for a larger view. Use Racks for live port numbers and status.</p>
+      <div id="ufModels"></div>
+    </section>

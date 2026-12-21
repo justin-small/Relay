@@ -40,6 +40,7 @@ pub mod automation;
 pub mod scheduler;
 pub mod schedules_routes;
 pub mod settings_routes;
+pub mod org_routes;
 pub mod screens_routes;
 pub mod show;
 pub mod tagacts;

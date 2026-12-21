@@ -2,12 +2,358 @@
    (bmdraw.js), in four tabs: the rack, the wiring between devices, every connector with its note, and finding and
    adding gear. Loaded by admin.html only while the module is on, after bmdraw.js. */
 (function () {
+  const artwork = relayUI.deviceArt('blackmagic', `
+    ATEM 1 M/E Advanced Panel 10
+    ATEM 1 M/E Advanced Panel 20
+    ATEM 1 M/E Advanced Panel 30
+    ATEM 1 M/E Constellation 4K
+    ATEM 1 M/E Constellation HD
+    ATEM 1 M/E Production Studio 4K
+    ATEM 1 M/E Production Switcher
+    ATEM 2 M/E Advanced Panel 20
+    ATEM 2 M/E Advanced Panel 30
+    ATEM 2 M/E Advanced Panel 40
+    ATEM 2 M/E Constellation 4K
+    ATEM 2 M/E Constellation HD
+    ATEM 2 M/E Production Studio 4K
+    ATEM 2 M/E Production Switcher
+    ATEM 4 M/E Advanced Panel 40
+    ATEM 4 M/E Constellation 4K
+    ATEM 4 M/E Constellation 4K Plus
+    ATEM 4 M/E Constellation HD
+    ATEM 4 M/E Constellation IP
+    ATEM 4 M/E Constellation IP Plus
+    ATEM Camera Control Panel
+    ATEM Constellation 8K
+    ATEM Micro Camera Panel
+    ATEM Micro Panel
+    ATEM Mini
+    ATEM Mini Extreme
+    ATEM Mini Extreme ISO
+    ATEM Mini Extreme ISO G2
+    ATEM Mini Pro
+    ATEM Mini Pro ISO
+    ATEM Monitoring Rack Panel 20
+    ATEM Monitoring Rack Panel 40
+    ATEM Production Studio 4K
+    ATEM SDI
+    ATEM SDI Extreme ISO
+    ATEM SDI Pro ISO
+    ATEM Streaming Bridge
+    ATEM Studio Converter 2
+    ATEM Talkback Converter 4K
+    ATEM Television Studio
+    ATEM Television Studio 4K8
+    ATEM Television Studio HD
+    ATEM Television Studio HD8
+    ATEM Television Studio HD8 ISO
+    ATEM Television Studio Pro 4K
+    ATEM Television Studio Pro HD
+    Blackmagic Videohub 10x10 12G
+    Blackmagic Videohub 120x120 12G
+    Blackmagic Videohub 12G
+    Blackmagic Videohub 20x20 12G
+    Blackmagic Videohub 40x40 12G
+    Blackmagic Videohub 80x80 12G
+    Blackmagic Videohub Mini 4x2 12G
+    Blackmagic Videohub Mini 6x2 12G
+    Blackmagic Videohub Mini 8x4 12G
+    HyperDeck Extreme 4K HDR
+    HyperDeck Extreme 8K HDR
+    HyperDeck Extreme Control
+    HyperDeck ISO Recorder 100G
+    HyperDeck Shuttle 2
+    HyperDeck Shuttle 4K Pro
+    HyperDeck Shuttle HD
+    HyperDeck Studio
+    HyperDeck Studio 12G
+    HyperDeck Studio 2
+    HyperDeck Studio 4K Pro
+    HyperDeck Studio HD Mini
+    HyperDeck Studio HD Plus
+    HyperDeck Studio HD Pro
+    HyperDeck Studio Mini
+    HyperDeck Studio Pro
+    Smart Videohub 12G 40x40
+    Smart Videohub 12x12
+    Smart Videohub 20x20
+    Smart Videohub 40x40
+    Smart Videohub CleanSwitch 12x12
+    2110 IP SDI to HDMI 12G-10
+    Blackmagic 2110 IP Converter 3x3G
+    Blackmagic 2110 IP Converter 4x12G PWR
+    Blackmagic 2110 IP Converter 8x12G SFP
+    Blackmagic 2110 IP Mini BiDirect 12G
+    Blackmagic 2110 IP Mini BiDirect 12G SFP
+    Blackmagic 2110 IP Mini IP to HDMI
+    Blackmagic 2110 IP Mini IP to HDMI SFP
+    Blackmagic 2110 IP Presentation Converter
+    Blackmagic 2110 IP SDI to HDMI 12G
+    Blackmagic 2110 IP UpDownCross 12G
+    Blackmagic Audio Monitor 12G
+    Blackmagic Audio Monitor 12G G3
+    Blackmagic Camera Fiber Converter
+    Blackmagic Camera ProDock
+    Blackmagic Cinema Camera 6K
+    Blackmagic Cloud Backup 8
+    Blackmagic Cloud Dock 2
+    Blackmagic Cloud Dock 4
+    Blackmagic Cloud Pod
+    Blackmagic Cloud Store
+    Blackmagic Cloud Store Max
+    Blackmagic Cloud Store Mini
+    Blackmagic Cloud Store Ultra
+    Blackmagic Ethernet Switch 360P
+    Blackmagic Ethernet Switch 820
+    Blackmagic Media Dock
+    Blackmagic Media Player 10G
+    Blackmagic Micro Studio Camera 4K G2
+    Blackmagic MultiDock 10G
+    Blackmagic MultiView
+    Blackmagic MultiView 16
+    Blackmagic MultiView 4
+    Blackmagic MultiView 4 HD
+    Blackmagic PYXIS 12K
+    Blackmagic PYXIS 6K
+    Blackmagic PYXIS Monitor
+    Blackmagic Pocket Cinema Camera 4K
+    Blackmagic Pocket Cinema Camera 6K
+    Blackmagic Pocket Cinema Camera 6K G2
+    Blackmagic Pocket Cinema Camera 6K Pro
+    Blackmagic Pocket Cinema Camera Pro EVF
+    Blackmagic SDI Expander 8x12G
+    Blackmagic Streaming Decoder 4K
+    Blackmagic Streaming Encoder 4K
+    Blackmagic Streaming Encoder HD
+    Blackmagic Studio Camera 4K
+    Blackmagic Studio Camera 4K Plus
+    Blackmagic Studio Camera 4K Plus G2
+    Blackmagic Studio Camera 4K Pro
+    Blackmagic Studio Camera 4K Pro G2
+    Blackmagic Studio Camera 6K Pro
+    Blackmagic Studio Camera HD
+    Blackmagic Studio Converter
+    Blackmagic Studio Fiber Converter
+    Blackmagic StudioBridge 100G
+    Blackmagic StudioBridge 10G PWR
+    Blackmagic URSA Broadcast G2
+    Blackmagic URSA Cine
+    Blackmagic URSA Cine 12K LF
+    Blackmagic URSA Cine 17K 65
+    Blackmagic URSA Cine EVF
+    Blackmagic URSA Cine Immersive
+    Blackmagic URSA Cine Studio Viewfinder
+    Blackmagic URSA Mini Pro 12K
+    Blackmagic URSA Mini Pro 12K OLPF
+    Blackmagic URSA Mini Pro 4.6K G2
+    Blackmagic URSA Mini Recorder
+    Blackmagic URSA Studio Viewfinder G2
+    Blackmagic URSA Viewfinder
+    Blackmagic UpDownCross 100G
+    Blackmagic Video Assist 5 12G
+    Blackmagic Video Assist 5 3G
+    Blackmagic Video Assist 7 12G
+    Blackmagic Video Assist 7 3G
+    Blackmagic Web Presenter
+    Blackmagic Web Presenter 4K
+    Blackmagic Web Presenter HD
+    Compact Videohub
+    DaVinci Resolve Advanced Panel
+    DaVinci Resolve Editor Keyboard
+    DaVinci Resolve Micro Color Panel
+    DaVinci Resolve Mini Panel
+    DaVinci Resolve Replay Editor
+    DaVinci Resolve Speed Editor
+    DeckLink 4K Extreme 12G
+    DeckLink 8K Pro
+    DeckLink 8K Pro G2
+    DeckLink Duo 2
+    DeckLink IP 100G
+    DeckLink IP HD
+    DeckLink IP HD Optical
+    DeckLink IP/SDI HD
+    DeckLink Mini Monitor 4K
+    DeckLink Mini Monitor HD
+    DeckLink Mini Recorder 4K
+    DeckLink Mini Recorder HD
+    DeckLink Quad 2
+    DeckLink Quad HDMI Recorder
+    DeckLink SDI 4K
+    DeckLink Studio 4K
+    Fairlight Advanced Consoles
+    Fairlight Desktop Audio Editor
+    Fairlight Desktop Console
+    Fairlight Live Audio Panel 10
+    Fairlight Live Audio Panel 20
+    Fairlight Live Audio Panel 40
+    Intensity Pro 4K
+    Micro Converter BiDirectional SDI/HDMI 12G
+    Micro Converter BiDirectional SDI/HDMI 3G
+    Micro Converter HDMI to SDI 12G
+    Micro Converter HDMI to SDI 3G
+    Micro Converter SDI to HDMI 12G
+    Micro Converter SDI to HDMI 3G
+    Mini Converter Audio to SDI
+    Mini Converter HDMI to SDI 6G
+    Mini Converter Optical Fiber 12G
+    Mini Converter SDI Distribution
+    Mini Converter SDI to Audio
+    Mini Converter SDI to HDMI 6G
+    Mini Converter Sync Generator
+    Mini Converter UpDownCross HD
+    SmartScope Duo 4K
+    SmartView
+    SmartView 4K
+    SmartView 4K G3
+    SmartView Duo
+    SmartView HD
+    Studio Videohub
+    Teranex AV
+    Teranex Express
+    Teranex Mini
+    Teranex Mini SDI to DisplayPort 8K HDR
+    Teranex Mini SDI to HDMI 8K HDR
+    Teranex Standards Conversion
+    Ultimatte 12 4K
+    Ultimatte 12 8K
+    Ultimatte 12 HD
+    Ultimatte 12 HD Mini
+    UltraStudio 4K
+    UltraStudio 4K Extreme 3
+    UltraStudio 4K Mini
+    UltraStudio Express HD
+    UltraStudio Express Monitor 3G
+    UltraStudio Express Recorder 3G
+    UltraStudio HD Mini
+    UltraStudio Mini Monitor 12G
+    UltraStudio Mini Recorder 12G
+    UltraStudio Mini Replay 12G
+    UltraStudio Monitor 3G
+    UltraStudio Recorder 3G
+    Universal Videohub 288
+    Universal Videohub 72
+    Videohub Master Control Pro
+    Videohub Smart Control Pro
+  `, {
+    'ATEM Mini Pro ISO G2': 'ATEM Mini Pro ISO',
+    'ATEM TVS HD8': 'ATEM Television Studio HD8',
+    'ATEM TVS HD8 ISO': 'ATEM Television Studio HD8 ISO',
+    'ATEM TVS 4K8': 'ATEM Television Studio 4K8',
+    'ATEM TVS HD': 'ATEM Television Studio HD',
+    'ATEM Constellation': 'ATEM Constellation 8K',
+    'HyperDeck Studio HD': 'HyperDeck Studio',
+    'Smart Videohub 12G 12x12': 'Smart Videohub 12x12',
+    'Smart Videohub 12G 20x20': 'Smart Videohub 20x20',
+    'Videohub 10x10 12G': 'Blackmagic Videohub 10x10 12G',
+    'Videohub 120x120 12G': 'Blackmagic Videohub 120x120 12G',
+    'Videohub 12G': 'Blackmagic Videohub 12G',
+    'Videohub 20x20 12G': 'Blackmagic Videohub 20x20 12G',
+    'Videohub 40x40 12G': 'Blackmagic Videohub 40x40 12G',
+    'Videohub 80x80 12G': 'Blackmagic Videohub 80x80 12G',
+    'Videohub Mini 4x2 12G': 'Blackmagic Videohub Mini 4x2 12G',
+    'Videohub Mini 6x2 12G': 'Blackmagic Videohub Mini 6x2 12G',
+    'Videohub Mini 8x4 12G': 'Blackmagic Videohub Mini 8x4 12G',
+    '2110 IP Converter 3x3G': 'Blackmagic 2110 IP Converter 3x3G',
+    '2110 IP Converter 4x12G PWR': 'Blackmagic 2110 IP Converter 4x12G PWR',
+    '2110 IP Converter 8x12G SFP': 'Blackmagic 2110 IP Converter 8x12G SFP',
+    '2110 IP Mini BiDirect 12G': 'Blackmagic 2110 IP Mini BiDirect 12G',
+    '2110 IP Mini BiDirect 12G SFP': 'Blackmagic 2110 IP Mini BiDirect 12G SFP',
+    '2110 IP Mini IP to HDMI': 'Blackmagic 2110 IP Mini IP to HDMI',
+    '2110 IP Mini IP to HDMI SFP': 'Blackmagic 2110 IP Mini IP to HDMI SFP',
+    '2110 IP Presentation Converter': 'Blackmagic 2110 IP Presentation Converter',
+    '2110 IP SDI to HDMI 12G': 'Blackmagic 2110 IP SDI to HDMI 12G',
+    '2110 IP UpDownCross 12G': 'Blackmagic 2110 IP UpDownCross 12G',
+    'Audio Monitor 12G': 'Blackmagic Audio Monitor 12G',
+    'Audio Monitor 12G G3': 'Blackmagic Audio Monitor 12G G3',
+    'Camera Fiber Converter': 'Blackmagic Camera Fiber Converter',
+    'Camera ProDock': 'Blackmagic Camera ProDock',
+    'Cinema Camera 6K': 'Blackmagic Cinema Camera 6K',
+    'Cloud Backup 8': 'Blackmagic Cloud Backup 8',
+    'Cloud Dock 2': 'Blackmagic Cloud Dock 2',
+    'Cloud Dock 4': 'Blackmagic Cloud Dock 4',
+    'Cloud Pod': 'Blackmagic Cloud Pod',
+    'Cloud Store': 'Blackmagic Cloud Store',
+    'Cloud Store Max': 'Blackmagic Cloud Store Max',
+    'Cloud Store Mini': 'Blackmagic Cloud Store Mini',
+    'Cloud Store Ultra': 'Blackmagic Cloud Store Ultra',
+    'Ethernet Switch 360P': 'Blackmagic Ethernet Switch 360P',
+    'Ethernet Switch 820': 'Blackmagic Ethernet Switch 820',
+    'Media Dock': 'Blackmagic Media Dock',
+    'Media Player 10G': 'Blackmagic Media Player 10G',
+    'Micro Studio Camera 4K G2': 'Blackmagic Micro Studio Camera 4K G2',
+    'MultiDock 10G': 'Blackmagic MultiDock 10G',
+    'MultiView': 'Blackmagic MultiView',
+    'MultiView 16': 'Blackmagic MultiView 16',
+    'MultiView 4': 'Blackmagic MultiView 4',
+    'MultiView 4 HD': 'Blackmagic MultiView 4 HD',
+    'PYXIS 12K': 'Blackmagic PYXIS 12K',
+    'PYXIS 6K': 'Blackmagic PYXIS 6K',
+    'PYXIS Monitor': 'Blackmagic PYXIS Monitor',
+    'Pocket Cinema Camera 4K': 'Blackmagic Pocket Cinema Camera 4K',
+    'Pocket Cinema Camera 6K': 'Blackmagic Pocket Cinema Camera 6K',
+    'Pocket Cinema Camera 6K G2': 'Blackmagic Pocket Cinema Camera 6K G2',
+    'Pocket Cinema Camera 6K Pro': 'Blackmagic Pocket Cinema Camera 6K Pro',
+    'Pocket Cinema Camera Pro EVF': 'Blackmagic Pocket Cinema Camera Pro EVF',
+    'SDI Expander 8x12G': 'Blackmagic SDI Expander 8x12G',
+    'Streaming Decoder 4K': 'Blackmagic Streaming Decoder 4K',
+    'Streaming Encoder 4K': 'Blackmagic Streaming Encoder 4K',
+    'Streaming Encoder HD': 'Blackmagic Streaming Encoder HD',
+    'Studio Camera 4K': 'Blackmagic Studio Camera 4K',
+    'Studio Camera 4K Plus': 'Blackmagic Studio Camera 4K Plus',
+    'Studio Camera 4K Plus G2': 'Blackmagic Studio Camera 4K Plus G2',
+    'Studio Camera 4K Pro': 'Blackmagic Studio Camera 4K Pro',
+    'Studio Camera 4K Pro G2': 'Blackmagic Studio Camera 4K Pro G2',
+    'Studio Camera 6K Pro': 'Blackmagic Studio Camera 6K Pro',
+    'Studio Camera HD': 'Blackmagic Studio Camera HD',
+    'Studio Converter': 'Blackmagic Studio Converter',
+    'Studio Fiber Converter': 'Blackmagic Studio Fiber Converter',
+    'StudioBridge 100G': 'Blackmagic StudioBridge 100G',
+    'StudioBridge 10G PWR': 'Blackmagic StudioBridge 10G PWR',
+    'URSA Broadcast G2': 'Blackmagic URSA Broadcast G2',
+    'URSA Cine': 'Blackmagic URSA Cine',
+    'URSA Cine 12K LF': 'Blackmagic URSA Cine 12K LF',
+    'URSA Cine 17K 65': 'Blackmagic URSA Cine 17K 65',
+    'URSA Cine EVF': 'Blackmagic URSA Cine EVF',
+    'URSA Cine Immersive': 'Blackmagic URSA Cine Immersive',
+    'URSA Cine Studio Viewfinder': 'Blackmagic URSA Cine Studio Viewfinder',
+    'URSA Mini Pro 12K': 'Blackmagic URSA Mini Pro 12K',
+    'URSA Mini Pro 12K OLPF': 'Blackmagic URSA Mini Pro 12K OLPF',
+    'URSA Mini Pro 4.6K G2': 'Blackmagic URSA Mini Pro 4.6K G2',
+    'URSA Mini Recorder': 'Blackmagic URSA Mini Recorder',
+    'URSA Studio Viewfinder G2': 'Blackmagic URSA Studio Viewfinder G2',
+    'URSA Viewfinder': 'Blackmagic URSA Viewfinder',
+    'UpDownCross 100G': 'Blackmagic UpDownCross 100G',
+    'Video Assist 5 12G': 'Blackmagic Video Assist 5 12G',
+    'Video Assist 5 3G': 'Blackmagic Video Assist 5 3G',
+    'Video Assist 7 12G': 'Blackmagic Video Assist 7 12G',
+    'Video Assist 7 3G': 'Blackmagic Video Assist 7 3G',
+    'Web Presenter': 'Blackmagic Web Presenter',
+    'Web Presenter 4K': 'Blackmagic Web Presenter 4K',
+    'Web Presenter HD': 'Blackmagic Web Presenter HD',
+    'Videohub 10x10': 'Blackmagic Videohub 10x10 12G',
+    'Blackmagic Videohub 10x10': 'Blackmagic Videohub 10x10 12G',
+    'Videohub 12G 10x10': 'Blackmagic Videohub 10x10 12G',
+    'Videohub 20x20': 'Blackmagic Videohub 20x20 12G',
+    'Blackmagic Videohub 20x20': 'Blackmagic Videohub 20x20 12G',
+    'Videohub 12G 20x20': 'Blackmagic Videohub 20x20 12G',
+    'Videohub 40x40': 'Blackmagic Videohub 40x40 12G',
+    'Blackmagic Videohub 40x40': 'Blackmagic Videohub 40x40 12G',
+    'Videohub 12G 40x40': 'Blackmagic Videohub 40x40 12G',
+    'Videohub 80x80': 'Blackmagic Videohub 80x80 12G',
+    'Blackmagic Videohub 80x80': 'Blackmagic Videohub 80x80 12G',
+    'Videohub 12G 80x80': 'Blackmagic Videohub 80x80 12G',
+    'Videohub 120x120': 'Blackmagic Videohub 120x120 12G',
+    'Blackmagic Videohub 120x120': 'Blackmagic Videohub 120x120 12G',
+    'Videohub 12G 120x120': 'Blackmagic Videohub 120x120 12G'
+  }, name => name.replace(/^Blackmagic (?:Design )?/i, ''));
+
   const R = window.RelayAdmin;
   const D = window.BMDraw;
   if (!R || !D || !document.getElementById('page-blackmagic')) return;
   const $ = R.$;
   const el = relayUI.el;
   const can = relayUI.can;
+  artwork.gallery(document.getElementById('bmModels'));
   const send = relayUI.api;
   const KINDS = { atem: 'ATEM switcher', hyperdeck: 'HyperDeck', videohub: 'Videohub' };
   const DEFAULT_PORT = { atem: 9910, hyperdeck: 9993, videohub: 9990 };
@@ -168,6 +514,8 @@
     const st = status(d);
     top.append(el('div', 'bmbetween bmhead', el('b', { text: d.name }), el('span', { className: 'badge ' + BADGE[st[1]], text: st[0] })));
     top.append(el('p', { className: 'muted', text: (d.product || KINDS[d.kind]) + ' · ' + d.host }));
+    // Keep the interactive port map and buttons server-driven.
+    artwork.attach(top, d.product, d.model, d.name);
     if (d.refound) top.append(el('div', { className: 'note ok', text: d.refound }));
     if (face === 'back') top.append(el('p', { className: 'hint', text: 'The back of the rack: each connector shows what Relay knows is on it, the label the device reports, its cable and your note. Click one to read it here.' }));
     else if (d.connected) {
@@ -359,6 +707,8 @@
     const place = el('select');
     [['', 'Automatic'], ['rack', 'In the rack'], ['shelf', 'On the shelf']].forEach(function (o) { place.append(el('option', { value: o[0], text: o[1], selected: (d.place || '') === o[0] })); });
     box.append(field('Name', name), field('Address', host), field('Port', port), field('Drawing', drawing), field('Where it is drawn', place));
+    // The building it is in (#1028): drawn only when the church has more than one, saved by core as soon as it is chosen.
+    relayUI.buildingPicker(box, { module: 'blackmagic', id: d.id, value: d.building || '', onChange: function (ref, e) { if (ref === null) showError(e && e.message); } });
     if (d.version) box.append(el('p', { className: 'hint', text: 'Protocol ' + d.version + (d.uid ? ' · followed by its network id' : '') }));
     const on = el('input', { type: 'checkbox', checked: d.enabled });
     box.append(el('label', 'chk chk-inline', on, ' Connect to this device'));
@@ -596,36 +946,14 @@
         handle.append(up, down);
         acts.append(button('Edit', function () { cur = d.id; sel = null; tab('rack'); all(); const s = $('bmDrawer').querySelector('details.bmsettings'); if (s) s.open = true; }, 'sm'));
       }
-      body.append(el('tr', {}, handle, el('td', { text: d.name }), el('td', { text: d.product || D.NAMES[v.drawing] }),
+      const model = el('td', { text: d.product || d.model || D.NAMES[v.drawing] });
+      artwork.attach(model, d.product, d.model, d.name);
+      body.append(el('tr', {}, handle, el('td', { text: d.name }), model,
         el('td', { className: 'mono', text: d.host }), el('td', { text: shelf ? 'Shelf' : 'Rack, ' + n }), acts));
     });
     $('bmNone').hidden = state.devices.length > 0;
   }
   /* One card per drawing, drawn from a made-up device of that model. */
-  function drawModels() {
-    const box = $('bmModels');
-    if (box.children.length) return;
-    const ins = []; for (let k = 1; k <= 8; k++) ins.push({ id: k, name: 'In ' + k });
-    const hubPorts = function (n) { const a = []; for (let k = 0; k < n; k++) a.push({ n: k, label: '', input: k, lock: 'U' }); return a; };
-    const samples = [
-      { drawing: 'tvs-hd8', kind: 'atem', product: 'ATEM Television Studio HD8' },
-      { drawing: 'mini-extreme', kind: 'atem', product: 'ATEM Mini Extreme' },
-      { drawing: 'mini-pro', kind: 'atem', product: 'ATEM Mini Pro' },
-      { drawing: 'atem-rack', kind: 'atem', product: 'Other ATEM switchers' },
-      { drawing: 'hyperdeck-studio', kind: 'hyperdeck', product: 'HyperDeck Studio' },
-      { drawing: 'videohub', kind: 'videohub', product: 'Videohub 20x20', size: 20 },
-      { drawing: 'videohub', kind: 'videohub', product: 'Smart Videohub 12x12', size: 12 }];
-    samples.forEach(function (s, i) {
-      const dev = { id: 'sample' + i, name: s.product, kind: s.kind, drawing: s.drawing, product: s.product, connected: true,
-        inputs: ins, mix_effects: [{ me: 0, program: 1, preview: 2 }], macros: [], downstream_keyers: 1,
-        hyperdeck: { status: 'stopped' }, videohub: { inputs: hubPorts(s.size || 0), outputs: hubPorts(s.size || 0) } };
-      const v = D.view(dev, 0), spec = D.spec(v);
-      const ports = spec.back.items.filter(function (x) { return x.t === 'port'; }).length;
-      const card = el('div', 'bmmodel', el('b', { text: s.product }), D.draw(v, 'front', {}), D.draw(v, 'back', {}),
-        el('span', { className: 'muted', text: (spec.form === 'rack' ? spec.u + 'U rack' : 'Desktop') + ' · ' + ports + ' connectors' }));
-      box.append(card);
-    });
-  }
   async function move(i, by) {
     const ids = state.devices.map(function (d) { return d.id; });
     const t = ids[i]; ids[i] = ids[i + by]; ids[i + by] = t;
@@ -656,6 +984,7 @@
         if (!f.address) { act.disabled = true; act.title = 'It did not say its address: add it by address below.'; }
       }
       const name = el('td', {}, el('div', { text: f.name }), f.model && f.model !== f.name ? el('div', { className: 'muted', text: f.model }) : null);
+      artwork.attach(name, f.model, f.name);
       body.append(el('tr', {}, name, el('td', { text: f.kind }), el('td', { className: 'mono', text: f.address || f.host || '—' }),
         el('td', { className: 'mono', text: f.firmware || '—' }), el('td', {}, act)));
     });
@@ -730,7 +1059,6 @@
     drawWiring(vs);
     drawPorts(vs);
     drawOrder(vs);
-    drawModels();
   }
   function draw(next) {
     state = next;

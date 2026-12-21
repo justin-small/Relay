@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 510 130" font-family="sans-serif" font-weight="600">
+<title>USW-Flex-2-5G-8</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><g id="jack"><rect width="30" height="24" rx="2" fill="#858b91" stroke="#fafafa"/><path d="M2 3H28V18H21V22H9V18H2Z" fill="#22272b"/><path d="M5 5h20" stroke="#d9b376" stroke-dasharray="1.5 1.2" stroke-width="4"/></g><g id="sfp"><rect width="30" height="24" rx="2" fill="#52555a" stroke="#eee"/><rect x="3" y="4" width="24" height="17" fill="#181b20"/><path d="M5 18H25" stroke="#9f8760" stroke-width="2"/></g></defs>
+<rect x="2" y="3" width="506" height="124" rx="14" fill="url(#alu)" stroke="#666b70" stroke-width="1"/>
+<text x="68" y="70" font-size="23" text-anchor="middle" fill="#838b93">U</text>
+<text x="64" y="115" font-size="11.828" text-anchor="middle" fill="#454e57">USW-Flex-2-5G-8</text>
+<use href="#jack" x="121" y="53"/>
+<text x="136" y="48" font-size="9" text-anchor="middle" fill="#363d45">1</text>
+<use href="#jack" x="156.5" y="53"/>
+<text x="171.5" y="48" font-size="9" text-anchor="middle" fill="#363d45">2</text>
+<use href="#jack" x="192" y="53"/>
+<text x="207" y="48" font-size="9" text-anchor="middle" fill="#363d45">3</text>
+<use href="#jack" x="227.5" y="53"/>
+<text x="242.5" y="48" font-size="9" text-anchor="middle" fill="#363d45">4</text>
+<use href="#jack" x="263" y="53"/>
+<text x="278" y="48" font-size="9" text-anchor="middle" fill="#363d45">5</text>
+<use href="#jack" x="298.5" y="53"/>
+<text x="313.5" y="48" font-size="9" text-anchor="middle" fill="#363d45">6</text>
+<use href="#jack" x="334" y="53"/>
+<text x="349" y="48" font-size="9" text-anchor="middle" fill="#363d45">7</text>
+<use href="#jack" x="369.5" y="53"/>
+<text x="384.5" y="48" font-size="9" text-anchor="middle" fill="#363d45">8</text>
+<use href="#jack" x="405" y="53"/>
+<text x="420" y="48" font-size="9" text-anchor="middle" fill="#363d45">9</text>
+<use href="#sfp" x="452.5" y="53"/>
+<text x="467.5" y="48" font-size="9" text-anchor="middle" fill="#363d45">10</text>
+</svg>

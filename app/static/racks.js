@@ -115,26 +115,65 @@
     node.addEventListener('click', () => { if (armed) place(armed, unit); });
   }
 
+  // Manual gear has no reported model. Keep personal artwork separate from
+  // shared inventory, the rack's unit count and the real port definitions.
+  const chosenArt = new Map();
+  const artKey = id => 'relay.rack.art.' + window.RELAY_ME?.user?.id + '.' + id;
+  function illustration(g) {
+    if (!chosenArt.has(g.id)) {
+      let name;
+      try { name = localStorage.getItem(artKey(g.id)); } catch { /* storage disabled */ }
+      chosenArt.set(g.id, name && ui.deviceModels().includes(name) ? name : '');
+    }
+    return ui.deviceFace(chosenArt.get(g.id), g.model, g.name);
+  }
+
+  function artField(g) {
+    const models = ui.deviceModels();
+    if (!models.length) return null;
+    const select = el('select', {}, el('option', { value: '' }, 'Automatic'));
+    for (const model of models) select.appendChild(el('option', { value: model }, model));
+    select.value = chosenArt.get(g.id) || '';
+    select.onchange = () => {
+      const value = select.value;
+      if (value && !models.includes(value)) return;
+      chosenArt.set(g.id, value);
+      try {
+        if (value) localStorage.setItem(artKey(g.id), value);
+        else localStorage.removeItem(artKey(g.id));
+      } catch { /* keep the choice for this session */ }
+      frame();
+      library();
+      preview.replaceChildren();
+      const img = illustration(g);
+      if (img) preview.append(img);
+    };
+    const preview = el('div', 'rk-preview', illustration(g));
+    return el('div', 'rk-art', preview, ui.field('Illustration on this browser', select, 'rkModel'));
+  }
+
   function library() {
     const q = $('rkFind').value.trim().toLowerCase();
-    const item = (label, small, what) => {
+    const item = (label, small, what, gear) => {
       const on = armed && JSON.stringify(armed) === JSON.stringify(what);
-      const b = el('button', { type: 'button', class: 'rk-item', 'aria-pressed': String(!!on) }, el('span', {}, label), el('small', {}, small));
+      const b = el('button', { type: 'button', className: 'rk-item', ariaPressed: String(!!on) }, el('span', {}, label), el('small', {}, small));
+      const img = gear && illustration(gear);
+      if (img) b.prepend(img);
       b.addEventListener('click', () => { armed = on ? null : what; library(); });
       return dragged(b, what);
     };
     const lib = data.library.filter((l) => l.kind.toLowerCase().includes(q)).map((l) => item(l.kind, l.units + 'U', { kind: l.kind }));
-    const loose = data.gear.filter((g) => !(g.rack && g.unit) && g.name.toLowerCase().includes(q)).slice(0, 100)
-      .map((g) => item(g.name, g.kind || 'gear', { gear: g.id }));
+    const loose = data.gear.filter((g) => !(g.rack && g.unit) && [g.name, g.model].join(' ').toLowerCase().includes(q)).slice(0, 100)
+      .map((g) => item(g.name, g.kind || 'gear', { gear: g.id }, g));
     $('rkLib').replaceChildren(...lib);
-    $('rkLoose').replaceChildren(...(loose.length ? loose : [el('p', { class: 'note' }, 'Everything is in a rack.')]));
+    $('rkLoose').replaceChildren(...(loose.length ? loose : [el('p', { className: 'note' }, 'Everything is in a rack.')]));
   }
 
   function portBox(g, p) {
     const c = cableOf(p.id);
     const mine = c && g.id === picked;
     const cls = 'rk-port' + (c ? ' used' : '') + (mine ? ' link' : '') + (from === p.id ? ' from' : '') + (p.up ? ' up' : '');
-    const b = el('button', { type: 'button', class: cls, title: g.name + ' ' + p.shown, 'aria-label': g.name + ' port ' + p.shown + (c ? ', cabled' : ', free') });
+    const b = el('button', { type: 'button', className: cls, title: g.name + ' ' + p.shown, ariaLabel: g.name + ' port ' + p.shown + (c ? ', cabled' : ', free') });
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       if (cabling) cable(p.id);
@@ -147,17 +186,17 @@
     const r = current();
     const box = $('rkFrame');
     if (!r) {
-      box.replaceChildren(el('p', { class: 'note' }, manage ? 'No racks yet. Make one with New rack.' : 'No racks yet.'));
+      box.replaceChildren(el('p', { className: 'note' }, manage ? 'No racks yet. Make one with New rack.' : 'No racks yet.'));
       $('rkStat').textContent = '';
       return;
     }
-    const grid = el('div', { class: 'rk-rack' });
+    const grid = el('div', { className: 'rk-rack' });
     grid.style.gridTemplateRows = 'repeat(' + r.height + ', var(--rk-u))';
     for (let u = r.height; u >= 1; u -= 1) {
       const row = String(r.height - u + 1);
-      const no = el('div', { class: 'rk-no' }, String(u));
+      const no = el('div', { className: 'rk-no' }, String(u));
       no.style.gridRow = row;
-      const slot = el('div', { class: 'rk-slot', 'aria-label': 'Unit ' + u });
+      const slot = el('div', { className: 'rk-slot', ariaLabel: 'Unit ' + u });
       slot.style.gridRow = row;
       if (manage) dropInto(slot, u);
       grid.append(no, slot);
@@ -165,12 +204,14 @@
     for (const g of inRack()) {
       const power = (p) => p.kind === 'iec' || p.kind === 'dc';
       const ports = g.ports.filter((p) => (face === 'back' ? power(p) : !power(p)));
-      const dev = el('div', { class: 'rk-dev' + (g.id === picked ? ' on' : ''), tabindex: '0', role: 'group', 'aria-label': g.name },
-        el('span', { class: 'rk-name' }, g.name), el('span', { class: 'rk-ports' }, ...ports.map((p) => portBox(g, p))));
+      const dev = el('div', { className: 'rk-dev' + (g.id === picked ? ' on' : ''), tabIndex: 0, role: 'group', ariaLabel: g.name },
+        el('span', { className: 'rk-name' }, g.name), el('span', { className: 'rk-ports' }, ...ports.map((p) => portBox(g, p))));
+      const img = face === 'front' && illustration(g);
+      if (img) dev.insertBefore(img, dev.lastChild);
       dev.style.gridRow = (r.height - (g.unit + g.units - 1) + 1) + ' / span ' + g.units;
       const open = () => { picked = g.id; draw(); };
       dev.addEventListener('click', open);
-      dev.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+      dev.addEventListener('keydown', (e) => { if (e.target === dev && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } });
       grid.append(dragged(dev, { gear: g.id }));
     }
     grid.dataset.zoom = String(zoom);
@@ -183,11 +224,11 @@
     const g = byId(data.gear, picked);
     const side = $('rkSide');
     if (!g || !g.rack || !current()) {
-      side.replaceChildren(el('h3', {}, 'Device settings'), el('p', { class: 'note' }, 'Pick a device in the rack.'));
+      side.replaceChildren(el('h3', {}, 'Device settings'), el('p', { className: 'note' }, 'Pick a device in the rack.'));
       return;
     }
     const r = byId(data.racks, g.rack);
-    const dl = el('dl', { class: 'kv' });
+    const dl = el('dl', { className: 'kv' });
     ui.kv(dl, 'ID', 'gear:relay:' + g.id);
     ui.kv(dl, 'Type', g.kind);
     ui.kv(dl, 'Model', g.model);
@@ -205,10 +246,10 @@
       if (!c) return null;
       const [og, op] = portOwner(c.a === p.id ? c.b : c.a);
       const where = og && og.rack ? byId(data.racks, og.rack) : null;
-      return el('div', { class: 'rk-cable' },
+      return el('div', { className: 'rk-cable' },
         el('b', {}, p.shown), el('span', {}, c.label + ' to ' + (og ? og.name + ' ' + op.shown : 'a port')),
-        el('small', { class: 'muted' }, where ? where.place + ' / ' + where.name : ''),
-        c.reported ? el('small', { class: 'muted' }, 'reported by ' + c.by) : (manage ? ui.button('Remove', () => uncable(c)) : null));
+        el('small', { className: 'muted' }, where ? where.place + ' / ' + where.name : ''),
+        c.reported ? el('small', { className: 'muted' }, 'reported by ' + c.by) : (manage ? ui.button('Remove', () => uncable(c)) : null));
     }).filter(Boolean);
     const acts = [];
     if (manage) {
@@ -224,12 +265,13 @@
             picked = 0;
             await send('DELETE', '/api/admin/network/gear/' + g.id);
           }
-        }, { class: 'danger' }));
+        }, 'danger'));
       }
     }
-    side.replaceChildren(el('h3', {}, g.name), dl, ui.field('Size', size, 'rkSize'), el('div', { class: 'ctl' }, ...acts),
+    const art = artField(g);
+    side.replaceChildren(el('h3', {}, g.name), ...(art ? [art] : []), dl, ui.field('Size', size, 'rkSize'), el('div', { className: 'ctl' }, ...acts),
       el('h4', {}, 'Ports (' + g.ports.length + ')'),
-      ...(cables.length ? cables : [el('p', { class: 'note' }, 'No cables. Turn on Cabling mode, then click two ports.')]));
+      ...(cables.length ? cables : [el('p', { className: 'note' }, 'No cables. Turn on Cabling mode, then click two ports.')]));
   }
 
   function draw() {
@@ -256,13 +298,14 @@
 
   function form(existing) {
     const box = $('rkForm');
-    const name = el('input', { id: 'rkName', maxlength: '40', value: existing ? existing.name : '' });
-    const where = el('input', { id: 'rkPlace', maxlength: '40', list: 'rkPlaces', value: existing ? existing.place : '' });
+    const name = el('input', { id: 'rkName', maxLength: 40, value: existing ? existing.name : '' });
+    const where = el('input', { id: 'rkPlace', maxLength: 40, value: existing ? existing.place : '' });
+    where.setAttribute('list', 'rkPlaces');
     const height = el('select', { id: 'rkHeight' }, ...data.heights.map((h) => el('option', { value: String(h), selected: h === (existing ? existing.height : 42) }, h + ' units')));
     box.replaceChildren(
       el('datalist', { id: 'rkPlaces' }, ...data.places.map((p) => el('option', { value: p }))),
       ui.field('Name', name, 'rkName'), ui.field('Location', where, 'rkPlace'), ui.field('Height', height, 'rkHeight'),
-      el('div', { class: 'ctl' },
+      el('div', { className: 'ctl' },
         ui.button(existing ? 'Save rack' : 'Create rack', async () => {
           const body = { id: existing ? existing.id : null, name: name.value, place: where.value, height: Number(height.value) };
           if (await send('POST', BASE, body)) {
@@ -271,7 +314,7 @@
             box.hidden = true;
             draw();
           }
-        }, { class: 'primary' }),
+        }, 'primary'),
         ui.button('Cancel', () => { box.hidden = true; })));
     box.hidden = false;
     name.focus();

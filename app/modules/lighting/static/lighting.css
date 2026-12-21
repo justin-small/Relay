@@ -56,7 +56,7 @@
 .ltopt { display:block; text-align:left; height:auto; min-height:0; padding:var(--sp-3); white-space:normal; }
 .ltopt b { display:block; font-weight:600; }
 .ltopt span { display:block; margin-top:2px; font-size:var(--fs-sm); color:var(--muted); font-weight:400; }
-.ltticks { display:grid; grid-template-columns:repeat(auto-fill,minmax(11rem,1fr)); gap:2px var(--sp-3); max-height:14rem; overflow:auto;
+.ltticks { display:grid; grid-template-columns:repeat(auto-fill,minmax(11rem,1fr)); gap:2px var(--sp-3);
            border:1px solid var(--border); border-radius:var(--r-ctl); padding:var(--sp-2) var(--sp-3); }
 .ltticks .check { margin:0; }
 

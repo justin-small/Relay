@@ -268,3 +268,49 @@ describe("picker and pickedName", () => {
     assert.equal(ui.pickedName(sel), "Lights");
   });
 });
+
+describe("model illustrations", () => {
+  it("matches a controller alias or a reported product without constructing paths from device data", () => {
+    const { ui } = load();
+    const out = new Node_("div");
+    const catalog = ui.deviceArt("example", "Switch-8-PoE\nConsole 1 M/E", { sw8p: "Switch-8-PoE" });
+    catalog.attach(out, "SW8P");
+    catalog.attach(out, "unknown", "Console 1 ME");
+    catalog.attach(out, "../../missing.svg");
+    assert.deepEqual(out.childNodes.map((img) => img.src), [
+      "/static/modules/example/Switch-8-PoE.svg", "/static/modules/example/Console-1-ME.svg",
+    ]);
+  });
+
+  it("shares enabled catalogs and prefers reported models over device names", () => {
+    const { ui } = load();
+    assert.equal(ui.deviceFace("Deck"), null);
+    ui.deviceArt("network", "Switch-8", { sw8: "Switch-8" });
+    ui.deviceArt("video", "Deck", {}, name => name.replace(/^Vendor /, ""));
+    assert.deepEqual(Array.from(ui.deviceModels()), ["Deck", "Switch-8"]);
+    assert.equal(ui.deviceFace("Vendor Deck", "sw8").src, "/static/modules/video/Deck.svg");
+    assert.equal(ui.deviceFace("missing", "sw8").alt, "Switch-8");
+    assert.equal(ui.deviceFace("../unknown.svg"), null);
+  });
+
+  for (const id of ["unifi", "blackmagic"]) {
+    it(id + " has an SVG for every listed model, with unambiguous lookup keys", () => {
+      const dir = new URL("../../app/modules/" + id + "/static/", import.meta.url);
+      const source = readFileSync(new URL(id + ".js", dir), "utf8");
+      const catalog = source.match(/relayUI\.deviceArt\('[^']+', `([^`]+)`/)[1];
+      const { ui } = load();
+      const art = ui.deviceArt(id, catalog, {});
+      for (const model of catalog.trim().split(/\s*\n\s*/)) {
+        const out = new Node_("div");
+        art.attach(out, model);
+        const img = out.childNodes[0];
+        assert.equal(img.alt, model);
+        const path = img.src.split("/").at(-1);
+        assert.match(path, /^[\w.-]+\.svg$/);
+        const svg = readFileSync(new URL(path, dir), "utf8");
+        assert.match(svg, /<svg [^>]*viewBox=/);
+        assert.doesNotMatch(svg, /<script|<foreignObject|href="(?!#)/i);
+      }
+    });
+  }
+});

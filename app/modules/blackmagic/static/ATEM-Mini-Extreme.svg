@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 776 242" font-family="sans-serif" font-weight="600">
+<title>ATEM Mini Extreme</title>
+<defs><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><linearGradient id="keycap" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f6f7f7"/><stop offset="0.5" stop-color="#c2c8ce"/><stop offset="1" stop-color="#979fa7"/></linearGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="2" y="3" width="772" height="236" rx="14" fill="url(#black)" stroke="#666b70" stroke-width="1"/>
+<text x="388" y="26" font-size="14" text-anchor="middle" fill="#eff2f5">ATEM Mini Extreme</text>
+<circle cx="19" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="19" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="16" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="757" cy="19" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="754" y="18" width="6" height="2" rx="2" fill="#525861"/>
+<circle cx="757" cy="223" r="5" fill="#131519" stroke="#858990" stroke-width="1"/>
+<rect x="754" y="222" width="6" height="2" rx="2" fill="#525861"/>
+<rect x="18" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="40" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="18" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="40" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="18" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="18" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="39" y="167" font-size="21" text-anchor="middle" fill="#33373b">1</text>
+<rect x="72" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="94" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="72" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="94" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="72" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="72" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="93" y="167" font-size="21" text-anchor="middle" fill="#33373b">2</text>
+<rect x="126" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="148" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="126" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="148" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="126" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="126" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="147" y="167" font-size="21" text-anchor="middle" fill="#33373b">3</text>
+<rect x="180" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="202" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="180" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="202" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="180" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="180" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="201" y="167" font-size="21" text-anchor="middle" fill="#33373b">4</text>
+<rect x="234" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="256" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="234" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="256" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="234" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="234" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="255" y="167" font-size="21" text-anchor="middle" fill="#33373b">5</text>
+<rect x="288" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="310" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="288" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="310" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="288" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="288" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="309" y="167" font-size="21" text-anchor="middle" fill="#33373b">6</text>
+<rect x="342" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="364" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="342" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="364" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="342" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="342" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="363" y="167" font-size="21" text-anchor="middle" fill="#33373b">7</text>
+<rect x="396" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="418" y="45" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="396" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="418" y="67" width="18" height="18" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="396" y="97" width="40" height="11" rx="3" fill="#111316"/>
+<rect x="396" y="126" width="43" height="65" rx="6" fill="url(#keycap)" stroke="#111" stroke-width="2"/>
+<text x="417" y="167" font-size="21" text-anchor="middle" fill="#33373b">8</text>
+<rect x="476" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="504" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="532" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="560" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="588" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="616" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="644" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="672" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="700" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="728" y="48" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="476" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="504" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="532" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="560" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="588" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="616" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="644" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="672" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="700" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="728" y="76" width="22" height="22" rx="4" fill="url(#black)" stroke="#101216" stroke-width="2"/>
+<rect x="486" y="117" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="524" y="117" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="562" y="117" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="600" y="117" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="638" y="117" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="486" y="155" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="524" y="155" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="562" y="155" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="600" y="155" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="638" y="155" width="30" height="30" rx="4" fill="url(#keycap)" stroke="#101216" stroke-width="2"/>
+<rect x="680" y="114" width="73" height="35" rx="5" fill="url(#keycap)"/>
+<text x="716" y="136" font-size="13" text-anchor="middle" fill="#20242a">CUT</text>
+<rect x="680" y="154" width="73" height="35" rx="5" fill="url(#keycap)"/>
+<text x="716" y="176" font-size="13" text-anchor="middle" fill="#20242a">AUTO</text>
+<rect x="486" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="516" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="546" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="576" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="606" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="636" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="666" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="696" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+<rect x="726" y="199" width="21" height="21" rx="4" fill="url(#knob)" stroke="#101216" stroke-width="2"/>
+</svg>

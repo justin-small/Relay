@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>E7</title>
+<defs><linearGradient id="alu" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f9fafc"/><stop offset="0.25" stop-color="#d1d5d9"/><stop offset="0.5" stop-color="#dce0e4"/><stop offset="0.75" stop-color="#b9bfc7"/><stop offset="1" stop-color="#9da4ad"/></linearGradient><radialGradient id="white" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#ffffff"/><stop offset="0.333" stop-color="#f2f4f5"/><stop offset="0.667" stop-color="#dfe3e8"/><stop offset="1" stop-color="#babfc8"/></radialGradient></defs>
+<circle cx="160" cy="142" r="134" fill="url(#alu)" stroke="#92999f" stroke-width="1"/>
+<circle cx="160" cy="140" r="131" fill="url(#white)"/>
+<circle cx="160" cy="140" r="115" fill="url(#white)" stroke="#c3c8cc" stroke-width="1"/>
+<rect x="121" y="90" width="78" height="100" rx="24" fill="url(#white)" stroke="#a1acb5" stroke-width="1"/>
+<rect x="145" y="102" width="30" height="5" rx="2" fill="#74b9df"/>
+<text x="160" y="153" font-size="24" text-anchor="middle" fill="#959fa6">U</text>
+</svg>

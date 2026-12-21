@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" font-family="sans-serif" font-weight="600">
+<title>UVC-G4-INS</title>
+<defs><radialGradient id="white" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#ffffff"/><stop offset="0.333" stop-color="#f2f4f5"/><stop offset="0.667" stop-color="#dfe3e8"/><stop offset="1" stop-color="#babfc8"/></radialGradient><linearGradient id="black" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#54575c"/><stop offset="0.333" stop-color="#34383d"/><stop offset="0.667" stop-color="#25272c"/><stop offset="1" stop-color="#1b1d20"/></linearGradient><radialGradient id="lens" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#597a95"/><stop offset="0.25" stop-color="#1f2742"/><stop offset="0.5" stop-color="#0a141f"/><stop offset="0.75" stop-color="#101317"/><stop offset="1" stop-color="#22272d"/></radialGradient><radialGradient id="knob" cx=".4" cy=".27" r=".76"><stop offset="0" stop-color="#5f6269"/><stop offset="0.333" stop-color="#393b41"/><stop offset="0.667" stop-color="#27292d"/><stop offset="1" stop-color="#0f1012"/></radialGradient></defs>
+<rect x="75" y="12" width="170" height="255" rx="59" fill="url(#white)" stroke="#92999f" stroke-width="1"/>
+<rect x="87" y="22" width="146" height="160" rx="55" fill="url(#black)"/>
+<circle cx="160" cy="103" r="61" fill="url(#knob)" stroke="#17191b" stroke-width="3"/>
+<circle cx="208.8" cy="103" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="202.262" cy="127.4" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="184.4" cy="145.262" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="160" cy="151.8" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="135.6" cy="145.262" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="117.738" cy="127.4" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="111.2" cy="103" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="117.738" cy="78.6" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="135.6" cy="60.738" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="160" cy="54.2" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="184.4" cy="60.738" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="202.262" cy="78.6" r="3.172" fill="#161920" stroke="#494b50" stroke-width="1"/>
+<circle cx="160" cy="103" r="34.16" fill="#101214" stroke="#363b3f" stroke-width="4"/>
+<circle cx="160" cy="103" r="25.62" fill="url(#lens)" stroke="#202329" stroke-width="3"/>
+<circle cx="151.46" cy="93.24" r="3.66" fill="#839dab"/>
+</svg>

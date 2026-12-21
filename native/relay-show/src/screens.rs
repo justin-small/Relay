@@ -35,7 +35,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub fn sentence(key: &str) -> &'static str {
     match key {
         "name" => "Give it a name.",
-        "name_taken" => "Another place already has that name.",
+        "name_taken" => "Another place in that building already has that name.",
+        "building_name_taken" => "Another building already has that name.",
+        "no_building" => "That building does not exist.",
+        "last_building" => "The church needs at least one building.",
+        "needs_target" => "Choose which building its places and equipment go to.",
+        "place_name_taken" => "A place in the other building already has the same name as one of these.",
         "no_screen" => "That screen does not exist.",
         "no_place" => "That place does not exist.",
         "too_many" => "That is as many as Relay keeps.",
@@ -83,6 +88,13 @@ pub struct Screens {
     pool: SqlitePool,
 }
 
+/// A place row from a query that selects `id, name, building_id, uid (the building's), n (screens)`.
+fn place_row(r: &SqliteRow) -> Value {
+    let uid: Option<String> = r.get("uid");
+    json!({"id": r.get::<i64, _>("id"), "ref": place_ref(r.get("id")), "name": r.get::<String, _>("name"), "screens": r.get::<i64, _>("n"),
+        "building_id": r.get::<Option<i64>, _>("building_id"), "building_ref": uid.map_or_default(|u| crate::org::building_ref(&u))})
+}
+
 fn screen_row(r: &SqliteRow) -> Value {
     let place: Option<i64> = r.get("place_id");
     json!({"id": r.get::<i64, _>("id"), "name": r.get::<String, _>("name"), "place_id": place, "kind": r.get::<String, _>("kind"),
@@ -110,32 +122,48 @@ impl Screens {
     }
 
     // -- places ---------------------------------------------------------------------------------------------
-    /// Every place with the number of screens in it: `{"id", "ref", "name", "screens"}`.
+    /// Every place with the number of screens in it and the building it is in: `{"id", "ref", "name", "screens", "building_id", "building_ref"}`.
     pub async fn places(&self) -> Result<Vec<Value>> {
-        let rows = sqlx::query("select p.id, p.name, (select count(*) from screens s where s.place_id = p.id) n from places p order by p.name collate nocase").fetch_all(&self.pool).await?;
-        Ok(rows.iter().map(|r| json!({"id": r.get::<i64, _>("id"), "ref": place_ref(r.get("id")), "name": r.get::<String, _>("name"), "screens": r.get::<i64, _>("n")})).collect())
+        let rows = sqlx::query("select p.id, p.name, p.building_id, b.uid, (select count(*) from screens s where s.place_id = p.id) n from places p left join buildings b on b.id = p.building_id order by p.name collate nocase, p.id").fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(place_row).collect())
     }
 
+    /// A place by name: the oldest building's first (a name is unique only inside its building).
     pub async fn place_by_name(&self, name: &str) -> Result<Option<Value>> {
-        let row = sqlx::query("select id, name from places where name = ? collate nocase").bind(name_of(name, NAME_MAX)).fetch_optional(&self.pool).await?;
-        Ok(row.map(|r| json!({"id": r.get::<i64, _>("id"), "ref": place_ref(r.get("id")), "name": r.get::<String, _>("name")})))
+        let row = sqlx::query("select p.id, p.name, p.building_id, b.uid, 0 n from places p left join buildings b on b.id = p.building_id where p.name = ? collate nocase order by p.building_id limit 1").bind(name_of(name, NAME_MAX)).fetch_optional(&self.pool).await?;
+        Ok(row.as_ref().map(place_row))
     }
 
-    /// A new place. A name that is already one returns that place.
+    /// A place by name inside one building.
+    pub async fn place_by_name_in(&self, name: &str, building: i64) -> Result<Option<Value>> {
+        let row = sqlx::query("select p.id, p.name, p.building_id, b.uid, 0 n from places p left join buildings b on b.id = p.building_id where p.name = ? collate nocase and p.building_id = ?").bind(name_of(name, NAME_MAX)).bind(building).fetch_optional(&self.pool).await?;
+        Ok(row.as_ref().map(place_row))
+    }
+
+    /// A new place in the church's first building. A name that is already a place there returns that place.
     pub async fn place_add(&self, name: &str) -> Result<Value> {
+        let first: Option<i64> = sqlx::query_scalar("select id from buildings order by id limit 1").fetch_optional(&self.pool).await?;
+        self.place_add_in(name, first.ok_or(Error::Unavailable("relay.db has no building".into()))?).await
+    }
+
+    /// A new place in `building`. A name that is already a place there returns that place; another building may have its own.
+    pub async fn place_add_in(&self, name: &str, building: i64) -> Result<Value> {
         let text = name_of(name, NAME_MAX);
         if text.is_empty() {
             return Err(Error::Refused("name"));
         }
-        if let Some(found) = self.place_by_name(&text).await? {
+        if sqlx::query("select 1 from buildings where id = ?").bind(building).fetch_optional(&self.pool).await?.is_none() {
+            return Err(Error::Refused("no_building"));
+        }
+        if let Some(found) = self.place_by_name_in(&text, building).await? {
             return Ok(found);
         }
         let n: i64 = sqlx::query("select count(*) n from places").fetch_one(&self.pool).await?.get("n");
         if n >= MAX_PLACES {
             return Err(Error::Refused("too_many"));
         }
-        sqlx::query("insert into places (name, created_at) values (?, ?)").bind(&text).bind(now()).execute(&self.pool).await?;
-        self.place_by_name(&text).await?.ok_or(Error::Unavailable("the new place was not found".into()))
+        sqlx::query("insert into places (name, building_id, created_at) values (?, ?, ?)").bind(&text).bind(building).bind(now()).execute(&self.pool).await?;
+        self.place_by_name_in(&text, building).await?.ok_or(Error::Unavailable("the new place was not found".into()))
     }
 
     pub async fn place_rename(&self, pid: i64, name: &str) -> Result<()> {
@@ -143,7 +171,10 @@ impl Screens {
         if text.is_empty() {
             return Err(Error::Refused("name"));
         }
-        let other = sqlx::query("select id from places where name = ? collate nocase").bind(&text).fetch_optional(&self.pool).await?;
+        let Some(own) = sqlx::query("select building_id from places where id = ?").bind(pid).fetch_optional(&self.pool).await? else {
+            return Err(Error::Refused("no_place"));
+        };
+        let other = sqlx::query("select id from places where name = ? collate nocase and building_id is ?").bind(&text).bind(own.get::<Option<i64>, _>("building_id")).fetch_optional(&self.pool).await?;
         if other.is_some_and(|o| o.get::<i64, _>("id") != pid) {
             return Err(Error::Refused("name_taken"));
         }
@@ -151,6 +182,28 @@ impl Screens {
             return Err(Error::Refused("no_place"));
         }
         Ok(())
+    }
+
+    /// Move a place to another building; its screens, and the gear and racks that take their building from it, go with it.
+    pub async fn place_set_building(&self, pid: i64, building: i64) -> Result<()> {
+        let Some(place) = sqlx::query("select name from places where id = ?").bind(pid).fetch_optional(&self.pool).await? else {
+            return Err(Error::Refused("no_place"));
+        };
+        if sqlx::query("select 1 from buildings where id = ?").bind(building).fetch_optional(&self.pool).await?.is_none() {
+            return Err(Error::Refused("no_building"));
+        }
+        let clash = sqlx::query("select id from places where name = ? collate nocase and building_id = ?").bind(place.get::<String, _>("name")).bind(building).fetch_optional(&self.pool).await?;
+        if clash.is_some_and(|c| c.get::<i64, _>("id") != pid) {
+            return Err(Error::Refused("name_taken"));
+        }
+        sqlx::query("update places set building_id = ? where id = ?").bind(building).bind(pid).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// The building a place is in, as `{"id", "uid", "ref", "name"}`; `None` for no such place.
+    pub async fn building_of(&self, pid: i64) -> Result<Option<Value>> {
+        let row = sqlx::query("select b.id, b.uid, b.name from places p join buildings b on b.id = p.building_id where p.id = ?").bind(pid).fetch_optional(&self.pool).await?;
+        Ok(row.map(|r| json!({"id": r.get::<i64, _>("id"), "uid": r.get::<String, _>("uid"), "ref": crate::org::building_ref(&r.get::<String, _>("uid")), "name": r.get::<String, _>("name")})))
     }
 
     /// Remove a place; its screens stay, with no place.
