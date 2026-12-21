@@ -32,13 +32,44 @@
   function draw(m) {
     const li = bubble('chat-msg' + (m.user_id === me ? ' mine' : ''), m.author + (m.role ? ' · ' + m.role : '') + ' · ' + clock(m.ts), m.body);
     li.dataset.id = m.id;
+    if (m.reports) {
+      const flag = document.createElement('div'); flag.className = 'chat-who'; flag.textContent = 'Reported by ' + m.reports;
+      li.appendChild(flag);
+      act(li, 'Keep', 'Keep the reported message from ' + m.author, function () { writing('DELETE', '/crew/api/chat/report/' + m.id); });
+    }
     if (m.user_id === me || moderator) {
-      const del = document.createElement('button'); del.type = 'button'; del.className = 'link sm chat-del'; del.textContent = 'Delete';
-      del.setAttribute('aria-label', 'Delete message from ' + m.author);
-      del.addEventListener('click', function () { writing('DELETE', '/crew/api/chat/message/' + m.id); });
-      li.appendChild(del);
+      act(li, 'Delete', 'Delete message from ' + m.author, function () { writing('DELETE', '/crew/api/chat/message/' + m.id); });
+    }
+    if (m.user_id !== me) {
+      act(li, 'Report', 'Report message from ' + m.author, async function () {
+        if (!(await relayUI.confirm('Report this message from ' + m.author + ' to your church\'s moderators?'))) return;
+        if (await writing('POST', '/crew/api/chat/report/' + m.id)) note.textContent = 'Reported.';
+      });
+      if (m.user_id) {
+        act(li, 'Block', 'Block ' + m.author, async function () {
+          if (!(await relayUI.confirm('Block ' + m.author + '? You will not see what they write in chat.'))) return;
+          if (await writing('POST', '/crew/api/chat/block/' + m.id)) { await loadBlocks(); load(); }
+        });
+      }
     }
     return li;
+  }
+  function act(li, label, say, run) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'link sm chat-del'; b.textContent = label;
+    b.setAttribute('aria-label', say);
+    b.addEventListener('click', run);
+    li.appendChild(b);
+  }
+  async function loadBlocks() {
+    const d = await reading('GET', '/crew/api/chat/blocks');
+    if (!d) return;
+    const box = $('chatBlocked');
+    box.textContent = d.blocked.length ? 'Blocked: ' : '';
+    d.blocked.forEach(function (p) {
+      act(box, 'Unblock ' + p.name, 'Unblock ' + p.name, async function () {
+        if (await writing('DELETE', '/crew/api/chat/block/' + p.user_id)) { await loadBlocks(); load(); }
+      });
+    });
   }
   function add(m) {
     if (m.channel !== current || list.querySelector('[data-id="' + m.id + '"]')) return;
@@ -164,6 +195,7 @@
       let ev; try { ev = JSON.parse(e.data); } catch (x) { return; }
       if (ev.type === 'ready') { retry = 0; view(); }
       else if (ev.type === 'message') add(ev.message);
+      else if (ev.type === 'report') load();
       else if (ev.type === 'delete') { const li = list.querySelector('[data-id="' + ev.id + '"]'); if (li && ev.channel === current) li.remove(); }
     };
     source.onerror = function () {      // the stream ended: reconnect with a growing pause, and reload on 'ready'
@@ -175,7 +207,7 @@
   function active() { return relayUI.shown(root); }
   async function wake() {
     if (!active()) { close(); hush(); return; }
-    if (await loadChannels()) open();
+    if (await loadChannels()) { loadBlocks(); open(); }
   }
 
   sel.addEventListener('change', function () { hush(); current = sel.value; list.textContent = ''; showChannels(); view(); });

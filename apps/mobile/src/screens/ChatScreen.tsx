@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  Alert,
   FlatList,
   KeyboardAvoidingView,
   Pressable,
@@ -11,12 +10,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Muted, PageHeader, Screen, useWide } from "../components";
 import { follow } from "../data/link";
+import type { Message } from "../data/types";
 import { clock } from "../format";
 import { useLive } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { Chips } from "./Chips";
 import { Field } from "./Field";
+import { MessageSheet } from "./MessageSheet";
 import { styles } from "./styles";
 import { TalkbackLane } from "./TalkbackLane";
 
@@ -30,13 +31,12 @@ export function ChatScreen() {
   const all = useCrewStore((s) => s.messages);
   const seen = useCrewStore((s) => s.seen);
   const queued = useCrewStore((s) => s.queued);
-  const moderates = useCrewStore((s) => s.moderates);
   const problem = useCrewStore((s) => s.problem);
   const setChannel = useCrewStore((s) => s.setChannel);
   const markSeen = useCrewStore((s) => s.markSeen);
   const refresh = useCrewStore((s) => s.refreshChat);
   const send = useCrewStore((s) => s.send);
-  const remove = useCrewStore((s) => s.remove);
+  const [picked, setPicked] = useState<Message | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const messages = all[channel];
@@ -59,13 +59,6 @@ export function ChatScreen() {
     // The words stay in the box until Relay has them, or they are kept to send later.
     if (await send(draft)) setDraft("");
     setSending(false);
-  }
-
-  function askRemove(id: number) {
-    Alert.alert("Delete this message?", "It is removed for everyone.", [
-      { text: "Keep", style: "cancel" },
-      { text: "Delete", style: "destructive", onPress: () => void remove(id) },
-    ]);
   }
 
   const title = channels.find((c) => c.id === channel)?.title;
@@ -108,11 +101,9 @@ export function ChatScreen() {
                 const mine = item.user_id === me?.id;
                 return (
                   <Pressable
-                    onLongPress={
-                      mine || moderates ? () => askRemove(item.id) : undefined
-                    }
+                    onLongPress={() => setPicked(item)}
                     accessibilityHint={
-                      mine || moderates ? "Hold to delete" : undefined
+                      mine ? "Hold to delete" : "Hold to report or block"
                     }
                     style={[
                       local.message,
@@ -129,6 +120,11 @@ export function ChatScreen() {
                     <Text style={[styles.meta, { color: t.muted }]}>
                       {item.author} · {clock(item.ts)}
                     </Text>
+                    {item.reports ? (
+                      <Text style={[styles.meta, { color: t.warning }]}>
+                        Reported by {item.reports}
+                      </Text>
+                    ) : null}
                   </Pressable>
                 );
               }}
@@ -176,6 +172,7 @@ export function ChatScreen() {
           )}
         </View>
       </KeyboardAvoidingView>
+      <MessageSheet message={picked} onClose={() => setPicked(null)} />
     </Screen>
   );
 }

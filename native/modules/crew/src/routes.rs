@@ -120,6 +120,9 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/chat/history", gate(&h, "crew.chat", get(chat_history)))
         .route("/crew/api/chat/send", gate(&h, "crew.chat", post(chat_send)))
         .route("/crew/api/chat/message/{message_id}", gate(&h, "crew.chat", delete(chat_delete)))
+        .route("/crew/api/chat/report/{message_id}", gate(&h, "crew.chat", post(chat_report).delete(chat_dismiss)))
+        .route("/crew/api/chat/block/{id}", gate(&h, "crew.chat", post(chat_block).delete(chat_unblock)))
+        .route("/crew/api/chat/blocks", gate(&h, "crew.chat", get(chat_blocks)))
         .route("/crew/api/chat/push", gate(&h, "crew.chat", put(chat_push)))
         .route("/crew/api/chat/stream", gate(&h, "crew.chat", get(chat_stream)))
         .route("/crew/api/chat/talkback", gate(&h, "crew.chat", get(chat_talkback)))
@@ -440,12 +443,16 @@ async fn admin_save(State(ctx): State<Ctx>, req: Request) -> Response {
         Err(sentence) => return detail(400, sentence),
     };
     let saved = current_settings(&ctx);
+    let words = if payload.get("chat_words").is_some() { payload["chat_words"].clone() } else { saved["chat_words"].clone() };
+    if payload.get("chat_words").is_some() && !words.is_array() {
+        return detail(400, "Give the words not allowed in chat as a list.");
+    }
     let hosts = if payload.get("embed_hosts").is_some() { payload["embed_hosts"].clone() } else { saved["embed_hosts"].clone() };
     if payload.get("embed_hosts").is_some() && !hosts.is_array() {
         return detail(400, "Give the allowed embed sites as a list.");
     }
     let remote = payload.get("remote_app").unwrap_or(&saved["remote_app"]);
-    let clean = settings::clean(&json!({"name": payload["name"], "show_plan": show, "geofence": fence, "embed_hosts": hosts, "join_port": saved["join_port"], "remote_app": remote}));
+    let clean = settings::clean(&json!({"name": payload["name"], "show_plan": show, "geofence": fence, "embed_hosts": hosts, "chat_words": words, "join_port": saved["join_port"], "remote_app": remote}));
     if let Err(e) = ctx.host.replace_settings(KEY, &clean) {
         return e.into_response();
     }
@@ -872,7 +879,11 @@ async fn chat_history(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Re
         Ok(false) => return detail(403, "You cannot read that channel."),
         Err(e) => return fail(e),
     }
-    match chat::history(&c.pool, &channel, chat::MIRROR, after).await {
+    let seen = match chat::history(&c.pool, &channel, chat::MIRROR, after).await {
+        Ok(messages) => chat::for_viewer(&c.pool, &c.me, messages).await,
+        Err(e) => Err(e),
+    };
+    match seen {
         Ok(messages) => Json(json!({"channel": channel, "messages": messages})).into_response(),
         Err(e) => fail(e),
     }
@@ -880,6 +891,10 @@ async fn chat_history(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Re
 
 async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, true);
+    let not_allowed = settings::clean_words(&current_settings(&ctx)["chat_words"]);
+    if c.body["body"].as_str().is_some_and(|b| chat::objectionable(b, &not_allowed)) {
+        return detail(400, "That message has a word your church does not allow in chat.");
+    }
     let name = namer(c.dir.clone());
     let msg = match chat::post(&c.pool, &ctx.rate, &c.me, &c.body["channel"], &c.body["body"], &*name, now()).await {
         Ok(m) => m,
@@ -913,6 +928,58 @@ async fn chat_delete(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: R
     Json(json!({"ok": true})).into_response()
 }
 
+async fn chat_report(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let name = namer(c.dir.clone());
+    let msg = match chat::report(&c.pool, &c.me, message_id, &*name).await {
+        Ok(m) => m,
+        Err(e) => return fail(e),
+    };
+    let channel = msg["channel"].as_str().unwrap_or("");
+    ctx.hub.tell_moderators(&json!({"type": "report", "channel": channel}));
+    ctx.host.note(&c.parts, "crew.chat_report", "Reported a chat message", channel, None).await;
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn chat_dismiss(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    if let Err(e) = chat::dismiss(&c.pool, &c.me, message_id).await {
+        return fail(e);
+    }
+    ctx.hub.tell_moderators(&json!({"type": "report"}));
+    ctx.host.note(&c.parts, "crew.chat_report_clear", "Kept a reported chat message", "", None).await;
+    Json(json!({"ok": true})).into_response()
+}
+
+/// `POST` takes a message's id (block who wrote it); `DELETE` an account's (unblock them).
+async fn chat_block(State(ctx): State<Ctx>, Path(message_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    let name = namer(c.dir.clone());
+    if let Err(e) = chat::block(&c.pool, &c.me, message_id, &*name).await {
+        return fail(e);
+    }
+    ctx.hub.drop_user(c.me.id); // their open chats reconnect without the blocked person
+    ctx.host.note(&c.parts, "crew.chat_block", "Blocked someone in chat", "", None).await;
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn chat_unblock(State(ctx): State<Ctx>, Path(user_id): Path<i64>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    if let Err(e) = chat::unblock(&c.pool, c.me.id, user_id).await {
+        return fail(e);
+    }
+    ctx.hub.drop_user(c.me.id);
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn chat_blocks(State(ctx): State<Ctx>, req: Request) -> Response {
+    let c = start!(ctx, req, false);
+    match chat::blocks(&c.pool, c.me.id).await {
+        Ok(blocked) => Json(json!({"blocked": blocked})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
 async fn chat_push(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, true);
     let name = namer(c.dir.clone());
@@ -934,7 +1001,12 @@ async fn chat_stream(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
+    let hidden = match chat::blocked(&c.pool, c.me.id).await {
+        Ok(h) => h,
+        Err(e) => return fail(e),
+    };
     let (id, mut events) = ctx.hub.subscribe(&c.me, role_chan);
+    ctx.hub.hide(id, hidden);
     let (out, body) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::convert::Infallible>>(8);
     let hub = std::sync::Arc::clone(&ctx.hub);
     tokio::spawn(async move {

@@ -11,7 +11,10 @@
 > The app connects to the church's own computer on its network and, only if the church switches it on, through the
 > church's own secure address from outside.
 >
-> Chat is private to one church's signed-in team. The sender or a moderator can delete a message (press and hold).
+> Chat is private to one church's signed-in team; accounts are made by the church, not by sign-up. Press and hold a
+> message to report it to the church's moderators or to block its writer (unblock in the profile). Moderators see
+> what was reported and can delete it, the sender can delete their own, and the church can list words the chat
+> refuses. To try it in the demo: open Chat and press and hold one of Jordan's or Sam's messages.
 >
 > The Talk tab is the crew intercom: push-to-talk audio between signed-in members of one church, through that
 > church's own computer. The microphone is sent only while someone holds Talk or has latched it, and nothing is

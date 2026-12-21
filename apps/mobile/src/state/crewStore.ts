@@ -95,6 +95,12 @@ type CrewState = Answers & {
   markSeen: () => void;
   send: (text: string) => Promise<boolean>;
   remove: (messageId: number) => Promise<void>;
+  /** Flags someone's message for the moderators. False when Relay did not take it. */
+  report: (messageId: number) => Promise<boolean>;
+  /** A moderator keeps a reported message: the report is cleared. */
+  keepReported: (messageId: number) => Promise<void>;
+  /** Stops showing what this message's writer says. */
+  block: (messageId: number) => Promise<void>;
   tick: (itemId: number, done: boolean) => Promise<void>;
   checkIn: (position?: { lat: number; lon: number; accuracy: number }) => Promise<void>;
   gotIt: (token: string) => Promise<void>;
@@ -347,6 +353,22 @@ export const useCrewStore = create<CrewState>((set, get) => {
 
     remove: async (messageId) => {
       const done = await get().request(`/crew/api/chat/message/${messageId}`, "DELETE");
+      if (done) await get().refreshChat();
+    },
+
+    report: async (messageId) => {
+      const done = await get().request(`/crew/api/chat/report/${messageId}`, "POST", {});
+      if (done) await get().refreshChat();
+      return !!done;
+    },
+
+    keepReported: async (messageId) => {
+      const done = await get().request(`/crew/api/chat/report/${messageId}`, "DELETE");
+      if (done) await get().refreshChat();
+    },
+
+    block: async (messageId) => {
+      const done = await get().request(`/crew/api/chat/block/${messageId}`, "POST", {});
       if (done) await get().refreshChat();
     },
 

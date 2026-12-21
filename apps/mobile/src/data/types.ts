@@ -97,7 +97,12 @@ export type Resource = {
 
 export type Channel = { id: string; title: string; lane?: string };
 
+/** Someone this person blocked in chat. */
+export type Blocked = { user_id: number; name: string };
+
 export type Message = {
+  /** How many people reported it. Relay says only to moderators. */
+  reports?: number;
   id: number;
   user_id: number | null;
   author: string;
