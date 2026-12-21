@@ -377,7 +377,8 @@
     row2.appendChild(field(m.has_password ? 'Password (saved; leave blank to keep it)' : 'Password',
       input(m, 'password', { type: 'password', maxlength: 200, autocomplete: 'new-password' })));
     set.appendChild(row2);
-    set.appendChild(check(m, 'preview', 'Show a preview of the program scene on this page'));
+    relayUI.buildingPicker(set, { module: 'obs', list: 'machines', id: m.id });
+    set.appendChild(check(m, 'preview','Show a preview of the program scene on this page'));
     set.appendChild(el('h4', '', 'With Relay\'s Start and Stop'));
     set.appendChild(check(m, 'start_record', 'Start recording when Start is pressed, and stop it with Stop'));
     set.appendChild(check(m, 'start_stream', 'Go live when Start is pressed, and end the stream with Stop'));
@@ -421,6 +422,7 @@
 
   function card(m, i) {
     const c = el('section', 'obsmachine');
+    if (m.id) relayUI.buildingTag(c, 'obs', 'machines', m.id);
     const h = el('h3', '', m.name || 'OBS');
     const lv = live(m.id).live;
     if (lv && lv.version) h.appendChild(el('span', 'count', m.host + ' · OBS ' + lv.version));

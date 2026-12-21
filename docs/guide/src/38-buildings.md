@@ -24,10 +24,14 @@ Everything starts in the first building. Move what belongs elsewhere:
   screens, gear and racks move with it.
 - **New places.** Choose a building in the filter at the top of the **Screens**
   page, then click **Add place**.
-- **Blackmagic devices.** Choose the building in the device's settings. **Whole
-  church** means it belongs to no one building.
+- **Equipment.** Choose the building on the equipment's own page, in its
+  settings. This works for Blackmagic devices, audio mixers, NDI Bridge machines,
+  DMX universes, lighting programs and cue pages, ProPresenter computers, OBS and
+  REAPER computers, and Talkback lanes. Save a new one first. **Whole church**
+  means it belongs to no one building.
 
-Other equipment, and captions, belong to the whole church.
+Once you have two buildings, those pages also have **Show building** at the top,
+to list one building's equipment only. Captions belong to the whole church.
 
 ## Remove a building
 

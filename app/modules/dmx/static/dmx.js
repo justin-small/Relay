@@ -48,7 +48,25 @@
     }
     const out = row(parts);
     if (u.levels) out.appendChild(bars(u.levels));
+    relayUI.buildingTag(out, 'dmx', 'universes', u.proto + '-' + u.universe);
     return out;
+  }
+
+  /* Each universe's building, under Settings: the rows above are redrawn as levels change, so a choice there would be lost. */
+  const buildings = el('div', 'row');
+  let asked = '';
+  function universeBuildings(list) {
+    const sig = JSON.stringify(list.map(function (u) { return [u.proto, u.universe, u.name]; }));
+    if (sig === asked) return;
+    asked = sig;
+    $('dmxSettings').appendChild(buildings);
+    buildings.textContent = '';
+    list.forEach(function (u) {
+      const slot = el('div');
+      buildings.appendChild(slot);
+      relayUI.buildingPicker(slot, { module: 'dmx', list: 'universes', id: u.proto + '-' + u.universe,
+        label: 'Building of ' + (u.name || (u.proto === 'sacn' ? 'sACN ' : 'Art-Net ') + u.universe) });
+    });
   }
 
   async function recall(what, label) {
@@ -92,6 +110,7 @@
     last = JSON.stringify(s);
     if (saved) dirty = false;
     fill('dmxUniverses', s.universes.map(universeRow), 'No universe is watched yet.');
+    universeBuildings(s.universes);
     fill('dmxNodes', s.nodes.map(nodeRow), 'No node has answered yet. Press Find nodes.');
     $('dmxFind').disabled = !can('dmx.manage') || s.polling;
     fill('dmxSnapshots', s.snapshots.map(snapshotRow), 'No snapshots yet. Set the look on the console, then capture it.');

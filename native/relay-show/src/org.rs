@@ -222,26 +222,39 @@ impl BuildingDirectory for Org {
     }
 }
 
-/// Set the `building` of the object whose `id` is `id` anywhere under `cfg` (`""` removes it: the whole church). Whether one was found.
-pub fn assign_equipment(cfg: &mut Value, id: &str, building: &str) -> bool {
-    match cfg {
-        Value::Object(map) => {
-            let mut found = false;
-            let same = map.get("id").is_some_and(|v| v.as_str() == Some(id) || (v.is_number() && v.to_string().as_str() == id));
-            if same {
-                if building.is_empty() {
-                    map.remove("building");
-                } else {
-                    map.insert("building".to_owned(), json!(building));
-                }
-                found = true;
-            }
-            for v in map.values_mut() {
-                found |= assign_equipment(v, id, building);
-            }
-            found
+fn id_text(item: &Value) -> Option<String> {
+    let id = item.get("id")?;
+    id.as_str().map(str::to_owned).or_else(|| id.is_number().then(|| id.to_string()))
+}
+
+/// Set the `building` of the equipment `id` in the list `list` of one module's settings (`""` removes it: the whole church).
+/// Whether it was found.
+pub fn assign_equipment(module: &mut Value, list: &str, id: &str, building: &str) -> bool {
+    let Some(items) = module.get_mut(list).and_then(Value::as_array_mut) else { return false };
+    let mut found = false;
+    for item in items.iter_mut().filter(|i| id_text(i).as_deref() == Some(id)) {
+        let Some(map) = item.as_object_mut() else { continue };
+        if building.is_empty() {
+            map.remove("building");
+        } else {
+            map.insert("building".to_owned(), json!(building));
         }
-        Value::Array(items) => items.iter_mut().fold(false, |found, v| assign_equipment(v, id, building) | found),
-        _ => false,
+        found = true;
     }
+    found
+}
+
+/// Which building each piece of equipment is in, as `{"<module>/<list>/<id>": ref}`; what belongs to the whole church is left out.
+pub fn assignments(cfg: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for (module, block) in cfg.as_object().into_iter().flatten() {
+        for (list, items) in block.as_object().into_iter().flatten() {
+            for item in items.as_array().into_iter().flatten() {
+                if let (Some(id), Some(building)) = (id_text(item), item.get("building").and_then(Value::as_str).filter(|b| !b.is_empty())) {
+                    out.insert(format!("{module}/{list}/{id}"), json!(building));
+                }
+            }
+        }
+    }
+    Value::Object(out)
 }

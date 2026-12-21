@@ -138,10 +138,13 @@ fn equipment_a_module_keeps_is_counted_assigned_and_moved_by_the_building_field(
     assert_eq!((org::equipment_in(&cfg, main), org::equipment_in(&cfg, youth), org::equipment_in(&cfg, "building:relay:cccc")), (1, 2, 0));
     assert_eq!(org::move_equipment(&mut cfg, youth, main), 2);
     assert_eq!(org::equipment_in(&cfg, main), 3);
-    assert!(org::assign_equipment(&mut cfg["blackmagic"], "d3", youth));
+    assert!(org::assign_equipment(&mut cfg["blackmagic"], "devices", "d3", youth));
     assert_eq!(cfg["blackmagic"]["devices"][2]["building"], json!(youth));
-    assert!(org::assign_equipment(&mut cfg["audio_mixers"], "7", ""), "a number id is found by its text");
+    assert_eq!(org::assignments(&cfg)["blackmagic/devices/d3"], json!(youth));
+    assert!(org::assign_equipment(&mut cfg["audio_mixers"], "mixers", "7", ""), "a number id is found by its text");
     assert_eq!(cfg["audio_mixers"]["mixers"][0].get("building"), None, "the whole church has no building field");
-    assert!(!org::assign_equipment(&mut cfg["blackmagic"], "missing", main));
+    assert_eq!(org::assignments(&cfg).get("audio_mixers/mixers/7"), None);
+    assert!(!org::assign_equipment(&mut cfg["blackmagic"], "devices", "missing", main));
+    assert!(!org::assign_equipment(&mut cfg["blackmagic"], "cables", "d3", main), "only the named list");
     assert_eq!(cfg["boards"], Value::from(vec![json!({"id": "lobby", "name": "Lobby"})]), "what is not equipment is left alone");
 }

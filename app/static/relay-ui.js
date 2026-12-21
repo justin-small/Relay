@@ -60,10 +60,12 @@
 
      buildings()                   the church and its buildings from core: { organization, several, buildings: [{ id, ref,
                                    name, places, equipment }] }. Modules never keep a list of buildings of their own.
-     buildingPicker(host, opts)    choose the building a piece of equipment is in (#1028). opts: value (a ref, "" for the
-                                   whole church), module and id (saves it into that module's settings and the audit log),
-                                   label, disabled, onChange(ref). Draws nothing while the church has one building.
-                                   Resolves to { select, value(), set(ref) } or null.
+     buildingPicker(host, opts)    choose the building a piece of equipment is in (#1028). opts: module, list and id (the
+                                   object with that id in that list of the module's settings; saved there by core, with
+                                   an audit entry), label, disabled, onChange(ref). Draws nothing while the church has one
+                                   building. Resolves to { select, value(), set(ref) } or null.
+     buildingTag(row, module, list, id)  mark the row or card that shows that equipment, so the "Show building" control
+                                   the page then gets can leave it out.
      buildingName(frame, ref)      a building's name from its ref, "" for the whole church.
 
    Do not copy one of these into a module script: use it from here, and add what is missing here
@@ -403,32 +405,91 @@
     return b ? b.name : '';
   }
 
-  // Choose the building a piece of equipment is in. host: where to draw it. opts: value (a building ref, '' for the whole
-  // church), label, disabled, onChange(ref). With module and id set it also saves the choice: core writes it into that
-  // module's settings and the audit log. Draws nothing, and returns null, while the church has one building.
+  function buildingOptions(frame, first) {
+    return first.concat(frame.buildings.map(function (b) { return [b.ref, b.name]; })).map(function (o) {
+      return el('option', { value: o[0] }, o[1]);
+    });
+  }
+
+  // What each module page is filtered to: '' everything, 'church' what belongs to the whole church, else a building ref.
+  const picked = {};
+  function filterRow(row) {
+    const want = picked[row.dataset.bmod] || '';
+    row.classList.toggle('bfiltered', !!want && (row.dataset.building || 'church') !== want);
+  }
+
+  // Mark a row or card as showing one piece of equipment (the object with that id in that list of the module's settings), so
+  // the page's building filter can leave it out. Needs no permission to change anything.
+  function buildingTag(row, module, list, id) {
+    const key = module + '/' + list + '/' + id;
+    row.dataset.bmod = module; row.dataset.bkey = key;
+    return buildings().then(function (frame) {
+      filterBar(module, frame);
+      row.dataset.building = (frame.assigned || {})[key] || '';
+      filterRow(row);
+    }, function () {});
+  }
+
+  // Choose the building a piece of equipment is in. host: where to draw it. opts: module, list and id name the equipment, as
+  // for buildingTag; the choice is shown from core and saved there, with an audit entry. label, disabled, onChange(ref, error).
+  // Without them, value is shown and nothing is saved. A second call on the same host replaces the first. Draws nothing, and
+  // returns null, while the church has one building or for equipment that has no id yet (not saved).
   // Handle: { select, value(), set(ref) }.
   function buildingPicker(host, opts) {
     const o = opts || {};
     return buildings().then(function (frame) {
-      if (!frame.several) return null;
+      host.querySelectorAll(':scope > .bpick').forEach(function (old) { old.remove(); });
+      const saves = !!(o.module && o.list && o.id);
+      if (!frame.several || (o.module && !saves)) return null;
+      let value = (saves ? (frame.assigned || {})[o.module + '/' + o.list + '/' + o.id] : o.value) || '';
       const id = 'bp-' + Math.random().toString(36).slice(2, 8);
-      const select = el('select', { id: id, disabled: !!o.disabled || !can('settings.manage') },
-        [el('option', { value: '' }, 'Whole church')].concat(frame.buildings.map(function (b) {
-          return el('option', { value: b.ref }, b.name);
-        })));
-      select.value = o.value || '';
-      if (select.value !== (o.value || '')) select.value = '';
+      const select = el('select', { id: id, disabled: !!o.disabled || !can('settings.manage') }, buildingOptions(frame, [['', 'Whole church']]));
+      select.value = value;
+      if (select.value !== value) select.value = '';
+      // Every row showing this equipment follows the choice.
+      function mark() {
+        if (!saves) return;
+        const key = o.module + '/' + o.list + '/' + o.id;
+        root.document.querySelectorAll('[data-bkey="' + key + '"]').forEach(function (row) { row.dataset.building = value; filterRow(row); });
+      }
       select.addEventListener('change', function () {
         const chosen = select.value;
-        const done = o.module && o.id
-          ? SEND('PUT', '/api/admin/buildings/equipment', { module: o.module, id: String(o.id), building: chosen })
+        const done = saves
+          ? SEND('PUT', '/api/admin/buildings/equipment', { module: o.module, list: o.list, id: String(o.id), building: chosen })
           : Promise.resolve();
-        done.then(function () { delete lists['/api/admin/buildings']; if (o.onChange) o.onChange(chosen); },
-          function (e) { select.value = o.value || ''; if (o.onChange) o.onChange(null, e); });
+        done.then(function () { delete lists['/api/admin/buildings']; value = chosen; mark(); if (o.onChange) o.onChange(chosen); },
+          function (e) { select.value = value; say(failed, e.message, true); if (o.onChange) o.onChange(null, e); });
       });
-      host.appendChild(field(o.label || 'Building', select, id));
+      const failed = el('div', 'note err'); failed.hidden = true;
+      host.appendChild(el('div', 'bpick', field(o.label || 'Building', select, id), failed));
       return { select: select, value: function () { return select.value; }, set: function (ref) { select.value = ref || ''; } };
+    }, function () { return null; });
+  }
+
+  // The page's "show one building" control, under its heading: there while the church has several buildings.
+  function filterBar(module, frame) {
+    const page = root.document.getElementById('page-' + module);
+    if (!page) return;
+    let bar = page.querySelector('.bfbar');
+    const sig = frame.several ? JSON.stringify(frame.buildings.map(function (b) { return [b.ref, b.name]; })) : '';
+    if (!sig) { picked[module] = ''; if (bar) bar.remove(); return; }
+    if (bar && bar.dataset.sig === sig) return;
+    if (!bar) {
+      bar = el('div', 'bfbar');
+      const after = page.querySelector('.sub') || page.querySelector('.title');
+      if (after) after.after(bar); else page.prepend(bar);
+    }
+    bar.dataset.sig = sig;
+    bar.textContent = '';
+    const id = 'bf-' + module;
+    const select = el('select', { id: id }, buildingOptions(frame, [['', 'All buildings'], ['church', 'Whole church']]));
+    select.value = picked[module] || '';
+    if (select.value !== (picked[module] || '')) picked[module] = select.value = '';
+    select.addEventListener('change', function () {
+      picked[module] = select.value;
+      root.document.querySelectorAll('[data-bmod="' + module + '"]').forEach(filterRow);
     });
+    bar.appendChild(field('Show building', select, id));
   }
 
   const STATE_TEXT = { same:['ok', 'Applied by the gear'], differs: ['warn', 'Gear differs'], wanted: ['info', 'Waiting for the gear'],
@@ -669,5 +730,6 @@
     button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
     portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor,
-    buildings: buildings, buildingName: buildingName, buildingPicker: buildingPicker };
+    buildings: buildings, buildingName: buildingName, buildingPicker: buildingPicker,
+    buildingTag: buildingTag };
 })(typeof window !== 'undefined' ? window : globalThis);

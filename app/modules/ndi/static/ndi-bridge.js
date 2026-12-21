@@ -42,6 +42,8 @@
       const rm = el('button', { type: 'button', className: 'sm quiet', disabled: !manage }, 'Remove');
       rm.onclick = function () { rows.splice(i, 1); build(live); };
       card.appendChild(rm);
+      if (m.id) relayUI.buildingTag(card, 'ndi', 'bridge', m.id);
+      relayUI.buildingPicker(card, { module: 'ndi', list: 'bridge', id: m.id });
       box.appendChild(card);
     });
     $('ndiBridgeAdd').disabled = !manage || rows.length >= 8; $('ndiBridgeSave').disabled = !manage;

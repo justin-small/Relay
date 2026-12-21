@@ -84,6 +84,7 @@
     const c = ppComps[ppCur] || {};
     $('ppName').value = c.name || ''; $('ppHost').value = c.host || ''; $('ppPort').value = c.port || '';
     $('ppVia').value = c.helper || '';
+    relayUI.buildingPicker($('ppConn'), { module: 'propresenter', list: 'computers', id: c.id });
     ppDrawVia();
     ppDrawComputers();
   }
@@ -94,6 +95,7 @@
       const b = el('button', i === ppCur ? 'on' : '', (c.name || 'ProPresenter') + (c.id === ppPrimary ? ' · primary' : ''));
       b.type = 'button'; b.setAttribute('aria-pressed', String(i === ppCur));
       b.addEventListener('click', function () { ppReadComputer(); ppCur = i; ppShowComputer(); });
+      if (c.id) relayUI.buildingTag(b, 'propresenter', 'computers', c.id);
       box.appendChild(b);
     });
     $('ppMakePrimary').disabled = !ppComps[ppCur] || ppComps[ppCur].id === ppPrimary;

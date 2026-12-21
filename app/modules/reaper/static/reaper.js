@@ -135,6 +135,7 @@
     row2.appendChild(field('Relay listens on (REAPER\'s device port)', input(m, 'listen_port', { type: 'number', min: 1024, max: 65535 })));
     row2.appendChild(field('Tracks to follow (1 to 64; more makes REAPER slower to answer)', input(m, 'tracks', { type: 'number', min: 1, max: 64 })));
     set.appendChild(row2);
+    relayUI.buildingPicker(set, { module: 'reaper', list: 'machines', id: m.id });
 
     set.appendChild(el('h4', '', 'Auto-record'));
     set.appendChild(check(m, 'follow_stream', 'Record while the stream is on air (OBS, YouTube and other stream sources)'));
@@ -182,6 +183,7 @@
 
   function card(m, i) {
     const c = el('section', 'rpmachine');
+    if (m.id) relayUI.buildingTag(c, 'reaper', 'machines', m.id);
     const h = el('h3', '', m.name || 'REAPER');
     if (m.host) h.appendChild(el('span', 'count', m.host + ':' + m.port));
     c.appendChild(h);

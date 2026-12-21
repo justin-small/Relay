@@ -170,6 +170,8 @@
     c.root = el('div', 'lrow stack');
     c.root.setAttribute('role', 'group');
     [head, c.meter, row, c.sharedRow, c.followRow, c.when, c.alsoRow, c.sched, buttons, c.status, c.partial, c.cost, c.readers, c.whoBox, c.lines].forEach(function (x) { c.root.appendChild(x); });
+    relayUI.buildingTag(c.root, 'talkback', 'lanes', d.id);
+    relayUI.buildingPicker(c.root, { module: 'talkback', list: 'lanes', id: d.id });
     return c;
   }
 

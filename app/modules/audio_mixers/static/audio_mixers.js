@@ -59,7 +59,8 @@
     v.pills = el('span', 'ampills');
     head.appendChild(v.title); head.appendChild(v.pills);
     root.appendChild(head);
-    v.error = el('p', 'note err'); v.error.hidden = true; root.appendChild(v.error);
+    relayUI.buildingTag(root, 'audio_mixers', 'desks', d.id);
+    v.error =el('p', 'note err'); v.error.hidden = true; root.appendChild(v.error);
     v.diffs = el('div', 'notice'); v.diffs.hidden = true; root.appendChild(v.diffs);
 
     const scene = el('div', 'amscene');
@@ -468,6 +469,8 @@
         draft.splice(i, 1); draftDirty = true; host.textContent = ''; deskForm();
       }, 'danger sm'));
       card.appendChild(row);
+      if (d.id) relayUI.buildingTag(card, 'audio_mixers', 'desks', d.id);
+      relayUI.buildingPicker(card, { module: 'audio_mixers', list: 'desks', id: d.id });
       host.appendChild(card);
     });
   }
