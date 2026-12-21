@@ -206,8 +206,8 @@ pub async fn lighting(ports: Ports) -> Result<Vec<Device>, String> {
 
     // Lightkey and Vista are told things over OSC and answer nothing: show what arrives.
     for (id, name, offset) in [("lightkey", "Lightkey", 32), ("vista", "Vista", 33)] {
-        let sock = UdpSocket::bind(("127.0.0.1", ports.at(offset))).await.map_err(|e| e.to_string())?;
-        let port = sock.local_addr().map_err(|e| e.to_string())?.port();
+        let sock = UdpSocket::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+        let link = Link::udp(ports.at(offset), sock.local_addr().map_err(|e| e.to_string())?.port()).await?;
         let log = Log::default();
         let l = Arc::clone(&log);
         tokio::spawn(async move {
@@ -219,7 +219,8 @@ pub async fn lighting(ports: Ports) -> Result<Vec<Device>, String> {
             }
         });
         out.push(Device::new(id, name, "Lighting")
-            .setup(&[("Program", name), ("Host", "127.0.0.1"), ("Port", &port.to_string())])
+            .setup(&[("Program", name), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
+            .link(link)
             .state(move || json!({"received": *lock(&log)})));
     }
     Ok(out)
@@ -416,19 +417,22 @@ pub async fn sound(ports: Ports, osm_port: u16) -> Result<Vec<Device>, String> {
     let level = Arc::new(Mutex::new(Some(82.0)));
     let l = Arc::clone(&level);
     let sock = UdpSocket::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+    let way = Link::udp(0, osm_port).await?;
+    let to = way.port;
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
             let now = *lock(&l);
             if let Some(v) = now {
-                let _ = sock.send_to(json!({"spl": v, "laeq": v - 2.0}).to_string().as_bytes(), ("127.0.0.1", osm_port)).await;
+                let _ = sock.send_to(json!({"spl": v, "laeq": v - 2.0}).to_string().as_bytes(), ("127.0.0.1", to)).await;
             }
         }
     });
     let (see, act) = (Arc::clone(&level), level);
     let osm = Device::new("open_sound_meter", "Open Sound Meter", "Open Sound Meter")
         .setup(&[("Port", &osm_port.to_string()), ("Group", "leave empty")])
+        .link(way)
         .state(move || json!({"sending (dB)": *lock(&see)}))
         .actions(&[Action::field("level", "Set level", "dB"), Action::button("stop", "Stop sending")], move |action, value| {
             *lock(&act) = if action == "stop" { None } else { Some(read_level(value)?) };

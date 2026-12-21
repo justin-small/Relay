@@ -48,12 +48,9 @@ A fake says what we believe the device says. Passing against it shows Relay agre
 on real gear before relying on a change to a protocol. Planning Center's and YouTube's stand-ins answer only the reading calls a
 service needs; they do not keep what Relay writes.
 
-Known gaps:
-
-- The ATEM, desk and WING cards show what Relay sent, not a changed value, because those fakes keep no program or fader state.
-- Lightkey, Vista and Open Sound Meter have no offline button (they only receive or send UDP), and REAPER's feedback goes
-  straight to Relay, so taking it offline does not stop that.
-- The Alert events out webhook is typed against an alert button, so the end-to-end test does not exercise it.
+What Relay changes, the fakes hold: the ATEM's program and preview, and the desks' mutes and faders. An Avantis cannot be
+asked for either (its protocol only answers names and colours), so only the control page shows what it was told. The ATEM fake
+keeps one mix effect; keyers, macros and fade to black are listed as heard but change nothing.
 
 ## Adding one
 

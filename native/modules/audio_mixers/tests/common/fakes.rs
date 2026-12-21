@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use relay_module_audio_mixers::ah::{self, Midi, MidiParser, NrpnState};
+pub use relay_module_audio_mixers::ah; // pub: relay-mock reads levels with it
+use relay_module_audio_mixers::ah::{Midi, MidiParser, NrpnState};
 pub use relay_module_audio_mixers::osc::{self, Arg}; // pub: relay-mock includes this file and may not name the crate itself
 use relay_module_audio_mixers::yamaha;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -124,11 +125,31 @@ impl Wire {
 /// An Avantis: answers name requests, records what Relay sends and takes names. Its two named inputs answer on base channel 1 (the tests' desks) and on
 /// the factory's 12 (a desk added by hand against the mock server).
 pub async fn avantis() -> Wire {
+    avantis_with(Arc::default()).await
+}
+
+/// What an Avantis was told about a strip, by (MIDI channel, strip number): muted, and the fader's 7-bit value. The desk cannot be asked for either.
+pub type Strips = Arc<Mutex<HashMap<(u8, u8), (bool, Option<u8>)>>>;
+
+pub async fn avantis_with(strips: Strips) -> Wire {
     let both = [0, 11].into_iter().flat_map(|ch| [((ch, 0), b"Pastor".to_vec()), ((ch, 1), b"Keys".to_vec())]);
     let names: Arc<Mutex<HashMap<(u8, u8), Vec<u8>>>> = Arc::new(Mutex::new(both.collect()));
     Wire::start(move || {
         let (names, mut buf) = (Arc::clone(&names), Vec::<u8>::new());
+        let (strips, mut parser, mut nrpn) = (Arc::clone(&strips), MidiParser::new(), NrpnState::new());
         Box::new(move |data: &[u8]| {
+            for ev in parser.feed(data) {
+                match ev {
+                    // A mute is a note on: 0x7F mutes, 0x3F unmutes, and the 0 after it is the note off.
+                    Midi::Note { ch, note, vel } if vel > 0 => lock(&strips).entry((ch, note)).or_default().0 = vel >= 0x40,
+                    Midi::Cc { ch, ctl, val } => {
+                        if let Some((strip, 0x17, level, _)) = nrpn.cc(ch, ctl, val, false) {
+                            lock(&strips).entry((ch, strip)).or_default().1 = Some(level);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             buf.extend_from_slice(data);
             let mut out = Vec::new();
             while let (Some(s), Some(e)) = (buf.iter().position(|b| *b == 0xF0), buf.iter().position(|b| *b == 0xF7)) {
