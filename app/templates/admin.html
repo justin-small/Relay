@@ -116,6 +116,11 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       {% if 'modules.view' in perms %}<a href="#modules">Modules</a>{% endif %}
       <a href="#urls">Share captions</a>
     </div>
+    <section id="buildingCaptions" hidden>
+      <h3>Captions in each building</h3>
+      <p class="note" id="buildingCaptionsMsg" role="alert" hidden></p>
+      <div id="buildingCaptionsList"></div>
+    </section>
     <div class="feedbar">
       <label>Translation <select id="feedSel"><option value="">Source only</option></select></label>
       <label class="check feedscroll"><input type="checkbox" id="feedScroll" checked> Follow live</label>
@@ -482,6 +487,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         <fieldset data-task="Captions"><legend>Captions</legend>
           <div class="field"><span class="lbl">Show</span>
             <div class="seg" data-k="stream"><button type="button" data-v="translation">Translation</button><button type="button" data-v="transcription">Original</button><button type="button" data-v="both">Two, stacked</button></div></div>
+          <div class="field" id="{{ prefix }}ovBuildingF" hidden><label for="{{ prefix }}ovBuilding">Building</label><select id="{{ prefix }}ovBuilding" data-k="building"></select></div>
           <div class="row">
             <div class="field" id="{{ prefix }}ovLangF"><label for="{{ prefix }}ovLang" id="{{ prefix }}ovLangLbl">Language</label><select id="{{ prefix }}ovLang" data-k="lang"></select></div>
             <div class="field" id="{{ prefix }}ovLang2F"><label for="{{ prefix }}ovLang2">Second language</label><select id="{{ prefix }}ovLang2" data-k="lang2"></select></div>
@@ -1550,6 +1556,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 <script src="{{ static('audiobus.js') }}"></script>
 <script src="{{ static('aimodels.js') }}"></script>
 <script src="{{ static('overlay-builder.js') }}"></script>
+<script src="{{ static('captions-buildings.js') }}"></script>
 <script src="{{ static('boards.js') }}"></script>
 <script src="{{ static('screens.js') }}"></script>
 <script src="{{ static('users.js') }}"></script>

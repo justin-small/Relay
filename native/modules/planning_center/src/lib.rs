@@ -261,6 +261,8 @@ impl Module for PlanningCenter {
                 report.changed.notify_one();
             }
         }));
+        let follower = std::sync::Arc::clone(&ctx.follower);
+        host.provide(MANIFEST.id, relay_core::caps::PLAN_BUILDING_TIMES, Arc::new(relay_core::caps::PlanBuildingTimesCap(Box::new(move |building, from, to| building_times(&follower, building, from, to)))));
         let (f1, f2, f3, f4, f5, f6) = (std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower));
         let feed = Arc::clone(&ctx.feed);
         let zoned = std::sync::Arc::clone(&ctx.follower);
@@ -502,8 +504,19 @@ fn starts_at(f: &Follower) -> Option<f64> {
 }
 
 fn service_times(f: &Follower, from: i64, to: i64) -> Vec<i64> {
+    starts_in(f.tracks(), from, to)
+}
+
+/// The service starts in `[from, to)` of the service types `building` follows.
+fn building_times(f: &Follower, building: &str, from: i64, to: i64) -> Vec<i64> {
+    let types = settings::types_in(&f.settings(), building);
+    starts_in(f.tracks().into_iter().filter(|t| types.contains(&t.st)), from, to)
+}
+
+fn starts_in<T: std::borrow::Borrow<follower::Track>>(tracks: impl IntoIterator<Item = T>, from: i64, to: i64) -> Vec<i64> {
     let mut out = Vec::new();
-    for t in f.tracks() {
+    for t in tracks {
+        let t = t.borrow();
         for time in t.plan.iter().flat_map(|p| p["times"].as_array().cloned().unwrap_or_default()) {
             if time["type"] == "service" {
                 if let Some(at) = plan::f(&time, "starts_at") {

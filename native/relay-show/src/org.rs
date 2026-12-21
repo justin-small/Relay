@@ -103,12 +103,15 @@ impl Org {
         Ok(sqlx::query("select id, uid, name from buildings where uid = ?").bind(uid).fetch_optional(&self.pool).await?.map(|r| building_json(&r)))
     }
 
-    /// The building ref of the place the screen known by `key` is in; `None` for no screen or no place.
+    /// The building ref of the place the screen known by `key` is in, or of the place `key` names (`place:relay:<id>`); `None` for no
+    /// screen or no place.
     pub async fn ref_of_key(&self, key: &str) -> Result<Option<String>> {
-        let row = sqlx::query("select b.uid from screen_keys k join screens s on s.id = k.screen_id join places p on p.id = s.place_id join buildings b on b.id = p.building_id where k.key = ?")
-            .bind(key)
-            .fetch_optional(&self.pool)
-            .await?;
+        let query = if let Some(place) = key.strip_prefix("place:relay:") {
+            sqlx::query("select b.uid from places p join buildings b on b.id = p.building_id where p.id = ?").bind(place.parse::<i64>().unwrap_or(-1))
+        } else {
+            sqlx::query("select b.uid from screen_keys k join screens s on s.id = k.screen_id join places p on p.id = s.place_id join buildings b on b.id = p.building_id where k.key = ?").bind(key)
+        };
+        let row = query.fetch_optional(&self.pool).await?;
         Ok(row.map(|r| building_ref(&r.get::<String, _>("uid"))))
     }
 

@@ -855,6 +855,16 @@ captions move to the offline model and the panel says so; Relay tries the
 service again every 30 seconds and moves back when it answers. Translation still
 needs the internet. Expect more mistakes than with the online service.
 
+With [captions in several buildings](#buildings), each building that is
+captioning offline runs its own copy of the model. We measured Parakeet TDT-CTC
+110M on a 6-core Xeon W-2135 computer (under Linux), with 13 seconds of clear
+speech: one copy read it in 0.7 seconds, two at once in 0.8 and three in 1.0,
+each using about 340 MB of memory. Relay reads a sentence again every 1.5
+seconds while it is being spoken, so that computer keeps up with three
+buildings. The larger models, speaker labels and smaller computers were not
+measured: try your own computer with every building running before you rely on
+it.
+
 Each model list comes from Vercel's own catalogue, with each model's price
 from Vercel: **free** models first, then priced ones, then any Vercel lists no
 price for. The list is read once an hour.

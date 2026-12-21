@@ -31,7 +31,36 @@ Everything starts in the first building. Move what belongs elsewhere:
   means it belongs to no one building.
 
 Once you have two buildings, those pages also have **Show building** at the top,
-to list one building's equipment only. Captions belong to the whole church.
+to list one building's equipment only.
+
+## Captions in each building
+
+Every building can caption at the same time, each with its own audio and
+languages. Once you have two buildings, the **Session health** page lists
+**Captions in each building**, with each one's **Start**, **Stop**, cost so far,
+viewer link and QR code.
+
+The first building is set up on the usual captions pages, and its viewer link
+and QR codes do not change. For each other building, open **Set up and
+recordings**:
+
+1. Choose its **Audio lane**. It cannot start until it has one.
+2. Tick its **Languages**. None are on until you tick them.
+3. Tick the **schedules** that start and stop it.
+
+Keys, models, the blocklist and the recording settings are shared by the whole
+church. Each building's recordings are listed under it. OBS and REAPER follow
+the first building's Start and Stop only.
+
+**What else shows which building.** A panel shows the captions of the building
+it is placed in on the **Screens** page. A board shows those of its place's
+building. A saved overlay has a **Building** choice. A TV or phone uses the
+building's viewer link. An automation rule that starts or stops captions can
+name a building.
+
+**Cost and computer.** All buildings share this computer's 32 audio lanes, and
+each building's transcription and translation is charged separately. See
+[Offline captions](#offline-captions) for running offline in two buildings.
 
 ## Remove a building
 

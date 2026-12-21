@@ -239,6 +239,15 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
     // mid-run.
     let keep = cfg.pointer("/recording/keep_runs").and_then(Value::as_i64).unwrap_or(20);
     captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).configure(&api.settings.recordings_path_for(&cfg), keep);
+    // The other buildings' engines read the same church settings (#1025); their own folders and lanes are theirs.
+    let others = api.campus.others();
+    for site in &others {
+        site.captions.hub().set_history_lines(cfg.get("history_lines").and_then(Value::as_i64).unwrap_or(40).max(1) as usize);
+        site.captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).configure(&site.settings.recordings_path(), keep);
+        if updates.contains_key("timezone") {
+            site.scheduler.poke().await;
+        }
+    }
 
     let mut report = None;
     if let Some(parsed) = terms {
@@ -248,20 +257,28 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         let Ok(Ok((terms, duplicates, dropped))) = written else { return detail(500, NOT_SAVED) };
         captions.hub().set_blocklist(&terms);
         captions.push_status();
+        for site in &others {
+            site.captions.hub().set_blocklist(&terms);
+            site.captions.push_status();
+        }
         // Collapsed or cut-off entries vanish from the textarea; say so.
         report = Some(json!({"terms": terms.len(), "duplicates": duplicates, "dropped": dropped, "max_terms": redact::MAX_TERMS}));
     }
 
     // Changes that alter the audio path or model behaviour need a session cycle.
     let has = |keys: &[&str]| keys.iter().any(|k| updates.contains_key(*k));
-    if updates.contains_key("stream_captions") {
-        captions.apply_parts().await;
-    }
-    if has(&["audio_lane", "source_language", "realtime"]) && captions.running() {
-        captions.restart().await;
-    } else if captions.running() && has(&["ai", "openai_api_key", "vercel_api_key"]) {
-        // A translation provider or key change moves the translator only; captions keep running.
-        captions.apply_ai().await;
+    let every = std::iter::once((captions, true)).chain(others.iter().map(|s| (&s.captions, false)));
+    for (engine, first) in every {
+        if updates.contains_key("stream_captions") {
+            engine.apply_parts().await;
+        }
+        // The lane set here is the first building's.
+        if engine.running() && (has(&["source_language", "realtime"]) || (first && has(&["audio_lane"]))) {
+            engine.restart().await;
+        } else if engine.running() && has(&["ai", "openai_api_key", "vercel_api_key"]) {
+            // A translation provider or key change moves the translator only; captions keep running.
+            engine.apply_ai().await;
+        }
     }
 
     let mut body = json!({"config": redacted(&api).await, "status": captions.status()});
