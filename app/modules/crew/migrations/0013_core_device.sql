@@ -8,20 +8,43 @@ alter table crew_push_subs add column device_id integer references devices (id) 
 create index crew_push_subs_device on crew_push_subs (device_id);
 
 create temp table device_map as
-    select id as part_id, (select coalesce(max(id), 0) from devices) + row_number() over (order by id) as device_id
-    from crew_devices;
+select
+    crew_devices.id as part_id,
+    (select coalesce(max(devices.id), 0) from devices) + row_number() over (order by crew_devices.id) as device_id
+from crew_devices;
 insert into devices (id, user_id, name, platform, user_agent, last_seen, created_at)
-    select m.device_id, d.user_id, case when d.label = '' then d.value else d.label end, 'web', '', null,
-           strftime('%Y-%m-%dT%H:%M:%SZ', d.added_ts, 'unixepoch')
-    from crew_devices d join device_map m on m.part_id = d.id;
-update crew_devices set device_id = (select device_id from device_map where part_id = crew_devices.id);
+select
+    m.device_id,
+    d.user_id,
+    case when d.label = '' then d.value else d.label end as name,
+    'web' as platform,
+    '' as user_agent,
+    null as last_seen,
+    strftime('%Y-%m-%dT%H:%M:%SZ', d.added_ts, 'unixepoch') as created_at
+from crew_devices as d inner join device_map as m on d.id = m.part_id;
+update crew_devices set device_id = (
+    select device_map.device_id from device_map
+    where device_map.part_id = crew_devices.id
+);
 drop table device_map;
 
 create temp table device_map as
-    select id as part_id, (select coalesce(max(id), 0) from devices) + row_number() over (order by id) as device_id
-    from crew_push_subs;
+select
+    crew_push_subs.id as part_id,
+    (select coalesce(max(devices.id), 0) from devices) + row_number() over (order by crew_push_subs.id) as device_id
+from crew_push_subs;
 insert into devices (id, user_id, name, platform, user_agent, last_seen, created_at)
-    select m.device_id, s.user_id, 'Browser alerts', 'web', '', null, s.created_at
-    from crew_push_subs s join device_map m on m.part_id = s.id;
-update crew_push_subs set device_id = (select device_id from device_map where part_id = crew_push_subs.id);
+select
+    m.device_id,
+    s.user_id,
+    'Browser alerts' as name,
+    'web' as platform,
+    '' as user_agent,
+    null as last_seen,
+    s.created_at
+from crew_push_subs as s inner join device_map as m on s.id = m.part_id;
+update crew_push_subs set device_id = (
+    select device_map.device_id from device_map
+    where device_map.part_id = crew_push_subs.id
+);
 drop table device_map;

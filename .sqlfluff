@@ -1,0 +1,11 @@
+[sqlfluff]
+dialect = sqlite
+templater = raw
+max_line_length = 120
+
+# The schema lines up column types and constraints in columns; allow the padding.
+[sqlfluff:layout:type:data_type]
+spacing_before = any
+
+[sqlfluff:layout:type:column_constraint_segment]
+spacing_before = any

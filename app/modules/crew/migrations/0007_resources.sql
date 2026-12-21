@@ -9,7 +9,7 @@ create table crew_resources (
     kind        text    not null check (kind in ('file', 'link', 'embed')),
     title       text    not null,
     url         text,
-    stored      text,
+    stored      text, -- noqa: RF04
     ext         text,
     size        integer,
     created_by  integer references users (id) on delete set null,

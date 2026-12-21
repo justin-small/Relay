@@ -1,0 +1,7 @@
+# Build output and local checkouts; lint only the SQL tracked in this repo.
+**/target/
+**/node_modules/
+**/build/
+**/.venv/
+.claude/
+desktop/src-tauri/relay-backend/

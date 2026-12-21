@@ -38,7 +38,7 @@ create unique index screens_name on screens (name collate nocase);
 create index screens_place on screens (place_id);
 
 create table screen_keys (
-    key        text primary key,
+    key        text primary key, -- noqa: RF04
     screen_id  integer not null references screens (id) on delete cascade
 );
 create index screen_keys_screen on screen_keys (screen_id);

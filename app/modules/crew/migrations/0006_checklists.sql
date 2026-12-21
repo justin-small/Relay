@@ -14,7 +14,7 @@ create table crew_checklist_items (
     id            integer primary key autoincrement,
     checklist_id  integer not null references crew_checklists (id) on delete cascade,
     sort          integer not null,
-    text          text    not null
+    text          text    not null -- noqa: RF04
 );
 create index crew_checklist_items_list on crew_checklist_items (checklist_id, sort);
 

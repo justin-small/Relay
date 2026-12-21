@@ -13,7 +13,7 @@ create table audit_log (
     actor_name     text    not null default '',
     actor_username text    not null default '',
     token_name     text    not null default '',
-    action         text    not null,
+    action         text    not null, -- noqa: RF04
     summary        text    not null,
     target         text    not null default '',
     detail         text    not null default '',
