@@ -12,7 +12,7 @@ so you can go back to 2.0 at any time until you remove it yourself.
 
 | Imported | Not imported |
 |---|---|
-| `config.json`: OpenAI key, languages, modules, schedules, alert buttons, paired panels | `certs`: the old certificate (a new one is made) |
+| `config.json`: OpenAI key, languages, Planning Center, schedules, alert buttons, paired panels | `certs`: the old certificate (a new one is made) |
 | `blocklist.txt` | The generated `Caddyfile` |
 | `recordings` | |
 | `panel-firmware` | |
@@ -31,19 +31,11 @@ works once, for that, and is then removed from the settings.
 3. On the first-run page, find **Coming from Relay 2.0?**, type the path of
    your old `Relay` folder (or the `docker-config` folder inside it) and press
    **Import from a previous Relay**.
-4. Enter your old admin token, choose a username and password, and create the
-   Owner.
+4. Enter your old admin token and your church's name, choose a username and
+   password, and create the Owner.
 
-Prefer the command line? With Relay closed, run this from the Relay folder:
-
-```
-python tools/import_docker.py "C:\path\to\old\Relay"
-```
-
-Running it twice is safe: the second run changes nothing. If this Relay already
-has an OpenAI key of its own, the import stops rather than replace it; add
-`--force` to replace it, and the current file is kept as
-`config.json.before-import`.
+Running the import twice is safe: the second run changes nothing. If this Relay
+already has an OpenAI key of its own, the import stops rather than replace it.
 
 ## What changes
 
@@ -54,6 +46,15 @@ has an OpenAI key of its own, the import stops rather than replace it; add
 - **Your audio input.** An input saved under a PulseAudio name is replaced by
   this computer's default input, with a notice. Pick the input again in
   Settings and save.
+- **Schedules.** Each 2.0 schedule keeps its name, days and times, and still
+  starts and stops captions. Relay now uses one time zone for everything: it
+  takes the zone of your first schedule. Check the **Schedules** page if your
+  schedules used different zones.
+- **Captions use your OpenAI key.** Relay's first choice for transcribing is
+  now ElevenLabs, through a Vercel AI Gateway key. Without that key it uses
+  OpenAI, as 2.0 did, and says so on the admin panel.
+- **One building.** Everything starts in one building, named after your church.
+  If your campus has more, see [Buildings](#buildings).
 - **Ports and addresses.** The container's own ports and listening address are
   dropped; the app chooses its own.
 - **Caption panels keep working.** Their pairing is in `config.json` and Relay
