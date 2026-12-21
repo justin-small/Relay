@@ -50,9 +50,6 @@ service needs; they do not keep what Relay writes.
 
 Known gaps:
 
-- Changing a Videohub route from Relay is refused with "No module that is on can apply this": core lists the router's ports as
-  channels but nothing offers to apply them. Labels, locks and reading the routing work. This is Relay's behaviour with the
-  fake, not a limit of the fake.
 - The ATEM, desk and WING cards show what Relay sent, not a changed value, because those fakes keep no program or fader state.
 - Lightkey, Vista and Open Sound Meter have no offline button (they only receive or send UDP), and REAPER's feedback goes
   straight to Relay, so taking it offline does not stop that.
