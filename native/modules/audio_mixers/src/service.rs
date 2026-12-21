@@ -102,6 +102,11 @@ impl Service {
     }
 
     // -- settings -----------------------------------------------------------------------------------------------------
+    /// The waits a driver is given.
+    pub fn tuning(&self) -> Tuning {
+        self.tuning.clone()
+    }
+
     pub fn settings(&self) -> Value {
         clean_settings(&self.host.settings(KEY).unwrap_or(Value::Null))
     }

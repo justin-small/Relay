@@ -7,6 +7,7 @@
 pub mod access;
 pub mod automation;
 pub mod backoff;
+pub mod bench;
 pub mod caps;
 pub mod commands;
 pub mod gate;

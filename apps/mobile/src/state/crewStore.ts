@@ -49,6 +49,8 @@ type Answers = {
   editsLists: boolean;
   editsFiles: boolean;
   moderates: boolean;
+  /** The ref of the building picked in the profile; "" opens the first. */
+  building: string;
 };
 
 const empty: Answers = {
@@ -65,6 +67,7 @@ const empty: Answers = {
   editsLists: false,
   editsFiles: false,
   moderates: false,
+  building: "",
 };
 
 /** More than this waiting to send means something else is wrong. */
@@ -84,6 +87,7 @@ type CrewState = Answers & {
   /** Opens the app on sample data, with no Relay. */
   tryDemo: () => Promise<void>;
   setPref: (name: keyof Prefs, on: boolean) => Promise<boolean>;
+  openBuilding: (ref: string) => void;
   /** One call for a screen that keeps its own answer. Null when it failed; `problem` says why. */
   request: <T>(path: string, method?: "GET" | "POST" | "PUT" | "DELETE", body?: unknown) => Promise<T | null>;
   refreshHome: () => Promise<void>;
@@ -221,6 +225,8 @@ export const useCrewStore = create<CrewState>((set, get) => {
       set({ ...empty, session, channel: "team", problem: null });
       keep("me", await whoAmI(session));
     },
+
+    openBuilding: (ref) => keep("building", ref),
 
     setPref: async (name, on) => {
       if (name === "reminders") {

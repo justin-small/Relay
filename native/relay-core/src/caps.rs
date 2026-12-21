@@ -62,6 +62,12 @@ pub struct PlanCap {
     pub zone: Box<dyn Fn() -> String + Send + Sync>,
 }
 
+/// `Arc<PlanBuildingTimesCap>`: as [`PlanCap::times`], for the service types one building follows (#1025).
+pub const PLAN_BUILDING_TIMES: &str = "plan.building_times";
+pub struct PlanBuildingTimesCap(pub BuildingTimes);
+/// The building ref, then `[from, to)` in UTC epoch seconds.
+pub type BuildingTimes = Box<dyn Fn(&str, i64, i64) -> Vec<i64> + Send + Sync>;
+
 /// `Arc<PlanStartsCap>` provided as `core.plan_starts` with the captions engine: the followed plan's service starts in `[from, to)` as
 /// UTC epoch seconds, for a module that reads a named schedule's openings (`schedules::PlanSource`), such as signage's countdown.
 pub const PLAN_STARTS: &str = "core.plan_starts";

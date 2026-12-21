@@ -188,7 +188,17 @@ impl Accounts {
         use std::hash::{BuildHasher, Hasher};
         let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
         let credential = format!("own-{:016x}{:016x}", random(), random());
-        let user = User { id: who.id, username: who.username, name: who.name, role: who.role, disabled: false, must_change_password: false, pin_set: false, token_id: 0, scope: (who.id != 0).then(|| who.permissions.clone()) };
+        // `permission@building` entries are what a building role adds (`User::all_permissions`).
+        let mut scope = std::collections::BTreeSet::new();
+        let mut in_buildings: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
+        for held in &who.permissions {
+            let (perm, building) = held.split_once('@').map_or((held.as_str(), None), |(p, b)| (p, Some(b)));
+            scope.insert(perm.to_owned());
+            if let Some(b) = building {
+                in_buildings.entry(b.to_owned()).or_default().insert(perm.to_owned());
+            }
+        }
+        let user = User { id: who.id, username: who.username, name: who.name, role: who.role, disabled: false, must_change_password: false, pin_set: false, token_id: 0, scope: (who.id != 0).then_some(scope), in_buildings };
         self.lent().insert(credential.clone(), user);
         Pass { accounts: self, credential }
     }
@@ -228,7 +238,7 @@ impl Accounts {
         if user.must_change_password && !need.pending_ok {
             return Err(detail(403, "password_change_required"));
         }
-        if need.perm.is_some_and(|p| !user.can(p)) {
+        if need.perm.is_some_and(|p| !need.building.as_deref().map_or_else(|| user.can(p), |b| user.can_in(p, b))) {
             return Err(detail(403, NOT_ALLOWED));
         }
         Ok(user)
@@ -238,14 +248,22 @@ impl Accounts {
     /// the response to send (`require(perm)` in `app/users.py`).
     pub async fn require(&self, headers: &HeaderMap, conn: Option<Conn>, perm: &'static str) -> Result<(), Response> {
         let who = Who::of(headers, conn);
-        self.user_for(&who, &Need { perm: Some(perm), pending_ok: false, tokens: true }).await.map(|_| ())
+        self.user_for(&who, &Need { perm: Some(perm), pending_ok: false, tokens: true, building: None }).await.map(|_| ())
+    }
+
+    /// As [`Accounts::caller`], for something that belongs to `building`: a role held there counts too.
+    pub async fn caller_in(&self, headers: &HeaderMap, conn: Option<Conn>, perm: &'static str, building: &str) -> Result<Caller, Response> {
+        let who = Who::of(headers, conn);
+        let need = Need { perm: Some(perm), pending_ok: false, tokens: true, building: Some(building.to_owned()) };
+        let user = self.user_for(&who, &need).await?;
+        Ok(Caller { user, ip: who.ip })
     }
 
     /// The signed-in user behind a request, for a route that lives outside this file (the audio routes, #657): `perm` None is "just
     /// signed in". The refusal is the response to send. Keep the [`Caller`] to write the audit entry once the change succeeded.
     pub async fn caller(&self, headers: &HeaderMap, conn: Option<Conn>, perm: Option<&'static str>) -> Result<Caller, Response> {
         let who = Who::of(headers, conn);
-        let user = self.user_for(&who, &Need { perm, pending_ok: false, tokens: true }).await?;
+        let user = self.user_for(&who, &Need { perm, pending_ok: false, tokens: true, building: None }).await?;
         Ok(Caller { user, ip: who.ip })
     }
 
@@ -280,6 +298,7 @@ impl Accounts {
             pin_set: false,
             token_id: 0,
             scope: None,
+            in_buildings: std::collections::BTreeMap::new(),
         }))
     }
 
@@ -325,6 +344,7 @@ pub fn routes(acc: Shared) -> Router {
         .route("/api/admin/users/{id}", put(Accounts::api_user_update).delete(Accounts::api_user_delete))
         .route("/api/admin/users/{id}/password", post(Accounts::api_user_password))
         .route("/api/admin/users/{id}/signout", post(Accounts::api_user_signout))
+        .route("/api/admin/users/{id}/buildings", put(Accounts::api_user_buildings))
         .route("/api/admin/trusted-devices", get(Accounts::api_devices).post(Accounts::api_device_trust))
         .route("/api/admin/trusted-devices/{id}", delete(Accounts::api_device_revoke))
         .route("/api/admin/audit", get(Accounts::api_audit))

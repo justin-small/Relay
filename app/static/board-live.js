@@ -20,6 +20,7 @@
   function start(opts) {
     const capFeeds = {};      // language -> {es, lines, open, retry}
     let statusEs = null, stopped = false, timer = 0;
+    let building = null;      // whose captions (#1025), from the first answer; '' is the first building
 
     function items() { return opts.items() || []; }
     function capLines(f) { return f.lines.concat(f.open ? [f.open] : []); }
@@ -38,7 +39,7 @@
     function openCaptions(lang) {
       const f = capFeeds[lang] = capFeeds[lang] || { lines: [], open: '', retry: 1000, es: null };
       const qs = lang === 'SOURCE' ? 'stream=transcription' : 'stream=translation&lang=' + encodeURIComponent(lang);
-      const es = new EventSource('/stream?' + qs);
+      const es = new EventSource('/stream?' + qs + (building ? '&building=' + encodeURIComponent(building) : ''));
       f.es = es;
       es.onopen = function () { f.retry = 1000; };
       es.onmessage = function (ev) {
@@ -82,18 +83,24 @@
       Object.keys(capFeeds).forEach(function (l) {
         if (!w.langs[l] && capFeeds[l].es) { capFeeds[l].es.close(); capFeeds[l].es = null; }
       });
-      Object.keys(w.langs).forEach(function (l) { if (!capFeeds[l] || !capFeeds[l].es) openCaptions(l); else pushCaptions(l); });
+      if (building !== null) Object.keys(w.langs).forEach(function (l) { if (!capFeeds[l] || !capFeeds[l].es) openCaptions(l); else pushCaptions(l); });
       if (w.status && !statusEs) openStatus();
       if (!w.status && statusEs) { statusEs.close(); statusEs = null; }
     }
     async function poll() {
       if (stopped) return;
-      if (!document.hidden) {
+      if (!document.hidden || building === null) {
         try {
           const q = opts.screen ? '?screen=' + encodeURIComponent(opts.screen) : '';
           const res = await fetch(opts.base + '/_/data' + q, { cache: 'no-store', credentials: 'same-origin' });
           if (res.ok && !stopped) {
             const got = await res.json();
+            if ((got.building || '') !== building) {
+              // Another building's words must not stay on the screen.
+              Object.keys(capFeeds).forEach(function (l) { if (capFeeds[l].es) capFeeds[l].es.close(); delete capFeeds[l]; });
+              building = got.building || '';
+              refresh();
+            }
             const its = got.items || {};
             Object.keys(its).forEach(function (id) { opts.apply(id, its[id]); });
             if (opts.onPoll) opts.onPoll(got);

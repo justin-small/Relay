@@ -12,6 +12,11 @@
 
   // Headless displays (a house screen, a broadcast overlay) have no picker and
   // no A+/A- -- the URL fixes everything and nobody is standing there to tap.
+  // Which building's captions (#1025): a saved overlay's own, else the link or QR code's; none is the first.
+  const building = cfg.building || new URLSearchParams(location.search).get('building') || '';
+  if (building) document.querySelectorAll('a[href="/transcription"], a[href="/translation"], a[href="/both"]').forEach(function (a) {
+    a.setAttribute('href', a.getAttribute('href') + '?building=' + encodeURIComponent(building));
+  });
   const kiosk = cfg.screen || cfg.overlay;
   const fixedLang = cfg.screen ? cfg.screenLang : (cfg.overlay ? cfg.overlayLang : '');
 
@@ -346,6 +351,7 @@
       return;
     }
     const qs = new URLSearchParams({ stream: this.stream });
+    if (building) qs.set('building', building);
     if (this.lang) qs.set('lang', this.lang);
     if (this.finals) qs.set('finals', '1');
     if (this.lastSeq) qs.set('last_id', this.lastSeq);
@@ -402,7 +408,7 @@
     // arrive over the SSE connection (applyTargets), so there is no poll timer.
     let data;
     try {
-      data = await fetch('/api/targets', { cache: 'no-store' }).then(function (r) { return r.json(); });
+      data = await fetch('/api/targets' + (building ? '?building=' + encodeURIComponent(building) : ''), { cache: 'no-store' }).then(function (r) { return r.json(); });
     } catch (e) {
       if (statusDot) statusDot.className = 'dot err';
       return;

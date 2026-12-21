@@ -45,7 +45,7 @@ def config_for(d: dict) -> dict:
 
     host = "127.0.0.1"
     modules = ["obs", "propresenter", "reaper", "blackmagic", "unifi", "dante", "audio_mixers", "lighting", "wireless_mics",
-               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube", "cameras"]
+               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube", "cameras", "alert_events"]
     config: dict = {"modules": {m: {"enabled": True} for m in modules}}
     config["obs"] = {"machines": [{"id": "m1", "name": "OBS", "host": host, "port": port("obs")}],
                      "passwords": json.dumps({"m1": at("obs", "Password")})}
@@ -90,8 +90,8 @@ with section("relay-mock and Relay together"):
 
         d = devices()
         env = dict(pair for x in d.values() for pair in x["env"])
-        # The webhook is typed in on the Alert events out page against an alert button, which this test does not make.
-        talked_to = [k for k, v in d.items() if v["online"] is not None and k != "webhook"]
+        # The webhook hears of an event only when there is one, and Lightkey and Vista only when a cue is pressed.
+        talked_to = [k for k, v in d.items() if v["online"] is not None and k not in ("webhook", "lightkey", "vista")]
         with Live(config=config_for(d), env=env) as relay:
             owner = relay.owner()
             # These three are asked only when someone looks, so the test looks.
@@ -151,17 +151,63 @@ with section("relay-mock and Relay together"):
             does("ProPresenter stage message", "propresenter/stage", {"text": "Two minutes"}, said("propresenter", "stage message", "Two minutes"))
             does("ATEM program", "blackmagic/program", {"device": "atem", "source": 2}, said("atem", "commands from Relay", "CPgI"))
             does("HyperDeck record", "blackmagic/hyperdeck/record", {"device": "hyperdeck"}, said("hyperdeck", "commands from Relay", "record"))
-            # Not checked: a Videohub route. Relay answers 409 "No module that is on can apply this" because core lists the
-            # router's ports as channels but no module offers to apply them (see docs/mock-server.md).
+            # A Videohub route asked of core, as the route editor does it, reaches the router (#836).
+            def hub_channel(key: str) -> str:
+                chans = owner.get("/api/admin/network/channels").json()["channels"]
+                return next((c["ref"] for c in chans if any(e["key"] == key and not e["missing"] for e in c["ends"])), "")
+
+            check("the router's ports are channels", wait_for(lambda: bool(hub_channel("videohub:vout0") and hub_channel("videohub:vin1")), timeout=5))
+            does("Videohub route", "routes", {"destination": hub_channel("videohub:vout0"), "source": hub_channel("videohub:vin1")},
+                 lambda now: now["videohub"]["state"]["routing (output: input)"]["0"] == 1)
+            # And TAKE on the Blackmagic page (#1017).
+            does("Videohub TAKE", "blackmagic/videohub/route", {"device": "videohub", "output": 1, "input": 2},
+                 lambda now: now["videohub"]["state"]["routing (output: input)"]["1"] == 2)
+
+            # What Relay changes, the fake holds, and Relay reads it back.
+            reads("Relay reads the program it set", "blackmagic", lambda x: x["devices"][0]["mix_effects"][0]["program"] == 2)
+            eq("and the fake ATEM holds it", devices()["atem"]["state"]["program"], 2)
+
+            webhook = dict(d["webhook"]["setup"])["Address"]
+            saved = owner.post("/api/admin/alert-events", json={"webhook": {"enabled": True, "url": webhook}})
+            eq("the webhook is typed into Alert events out", saved.status_code, 200)
+            does("Alert events out test", "alert-events/test", {}, lambda now: "/relay" in json.dumps(now["webhook"]["state"]))
 
             if "allen_heath" in d:
                 reads("the WING answers", "audio_mixers", lambda x: x["desks"][3]["connected"] and x["desks"][3]["strips"][0]["name"] == "Pastor")
                 strips = {x["id"]: x["strips"] for x in owner.get("/api/admin/audio_mixers").json()["desks"]}
-                for desk, device, key in [("y", "yamaha", "recent lines from Relay"), ("x", "x32", "recent addresses from Relay"),
-                                          ("w", "wing", "recent addresses from Relay")]:
+                # What each desk holds for a muted channel 1.
+                for desk, device, key, muted in [("y", "yamaha", "channel 1 on", "0"), ("x", "x32", "channel 1 on", 0), ("w", "wing", "channel 1 mute", 1)]:
                     check(f"the {device} desk's strips are listed", bool(strips[desk]))
                     does(f"{device} mute", f"audio_mixers/{desk}/control", {"action": "mute", "strip": strips[desk][0]["key"], "value": True},
-                         lambda now, device=device, key=key: bool(now[device]["state"][key]))
+                         lambda now, device=device, key=key, muted=muted: now[device]["state"][key] == muted)
+                does("Allen & Heath mute", "audio_mixers/a/control", {"action": "mute", "strip": strips["a"][0]["key"], "value": True},
+                     lambda now: now["allen_heath"]["state"]["channel 1 muted"] is True)
+                reads("Relay reads the mutes back", "audio_mixers", lambda x: all(desk["strips"][0]["muted"] for desk in x["desks"]))
+
+            # "Test against my gear" (#936): each step's result, and a trace that names nobody.
+            def bench(path: str, **body) -> dict:
+                r = owner.post(f"/api/admin/{path}/bench", json={"capture": True, "watch": 0, **body})
+                check(f"{path} is tested", r.status_code == 200, f"{r.status_code} {r.text[:300]}")
+                report = r.json()
+                text = json.dumps(report)
+                eq(f"{path}'s report names nobody and no address", [s for s in ("Pastor", "127.0.0.1") if s in text], [])
+                check(f"{path}'s trace holds what crossed the connection",
+                      {"sent", "heard"} <= {m["dir"] for m in report["trace"]},
+                      f"{len(report['trace'])} messages: " + json.dumps(report["trace"][:4] + report["trace"][-4:]))
+                eq(f"{path} fails no step", [s for s in report["steps"] if s["result"] == "fail"], [])
+                return {s["label"]: s["result"] for s in report["steps"]}
+
+            receiver = bench("wireless-mics/a1")
+            eq("the receiver connects and reads its names", (receiver["Connect"], receiver["Channel names"]), ("pass", "pass"))
+            if "allen_heath" in d:
+                for desk, wrote in [("a", "check"), ("y", "pass"), ("x", "pass"), ("w", "pass")]:
+                    steps = bench(f"audio_mixers/{desk}")
+                    eq(f"desk {desk} connects, and changes nothing unasked", (steps["Connect"], steps["Mute a test channel"]), ("pass", "skipped"))
+                    strip = strips[desk][0]["key"]
+                    unconfirmed = owner.post(f"/api/admin/audio_mixers/{desk}/bench", json={"strip": strip})
+                    eq(f"desk {desk}: a write check needs confirming", unconfirmed.status_code, 400)
+                    eq(f"desk {desk}: the test channel is written", bench(f"audio_mixers/{desk}", strip=strip, confirm=True)["Mute a test channel"], wrote)
+                reads("the test channel is left muted, as it was", "audio_mixers", lambda x: all(desk["strips"][0]["muted"] for desk in x["desks"]))
 
             # The first button of each: QLC+ also lists its grand master and "stop all" after the console's own buttons.
             cues = {c["program"]: c["id"] for c in reversed(owner.get("/api/admin/lighting").json()["cues"]) if c["kind"] == "button"}
@@ -179,6 +225,9 @@ with section("relay-mock and Relay together"):
             eq("an action is accepted", ok.status_code, 200)
             eq("and done", devices()["obs"]["state"]["program"], "Worship")
             eq("a wrong value is refused", page.post("/act/obs/scene", json={"value": "Nowhere"}).status_code, 400)
+            for name in ("lightkey", "vista", "open_sound_meter", "reaper"):
+                page.post(f"/act/{name}/offline", json={})
+                eq(f"{name} can be taken offline", devices()[name]["online"], False)
             page.post("/act/obs/offline", json={})
             eq("a fake can be taken offline", devices()["obs"]["online"], False)
             eq("a form post from another site is refused", page.post("/act/obs/online", data={"value": ""}).status_code, 415)

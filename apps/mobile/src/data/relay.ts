@@ -27,7 +27,11 @@ export type Me = {
   role: string;
   must_change_password: boolean;
   permissions?: string[];
+  /** The church's buildings, each with this person's role there; empty while there is only one. */
+  buildings?: Building[];
 };
+
+export type Building = { ref: string; name: string; role: string };
 
 const SESSION_KEY = "relay.crew.session.v1";
 
@@ -241,11 +245,12 @@ export async function upload<T>(
 
 /** Who is signed in, with what they may do. */
 export async function whoAmI(session: Session): Promise<Me> {
-  const { user, permissions } = await call<{
+  const { user, permissions, buildings } = await call<{
     user: Me;
     permissions?: string[];
+    buildings?: Building[];
   }>(session, "/api/admin/me");
-  return { ...user, permissions: permissions ?? [] };
+  return { ...user, permissions: permissions ?? [], buildings: buildings ?? [] };
 }
 
 /** Relay gave this account a password that must be replaced before anything else. */

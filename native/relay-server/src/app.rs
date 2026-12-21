@@ -96,6 +96,7 @@ pub struct App {
     shutdown: Shutdown,
     /// The captions engine, when it runs in this server.
     captions: Option<Arc<relay_captions::engine::Captions>>,
+    campus: Option<Arc<crate::campus::Campus>>,
 }
 
 /// `relay.db`: `RELAY_DATABASE` when set, else beside config.json (`app/db.py` `path`).
@@ -202,6 +203,7 @@ impl App {
         let (mut captions_stream, mut feed_alerts) = (false, None);
         let mut door = None;
         let mut engine_here = None;
+        let mut campus_here = None;
         // Where a command sends its request: these routes, once they are all here.
         let mut command_router = None;
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
@@ -329,7 +331,8 @@ impl App {
                             registry: Some(Arc::clone(&registry)),
                             host: Some(host.clone()),
                         });
-                        crate::tagacts::provide_capture(&host, &api.captions, &api.scheduler);
+                        crate::tagacts::provide_capture(&host, &api.campus);
+                        campus_here = Some(Arc::clone(&api.campus));
                         crate::commands::offer_captions(&host);
                         if show_api.is_some() {
                             crate::commands::offer_screens(&host);
@@ -587,6 +590,7 @@ impl App {
             tick: opts.tick,
             shutdown,
             captions: engine_here,
+            campus: campus_here,
         });
         app.announce(&net);
         app.publish(&net);
@@ -595,7 +599,7 @@ impl App {
 
     /// Captions stopped without anyone asking (`Captions::dropped`); the desktop app tells the operator.
     pub fn captions_dropped(&self) -> bool {
-        self.captions.as_ref().is_some_and(|c| c.dropped())
+        self.captions.as_ref().is_some_and(|c| c.dropped()) || self.campus.as_ref().is_some_and(|c| c.others().iter().any(|s| s.captions.dropped()))
     }
 
     pub fn viewer_port(&self) -> u16 {

@@ -32,7 +32,7 @@ impl Accounts {
             if permission.is_some_and(|p| !user.can(p)) {
                 return Err(detail(403, super::NOT_ALLOWED));
             }
-            return Ok(relay_core::access::Caller { id: user.id, username: user.username.clone(), name: user.name.clone(), role: user.role.clone(), permissions: user.permissions() });
+            return Ok(relay_core::access::Caller { id: user.id, username: user.username.clone(), name: user.name.clone(), role: user.role.clone(), permissions: user.all_permissions() });
         }
         match acc.any_users().await {
             Ok(true) => {}
@@ -56,7 +56,7 @@ impl Accounts {
             r = no_store(r);
             return Err(r);
         }
-        Ok(relay_core::access::Caller { id: user.id, username: user.username.clone(), name: user.name.clone(), role: user.role.clone(), permissions: user.permissions() })
+        Ok(relay_core::access::Caller { id: user.id, username: user.username.clone(), name: user.name.clone(), role: user.role.clone(), permissions: user.all_permissions() })
     }
 
     pub fn render_page(acc: &Accounts, template: &str, ctx: Value, status: u16) -> Response {

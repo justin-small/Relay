@@ -641,6 +641,53 @@
     refresh();
   }
 
+  // "Test against my gear": runs one device's guided check (#936), lists each step's result and offers the report,
+  // already scrubbed by the server, as a file. `channels` ([{value, label}]) offers a write check on a chosen
+  // channel, which runs only once the operator confirms it.
+  const BENCH_PILL = { pass: 'on', fail: 'err', unexpected: 'warn', check: 'warn', skipped: 'idle' };
+  function bench(url, opts) {
+    const o = opts || {};
+    const error = el('div', 'note err');
+    error.hidden = true;
+    const capture = el('input', { type: 'checkbox' });
+    const watch = el('input', { type: 'number', min: '0', max: '20', value: '5', className: 'sm' });
+    const pick = o.channels ? el('select', '', el('option', { value: '', text: 'No write check' }),
+      o.channels.map(function (c) { return el('option', { value: c.value, text: c.label }); })) : null;
+    const results = el('div');
+    results.setAttribute('role', 'status');
+    async function run() {
+      const body = { capture: capture.checked, watch: Math.max(0, Math.min(20, parseInt(watch.value, 10) || 0)) };
+      if (pick && pick.value) {
+        const name = pick.options[pick.selectedIndex].text;
+        if (!(await confirm('The test mutes ' + name + ' for a moment and then puts it back. Use a channel that is not '
+          + 'on air. A desk that cannot be asked ends unmuted unless Relay knew it was muted. Continue?'))) return;
+        body.strip = pick.value;
+        body.confirm = true;
+      }
+      results.replaceChildren(el('p', 'note', 'Testing. Move a fader or press a mute on the device now.'));
+      let report;
+      try { report = await api('POST', url, body); } catch (e) { results.replaceChildren(); throw e; }
+      results.replaceChildren.apply(results, report.steps.map(function (s) {
+        return el('div', 'ctl', pill(s.result, BENCH_PILL[s.result]), el('span', '', s.label), el('span', 'muted', s.detail));
+      }));
+      results.appendChild(button('Download report', function () {
+        const link = el('a', { download: 'relay-' + report.module + '-test.json' });
+        link.href = root.URL.createObjectURL(new root.Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+        link.click();
+        root.URL.revokeObjectURL(link.href);
+      }, 'sm'));
+    }
+    const box = el('details', 'sect', el('summary', '', 'Test against my gear'),
+      el('p', 'note', 'Checks this device step by step on a connection of its own. Nothing is changed'
+        + (pick ? ' unless you pick a test channel.' : '.')),
+      el('label', '', capture, ' Include the protocol trace, with names and addresses removed'),
+      field('Seconds to watch for a change made on the device', watch));
+    if (pick) box.appendChild(field('Test channel', pick));
+    box.appendChild(el('div', 'ctl', button('Run test', run, { error: note(error) })));
+    add(box, [error, results]);
+    return box;
+  }
+
   // The rack planner and network map share the catalogs of enabled modules.
   const deviceCatalogs = new Map();
   function deviceFace(...models) {
@@ -730,7 +777,7 @@
   }
 
   root.relayUI = { deviceFace, deviceModels, deviceArt: deviceArt, taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm,
-    button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
+    button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, bench: bench, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
     portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor,
     buildings: buildings, buildingName: buildingName, buildingPicker: buildingPicker,

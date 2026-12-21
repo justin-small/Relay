@@ -723,7 +723,9 @@ async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
     let items = widget_data(&ctx, board).await;
     let st = state(&ctx, board, None);
     let reload = lock(&ctx.live).get(&bid).map_or(0, |l| l.reload);
-    no_store(json!({"items": items, "page": st["page"], "rotate": st["rotate"], "now": wall(), "rev": cached_revision(&ctx, &settings, &bid, board), "reload": reload, "goto": elsewhere}))
+    // Whose captions the board's widgets show: its place's building (#1025).
+    let building = ctx.b.api.campus.building_of_key(board["place_ref"].as_str().unwrap_or("")).await;
+    no_store(json!({"items": items, "page": st["page"], "rotate": st["rotate"], "now": wall(), "rev": cached_revision(&ctx, &settings, &bid, board), "reload": reload, "goto": elsewhere, "building": building}))
 }
 
 fn too_many(ctx: &Ctx, who: &str) -> bool {

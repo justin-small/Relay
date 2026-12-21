@@ -1,6 +1,7 @@
 //! The fakes the modules' own tests use, put on fixed ports with what the control page can show and change.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -11,6 +12,57 @@ use crate::{atem_fake as bm, camera_fake as camera, dante_fake as dante,mixer_fa
 use mixers::Arg;
 
 const OBS_PASSWORD: &str = "relaymock";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the fake ATEM has on each bus of its one mix, and what Relay sent it.
+struct Buses {
+    program: u16,
+    preview: u16,
+    heard: Vec<String>,
+}
+
+impl Buses {
+    /// Apply Relay's commands. A cut and an auto transition both swap the buses, as the ATEM does.
+    fn take(&mut self, commands: Vec<(String, Vec<u8>)>) -> bool {
+        let mut changed = false;
+        for (name, data) in commands {
+            let source = data.get(2..4).and_then(|b| b.try_into().ok()).map(u16::from_be_bytes);
+            match (name.as_str(), source) {
+                ("CPgI", Some(n)) => self.program = n,
+                ("CPvI", Some(n)) => self.preview = n,
+                ("DCut" | "DAut", _) => std::mem::swap(&mut self.program, &mut self.preview),
+                _ => {}
+            }
+            changed |= matches!(name.as_str(), "CPgI" | "CPvI" | "DCut" | "DAut");
+            self.heard.push(name);
+        }
+        let old = self.heard.len().saturating_sub(50);
+        self.heard.drain(..old);
+        changed
+    }
+
+    /// The program, preview and tally as the switcher reports them.
+    fn report(&self) -> Vec<Vec<u8>> {
+        let bus = |name, n: u16| {
+            let [hi, lo] = n.to_be_bytes();
+            bm::p::command(name, &[0, 0, hi, lo])
+        };
+        let tally: Vec<(u16, u8)> = (1..=3).map(|i| (i, u8::from(i == self.program) | (u8::from(i == self.preview) << 1))).collect();
+        vec![bus("PrgI", self.program), bus("PrvI", self.preview), bm::tally_cmd(&tally)]
+    }
+}
+
+/// An OSC value as the control page shows it.
+fn shown(v: Option<Arg>) -> Value {
+    match v {
+        Some(Arg::Int(i)) => json!(i),
+        Some(Arg::Float(f)) => json!(f),
+        _ => Value::Null,
+    }
+}
 
 pub async fn obs(ports: Ports) -> Result<Vec<Device>, String> {
     let fake = obs::Fake::start(OBS_PASSWORD).await;
@@ -93,12 +145,15 @@ pub async fn reaper(ports: Ports) -> Result<Vec<Device>, String> {
         0 => std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map_err(|e| e.to_string())?.port(),
         port => port,
     };
-    let fake = reaper::Fake::start(relay_listens).await;
+    // Its feedback goes through a link too, so offline stops it.
+    let back = Link::udp(0, relay_listens).await?;
+    let fake = reaper::Fake::start(back.port).await;
     let link = Link::udp(ports.at(3), fake.port).await?;
     let (see, act) = (Arc::clone(&fake), Arc::clone(&fake));
     Ok(vec![Device::new("reaper", "REAPER", "REAPER")
         .setup(&[("Host", "127.0.0.1"), ("Port", &link.port.to_string()), ("Listen port", &relay_listens.to_string())])
         .link(link)
+        .link(back)
         .state(move || {
             let mut s = see.lock();
             let old = s.got.len().saturating_sub(100);
@@ -141,39 +196,49 @@ pub async fn blackmagic(ports: Ports) -> Result<Vec<Device>, String> {
 
     let switcher = bm::Switcher::start().await;
     let link = Link::udp(ports.at(10), switcher.port).await?;
-    // The tests send the state themselves; here it goes out after each new connection, with a ping to keep it alive.
-    let alive = Arc::clone(&switcher);
+    let buses = Arc::new(Mutex::new(Buses { program: 1, preview: 2, heard: Vec::new() }));
+    // The tests send the state themselves; here it goes out after each new connection, with a ping to keep it alive, and Relay's commands change it.
+    let (alive, held) = (Arc::clone(&switcher), Arc::clone(&buses));
     tokio::spawn(async move {
         let mut dumped = 0;
         loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let hellos = alive.state().hellos;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (hellos, got) = {
+                let mut s = alive.state();
+                (s.hellos, std::mem::take(&mut s.got))
+            };
+            let changed = lock(&held).take(got);
             if hellos != dumped {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 alive.dump();
                 dumped = hellos;
+                let report = lock(&held).report();
+                alive.push(&report, None);
             } else if dumped > 0 {
-                alive.push(&[], None);
+                let report = if changed { lock(&held).report() } else { Vec::new() };
+                alive.push(&report, None);
             }
         }
     });
-    let (see, act) = (Arc::clone(&switcher), Arc::clone(&switcher));
+    let (see, act, seen, set) = (Arc::clone(&switcher), Arc::clone(&switcher), Arc::clone(&buses), buses);
     out.push(Device::new("atem", "ATEM switcher", "Blackmagic")
         .setup(&[("Type", "ATEM"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
         .link(link)
         .state(move || {
             let mut s = see.state();
-            let old = s.got.len().saturating_sub(50);
-            s.got.drain(..old);
             let acks = s.acks.len().saturating_sub(50);
             s.acks.drain(..acks);
-            json!({"connections": s.hellos, "commands from Relay": s.got.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()})
+            let b = lock(&seen);
+            json!({"connections": s.hellos, "program": b.program, "preview": b.preview, "commands from Relay": b.heard})
         })
         .actions(&[Action::field("program", "Cut to input", "1, 2 or 3")], move |_, value| {
             let n: u16 = value.trim().parse().ok().filter(|n| (1..=3).contains(n)).ok_or("Type 1, 2 or 3.")?;
-            let [hi, lo] = n.to_be_bytes();
-            let tally: Vec<(u16, u8)> = (1..=3).map(|i| (i, u8::from(i == n))).collect();
-            act.push(&[bm::p::command("PrgI", &[0, 0, hi, lo]), bm::tally_cmd(&tally)], None);
+            let report = {
+                let mut b = lock(&set);
+                b.program = n;
+                b.report()
+            };
+            act.push(&report, None);
             Ok(())
         }));
 
@@ -239,10 +304,14 @@ pub async fn unifi(ports: Ports) -> Result<Vec<Device>, String> {
 /// The desks keep their makers' ports: the mixer settings have no port field.
 pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
     let mut out = Vec::new();
+    // Channel 1 as the desk holds it: an SQ answers for its values, an Avantis only takes them.
+    let (strips, mut held): (mixers::Strips, _) = (Arc::default(), Arc::new(Mutex::new(HashMap::new())));
     let (name, model, wire) = if sq {
-        ("Allen & Heath SQ", "an SQ", mixers::sq().await.wire)
+        let desk = mixers::sq().await;
+        held = desk.values;
+        ("Allen & Heath SQ", "an SQ", desk.wire)
     } else {
-        ("Allen & Heath Avantis", "Avantis", mixers::avantis().await)
+        ("Allen & Heath Avantis", "Avantis", mixers::avantis_with(Arc::clone(&strips)).await)
     };
     let link = Link::tcp(51325, wire.port).await?;
     let wire = Arc::new(wire);
@@ -254,7 +323,17 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
             let mut got = mixers::lock(&see.got);
             let old = got.len().saturating_sub(96);
             got.drain(..old);
-            json!({"connections": see.connections(), "last bytes from Relay": got.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")})
+            let (muted, fader) = if sq {
+                let held = lock(&held);
+                let level = held.get(&mixers::ah::param(mixers::ah::sq_level_base("in"), 0)).map(|v| mixers::ah::sq_db(v.0, v.1));
+                (held.get(&(0, 0)).map(|v| v.1 == 1), level)
+            } else {
+                // The tests' desk is on MIDI channel 1 and one added by hand on the factory's 12.
+                let strips = lock(&strips);
+                let one = strips.get(&(0, 0)).or_else(|| strips.get(&(11, 0)));
+                (one.map(|s| s.0), one.and_then(|s| s.1).map(|v| mixers::ah::ah_db(i64::from(v))))
+            };
+            json!({"connections": see.connections(), "channel 1 muted": muted, "channel 1 fader (dB)": fader, "last bytes from Relay": got.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")})
         }));
 
     let cl = Arc::new(mixers::yamaha_cl().await);
@@ -267,7 +346,8 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
             let mut s = mixers::lock(&see.state);
             let old = s.lines.len().saturating_sub(20);
             s.lines.drain(..old);
-            json!({"scene": s.scene, "channel 1 name": s.params.get(&("MIXER:Current/InCh/Label/Name".to_owned(), 0, 0)), "recent lines from Relay": s.lines})
+            let one = |what: &str| s.params.get(&(format!("MIXER:Current/InCh/{what}"), 0, 0));
+            json!({"scene": s.scene, "channel 1 name": one("Label/Name"), "channel 1 on": one("Fader/On"), "channel 1 fader (1/100 dB)": one("Fader/Level"), "recent lines from Relay": s.lines})
         })
         .actions(&[Action::field("rename", "Rename channel 1", "name"), Action::button("mute", "Mute/unmute channel 1")], move |action, value| {
             let (what, v) = {
@@ -295,6 +375,8 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
             desk.set("/$ctl/lib/$actidx", Arg::Int(2));
         } else {
             desk.set("/ch/01/config/name", Arg::from("Pastor"));
+            desk.set("/ch/01/mix/on", Arg::Int(1));
+            desk.set("/ch/01/mix/fader", Arg::Float(0.75));
         }
         let link = Link::udp(port, desk.port).await?;
         let (see, act) = (Arc::clone(&desk), Arc::clone(&desk));
@@ -306,7 +388,8 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
                 let mut got = mixers::lock(&see.got);
                 let old = got.len().saturating_sub(20);
                 got.drain(..old);
-                json!({"recent addresses from Relay": got.iter().map(|g| g.0.clone()).collect::<Vec<_>>()})
+                let (mute, what, fader) = if wing { ("/ch/1/mute", "channel 1 mute", "/ch/1/fdr") } else { ("/ch/01/mix/on", "channel 1 on", "/ch/01/mix/fader") };
+                json!({what: shown(see.value(mute)), "channel 1 fader": shown(see.value(fader)), "recent addresses from Relay": got.iter().map(|g| g.0.clone()).collect::<Vec<_>>()})
             })
             .actions(&[Action::field("name", "Rename channel 1", "name")], move |_, value| {
                 let (desk, address, name) = (Arc::clone(&act), if wing { "/ch/1/name" } else { "/ch/01/config/name" }, value.to_owned());

@@ -5,12 +5,11 @@
 
 use std::sync::Arc;
 
-use relay_captions::engine::Captions;
 use relay_core::caps::{AlertButtonsCap, TagAction, ALERT_BUTTONS, TAG_ACTION};
 use relay_core::commands::{self, Arg, Command, Risk};
 use relay_core::Host;
 
-use crate::scheduler::Scheduler;
+use crate::campus::Campus;
 use crate::show::Api;
 
 fn offer(host: &Host, name: &str, action: Box<relay_core::caps::TagActionFn>) {
@@ -83,32 +82,40 @@ pub fn provide_show(host: &Host, show: &Api) {
     offer_alerts(host, show);
 }
 
-/// The captions engine, when this server runs it. Pressing Start or Stop by tag is the operator's own doing, so the scheduler is told
-/// as it is when the button is pressed.
-pub fn provide_capture(host: &Host, captions: &Arc<Captions>, scheduler: &Arc<Scheduler>) {
-    let (engine, schedule) = (Arc::clone(captions), Arc::clone(scheduler));
-    offer(host, "capture-start", Box::new(move |_| {
-        let (engine, schedule) = (Arc::clone(&engine), Arc::clone(&schedule));
+/// The captions engines, when this server runs them. Pressing Start or Stop by tag is the operator's own doing, so the scheduler is
+/// told as it is when the button is pressed. A rule or a tag may name a building; without one it is the first (#1025).
+pub fn provide_capture(host: &Host, campus: &Arc<Campus>) {
+    let rooms = Arc::clone(campus);
+    offer(host, "capture-start", Box::new(move |building| {
+        let (rooms, building) = (Arc::clone(&rooms), building.unwrap_or_default());
         Box::pin(async move {
-            if engine.running() {
+            let Some(site) = rooms.find(&building).await else { return Err("That building is not one of this church's.".to_owned()) };
+            if site.captions.running() {
                 return Ok("The stream was already running.".to_owned());
             }
-            schedule.manual_start();
-            engine.start().await.map(|_| "The stream started.".to_owned()).map_err(|e| format!("The stream did not start: {}", e.message))
+            site.scheduler.manual_start();
+            site.captions.start().await.map(|_| "The stream started.".to_owned()).map_err(|e| format!("The stream did not start: {}", e.message))
         })
     }));
-    let (engine, schedule) = (Arc::clone(captions), Arc::clone(scheduler));
-    offer(host, "capture-stop", Box::new(move |_| {
-        let (engine, schedule) = (Arc::clone(&engine), Arc::clone(&schedule));
+    let rooms = Arc::clone(campus);
+    offer(host, "capture-stop", Box::new(move |building| {
+        let (rooms, building) = (Arc::clone(&rooms), building.unwrap_or_default());
         Box::pin(async move {
-            if !engine.running() {
+            let Some(site) = rooms.find(&building).await else { return Err("That building is not one of this church's.".to_owned()) };
+            if !site.captions.running() {
                 return Ok("The stream was already stopped.".to_owned());
             }
-            schedule.manual_stop();
-            engine.stop().await;
+            site.scheduler.manual_stop();
+            site.captions.stop().await;
             Ok("The stream stopped.".to_owned())
         })
     }));
-    also(host, "capture-start", "captions.start", "Start captions", "Start the captioning engine.", "session.control", None);
-    also(host, "capture-stop", "captions.stop", "Stop captions", "Stop the captioning engine.", "session.control", None);
+    let building = || {
+        let rooms = Arc::clone(campus);
+        Some(Arg::text("building", "The building; without one, the first").optional().choices(Box::new(move || {
+            rooms.all().into_iter().filter(|s| !s.building.is_empty()).map(|s| (s.building.clone(), s.name.clone())).collect()
+        })))
+    };
+    also(host, "capture-start", "captions.start", "Start captions", "Start the captioning engine.", "session.control", building());
+    also(host, "capture-stop", "captions.stop", "Stop captions", "Stop the captioning engine.", "session.control", building());
 }

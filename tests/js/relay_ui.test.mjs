@@ -314,3 +314,41 @@ describe("model illustrations", () => {
     });
   }
 });
+
+describe("bench", () => {
+  const all = (n, out = []) => { if (n.childNodes) { out.push(n); n.childNodes.forEach((c) => all(c, out)); } return out; };
+  const tag = (n, t) => all(n).filter((c) => c.tagName === t);
+
+  async function run(answer, pick) {
+    const sent = [];
+    const { ui } = load({
+      confirm: () => answer,
+      fetch: async (path, init) => {
+        sent.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ module: "audio_mixers", trace: [],
+          steps: [{ label: "Connect", result: "pass", detail: "Connected." }] }) };
+      },
+    });
+    Node_.prototype.setAttribute = function () {};
+    Node_.prototype.replaceChildren = function (...nodes) { this.childNodes = nodes; };
+    const box = ui.bench("/api/bench", { channels: [{ value: "in1", label: "in1 Pastor" }] });
+    const select = tag(box, "select")[0];
+    Object.assign(select, { options: select.childNodes, selectedIndex: pick, value: pick ? "in1" : "" });
+    const [capture, watch] = tag(box, "input");
+    Object.assign(capture, { checked: true });
+    watch.value = "99";
+    await tag(box, "button")[0].onclick();
+    return { sent, box };
+  }
+
+  it("asks for no write unless a channel is picked, and lists each step", async () => {
+    const { sent, box } = await run(true, 0);
+    assert.deepEqual(sent, [{ capture: true, watch: 20 }]);
+    assert.match(box.textContent, /pass.*Connect.*Connected\./);
+    assert.ok(tag(box, "button").some((b) => b.textContent === "Download report"));
+  });
+  it("writes to the picked channel only after the operator confirms", async () => {
+    assert.deepEqual((await run(false, 1)).sent, []);
+    assert.deepEqual((await run(true, 1)).sent, [{ capture: true, watch: 20, strip: "in1", confirm: true }]);
+  });
+});

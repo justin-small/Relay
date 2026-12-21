@@ -13,10 +13,11 @@
 //! Unproven points, to check on a real receiver: whether these keys are spelled as here on every model, whether a receiver answers `GET` for a channel it does
 //! not have, and the meter scale of audio (0-50, taken as a straight 0-100 after x2).
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use relay_core::backoff::Backoff;
+use relay_core::bench::{Dir, Tap};
 use relay_core::Net;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -143,11 +144,24 @@ pub struct Receiver {
     pub id: String,
     state: Mutex<State>,
     task: Mutex<Option<JoinHandle<()>>>,
+    /// Set only on a bench check's own connection (#936).
+    tap: OnceLock<Arc<Tap>>,
 }
 
 impl Receiver {
     pub fn new(id: &str, channels: usize) -> Arc<Self> {
-        Arc::new(Self { id: id.to_owned(), state: Mutex::new(State { chans: vec![Chan::default(); channels], connected: false, error: String::new() }), task: Mutex::new(None) })
+        Arc::new(Self { id: id.to_owned(), state: Mutex::new(State { chans: vec![Chan::default(); channels], connected: false, error: String::new() }), task: Mutex::new(None), tap: OnceLock::new() })
+    }
+
+    /// Record everything this connection sends and hears. Before [`Receiver::start`].
+    pub fn record(&self, tap: Arc<Tap>) {
+        let _ = self.tap.set(tap);
+    }
+
+    fn tapped(&self, dir: Dir, bytes: &[u8]) {
+        if let Some(tap) = self.tap.get() {
+            tap.record(dir, bytes);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -225,7 +239,9 @@ impl Receiver {
             st.error.clear();
         }
         for line in self.ask() {
-            say(&mut writer, format!("< {line} >").as_bytes()).await?;
+            let line = format!("< {line} >");
+            self.tapped(Dir::Sent, line.as_bytes());
+            say(&mut writer, line.as_bytes()).await?;
         }
         let mut heard = Instant::now();
         let mut last_poll = heard;
@@ -241,6 +257,7 @@ impl Receiver {
             let now = Instant::now();
             if let Some(n) = data {
                 heard = now;
+                self.tapped(Dir::Heard, &chunk[..n]);
                 buf.extend_from_slice(&chunk[..n]);
                 let (msgs, rest) = parse(&buf);
                 buf = rest;
@@ -257,6 +274,7 @@ impl Receiver {
             }
             if now.duration_since(last_poll) >= POLL {
                 last_poll = now;
+                self.tapped(Dir::Sent, b"< GET 1 TX_TYPE >");
                 say(&mut writer, b"< GET 1 TX_TYPE >").await?;
             }
         }

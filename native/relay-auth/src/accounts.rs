@@ -2,6 +2,7 @@
 //! are. The rules that protect the system (the rank rule, the last owner, no self-delete) live here, not in the web layer.
 //! An `actor` of `None` is the system itself (first-run setup, the lock-out tool) and is bound by no rank rule.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use sqlx::{Row, Sqlite, Transaction};
@@ -9,7 +10,7 @@ use sqlx::{Row, Sqlite, Transaction};
 use crate::db::{later, now, Auth};
 use crate::error::{Error, Refusal, Result};
 use crate::hash;
-use crate::perms::{rank, User, ROLES};
+use crate::perms::{rank, User, BUILDING_ROLES, ROLES};
 use crate::shared::{clean_name, user_of, COLS, PIN_ATTEMPTS, TOKEN_MIN_ROLE};
 
 /// One line of the Users page (`list_users`).
@@ -24,6 +25,8 @@ pub struct UserRow {
     pub pin_set: bool,
     pub last_login: Option<String>,
     pub created: String,
+    /// The roles held in buildings on top of `role`, by building ref (#1024).
+    pub building_roles: BTreeMap<String, String>,
 }
 
 pub struct NewUser<'a> {
@@ -100,6 +103,7 @@ impl Auth {
         )
         .fetch_all(&self.pool)
         .await?;
+        let mut held = self.building_roles().await?;
         Ok(rows
             .iter()
             .map(|r| UserRow {
@@ -112,8 +116,73 @@ impl Auth {
                 pin_set: r.get::<i64, _>("pin_set") != 0,
                 last_login: r.get("last_login"),
                 created: r.get("created"),
+                building_roles: held.remove(&r.get("id")).unwrap_or_default(),
             })
             .collect())
+    }
+
+    /// Everyone's building roles: user id, then building ref to role.
+    pub async fn building_roles(&self) -> Result<BTreeMap<i64, BTreeMap<String, String>>> {
+        let rows = sqlx::query("select r.user_id, b.uid, r.role from building_roles r join buildings b on b.id = r.building_id")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut all: BTreeMap<i64, BTreeMap<String, String>> = BTreeMap::new();
+        for r in &rows {
+            all.entry(r.get("user_id")).or_default().insert(format!("building:relay:{}", r.get::<String, _>("uid")), r.get("role"));
+        }
+        Ok(all)
+    }
+
+    /// The buildings, oldest first: `(ref, name)`.
+    pub async fn buildings(&self) -> Result<Vec<(String, String)>> {
+        let rows = sqlx::query("select uid, name from buildings order by id").fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(|r| (format!("building:relay:{}", r.get::<String, _>("uid")), r.get("name"))).collect())
+    }
+
+    /// The buildings `user_id` belongs to (all of them), each as `(ref, name, role)` with the higher of the church-wide and the
+    /// building role.
+    pub async fn my_buildings(&self, user_id: i64, church_role: &str) -> Result<Vec<(String, String, String)>> {
+        let mut held = self.building_roles().await?.remove(&user_id).unwrap_or_default();
+        Ok(self
+            .buildings()
+            .await?
+            .into_iter()
+            .map(|(id, name)| {
+                let role = held.remove(&id).filter(|r| rank(r) > rank(church_role)).unwrap_or_else(|| church_role.to_owned());
+                (id, name, role)
+            })
+            .collect())
+    }
+
+    /// Replace a person's building roles (building ref to role; a building left out has none). Returns what they held before.
+    /// The rank rule applies: nobody changes someone above them or gives a role above their own.
+    pub async fn set_building_roles(&self, id: i64, wanted: &BTreeMap<String, String>, actor: Option<&User>) -> Result<BTreeMap<String, String>> {
+        for role in wanted.values() {
+            if !BUILDING_ROLES.contains(&role.as_str()) {
+                return Err(Refusal::BadRole.into());
+            }
+            if actor.is_some_and(|a| rank(role) > rank(&a.role)) {
+                return Err(Refusal::RoleTooHigh.into());
+            }
+        }
+        let before = self.building_roles().await?.remove(&id).unwrap_or_default();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        target(&mut tx, id, actor).await?;
+        sqlx::query("delete from building_roles where user_id = ?").bind(id).execute(&mut *tx).await?;
+        for (building, role) in wanted {
+            let uid = building.strip_prefix("building:relay:").unwrap_or("");
+            let added = sqlx::query("insert into building_roles (user_id, building_id, role) select ?, id, ? from buildings where uid = ?")
+                .bind(id)
+                .bind(role)
+                .bind(uid)
+                .execute(&mut *tx)
+                .await?;
+            if added.rows_affected() == 0 {
+                return Err(Refusal::NotFound.into());
+            }
+        }
+        tx.commit().await?;
+        Ok(before)
     }
 
     pub async fn get_user(&self, id: i64) -> Result<Option<User>> {

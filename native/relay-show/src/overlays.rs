@@ -10,14 +10,14 @@ use serde_json::{json, Map, Value};
 pub const NAME_MAX: usize = 60;
 pub const ID_MAX: usize = 40;
 
-const KEYS: [&str; 22] = [
-    "preset", "stream", "lang", "lang2", "lines", "font", "w", "h", "hold", "safe", "plate", "matte", "bg", "pos", "align", "maxw", "family", "edge", "color", "platec", "mode", "finals",
+const KEYS: [&str; 23] = [
+    "preset", "stream", "building", "lang", "lang2", "lines", "font", "w", "h", "hold", "safe", "plate", "matte", "bg", "pos", "align", "maxw", "family", "edge", "color", "platec", "mode", "finals",
 ];
 
 /// Every option with its default, in the order the page lists them (`labels` last).
 pub fn defaults() -> Map<String, Value> {
     object(json!({
-        "preset": "", "stream": "translation", "lang": "", "lang2": "", "lines": 2, "font": 54, "w": 1920, "h": 1080, "hold": 4000, "safe": 5.0, "plate": 0.55,
+        "preset": "", "stream": "translation", "building": "", "lang": "", "lang2": "", "lines": 2, "font": 54, "w": 1920, "h": 1080, "hold": 4000, "safe": 5.0, "plate": 0.55,
         "matte": false, "bg": "transparent", "pos": "bottom", "align": "center", "maxw": 88, "family": "sans", "edge": "plate", "color": "FFFFFF", "platec": "000000",
         "mode": "rollup", "finals": false, "labels": true,
     }))
@@ -149,6 +149,11 @@ fn clean_one(key: &str, raw: &Value) -> Option<Value> {
         "mode" => one_of(raw, &["rollup", "popon"]),
         "matte" | "finals" | "labels" => Some(json!(truthy(raw))),
         "color" | "platec" => hex(text_of(raw).trim()).filter(|d| d.len() == 6).map(|d| json!(d.to_ascii_uppercase())),
+        // A building ref, or "" for the first building.
+        "building" => {
+            let val = text_of(raw).trim().to_owned();
+            (val.is_empty() || val.strip_prefix("building:relay:").is_some_and(|id| !id.is_empty() && id.len() <= ID_MAX && id.bytes().all(|b| b.is_ascii_alphanumeric()))).then(|| json!(val))
+        }
         "lang" | "lang2" => {
             let val = text_of(raw).trim().to_uppercase();
             (val.is_empty() || languages::is_target(&val)).then(|| json!(val))

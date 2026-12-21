@@ -7,7 +7,18 @@ impl Accounts {
     pub(super) async fn me_payload(acc: &Accounts, who: &Who, user: &User) -> Result<Value, Response> {
         let device = acc.auth.device_for(&who.cookie(DEVICE_COOKIE)).await.map_err(failure)?;
         let prefs = if user.id != 0 { acc.auth.all_prefs(user.id).await.map_err(failure)? } else { Value::Object(Map::new()) };
+        // A church with one building shows none.
+        let mut buildings = if user.id == 0 { Vec::new() } else { acc.auth.my_buildings(user.id, &user.role).await.map_err(failure)? };
+        if buildings.len() < 2 {
+            buildings.clear();
+        }
+        let added = user.added_in_buildings();
+        let buildings: Vec<Value> = buildings
+            .into_iter()
+            .map(|(id, name, role)| json!({"added": added.get(&id), "ref": id, "name": name, "role": role}))
+            .collect();
         Ok(json!({
+            "buildings": buildings,
             "user": {"id": user.id, "username": user.username, "name": user.name, "role": user.role, "must_change_password": user.must_change_password},
             "permissions": user.permissions().into_iter().collect::<Vec<_>>(),
             "pin_set": user.pin_set,
