@@ -252,7 +252,11 @@ impl Control {
         if !matches!(direction, "next" | "previous") {
             return Err(ControlError::Invalid);
         }
-        self.act(&format!("/v1/trigger/{direction}")).await?;
+        // `/v1/trigger/next` steps whatever is selected in ProPresenter's window, which need not be what is on screen.
+        match self.act(&format!("/v1/presentation/active/{direction}/trigger")).await {
+            Err(e) if e.status == 404 => self.act(&format!("/v1/trigger/{direction}")).await?, // nothing is live yet
+            other => other?,
+        }
         Ok(None)
     }
 

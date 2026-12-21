@@ -387,7 +387,10 @@ async fn rta_serve(sock: TcpStream, level: Arc<Mutex<f64>>) {
             _ = tick.tick() => {
                 let spl = *lock(&level);
                 let bands: Vec<f64> = (0..31).map(|i| spl - 20.0 - f64::from((i - 12i32).abs())).collect();
-                if sink.send(Message::text(json!({"spl": spl, "signal": "Present", "rta": bands}).to_string())).await.is_err() { return; }
+                // The shape ProdMesh Remote RTA sends (read from a real one, 2026-12-21).
+                let message = json!({"alarm": {"state": 0}, "bands_db": bands, "fast_db": spl, "slow_db": spl, "leq_db": spl, "mode": "acoustic", "weighting": "A",
+                    "signal": {"enabled": true, "state": "ok", "silent_for_s": 0, "threshold_db": -60}});
+                if sink.send(Message::text(message.to_string())).await.is_err() { return; }
             }
             got = stream.next() => if !matches!(got, Some(Ok(_))) { return },
         }

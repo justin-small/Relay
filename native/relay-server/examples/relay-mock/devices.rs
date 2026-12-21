@@ -115,7 +115,7 @@ pub async fn propresenter(ports: Ports) -> Result<Vec<Device>, String> {
             s.requests.drain(..old);
             json!({"presentation": s.presentation.as_ref().map(|p| p.name.clone()), "slide": s.index, "slides": s.texts(), "stage message": s.stage})
         })
-        .actions(&[Action::button("next", "Next slide"), Action::button("previous", "Previous slide"), Action::button("song", "Put the song up"), Action::button("clear", "Clear"), Action::field("present", "Show a presentation", "name")], move |action, value| {
+        .actions(&[Action::button("next", "Next slide"), Action::button("previous", "Previous slide"), Action::button("song", "Put the song up"), Action::button("clear", "Clear"), Action::field("present", "Show a presentation", "name"), Action::field("select", "Highlight without showing", "name")], move |action, value| {
             {
                 let mut s = act.lock();
                 let last = s.texts().len().saturating_sub(1);
@@ -124,6 +124,7 @@ pub async fn propresenter(ports: Ports) -> Result<Vec<Device>, String> {
                     "previous" => s.index = s.index.map(|i| i.saturating_sub(1)),
                     "song" => s.default_song(),
                     "clear" => s.clear(),
+                    "select" => s.selected = Some(value.trim().to_owned()).filter(|n| !n.is_empty()),
                     _ => {
                         let name = value.trim();
                         if name.is_empty() {

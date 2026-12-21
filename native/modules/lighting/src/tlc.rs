@@ -493,6 +493,14 @@ impl TheLightingController {
     }
 }
 
+/// What is on after Relay's own press: the controller may not push a change back, so ask. A failure leaves the copy for
+/// the held connection to correct, since the press itself was sent.
+async fn reread(link: &mut Link, copy: &Mutex<Copy>) {
+    if let Ok((buttons, faders)) = link.read_list().await {
+        lock(copy).apply(&buttons, &faders);
+    }
+}
+
 /// The held connection: follows the controller's pushes and re-reads the list every `refresh` of quiet.
 async fn hold(p: &Program, net: &Net, t: &Timing, copy: &Mutex<Copy>, wait: &mut std::time::Duration) -> Result<(), Fail> {
     let mut link = login(p, net, t).await?;
@@ -559,7 +567,7 @@ impl Backend for TheLightingController {
             if cue.starts_with('s') && cue.get(1..).is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())) {
                 return Err(BackendError::new("That is a fader: set its level instead."));
             }
-            let (hold_for, settle, cue) = (self.t.flash_hold, self.t.settle, cue.to_owned());
+            let (hold_for, settle, cue, copy) = (self.t.flash_hold, self.t.settle, cue.to_owned(), Arc::clone(&self.copy));
             self.with(|l| {
                 Box::pin(async move {
                     let silent = |_| BackendError::new(SILENT);
@@ -573,6 +581,7 @@ impl Backend for TheLightingController {
                         l.send(&[if b.pressed { "BUTTON_RELEASE" } else { "BUTTON_PRESS" }, &b.name]).await.map_err(silent)?;
                     }
                     tokio::time::sleep(settle).await;
+                    reread(l, &copy).await;
                     Ok(())
                 })
             })
@@ -582,7 +591,7 @@ impl Backend for TheLightingController {
 
     fn release<'a>(&'a self, cue: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
-            let (settle, cue) = (self.t.settle, cue.to_owned());
+            let (settle, cue, copy) = (self.t.settle, cue.to_owned(), Arc::clone(&self.copy));
             self.with(|l| {
                 Box::pin(async move {
                     let silent = |_| BackendError::new(SILENT);
@@ -590,6 +599,7 @@ impl Backend for TheLightingController {
                     let b = buttons.into_iter().find(|b| button_id(&b.name) == cue).ok_or_else(|| BackendError::new("The controller no longer has that button."))?;
                     l.send(&["BUTTON_RELEASE", &b.name]).await.map_err(silent)?;
                     tokio::time::sleep(settle).await;
+                    reread(l, &copy).await;
                     Ok(())
                 })
             })

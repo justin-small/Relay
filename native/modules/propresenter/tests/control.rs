@@ -93,6 +93,24 @@ async fn nobody_signed_in_reaches_nothing_and_roles_hold() {
 }
 
 #[tokio::test]
+async fn next_steps_what_is_on_screen_not_what_is_highlighted() {
+    let r = rig().await;
+    up(&r).await;
+    let live = {
+        let mut f = r.fake.lock();
+        (f.selected, f.index) = (Some("Jesus".into()), Some(0));
+        f.presentation.as_ref().map(|p| p.name.clone())
+    };
+    assert_eq!(post(&r, "/step", json!({"direction": "next"})).await.0, StatusCode::OK);
+    let now = {
+        let f = r.fake.lock();
+        (f.presentation.as_ref().map(|p| p.name.clone()), f.index)
+    };
+    assert_eq!(now, (live, Some(1)));
+    r.module.stop().await;
+}
+
+#[tokio::test]
 async fn steps_slides_clears_the_grid_and_thumbnails() {
     let r = rig().await;
     up(&r).await;
@@ -100,7 +118,7 @@ async fn steps_slides_clears_the_grid_and_thumbnails() {
     assert_eq!(post(&r, "/step", json!({"direction": "next"})).await.0, StatusCode::OK);
     post(&r, "/step", json!({"direction": "previous"})).await;
     post(&r, "/next-presentation", json!({})).await;
-    assert_eq!(acts(&r), ["/v1/trigger/next", "/v1/trigger/previous", "/v1/playlist/focused/next/trigger"], "next, previous and the next item hit the right paths");
+    assert_eq!(acts(&r), ["/v1/presentation/active/next/trigger", "/v1/presentation/active/previous/trigger", "/v1/playlist/focused/next/trigger"], "next, previous and the next item hit the right paths");
     assert_eq!(post(&r, "/step", json!({"direction": "sideways"})).await.0, StatusCode::BAD_REQUEST, "a bad direction is refused");
     r.fake.lock().requests.clear();
     post(&r, "/slide", json!({"uuid": "P-Grea", "index": 3})).await;

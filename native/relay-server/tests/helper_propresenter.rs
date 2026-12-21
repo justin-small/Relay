@@ -142,7 +142,7 @@ async fn propresenter_is_followed_and_controlled_through_the_helper() {
     // Control goes the same way.
     let (status, stepped) = admin.send("POST", &format!("{B}/step"), &json!({"direction": "next"})).await;
     assert_eq!(status, 200, "{stepped}");
-    assert!(propresenter.requests("GET").iter().any(|r| r.0.starts_with("/v1/trigger/next")), "ProPresenter was stepped");
+    assert!(propresenter.requests("GET").iter().any(|r| r.0.starts_with("/v1/presentation/active/next/trigger")), "ProPresenter was stepped");
 
     // A picture comes through byte for byte, though it is not text.
     let (status, reply) = admin.raw("GET", &format!("{B}/thumbnail/P-B/0"), &Value::Null).await;
@@ -150,7 +150,7 @@ async fn propresenter_is_followed_and_controlled_through_the_helper() {
     assert!(status == 200 && reply.windows(picture.len()).any(|w| w == picture), "{status} {}", String::from_utf8_lossy(&reply));
 
     // View-only holds here too: nothing that acts is asked of the helper.
-    let triggers = || propresenter.requests("GET").iter().filter(|r| r.0.starts_with("/v1/trigger/")).count();
+    let triggers = || propresenter.requests("GET").iter().filter(|r| r.0.ends_with("/next/trigger") || r.0.starts_with("/v1/trigger/")).count();
     let before = triggers();
     assert_eq!(admin.send("POST", B, &json!({"view_only": true})).await.0, 200);
     assert_eq!(admin.send("POST", &format!("{B}/step"), &json!({"direction": "next"})).await.0, 409);

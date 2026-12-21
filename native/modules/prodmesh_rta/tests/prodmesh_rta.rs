@@ -55,6 +55,16 @@ fn reads_the_analysers_messages() {
 }
 
 #[test]
+fn reads_a_real_prodmesh_message() {
+    let real = |weighting: &str| json!({"alarm": {"state": 0}, "bands_db": bands(), "fast_db": 46.5, "leq_db": 53.3, "slow_db": 47.1, "signal": {"state": "ok", "silent_for_s": 0}, "weighting": weighting}).to_string();
+    let got = parse_message(&real("A")).unwrap();
+    assert_eq!((got.reading["a_slow"].clone(), got.reading["a_fast"].clone(), got.reading["leq_a"].clone()), (json!(47.1), json!(46.5), json!(53.3)));
+    assert_eq!(got.reading["bands"].as_array().unwrap().len(), 31);
+    assert_eq!(got.signal, "ok");
+    assert!(!parse_message(&real("C")).unwrap().reading.contains_key("a_slow"), "a C-weighted level is not shown as dBA");
+}
+
+#[test]
 fn cleans_settings() {
     assert_eq!(clean_settings(&json!({"url": "http://x"}))["url"], json!(""));
     assert_eq!(clean_settings(&json!({"url": "ws://10.0.0.5:8080/rta"}))["url"], json!("ws://10.0.0.5:8080/rta"), "a ws address is kept");
@@ -221,7 +231,8 @@ async fn serve(fake: Arc<Analyser>) -> u16 {
                 let (tx, mut rx) = mpsc::unbounded_channel::<()>();
                 fake.hang_up.lock().unwrap().push(tx);
                 *fake.connections.lock().unwrap() += 1;
-                sink.send(Message::text(json!({"spl": 77.0, "signal": "Present", "rta": bands()}).to_string())).await.ok();
+                // The shape ProdMesh Remote RTA sends.
+                sink.send(Message::text(json!({"slow_db": 77.0, "fast_db": 77.0, "weighting": "A", "bands_db": bands(), "signal": {"state": "ok"}}).to_string())).await.ok();
                 sink.send(Message::text("not json")).await.ok();
                 sink.send(Message::binary(vec![1, 2, 3])).await.ok();
                 loop {
@@ -259,13 +270,13 @@ async fn a_real_websocket_reaches_the_meters_and_reconnects() {
 
     assert!(until(4.0, || r.state()["connected"] == json!(true) && r.state()["messages"].as_u64().unwrap_or(0) >= 2).await, "connects and reads");
     let s = r.state();
-    assert_eq!((s["signal"].clone(), s["unknown"].clone(), s["samples"].clone()), (json!("Present"), json!(1), json!(["not json"])), "the odd message is counted and kept");
+    assert_eq!((s["signal"].clone(), s["unknown"].clone(), s["samples"].clone()), (json!("ok"), json!(1), json!(["not json"])), "the odd message is counted and kept");
     let reading = r.meters.reading("prodmesh_rta").unwrap();
     assert_eq!(reading["a_slow"], json!(77.0), "level");
     assert_eq!((reading["warn_db"].clone(), reading["limit_db"].clone()), (json!(80.0), json!(90.0)), "its own thresholds");
     assert_eq!(reading["bands"].as_array().unwrap().len(), 31);
     let h = r.module.health();
-    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Ok, "Connected, signal Present"));
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Ok, "Connected, signal ok"));
     assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Connected."}));
 
     fake.hang_up();

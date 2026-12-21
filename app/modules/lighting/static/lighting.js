@@ -20,6 +20,7 @@
   let tab = 'fire';
   let firstLoad = true;
   let firePage = '';                       // the page id on the Fire cues tab
+  let fireDrawn = {};                      // cue id to its button on that page
   let editing = -1;                        // the index in `pages` open in the editor, or -1
   let editor = null;
   let baseline = '';                       // what the open page looked like when last saved
@@ -55,6 +56,7 @@
     holder.textContent = '';
     const drawn = window.RelayLayout.draw(holder, { cols: page.cols, rows: page.rows, items: page.cues.map(toItem) }, onPress || null);
     Object.keys(drawn).forEach(function (id) { window.RelayLayout.update(drawn[id], { lit: !!(data && data.state && data.state[id]) }); });
+    return drawn;
   }
   function move(list, i, d) {
     const j = i + d;
@@ -126,19 +128,53 @@
     if (page) {
       $('ltFireBox').style.aspectRatio = page.cols + ' / ' + page.rows;
       const onPress = can('lighting.control') ? function (it) { press(it.props.cue); } : null;
-      drawPage($('ltFireGrid'), { cols: page.cols, rows: page.rows, cues: buttonsOf(page) }, onPress);
-    }
+      fireDrawn = drawPage($('ltFireGrid'), { cols: page.cols, rows: page.rows, cues: buttonsOf(page) }, onPress);
+    } else fireDrawn = {};
+    noteSilent(page);
     const sliders = page ? slidersOf(page) : [];
     $('ltLevels').hidden = !sliders.length;
     $('ltFaders').textContent = '';
     sliders.forEach(function (c) { $('ltFaders').appendChild(fader(c)); });
     renderLoose();
   }
+  // A program that reports nothing back would look like everything is off: say so.
+  function noteSilent(page) {
+    const programs = data.programs || [];
+    const silent = [];
+    (page ? page.cues : []).forEach(function (c) {
+      const p = programs.filter(function (x) { return c.id.indexOf(x.id + ':') === 0; })[0] || programs[0];
+      if (!p || !p.active || p.can_report_state) return;
+      const kind = (data.backends || []).filter(function (k) { return k.id === p.backend; })[0];
+      const name = kind ? kind.label : p.backend;
+      if (silent.indexOf(name) < 0) silent.push(name);
+    });
+    $('ltNoState').hidden = !silent.length;
+    $('ltNoState').textContent = silent.length ? 'Relay cannot see what is on in ' + silent.join(' or ') + ', so those cues never show as lit.' : '';
+  }
+  // What is on changes in the lighting program too, so ask again while the Fire cues tab is in view. Only the lit marks and
+  // levels are redrawn: an unsaved page edit and a slider being dragged are left alone.
+  async function follow() {
+    if (!data || tab !== 'fire' || !relayUI.shown($('page-lighting'))) return;
+    let d;
+    try { d = await send('GET', '/api/admin/lighting'); } catch (e) { return; }
+    data.state = d.state;
+    data.levels = d.levels;
+    Object.keys(fireDrawn).forEach(function (id) { window.RelayLayout.update(fireDrawn[id], { lit: !!(d.state && d.state[id]) }); });
+    document.querySelectorAll('#page-lighting [data-ltchip]').forEach(function (b) { b.classList.toggle('primary', !!(d.state && d.state[b.dataset.ltchip])); });
+    document.querySelectorAll('#page-lighting [data-ltfader]').forEach(function (s) {
+      const level = d.levels && d.levels[s.dataset.ltfader];
+      if (level === undefined || s === document.activeElement) return;
+      s.value = level;
+      s.nextElementSibling.textContent = s.value + '%';
+    });
+  }
+  setInterval(follow, 2000);
   function fader(cue) {
     const slider = el('input');
     slider.type = 'range'; slider.min = 0; slider.max = 100; slider.disabled = !can('lighting.control');
     slider.value = data && data.levels && data.levels[cue.id] !== undefined ? data.levels[cue.id] : 0;
     slider.setAttribute('aria-label', cue.name);
+    slider.dataset.ltfader = cue.id;
     const out = el('output', '', slider.value + '%');
     slider.oninput = function () { out.textContent = slider.value + '%'; };
     slider.onchange = async function () {
@@ -159,7 +195,9 @@
     rest.forEach(function (c) {
       if (c.kind === 'slider') { root.appendChild(fader(c)); return; }
       if (!can('lighting.control')) { root.appendChild(el('span', 'ltchip', c.name)); return; }
-      root.appendChild(button(c.name, function () { return press(c.id); }, 'sm' + (data.state && data.state[c.id] ? ' primary' : '')));
+      const b = button(c.name, function () { return press(c.id); }, 'sm' + (data.state && data.state[c.id] ? ' primary' : ''));
+      b.dataset.ltchip = c.id;
+      root.appendChild(b);
     });
   }
 
