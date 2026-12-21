@@ -238,9 +238,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "baseline",
     justifyContent: "space-between",
+    // At large text the detail moves under the heading instead of running out of the card.
+    flexWrap: "wrap",
     gap: 8,
   },
-  heading: { fontSize: 17, fontWeight: "600" },
+  heading: { flexShrink: 1, fontSize: 17, fontWeight: "600" },
   bodySmall: { fontSize: 15, lineHeight: 20 },
   button: {
     minHeight: 48,
@@ -248,6 +250,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 16,
+    paddingVertical: 8,
   },
   buttonText: { fontSize: 17, fontWeight: "600", textAlign: "center" },
   row: { flexDirection: "row", alignItems: "center", gap: 10 },

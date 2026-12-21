@@ -160,6 +160,97 @@ pub async fn remove(pool: &SqlitePool, user: &Caller, message_id: i64, current: 
     Ok(msg)
 }
 
+/// The accounts this person blocked in chat.
+pub async fn blocked(pool: &SqlitePool, user_id: i64) -> Result<BTreeSet<i64>> {
+    Ok(sqlx::query_scalar("select blocked_id from crew_chat_blocks where user_id = ?").bind(user_id).fetch_all(pool).await?.into_iter().collect())
+}
+
+/// A history as one person sees it: nothing from someone they blocked, and for a moderator how many reported each message.
+pub async fn for_viewer(pool: &SqlitePool, user: &Caller, mut messages: Vec<Value>) -> Result<Vec<Value>> {
+    let hidden = blocked(pool, user.id).await?;
+    messages.retain(|m| !m["user_id"].as_i64().is_some_and(|id| hidden.contains(&id)));
+    if user.can("crew.moderate") {
+        let counts: HashMap<i64, i64> = sqlx::query_as("select message_id, count(*) from crew_chat_reports group by message_id").fetch_all(pool).await?.into_iter().collect();
+        for m in &mut messages {
+            if let (Some(n), Some(o)) = (m["id"].as_i64().and_then(|id| counts.get(&id).copied()), m.as_object_mut()) {
+                o.insert("reports".into(), n.into());
+            }
+        }
+    }
+    Ok(messages)
+}
+
+/// Someone else's message that this person can read, for reporting it or blocking who wrote it.
+async fn readable_from_another(pool: &SqlitePool, user: &Caller, message_id: i64, current: &Namer) -> Result<Value> {
+    let found = sqlx::query(sqlx::AssertSqlSafe(format!("select {COLS} from crew_chat_messages where id = ?"))).bind(message_id).fetch_optional(pool).await?;
+    let Some(found) = found else { return Err(Invalid::with(404, "No such message.")) };
+    let msg = row(&found);
+    if !can_read(pool, user, &msg["channel"], current).await? {
+        return Err(Invalid::with(404, "No such message."));
+    }
+    if msg["user_id"].as_i64() == Some(user.id) {
+        return Err(Invalid::new("That is your own message."));
+    }
+    Ok(msg)
+}
+
+/// Flag a message for the moderators. Reporting it twice counts once.
+pub async fn report(pool: &SqlitePool, user: &Caller, message_id: i64, current: &Namer) -> Result<Value> {
+    let msg = readable_from_another(pool, user, message_id, current).await?;
+    sqlx::query("insert into crew_chat_reports (message_id, user_id) values (?, ?) on conflict do nothing").bind(message_id).bind(user.id).execute(pool).await?;
+    Ok(msg)
+}
+
+/// A moderator looked and is keeping the message.
+pub async fn dismiss(pool: &SqlitePool, user: &Caller, message_id: i64) -> Result<()> {
+    if !user.can("crew.moderate") {
+        return Err(Invalid::with(403, "You cannot clear reports."));
+    }
+    sqlx::query("delete from crew_chat_reports where message_id = ?").bind(message_id).execute(pool).await?;
+    Ok(())
+}
+
+/// Stop seeing what the author of this message writes.
+pub async fn block(pool: &SqlitePool, user: &Caller, message_id: i64, current: &Namer) -> Result<()> {
+    let msg = readable_from_another(pool, user, message_id, current).await?;
+    let Some(other) = msg["user_id"].as_i64() else { return Err(Invalid::new("That account is gone.")) };
+    sqlx::query("insert into crew_chat_blocks (user_id, blocked_id, name) values (?, ?, ?) on conflict do nothing")
+        .bind(user.id)
+        .bind(other)
+        .bind(msg["author"].as_str().unwrap_or(""))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn unblock(pool: &SqlitePool, user_id: i64, other: i64) -> Result<()> {
+    sqlx::query("delete from crew_chat_blocks where user_id = ? and blocked_id = ?").bind(user_id).bind(other).execute(pool).await?;
+    Ok(())
+}
+
+/// Who this person blocked: `[{"user_id", "name"}]`.
+pub async fn blocks(pool: &SqlitePool, user_id: i64) -> Result<Vec<Value>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as("select blocked_id, name from crew_chat_blocks where user_id = ? order by name").bind(user_id).fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|(id, name)| json!({"user_id": id, "name": name})).collect())
+}
+
+/// Lower case, with everything but letters and digits as one space, and a space at each end.
+fn words(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let mut out = String::from(" ");
+    for w in lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        out.push_str(w);
+        out.push(' ');
+    }
+    out
+}
+
+/// Whether a message has a word or phrase the church does not allow, matched whole.
+pub fn objectionable(body: &str, not_allowed: &[String]) -> bool {
+    let body = words(body);
+    not_allowed.iter().map(|w| words(w)).any(|w| w.len() > 1 && body.contains(&w))
+}
+
 pub async fn set_push(pool: &SqlitePool, user: &Caller, channel: &Value, on: &Value, current: &Namer) -> Result<()> {
     let (Some(on), true) = (on.as_bool(), can_read(pool, user, channel, current).await?) else { return Err(Invalid::new("Choose a channel you can read, and on or off.")) };
     let channel = channel.as_str().unwrap_or("");
@@ -177,6 +268,7 @@ struct Sub {
     user_id: i64,
     moderator: bool,
     role_chan: Option<String>,
+    blocked: BTreeSet<i64>,
     tx: mpsc::Sender<Value>,
 }
 
@@ -203,8 +295,20 @@ impl Hub {
         let mut g = self.lock();
         g.0 += 1;
         let id = g.0;
-        g.1.push(Sub { id, user_id: user.id, moderator: user.can("crew.moderate"), role_chan, tx });
+        g.1.push(Sub { id, user_id: user.id, moderator: user.can("crew.moderate"), role_chan, blocked: BTreeSet::new(), tx });
         (id, rx)
+    }
+
+    /// Keep what these accounts write off one stream.
+    pub fn hide(&self, id: u64, blocked: BTreeSet<i64>) {
+        if let Some(s) = self.lock().1.iter_mut().find(|s| s.id == id) {
+            s.blocked = blocked;
+        }
+    }
+
+    /// Tell the moderators' open chats to look again (a message was reported, or a report cleared).
+    pub fn tell_moderators(&self, event: &Value) {
+        self.lock().1.retain(|s| !s.moderator || s.tx.try_send(event.clone()).is_ok());
     }
 
     pub fn unsubscribe(&self, id: u64) {
@@ -218,7 +322,8 @@ impl Hub {
 
     pub fn publish(&self, channel: &str, event: &Value) {
         // A full queue drops the stream (its sender goes with it, so the phone's stream ends and it reconnects).
-        self.lock().1.retain(|s| !s.sees(channel) || s.tx.try_send(event.clone()).is_ok());
+        let author = event["message"]["user_id"].as_i64();
+        self.lock().1.retain(|s| !s.sees(channel) || author.is_some_and(|a| s.blocked.contains(&a)) || s.tx.try_send(event.clone()).is_ok());
     }
 
     /// A person signed out, was turned off, or changed role: end their streams so they reconnect fresh.
@@ -253,7 +358,11 @@ async fn may_read(pool: &SqlitePool, host: &Host, user_id: i64, channel: &str, c
 
 /// Who gets a quiet notification: opted in for this channel, allowed to read it, not the author, and not already looking at the chat.
 pub async fn push_targets(pool: &SqlitePool, host: &Host, channel: &str, author_id: Option<i64>, watching: &BTreeSet<i64>, current: &Namer) -> Result<Vec<i64>> {
-    let ids: Vec<i64> = sqlx::query_scalar("select p.user_id from crew_chat_push p join users u on u.id = p.user_id where p.channel = ? and u.disabled = 0").bind(channel).fetch_all(pool).await?;
+    let ids: Vec<i64> = sqlx::query_scalar("select p.user_id from crew_chat_push p join users u on u.id = p.user_id where p.channel = ? and u.disabled = 0 and not exists (select 1 from crew_chat_blocks b where b.user_id = p.user_id and b.blocked_id = ?)")
+        .bind(channel)
+        .bind(author_id)
+        .fetch_all(pool)
+        .await?;
     let mut out = Vec::new();
     for uid in ids {
         if Some(uid) == author_id || watching.contains(&uid) {

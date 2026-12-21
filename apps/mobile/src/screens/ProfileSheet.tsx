@@ -1,10 +1,11 @@
 import * as LocalAuthentication from "expo-local-authentication";
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Switch, Text, View } from "react-native";
 import { ActionButton, Muted, SectionTitle } from "../components";
 import type { Prefs } from "../data/prefs";
 import { changePassword, explain } from "../data/relay";
+import type { Blocked } from "../data/types";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { Field } from "./Field";
@@ -23,6 +24,17 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
   const [changing, setChanging] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const request = useCrewStore((s) => s.request);
+  const [blocked, setBlocked] = useState<Blocked[]>([]);
+
+  useEffect(() => {
+    if (!visible) return;
+    void request<{ blocked: Blocked[] }>("/crew/api/chat/blocks").then((data) => setBlocked(data?.blocked ?? []));
+  }, [visible, request]);
+
+  async function unblock(userId: number) {
+    if (await request(`/crew/api/chat/block/${userId}`, "DELETE")) setBlocked((list) => list.filter((b) => b.user_id !== userId));
+  }
 
   async function toggle(name: keyof Prefs, on: boolean) {
     setNote(null);
@@ -71,6 +83,10 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
               </View>
               <Switch accessibilityLabel={choice.title} value={prefs[choice.name]} onValueChange={(on) => void toggle(choice.name, on)} />
             </View>
+          ))}
+          {blocked.length ? <SectionTitle title="Blocked in chat" /> : null}
+          {blocked.map((person) => (
+            <ActionButton key={person.user_id} title={`Unblock ${person.name}`} secondary onPress={() => void unblock(person.user_id)} />
           ))}
           {note ? <Text style={{ color: t.warning }}>{note}</Text> : null}
           {session?.demo ? null : changing ? (

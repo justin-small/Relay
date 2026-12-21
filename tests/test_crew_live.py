@@ -19,7 +19,7 @@ HOSTS = ["youtube-nocookie.com", "youtube.com", "docs.google.com", "drive.google
 
 with Live(config={"modules": {"crew": {"enabled": False}}}) as relay:
     DEFAULTS = {"name": "Relay crew", "show_plan": True, "geofence": None, "embed_hosts": HOSTS,
-                "join_port": relay.listener_port("crew"), "remote_app": "off"}
+                "chat_words": [], "join_port": relay.listener_port("crew"), "remote_app": "off"}
     admin = relay.owner()
     member = relay.user("member", "crew1")
     anon = relay.anonymous()

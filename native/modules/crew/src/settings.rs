@@ -81,6 +81,18 @@ pub fn clean_geofence(raw: &Value) -> Result<Option<Value>, &'static str> {
     Ok(Some(json!({"lat": round6(lat), "lon": round6(lon), "radius_m": r.trunc() as i64})))
 }
 
+/// Words and phrases the chat refuses: trimmed, not empty, no repeats, at most 200 of 40 characters.
+pub fn clean_words(raw: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in raw.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let w: String = squeeze(w).chars().take(40).collect();
+        if !w.is_empty() && out.len() < 200 && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
 /// `Crew.clean`: right types, in range, a bad value becomes the default.
 pub fn clean(raw: &Value) -> Value {
     let name: String = raw.get("name").and_then(Value::as_str).map_or_default(|n| squeeze(n).chars().take(NAME_MAX).collect());
@@ -97,6 +109,7 @@ pub fn clean(raw: &Value) -> Value {
         "show_plan": raw.get("show_plan") != Some(&Value::Bool(false)),
         "geofence": fence,
         "embed_hosts": clean_hosts(raw.get("embed_hosts").unwrap_or(&Value::Null)),
+        "chat_words": clean_words(raw.get("chat_words").unwrap_or(&Value::Null)),
         "join_port": port,
         "remote_app": remote_app(raw.get("remote_app")),
     })

@@ -85,6 +85,7 @@ function seed(now: number) {
     notifications,
     waiting,
     arrived: null as number | null,
+    blocked: [] as { user_id: number; name: string }[],
     messages: {
       team: [
         said(2, 34, "Morning team. Band is loading in now."),
@@ -219,7 +220,27 @@ export function demoAnswer(path: string, method: string, body?: unknown, now = M
     case "GET /crew/api/chat/channels":
       return ok({ channels, moderator: true });
     case "GET /crew/api/chat/history":
-      return ok({ messages: s.messages[params.get("channel") ?? ""] ?? [] });
+      return ok({
+        messages: (s.messages[params.get("channel") ?? ""] ?? []).filter((m) => !s.blocked.some((b) => b.user_id === m.user_id)),
+      });
+    case "POST /crew/api/chat/report/:id":
+    case "DELETE /crew/api/chat/report/:id":
+      for (const m of Object.values(s.messages).flat()) {
+        if (m.id === last) m.reports = method === "POST" ? 1 : undefined;
+      }
+      return ok();
+    case "POST /crew/api/chat/block/:id": {
+      const from = Object.values(s.messages).flat().find((m) => m.id === last);
+      if (from?.user_id && !s.blocked.some((b) => b.user_id === from.user_id)) {
+        s.blocked = [...s.blocked, { user_id: from.user_id, name: from.author }];
+      }
+      return ok();
+    }
+    case "DELETE /crew/api/chat/block/:id":
+      s.blocked = s.blocked.filter((b) => b.user_id !== last);
+      return ok();
+    case "GET /crew/api/chat/blocks":
+      return ok({ blocked: s.blocked });
     case "POST /crew/api/chat/send": {
       const channel = text("channel");
       const message = { id: s.nextId(), user_id: ME.id, author: ME.name, body: text("body"), ts: now };

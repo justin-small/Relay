@@ -73,6 +73,32 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
         eq("a moderator may delete anyone's", booth.delete(f"/crew/api/chat/message/{theirs}").status_code, 200)
         eq("gone twice is not found", booth.delete(f"/crew/api/chat/message/{theirs}").status_code, 404)
 
+    with section("reporting and blocking"):
+        bad = send(cam2, "team", "something unkind").json()["message"]["id"]
+
+        def seen(c):
+            return [m for m in hist(c, "team").json()["messages"] if m["id"] == bad]
+
+        eq("a member reports another's", (aud.post(f"/crew/api/chat/report/{bad}").status_code, aud.post(f"/crew/api/chat/report/{bad}").status_code), (200, 200))
+        eq("not their own", cam2.post(f"/crew/api/chat/report/{bad}").status_code, 400)
+        eq("nor one that is not there", aud.post("/crew/api/chat/report/999999").status_code, 404)
+        eq("a moderator sees it was reported, once a person", seen(booth)[0].get("reports"), 1)
+        eq("others are not told", "reports" in seen(aud)[0], False)
+        eq("a member cannot clear a report", aud.delete(f"/crew/api/chat/report/{bad}").status_code, 403)
+        eq("a moderator can", (booth.delete(f"/crew/api/chat/report/{bad}").status_code, "reports" in seen(booth)[0]), (200, False))
+        eq("blocking takes their words away", (aud.post(f"/crew/api/chat/block/{bad}").status_code, seen(aud)), (200, []))
+        eq("only from the one who blocked", len(seen(cam1)), 1)
+        eq("the list says who", aud.get("/crew/api/chat/blocks").json()["blocked"], [{"user_id": ids["cam2"], "name": "Cam2"}])
+        eq("unblocking brings them back", (aud.delete(f"/crew/api/chat/block/{ids['cam2']}").status_code, len(seen(aud))), (200, 1))
+        eq("signed out cannot report", anon.post(f"/crew/api/chat/report/{bad}").status_code, 401)
+
+    with section("words the church does not allow"):
+        setup = {"name": "Crew", "show_plan": True, "geofence": None}
+        eq("must be a list", admin.post("/api/admin/crew", json={**setup, "chat_words": "darn"}).status_code, 400)
+        eq("saved trimmed, once each", admin.post("/api/admin/crew", json={**setup, "chat_words": [" darn ", "darn", "", "oh  no"]}).json()["chat_words"], ["darn", "oh no"])
+        eq("refused whole, whatever the case", [send(aud, "team", t).status_code for t in ("Darn!", "well oh, no")], [400, 400])
+        eq("part of a longer word is fine", send(aud, "team", "darning socks").status_code, 200)
+
     with section("quiet notifications"):
         eq("off until chosen", [c["push"] for c in cam1.get("/crew/api/chat/channels").json()["channels"]], [False, False])
         eq("a channel you cannot read cannot be turned on", cam1.put("/crew/api/chat/push", json={"channel": "role:audio", "on": True}).status_code, 400)
