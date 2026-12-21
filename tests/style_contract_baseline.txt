@@ -4,13 +4,13 @@
 # file  font  colour  radius
 app/modules/crew/templates/join.html 0 7 1
 app/modules/crew/templates/offline.html 0 5 0
-app/modules/intercom_remote/static/phone.html 4 16 1
+app/modules/intercom_remote/static/phone.html 4 15 1
 app/modules/lighting/templates/screen.html 2 4 1
 app/modules/ndi/templates/multiview.html 2 3 0
 app/modules/ndi/templates/view.html 2 9 1
 app/modules/obs/static/screen.css 5 12 3
 app/modules/parent_paging/templates/room.html 1 19 3
-app/modules/propresenter/static/slideview.css 10 19 4
+app/modules/propresenter/static/slideview.css 9 19 4
 app/modules/signage/static/player.js 0 7 0
 app/modules/signage/static/signage.js 0 1 0
 app/modules/signage/templates/player.html 0 2 0

@@ -15,9 +15,10 @@
     if (audioOnly) return;
     img.src = '/ndi/stream/' + enc + '?t=' + Date.now();
   }
-  img.onload = function () { msg.textContent = ''; retry = 1000; };
+  img.onload = function () { if (audioOnly) return; img.hidden = false; msg.textContent = ''; retry = 1000; };
   img.onerror = function () {
     if (audioOnly) return;
+    img.hidden = true;
     msg.textContent = 'Waiting for the source...';
     setTimeout(play, retry);
     retry = Math.min(10000, retry * 2);
@@ -59,7 +60,7 @@
         const m = await res.json(), levels = m.channels || [];
         info.textContent = m.width ? m.width + 'x' + m.height + (m.fps ? ' ' + m.fps + ' fps' : '') : '';
         if (m.audio_only && !audioOnly) { audioOnly = true; img.hidden = true; only.hidden = false; msg.textContent = ''; }
-        if (!m.audio_only && audioOnly) { audioOnly = false; img.hidden = false; only.hidden = true; play(); }
+        if (!m.audio_only && audioOnly) { audioOnly = false; only.hidden = true; play(); }
         sound.hidden = !levels.length && typeof m.db !== 'number';
         if (levels.length && levels.length !== count) build(levels.length);
         draw(levels, Date.now());

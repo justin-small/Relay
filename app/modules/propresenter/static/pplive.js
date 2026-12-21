@@ -29,7 +29,7 @@
     $('lbInterval').value = lobby.interval_s || 8;
     $('lbLoop').checked = lobby.loop !== false;
     $('svPublic').checked = !!view_.public;
-    const pick = $('lbPlaylist'), sgPick = $('sgPlaylist'), sg = settings.signage || {};
+    const pick = $('lbPlaylist'), sgPick = $('ppSgPlaylist'), sg = settings.signage || {};
     pick.textContent = '';
     sgPick.textContent = '';
     [pick, sgPick].forEach(function (sel) {
@@ -97,7 +97,7 @@
   }
 
   function renderSignage(g) {
-    const box = $('sgState');
+    const box = $('ppSgState');
     box.textContent = '';
     let line;
     if (!g.enabled) line = 'Off.';
@@ -106,13 +106,13 @@
     else line = g.slides + ' slide' + (g.slides === 1 ? '' : 's') + ' in the signage playlist "' + g.playlist_name + '", copied '
       + new Date(g.synced_at * 1000).toLocaleTimeString() + '.';
     box.appendChild(h('div', 't' + (g.enabled && !g.error ? '' : ' muted'), line));
-    $('sgSum').textContent = g.enabled ? (g.error ? 'needs attention' : 'on') : '';
+    $('ppSgSum').textContent = g.enabled ? (g.error ? 'needs attention' : 'on') : '';
     const manage = can('propresenter.manage');
-    ['sgPlaylist', 'sgOn'].forEach(function (id) { if (document.activeElement !== $(id)) $(id).disabled = !manage; });
-    $('sgSave').hidden = !manage;
-    $('sgSync').hidden = !manage;
-    $('sgSync').disabled = !g.enabled;
-    if (document.activeElement !== $('sgOn')) $('sgOn').checked = !!g.enabled;
+    ['ppSgPlaylist', 'ppSgOn'].forEach(function (id) { if (document.activeElement !== $(id)) $(id).disabled = !manage; });
+    $('ppSgSave').hidden = !manage;
+    $('ppSgSync').hidden = !manage;
+    $('ppSgSync').disabled = !g.enabled;
+    if (document.activeElement !== $('ppSgOn')) $('ppSgOn').checked = !!g.enabled;
   }
 
   async function poll() {
@@ -126,7 +126,7 @@
         const settings = body.settings || {};
         [['jobSv', (settings.view || {}).public ? 'Public' : 'Admin only', !!(settings.view || {}).public],
           ['jobLb', $('lbSum').textContent || 'Off', $('lbSum').textContent === 'running'],
-          ['jobSg', $('sgSum').textContent || 'Off', $('sgSum').textContent === 'on']].forEach(function (r) {
+          ['jobSg', $('ppSgSum').textContent || 'Off', $('ppSgSum').textContent === 'on']].forEach(function (r) {
           $(r[0]).textContent = r[1];
           $(r[0]).classList.toggle('ok', r[2]);
           $(r[0]).classList.toggle('muted', !r[2]);
@@ -157,11 +157,11 @@
   $('lbSave').addEventListener('click', function () {
     save('lbMsg', { lobby: { playlist: $('lbPlaylist').value, interval_s: Number($('lbInterval').value), loop: $('lbLoop').checked } });
   });
-  $('sgSave').addEventListener('click', function () {
-    save('sgMsg', { signage: { enabled: $('sgOn').checked, playlist: $('sgPlaylist').value } });
+  $('ppSgSave').addEventListener('click', function () {
+    save('ppSgMsg', { signage: { enabled: $('ppSgOn').checked, playlist: $('ppSgPlaylist').value } });
   });
-  $('sgSync').addEventListener('click', function () {
-    run(async function () { body = await post('/signage/sync'); say('sgMsg', 'Copied.'); });
+  $('ppSgSync').addEventListener('click', function () {
+    run(async function () { body = await post('/signage/sync'); say('ppSgMsg', 'Copied.'); });
   });
   $('svSave').addEventListener('click', function () {
     save('svMsg', { view: { timer: $('svTimer').value, public: $('svPublic').checked } });

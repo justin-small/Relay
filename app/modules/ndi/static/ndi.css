@@ -15,7 +15,7 @@
 .ndistage > b { font-size:var(--fs-lg); }
 .ndibig { margin-top:var(--sp-2); font-size:var(--fs-xl); font-weight:600; }
 .ndiarrow { display:flex; align-items:center; color:var(--muted); font-size:var(--fs-lg); }
-.ndicols { display:grid; grid-template-columns:repeat(auto-fit,minmax(20rem,1fr)); gap:var(--sp-4); align-items:start; }
+.ndicols { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap:var(--sp-4); align-items:start; }
 .ndicols > section { margin:0; }
 .ndisteps { list-style:none; margin:0; padding:0; }
 .ndisteps li { display:flex; align-items:center; gap:var(--sp-3); padding:var(--sp-3) 0; border-bottom:1px solid var(--border); }
@@ -30,6 +30,7 @@
 
 /* Coming in */
 #ndiTable .ndicam { width:6rem; }
+#ndiTable td:first-child { min-width:18ch; }
 #ndiTable td { vertical-align:middle; }
 
 /* Screens: multiview cards and the editor */

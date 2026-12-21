@@ -148,7 +148,14 @@
     w.dataset.shape = s.shape; w.dataset.kind = it.kind || 'text';
     w.style.background = s.bg; w.style.color = s.fg; w.style.setProperty('--rl-pressed', s.pressed);
     (KINDS[it.kind] || KINDS.text)(w, it, s);
-    if (it.off) { w.classList.add('rl-off'); w.appendChild(el('div', 'rl-offnote', it.off)); }
+    if (it.off) {
+      w.classList.add('rl-off');
+      const note = el('div', 'rl-offnote');
+      note.title = it.off;
+      note.appendChild(el('span', 'rl-off-full', it.off));
+      note.appendChild(el('span', 'rl-off-short', 'Module off'));
+      w.appendChild(note);
+    }
     return w;
   }
 

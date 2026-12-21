@@ -32,7 +32,7 @@
     else line = 'Plan "' + g.plan + '": ' + g.files + ' file' + (g.files === 1 ? '' : 's') + ', ' + g.texts + ' text slide'
       + (g.texts === 1 ? '' : 's') + ', copied ' + new Date(g.synced_at * 1000).toLocaleTimeString() + '.';
     say('sgState', line, g.enabled && !!g.error);
-    $('sgSum').textContent = g.enabled ? (g.error ? 'needs attention' : 'on') : '';
+    $('pcSgSum').textContent = g.enabled ? (g.error ? 'needs attention' : 'on') : '';
     const manage = can('planning_center.manage');
     FIELDS.forEach(function (id) { $(id).disabled = !manage; });
     $('sgSave').hidden = !manage;

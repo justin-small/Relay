@@ -112,7 +112,7 @@
     song.sections.forEach(function (sec, si) {
       const grid = h('div', 'snggrid');
       sec.slides.forEach(function (sl, i) {
-        const t = h('button', 'sngtile' + (pick[0] === si && pick[1] === i ? ' sel' : ''), slideBox(sl),
+        const t = h('button', 'sngtile' + (pick[0] === si && pick[1] === i ? ' sng-selected' : ''), slideBox(sl),
           h('div', 'm', h('span', '', String(i + 1)), h('span', '', sl.label || '')));
         t.type = 'button';
         t.onclick = function () { pick = [si, i]; renderGrid(); renderInspector(); };

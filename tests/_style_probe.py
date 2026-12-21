@@ -3,8 +3,9 @@ sweep in docs/ui-audit/demo). It reads what the browser drew, not the stylesheet
 its own way is caught however it did it.
 
 On the page that is showing:
-* every button is 34px (regular), 28px (.sm) or 32px (icon) tall, with a label of 12, 13 or 14px;
-* every text field and select is 34px or 28px tall, with text of 12, 13 or 14px;
+* standard buttons are 34px (regular), 28px (.sm) or 32px (icon) tall, with a label of 12, 13 or 14px;
+* NDI overview cards grow to fit their heading, description and live count;
+* every text field and select is 34px or 28px tall, with 16px text through 820px to avoid Safari zoom, otherwise 12, 13 or 14px;
 * text is drawn only at sizes on the type scale in tokens.css, and body text (not headings) at no more than 4 sizes.
 
 What is left out is listed in EXEMPT and written down in docs/ui-audit/standardization-spec.md: shell controls with
@@ -36,15 +37,19 @@ PROBE = r"""(exempt) => {
   for (const b of root.querySelectorAll('button, .btn, a.btnlink')) {
     if (!vis(b) || b.matches(exempt)) continue;
     const h = Math.round(b.getBoundingClientRect().height), fs = parseFloat(getComputedStyle(b).fontSize);
-    if (!BTN_H.includes(h)) bad.push('button ' + name(b) + ' is ' + h + 'px tall');
+    if (b.matches('#page-ndi .ndistage')) {
+      if (h < 34 || b.scrollHeight > b.clientHeight || b.scrollWidth > b.clientWidth)
+        bad.push('overview card ' + name(b) + ' is too small for its contents');
+    } else if (!BTN_H.includes(h)) bad.push('button ' + name(b) + ' is ' + h + 'px tall');
     if (!CTL_FS.includes(fs)) bad.push('button ' + name(b) + ' label is ' + fs + 'px');
   }
+  const fieldSizes = matchMedia('(max-width:820px)').matches ? [16] : CTL_FS;
   for (const i of root.querySelectorAll('input, select')) {
     if (!vis(i) || i.matches(exempt)) continue;
     if (/^(checkbox|radio|range|color|file|hidden|submit|button|image)$/.test(i.type)) continue;
     const h = Math.round(i.getBoundingClientRect().height), fs = parseFloat(getComputedStyle(i).fontSize);
     if (!FIELD_H.includes(h)) bad.push('field ' + name(i) + ' is ' + h + 'px tall');
-    if (!CTL_FS.includes(fs)) bad.push('field ' + name(i) + ' text is ' + fs + 'px');
+    if (!fieldSizes.includes(fs)) bad.push('field ' + name(i) + ' text is ' + fs + 'px');
   }
   const body = new Set();
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

@@ -246,7 +246,7 @@
     const box = $('scChurch');
     box.textContent = '';
     if (!B) return;
-    const name = el('input'); name.value = B.organization.name; name.maxLength = B.limits.name; name.disabled = !canChurch;
+    const name = el('input', 'sm'); name.value = B.organization.name; name.maxLength = B.limits.name; name.disabled = !canChurch;
     const row = el('div', 'ctl', relayUI.field('Church name', name));
     if (canChurch) {
       row.appendChild(button('Save name', function () { return churchSend('PUT', '/api/admin/organization', { name: name.value }); }, 'sm'));
