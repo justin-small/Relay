@@ -2,7 +2,7 @@
 
 Shared React Native app for iOS and Android, built with Expo development builds.
 
-See the [Google Play release checklist](PLAY_STORE.md) for Android signing, reviewer access and foldable tests.
+See the [App Store checklist](APP_REVIEW.md) and [Google Play checklist](PLAY_STORE.md) for signing, reviewer access and foldable tests.
 
 **Try the demo** on the first screen opens the app on sample data with no server, for people looking it over and for
 app store review.
