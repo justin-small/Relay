@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::feed::{Feed, State};
-use crate::service::Service;
+use crate::service::{Service, MAX_LIVE};
 
 /// The largest box decoded, each way.
 const MAX_SIDE: usize = 1920;
@@ -31,12 +32,22 @@ type Latest = Arc<Mutex<Option<(Arc<[u8]>, Instant)>>>;
 
 struct Tap {
     latest: Latest,
+    /// The camera has no feed because `MAX_LIVE` others do.
+    full: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
+
+/// `MAX_LIVE`, said on the box of a camera over it.
+const FULL: &str = "Only 8 cameras can be live";
+const _: () = assert!(MAX_LIVE == 8, "`FULL` names the limit");
 
 impl PictureTap for Tap {
     fn latest(&self) -> Option<(Arc<[u8]>, Instant)> {
         self.latest.lock().ok()?.clone()
+    }
+
+    fn note(&self) -> Option<&'static str> {
+        self.full.load(Ordering::Relaxed).then_some(FULL)
     }
 }
 
@@ -55,15 +66,20 @@ pub fn open(service: &Arc<Service>, handle: &Handle, id: &str, width: usize, hei
     }
     let latest: Latest = Arc::default();
     let (service, id, out) = (Arc::clone(service), id.to_owned(), Arc::clone(&latest));
+    let full = Arc::new(AtomicBool::new(false));
+    let over = Arc::clone(&full);
     let task = handle.spawn(async move {
         loop {
-            if let Some(feed) = service.feed(&id) {
+            let feed = service.feed(&id);
+            // The camera was there when the tap opened, so no feed means no room.
+            over.store(feed.is_none() && service.cameras().iter().any(|c| c.id == id), Ordering::Relaxed);
+            if let Some(feed) = feed {
                 run(&program, &feed, width, height, &out).await;
             }
             tokio::time::sleep(AGAIN).await;
         }
     });
-    Some(Box::new(Tap { latest, task }))
+    Some(Box::new(Tap { latest, full, task }))
 }
 
 /// One ffmpeg for as long as the camera plays.

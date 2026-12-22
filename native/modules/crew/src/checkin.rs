@@ -79,13 +79,23 @@ pub fn plan_key(tracks: &[relay_core::caps::LinkTrack], now: f64) -> String {
     ids.join("|")
 }
 
+/// The date of epoch second `at` in Relay's zone.
+fn day_of(at: f64, relay_zone: &str) -> relay_core::timewin::Date {
+    relay_core::schedules::local_of_utc((at / 60.0).floor() as i64, relay_core::schedules::clean_zone(relay_zone)).0
+}
+
 /// The earliest call time today across the rules for this person's teams; `None` when no rule applies.
 fn call_time(held: &[&Value], rules: &[Value], plan: &Plan<'_>, now: f64, zone: &str) -> Option<f64> {
     rules
         .iter()
         .filter(|r| r["enabled"] == true)
         .filter(|r| held.iter().any(|m| holds(m, r["team_ref"].as_str().unwrap_or(""), r["team"].as_str().unwrap_or(""))))
-        .flat_map(|r| occasions_on(r, plan.tracks, now, zone, plan.schedules, plan.relay_zone, plan.times))
+        .flat_map(|r| {
+            // A rule on a named schedule also looks at tomorrow's windows, so tonight's page goes out: that call time is tomorrow's, not today's.
+            let lead = if r["schedule_ref"].as_str().is_some_and(|s| !s.is_empty()) { r["minutes"].as_i64().unwrap_or(0) as f64 * 60.0 } else { 0.0 };
+            let today = day_of(now, plan.relay_zone);
+            occasions_on(r, plan.tracks, now, zone, plan.schedules, plan.relay_zone, plan.times).into_iter().filter(move |o| lead == 0.0 || day_of(o.at + lead, plan.relay_zone) == today)
+        })
         .map(|o| o.at)
         .reduce(f64::min)
 }

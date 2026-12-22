@@ -187,6 +187,38 @@ async fn an_output_that_cannot_start_says_why() {
     o.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_output_is_tried_again_and_a_rename_reopens_it() {
+    let log = Arc::new(Log::default());
+    let name = Arc::new(Mutex::new("Lobby TV".to_owned()));
+    let o = Outputs::new(Deps {
+        maker: Arc::new(FakeMaker(Arc::clone(&log))),
+        settings: Arc::new(|| json!({"out_on": ["signage:lobby"], "out_fps": 30})),
+        config: Arc::new(|_| None),
+        providers: Arc::new({
+            let name = Arc::clone(&name);
+            move || vec![json!({"id": "signage:lobby", "name": *name.lock().expect("lock"), "url": "/signage/lobby"})]
+        }),
+        base: Arc::new(|| "http://127.0.0.1:80".to_owned()),
+        notify: Arc::new(|| {}),
+    })
+    .retrying_after(Duration::from_millis(50));
+    log.sink_refused.store(true, Ordering::SeqCst);
+    o.sync().await;
+    until("the error", || state(&o, "signage:lobby") == "error").await;
+    assert!(o.failed());
+    log.sink_refused.store(false, Ordering::SeqCst);
+    until("it to be due another try", || o.stale()).await;
+    o.sync().await;
+    until("it to be on", || state(&o, "signage:lobby") == "on").await;
+    assert!(!o.failed() && !o.stale());
+    *name.lock().expect("lock") = "Foyer TV".to_owned();
+    assert!(o.stale(), "renamed");
+    o.sync().await;
+    until("the new name", || o.names() == vec!["Relay - Foyer TV".to_owned()]).await;
+    o.close().await;
+}
+
 /// Real Chromium drawing the page, a fake NDI sink counting what arrives: the whole output path but the NDI library.
 struct ChromeMaker(Arc<Log>);
 

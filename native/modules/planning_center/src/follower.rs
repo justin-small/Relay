@@ -210,6 +210,15 @@ impl Follower {
         self.st().tracks.clone()
     }
 
+    /// Whether every followed service type's plan has been read at least once (true when nothing is followed).
+    pub fn answered(&self) -> bool {
+        let stored = self.settings();
+        if stored["app_id"].as_str().unwrap_or("").is_empty() || stored["secret"].as_str().unwrap_or("").is_empty() {
+            return true;
+        }
+        settings::followed(&stored).iter().all(|id| self.track(id).is_some_and(|t| t.day.is_some()))
+    }
+
     fn upd<R>(&self, st: &str, change: impl FnOnce(&mut Track) -> R) -> Option<R> {
         let mut held = self.st();
         held.dirty = true;

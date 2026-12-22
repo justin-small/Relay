@@ -235,3 +235,20 @@ fn a_schedule_expires_when_no_window_is_left_and_is_open_ignores_enabled() {
     off["enabled"] = json!(false);
     assert!(is_open(&off, utc(2026, 11, 22, 16, 0), NY, None));
 }
+
+#[test]
+fn a_weekly_window_that_begins_weeks_ahead_still_has_a_next_start() {
+    let mut later = weekly("a", "Sunday", &[0], "10:00", "12:00");
+    later["windows"][0]["start_date"] = json!("2027-01-10");
+    let n = next_window(&[later], utc(2026, 11, 22, 0, 0), NY, None).expect("its first Sunday");
+    assert_eq!(n.start, utc(2027, 1, 10, 15, 0));
+}
+
+#[test]
+fn a_named_schedule_is_open_only_while_it_is_switched_on() {
+    let mut all = json!([weekly("a", "Sunday", &[0], "10:00", "12:00")]);
+    let inside = utc(2026, 11, 22, 16, 0);
+    assert!(relay_core::schedules::is_open_ref(&all, "schedule:relay:a", inside, NY, None));
+    all[0]["enabled"] = json!(false);
+    assert!(!relay_core::schedules::is_open_ref(&all, "schedule:relay:a", inside, NY, None));
+}

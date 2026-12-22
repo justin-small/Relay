@@ -2,15 +2,15 @@
 //! from one source and the sound from another.
 
 use crate::ffi::{self, Api, AudioFrame, Handle, SendCreate};
-use crate::find::cstr;
-use crate::recv::{Bandwidth, Event, Receiver};
+use crate::find::{self, cstr};
+use crate::recv::{Bandwidth, Event, Receiver, Video};
 use crate::send::Sender;
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Planar audio waiting to go out: `channels` queues of samples, all the same length.
 pub struct Ring {
@@ -236,14 +236,16 @@ pub struct Combiner {
 }
 
 impl Combiner {
-    /// `video` and `audio` are source names; either may be empty (then the output has only the other). Fails when a named
-    /// source is not on the network.
+    /// `video` and `audio` are source names; either may be empty (then the output has only the other). A named source that is
+    /// not on the network yet is connected to when it appears; `wait` is how long to look for its address first.
     pub fn open(name: &str, video: &str, audio: &str, wait: f64) -> Result<Combiner, String> {
         if video.is_empty() && audio.is_empty() {
             return Err("Choose a picture source or a sound source.".into());
         }
-        let vrx = if video.is_empty() { None } else { Some(Receiver::open(video, Bandwidth::Highest, wait)?) };
-        let arx = if audio.is_empty() { None } else { Some(Receiver::open(audio, Bandwidth::AudioOnly, wait)?) };
+        // Without an address the runtime finds the source by name, now or later.
+        let connect = |source: &str, bandwidth| Receiver::open_source(&find::locate(source, wait)?.unwrap_or_else(|| find::SourceInfo { name: source.to_owned(), address: String::new() }), bandwidth);
+        let vrx = if video.is_empty() { None } else { Some(connect(video, Bandwidth::Highest)?) };
+        let arx = if audio.is_empty() { None } else { Some(connect(audio, Bandwidth::AudioOnly)?) };
         let shared = Arc::new(CombineShared { stop: AtomicBool::new(false), frames: AtomicU64::new(0) });
         let (s2, name) = (std::sync::Arc::clone(&shared), name.to_string());
         let thread = std::thread::Builder::new()
@@ -274,6 +276,8 @@ impl Drop for Combiner {
 
 const OUT_RATE: u32 = 48000;
 const KEEP_MS: usize = 250;
+/// A picture source this quiet has stopped: its last picture carries the sound from here.
+const STILL_AFTER: Duration = Duration::from_millis(200);
 
 /// Move what the sound receiver has queued into `ring` at 48 kHz.
 fn drain_audio(arx: &Receiver, ring: &mut Ring) {
@@ -290,13 +294,38 @@ fn combine_loop(name: &str, vrx: Option<Receiver>, arx: Option<Receiver>, shared
     let mut ring = Ring::new(2);
     let mut sender: Option<(Sender, u32, u32, &'static str)> = None;
     let mut audio_sink: Option<AudioSink> = None;
+    // The last picture and when it was last sent: sound goes on with it while no new picture comes.
+    let mut last: Option<(Video, Instant)> = None;
+    let mut still = false;
+    // The output exists at once, black until the picture source shows.
+    if vrx.is_some() {
+        let (width, height, fps) = (1280, 720, 30.0);
+        if let Ok(tx) = Sender::open(name, width, height, fps, "BGRA") {
+            sender = Some((tx, width, height, "BGRA"));
+            let black = Video { width, height, fps, fourcc: "BGRA", data: vec![0; width as usize * height as usize * 4].into(), timecode: i64::MAX, timestamp: 0, metadata: String::new() };
+            last = Some((black, Instant::now()));
+        }
+    }
     while !shared.stop.load(Relaxed) {
         if let Some(a) = &arx {
             drain_audio(a, &mut ring);
         }
         if let Some(v) = &vrx {
-            let Some(ev) = v.next(Duration::from_millis(40)) else { continue };
-            let Event::Video(pic, _) = ev else { continue };
+            let ev = v.next(Duration::from_millis(40));
+            let Some(Event::Video(pic, _)) = ev else {
+                if let (true, Some((tx, ..)), Some((pic, sent))) = (arx.is_some(), &sender, &mut last) {
+                    let quiet = sent.elapsed();
+                    // Once it is known to have stopped, keep sending at the pace of a picture.
+                    if quiet >= if still { Duration::from_millis(30) } else { STILL_AFTER } {
+                        still = true;
+                        let samples = (quiet.as_secs_f64().min(0.25) * f64::from(OUT_RATE)) as usize;
+                        *sent = Instant::now();
+                        let audio = ring.take(samples).0;
+                        let _ = tx.send(&pic.data, Some((&audio, 2, samples)));
+                    }
+                }
+                continue;
+            };
             let fourcc: &'static str = if pic.fourcc == "UYVY" { "UYVY" } else { "BGRA" };
             if pic.fourcc != "UYVY" && pic.fourcc != "BGRA" {
                 continue;
@@ -314,6 +343,8 @@ fn combine_loop(name: &str, vrx: Option<Receiver>, arx: Option<Receiver>, shared
                 let audio = if arx.is_some() { Some(ring.take(per_frame).0) } else { None };
                 let _ = tx.send(&pic.data, audio.as_ref().map(|a| (a.as_slice(), 2usize, per_frame)));
                 shared.frames.fetch_add(1, Relaxed);
+                last = Some((pic, Instant::now()));
+                still = false;
             }
         } else {
             // Sound only: pass it on as it arrives.

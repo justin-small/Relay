@@ -230,6 +230,8 @@ pub struct Compositor {
     leases: Mutex<Vec<Lease>>,
     /// Boxes showing another module's pictures, with their switcher input.
     lent: Mutex<HashMap<usize, Lent>>,
+    /// The viewer limits it was opened with: the picture's width and the picture detail.
+    opened_with: (u32, bool),
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -251,6 +253,14 @@ pub struct Env {
 
 pub type Lent = (Box<dyn PictureTap>, i64);
 pub type LentOpen = dyn Fn(&str, usize, usize) -> Option<Lent> + Send + Sync;
+
+/// How often a lent box with no lender asks again.
+const LENT_AGAIN: Duration = Duration::from_secs(3);
+
+/// Whether `source` names another module's picture (`<module>:<key>`) rather than an NDI source ("MACHINE (name)").
+pub fn is_lent(source: &str) -> bool {
+    source.split_once(':').is_some_and(|(module, key)| !key.is_empty() && !module.is_empty() && module.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+}
 
 fn rects(mv: &Value, width: usize, height: usize) -> Vec<(i64, i64, i64, i64)> {
     let name = mv["layout"].as_str().unwrap_or("2x2");
@@ -297,20 +307,34 @@ impl Compositor {
         let width = (limits.width as usize).max(320) / 2 * 2;
         let height = width * 9 / 16 / 2 * 2;
         let rects = rects(&mv, width, height);
-        Compositor { feed: Feed::new(mv["id"].as_str().unwrap_or("")), mv, width, height, rects, tiles: Arc::default(), leases: Mutex::default(), lent: Mutex::default(), stop: Arc::new(AtomicBool::new(false)), thread: Mutex::default() }
+        let feed = Feed::new(mv["id"].as_str().unwrap_or(""));
+        Compositor { feed, mv, width, height, rects, tiles: Arc::default(), leases: Mutex::default(), lent: Mutex::default(), opened_with: (limits.width, limits.low), stop: Arc::new(AtomicBool::new(false)), thread: Mutex::default() }
+    }
+
+    /// Ask for each lent box's pictures that are not open yet: its lender may be off now and on later.
+    fn open_lent(&self, env: &Env) {
+        for (i, b) in self.mv["boxes"].as_array().into_iter().flatten().enumerate() {
+            let source = b["source"].as_str().unwrap_or("");
+            let Some(&(_, _, w, h)) = self.rects.get(i) else { break };
+            if b["kind"] != "source" || !is_lent(source) || self.lent.lock().is_ok_and(|l| l.contains_key(&i)) {
+                continue;
+            }
+            // Asked without the lock: a lender may take a while.
+            if let Some(tap) = (env.lent)(source, w.max(0) as usize, h.max(0) as usize) {
+                if let Ok(mut l) = self.lent.lock() {
+                    l.insert(i, tap);
+                }
+            }
+        }
     }
 
     fn start(self: &Arc<Self>, env: &Arc<Env>) {
         let boxes = self.mv["boxes"].as_array().cloned().unwrap_or_default();
+        self.open_lent(env);
         for (i, b) in boxes.iter().enumerate() {
             let source = b["source"].as_str().unwrap_or("");
-            if b["kind"] != "source" || source.is_empty() || i >= self.rects.len() {
-                continue;
-            }
-            if let Some(tap) = (env.lent)(source, self.rects[i].2.max(0) as usize, self.rects[i].3.max(0) as usize) {
-                if let Ok(mut l) = self.lent.lock() {
-                    l.insert(i, tap);
-                }
+            // A lent name is never an NDI source, even while its lender is off.
+            if b["kind"] != "source" || source.is_empty() || i >= self.rects.len() || is_lent(source) {
                 continue;
             }
             let (tiles, limits, w, h) = (Arc::clone(&self.tiles), Arc::clone(&env.limits), self.rects[i].2 as usize, self.rects[i].3 as usize);
@@ -344,8 +368,13 @@ impl Compositor {
         let (me, env) = (Arc::clone(self), Arc::clone(env));
         let handle = std::thread::Builder::new().name("relay-ndi-multiview".into()).spawn(move || {
             let mut canvas = Canvas::new(me.width, me.height);
+            let mut asked = Instant::now();
             while !me.stop.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
+                if asked.elapsed() >= LENT_AGAIN {
+                    asked = t0;
+                    me.open_lent(&env);
+                }
                 let limits = (env.limits)();
                 // Nothing is drawn while no browser is waiting for a picture.
                 if me.feed.watched() {
@@ -369,14 +398,15 @@ impl Compositor {
         self.stop.store(true, Ordering::SeqCst);
         let leases = self.leases.lock().map_or_default(|mut l| std::mem::take(&mut *l));
         drop(leases);
-        if let Ok(mut l) = self.lent.lock() {
-            l.clear();
-        }
         let t = self.thread.lock().ok().and_then(|mut t| t.take());
         if let Some(t) = t {
             if t.thread().id() != std::thread::current().id() {
                 let _ = t.join();
             }
+        }
+        // After the thread: it opens lent pictures of its own.
+        if let Ok(mut l) = self.lent.lock() {
+            l.clear();
         }
     }
 
@@ -434,13 +464,14 @@ impl Compositor {
             t.get(&i).filter(|t| t.at.elapsed() < SIGNAL_LOST).map(|t| Arc::clone(&t.rgb))
         });
         let lent = self.lent.lock().ok().and_then(|l| {
-            l.get(&i).map(|(tap, number)| (tap.latest().filter(|(_, at)| at.elapsed() < SIGNAL_LOST), *number))
+            l.get(&i).map(|(tap, number)| (tap.latest().filter(|(_, at)| at.elapsed() < SIGNAL_LOST), *number, tap.note()))
         });
-        let number = lent.as_ref().map_or(0, |(_, n)| *n);
-        match (shown, lent.and_then(|(picture, _)| picture)) {
+        let number = lent.as_ref().map_or(0, |(_, n, _)| *n);
+        let why = lent.as_ref().and_then(|l| l.2);
+        match (shown, lent.and_then(|(picture, ..)| picture)) {
             (Some(t), _) => c.paste(&t.data, t.width, t.height, x + (w - t.width as i64) / 2, y + (h - t.height as i64) / 2),
             (None, Some((rgb, _))) => c.paste(&rgb, w.max(0) as usize, h.max(0) as usize, x, y),
-            (None, None) => c.centre(if source.is_empty() { "No source" } else { "No signal" }, rect, small),
+            (None, None) => c.centre(if source.is_empty() { "No source" } else { why.unwrap_or("No signal") }, rect, small),
         }
         let label = b["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(source);
         c.label(label, rect, small);
@@ -469,14 +500,46 @@ impl Compositor {
     }
 }
 
+#[derive(Clone)]
 pub struct Multiviews {
     env: Arc<Env>,
-    open: Mutex<HashMap<String, Arc<Compositor>>>,
+    open: Arc<Mutex<HashMap<String, Arc<Compositor>>>>,
 }
 
 impl Multiviews {
     pub fn new(env: Env) -> Multiviews {
-        Multiviews { env: Arc::new(env), open: Mutex::default() }
+        Multiviews { env: Arc::new(env), open: Arc::default() }
+    }
+
+    /// Make the open multiviews match the saved ones. A changed one is composed anew into the same stream, so its browsers carry on; a
+    /// deleted one's stream ends. Blocking: stopping a compositor joins its thread.
+    pub fn sync(&self) {
+        let mut old = Vec::new();
+        {
+            let Ok(mut open) = self.open.lock() else { return };
+            let limits = (self.env.limits)();
+            let ids: Vec<String> = open.keys().cloned().collect();
+            for id in ids {
+                let now = self.get(&id);
+                if open.get(&id).is_some_and(|c| now.as_ref() == Some(&c.mv) && c.opened_with == (limits.width, limits.low)) {
+                    continue;
+                }
+                let Some(was) = open.remove(&id) else { continue };
+                if let Some(mv) = now {
+                    let mut c = Compositor::new(mv, limits);
+                    c.feed = Arc::clone(&was.feed);
+                    let c = Arc::new(c);
+                    c.start(&self.env);
+                    open.insert(id, c);
+                } else {
+                    was.feed.finish();
+                }
+                old.push(was);
+            }
+        }
+        for c in old {
+            c.stop();
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<Value> {
@@ -496,16 +559,20 @@ impl Multiviews {
     }
 
     pub fn close(&self, c: &Arc<Compositor>) {
-        if c.remove_viewer() > 0 {
-            return;
-        }
-        let id = c.id().to_owned();
-        if let Ok(mut open) = self.open.lock() {
-            if open.get(&id).is_some_and(|o| Arc::ptr_eq(o, c)) {
-                open.remove(&id);
+        // Counted down under the lock, so a page joining now does not get one that is about to stop.
+        let now = {
+            let Ok(mut open) = self.open.lock() else { return };
+            if c.remove_viewer() > 0 {
+                return;
             }
-        }
-        c.stop();
+            // The one composing this stream now: a save may have replaced `c`.
+            if open.get(c.id()).is_some_and(|o| Arc::ptr_eq(&o.feed, &c.feed)) {
+                open.remove(c.id())
+            } else {
+                None
+            }
+        };
+        now.as_ref().unwrap_or(c).stop();
     }
 
     pub fn count(&self) -> HashMap<String, i64> {

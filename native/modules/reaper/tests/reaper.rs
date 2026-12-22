@@ -82,7 +82,7 @@ async fn follows_reaper_and_records_marks_and_arms() {
     r.configure(json!({}));
     r.start().await;
     let m = r.machine();
-    assert!(until(6.0, || m.reached()).await, "REAPER answers the refresh: {}", m.error());
+    assert!(until(6.0, || m.link.state().record_heard).await, "REAPER answers the refresh: {}", m.error());
     assert!(r.fake.got("/device/track/count", &[Arg::Int(16)]), "the bank is raised");
     let gear = r.host.using::<GearFeed>(GEAR_REAPER).expect("offered while on");
     assert_eq!((gear.0)().unwrap()["devices"][0]["name"], json!("Record PC"));
@@ -218,7 +218,7 @@ async fn auto_record_follows_the_stream_start_and_schedule_windows() {
     r.start().await;
     let m = r.machine();
     let s = r.service();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
 
     s.tick(wall()).await;
     assert!(!until(0.2, || r.fake.lock().recording).await, "nothing while off air");
@@ -271,7 +271,7 @@ async fn a_stop_delay_holds_the_recording_open() {
     r.start().await;
     let m = r.machine();
     let s = r.service();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     r.board.on_air.store(true, Ordering::SeqCst);
     s.tick(wall()).await;
     assert!(until(4.0, || m.link.state().recording).await);
@@ -291,7 +291,7 @@ async fn someone_stops_it_while_the_service_is_live() {
     r.start().await;
     let m = r.machine();
     let s = r.service();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     r.board.on_air.store(true, Ordering::SeqCst);
     s.tick(wall()).await;
     assert!(until(4.0, || m.link.state().recording).await);
@@ -316,7 +316,7 @@ async fn reaper_that_does_not_start_is_an_error_and_record_is_not_pressed_again(
     r.start().await;
     let m = r.machine();
     let s = r.service();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     r.fake.lock().ignore_record = true;
     r.board.on_air.store(true, Ordering::SeqCst);
     s.tick(wall()).await;
@@ -370,7 +370,7 @@ async fn the_recording_hook_and_the_slide_tag() {
     r.configure(json!({}));
     r.start().await;
     let m = r.machine();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     let hook = r.host.using::<RecordingCap>(RECORDING).expect("offered while on");
     let tag = r.host.using::<TagAction>(&format!("{TAG_ACTION}reaper")).expect("offered while on");
 
@@ -415,7 +415,7 @@ async fn song_and_stage_message_markers() {
     r.start().await;
     let m = r.machine();
     let s = r.service();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     r.host.announce(PRESENTATION_UP, "Before");
     assert!(!until(0.2, || !r.fake.lock().markers.is_empty()).await, "no marker while not recording");
     s.record("");
@@ -488,7 +488,7 @@ async fn switched_off_it_offers_nothing_and_hears_nothing() {
     r.configure(json!({}));
     r.start().await;
     let m = r.machine();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     r.service().record("");
     assert!(until(4.0, || m.link.state().recording).await);
     r.stop().await;
@@ -518,7 +518,7 @@ async fn a_taken_listen_port_is_tried_again() {
     assert_eq!(m.health().0, "error");
     drop(hold);
     assert!(until(4.0, || m.error().is_empty() && m.link.is_open()).await, "opens once it is free");
-    assert!(until(6.0, || m.reached()).await, "and then follows REAPER");
+    assert!(until(6.0, || m.link.state().record_heard).await, "and then follows REAPER");
     r.stop().await;
 }
 
@@ -621,7 +621,7 @@ async fn the_test_button() {
     r.configure(json!({}));
     r.start().await;
     let m = r.machine();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     let (_, body) = r.send(Method::POST, &format!("{A}/test"), Some(json!({"machine": "rec1"}))).await;
     assert_eq!(body, json!({"ok": true, "detail": "Record PC: REAPER answered: 3 tracks, 1 armed, not recording."}), "{body}");
     assert_eq!(r.send(Method::POST, &format!("{A}/test"), Some(json!({"machine": "zz"}))).await.1, json!({"ok": false, "detail": "Save this REAPER computer first."}));
@@ -664,7 +664,7 @@ async fn health_pills_the_connection_test_and_a_changed_port() {
     r.configure(json!({}));
     r.start().await;
     let m = r.machine();
-    assert!(until(6.0, || m.reached()).await);
+    assert!(until(6.0, || m.link.state().record_heard).await);
     assert!(r.module.pills().is_empty());
     assert_eq!(r.module.test().await["ok"], json!(true));
     assert_eq!(r.service().health().1, m.health().1, "one computer is not named");
@@ -687,5 +687,152 @@ async fn health_pills_the_connection_test_and_a_changed_port() {
     let rank = |h: &str| ["idle", "ok", "warn", "error"].iter().position(|x| *x == h).unwrap();
     assert_eq!(rank(level), rank(spare.health().0).max(rank(r.machine().health().0)), "the worst level");
     assert_eq!(r.module.test().await["ok"], json!(false), "one that does not answer fails the test");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_rolling_reaper_is_not_told_to_record_before_it_says_it_is_recording() {
+    let r = rig().await;
+    r.fake.lock().silent = true;
+    r.configure(json!({"follow_stream": true}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    assert!(until(4.0, || r.fake.sent("/action") > 0).await);
+    r.board.on_air.store(true, Ordering::SeqCst);
+    r.fake.say(&[("/time", f(12.0))]);
+    assert!(until(4.0, || m.reached()).await);
+    s.tick(wall()).await;
+    assert_eq!(s.record(""), Vec::<String>::new(), "nor by hand");
+    assert!(!until(0.2, || r.fake.sent("/record") > 0).await);
+    r.fake.say(&[("/record", f(1.0))]);
+    assert!(until(4.0, || m.link.state().record_heard).await);
+    s.tick(wall()).await;
+    assert!(!until(0.2, || r.fake.sent("/record") > 0).await);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_second_record_is_not_sent_while_the_first_waits() {
+    let r = rig().await;
+    r.configure(json!({}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    assert!(until(6.0, || m.link.state().record_heard).await);
+    r.fake.lock().ignore_record = true;
+    assert_eq!((s.record(""), s.record("")), (vec!["Record PC".to_owned()], vec!["Record PC".to_owned()]));
+    assert!(until(4.0, || r.fake.sent("/record") == 1).await);
+    assert!(!until(0.2, || r.fake.sent("/record") > 1).await);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn an_automatic_recording_still_stops_after_a_settings_save_and_after_a_relay_restart() {
+    for relay_restarted in [false, true] {
+        let r = rig().await;
+        r.configure(json!({"follow_stream": true}));
+        r.start().await;
+        let s = r.service();
+        assert!(until(6.0, || r.machine().link.state().record_heard).await);
+        r.board.on_air.store(true, Ordering::SeqCst);
+        s.tick(wall()).await;
+        assert!(until(4.0, || r.machine().recording()).await);
+        s.tick(wall()).await;
+        if relay_restarted {
+            r.stop().await;
+            r.start().await;
+        } else {
+            s.restart().await;
+        }
+        assert!(until(6.0, || r.machine().recording()).await);
+        r.board.on_air.store(false, Ordering::SeqCst);
+        s.tick(wall()).await;
+        s.tick(wall()).await;
+        assert!(until(4.0, || !r.fake.lock().recording).await, "stopped (relay restarted: {relay_restarted})");
+        r.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_recording_begun_by_hand_and_stopped_in_reaper_is_not_started_again() {
+    let r = rig().await;
+    r.configure(json!({"follow_stream": true}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    assert!(until(6.0, || m.link.state().record_heard).await);
+    r.fake.lock().recording = true;
+    r.fake.say(&[("/record", f(1.0))]);
+    assert!(until(4.0, || m.recording()).await);
+    r.board.on_air.store(true, Ordering::SeqCst);
+    s.tick(wall()).await;
+    r.fake.lock().recording = false;
+    r.fake.say(&[("/record", f(0.0))]);
+    assert!(until(4.0, || !m.recording()).await);
+    s.tick(wall()).await;
+    assert!(!until(0.2, || r.fake.sent("/record") > 0).await);
+    assert_eq!(m.health().0, "error");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn never_answering_during_a_service_is_an_error_and_one_alert() {
+    let r = rig().await;
+    r.fake.lock().silent = true;
+    r.configure(json!({"follow_stream": true, "alert_error": "booth"}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    r.board.on_air.store(true, Ordering::SeqCst);
+    let now = wall();
+    s.tick(now).await;
+    assert_eq!(m.health_at(now).0, "idle", "it has a moment to answer");
+    s.tick(now + 16.0).await;
+    s.tick(now + 17.0).await;
+    assert_eq!(m.health_at(now + 17.0).0, "error");
+    assert_eq!(r.board.presses.lock().unwrap().len(), 1);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_reaper_that_stopped_answering_does_not_look_like_it_records() {
+    let r = rig().await;
+    r.configure(json!({}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    assert!(until(6.0, || m.link.state().record_heard).await);
+    s.record("");
+    assert!(until(4.0, || m.recording()).await);
+    m.link.state().heard_at = wall() - 100.0;
+    s.tick(wall()).await;
+    assert!(r.board.recording.lock().unwrap().is_none(), "no status");
+    assert!(relay_core::Module::pills(&*r.module).is_empty(), "no pill");
+    let widgets = r.host.using::<relay_core::caps::BoardWidgets>("board.widgets.reaper").unwrap();
+    assert_eq!((widgets.data)(&[json!({"id": "a", "type": "reaper.record"})])["a"], json!({"lit": false}));
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn stop_is_sent_once_while_reaper_finishes_its_files() {
+    let r = rig().await;
+    r.configure(json!({"follow_stream": true}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    assert!(until(6.0, || m.link.state().record_heard).await);
+    r.board.on_air.store(true, Ordering::SeqCst);
+    s.tick(wall()).await;
+    assert!(until(4.0, || m.recording()).await);
+    r.fake.lock().silent = true; // it hears the stop and has not confirmed yet
+    r.board.on_air.store(false, Ordering::SeqCst);
+    let now = wall();
+    s.tick(now).await;
+    s.tick(now + 1.0).await;
+    s.tick(now + 2.0).await;
+    assert!(until(4.0, || r.fake.sent("/stop") == 1).await);
+    assert!(!until(0.2, || r.fake.sent("/stop") > 1).await);
+    assert_eq!(m.run().stop_sent_at, now, "so the unconfirmed-stop warning comes on time");
     r.stop().await;
 }

@@ -117,6 +117,8 @@ impl Track {
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub recording: bool,
+    /// REAPER has said whether it records; until then `recording` is only the default. Forgotten when REAPER was lost.
+    pub record_heard: bool,
     pub playing: bool,
     pub stopped: bool,
     pub time: f64,
@@ -130,7 +132,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { recording: false, playing: false, stopped: true, time: 0.0, record_since: None, marker_name: String::new(), marker_number: String::new(), heard_at: 0.0, tracks: BTreeMap::new() }
+        Self { recording: false, record_heard: false, playing: false, stopped: true, time: 0.0, record_since: None, marker_name: String::new(), marker_number: String::new(), heard_at: 0.0, tracks: BTreeMap::new() }
     }
 }
 
@@ -292,9 +294,13 @@ impl Link {
     }
 
     // -- what REAPER says ----------------------------------------------------------------------------------------------------------------
-    /// Take in what REAPER said. The kinds of change Relay acts on, in order: `marker`, `record`, `tracks`.
+    /// Take in what REAPER said. The kinds of change Relay acts on, in order: `marker`, `record` (it started or stopped), `record_first` (the first word
+    /// that it does not record), `tracks`.
     pub fn apply(&self, msgs: &[Message], now: f64) -> Vec<&'static str> {
         let mut st = lock(&self.state);
+        if st.heard_at != 0.0 && now - st.heard_at >= self.timing.lost {
+            st.record_heard = false;
+        }
         st.heard_at = now;
         let mut changed: BTreeSet<&'static str> = BTreeSet::new();
         for (address, args) in msgs {
@@ -307,7 +313,10 @@ impl Link {
                         st.recording = on;
                         st.record_since = on.then_some(now);
                         changed.insert("record");
+                    } else if !st.record_heard && !on {
+                        changed.insert("record_first");
                     }
+                    st.record_heard = true;
                 }
                 ("/play", Some(v), _) => st.playing = v >= 0.5,
                 ("/stop", Some(v), _) => st.stopped = v >= 0.5,

@@ -46,13 +46,30 @@ struct Heard {
     hop: u32,
 }
 
+/// One named schedule as the last tick saw it.
+#[derive(Clone)]
+struct Seen {
+    name: String,
+    /// It adds the plan's service times.
+    planned: bool,
+    by_windows: bool,
+    /// Open with the service times counted; `None` while they have never been known.
+    by_plan: Option<bool>,
+}
+
+impl Seen {
+    fn open(&self) -> bool {
+        self.by_windows || self.by_plan == Some(true)
+    }
+}
+
 #[derive(Default)]
 struct Memory {
     limiter: Limiter,
     last: BTreeMap<String, String>,
     log: VecDeque<Value>,
-    /// The named schedules open at the last tick; `None` before the first, which reports nothing.
-    open: Option<BTreeMap<String, String>>,
+    /// The named schedules at the last tick; `None` before the first, which reports nothing.
+    open: Option<BTreeMap<String, Seen>>,
     air: Option<bool>,
 }
 
@@ -177,35 +194,55 @@ impl Engine {
         self.demo || cfg[KEY]["rehearsal"] == true
     }
 
-    /// Which schedules are open and whether anything is on air, reported when either changes.
+    /// Which schedules are open and whether anything is on air, reported when either changes. Nothing is reported from a guess: not when
+    /// config.json cannot be read, and not for a plan's service times before they are known (as when Relay has only just started).
     fn tick(&self) {
-        let cfg = self.config();
+        let Ok(cfg) = self.settings.get() else { return };
         let now = relay_captions::clock::wall() as i64;
         let tz = schedules::clean_zone(cfg["timezone"].as_str().unwrap_or(""));
-        let mut open = BTreeMap::new();
+        let answered = self.host.using::<relay_core::caps::PlanAnsweredCap>(relay_core::caps::PLAN_ANSWERED).is_none_or(|c| (c.0)());
+        let mut seen = BTreeMap::new();
         for s in cfg["schedules"].as_array().into_iter().flatten() {
-            let is_open = match &self.scheduler {
-                Some(sched) => sched.with_plan(|plan| schedules::is_open(s, now, tz, plan)),
-                None => schedules::is_open(s, now, tz, None),
+            let on = s["enabled"] == true;
+            let by_windows = on && schedules::is_open(s, now, tz, None);
+            let planned = s["plan_times"] == true;
+            let by_plan = if on && planned {
+                let ask = |plan: schedules::PlanSource<'_>| plan.filter(|_| answered).map(|p| schedules::is_open(s, now, tz, Some(p)));
+                match &self.scheduler {
+                    Some(sched) => sched.with_plan(ask),
+                    None => self.host.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).and_then(|c| ask(Some(&|from, to| (c.times)(from, to)))),
+                }
+            } else {
+                Some(false)
             };
-            if is_open {
-                open.insert(s["id"].as_str().unwrap_or("").to_owned(), s["name"].as_str().unwrap_or("").to_owned());
-            }
+            seen.insert(s["id"].as_str().unwrap_or("").to_owned(), Seen { name: s["name"].as_str().unwrap_or("").to_owned(), planned, by_windows, by_plan });
         }
         let air = self.host.using::<relay_core::caps::StreamsCap>(relay_core::caps::STREAMS).map(|c| c.0.on_air());
         let (before, was_air) = {
             let mut m = self.memory();
-            let before = m.open.replace(open.clone());
+            // What the plan last said stands while it cannot be asked.
+            if let Some(before) = &m.open {
+                for (id, s) in &mut seen {
+                    s.by_plan = s.by_plan.or_else(|| before.get(id).and_then(|b| b.by_plan));
+                }
+            }
+            let before = m.open.replace(seen.clone());
             let was = m.air;
             m.air = air.or(was);
             (before, was)
         };
         if let Some(before) = before {
-            for (_, name) in open.iter().filter(|(id, _)| !before.contains_key(*id)) {
-                self.hear("schedule.opened", name);
+            for (id, s) in seen.iter().filter(|(_, s)| s.open()) {
+                // Learning the service times for the first time is not the schedule opening.
+                let learned = |b: &Seen| s.planned && !s.by_windows && b.by_plan.is_none();
+                if before.get(id).is_none_or(|b| !b.open() && !learned(b)) {
+                    self.hear("schedule.opened", &s.name);
+                }
             }
-            for (_, name) in before.iter().filter(|(id, _)| !open.contains_key(*id)) {
-                self.hear("schedule.closed", name);
+            for (id, b) in before.iter().filter(|(_, b)| b.open()) {
+                if !seen.get(id).is_some_and(Seen::open) {
+                    self.hear("schedule.closed", &b.name);
+                }
             }
         }
         if let (Some(was), Some(air)) = (was_air, air) {

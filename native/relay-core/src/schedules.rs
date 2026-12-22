@@ -303,8 +303,10 @@ pub fn next_window(scheds: &[Value], now: i64, tz: &str, plan: PlanSource<'_>) -
     let today = now.div_euclid(DAY_SECONDS);
     for s in scheds.iter().filter(|s| s["enabled"] == true) {
         for w in s["windows"].as_array().into_iter().flatten() {
-            if let (true, Some(date)) = (w["repeat"] == "once", w["start_date"].as_str().and_then(Date::parse)) {
-                horizon = horizon.max((date.days() - today + 2).min(ONCE_HORIZON_DAYS));
+            // A window that begins later than the usual horizon: look a week past its first day.
+            if let Some(date) = w["start_date"].as_str().and_then(Date::parse) {
+                let past = if w["repeat"] == "once" { 2 } else { LOOKAHEAD_DAYS };
+                horizon = horizon.max((date.days() - today + past).min(ONCE_HORIZON_DAYS));
             }
         }
     }
@@ -520,6 +522,12 @@ pub fn is_expired(s: &Value, now: i64, tz: &str) -> bool {
     let Some(max) = lasts.into_iter().max() else { return false };
     let to = ((max.days() + 2) * DAY_SECONDS).max(now + LOOKAHEAD_DAYS * DAY_SECONDS);
     occurrences(s, now, to, tz, None).is_empty()
+}
+
+/// Whether the schedule `value` (a ref or an id) names is switched on and open at `now`, by its windows or the plan's service times. What a
+/// screen, a board, a rule or a module that depends on a named schedule asks.
+pub fn is_open_ref(scheds: &Value, value: &str, now: i64, tz: &str, plan: PlanSource<'_>) -> bool {
+    find(scheds, value).is_some_and(|s| s["enabled"] == true && is_open(s, now, tz, plan))
 }
 
 /// Whether schedule `s` (enabled or not, the caller decides) has a window covering `now`.

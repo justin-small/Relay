@@ -295,8 +295,11 @@ impl Store {
 
     /// Whether named schedule `ref` is enabled and open at wall-clock `(date, minute)` in the Relay zone.
     pub fn open_ref(&self, named: &str, date: Date, minute: i64) -> bool {
-        let all = self.named_schedules();
-        schedules::find(&all, named).is_some_and(|s| s["enabled"] == true && schedules::is_open_local(s, date, minute, &self.tz_name()))
+        let tz = self.tz_name();
+        let at = schedules::localize(date, minute, &tz) * 60;
+        let planned = self.host.using::<PlanStartsCap>(PLAN_STARTS);
+        let plan = |from: i64, to: i64| planned.as_ref().map_or_default(|p| (p.0)(from, to));
+        schedules::is_open_ref(&self.named_schedules(), named, at, &tz, Some(&plan))
     }
 
     // ------------------------------------------------------------------ media

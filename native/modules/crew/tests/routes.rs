@@ -686,9 +686,15 @@ fn a_fixed_call_time_is_that_clock_time_on_that_weekday_in_the_plans_zone() {
     let service = 1_795_963_800_i64; // 09:30 in New York
     let times = move |from: i64, to: i64| [service, service + 86_400].into_iter().filter(|t| (from..to).contains(t)).collect::<Vec<i64>>();
     let planned = relay_module_crew::calltimes::occasions_on(&named, &tracks, sunday_noon_utc, "America/New_York", &by_plan, "America/New_York", Some(&times));
-    assert_eq!(planned.len(), 1, "tomorrow's service is not today's");
+    assert_eq!(planned.len(), 2, "today's service and tomorrow's, whose call may fall today");
     assert_eq!(planned[0].at, service as f64 - 30.0 * 60.0 - 30.0 * 60.0, "30 minutes before the window that opens 30 minutes before the service");
     assert!(relay_module_crew::calltimes::occasions_on(&named, &tracks, sunday_noon_utc, "America/New_York", &by_plan, "America/New_York", None).is_empty(), "no plan, no plan windows");
+
+    // A call time the evening before: seen on Saturday, 600 minutes ahead of Sunday's 09:00.
+    let early = json!({"kind": "before", "team": "Band", "team_ref": "team:pco:12", "minutes": 600, "weekday": null, "schedule_ref": "schedule:relay:abc"});
+    let saturday_evening = sunday_noon_utc - 14.0 * 3600.0;
+    let got = relay_module_crew::calltimes::occasions_on(&early, &tracks, saturday_evening, "America/New_York", &schedules, "America/New_York", None);
+    assert_eq!(got.iter().map(|o| o.at).collect::<Vec<_>>(), [1_795_960_800.0 - 600.0 * 60.0], "23:00 on Saturday");
 }
 
 const CHAT: &str = "crew.use,crew.chat";

@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -59,8 +59,7 @@ struct Flow {
     rate: AtomicU32,
     blocks: AtomicU64,
     last: Mutex<Option<Instant>>,
-    first: (Mutex<bool>, Condvar),
-    /// Set with `first`, so only the first chunk wakes the opener.
+    /// The first chunk has come.
     heard: AtomicBool,
     /// The interleaved chunk, reused.
     block: Mutex<Vec<f32>>,
@@ -73,14 +72,16 @@ struct Intake {
     flow: Arc<Flow>,
     error: Option<String>,
     next_try: Instant,
+    /// When the receiver was taken: its first sound is waited for from here.
+    since: Instant,
     lanes: Vec<i64>,
 }
 
 impl Intake {
     fn state(&self) -> &'static str {
-        if self.guard.is_some() && self.error.is_none() {
+        if self.guard.is_some() && self.flow.heard.load(Ordering::SeqCst) {
             "open"
-        } else if self.error.is_some() {
+        } else if self.error.is_some() || self.guard.is_some() {
             "waiting"
         } else {
             "closed"
@@ -149,8 +150,9 @@ impl Driver {
         Arc::new(Driver { timing, bus, maker, listen, intakes: Mutex::default(), outputs: Mutex::default() })
     }
 
-    /// Look at the bus's setting and make the inputs and outputs match it; reopen what was lost; say how they are doing. Blocking (opening an
-    /// input waits for its first sound): run it on a worker thread.
+    /// Look at the bus's setting and make the inputs and outputs match it; reopen what was lost; say how they are doing. An input's first
+    /// sound is judged at a later call, so a silent one holds up nothing. Blocking (receivers and outputs open and close): run it on a
+    /// worker thread.
     pub fn reconcile(self: &Arc<Self>) {
         let cfg = self.bus.config();
         if !self.bus.running() {
@@ -182,10 +184,21 @@ impl Driver {
         for (id, (device, lanes)) in wanted {
             let mut intake = {
                 let Ok(mut intakes) = self.intakes.lock() else { return };
-                intakes.remove(&id).unwrap_or_else(|| Intake { id: id.clone(), device: device.clone(), guard: None, flow: Arc::new(Flow::default()), error: None, next_try: now, lanes: vec![] })
+                intakes.remove(&id).unwrap_or_else(|| Intake { id: id.clone(), device: device.clone(), guard: None, flow: Arc::new(Flow::default()), error: None, next_try: now, since: now, lanes: vec![] })
             };
             intake.lanes = lanes;
-            if intake.guard.is_some() {
+            if intake.guard.is_some() && !intake.flow.heard.load(Ordering::SeqCst) {
+                if now.duration_since(intake.since) >= self.timing.first_wait {
+                    intake.guard = None;
+                    intake.flow = Arc::new(Flow::default());
+                    // A lost input keeps saying it was lost.
+                    if intake.error.as_deref() != Some(LOST_SENTENCE) {
+                        intake.error = Some("That NDI source is not sending any sound.".to_owned());
+                    }
+                    intake.next_try = now + self.timing.retry_every;
+                }
+            } else if intake.guard.is_some() {
+                intake.error = None;
                 let last = intake.flow.last.lock().ok().and_then(|l| *l);
                 if last.is_some_and(|l| now.duration_since(l) > self.timing.lost_after) {
                     tracing::warn!("Audio input {} lost; waiting for it to come back", intake.device);
@@ -209,7 +222,7 @@ impl Driver {
         }
     }
 
-    /// Open the source's sound: hold its receiver and wait for the first chunk. False (with `error` set) when it cannot.
+    /// Open the source's sound: hold its receiver; the first chunk is looked for at later ticks. False (with `error` set) when it cannot.
     fn open(&self, intake: &mut Intake) -> bool {
         let device = intake.device.trim().to_owned();
         if device.is_empty() {
@@ -235,26 +248,18 @@ impl Driver {
                 interleave(a, channels, &mut block);
                 bus.push(&id, &block, channels, f2.rate.load(Ordering::SeqCst));
             }
-            if !f2.heard.swap(true, Ordering::SeqCst) {
-                if let Ok(mut first) = f2.first.0.lock() {
-                    *first = true;
-                    f2.first.1.notify_all();
-                }
-            }
+            f2.heard.store(true, Ordering::SeqCst);
         });
         let Some(guard) = (self.listen)(&device, deliver) else {
             intake.error = Some("NDI is not running, or cannot receive that source.".to_owned());
             return false;
         };
-        let got = flow.first.0.lock().ok().and_then(|g| flow.first.1.wait_timeout_while(g, self.timing.first_wait, |first| !*first).ok()).is_some_and(|(g, _)| *g);
-        if !got {
-            drop(guard);
-            intake.error = Some("That NDI source is not sending any sound.".to_owned());
-            return false;
-        }
         intake.guard = Some(guard);
+        intake.since = Instant::now();
+        if flow.heard.load(Ordering::SeqCst) {
+            intake.error = None;
+        }
         intake.flow = flow;
-        intake.error = None;
         true
     }
 

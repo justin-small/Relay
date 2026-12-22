@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +29,8 @@ pub const NO_CHROME: &str = "Page outputs need Chrome or Chromium: install it, o
 const LAUNCH_WAIT: Duration = Duration::from_secs(20);
 const CALL_WAIT: Duration = Duration::from_secs(15);
 const LOAD_WAIT: Duration = Duration::from_secs(15);
+const NOT_LOADED: &str = "The page could not be loaded.";
+const STOPPED: &str = "Chromium stopped drawing this page.";
 
 /// A BGRA picture, rows packed, the order NDI wants.
 pub struct Bgra {
@@ -83,7 +85,8 @@ pub fn available() -> &'static str {
 }
 
 // ------------------------------------------------------------------------------------------------- the DevTools client
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+/// Calls waiting for an answer; `None` once the connection has ended, so none is added that nothing would answer.
+type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>>;
 
 /// A connection to a browser's DevTools WebSocket: calls with answers, and the events it sends.
 pub struct Cdp {
@@ -91,15 +94,20 @@ pub struct Cdp {
     pending: Pending,
     next: AtomicU64,
     events: broadcast::Sender<Value>,
+    /// The browser went away, or the page crashed.
+    gone: Arc<AtomicBool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
+
+/// The event sent, once the browser or its page is gone, to whoever waits for one.
+const GONE: &str = "Relay.gone";
 
 impl Cdp {
     pub async fn connect(url: &str) -> Result<Cdp, String> {
         let (ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|_| "Chromium would not let Relay connect.".to_owned())?;
         let (mut sink, mut stream) = ws.split();
         let (out, mut rx) = mpsc::unbounded_channel::<String>();
-        let pending: Pending = Arc::default();
+        let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         let (events, _) = broadcast::channel(256);
         let writer = tokio::spawn(async move {
             while let Some(text) = rx.recv().await {
@@ -108,35 +116,41 @@ impl Cdp {
                 }
             }
         });
-        let (p2, e2) = (Arc::clone(&pending), events.clone());
+        let gone = Arc::new(AtomicBool::new(false));
+        let (p2, e2, g2) = (Arc::clone(&pending), events.clone(), Arc::clone(&gone));
         let reader = tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 if let Some(id) = v["id"].as_u64() {
-                    let tx = p2.lock().ok().and_then(|mut p| p.remove(&id));
+                    let tx = p2.lock().ok().and_then(|mut p| p.as_mut()?.remove(&id));
                     if let Some(tx) = tx {
                         let _ = tx.send(if v["error"].is_object() { Err(v["error"]["message"].as_str().unwrap_or("error").to_owned()) } else { Ok(v["result"].clone()) });
                     }
+                } else if v["method"] == "Inspector.targetCrashed" {
+                    g2.store(true, Ordering::SeqCst);
+                    let _ = e2.send(json!({"method": GONE}));
                 } else if v["method"].is_string() {
                     let _ = e2.send(v);
                 }
             }
-            // The browser went away: nothing waiting for an answer will get one.
+            // The browser went away: nothing waiting for an answer or an event will get one.
+            g2.store(true, Ordering::SeqCst);
+            let _ = e2.send(json!({"method": GONE}));
             if let Ok(mut p) = p2.lock() {
-                for (_, tx) in p.drain() {
+                for (_, tx) in p.take().into_iter().flatten() {
                     let _ = tx.send(Err("Chromium closed.".to_owned()));
                 }
             }
         });
-        Ok(Cdp { out, pending, next: AtomicU64::new(1), events, tasks: vec![writer, reader] })
+        Ok(Cdp { out, pending, next: AtomicU64::new(1), events, gone, tasks: vec![writer, reader] })
     }
 
     /// Run `method`, in `session` when given; the browser's `result`, or its message.
     pub async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().map_err(|_| "Chromium closed.".to_owned())?.insert(id, tx);
+        self.pending.lock().map_err(|_| "Chromium closed.".to_owned())?.as_mut().ok_or_else(|| "Chromium closed.".to_owned())?.insert(id, tx);
         let mut msg = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
             msg["sessionId"] = json!(s);
@@ -146,7 +160,7 @@ impl Cdp {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err("Chromium closed.".to_owned()),
             Err(_) => {
-                if let Ok(mut p) = self.pending.lock() {
+                if let Some(p) = self.pending.lock().ok().as_mut().and_then(|p| p.as_mut()) {
                     p.remove(&id);
                 }
                 Err("Chromium did not answer.".to_owned())
@@ -267,12 +281,18 @@ impl Renderer {
         a["sessionId"].as_str().ok_or("Chromium made no page.")?.clone_into(&mut self.session);
         let s = Some(self.session.as_str());
         self.cdp.call("Page.enable", json!({}), s).await?;
+        // So a crashed page is heard of.
+        self.cdp.call("Inspector.enable", json!({}), s).await?;
         self.cdp.call("Emulation.setDeviceMetricsOverride", json!({"width": self.width, "height": self.height, "deviceScaleFactor": 1, "mobile": false}), s).await?;
         if self.alpha {
             self.cdp.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": 0, "g": 0, "b": 0, "a": 0}}), s).await?;
         }
         let mut events = self.cdp.subscribe();
-        self.cdp.call("Page.navigate", json!({"url": url}), s).await?;
+        let went = self.cdp.call("Page.navigate", json!({"url": url}), s).await?;
+        // The load event fires for Chromium's own error page too.
+        if went["errorText"].as_str().is_some_and(|e| !e.is_empty()) {
+            return Err(NOT_LOADED.to_owned());
+        }
         let session = self.session.clone();
         tokio::time::timeout(LOAD_WAIT, async move {
             while let Ok(ev) = events.recv().await {
@@ -283,6 +303,10 @@ impl Renderer {
         })
         .await
         .map_err(|_| "The page did not finish loading.".to_owned())?;
+        let status = self.cdp.call("Runtime.evaluate", json!({"expression": "performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0", "returnByValue": true}), s).await?;
+        if status["result"]["value"].as_i64().is_some_and(|code| code >= 400) {
+            return Err(NOT_LOADED.to_owned());
+        }
         {
             let rx = self.cdp.subscribe();
             let params = if self.alpha {
@@ -308,7 +332,10 @@ impl Renderer {
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                 Ok(Err(_)) | Err(_) => break,
             };
-            if ev["method"] != "Page.screencastFrame" || ev["sessionId"] != self.session.as_str() {
+            if ev["method"] == GONE {
+                break;
+            }
+            if ev["method"] != "Page.screencastFrame" ||ev["sessionId"] != self.session.as_str() {
                 continue;
             }
             if let Some(n) = ev["params"]["sessionId"].as_i64() {
@@ -328,7 +355,12 @@ impl Renderer {
     /// The page as it is now, BGRA. A page that has not changed within `wait` gives the last picture again (an NDI output keeps sending).
     pub async fn frame_within(&self, wait: Duration) -> Result<Bgra, String> {
         if self.cast.is_some() {
-            if let Some(f) = self.cast_frame(wait).await {
+            let drawn = self.cast_frame(wait).await;
+            // A browser that has gone must not leave its last picture on air.
+            if self.cdp.gone.load(Ordering::SeqCst) {
+                return Err(STOPPED.to_owned());
+            }
+            if let Some(f) = drawn {
                 if let Ok(mut l) = self.last.lock() {
                     *l = Some(Bgra { width: f.width, height: f.height, data: f.data.clone() });
                 }
