@@ -130,9 +130,20 @@
   async function loadNames() {
     if (names) return names;
     names = (await call(BASE + '/presentations')).presentations;
+    // Two of one name are told apart by their library (or playlist), then by a number.
+    const count = new Map();
+    names.forEach(function (p) { count.set(p.name, (count.get(p.name) || 0) + 1); });
+    const taken = new Set();
+    names.forEach(function (p) {
+      const base = count.get(p.name) > 1 ? p.name + ' (' + p.source + ')' : p.name;
+      let label = base;
+      for (let n = 2; taken.has(label); n++) label = base + ' ' + n;
+      taken.add(label);
+      p.label = label;
+    });
     const dl = $('plkNames');
     dl.innerHTML = '';
-    names.slice(0, 3000).forEach(function (p) { const o = document.createElement('option'); o.value = p.name; dl.appendChild(o); });
+    names.slice(0, 3000).forEach(function (p) { const o = document.createElement('option'); o.value = p.label; dl.appendChild(o); });
     return names;
   }
 
@@ -148,7 +159,7 @@
     const ok = h('button', 'primary', 'Pair');
     ok.type = 'button';
     ok.addEventListener('click', function () {
-      const hit = names.filter(function (p) { return p.name === inp.value; });
+      const hit = names.filter(function (p) { return p.label === inp.value; });
       if (hit.length === 0) { say('plkMsg', 'Pick a presentation name from the list.', true); return; }
       pair(title, hit[0].uuid, hit[0].name);
     });

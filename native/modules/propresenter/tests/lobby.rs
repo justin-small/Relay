@@ -434,6 +434,13 @@ async fn the_routes_answer_refusals_with_fixed_sentences() {
     r.fake.lock().requests.clear();
     let (st, body, _) = r.send(Method::POST, &format!("{B}/lobby/start"), Some(json!({}))).await;
     assert_eq!((st.as_u16(), body["running"].clone(), triggers(&r)), (200, json!(true), vec![trig(1)]), "a good start through the route");
+    // The service's own playlist stays the one "Next item" steps, with the lobby putting its slides up in between.
+    assert_eq!(r.send(Method::POST, &format!("{B}/playlists/PL1/trigger"), Some(json!({"index": 1}))).await.0.as_u16(), 200);
+    assert_eq!(r.send(Method::POST, &format!("{B}/lobby/stop"), Some(json!({}))).await.0.as_u16(), 200);
+    assert_eq!(r.send(Method::POST, &format!("{B}/lobby/start"), Some(json!({}))).await.0.as_u16(), 200);
+    r.fake.lock().requests.clear();
+    assert_eq!(r.send(Method::POST, &format!("{B}/item"), Some(json!({"direction": "next"}))).await.0.as_u16(), 200);
+    assert!(r.fake.lock().requests.iter().any(|q| q.1.contains("/v1/playlist/PL1/next/trigger")), "not the lobby's playlist");
     let (st, body, _) = r.send(Method::POST, &format!("{B}/lobby/stop"), Some(json!({"clear": true}))).await;
     assert_eq!((st.as_u16(), body["running"].clone(), triggers(&r).last().cloned()), (200, json!(false), Some("/v1/clear/layer/announcements".to_owned())), "and a stop with clear");
     r.amend(json!({"view_only": true}));

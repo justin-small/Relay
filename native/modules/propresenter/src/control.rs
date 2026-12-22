@@ -42,6 +42,8 @@ pub enum ControlError {
     Forbidden,
     /// No playlist is active or focused.
     NoPlaylist,
+    /// The item at that place is no longer the one asked for.
+    Moved,
 }
 
 impl From<ProError> for ControlError {
@@ -412,11 +414,30 @@ impl Control {
         }))
     }
 
+    /// An operator's (or a slide tag's) item: its playlist is what "Next item" steps when ProPresenter names none.
     pub async fn trigger_playlist_item(&self, playlist: &str, index: &Value) -> Done {
-        let (p, n) = (seg(playlist)?, index_of(index)?);
-        self.act(&format!("/v1/playlist/{p}/{n}/trigger")).await?;
+        self.play_playlist_item(playlist, index).await?;
         *self.last_playlist.lock().unwrap_or_else(PoisonError::into_inner) = Some(playlist.to_owned());
         Ok(None)
+    }
+
+    /// The same without remembering the playlist: the lobby rotation's announcements are never what "Next item" steps.
+    pub async fn play_playlist_item(&self, playlist: &str, index: &Value) -> Done {
+        let (p, n) = (seg(playlist)?, index_of(index)?);
+        self.act(&format!("/v1/playlist/{p}/{n}/trigger")).await?;
+        Ok(None)
+    }
+
+    /// Trigger what a list showed: refused when `item` (its uuid) is no longer at `index`, as after a reorder in ProPresenter.
+    pub async fn trigger_listed_item(&self, playlist: &str, index: &Value, item: &str) -> Done {
+        if !item.is_empty() {
+            let n = index_of(index)?;
+            let listing = self.playlist_items(playlist).await?;
+            if !listing["items"].as_array().into_iter().flatten().any(|i| i["index"].as_i64() == Some(n) && i["uuid"] == item) {
+                return Err(ControlError::Moved);
+            }
+        }
+        self.trigger_playlist_item(playlist, index).await
     }
 
     /// A cue of the presentation that is up on the announcements layer (the lobby rotation's next slide).

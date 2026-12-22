@@ -375,28 +375,26 @@ impl Ctx {
         }))
     }
 
-    /// A closet is a rack in a core place of the same name; gear goes in it top to bottom. A rack no longer listed goes.
-    async fn write_racks(&self, places: &[netmap::Place]) -> Result<(), Error> {
-        let mut keep = Vec::new();
-        for (position, p) in places.iter().enumerate() {
-            let rack = if let Some(id) = self.n.gear.rack_by_name(&p.name).await? { id } else {
-                let place = self.n.places.place_add(&p.name).await?;
-                self.n.gear.rack_add(place["id"].as_i64().unwrap_or(0), &p.name).await?
+    /// A closet is a rack in a core place of the same name; gear goes in it top to bottom. Only what is named changes: gear in
+    /// `unplaced` leaves its rack, and a rack in `removed` goes when nothing is left in it.
+    async fn write_racks(&self, places: &[netmap::Place], unplaced: &[String], removed: &[String]) -> Result<(), Error> {
+        let mut closets = Vec::new();
+        for p in places {
+            let place = match self.n.gear.rack_by_name(&p.name).await? {
+                Some(_) => None,
+                None => self.n.places.place_add(&p.name).await?["id"].as_i64(),
             };
-            keep.push(rack);
-            self.n.gear.rack_set_position(rack, position as i64).await?;
-            for (i, id) in p.gear.iter().enumerate() {
-                if let Some(gid) = self.gear_for(id).await? {
-                    self.n.gear.set_rack(gid, rack, i as i64).await?;
-                }
+            let mut gear = Vec::new();
+            for id in &p.gear {
+                gear.extend(self.gear_for(id).await?);
             }
+            closets.push(gear::Closet { name: p.name.clone(), place, gear });
         }
-        for (id, _) in self.n.gear.racks().await? {
-            if !keep.contains(&id) {
-                self.n.gear.rack_delete(id).await?;
-            }
+        let mut out = Vec::new();
+        for id in unplaced {
+            out.extend(self.gear_for(id).await?);
         }
-        Ok(())
+        self.n.gear.save_closets(&closets, &out, removed).await
     }
 
     /// Names, notes and closets saved in config before gear and ports move onto them, once.
@@ -423,7 +421,7 @@ impl Ctx {
                     self.n.gear.set_notes(g, v).await?;
                 }
             }
-            self.write_racks(&places).await
+            self.write_racks(&places, &[], &[]).await
         }
         .await;
         match done {
@@ -1025,7 +1023,10 @@ async fn places(State(ctx): St, conn: Peer, req: Request) -> Response {
     let _one = ctx.write.lock().await;
     let saved: Result<Value, Error> = async {
         ctx.import_legacy().await?;
-        ctx.write_racks(&netmap::clean_places(&body["places"])).await?;
+        // Removals are named: gear leaving its rack, and racks to drop. Nothing is inferred from what is not listed.
+        let listed = |key: &str| body[key].as_array().into_iter().flatten().filter_map(Value::as_str).take(netmap::MAX_PLACED).map(str::to_owned).collect::<Vec<_>>();
+        let unplaced: Vec<String> = listed("unplaced").into_iter().filter(|id| netmap::valid_id(id) && !id.contains('#')).collect();
+        ctx.write_racks(&netmap::clean_places(&body["places"]), &unplaced, &listed("removed")).await?;
         ctx.stored_json().await
     }
     .await;

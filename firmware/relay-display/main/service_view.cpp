@@ -14,6 +14,7 @@
 #include "ui_fonts.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "pane_tag.h"
 #include "panel_link.h"
 #include "screen.h"
 #include "service_control.h"
@@ -215,7 +216,7 @@ void on_notes_scrim(lv_event_t *e)
 
 void notes_open(SPane &p, int index)
 {
-    if (!p.has_snap || index < 0 || index >= p.snap->count || p.snap->items[index].notes[0] == '\0') {
+    if (p.box == nullptr || !p.has_snap || index < 0 || index >= p.snap->count || p.snap->items[index].notes[0] == '\0') {
         return;
     }
     notes_close(p);
@@ -256,20 +257,25 @@ void notes_open(SPane &p, int index)
     ESP_LOGI(TAG, "view: service notes open for item %d", index + 1);
 }
 
-// A row's user data is its pane and index: (pane << 8) | index.
+// A row's user data is its pane and index (`pane_tag.h`).
 void on_row(lv_event_t *e)
 {
-    const int tag = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    notes_open(s_p[(tag >> 8) & 1], tag & 0xFF);
+    const intptr_t tag = reinterpret_cast<intptr_t>(lv_event_get_user_data(e));
+    const int pane = pane_tag_pane(tag);
+    if (pane >= 0) {
+        notes_open(s_p[pane], pane_tag_index(tag));
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The LIVE buttons
 // ---------------------------------------------------------------------------
 
-SPane &pane_of(lv_event_t *e)
+// The pane a bar or card button is in, or nullptr when its tag names none.
+SPane *pane_of(lv_event_t *e)
 {
-    return s_p[static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e))) & 1];
+    const int pane = pane_tag_pane(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    return pane >= 0 && s_p[pane].box != nullptr ? &s_p[pane] : nullptr;
 }
 
 void build_rows(SPane &p);
@@ -328,16 +334,22 @@ void confirm_close(SPane &p)
 
 void on_confirm_yes(lv_event_t *e)
 {
-    SPane &p = pane_of(e);
-    confirm_close(p);
+    SPane *p = pane_of(e);
+    if (p == nullptr) {
+        return;
+    }
+    confirm_close(*p);
     ESP_LOGI(TAG, "view: take control confirmed");
-    press(p, service_action::take_control);
+    press(*p, service_action::take_control);
 }
 
 void on_confirm_no(lv_event_t *e)
 {
-    SPane &p = pane_of(e);
-    confirm_close(p);
+    SPane *p = pane_of(e);
+    if (p == nullptr) {
+        return;
+    }
+    confirm_close(*p);
     ESP_LOGI(TAG, "view: take control cancelled");
 }
 
@@ -361,7 +373,7 @@ lv_obj_t *button(lv_obj_t *parent, const char *label, uint32_t colour, lv_event_
 void confirm_open(SPane &p, const char *question)
 {
     confirm_close(p);
-    const intptr_t tag = &p - s_p;
+    const intptr_t tag = pane_tag(static_cast<int>(&p - s_p), 0);
     p.confirm = plain_box(lv_obj_get_parent(p.box));
     lv_obj_set_pos(p.confirm, 0, 0);
     lv_obj_set_size(p.confirm, display_width(), display_height());
@@ -393,17 +405,25 @@ void confirm_open(SPane &p, const char *question)
 
 void on_prev(lv_event_t *e)
 {
-    press(pane_of(e), service_action::previous);
+    if (SPane *p = pane_of(e)) {
+        press(*p, service_action::previous);
+    }
 }
 
 void on_next(lv_event_t *e)
 {
-    press(pane_of(e), service_action::next);
+    if (SPane *p = pane_of(e)) {
+        press(*p, service_action::next);
+    }
 }
 
 void on_take(lv_event_t *e)
 {
-    SPane &p = pane_of(e);
+    SPane *found = pane_of(e);
+    if (found == nullptr) {
+        return;
+    }
+    SPane &p = *found;
     if (p.has_snap && p.snap->relay_controls) {
         press(p, service_action::release);
         return;
@@ -420,7 +440,7 @@ void on_take(lv_event_t *e)
 // press went. In "Control only" it fills the pane under the current and next item.
 void build_bar(SPane &p, int top, int height)
 {
-    const intptr_t tag = &p - s_p;
+    const intptr_t tag = pane_tag(static_cast<int>(&p - s_p), 0);
     lv_obj_t *bar = plain_box(p.box);
     lv_obj_set_pos(bar, 0, top);
     lv_obj_set_size(bar, p.w, height);
@@ -548,7 +568,7 @@ void build_rows(SPane &p)
         }
         if (notes) {
             lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-            const intptr_t tag = (static_cast<intptr_t>(&p - s_p) << 8) | i;
+            const intptr_t tag = pane_tag(static_cast<int>(&p - s_p), i);
             // CLICKED, not SHORT_CLICKED: LVGL sends SHORT_CLICKED only when the press was shorter than its
             // long-press time (400 ms), so a finger held a little longer opened nothing. CLICKED is still not
             // sent when the press scrolled.

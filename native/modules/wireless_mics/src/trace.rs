@@ -44,8 +44,8 @@ pub fn hops(settings: &Value, cards: &[Value], dante: &[Value]) -> Vec<Value> {
             };
             let output = json!({"port": [format!("{HEAD}:{id}"), format!("out{n}")], "id": format!("wireless_mics:{id}:out{n}"), "name": format!("Output {n}"), "device": receiver});
             out.push(json!({"from": mic, "to": output, "by": "reported by the receiver", "state": state, "why": why}));
-            let index = usize::try_from(n).ok().and_then(|n| n.checked_sub(1));
-            let found = on_dante.zip(index).and_then(|(d, i)| Some((d, d["transmit"].get(i)?.as_str()?)));
+            // By the channel's own number: the list of names is in no such order.
+            let found = on_dante.and_then(|d| Some((d, d["names"][n.to_string()].as_str()?)));
             if let Some((d, c)) = found {
                 let key = format!("{}:tx:{c}", text(d, "key"));
                 let to = json!({"end": ["dante", key], "id": format!("dante:tx:{key}"), "name": c, "device": d["name"]});

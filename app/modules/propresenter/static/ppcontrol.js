@@ -192,14 +192,17 @@
       await loadItems();
     } catch (e) { $('pcPlaylistNote').textContent = e.message; }
   }
+  let itemsAsked = 0;        // an answer for an earlier load is dropped, or two loads in flight mix their rows
   async function loadItems() {
     const box = $('pcItems');
+    const asked = ++itemsAsked, pid = playlistId;
     box.textContent = '';
     $('pcDiagOut').hidden = true;
-    if (!playlistId) return;
+    if (!pid) return;
     try {
-      const r = await call(BASE + '/playlists/' + encodeURIComponent(playlistId));
-      box.dataset.pid = playlistId;
+      const r = await call(BASE + '/playlists/' + encodeURIComponent(pid));
+      if (asked !== itemsAsked) return;
+      box.dataset.pid = pid;
       r.items.forEach(function (it) {
         if (it.type === 'header') {
           const m = h('div', 'ppmark' + (it.hidden ? ' dim' : ''), it.name || '(section)');
@@ -215,7 +218,7 @@
           const img = h('img');
           img.loading = 'lazy';
           img.alt = '';
-          img.src = BASE + '/playlists/' + encodeURIComponent(playlistId) + '/thumbnail/' + it.index + '/0?v=' + encodeURIComponent((it.arrangement_uuid || it.arrangement || '') + '-' + thumbEpoch);
+          img.src = BASE + '/playlists/' + encodeURIComponent(pid) + '/thumbnail/' + it.index + '/0?v=' + encodeURIComponent((it.arrangement_uuid || it.arrangement || '') + '-' + thumbEpoch);
           img.addEventListener('error', function () { img.remove(); });
           b.appendChild(img);
         }
@@ -223,7 +226,13 @@
         b.appendChild(h('span', '', it.name));
         const tag = it.type !== 'presentation' ? it.type : (it.arrangement && it.arrangement !== 'Master' ? it.arrangement : '');
         if (tag) b.appendChild(h('span', 'tag', tag));
-        b.addEventListener('click', function () { act(function () { return send('/playlists/' + encodeURIComponent(playlistId) + '/trigger', { index: it.index }); }); });
+        b.addEventListener('click', function () {
+          act(function () {
+            // The row's own playlist and item: Relay refuses an item that has moved, and the list is read again.
+            return send('/playlists/' + encodeURIComponent(pid) + '/trigger', { index: it.index, uuid: it.uuid })
+              .catch(function (e) { loadItems(); throw e; });
+          });
+        });
         row.appendChild(b);
         const strip = h('div', 'ppstrip ppgrid');
         strip.hidden = true;
@@ -234,7 +243,7 @@
           more.addEventListener('click', function () {
             strip.hidden = !strip.hidden;
             more.setAttribute('aria-expanded', String(!strip.hidden));
-            if (!strip.hidden && !strip.dataset.loaded) loadStrip(strip, it);
+            if (!strip.hidden && !strip.dataset.loaded) loadStrip(strip, it, pid);
           });
           row.appendChild(more);
         }
@@ -246,18 +255,18 @@
     } catch (e) { $('pcPlaylistNote').textContent = e.message; }
   }
   /* One item's cues in ITS arrangement: a chorus the arrangement repeats shows at each place, each with its own thumbnail. */
-  async function loadStrip(strip, it) {
+  async function loadStrip(strip, it, pid) {
     strip.dataset.loaded = '1';
     strip.textContent = '';
     try {
-      const r = await call(BASE + '/playlists/' + encodeURIComponent(playlistId) + '/items/' + it.index + '/cues');
+      const r = await call(BASE + '/playlists/' + encodeURIComponent(pid) + '/items/' + it.index + '/cues');
       r.cues.forEach(function (c) {
         const card = h('div', 'ppcue');
         if (c.color) card.style.setProperty('--pp', c.color);
         const img = h('img');
         img.loading = 'lazy';
         img.alt = '';
-        img.src = BASE + '/playlists/' + encodeURIComponent(playlistId) + '/thumbnail/' + it.index + '/' + c.index + '?v=' + encodeURIComponent(r.rev);
+        img.src = BASE + '/playlists/' + encodeURIComponent(pid) + '/thumbnail/' + it.index + '/' + c.index + '?v=' + encodeURIComponent(r.rev);
         card.appendChild(img);
         const meta = h('div', 'meta');
         meta.appendChild(h('div', 'gn', (c.group || 'Slide') + ' · ' + (c.index + 1)));

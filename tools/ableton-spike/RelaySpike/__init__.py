@@ -204,8 +204,10 @@ class RelaySpike(ControlSurface):
             self.schedule_message(2, finish)
             return DEFER
         if op == "jump_to_cue":
+            # A song has a Chorus more than once: the time, when sent, says which. An automation rule sends the name alone.
+            t = args.get("time")
             for c in song.cue_points:
-                if c.name == str(args["name"]):
+                if c.name == str(args["name"]) and (t is None or abs(c.time - float(t)) < 1e-6):
                     c.jump()
                     return True
             raise ValueError("no such cue")

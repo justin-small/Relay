@@ -168,7 +168,20 @@
 
   function speedText(m) { return !m ? '' : m >= 1000 ? (m / 1000) + ' Gb/s' : m + ' Mb/s'; }
 
-  var api = { matches: matches, visibleSet: visibleSet, layout: layout, age: age, closets: closets, portInfo: portInfo,
+  /* What a save of the closets sends. Removals are named: the server never takes a missing rack or switch to mean
+     "delete it", since the page only knows the switches on the current map. `before` and `after` are [{name, gear}]. */
+  function placesBody(before, after) {
+    var now = {}, held = {};
+    after.forEach(function (p) { if (p.gear.length) held[p.name] = true; p.gear.forEach(function (id) { now[id] = true; }); });
+    var unplaced = [], removed = [];
+    before.forEach(function (p) {
+      p.gear.forEach(function (id) { if (!now[id]) unplaced.push(id); });
+      if (p.gear.length && !held[p.name]) removed.push(p.name);
+    });
+    return { places: after.filter(function (p) { return p.gear.length; }), unplaced: unplaced, removed: removed };
+  }
+
+  var api = { placesBody: placesBody, matches: matches,visibleSet: visibleSet, layout: layout, age: age, closets: closets, portInfo: portInfo,
               keepPort: keepPort, portCount: portCount, speedText: speedText };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!root.document || !root.document.getElementById('nmClosets')) return;
@@ -193,6 +206,7 @@
   var mapSel = '';                        // the selected device on Map
   var notesDirty = {};                    // notes typed on Ports and notes, not saved yet
   var places = null;                      // the places being edited on Find and add
+  var before = [];                        // the closets as they were when that edit began
   var byMac = {}, byId = {};
 
   function load(force) {
@@ -741,6 +755,7 @@
       var into = c.unplaced || !data.places.length ? null : places.filter(function (p) { return p.name === c.name; })[0];
       c.gear.forEach(function (g) { if (into) into.gear.push(g.id); });
     });
+    before = places.map(function (p) { return { name: p.name, gear: p.gear.slice() }; });
     return places;
   }
 
@@ -850,8 +865,8 @@
       paintPlaces();
     });
     $('nmSavePlaces').addEventListener('click', function () {
-      var ed = editPlaces().filter(function (p) { return p.gear.length; });
-      send('POST', '/api/admin/network/map/places', { places: ed }).then(function (st) { data.places = st.places; places = null; paintPlaces(); paintRacks(); })
+      var ed = editPlaces();
+      send('POST', '/api/admin/network/map/places', placesBody(before, ed)).then(function (st) { data.places = st.places; places = null; paintPlaces(); paintRacks(); })
         .catch(function (e) { $('nmStatus').textContent = e.message; });
     });
     function shown() {

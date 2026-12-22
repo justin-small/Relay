@@ -699,6 +699,28 @@ try:
             eq("both ticks are kept", len(lane_of()["members"]), 2)
             actx.close()
 
+        with section("parent paging: a room page's warning goes once a read works again"), \
+                Live(config={"security": ROOMY, "modules": {"parent_paging": {"enabled": True}}}) as kids:
+            boss = kids.owner()
+            room = boss.post("/api/admin/parent-paging/rooms", json={"location_id": "301", "name": "Room 3"}).json()["room"]
+            path = boss.get(f"/api/admin/parent-paging/rooms/{room['id']}/link").json()["path"]
+            pctx = browser_context(browser, viewport={"width": 375, "height": 812})
+            page = pctx.new_page()
+            errors, reads = [], []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            good = {"room": "Room 3", "mode": "queue", "note": "", "pages": [],
+                    "kids": [{"id": "1", "name": "Emma S.", "code": "X7K", "page": ""}]}
+            page.route("**/paging/*/state", lambda route: (reads.append(1), route.fulfill(
+                json=dict(good, note="Could not reach Planning Center.") if len(reads) == 1 else good)))
+            page.goto(kids.admin_url + path, wait_until="load")
+            page.wait_for_selector("#note:not([hidden])")
+            page.click("text=Page parent")
+            page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")   # the page reads again
+            page.wait_for_selector("#note", state="hidden")
+            eq("the question is still open after the read", page.locator("button:has-text('Page X7K')").count(), 1)
+            eq("no script error on the room page", errors, [])
+            pctx.close()
+
         browser.close()
 finally:
     relay.stop()

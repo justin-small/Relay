@@ -29,8 +29,11 @@
 
   function manage() { return can('lighting.manage'); }
   function kindOf(id) {
-    const c = ((data && data.cues) || []).filter(function (x) { return x.id === id; })[0];
-    return c ? c.kind : /^(s\d+|m\d+|gm)$/.test(id) ? 'slider' : 'button';
+    const is = function (x) { return x.id === id; };
+    // The program's list, else what the page saved, else QLC+'s ids (behind "p2:" for a second program).
+    const c = ((data && data.cues) || []).filter(is)[0]
+      || pages.reduce(function (found, p) { return found || p.cues.filter(function (x) { return x.kind && is(x); })[0]; }, null);
+    return c ? c.kind : /^(.*:)?(s\d+|m\d+|gm)$/.test(id) ? 'slider' : 'button';
   }
   function copy(v) { return JSON.parse(JSON.stringify(v)); }
   function plural(n, one) { return n + ' ' + one + (n === 1 ? '' : 's'); }
@@ -46,7 +49,9 @@
   function fromItem(it, page) {
     const id = (it.props && it.props.cue) || it.id;
     const old = page.cues.filter(function (c) { return c.id === id; })[0];
-    return { id: id, name: old ? old.name : (it.title || id), x: it.x, y: it.y, w: it.w, h: it.h, style: it.style };
+    const out = { id: id, name: old ? old.name : (it.title || id), x: it.x, y: it.y, w: it.w, h: it.h, style: it.style };
+    if (old && old.kind) out.kind = old.kind;
+    return out;
   }
   function press(cue) {
     showError('');
@@ -142,7 +147,9 @@
     const programs = data.programs || [];
     const silent = [];
     (page ? page.cues : []).forEach(function (c) {
-      const p = programs.filter(function (x) { return c.id.indexOf(x.id + ':') === 0; })[0] || programs[0];
+      const bare = data.bare || (programs[0] || {}).id;
+      const p = programs.filter(function (x) { return x.id !== bare && c.id.indexOf(x.id + ':') === 0; })[0]
+        || programs.filter(function (x) { return x.id === bare; })[0];
       if (!p || !p.active || p.can_report_state) return;
       const kind = (data.backends || []).filter(function (k) { return k.id === p.backend; })[0];
       const name = kind ? kind.label : p.backend;

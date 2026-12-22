@@ -558,3 +558,26 @@ async fn the_stream_mix_recorder_saves_the_seconds_that_carried_sound() {
     assert_eq!(mix.status()["running"], false);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[tokio::test]
+async fn merging_moves_routes_and_presets_to_the_kept_channel() {
+    let w = world().await;
+    let c = &w.channels;
+    c.sync("obs", &[report("a", "audio", "source", "Vocal 1", 1)], None, "").await.unwrap();
+    c.sync("console", &[report("b", "audio", "source", "Vocal 1", 1)], None, "").await.unwrap();
+    c.sync("desk", &[report("out", "audio", "destination", "Mix 1", 1)], None, "").await.unwrap();
+    #[allow(clippy::used_underscore_binding, reason = "the world keeps the database open; this test reads it")]
+    let pool = w._auth.pool();
+    for sql in [
+        "insert into routes (destination, source, gain_db, created_at, updated_at) values (3, 2, -6, '', '')",
+        "insert into salvos (id, name, created_at) values (1, 'Service', '')",
+        "insert into salvo_routes (salvo_id, destination, source, gain_db) values (1, 3, 2, -6)",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    c.merge(1, 2).await.unwrap();
+    for sql in ["select destination, source from routes", "select destination, source from salvo_routes"] {
+        let rows: Vec<(i64, i64)> = sqlx::query_as(sql).fetch_all(pool).await.unwrap();
+        assert_eq!(rows, [(3, 1)], "{sql}");
+    }
+}

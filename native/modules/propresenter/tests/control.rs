@@ -180,6 +180,13 @@ async fn playlists_macros_looks_timers_messages_transport_and_screens() {
     r.fake.lock().requests.clear();
     post(&r, "/playlists/PL1/trigger", json!({"index": 1})).await;
     assert_eq!(acts(&r), ["/v1/playlist/PL1/1/trigger"], "an item is triggered by playlist and index");
+    // The list sends each row's own item: one that is no longer at that place is not put up.
+    let shown = pl["items"][1]["uuid"].clone();
+    r.fake.lock().requests.clear();
+    assert_eq!(post(&r, "/playlists/PL1/trigger", json!({"index": 0, "uuid": shown})).await.0, StatusCode::CONFLICT);
+    assert!(acts(&r).is_empty(), "nothing is triggered");
+    assert_eq!(post(&r, "/playlists/PL1/trigger", json!({"index": 1, "uuid": shown})).await.0, StatusCode::OK);
+    assert_eq!(acts(&r), ["/v1/playlist/PL1/1/trigger"]);
 
     // macros: the operator-safe selection is enforced on the server
     let (_, m, _) = r.send(Method::GET, &format!("{B}/macros"), None).await;

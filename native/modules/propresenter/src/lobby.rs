@@ -304,7 +304,7 @@ impl Lobby {
             let st = self.st();
             (st.playlist.clone(), st.items[pos].index)
         };
-        self.ctl.trigger_playlist_item(&playlist, &json!(index)).await?;
+        self.ctl.play_playlist_item(&playlist, &json!(index)).await?;
         let mut st = self.st();
         (st.pos, st.cue, st.fired_at) = (pos, 0, now);
         Ok(())

@@ -27,7 +27,7 @@ use sha1::{Digest, Sha1};
 
 use crate::client::{Op, PcError, Services};
 use crate::follower::{now, Follower};
-use crate::plan::s;
+use crate::plan::{self, s};
 use crate::settings::default_signage;
 
 pub const PREFIX: &str = "Planning Center: ";
@@ -283,13 +283,16 @@ impl PlanSync {
         self.state()
     }
 
-    fn plan_of(&self, st: &str) -> Result<(Value, Vec<Value>), SyncError> {
+    /// Today's plan, else the first one listed that is not over (the list starts 12 h before midnight, so it can open on
+    /// yesterday's).
+    fn plan_of(&self, st: &str) -> Result<Value, SyncError> {
         if st.is_empty() {
             return Err(SyncError::Key("no_type"));
         }
         let tr = self.follower.track(st).ok_or(SyncError::Key("not_followed"))?;
-        let plan = tr.plan.clone().or_else(|| tr.plans.first().cloned()).ok_or(SyncError::Key("no_plan"))?;
-        Ok((plan, tr.items))
+        let at = now();
+        let coming = |p: &&Value| plan::service_times(p).iter().any(|t| plan::window(t).1 > at);
+        tr.plan.clone().or_else(|| tr.plans.iter().find(coming).or_else(|| tr.plans.first()).cloned()).ok_or(SyncError::Key("no_plan"))
     }
 
     fn wanted<'a>(items: &'a [Value], settings: &Value) -> Vec<&'a Value> {
@@ -350,10 +353,14 @@ impl PlanSync {
     }
 
     async fn pass(&self, settings: &Value, force: bool) -> Result<(), SyncError> {
-        let (plan, items) = self.plan_of(&s(settings, "service_type"))?;
+        let plan = self.plan_of(&s(settings, "service_type"))?;
         let Some(content) = self.content() else { return Err(SyncError::Key("off")) };
         let client = (self.make_client)(&self.follower.settings()).ok_or(SyncError::Key("not_connected"))?;
         let st = s(settings, "service_type");
+        // Read here, for this plan: the follower holds only today's, and a failed read must not look like an empty plan and
+        // prune what was synced.
+        let items = client.call(Op::Items { st: st.clone(), plan: s(&plan, "id") }).await?;
+        let items = items.as_array().cloned().unwrap_or_default();
         let found = self.collect(client.as_ref(), &st, &plan, &items, settings).await?;
         let keep: Vec<Value> = found.into_iter().filter(|x| x["kind"] == "text" || (playable(&s(x, "content_type")) && x["linked"] != Value::Bool(true) && !s(x, "url").is_empty())).collect();
         if keep.len() > SLIDES_MAX {

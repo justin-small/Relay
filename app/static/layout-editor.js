@@ -33,6 +33,12 @@
   if (!R) return;
   let uid = 0;
   const el = relayUI.el;
+  // A list setting's choices. A stored value that is not offered now is listed and selected, so the box never shows another.
+  function fillChoices(input, options, value) {
+    const list = (options || []).slice();
+    if (value !== undefined && value !== '' && !list.some(function (o) { return String(o[0]) === String(value); })) list.unshift([value, 'No longer offered']);
+    list.forEach(function (o) { const opt = el('option', '', o[1]); opt.value = o[0]; if (String(value) === String(o[0])) opt.selected = true; input.appendChild(opt); });
+  }
   function btn(text, cls, fn) {
     const b = el('button', cls, text); b.type = 'button';
     if (fn) b.onclick = fn;
@@ -318,7 +324,7 @@
         }
         if (f.type === 'select') {
           input = el('select');
-          (f.options || []).forEach(function (o) { const opt = el('option', '', o[1]); opt.value = o[0]; if (String(it.props[f.key]) === String(o[0])) opt.selected = true; input.appendChild(opt); });
+          fillChoices(input, f.options, it.props[f.key]);
           input.onchange = function () { begin(); it.props[f.key] = input.value; show(); commit(); };
         } else if (f.type === 'area') {
           input = el('textarea'); input.maxLength = f.max || 200; input.value = it.props[f.key] || '';
@@ -495,7 +501,7 @@
           if (f.type === 'note') { left.appendChild(el('div', 'rl-note', f.label)); return; }
           if (f.type === 'select') {
             input = el('select');
-            (f.options || []).forEach(function (o) { const opt = el('option', '', o[1]); opt.value = o[0]; if (String(it.props[f.key]) === String(o[0])) opt.selected = true; input.appendChild(opt); });
+            fillChoices(input, f.options, it.props[f.key]);
             input.onchange = function () { it.props[f.key] = input.value; changed(); };
           } else if (f.type === 'check') {
             input = el('input'); input.type = 'checkbox'; input.checked = !!it.props[f.key];

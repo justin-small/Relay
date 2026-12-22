@@ -154,16 +154,27 @@ async fn save_token(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let done = change(&c, |saved| {
-        let pick = |key: &str| Some(s(&payload, key).trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| s(saved, key));
-        let (app_id, secret) = (pick("app_id"), pick("secret"));
-        if app_id.is_empty() || secret.is_empty() {
-            return Err(error(400, "Enter both the application ID and the secret."));
+    let held = c.follower.settings();
+    let candidate = with_typed(&held, &payload);
+    let (app_id, secret) = (s(&candidate, "app_id"), s(&candidate, "secret"));
+    if app_id.is_empty() || secret.is_empty() {
+        return error(400, "Enter both the application ID and the secret.");
+    }
+    // A new token is tried before it replaces one that works: the old secret cannot be shown again.
+    let types = if (&app_id, &secret) == (&s(&held, "app_id"), &s(&held, "secret")) {
+        Value::Null
+    } else {
+        match list_types(&c, &candidate).await {
+            Ok(types) => types,
+            Err(r) => return r,
         }
+    };
+    let done = change(&c, |saved| {
         let changed = (&app_id, &secret) != (&s(saved, "app_id"), &s(saved, "secret"));
         saved["app_id"] = json!(app_id);
         saved["secret"] = json!(secret);
-        if changed {
+        // A new token for the same organisation keeps the choices.
+        if changed && !same_organisation(saved, &types) {
             saved["service_types"] = json!([]);
             saved["building_types"] = json!({});
             saved["plan_overrides"] = json!({});
@@ -181,18 +192,48 @@ async fn save_token(State(c): State<Ctx>, req: Request) -> Response {
     Json(body_of(&c)).into_response()
 }
 
-async fn test(State(c): State<Ctx>) -> Response {
-    let Some(client) = (c.sync_client())(&c.follower.settings()) else { return error(400, "Save an application ID and secret first.") };
-    match client.call(crate::client::Op::ServiceTypes).await {
+/// The saved settings with what is typed in the token fields over them.
+fn with_typed(saved: &Value, typed: &Value) -> Value {
+    let mut out = saved.clone();
+    for key in ["app_id", "secret"] {
+        let t = s(typed, key);
+        if !t.trim().is_empty() {
+            out[key] = json!(t.trim());
+        }
+    }
+    out
+}
+
+/// The service types the token in `settings` sees, or the answer to send when it does not work.
+async fn list_types(c: &Ctx, settings: &Value) -> Result<Value, Response> {
+    let Some(client) = (c.sync_client())(settings) else { return Err(error(400, "Enter both the application ID and the secret.")) };
+    client.call(crate::client::Op::ServiceTypes).await.map_err(|e| {
+        tracing::warn!("Planning Center test: {}", e.detail());
+        error(e.route_status(), e.operator_message())
+    })
+}
+
+/// Planning Center's ids are unique across organisations, so a token that sees a followed service type is the same one's.
+fn same_organisation(saved: &Value, types: &Value) -> bool {
+    let buildings = saved["building_types"].as_object().into_iter().flat_map(|b| b.values());
+    let followed: Vec<&Value> = std::iter::once(&saved["service_types"]).chain(buildings).filter_map(Value::as_array).flatten().collect();
+    types.as_array().into_iter().flatten().any(|t| followed.contains(&&t["id"]))
+}
+
+/// Tries the typed token, or the saved one, and saves nothing.
+async fn test(State(c): State<Ctx>, body: Body) -> Response {
+    let typed = read(body, 4096).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+    let candidate = with_typed(&c.follower.settings(), &typed);
+    if s(&candidate, "app_id").is_empty() || s(&candidate, "secret").is_empty() {
+        return error(400, "Save an application ID and secret first.");
+    }
+    match list_types(&c, &candidate).await {
         Ok(types) => {
             let mut out = body_of(&c);
             out["service_types"] = types;
             Json(out).into_response()
         }
-        Err(e) => {
-            tracing::warn!("Planning Center test: {}", e.detail());
-            error(e.route_status(), e.operator_message())
-        }
+        Err(r) => r,
     }
 }
 

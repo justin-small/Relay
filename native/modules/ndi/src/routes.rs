@@ -441,14 +441,22 @@ async fn admin_outputs(State((host, slot)): State<Ctx>, request: Request) -> Res
         Some(Value::Array(a)) if a.iter().all(Value::is_string) => a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
         Some(_) => return too_many(),
     };
+    let known: Vec<String> = s.page_defs().iter().filter_map(|d| d["id"].as_str().map(str::to_owned)).collect();
+    let saved: Vec<String> = cur["out_on"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    // A saved output whose page is not offered just now (its module is off) stays on; the page cannot send it.
+    let mut on = on;
+    for id in &saved {
+        if !known.contains(id) && !on.contains(id) {
+            on.push(id.clone());
+        }
+    }
     let mut uniq = on.clone();
     uniq.sort();
     uniq.dedup();
     if uniq.len() > max {
         return too_many();
     }
-    let known: Vec<String> = s.page_defs().iter().filter_map(|d| d["id"].as_str().map(str::to_owned)).collect();
-    if on.iter().any(|v| !known.contains(v)) {
+    if on.iter().any(|v| !known.contains(v) && !saved.contains(v)) {
         return bad("One of those outputs does not exist.", StatusCode::BAD_REQUEST);
     }
     let size = match p.get("size") {

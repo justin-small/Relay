@@ -51,7 +51,18 @@ fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
-/// `{"name", "key", "host", "ips", "ports": {"arc": 4440, ...}, "model", "manufacturer", "router_info", "arc_version", "via", "transmit": [..]}` per device.
+/// Note a transmit channel's number, from the `id` of its announcement (seen on Dante Virtual Soundcard, where a channel is announced
+/// under its own name and again under the factory one, marked `default`). Levels arrive by number, names in no order.
+fn number(d: &mut Value, channel: &str, id: Option<&String>, factory: bool) {
+    let Some(n) = id.and_then(|i| i.parse::<usize>().ok()).filter(|n| (1..=MAX_CHANNELS).contains(n)) else { return };
+    d["numbers"][channel] = json!(n);
+    if !factory || d["names"][n.to_string()].is_null() {
+        d["names"][n.to_string()] = json!(channel);
+    }
+}
+
+/// `{"name", "key", "host", "ips", "ports": {"arc": 4440, ...}, "model", "manufacturer", "router_info", "arc_version", "via", "transmit": [..],
+/// "numbers": {channel: number}, "names": {number: channel}}` per device; the last two hold only what announced its number.
 pub fn inventory(found: &[Found]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for f in found {
@@ -65,7 +76,7 @@ pub fn inventory(found: &[Found]) -> Vec<Value> {
             if out.len() >= MAX_DEVICES {
                 continue;
             }
-            out.push(json!({"name": name.trim(), "key": key, "host": "", "ips": [], "ports": {}, "model": "", "manufacturer": "", "router_info": "", "arc_version": "", "via": false, "transmit": []}));
+            out.push(json!({"name": name.trim(), "key": key, "host": "", "ips": [], "ports": {}, "model": "", "manufacturer": "", "router_info": "", "arc_version": "", "via": false, "transmit": [], "numbers": {}, "names": {}}));
             out.len() - 1
         };
         let d = &mut out[at];
@@ -98,6 +109,7 @@ pub fn inventory(found: &[Found]) -> Vec<Value> {
         if let Some(list) = d["transmit"].as_array_mut().filter(|_| !channel.is_empty()) {
             if !list.iter().any(|c| c == &json!(channel)) && list.len() < MAX_CHANNELS {
                 list.push(json!(channel));
+                number(d, &channel, f.txt.get("id"), f.txt.contains_key("default"));
             }
         }
     }

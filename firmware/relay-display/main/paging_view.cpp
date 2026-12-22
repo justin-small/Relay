@@ -7,6 +7,7 @@
 
 #include "caption_view_format.h"
 #include "esp_log.h"
+#include "pane_tag.h"
 #include "pp_view_util.h"
 #include "sdkconfig.h"
 #include "ui_fonts.h"
@@ -42,23 +43,26 @@ struct PPane {
     uint32_t revision = 0;
     paging_state *shown = nullptr;   // what the list was built from; kept for the pane's taps
     char asked[kPagingIdBytes] = {};
+    char asked_name[kPagingNameBytes] = {};
     char message[kPagingNoteBytes] = {};
     uint32_t message_at = 0;
 };
 
 PPane s_p[kFeedPanes];
 
-// A tap carries the pane and an index, never a pointer into data a redraw may change.
+// A tap carries the pane and an index (`pane_tag.h`).
 void *tag(int pane, int index)
 {
-    return reinterpret_cast<void *>(static_cast<uintptr_t>(pane * 1000 + index));
+    return reinterpret_cast<void *>(pane_tag(pane, index));
 }
 
-PPane &tagged(lv_event_t *e, int *index)
+// The tapped pane, or nullptr when the tag names none or the pane has no list to act on.
+PPane *tagged(lv_event_t *e, int *index)
 {
-    const int v = static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
-    *index = v % 1000;
-    return s_p[(v / 1000) & 1];
+    const intptr_t v = reinterpret_cast<intptr_t>(lv_event_get_user_data(e));
+    *index = pane_tag_index(v);
+    const int pane = pane_tag_pane(v);
+    return pane >= 0 && s_p[pane].shown != nullptr ? &s_p[pane] : nullptr;
 }
 
 void close_confirm(PPane &p)
@@ -86,26 +90,33 @@ lv_obj_t *button(lv_obj_t *parent, const char *words, uint32_t colour, lv_event_
 void on_yes(lv_event_t *e)
 {
     int index = 0;
-    PPane &p = tagged(e, &index);
-    paging_client_page(p.asked);
-    close_confirm(p);
+    PPane *p = tagged(e, &index);
+    if (p == nullptr) {
+        return;
+    }
+    paging_client_page(p->asked, p->asked_name);
+    close_confirm(*p);
 }
 
 void on_no(lv_event_t *e)
 {
     int index = 0;
-    close_confirm(tagged(e, &index));
+    if (PPane *p = tagged(e, &index)) {
+        close_confirm(*p);
+    }
 }
 
 void on_kid(lv_event_t *e)
 {
     int index = 0;
-    PPane &p = tagged(e, &index);
-    if (p.confirm != nullptr || index >= p.shown->kid_count) {
+    PPane *found = tagged(e, &index);
+    if (found == nullptr || found->confirm != nullptr || index >= found->shown->kid_count) {
         return;
     }
+    PPane &p = *found;
     const paging_kid &k = p.shown->kids[index];
     memcpy(p.asked, k.id, sizeof p.asked);
+    memcpy(p.asked_name, k.name, sizeof p.asked_name);
     const int pane = static_cast<int>(&p - s_p);
 
     p.confirm = ppv::plain_box(p.box);
@@ -134,9 +145,9 @@ void on_kid(lv_event_t *e)
 void on_arrived(lv_event_t *e)
 {
     int index = 0;
-    PPane &p = tagged(e, &index);
-    if (index < p.shown->page_count) {
-        paging_client_arrived(p.shown->pages[index].id);
+    const PPane *p = tagged(e, &index);
+    if (p != nullptr && index < p->shown->page_count) {
+        paging_client_arrived(p->shown->pages[index].id, p->shown->pages[index].code);
     }
 }
 

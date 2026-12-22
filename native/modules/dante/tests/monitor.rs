@@ -230,17 +230,19 @@ async fn levels_for_starred_channels() {
 }
 
 #[tokio::test]
-async fn a_level_count_that_disagrees_with_the_channel_names_gets_numbered_channels() {
+async fn a_device_that_announced_no_channel_numbers_gets_numbered_channels() {
     let r = rig().await;
     let s = r.service();
     let mut d = relay_module_dante::service::device("STAGE", &["127.0.0.1"], None, &["A", "B"]);
     d["reachable"] = json!(true);
+    (d["numbers"], d["names"]) = (json!({}), json!({}));
     s.record(vec![d]);
     s.monitor.star("STAGE", "B", true).await.unwrap();
     s.heartbeats.feed(&heartbeat::packet(&[1; 8], Some(&[2, 4, 6]), None, None, 0, 0), "127.0.0.1", Instant::now());
     s.read_levels().await;
     let channels = s.levels_of("stage").unwrap()["channels"].clone();
-    assert_eq!(channels, json!([{"channel": "Channel 2", "level": -2}]), "the order cannot be trusted, so no name is guessed");
+    let got: Vec<&str> = channels.as_array().unwrap().iter().map(|c| c["channel"].as_str().unwrap()).collect();
+    assert_eq!(got, ["Channel 1", "Channel 2"], "either could be the starred one, and no name is guessed");
 }
 
 #[tokio::test]

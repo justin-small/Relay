@@ -41,8 +41,14 @@
       F.playlists.forEach(function (p) { const o = el('option', '', p.name); o.value = 'signage:' + p.id; lists.appendChild(o); });
       if (lists.children.length) sel.appendChild(lists);
     }
-    sel.value = kind ? kind + ':' + ref : '';
-    if (sel.value !== (kind ? kind + ':' + ref : '')) sel.value = '';
+    const saved = kind ? kind + ':' + ref : '';
+    sel.value = saved;
+    if (sel.value !== saved) {
+      // Kept as a choice of its own, so saving something else about the screen does not take it off.
+      const kept = el('option', '', kind === 'board' ? 'Board that is gone'
+        : (F.signage_on ? 'Playlist that is not listed' : 'Playlist, Signage is off'));
+      kept.value = saved; sel.appendChild(kept); sel.value = saved;
+    }
     return sel;
   }
 
@@ -159,6 +165,9 @@
       const nosched = el('option', '', 'No schedule'); nosched.value = ''; sched.appendChild(nosched);
       F.schedules.forEach(function (x) { const o = el('option', '', x.name); o.value = x.ref; sched.appendChild(o); });
       sched.value = s.schedule;
+      if (sched.value !== s.schedule) {
+        const gone = el('option', '', 'A schedule that was deleted'); gone.value = s.schedule; sched.appendChild(gone); sched.value = s.schedule;
+      }
       form.appendChild(el('h3', '', 'Shows'));
       form.appendChild(relayUI.field('Normally', normal));
       form.appendChild(relayUI.field('During this schedule', sched));
@@ -174,7 +183,12 @@
     bar.appendChild(button('Save', async function () {
       const body = { place_id: place.value ? Number(place.value) : null };
       if (s.kind === 'browser') {
-        body.name = name.value; body.normal = picked(normal); body.during = picked(during); body.schedule = sched.value;
+        body.name = name.value;
+        // Only what was changed: a part left out is kept as it is.
+        const differs = function (p, was) { return p.kind !== was.kind || (!!p.kind && p.ref !== was.ref); };
+        if (differs(picked(normal), s.normal)) body.normal = picked(normal);
+        if (differs(picked(during), s.during)) body.during = picked(during);
+        if (sched.value !== s.schedule) body.schedule = sched.value;
       }
       if (s.kind === 'panel') delete body.name;
       F = await api('PUT', '/api/admin/screens/' + s.id, body);

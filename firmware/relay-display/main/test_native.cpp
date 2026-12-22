@@ -50,6 +50,7 @@
 #include "panel_link_format.h"
 #include "surface_format.h"
 #include "paging_format.h"
+#include "pane_tag.h"
 #include "signage_format.h"
 #include "stage_format.h"
 #include <math.h>
@@ -3838,6 +3839,22 @@ void check_paging()
     char code[kPagingPairCodeBytes];
     paging_pair_code(digest, code);
     CHECK(strcmp(code, "A146 AAA4 616B B2F6") == 0);
+
+    const char *late = R"({"state":"ok","pages":[{"id":"1","code":"X","status":"pending"}]})";
+    CHECK(paging_apply(&s, late, strlen(late)) && s.pages[0].status == paging_status::pending);
+
+    // Taps made while one is being sent wait their turn, in order.
+    static paging_queue q;
+    paging_action a;
+    CHECK(q.push("page", "101", "Emma S.") && q.push("page", "102", "Liam") && q.push("page", "101", "Emma S."));
+    CHECK(q.count == 2 && q.pop(&a) && strcmp(a.target, "101") == 0 && strcmp(a.label, "Emma S.") == 0);
+    CHECK(q.pop(&a) && strcmp(a.target, "102") == 0 && !q.pop(&a));
+    for (int i = 0; i < kPagingActionsMax; ++i) {
+        char id[8];
+        snprintf(id, sizeof id, "%d", i);
+        CHECK(q.push("arrived", id, "X7K"));
+    }
+    CHECK(!q.push("page", "999", "Late") && q.pop(&a) && strcmp(a.target, "0") == 0);
 }
 
 // A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.
@@ -4219,8 +4236,22 @@ void check_sound()
     CHECK(sound_apply(&s, &scratch, "{", 1) == sound_change::malformed);
 }
 
+// A tap keeps its own pane, all four of the 10.1" panel's, and one the board lacks is dropped (#1047).
+static void check_pane_tag()
+{
+    for (int pane = 0; pane < 4; ++pane) {
+        for (const int index : {0, 1, 255, 999, 1000}) {
+            const intptr_t tag = pane_tag(pane, index);
+            CHECK(pane_tag_pane(tag, 4) == pane && pane_tag_index(tag) == index);
+        }
+    }
+    CHECK(pane_tag_pane(pane_tag(2, 0), 2) == -1 && pane_tag_pane(pane_tag(4, 0), 4) == -1);
+    CHECK(pane_tag_pane(-1, 4) == -1 && pane_tag_pane(pane_tag(kFeedPanes - 1, 0)) == kFeedPanes - 1);
+}
+
 int main()
 {
+    check_pane_tag();
     check_sound();
     check_desk();
     check_layout();

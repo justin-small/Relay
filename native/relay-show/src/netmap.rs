@@ -12,7 +12,8 @@ pub const NAME_MAX: usize = 60;
 pub const NOTE_MAX: usize = 300;
 pub const PLACE_MAX: usize = 40;
 pub const MAX_LABELS: usize = 2000;
-pub const MAX_PLACES: usize = 30;
+/// As many as there can be racks (`gear::MAX_RACKS`), so none the Racks page holds is passed over.
+pub const MAX_PLACES: usize = 200;
 pub const MAX_PLACED: usize = 200;
 /// A switch past this share of its PoE budget is listed under Needs a look.
 pub const POE_NEAR: f64 = 0.85;

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
 
 use crate::backend::{self, Backend, BackendError, Cue, Program, Timing};
-use crate::settings::{clean_settings, cue_ref, public, runtime_programs};
+use crate::settings::{bare_of, clean_settings, cue_ref, public, route, runtime_programs};
 use crate::KEY;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -126,16 +126,9 @@ impl Service {
     }
 
     // ------------------------------------------------------------------------------------------------------------------ programs and cues
-    /// (program id, the program's own cue id) for a Relay cue id: a `<program>:<cue>` whose prefix is a program goes to that program, anything else to the
-    /// first.
-    pub fn resolve(&self, cue_ref_id: &str) -> (String, String) {
-        let programs = self.programs();
-        if let Some((head, rest)) = cue_ref_id.split_once(':') {
-            if programs.iter().skip(1).any(|p| p["id"] == json!(head)) {
-                return (head.to_owned(), rest.to_owned());
-            }
-        }
-        (programs.first().and_then(|p| p["id"].as_str()).unwrap_or("").to_owned(), cue_ref_id.to_owned())
+    /// (program id, the program's own cue id) for a Relay cue id (see [`route`]); `None` when its program was removed.
+    pub fn resolve(&self, cue_ref_id: &str) -> Option<(String, String)> {
+        route(&self.settings(), cue_ref_id)
     }
 
     /// The page whose screen key is `key`, else `None`. The key is checked in constant time, and only while the page's screen is switched on.
@@ -161,16 +154,16 @@ impl Service {
 
     /// Relay cue id and cue, from every program that lists its cues.
     pub async fn listed(&self) -> Vec<(String, Cue)> {
-        let programs = self.programs();
-        let asked = programs.iter().enumerate().filter_map(|(index, prog)| {
+        let (programs, bare) = (self.programs(), bare_of(&self.settings()));
+        let asked = programs.iter().filter_map(|prog| {
             let id = prog["id"].as_str().unwrap_or("");
             let b = self.backend(id).filter(|b| b.caps().list)?;
-            Some(async move { (index, id, b.list_cues().await) })
+            Some(async move { (id, b.list_cues().await) })
         });
         let mut out = Vec::new();
-        for (index, id, got) in join_all(asked).await {
+        for (id, got) in join_all(asked).await {
             match got {
-                Ok(cues) => out.extend(cues.into_iter().map(|c| (cue_ref(id, &c.id, index == 0), c))),
+                Ok(cues) => out.extend(cues.into_iter().map(|c| (cue_ref(id, &c.id, id == bare), c))),
                 Err(e) => self.set_error(id, &e.0),
             }
         }
@@ -190,7 +183,7 @@ impl Service {
 
     /// One try, never repeated: a dropped connection may already have done it. `cue_id` is Relay's id for the cue (see `resolve`).
     pub async fn act(&self, verb: &str, cue_id: &str, level: Option<i64>) -> Result<(), BackendError> {
-        let (pid, own) = self.resolve(cue_id);
+        let Some((pid, own)) = self.resolve(cue_id) else { return Err(BackendError::new("That cue's lighting program was removed.")) };
         let Some(b) = self.backend(&pid) else { return Err(BackendError::new("No lighting program is connected.")) };
         match verb {
             "press" => b.press(&own).await,
@@ -201,16 +194,16 @@ impl Service {
 
     /// Relay cue id to is-it-on, from every program that reports state; a program that does not answer is left out.
     pub async fn states(&self) -> BTreeMap<String, bool> {
-        let programs = self.programs();
-        let asked = programs.iter().enumerate().filter_map(|(index, prog)| {
+        let (programs, bare) = (self.programs(), bare_of(&self.settings()));
+        let asked = programs.iter().filter_map(|prog| {
             let id = prog["id"].as_str().unwrap_or("");
             let b = self.backend(id).filter(|b| b.caps().state)?;
-            Some(async move { (index, id, b.state().await) })
+            Some(async move { (id, b.state().await) })
         });
         let mut out = BTreeMap::new();
-        for (index, id, got) in join_all(asked).await {
+        for (id, got) in join_all(asked).await {
             match got {
-                Ok(lit) => out.extend(lit.into_iter().map(|(k, v)| (cue_ref(id, &k, index == 0), v))),
+                Ok(lit) => out.extend(lit.into_iter().map(|(k, v)| (cue_ref(id, &k, id == bare), v))),
                 Err(_) => self.set_error_once(id, "The lighting program did not report its state."),
             }
         }
@@ -220,10 +213,11 @@ impl Service {
     /// What each program last reported, without asking: for a board, which reads a page's state synchronously.
     pub fn cached_states(&self) -> BTreeMap<String, bool> {
         let mut out = BTreeMap::new();
-        for (index, prog) in self.programs().iter().enumerate() {
+        let bare = bare_of(&self.settings());
+        for prog in self.programs() {
             let id = prog["id"].as_str().unwrap_or("");
             if let Some(lit) = self.backend(id).and_then(|b| b.cached_state()) {
-                out.extend(lit.into_iter().map(|(k, v)| (cue_ref(id, &k, index == 0), v)));
+                out.extend(lit.into_iter().map(|(k, v)| (cue_ref(id, &k, id == bare), v)));
             }
         }
         out
@@ -235,7 +229,7 @@ impl Service {
         let kinds: Vec<Value> = backend::kinds().into_iter().map(|k| json!({"id": k.id, "label": if k.label.is_empty() { k.id } else { k.label }, "about": k.about, "fields": k.fields, "default_port": k.default_port})).collect();
         let (mut can_list, mut can_state, mut can_level) = (false, false, false);
         let mut leveled = Vec::new();
-        for (index, prog) in programs.iter().enumerate() {
+        for prog in &programs {
             let id = prog["id"].as_str().unwrap_or("");
             let b = self.backend(id);
             if let Some(row) = out["programs"].as_array_mut().and_then(|rows| rows.iter_mut().find(|r| r["id"] == json!(id))) {
@@ -246,20 +240,21 @@ impl Service {
             let caps = b.caps();
             (can_list, can_state, can_level) = (can_list || caps.list, can_state || caps.state, can_level || caps.level);
             if caps.level {
-                leveled.push(async move { (index, id, b.levels().await) });
+                leveled.push(async move { (id, b.levels().await) });
             }
         }
         // All three at once: a program's own reads are shared (see `Flight`), and one that is off holds up none of the others.
         let (read, listed, state) = tokio::join!(join_all(leveled), self.listed(), self.states());
         let mut levels = serde_json::Map::new();
-        for (index, id, got) in read {
+        let bare = bare_of(&self.settings());
+        for (id, got) in read {
             match got {
-                Ok(l) => levels.extend(l.into_iter().map(|(k, v)| (cue_ref(id, &k, index == 0), json!(v)))),
+                Ok(l) => levels.extend(l.into_iter().map(|(k, v)| (cue_ref(id, &k, id == bare), json!(v)))),
                 Err(_) => self.set_error_once(id, "The lighting program did not report its levels."),
             }
         }
         let cues: Vec<Value> = listed.into_iter().map(|(r, c)| {
-            let program = self.resolve(&r).0;
+            let program = self.resolve(&r).map_or_default(|(p, _)| p);
             json!({"id": r, "name": c.name, "kind": c.kind, "program": program})
         }).collect();
         let state: serde_json::Map<String, Value> = state.into_iter().map(|(k, v)| (k, json!(v))).collect();

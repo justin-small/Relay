@@ -736,6 +736,8 @@
       }
       const label = (it.style && it.style.label) || it.title || (d ? d.name : 'Off');
       const bt = button(label, async function () {
+        // The board screen asks for a second tap; here it is a question. 'release' hands control back, so it needs none.
+        if (d && d.confirm && (it.props || {}).action !== 'release' && !(await relayUI.confirm(d.confirm))) return;
         try {
           const res = await fetch('/board/' + encodeURIComponent(b.id) + '/_/press/' + encodeURIComponent(it.id), { method: 'POST', credentials: 'same-origin' });
           if (!res.ok) { const out = await res.json().catch(function () { return {}; }); showError(out.error || 'That did not work.'); }

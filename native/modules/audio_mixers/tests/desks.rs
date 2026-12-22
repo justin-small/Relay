@@ -321,7 +321,9 @@ async fn boards_show_the_desk() {
     assert!(data["mt"]["rows"][0]["text"].as_str().unwrap().contains('▮'), "meters: {}", data["mt"]);
     assert!(s.mic_lines().iter().any(|l| l.contains("Pastor Mic")) && !data["mc"]["rows"].as_array().unwrap().is_empty(), "mic states");
     let gone = board::data(&s, &[json!({"id": "z", "type": "audio_mixers.faders", "props": {"desk": "nope", "strips": "in1"}})]);
-    assert_eq!(gone["z"]["strips"][0]["id"], json!("in1"), "a bank on a desk that is gone shows the first desk's");
+    assert_eq!(gone["z"], json!({"lines": ["That desk is gone"], "rows": [{"text": "That desk is gone"}], "strips": []}), "a bank on a desk that is gone never shows another desk's");
+    let gone_press = board::press(&s, &json!({"id": "z", "type": "audio_mixers.mute", "props": {"desk": "nope", "strip": "in2"}}), &Value::Null);
+    assert!(gone_press.is_err(), "nor does a press reach another desk");
     let defs = board::definitions(&s);
     assert_eq!(defs.len(), 6);
     assert_eq!(defs[0]["fields"][0]["options"][0], json!(["av", "FOH"]), "the desk choice lists the desks");
