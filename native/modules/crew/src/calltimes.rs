@@ -2,8 +2,8 @@
 //! "N minutes before each service time of today's plan" or "a weekday at a clock time" in Planning Center's time zone. It never fires late: the minute after
 //! its time is the only chance, and each rule fires once per occasion (a plan time, or a date).
 //!
-//! A rule aimed at a named schedule pages `minutes` before each window of that schedule that starts today (in Relay's zone), including the windows a plan's
-//! service times add (`plan_times`, `plan_before` minutes ahead of each service).
+//! A rule aimed at a named schedule pages `minutes` before each window of that schedule (in Relay's zone), including the windows a plan's service times add
+//! (`plan_times`, `plan_before` minutes ahead of each service); the call may fall the day before the window.
 
 use relay_core::caps::{Directory, LinkTrack};
 use relay_core::timewin;
@@ -214,7 +214,7 @@ pub fn occasions_on(rule: &Value, tracks: &[LinkTrack], now: f64, zone: &str, sc
     vec![Occasion { key: date.to_string(), at: at.timestamp().as_nanosecond() as f64 / 1e9, time_id: None }]
 }
 
-/// Each window of the rule's named schedule that starts today (Relay's zone), `minutes` before it. A schedule that is gone or off has none, so its call
+/// Each window of the rule's named schedule that starts today or tomorrow (Relay's zone), `minutes` before it. A schedule that is gone or off has none, so its call
 /// times go quiet rather than fire at the wrong time.
 fn schedule_occasions(rule: &Value, named: &str, schedules: &Value, now: f64, relay_zone: &str, plan: PlanTimes<'_>) -> Vec<Occasion> {
     use relay_core::schedules::{find, local_of_utc, localize};
@@ -222,20 +222,23 @@ fn schedule_occasions(rule: &Value, named: &str, schedules: &Value, now: f64, re
     let zone = relay_core::schedules::clean_zone(relay_zone);
     let (today, _) = local_of_utc((now / 60.0).floor() as i64, zone);
     let minutes = rule["minutes"].as_i64().unwrap_or(0) as f64;
-    let (day_from, day_to) = (localize(today, 0, zone), localize(today.plus(1), 0, zone));
+    // Tomorrow too: a call time may fall the evening before the window it is for (`minutes` is a day at most).
+    let (day_from, day_to) = (localize(today, 0, zone), localize(today.plus(2), 0, zone));
     let mut out = Vec::new();
     for w in sched["windows"].as_array().into_iter().flatten() {
         let Some(start) = timewin::clean_clock(&w["start_time"], false) else { continue };
         let (first, last) = (w["start_date"].as_str().and_then(timewin::Date::parse), w["end_date"].as_str().and_then(timewin::Date::parse));
-        let today_ok = if w["repeat"] == "once" {
-            first == Some(today)
-        } else {
-            let days: Vec<i64> = w["days"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_i64).collect());
-            days.contains(&today.weekday()) && first.is_none_or(|f| today >= f) && last.is_none_or(|l| today <= l)
-        };
-        let at = localize(today, timewin::minutes(&start), zone);
-        if today_ok && (day_from..day_to).contains(&at) {
-            out.push(Occasion { key: format!("{named}:{}", timewin::iso(at * 60)), at: at as f64 * 60.0 - minutes * 60.0, time_id: None });
+        for day in [today, today.plus(1)] {
+            let falls = if w["repeat"] == "once" {
+                first == Some(day)
+            } else {
+                let days: Vec<i64> = w["days"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_i64).collect());
+                days.contains(&day.weekday()) && first.is_none_or(|f| day >= f) && last.is_none_or(|l| day <= l)
+            };
+            let at = localize(day, timewin::minutes(&start), zone);
+            if falls && (day_from..day_to).contains(&at) {
+                out.push(Occasion { key: format!("{named}:{}", timewin::iso(at * 60)), at: at as f64 * 60.0 - minutes * 60.0, time_id: None });
+            }
         }
     }
     if let (Some(times), true) = (plan, sched["plan_times"] == true) {
@@ -262,7 +265,10 @@ pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now
         if rule["enabled"] != true || !mine.iter().any(|m| plan::holds(m, reference, team)) {
             continue;
         }
-        for o in occasions_on(rule, tracks, now, zone, schedules, relay_zone, plan) {
+        let named = rule["schedule_ref"].as_str().is_some_and(|s| !s.is_empty());
+        let day = |at: f64| relay_core::schedules::local_of_utc((at / 60.0).floor() as i64, relay_core::schedules::clean_zone(relay_zone)).0;
+        // A named schedule also gives tomorrow's windows: only a call that falls today belongs on today's screen.
+        for o in occasions_on(rule, tracks, now, zone, schedules, relay_zone, plan).into_iter().filter(|o| !named || day(o.at) == day(now)) {
             let serves = serving_for(tracks, reference, team, o.time_id.as_deref()).iter().any(|r| Some(r["person"].as_str().unwrap_or("")) == person);
             if serves && o.at >= now && best.as_ref().is_none_or(|b| o.at < b.0) {
                 best = Some((o.at, team.to_owned()));

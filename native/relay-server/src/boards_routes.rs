@@ -192,7 +192,7 @@ fn state(ctx: &Ctx, board: &Value, follow: Option<&Map<String, Value>>) -> Value
         all.get(board["rotation"]["follow"]["source"].as_str().unwrap_or("")).filter(|s| s["connected"] == true).map(|s| s["now"].clone())
     });
     let named = &cfg["schedules"];
-    let open = |wanted: &str, date: Date, minute: i64| schedules::find(named, wanted).is_some_and(|s| s["enabled"] == true && ctx.b.api.scheduler.with_plan(|plan| schedules::is_open(s, schedules::localize(date, minute, &tz) * 60, &tz, plan)));
+    let open = |wanted: &str, date: Date, minute: i64| ctx.b.api.scheduler.with_plan(|plan| schedules::is_open_ref(named, wanted, schedules::localize(date, minute, &tz) * 60, &tz, plan));
     let id = board["id"].as_str().unwrap_or("");
     let mut live = lock(&ctx.live);
     let live = live.entry(id.to_owned()).or_default();
@@ -637,7 +637,7 @@ async fn goto(ctx: &Ctx, headers: &HeaderMap, board: &Value, sid: &str) -> Strin
     let cfg = ctx.b.api.settings.get_value();
     let signage = ctx.b.host.using::<ContentCap>(SIGNAGE_CONTENT);
     let tz = zone(&cfg);
-    let open = |wanted: &str| schedules::find(&cfg["schedules"], wanted).is_some_and(|s| ctx.b.api.scheduler.with_plan(|plan| schedules::is_open(s, wall() as i64, &tz, plan)));
+    let open = |wanted: &str| ctx.b.api.scheduler.with_plan(|plan| schedules::is_open_ref(&cfg["schedules"], wanted, wall() as i64, &tz, plan));
     let shows = relay_core::screens::showing(&core, open, signage.is_some());
     let target = shows["ref"].as_str().unwrap_or("");
     if shows["kind"] == "board" && !target.is_empty() && target != bid && boards::find(&stored(ctx), target).is_some() {

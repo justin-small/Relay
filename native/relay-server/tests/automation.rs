@@ -110,3 +110,32 @@ async fn rules_that_set_each_other_off_are_stopped() {
     let stopped: Vec<Value> = r.engine.history().into_iter().filter(|e| e["detail"].as_str().is_some_and(|d| d.contains("setting each other off"))).collect();
     assert_eq!(stopped.iter().map(|e| e["rule"].as_str().unwrap_or("")).collect::<std::collections::BTreeSet<_>>(), ["a", "d"].into());
 }
+
+fn plan_now() -> Arc<relay_core::caps::PlanCap> {
+    Arc::new(relay_core::caps::PlanCap {
+        service_types: Box::new(Vec::new),
+        offered: Box::new(Vec::new),
+        label: Box::new(String::new),
+        starts_at: Box::new(|| None),
+        times: Box::new(|_, _| vec![std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))]),
+        people: Box::new(Vec::new),
+        teams: Box::new(Vec::new),
+        zone: Box::new(String::new),
+    })
+}
+
+#[tokio::test]
+async fn a_schedule_of_service_times_fires_nothing_when_the_plan_first_answers() {
+    let say = |id: &str, on: &str| rule(id, on, json!([{"action": "test.say", "value": id}]));
+    let rules = json!({"rules": [say("open", "schedule.opened"), say("shut", "schedule.closed")]});
+    let settings = |enabled: bool| json!({"automation": rules, "schedules": [{"id": "s1", "name": "Service", "enabled": enabled, "plan_times": true, "plan_before": 30, "plan_after": 120, "windows": []}]});
+    let mut r = rig("planned", rules.clone());
+    std::fs::write(r.dir.join("config.json"), settings(true).to_string()).expect("a config");
+    // Two ticks with no plan to ask, then two with one that says the service is on.
+    assert!(tokio::time::timeout(Duration::from_millis(2200), r.ran.recv()).await.is_err());
+    r.host.provide("test", relay_core::caps::PLAN, plan_now());
+    assert!(tokio::time::timeout(Duration::from_millis(2200), r.ran.recv()).await.is_err(), "learning the times is not opening");
+    // It was open all the same: switching it off closes it.
+    std::fs::write(r.dir.join("config.json"), settings(false).to_string()).expect("a config");
+    assert_eq!(next(&mut r.ran).await, "shut");
+}

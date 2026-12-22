@@ -964,6 +964,22 @@ async fn screens_and_places_are_set_up_held_flashed_and_audited() {
     let (_, frame) = call(Method::DELETE, format!("/api/admin/screens/{id}"), op.clone(), None).await;
     assert_eq!(frame["screens"], json!([]));
     assert_eq!(s.audited("screens").await.len(), 8, "{:?}", s.audited("screens").await);
+
+    // A screen's schedule: switched off it changes nothing on the screen, and while a screen names it it is not deleted.
+    let t = now();
+    let mut off = open_around("sun", "Sunday service", t);
+    off["enabled"] = json!(false);
+    s.settings.save_checked(&json!({"schedules": [off]})).unwrap();
+    let id = show.screens.adopt("board:def", "Door TV", "browser", "10.0.0.8", "lobby", true).await.unwrap()["id"].as_i64().unwrap();
+    let during = json!({"during": {"kind": "board", "ref": "lobby"}, "schedule": "schedule:relay:sun"});
+    let (status, frame) = call(Method::PUT, format!("/api/admin/screens/{id}"), op.clone(), Some(during)).await;
+    assert_eq!(status, StatusCode::OK, "{frame}");
+    assert_ne!(frame["screens"][0]["now"]["why"], "during Sunday service", "{frame}");
+    assert_eq!(frame["screens"][0]["now"]["kind"], "");
+    let host = relay_core::Host::new(s.shutdown.clone());
+    relay_server::screens_routes::offer_schedule_users(&host, &show);
+    let offer = host.using::<relay_core::caps::ScheduleUsers>(&format!("{}screens", relay_core::caps::SCHEDULE_USERS_PREFIX)).unwrap();
+    assert_eq!((offer.0)("schedule:relay:sun".to_owned()).await, vec![json!({"where": "Screens", "what": "Door TV"})]);
 }
 
 #[tokio::test]
@@ -1446,4 +1462,41 @@ async fn the_saved_blocklist_is_shown_before_captions_are_ever_started() {
     let admin = s.cookie("pat", "admin").await;
     let status = s.admin(Method::GET, "/api/admin/status", &admin, None).await.json();
     assert_eq!(status["blocklist"], json!(["darn", "heck"]), "{status}");
+}
+
+#[tokio::test]
+async fn a_stopped_window_stays_stopped_when_it_is_edited_or_briefly_not_there() {
+    let s = site("schedheld", config(false), vec![]).await;
+    let t = now();
+    let window = open_around("sun", "Sunday service", t);
+    pick(&s, vec![window.clone()]);
+    s.scheduler.tick(t).await;
+    s.captions.stop().await;
+    s.scheduler.manual_stop();
+    // Gone for a tick, as when Planning Center is switched off.
+    pick(&s, vec![]);
+    s.scheduler.tick(t + 10).await;
+    // Unreadable for a tick.
+    let path = s.dir.join("config.json");
+    let kept = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    s.scheduler.tick(t + 20).await;
+    std::fs::write(&path, kept).unwrap();
+    // Back with another start.
+    let mut moved = window;
+    moved["windows"][0]["start_time"] = open_around("x", "x", t - 600)["windows"][0]["start_time"].clone();
+    pick(&s, vec![moved]);
+    s.scheduler.tick(t + 30).await;
+    assert!(!s.captions.stream_status()["running"].as_bool().unwrap());
+    assert_eq!(s.starts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_schedule_an_automation_rule_names_is_not_deleted() {
+    let s = site("schedrule", config(false), vec![]).await;
+    let admin = s.cookie("pat", "admin").await;
+    let sid = s.admin(Method::POST, "/api/admin/schedules", &admin, Some(sunday_service())).await.json()["schedules"][0]["id"].as_str().unwrap().to_owned();
+    s.settings.save_checked(&json!({"engine_schedules": [], "automation": {"rules": [{"name": "Lights", "trigger": {"kind": "schedule.opened", "value": "Sunday service"}}]}})).unwrap();
+    let r = s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await;
+    assert_eq!((r.status, r.json()["used_by"].clone()), (StatusCode::CONFLICT, json!([{"where": "Automation", "what": "Rule Lights"}])));
 }

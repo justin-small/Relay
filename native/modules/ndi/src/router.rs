@@ -453,6 +453,11 @@ impl Router {
         json!({"routes": routes, "salvos": salvos})
     }
 
+    /// Whether a routed output could not be opened.
+    pub fn failed(&self) -> bool {
+        self.0.err.lock().is_ok_and(|e| !e.is_empty())
+    }
+
     pub fn live_count(&self) -> usize {
         self.0.live.lock().map_or(0, |l| l.len())
     }

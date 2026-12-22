@@ -253,6 +253,121 @@ async fn a_registered_output_is_found_and_its_pictures_reach_a_subscriber() {
     service.stop().await;
 }
 
+/// A source that was not there when first asked for is received once it is.
+#[test]
+fn a_source_that_was_absent_is_tried_again() {
+    use relay_module_ndi::pool::Picture;
+    use relay_ndi::recv::Receiver;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if relay_ndi::api().is_err() {
+        eprintln!("skipped: the NDI runtime is not installed");
+        return;
+    }
+    let short = format!("RELAYLATE{}", std::process::id());
+    let (stop, sending) = send_av(&short);
+    let source = address_of(&short);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let (at, t2) = (source.clone(), Arc::clone(&tries));
+    let pool = Pool::with_opener(Arc::default(), None, Arc::new(move |_, bandwidth| {
+        if t2.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err("not on the network".to_owned());
+        }
+        Receiver::open_source(&at, bandwidth)
+    }));
+    let pictures = Arc::new(AtomicUsize::new(0));
+    let p2 = Arc::clone(&pictures);
+    let lease = pool
+        .acquire(&source.name, false, Some(Picture::every(Arc::new(move |_| {
+            p2.fetch_add(1, Ordering::SeqCst);
+        }))), None)
+        .expect("lease");
+    until("a picture after the first refusal", || pictures.load(Ordering::SeqCst) > 0);
+    assert!(pool.error(&source.name).is_empty());
+    drop(lease);
+    stop.store(true, Ordering::SeqCst);
+    let _ = sending.join();
+}
+
+/// The discovery settings the runtime was loaded with outlive the module being switched off and on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_stays_needed_after_the_module_is_switched_off_and_on() {
+    use relay_core::{Host, Shutdown};
+    use relay_module_ndi::service::Service;
+
+    if relay_ndi::api().is_err() {
+        eprintln!("skipped: the NDI runtime is not installed");
+        return;
+    }
+    let first = Arc::new(Service::new(Host::new(Shutdown::new()), serde_json::json!({})));
+    first.start().expect("starts");
+    first.stop().await;
+    let second = Arc::new(Service::new(Host::new(Shutdown::new()), serde_json::json!({"servers": ["10.9.9.9"]})));
+    second.start().expect("starts");
+    assert!(second.restart_needed());
+    second.stop().await;
+}
+
+/// A combined output's sound goes on when its picture source stops.
+#[test]
+fn a_combined_outputs_sound_outlives_its_picture() {
+    use relay_ndi::recv::{Bandwidth, Event, Receiver};
+    use relay_ndi::sink::Combiner;
+
+    if relay_ndi::api().is_err() {
+        eprintln!("skipped: the NDI runtime is not installed");
+        return;
+    }
+    let (pic, mic) = (format!("RELAYPIC{}", std::process::id()), format!("RELAYMIC{}", std::process::id()));
+    let ((stop_pic, picture), (stop_mic, sound)) = (send_av(&pic), send_av(&mic));
+    let (video, audio) = (address_of(&pic).name, address_of(&mic).name);
+    let out = format!("RELAYMIX{}", std::process::id());
+    let combiner = Combiner::open(&out, &video, &audio, 8.0).expect("combiner");
+    let source = address_of(&out);
+    let rx = Receiver::open_source(&source, Bandwidth::Highest).expect("receiver");
+    let heard = |rx: &Receiver| matches!(rx.next(Duration::from_millis(100)), Some(Event::Audio(_)));
+    until("sound with the picture", || heard(&rx));
+    stop_pic.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = picture.join();
+    let after = std::time::Instant::now() + Duration::from_secs(2);
+    until("sound well after the picture stopped", || heard(&rx) && std::time::Instant::now() > after);
+    combiner.close();
+    rx.close();
+    stop_mic.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = sound.join();
+}
+
+/// A combined output is created while its sources are away, and takes them up when they appear.
+#[test]
+fn a_combined_output_waits_for_its_sources() {
+    use relay_ndi::recv::{Bandwidth, Event, Receiver};
+    use relay_ndi::sink::Combiner;
+
+    if relay_ndi::api().is_err() {
+        eprintln!("skipped: the NDI runtime is not installed");
+        return;
+    }
+    // NDI names a source "<machine> (<name>)": learn the machine from a sender before the late ones exist.
+    let probe = format!("RELAYHOST{}", std::process::id());
+    let (stop, sending) = send_av(&probe);
+    let machine = address_of(&probe).name.replace(&format!(" ({probe})"), "");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = sending.join();
+    let (pic, mic) = (format!("RELAYLATEPIC{}", std::process::id()), format!("RELAYLATEMIC{}", std::process::id()));
+    let out = format!("RELAYWAIT{}", std::process::id());
+    let combiner = Combiner::open(&out, &format!("{machine} ({pic})"), &format!("{machine} ({mic})"), 0.5).expect("made with its sources away");
+    let rx = Receiver::open_source(&address_of(&out), Bandwidth::Highest).expect("receiver");
+    let ((stop_pic, picture), (stop_mic, sound)) = (send_av(&pic), send_av(&mic));
+    until("the late source's sound", || matches!(rx.next(Duration::from_millis(100)), Some(Event::Audio(a)) if a.peak_db > -40.0));
+    until("the late source's picture", || matches!(rx.next(Duration::from_millis(100)), Some(Event::Video(v, _)) if v.width == 320));
+    combiner.close();
+    rx.close();
+    for (stop, sending) in [(stop_pic, picture), (stop_mic, sound)] {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = sending.join();
+    }
+}
+
 /// Closing an output while another thread is still sending to it ends the sending ("closed") and never crashes the process: the NDI runtime
 /// raises a C++ exception when a sender is destroyed under a call that is using it.
 #[test]

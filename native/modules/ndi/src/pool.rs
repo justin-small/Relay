@@ -33,6 +33,8 @@ const SOUND: &str = "\u{0}audio";
 /// How long a receiver waits for its source to show on the network before giving up.
 const LOCATE_SECONDS: f64 = 3.0;
 const POLL: Duration = Duration::from_millis(500);
+/// How long after a source could not be received before it is tried again.
+const OPEN_AGAIN: Duration = Duration::from_secs(2);
 const PERF_EVERY_S: f64 = 2.0;
 
 pub type OnVideo = Arc<dyn Fn(&Video) + Send + Sync>;
@@ -258,22 +260,53 @@ impl Pool {
         let t = e.thread.lock().ok().and_then(|mut t| t.take());
         if let Some(t) = t {
             if t.thread().id() != std::thread::current().id() {
+                // It may be waiting to try its source again.
+                t.thread().unpark();
                 let _ = t.join();
             }
         }
     }
 
-    fn run(&self, e: &Arc<Entry>) {
-        let rx = match (self.open)(&e.source, e.bandwidth) {
-            Ok(r) => r,
-            Err(why) => {
-                tracing::info!("NDI receiver for a source stopped: {why}");
-                if let Ok(mut err) = e.error.lock() {
-                    "Could not receive that source.".clone_into(&mut err);
+    /// The receiver for `e`, trying again until its source shows or nobody wants it (`None`).
+    fn open_until_stopped(&self, e: &Entry) -> Option<Receiver> {
+        // Tried at once, even for a listener that has already gone: the thread may only now have started.
+        loop {
+            match (self.open)(&e.source, e.bandwidth) {
+                Ok(rx) => {
+                    if let Ok(mut err) = e.error.lock() {
+                        err.clear();
+                    }
+                    self.changes.bump();
+                    return Some(rx);
                 }
-                return;
+                Err(why) => {
+                    let first = e.error.lock().is_ok_and(|mut err| {
+                        let first = err.is_empty();
+                        "Could not receive that source.".clone_into(&mut err);
+                        first
+                    });
+                    if first {
+                        tracing::info!("NDI cannot receive a source yet: {why}");
+                        self.changes.bump();
+                    }
+                }
             }
-        };
+            let again = std::time::Instant::now() + OPEN_AGAIN;
+            while !e.stop.load(Ordering::SeqCst) {
+                let left = again.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::park_timeout(left);
+            }
+            if e.stop.load(Ordering::SeqCst) {
+                return None;
+            }
+        }
+    }
+
+    fn run(&self, e: &Arc<Entry>) {
+        let Some(rx) = self.open_until_stopped(e) else { return };
         // An audio-only receiver measures nothing: the analyzer's numbers are about the picture receivers.
         let analyzer = self.analyzer.as_ref().filter(|_| e.bandwidth != Bandwidth::AudioOnly);
         let low = e.bandwidth == Bandwidth::Lowest;

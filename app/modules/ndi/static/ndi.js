@@ -246,6 +246,7 @@
   function drawPalette() {
     const p = $('ndiMvPalette'); p.textContent = '';
     p.appendChild(el('b', '', 'Drag onto a box'));
+    if ((state.lent || []).length) p.appendChild(el('p', 'hint', 'At most 8 network cameras can be live at once.'));
     paletteItems().forEach(function (it) {
       const c = el('button', { type: 'button', className: 'ndichip ' + it.kind, draggable: true }, it.text);
       c.setAttribute('aria-label', 'Put ' + it.text + ' in box ' + (sel + 1));

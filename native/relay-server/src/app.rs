@@ -303,6 +303,7 @@ impl App {
                         }));
                         crate::tagacts::provide_show(&host, &api);
                         crate::commands::offer_show(&host);
+                        crate::screens_routes::offer_schedule_users(&host, &api);
                         let planned = host.clone();
                         api.set_followed_service_types(Box::new(move || planned.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map_or_else(Vec::new, |p| (p.service_types)())));
                         show_api = Some(Arc::clone(&api));

@@ -303,6 +303,8 @@ impl Module for PlanningCenter {
             offer_triggers(&host, &p.ctx.follower);
             // What core and other modules ask for by name (#523), offered only while the module is on.
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
+            let follower = Arc::clone(&p.ctx.follower);
+            host.provide(MANIFEST.id, relay_core::caps::PLAN_ANSWERED, Arc::new(relay_core::caps::PlanAnsweredCap(Box::new(move || follower.answered()))));
             // The time left of what is LIVE, for the panels' speaker timer (#222).
             let follower = Arc::clone(&p.ctx.follower);
             host.provide(MANIFEST.id, PLAN_ITEM_LEFT, Arc::new(PlanItemLeftCap(Box::new(move |st: &str| item_left(&follower, st)))));

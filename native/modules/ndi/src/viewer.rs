@@ -48,6 +48,8 @@ pub struct Feed {
     tx: watch::Sender<Latest>,
     last: Mutex<Option<Instant>>,
     failed: AtomicBool,
+    /// Set when nothing more will be published.
+    done: AtomicBool,
     lease: Mutex<Option<Lease>>,
     /// A panel's feed: the panel's rotation, and the quality that keeps its frames small enough for Wi-Fi.
     glass: Option<(u16, AtomicU8)>,
@@ -86,6 +88,12 @@ impl Feed {
         drop(lease);
     }
 
+    /// Nothing more will be published: every browser's wait ends.
+    pub(crate) fn finish(&self) {
+        self.done.store(true, Ordering::SeqCst);
+        self.tx.send_modify(|_| {});
+    }
+
     /// Every browser is gone: forget them and give the receiver back.
     pub(crate) fn end(&self) {
         self.viewers.store(0, Ordering::SeqCst);
@@ -103,6 +111,7 @@ impl Feed {
             tx: watch::channel((0, Bytes::new())).0,
             last: Mutex::new(None),
             failed: AtomicBool::new(false),
+            done: AtomicBool::new(false),
             lease: Mutex::new(None),
             glass: turn.map(|t| (t, AtomicU8::new(50))),
         })
@@ -181,6 +190,9 @@ impl Feed {
         loop {
             {
                 let cur = rx.borrow_and_update();
+                if self.done.load(Ordering::SeqCst) {
+                    return None;
+                }
                 if cur.0 != after && !cur.1.is_empty() {
                     return Some((cur.0, cur.1.clone()));
                 }

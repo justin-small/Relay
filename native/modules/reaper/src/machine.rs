@@ -78,7 +78,7 @@ impl Cfg {
 }
 
 /// What the machine remembers between ticks.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Run {
     /// A fixed sentence when the socket could not be opened.
     pub error: String,
@@ -161,6 +161,22 @@ impl Machine {
         self.link.reached(wall())
     }
 
+    /// Recording, as far as anyone can tell: REAPER said so and still answers.
+    pub fn recording(&self) -> bool {
+        self.reached() && self.link.state().recording
+    }
+
+    /// REAPER answers and has said whether it records: only then may `/record`, which toggles, be sent.
+    pub fn known(&self, now: f64) -> bool {
+        self.link.reached(now) && self.link.state().record_heard
+    }
+
+    /// Carry over what the machine before this one (the same computer, before a restart) remembered.
+    pub fn take_over(&self, old: Run, now: f64) {
+        let mut r = lock(&self.run);
+        *r = Run { error: std::mem::take(&mut r.error), ever_reached: false, wanted_since: now, ..old };
+    }
+
     // -- life ------------------------------------------------------------------------------------------------------------------------
     pub async fn start(&self) {
         if self.cfg().host.is_empty() {
@@ -220,8 +236,12 @@ impl Machine {
         loop {
             tokio::time::sleep(self.timing.heartbeat).await;
             let now = wall();
-            let heard = self.link.state().heard_at;
-            if now - heard.max(last) >= self.timing.quiet {
+            let (heard, unknown) = {
+                let st = self.link.state();
+                (st.heard_at, !st.record_heard)
+            };
+            // Also while REAPER talks (a rolling one sends the time) but has not yet said whether it records.
+            if now - last >= self.timing.quiet && (unknown || now - heard >= self.timing.quiet) {
                 last = now;
                 self.link.refresh();
             }
@@ -242,25 +262,29 @@ impl Machine {
         {
             let mut r = lock(&self.run);
             r.ever_reached = true;
-            if kind != "record" {
+            if kind != "record" && kind != "record_first" {
                 return;
             }
             if recording {
                 r.asked_at = 0.0;
                 r.unexpected_at = 0.0;
                 r.held = false;
+                r.stopping = false;
+                r.stop_sent_at = 0.0;
                 // Silence is counted from the start of the take.
                 for t in self.link.state().tracks.values_mut() {
                     t.loud_at = t.loud_at.max(now);
                 }
             } else {
                 r.stop_sent_at = 0.0;
-                if r.wanted && r.ours && !r.stopping {
+                // A first word of "not recording" is a stop only for a recording Relay had running, not one it still waits for.
+                let pending = kind == "record_first" && r.asked_at != 0.0;
+                if r.wanted && !r.stopping && !pending && (kind == "record" || r.ours) {
                     r.unexpected_at = now;
                     r.held = true;
                     said = Some(format!("REAPER ({}): recording stopped while the service is live", lock(&self.cfg).name));
                 }
-                r.ours = false;
+                r.ours = r.ours && pending;
                 r.stopping = false;
             }
         }
@@ -273,9 +297,7 @@ impl Machine {
     /// Start and stop recording as the service asks. `started`: Relay's Start has been pressed.
     pub async fn tick(&self, on_air: bool, window: bool, now: f64, started: bool) {
         let cfg = self.cfg();
-        if !self.link.reached(now) {
-            return;
-        }
+        let known = self.known(now);
         let recording = self.link.state().recording;
         let mut said: Vec<(&str, String)> = Vec::new();
         {
@@ -288,7 +310,11 @@ impl Machine {
                     r.held = false;
                 } else {
                     r.unwanted_since = now;
+                    r.stopping = false;
                 }
+            }
+            if !known {
+                return;
             }
             let why = if cfg.follow_stream && on_air {
                 "the stream is on air"
@@ -307,7 +333,7 @@ impl Machine {
                 r.held = true; // it did not start: say so and do not keep pressing record
                 r.unexpected_at = now;
             }
-            if !want && r.ours && recording && now - r.unwanted_since >= cfg.stop_delay && self.link.stop() {
+            if !want && r.ours && recording && !r.stopping && now - r.unwanted_since >= cfg.stop_delay && self.link.stop() {
                 r.stopping = true;
                 r.stop_sent_at = now;
                 said.push(("reaper.stop", format!("REAPER ({}): stopped recording, the service is over", cfg.name)));
@@ -337,6 +363,11 @@ impl Machine {
         if r.stop_sent_at != 0.0 && now - r.stop_sent_at > self.timing.stop_confirm {
             return vec![("warn", "REAPER has not confirmed the stop. It may be waiting on its prompt to save, delete or rename the new files: answer it in REAPER, and turn it off under Settings > Recording.".to_owned())];
         }
+        // A recording is wanted and REAPER has had its time to say whether it records.
+        let missed = r.wanted && now - r.wanted_since >= self.timing.start_grace && !self.known(now);
+        if missed && !r.ever_reached {
+            return vec![("error", "REAPER has not answered, so the service is not being recorded.".to_owned())];
+        }
         if !self.link.reached(now) {
             return if r.ever_reached {
                 vec![("error", "REAPER stopped answering. Is it running, with the OSC surface on?".to_owned())]
@@ -345,6 +376,9 @@ impl Machine {
             };
         }
         let mut out: Vec<(&'static str, String)> = Vec::new();
+        if missed {
+            out.push(("error", "REAPER has not said whether it is recording.".to_owned()));
+        }
         if r.unexpected_at != 0.0 {
             out.push(("error", "REAPER is not recording while the service is live.".to_owned()));
         }
@@ -427,11 +461,12 @@ impl Machine {
             let r = lock(&self.run);
             (r.wanted, r.ours)
         };
+        let recording = self.recording();
         let st = self.link.state().clone();
         json!({
             "id": self.id(), "name": self.cfg().name, "reached": self.reached(), "health": level, "detail": detail,
-            "recording": st.recording, "playing": st.playing, "time": (st.time * 100.0).round() / 100.0,
-            "record_since": st.record_since, "marker": st.marker_name, "tracks": self.tracks(),
+            "recording": recording, "playing": st.playing, "time": (st.time * 100.0).round() / 100.0,
+            "record_since": st.record_since.filter(|_| recording), "marker": st.marker_name, "tracks": self.tracks(),
             "wanted": wanted, "auto": ours,
         })
     }

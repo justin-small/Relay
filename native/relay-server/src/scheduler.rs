@@ -47,14 +47,19 @@ struct State {
     /// End (UTC) of the window whose session this runner is managing, or `None` when the session, if any, belongs to the operator.
     owned_until: Option<i64>,
     owned_tz: String,
-    /// Start (UTC) of the window the operator stopped inside.
-    held: Option<i64>,
+    /// Start and end (UTC) of the window the operator stopped inside.
+    held: Option<(i64, i64)>,
     /// Start (UTC) of the window a cue started the stream ahead of.
     early: Option<i64>,
     /// Which schedule started the live session, for the panel.
     started_by: Option<String>,
     fail: Option<String>,
     sig: Option<Signature>,
+}
+
+/// Whether window `w` shares any time with the held stretch.
+fn overlaps(held: Option<(i64, i64)>, w: &Window) -> bool {
+    held.is_some_and(|(start, end)| w.start < end && start < w.stop)
 }
 
 pub struct Scheduler {
@@ -171,6 +176,10 @@ impl Scheduler {
 
     // ---- the decision ---------------------------------------------------------------------------------------------------------
     pub async fn tick(&self, now: i64) {
+        // Settings that cannot be read are not "no schedules": decide nothing until they can.
+        if !self.settings.get().is_object() {
+            return;
+        }
         let (scheds, tz) = self.setup();
         let mut win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan));
         let running = self.running();
@@ -191,9 +200,12 @@ impl Scheduler {
             if !running {
                 st.started_by = None;
             }
+            // A hold lasts to the end of the window that was stopped, however that window is edited or whether it is seen meanwhile.
+            if st.held.is_some_and(|(_, end)| now >= end) {
+                st.held = None;
+            }
             match &win {
                 None => {
-                    st.held = None;
                     if let Some(owned) = st.owned_until.take() {
                         if running && now >= owned {
                             stop = true;
@@ -203,7 +215,7 @@ impl Scheduler {
                     }
                     st.fail = None;
                 }
-                Some(w) if st.held == Some(w.start) => {}
+                Some(w) if overlaps(st.held, w) => st.held = st.held.map(|(start, end)| (start.min(w.start), end.max(w.stop))),
                 Some(w) if running => {
                     st.owned_until = Some(w.stop);
                     st.owned_tz.clone_from(&w.tz);
@@ -261,7 +273,7 @@ impl Scheduler {
         }
         let (scheds, tz) = self.setup();
         let win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan).or_else(|| schedules::next_window(&scheds, now, &tz, plan)));
-        let Some(win) = win.filter(|w| w.start - now <= EARLY_S && lock(&self.state).held != Some(w.start)) else { return };
+        let Some(win) = win.filter(|w| w.start - now <= EARLY_S && !overlaps(lock(&self.state).held, w)) else { return };
         self.start(&win).await;
         if self.running() && win.start > now {
             lock(&self.state).early = Some(win.start);
@@ -276,7 +288,7 @@ impl Scheduler {
         let (scheds, tz) = self.setup();
         let win = self.with_plan(|plan| schedules::current_window(&scheds, now, &tz, plan));
         let mut st = lock(&self.state);
-        st.held = win.map(|w| w.start);
+        st.held = win.map(|w| (w.start, w.stop));
         st.early = None;
         st.owned_until = None;
         st.started_by = None;
@@ -315,7 +327,7 @@ impl Scheduler {
             "enabled": scheds.iter().filter(|s| s["enabled"] == true).count(),
             "active_schedule": win.as_ref().map(|w| w.names.join(", ")),
             "started_by_schedule": if running { st.started_by.clone() } else { None },
-            "held": win.as_ref().is_some_and(|w| st.held == Some(w.start)),
+            "held": win.as_ref().is_some_and(|w| overlaps(st.held, w)),
             "next_scheduled_start": nxt.as_ref().map(|n| json!({"at": n.start as f64, "label": schedules::fmt_instant(n.start, &n.tz), "names": n.names})),
             "next_scheduled_stop": stop,
         })

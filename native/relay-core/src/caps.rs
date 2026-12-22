@@ -62,6 +62,11 @@ pub struct PlanCap {
     pub zone: Box<dyn Fn() -> String + Send + Sync>,
 }
 
+/// `Arc<PlanAnsweredCap>`: whether the followed plans have been read, so [`PlanCap::times`] is the real answer and not just "not yet".
+/// Without it, a [`PlanCap`] is taken to have answered.
+pub const PLAN_ANSWERED: &str = "plan.answered";
+pub struct PlanAnsweredCap(pub Box<dyn Fn() -> bool + Send + Sync>);
+
 /// `Arc<PlanBuildingTimesCap>`: as [`PlanCap::times`], for the service types one building follows (#1025).
 pub const PLAN_BUILDING_TIMES: &str = "plan.building_times";
 pub struct PlanBuildingTimesCap(pub BuildingTimes);
@@ -363,6 +368,10 @@ pub const PICTURES: &str = "pictures.";
 pub trait PictureTap: Send + Sync {
     /// The newest picture, RGB at the size asked for, and when it arrived.
     fn latest(&self) -> Option<(std::sync::Arc<[u8]>, std::time::Instant)>;
+    /// Why there is no picture, short enough to draw in its place, when the lender knows.
+    fn note(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// `(key, name)` of everything that can be drawn now; empty when this computer cannot decode.

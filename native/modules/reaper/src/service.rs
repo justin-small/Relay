@@ -14,9 +14,9 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use crate::client::{wall, Timing};
-use crate::machine::{clock, Machine};
+use crate::machine::{clock, Machine, Run};
 use crate::settings::{clean_marker, clean_settings, TRACKS};
-use crate::KEY;
+use crate::{KEY, RUN_KEY};
 
 pub struct Service {
     host: Host,
@@ -90,7 +90,21 @@ impl Service {
         }
     }
 
+    /// Which computers record because Relay asked, kept so a Relay restart still stops them.
+    fn keep_ours(&self) {
+        let machines = self.machines();
+        if machines.is_empty() {
+            return;
+        }
+        let ours = Value::Object(machines.iter().filter(|m| m.run().ours).map(|m| (m.id(), Value::Bool(true))).collect());
+        if self.host.settings(RUN_KEY).unwrap_or_else(|| json!({})) != ours {
+            // Not saved: only a restart before the next try forgets.
+            let _ = self.host.replace_settings(RUN_KEY, &ours);
+        }
+    }
+
     async fn close_all(&self) {
+        self.keep_ours();
         let task = lock(&self.task).take();
         if let Some(t) = task {
             t.abort();
@@ -104,11 +118,23 @@ impl Service {
 
     /// Open every computer again from the saved settings.
     pub async fn restart(&self) {
+        let before: Vec<(String, Run)> = self.machines().iter().map(|m| (m.id(), m.run().clone())).collect();
         self.close_all().await;
         if !*lock(&self.running) {
             return;
         }
         let made: Vec<Arc<Machine>> = self.settings()["machines"].as_array().into_iter().flatten().map(|cfg| Machine::new(self.host.clone(), cfg, self.timing.clone())).collect();
+        let saved = self.host.settings(RUN_KEY).unwrap_or(Value::Null);
+        let now = wall();
+        for m in &made {
+            let id = m.id();
+            if let Some((_, run)) = before.iter().find(|b| b.0 == id) {
+                m.take_over(run.clone(), now);
+            } else if saved[&id] == Value::Bool(true) {
+                // The stop delay counts from now: what the service says may take a moment to come back.
+                m.take_over(Run { ours: true, unwanted_since: now, ..Run::default() }, now);
+            }
+        }
         (*self.machines.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&made);
         for m in &made {
             m.start().await;
@@ -135,6 +161,7 @@ impl Service {
             m.tick(on_air, window, now, started).await;
             m.alarm(now);
         }
+        self.keep_ours();
         self.tell_status(now);
     }
 
@@ -142,8 +169,8 @@ impl Service {
     fn tell_status(&self, now: f64) {
         let Some(streams) = self.host.using::<StreamsCap>(STREAMS) else { return };
         let since = self.machines().iter().filter_map(|m| {
-            let st = m.link.state();
-            st.recording.then(|| st.record_since.unwrap_or(now))
+            let recording = m.recording();
+            recording.then(|| m.link.state().record_since.unwrap_or(now))
         }).reduce(f64::min);
         streams.0.recording("reaper", since);
     }
@@ -161,9 +188,14 @@ impl Service {
     pub fn record(&self, id: &str) -> Vec<String> {
         let mut done = Vec::new();
         for m in self.targets(id) {
-            let recording = m.link.state().recording;
-            if recording || m.link.record() {
+            // `/record` toggles: never send it to one that records, was just asked, or has not said.
+            let waiting = m.recording() || m.run().asked_at != 0.0;
+            let sent = !waiting && m.known(wall()) && m.link.record();
+            if waiting || sent {
                 let mut r = m.run();
+                if sent {
+                    r.asked_at = wall();
+                }
                 r.held = false;
                 r.unexpected_at = 0.0;
                 done.push(m.cfg().name);
@@ -175,8 +207,7 @@ impl Service {
     pub fn stop_recording(&self, id: &str) -> Vec<String> {
         let mut done = Vec::new();
         for m in self.targets(id) {
-            let recording = m.link.state().recording;
-            if !recording {
+            if m.known(wall()) && !m.link.state().recording && m.run().asked_at == 0.0 {
                 done.push(m.cfg().name);
                 continue;
             }
@@ -184,6 +215,7 @@ impl Service {
                 let mut r = m.run();
                 r.stopping = true;
                 r.stop_sent_at = wall();
+                r.asked_at = 0.0;
                 r.held = r.wanted; // stopped by hand while the service is live: do not start again
                 r.ours = false;
                 done.push(m.cfg().name);
@@ -284,7 +316,7 @@ impl Service {
     }
 
     pub fn recording(&self) -> bool {
-        self.machines().iter().any(|m| m.link.state().recording)
+        self.machines().iter().any(|m| m.recording())
     }
 
     pub fn snapshot(&self) -> Value {
@@ -327,7 +359,7 @@ impl Service {
             let Some(id) = it["id"].as_str() else { continue };
             match it["type"].as_str().unwrap_or("") {
                 "reaper.record" => {
-                    out.insert(id.to_owned(), json!({"lit": ms.iter().any(|m| m.link.state().recording)}));
+                    out.insert(id.to_owned(), json!({"lit": ms.iter().any(|m| m.recording())}));
                 }
                 "reaper.status" => {
                     let mut lines: Vec<String> = Vec::new();

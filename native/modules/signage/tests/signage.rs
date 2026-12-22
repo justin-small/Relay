@@ -765,3 +765,14 @@ async fn a_countdown_counts_to_the_schedules_next_time_and_is_skipped_far_from_i
     assert_eq!(shown[0]["items"][0]["not_showing"], "Its schedule is switched off");
     assert_eq!(shown[0]["items"][0]["missing"], true);
 }
+
+#[tokio::test]
+async fn a_schedule_that_follows_the_services_opens_for_signage() {
+    let r = rig().await;
+    let service = epoch_of(2026, 11, 22, 15, 0);
+    r.host.provide("test", relay_core::caps::PLAN_STARTS, Arc::new(relay_core::caps::PlanStartsCap(Box::new(move |from, to| if (from..to).contains(&service) { vec![service] } else { Vec::new() }))));
+    r.settings.replace("schedules", &json!([{"id": "svc1", "name": "Services", "enabled": true, "windows": [], "plan_times": true, "plan_before": 30, "plan_after": 60}])).unwrap();
+    let (date, minute) = relay_core::schedules::local_of_utc((service - 600) / 60, &st(&r).tz_name());
+    assert!(st(&r).open_ref("schedule:relay:svc1", date, minute), "inside the margin before the service");
+    assert!(!st(&r).open_ref("schedule:relay:svc1", date, minute - 120), "and not two hours before");
+}

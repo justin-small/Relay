@@ -32,6 +32,22 @@ impl Ctx {
     }
 }
 
+/// The screens that change with a named schedule, for the Schedules page's "used by" (and so its refusal to delete one).
+pub fn offer_schedule_users(host: &relay_core::Host, show: &crate::show::Api) {
+    let screens = Arc::clone(&show.screens);
+    let users = relay_core::caps::ScheduleUsers(Box::new(move |named: String| {
+        let screens = Arc::clone(&screens);
+        Box::pin(async move {
+            let rows = screens.listing().await.unwrap_or_default();
+            rows.iter()
+                .filter(|r| r["during_schedule"] == named.as_str() && r["during_kind"].as_str().is_some_and(|k| !k.is_empty()))
+                .map(|r| json!({"where": "Screens", "what": r["name"].as_str().unwrap_or("")}))
+                .collect()
+        })
+    }));
+    host.provide("core", &format!("{}screens", relay_core::caps::SCHEDULE_USERS_PREFIX), Arc::new(users));
+}
+
 fn now() -> i64 {
     relay_captions::clock::wall() as i64
 }
@@ -60,9 +76,8 @@ async fn frame(ctx: &Ctx) -> Result<Value, Error> {
     };
     let (at, tz) = (now(), schedules::clean_zone(cfg["timezone"].as_str().unwrap_or("")).to_owned());
     let named: Vec<Value> = cfg["schedules"].as_array().cloned().unwrap_or_default();
-    let open = |wanted: &str| {
-        named.iter().find(|s| wanted.strip_prefix(REF_PREFIX).is_some_and(|id| s["id"] == id)).is_some_and(|s| ctx.api.scheduler.with_plan(|plan| schedules::is_open(s, at, &tz, plan)))
-    };
+    let all = cfg["schedules"].clone();
+    let open = |wanted: &str| ctx.api.scheduler.with_plan(|plan| schedules::is_open_ref(&all, wanted, at, &tz, plan));
     let mut rows = Vec::new();
     for r in ctx.show.screens.listing().await? {
         let shows = relay_core::screens::showing(&r, open, signage.is_some());

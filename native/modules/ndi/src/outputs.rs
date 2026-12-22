@@ -20,6 +20,13 @@ use crate::router::ndi_name;
 use crate::sync::Mutex;
 
 pub const MAX_ON: usize = 8;
+/// How long after a failure an output or test source is first tried again; doubled after each failure that follows, up to 16 times this.
+pub const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// Whether something that has failed `failures` times before, and again at `at`, is due another try.
+pub(crate) fn retry_due(at: Option<Instant>, failures: u32, base: Duration) -> bool {
+    at.is_some_and(|at| at.elapsed() >= base.saturating_mul(1 << failures.min(4)))
+}
 pub const SIZES: [(&str, usize, usize); 2] = [("1280x720", 1280, 720), ("1920x1080", 1920, 1080)];
 
 pub fn size_of(name: &str) -> (usize, usize) {
@@ -205,6 +212,9 @@ struct Status {
     fps: f64,
     /// Percent of one core Chromium used over the last window.
     cpu: f64,
+    /// It got as far as sending.
+    was_on: bool,
+    failed_at: Option<Instant>,
 }
 
 struct Run {
@@ -212,6 +222,8 @@ struct Run {
     w: usize,
     h: usize,
     fps: i64,
+    /// Failures in a row before this run.
+    failures: u32,
     status: Arc<Mutex<Status>>,
     stop: Arc<tokio::sync::Notify>,
     stopped: Arc<std::sync::atomic::AtomicBool>,
@@ -223,11 +235,24 @@ pub struct Outputs {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     /// One [`Outputs::sync`] at a time, so two never start the same output.
     syncing: tokio::sync::Mutex<()>,
+    retry_after: Duration,
 }
 
 impl Outputs {
     pub fn new(d: Deps) -> Outputs {
-        Outputs { d: Arc::new(d), runs: Mutex::default(), syncing: tokio::sync::Mutex::default() }
+        Outputs { d: Arc::new(d), runs: Mutex::default(), syncing: tokio::sync::Mutex::default(), retry_after: RETRY_AFTER }
+    }
+
+    /// With another first wait before a failed output is tried again (a test shortens it).
+    #[must_use]
+    pub fn retrying_after(mut self, wait: Duration) -> Outputs {
+        self.retry_after = wait;
+        self
+    }
+
+    /// Whether an output that is on has failed.
+    pub fn failed(&self) -> bool {
+        self.runs.lock().is_ok_and(|r| r.values().any(|r| r.status.lock().is_ok_and(|s| s.state == "error")))
     }
 
     /// Every page that can be sent: the built-in ones, then what other modules offer (an id already taken is skipped).
@@ -273,13 +298,16 @@ impl Outputs {
     }
 
     /// What is sending no longer matches what is on and offered: a module started offering a page after NDI did (or stopped), or a
-    /// page moved. An output that failed is not stale, so this never retries one over and over.
+    /// page or its name changed. A failed output is stale only once it is due another try.
     pub fn stale(&self) -> bool {
         let s = (self.d.settings)();
         let on: Vec<&str> = s["out_on"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let want: Vec<Value> = self.defs().into_iter().filter(|d| on.contains(&d["id"].as_str().unwrap_or(""))).collect();
         let Ok(runs) = self.runs.lock() else { return false };
-        want.len() != runs.len() || want.iter().any(|d| runs.get(d["id"].as_str().unwrap_or("")).is_none_or(|r| r.def["url"] != d["url"]))
+        want.len() != runs.len()
+            || want.iter().any(|d| {
+                runs.get(d["id"].as_str().unwrap_or("")).is_none_or(|r| r.def != *d || r.status.lock().is_ok_and(|s| s.state == "error" && retry_due(s.failed_at, r.failures, self.retry_after)))
+            })
     }
 
     /// Start the outputs that are on and stop the rest.
@@ -301,10 +329,14 @@ impl Outputs {
         for d in want {
             let id = d["id"].as_str().unwrap_or("").to_owned();
             let current = self.runs.lock().ok().and_then(|r| r.get(&id).cloned());
+            let mut failures = 0;
             if let Some(run) = &current {
-                let errored = run.status.lock().is_ok_and(|s| s.state == "error");
-                if (run.w, run.h, run.fps) == (w, h, fps) && run.def["url"] == d["url"] && !errored {
+                let (errored, was_on) = run.status.lock().map_or((false, false), |s| (s.state == "error", s.was_on));
+                if (run.w, run.h, run.fps) == (w, h, fps) && run.def == d && !errored {
                     continue;
+                }
+                if errored && !was_on {
+                    failures = run.failures.saturating_add(1);
                 }
                 let old = self.runs.lock().ok().and_then(|mut r| r.remove(&id));
                 if let Some(old) = old {
@@ -316,6 +348,7 @@ impl Outputs {
                 w,
                 h,
                 fps,
+                failures,
                 status: Arc::new(Mutex::new(Status { state: "starting", ..Status::default() })),
                 stop: Arc::new(tokio::sync::Notify::new()),
                 stopped: Arc::default(),
@@ -353,6 +386,10 @@ impl Outputs {
 fn set(run: &Run, state: &'static str, error: &str) {
     if let Ok(mut s) = run.status.lock() {
         s.state = state;
+        s.was_on |= state == "on";
+        if state == "error" {
+            s.failed_at = Some(Instant::now());
+        }
         s.error = error.chars().take(200).collect();
     }
 }

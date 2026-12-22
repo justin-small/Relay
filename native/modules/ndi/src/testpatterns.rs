@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::font;
 use crate::multiview::Clock;
-use crate::outputs::{Maker, Sink};
+use crate::outputs::{retry_due, Maker, Sink, RETRY_AFTER};
 use crate::router::ndi_name;
 use crate::sync::Mutex;
 
@@ -221,10 +221,15 @@ struct Status {
     state: &'static str,
     error: String,
     fps: f64,
+    /// It got as far as sending.
+    was_on: bool,
+    failed_at: Option<Instant>,
 }
 
 struct Run {
     test: Value,
+    /// Failures in a row before this run.
+    failures: u32,
     status: Arc<Mutex<Status>>,
     stop: Arc<AtomicBool>,
     wake: mpsc::Sender<()>,
@@ -239,6 +244,10 @@ pub struct Tests {
 fn set(status: &Mutex<Status>, state: &'static str, error: &str) {
     if let Ok(mut s) = status.lock() {
         s.state = state;
+        s.was_on |= state == "on";
+        if state == "error" {
+            s.failed_at = Some(Instant::now());
+        }
         s.error = error.chars().take(200).collect();
     }
 }
@@ -298,15 +307,20 @@ impl Tests {
         for t in want {
             let id = t["id"].as_str().unwrap_or("").to_owned();
             let current = self.runs.lock().ok().and_then(|r| r.get(&id).cloned());
+            let mut failures = 0;
             if let Some(run) = current {
-                if run.test == t && run.status.lock().is_ok_and(|s| s.state != "error") {
+                let (errored, was_on) = run.status.lock().map_or((false, false), |s| (s.state == "error", s.was_on));
+                if run.test == t && !errored {
                     continue;
+                }
+                if errored && !was_on {
+                    failures = run.failures.saturating_add(1);
                 }
                 if let Some(old) = self.runs.lock().ok().and_then(|mut r| r.remove(&id)) {
                     Self::stop_run(&old);
                 }
             }
-            let run = self.start(t);
+            let run = self.start(t, failures);
             if let Ok(mut runs) = self.runs.lock() {
                 runs.insert(id, run);
             }
@@ -314,11 +328,21 @@ impl Tests {
         (self.d.notify)();
     }
 
-    fn start(&self, test: Value) -> Arc<Run> {
+    /// Whether a source that failed is due another try (`sync` gives it one).
+    pub fn stale(&self) -> bool {
+        self.runs.lock().is_ok_and(|r| r.values().any(|r| r.status.lock().is_ok_and(|s| s.state == "error" && retry_due(s.failed_at, r.failures, RETRY_AFTER))))
+    }
+
+    /// Whether a source that is on has failed.
+    pub fn failed(&self) -> bool {
+        self.runs.lock().is_ok_and(|r| r.values().any(|r| r.status.lock().is_ok_and(|s| s.state == "error")))
+    }
+
+    fn start(&self, test: Value, failures: u32) -> Arc<Run> {
         let (wake, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status { state: "starting", ..Status::default() }));
         let stop = Arc::new(AtomicBool::new(false));
-        let run = Arc::new(Run { test: test.clone(), status: Arc::clone(&status), stop: Arc::clone(&stop), wake, thread: Mutex::default() });
+        let run = Arc::new(Run { test: test.clone(), failures, status: Arc::clone(&status), stop: Arc::clone(&stop), wake, thread: Mutex::default() });
         let d = Arc::clone(&self.d);
         let image = self.image_path(test["id"].as_str().unwrap_or(""));
         let handle = std::thread::Builder::new().name("relay-ndi-test".into()).spawn(move || {

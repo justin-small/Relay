@@ -29,7 +29,7 @@ fn in_use(users: &[Value]) -> Response {
     (StatusCode::CONFLICT, axum::Json(json!({"error": schedules::message("in_use"), "used_by": users}))).into_response()
 }
 
-/// What picks schedule `sid` in core's own settings: the engine and the boards.
+/// What picks schedule `sid` in core's own settings: the engine, the boards and the automation rules that name it.
 fn used_here(cfg: &Value, sid: &str) -> Vec<Value> {
     let want = format!("{REF_PREFIX}{sid}");
     let mut out: Vec<Value> = Vec::new();
@@ -41,6 +41,13 @@ fn used_here(cfg: &Value, sid: &str) -> Vec<Value> {
             if r["schedule"].as_str() == Some(&want) {
                 out.push(json!({"where": "Boards", "what": format!("{}: schedule row {}", b["name"].as_str().unwrap_or(""), i + 1)}));
             }
+        }
+    }
+    let named = schedules::find(&cfg["schedules"], sid).and_then(|s| s["name"].as_str()).unwrap_or("");
+    for rule in cfg[crate::automation::KEY]["rules"].as_array().into_iter().flatten() {
+        let on = &rule["trigger"];
+        if on["kind"].as_str().is_some_and(|k| k.starts_with("schedule.")) && relay_core::text::same_name(on["value"].as_str().unwrap_or(""), named) {
+            out.push(json!({"where": "Automation", "what": format!("Rule {}", rule["name"].as_str().unwrap_or(""))}));
         }
     }
     out

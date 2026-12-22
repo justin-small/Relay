@@ -32,6 +32,13 @@ use relay_ndi::watch::Kind;
 use crate::NOT_RUNNING;
 
 pub const GONE_AFTER: u32 = 2;
+/// And only once it has been missing this long: two scans can follow each other closely.
+const GONE_AFTER_S: f64 = 30.0;
+/// A source whose receiver had a picture or sound this lately is online, whatever discovery says.
+const HEARD_S: f64 = 10.0;
+/// The discovery settings the NDI runtime was first loaded with: it reads them once a process, so switching the module off and on does not
+/// apply a change.
+static LOADED_WITH: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
 pub const MAX_FOUND_VIA_SDK: usize = discovery::MAX_FOUND;
 
 /// What the NDI runtime says when it is missing (the Python module's sentence).
@@ -49,6 +56,8 @@ pub const ANALYSIS_HOLD_S: f64 = 30.0;
 struct Seen {
     found: Found,
     missed: u32,
+    /// When a scan last found it, on the analyzer's clock.
+    found_at: f64,
     width: u32,
     height: u32,
     fps: f64,
@@ -130,7 +139,7 @@ impl Service {
         let viewers = Viewers::new(Arc::clone(&pool), Arc::clone(&limits));
         // A panel's picture is its own size at its own rate and quality; only the number of feeds is a limit here.
         // 33, not 30: a 30 fps source's frames are not evenly spaced, and a limit of exactly its rate drops the early ones.
-        let panels = Viewers::new(Arc::clone(&pool), Arc::new(|| Limits { fps: 33, width: 1280, quality: 50, max: 4, low: false }));
+        let panels = Viewers::new(Arc::clone(&pool), Arc::new(|| Limits { fps: 33, width: 1280, quality: 50, max: settings::MAX_PANEL_VIDEO, low: false }));
         let multiviews = Multiviews::new(Env {
             pool: Arc::clone(&pool),
             analysis: Arc::clone(&analysis),
@@ -244,6 +253,11 @@ impl Service {
         if same { vec![json!({"where": "NDI", "what": "Watching the sources the booth relies on"})] } else { Vec::new() }
     }
 
+    /// What the receivers have measured.
+    pub fn analyzer(&self) -> &Analyzer {
+        &self.analysis
+    }
+
     pub fn settings(&self) -> Value {
         self.settings.lock().map_or(Value::Null, |s| s.clone())
     }
@@ -253,9 +267,6 @@ impl Service {
         let folder = relay_core::paths::state_dir().join("ndi");
         if std::fs::create_dir_all(&folder).is_ok() {
             let cfg = settings::sdk_config(&self.settings());
-            if let Ok(mut a) = self.applied.lock() {
-                *a = Some(settings::sdk_keys(&self.settings()));
-            }
             let _ = std::fs::write(folder.join("ndi-config.v1.json"), serde_json::to_vec_pretty(&cfg).unwrap_or_default());
             if std::env::var_os("NDI_CONFIG_DIR").is_none() {
                 // SAFETY: set once at module start, before any thread reads it through the NDI runtime, which is not loaded yet.
@@ -268,6 +279,9 @@ impl Service {
                 NO_RUNTIME.clone_into(&mut e);
             }
             return Err(AppError::new(ErrorCode::Unavailable).because("the NDI runtime is not installed"));
+        }
+        if let Ok(mut a) = self.applied.lock() {
+            *a = Some(LOADED_WITH.get_or_init(|| settings::sdk_keys(&self.settings())).clone());
         }
         self.running.store(true, Ordering::SeqCst);
         self.start_router();
@@ -300,7 +314,13 @@ impl Service {
                     me.pages.sync().await;
                 }
                 let me2 = std::sync::Arc::clone(&me);
-                let _ = tokio::task::spawn_blocking(move || me2.health_tick()).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if me2.tests.stale() {
+                        me2.tests.sync();
+                    }
+                    me2.health_tick();
+                })
+                .await;
             }
         });
         if let Ok(mut t) = self.task.lock() {
@@ -355,7 +375,11 @@ impl Service {
 
     /// Whether `source` is on the list and online.
     pub fn known(&self, source: &str) -> bool {
-        self.seen.lock().is_ok_and(|s| s.get(source).is_some_and(|r| r.missed < GONE_AFTER))
+        self.seen.lock().is_ok_and(|s| s.get(source).is_some_and(|r| self.online(source, r)))
+    }
+
+    fn online(&self, name: &str, r: &Seen) -> bool {
+        r.missed < GONE_AFTER || analysis::now() - r.found_at < GONE_AFTER_S || self.analysis.heard(name, HEARD_S)
     }
 
     // ------------------------------------------------------------------------------------- analysis (#300)
@@ -437,6 +461,8 @@ impl Service {
                 }
             }
         }
+        // Another module's pictures are not sources discovery can find.
+        names.retain(|n| !crate::multiview::is_lent(n));
         names
     }
 
@@ -455,7 +481,7 @@ impl Service {
     fn offline_label(&self, source: &str) -> Option<String> {
         let seen = self.seen.lock().ok()?;
         match seen.get(source) {
-            Some(r) if r.missed < GONE_AFTER => None,
+            Some(r) if self.online(source, r) => None,
             Some(r) => Some(if r.found.source.is_empty() { source.to_owned() } else { r.found.source.clone() }),
             None => Some(source.to_owned()),
         }
@@ -485,6 +511,12 @@ impl Service {
         }
         if self.host.save_settings("ndi", &clean).is_err() {
             tracing::warn!("the NDI settings could not be saved");
+        }
+        // Open multiviews take the change; off the runtime, for stopping one joins its thread.
+        let multiviews = self.multiviews.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => drop(rt.spawn_blocking(move || multiviews.sync())),
+            Err(_) => multiviews.sync(),
         }
         // Other pages waiting on the state see the change now.
         self.bump();
@@ -831,11 +863,16 @@ impl Service {
     }
 
     fn merge(&self, found: Vec<Found>) {
+        self.merge_at(found, analysis::now());
+    }
+
+    /// Take one scan's finds, made at `at` on the analyzer's clock (a test back-dates it).
+    pub fn merge_at(&self, found: Vec<Found>, at: f64) {
         let Ok(mut seen) = self.seen.lock() else { return };
         let names: Vec<String> = found.iter().map(|f| f.name.clone()).collect();
         for f in found {
             let old = seen.get(&f.name).cloned();
-            seen.insert(f.name.clone(), Seen { missed: 0, width: old.as_ref().map_or(0, |o| o.width), height: old.as_ref().map_or(0, |o| o.height), fps: old.as_ref().map_or(0.0, |o| o.fps), audio_only: old.is_some_and(|o| o.audio_only), found: f });
+            seen.insert(f.name.clone(), Seen { missed: 0, found_at: at, width: old.as_ref().map_or(0, |o| o.width), height: old.as_ref().map_or(0, |o| o.height), fps: old.as_ref().map_or(0.0, |o| o.fps), audio_only: old.is_some_and(|o| o.audio_only), found: f });
         }
         for (n, rec) in seen.iter_mut() {
             if !names.contains(n) {
@@ -858,7 +895,7 @@ impl Service {
                 let (width, height, fps) = info.map_or((r.width, r.height, r.fps), |i| (i.width, i.height, i.fps));
                 json!({"name": f.name, "machine": f.machine, "source": f.source, "host": f.host, "address": f.address, "port": f.port, "groups": f.groups,
                        "converter": f.converter.as_ref().map(|c| json!({"name": c.name, "source": c.source, "source_ip": c.source_ip})),
-                       "width": width, "height": height, "fps": fps, "audio_only": r.audio_only || self.analysis.audio_only(&f.name), "online": r.missed < GONE_AFTER,
+                       "width": width, "height": height, "fps": fps, "audio_only": r.audio_only || self.analysis.audio_only(&f.name), "online": self.online(&f.name, r),
                        "listeners": users.get(&f.name).copied().unwrap_or(0), "via_bridge": crate::bridge::via(&f.address, &bridge), "audio_channels": self.analysis.audio_channels(&f.name), "health": health.0, "health_why": health.1})
             })
             .collect();
@@ -914,6 +951,9 @@ impl Service {
         let down = self.servers.lock().is_ok_and(|s| s.iter().any(|x| x["reachable"] == false));
         if down {
             return Health::new(HealthState::Warn, "A discovery server is not answering");
+        }
+        if self.pages.failed() || self.tests.failed() || self.router().is_some_and(|r| r.failed()) {
+            return Health::new(HealthState::Warn, "An NDI output is not sending");
         }
         if src.is_empty() {
             return Health::new(HealthState::Ok, "No sources found yet");
@@ -993,8 +1033,9 @@ impl Ctx for Service {
     fn in_service(&self, schedule: &str) -> bool {
         let all = self.host.settings("schedules").filter(Value::is_array).unwrap_or_else(|| json!([]));
         let tz = relay_core::schedules::clean_zone(self.host.settings("timezone").as_ref().and_then(Value::as_str).unwrap_or("")).to_owned();
-        let (date, minute) = relay_core::schedules::local_of_utc((now_secs() as i64).div_euclid(60), &tz);
-        relay_core::schedules::find(&all, schedule).is_some_and(|s| s["enabled"] == true && relay_core::schedules::is_open_local(s, date, minute, &tz))
+        let planned = self.host.using::<relay_core::caps::PlanStartsCap>(relay_core::caps::PLAN_STARTS);
+        let plan = |from: i64, to: i64| planned.as_ref().map_or_default(|p| (p.0)(from, to));
+        relay_core::schedules::is_open_ref(&all, schedule, now_secs() as i64, &tz, Some(&plan))
     }
 
     fn changed(&self) {

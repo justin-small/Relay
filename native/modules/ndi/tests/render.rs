@@ -91,6 +91,50 @@ async fn a_missing_browser_says_so() {
     assert_eq!(e, "Chromium would not start.");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_dies_is_an_error_not_a_frozen_picture() {
+    if !available().is_empty() {
+        eprintln!("skipped: no Chrome or Chromium installed");
+        return;
+    }
+    let r = Renderer::open(&page("background:rgb(255,0,0)", ""), 640, 360, false).await.expect("open");
+    r.frame_within(std::time::Duration::from_secs(2)).await.expect("frame");
+    let pid = r.pid().expect("running").to_string();
+    #[cfg(unix)]
+    let killed = std::process::Command::new("kill").args(["-9", &pid]).status();
+    #[cfg(windows)]
+    let killed = std::process::Command::new("taskkill").args(["/F", "/PID", &pid]).status();
+    assert!(killed.expect("kill").success());
+    let end = Instant::now() + std::time::Duration::from_secs(5);
+    while r.frame_within(std::time::Duration::from_millis(100)).await.is_ok() {
+        assert!(Instant::now() < end, "the last picture was still being given");
+    }
+    r.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_page_is_not_a_picture() {
+    use std::io::{Read, Write};
+    if !available().is_empty() {
+        eprintln!("skipped: no Chrome or Chromium installed");
+        return;
+    }
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("address").port();
+    let e = Renderer::open(&format!("http://127.0.0.1:{closed}/screen"), 320, 180, false).await.err().expect("nothing listens there");
+    assert_eq!(e, "The page could not be loaded.");
+
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = server.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        for mut s in server.incoming().flatten() {
+            let _ = s.read(&mut [0; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope");
+        }
+    });
+    let e = Renderer::open(&format!("http://127.0.0.1:{port}/gone"), 320, 180, false).await.err().expect("a 404");
+    assert_eq!(e, "The page could not be loaded.");
+}
+
 #[test]
 fn the_cost_of_chromium_is_the_browser_and_everything_under_it() {
     use relay_module_ndi::render::{parse_cpu_time, tree_cpu_seconds};

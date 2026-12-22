@@ -29,6 +29,8 @@ pub const LOUD_HOLD_S: f64 = 10.0;
 /// Sound but no picture for this long: an audio-only source.
 pub const AUDIO_ONLY_AFTER_S: f64 = 3.0;
 pub const MAX_RECORD_S: i64 = 3600;
+/// Dropped-frame readings kept per source; one comes every couple of seconds.
+const MAX_DROP_READINGS: usize = 64;
 /// Copy a frame for the scopes at most this often: they are drawn a few times a second.
 const SCOPE_COPY_EVERY_S: f64 = 0.1;
 /// Frames are copied for the scopes this long after a page last asked for them.
@@ -164,6 +166,8 @@ pub struct Track {
     prev_grid: Mutex<Option<Grid>>,
     meta: Mutex<serde_json::Map<String, Value>>,
     dropped: AtomicU64,
+    /// (when, running total) of dropped frames: what health judges is the rise within its window.
+    drops: Mutex<VecDeque<(f64, u64)>>,
     declared_fps: Mutex<f64>,
     size: Mutex<(u32, u32)>,
     recording: Mutex<Option<Arc<Recording>>>,
@@ -184,6 +188,7 @@ impl Track {
             prev_grid: Mutex::new(None),
             meta: Mutex::default(),
             dropped: AtomicU64::new(0),
+            drops: Mutex::default(),
             declared_fps: Mutex::new(0.0),
             size: Mutex::new((0, 0)),
             recording: Mutex::new(None),
@@ -200,6 +205,13 @@ impl Track {
     fn stats(&self) -> Stats {
         self.timing.lock().map_or_default(|t| t.stats(now()))
     }
+
+    /// Frames dropped within the health window ending `at`.
+    fn recent_drops(&self, at: f64) -> u64 {
+        let total = self.dropped.load(Ordering::Relaxed);
+        let before = self.drops.lock().map_or(0, |d| d.iter().rev().find(|(when, _)| *when <= at - health::HEALTH_WINDOW_S).map_or(0, |e| e.1));
+        total.saturating_sub(before)
+    }
 }
 
 /// The sound a source sent lately, for the viewer's meters and the sources list.
@@ -207,6 +219,8 @@ struct Level {
     channels: Vec<(f64, f64)>,
     peak: f64,
     at: f64,
+    /// From a low-bandwidth receiver.
+    low: bool,
 }
 
 pub struct Analyzer {
@@ -375,7 +389,7 @@ impl Analyzer {
         self.video(&self.track(key), source, low, v, arrived);
     }
 
-    pub(crate) fn video(&self, t: &Track, source: &str, low: bool, v: &Video, arrived: Instant) {
+    pub(crate) fn video(&self, t: &Track, source: &str, _low: bool, v: &Video, arrived: Instant) {
         let at = mono(arrived);
         let (nbytes, size) = (v.nbytes(), (v.width, v.height));
         let flag = t.timing.lock().map_or("", |mut tm| tm.record(at, nbytes as u64, v.fps).name());
@@ -417,13 +431,11 @@ impl Analyzer {
         if let Some(rec) = t.recording.lock().ok().and_then(|r| r.clone()) {
             rec.frame(at, nbytes, size, flag);
         }
-        if !low {
-            if let Ok(mut m) = self.video_at.lock() {
-                if let Some(when) = m.get_mut(source) {
-                    *when = at;
-                } else {
-                    m.insert(source.to_owned(), at);
-                }
+        if let Ok(mut m) = self.video_at.lock() {
+            if let Some(when) = m.get_mut(source) {
+                *when = at;
+            } else {
+                m.insert(source.to_owned(), at);
             }
         }
     }
@@ -449,16 +461,17 @@ impl Analyzer {
                 feed(&mut m, a, at);
             }
         }
-        if low {
-            return;
-        }
+        // A low-bandwidth receiver's sound counts only while no full one is sending this source's.
         if let Ok(mut l) = self.levels.lock() {
             if let Some(got) = l.get_mut(source) {
+                if low && !got.low && at - got.at < AUDIO_FRESH_S {
+                    return;
+                }
                 got.channels.clear();
                 got.channels.extend_from_slice(&a.levels);
-                (got.peak, got.at) = (a.peak_db, at);
+                (got.peak, got.at, got.low) = (a.peak_db, at, low);
             } else {
-                l.insert(source.to_owned(), Level { channels: a.levels.to_vec(), peak: a.peak_db, at });
+                l.insert(source.to_owned(), Level { channels: a.levels.to_vec(), peak: a.peak_db, at, low });
             }
         }
         if let Ok(mut m) = self.loud.lock() {
@@ -485,7 +498,21 @@ impl Analyzer {
     }
 
     pub fn on_perf(&self, key: &str, dropped: i64) {
-        self.track(key).dropped.store(dropped.max(0) as u64, Ordering::Relaxed);
+        self.on_perf_at(key, dropped, now());
+    }
+
+    /// As `on_perf`, read at `at` on the analyzer's clock (a test back-dates it).
+    pub fn on_perf_at(&self, key: &str, dropped: i64, at: f64) {
+        let t = self.track(key);
+        let total = dropped.max(0) as u64;
+        t.dropped.store(total, Ordering::Relaxed);
+        if let Ok(mut d) = t.drops.lock() {
+            d.push_back((at, total));
+            // One reading from before the window stays, as the number to count from.
+            while d.len() > MAX_DROP_READINGS || d.get(1).is_some_and(|e| e.0 <= at - health::HEALTH_WINDOW_S) {
+                d.pop_front();
+            }
+        };
     }
 
     // ---- any thread
@@ -514,7 +541,7 @@ impl Analyzer {
 
     pub fn health(&self, key: &str) -> (&'static str, String) {
         let Some(t) = self.get(key) else { return ("unknown", "Not being received".into()) };
-        let (s, why) = health::health(&t.stats(), t.dropped.load(Ordering::Relaxed) as i64);
+        let (s, why) = health::health(&t.stats(), t.recent_drops(now()) as i64);
         (s.name(), why)
     }
 
@@ -531,7 +558,7 @@ impl Analyzer {
         let Some(t) = self.get(key) else { return json!({"source": source, "live": false, "health": "unknown", "why": "Not being received"}) };
         let st = t.stats();
         let dropped = t.dropped.load(Ordering::Relaxed);
-        let (hs, why) = health::health(&st, dropped as i64);
+        let (hs, why) = health::health(&st, t.recent_drops(now()) as i64);
         let (w, h) = t.size.lock().map_or((0, 0), |s| *s);
         let fps = t.declared_fps.lock().map_or(0.0, |f| *f);
         let (rate, ch) = t.meter.lock().map_or((0, 0), |m| (m.rate(), m.channels()));
@@ -576,7 +603,11 @@ impl Analyzer {
         }
         let rec = Arc::new(Recording::start(&self.folder, key, seconds).ok()?);
         *t.recording.lock().ok()? = Some(Arc::clone(&rec));
-        self.last_recording.lock().ok()?.insert(key.to_owned(), Arc::clone(&rec));
+        let before = self.last_recording.lock().ok()?.insert(key.to_owned(), Arc::clone(&rec));
+        // The new one replaces it. Two in one second share a name, which is now the new one's.
+        if let Some(old) = before.filter(|old| old.path != rec.path) {
+            let _ = std::fs::remove_file(&old.path);
+        }
         Some(rec)
     }
 
@@ -608,6 +639,13 @@ impl Analyzer {
         let l = self.levels.lock().ok()?;
         let got = l.get(source)?;
         (now() - got.at < AUDIO_FRESH_S).then_some(got.peak)
+    }
+
+    /// Whether a receiver had a picture or sound from `source` within the last `within` seconds.
+    pub fn heard(&self, source: &str, within: f64) -> bool {
+        let at = now();
+        self.video_at.lock().is_ok_and(|v| v.get(source).is_some_and(|t| at - t < within))
+            || self.levels.lock().is_ok_and(|l| l.get(source).is_some_and(|g| at - g.at < within))
     }
 
     pub fn audio_channels(&self, source: &str) -> usize {

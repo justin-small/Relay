@@ -8,6 +8,8 @@
 
 
 pub const KEY: &str = "reaper";
+/// What must outlive a restart of Relay, apart from the settings the page saves.
+const RUN_KEY: &str = "reaper_run";
 
 pub mod client;
 mod commands;

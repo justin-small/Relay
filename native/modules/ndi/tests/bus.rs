@@ -163,13 +163,25 @@ fn input_state(b: &FakeBus, id: &str) -> String {
     b.status.lock().expect("lock").as_ref().and_then(|s| s.0[id]["state"].as_str().map(str::to_owned)).unwrap_or_default()
 }
 
-/// Open the input on a thread (it waits for the first sound) and give it that sound once it is listening.
+/// Open the input, give it its first sound, and look again as the next tick does.
 fn open_with_sound(d: &Arc<Driver>, s: &Arc<Sources>, source: &str, a: &Audio) {
-    let d2 = Arc::clone(d);
-    let t = std::thread::spawn(move || d2.reconcile());
-    wait("the driver to listen", || s.callbacks.lock().expect("lock").contains_key(source));
+    d.reconcile();
     deliver(s, source, a);
-    t.join().expect("reconcile");
+    d.reconcile();
+}
+
+#[test]
+fn a_silent_input_holds_up_no_other() {
+    let b = bus(json!({"lanes": [{"lane": 1, "source": "ndi", "device": "Off"}, {"lane": 2, "source": "ndi", "device": "Live"}], "outputs": []}));
+    let s = Arc::new(Sources::default());
+    let timing = Timing { first_wait: Duration::from_secs(60), ..fast() };
+    let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), timing);
+    d.reconcile();
+    assert_eq!(s.callbacks.lock().expect("lock").len(), 2, "both are listening after one tick");
+    deliver(&s, "Live", &chunk(2, 2));
+    d.reconcile();
+    assert_eq!((input_state(&b, "ndi:live").as_str(), input_state(&b, "ndi:off").as_str()), ("open", "waiting"));
+    d.stop();
 }
 
 #[test]
@@ -209,6 +221,8 @@ fn a_source_that_sends_no_sound_says_so_and_is_tried_again() {
     let d = Driver::with_timing(std::sync::Arc::clone(&b) as _, Arc::new(M(Arc::default())), listen(&s), fast());
     d.reconcile();
     assert_eq!(input_state(&b, "ndi:s"), "waiting");
+    std::thread::sleep(Duration::from_millis(170)); // allow-sleep: no sound for longer than first_wait
+    d.reconcile();
     let err = b.status.lock().expect("lock").as_ref().and_then(|x| x.0["ndi:s"]["error"].as_str().map(str::to_owned));
     assert_eq!(err.as_deref(), Some("That NDI source is not sending any sound."));
     assert_eq!(s.dropped.load(Ordering::SeqCst), 1, "the receiver was given back");
