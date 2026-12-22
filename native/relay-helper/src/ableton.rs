@@ -187,7 +187,8 @@ pub fn clean_args(op: &str, a: &Value) -> Result<Value, String> {
             Ok(Value::Object(out))
         }
         "add_cue" => Ok(json!({"time": number("time", 0.0, 1_000_000.0)?, "name": text("name", 60)?})),
-        "jump_to_cue" => Ok(json!({"name": text("name", 60)?})),
+        "jump_to_cue" if a["time"].is_null() => Ok(json!({"name": text("name", 60)?})),
+        "jump_to_cue" => Ok(json!({"name": text("name", 60)?, "time": number("time", 0.0, 1_000_000.0)?})),
         "show_message" => Ok(json!({"text": text("text", 120)?})),
         _ => Err(UNSUPPORTED.to_string()),
     }

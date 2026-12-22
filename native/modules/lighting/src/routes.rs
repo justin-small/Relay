@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::builder;
 use crate::service::Service;
-use crate::settings::{clean_pages, clean_programs, clean_settings, new_key};
+use crate::settings::{bare_of, clean_pages, clean_programs, clean_settings, is_slider, new_key, retired_of, route, with_fresh_ids};
 use crate::web::{error, object, object_or_empty, query_param};
 use crate::KEY;
 
@@ -161,6 +161,8 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     let cur = c.service.programs();
+    let saved_settings = c.service.settings();
+    let (bare, mut retired) = (bare_of(&saved_settings), retired_of(&saved_settings));
     let sent: Vec<Value> = if let Some(list) = payload["programs"].as_array() { list.clone() } else {
         let mut first = cur.first().cloned().unwrap_or_else(|| json!({"id": "main"}));
         for k in PROGRAM_FIELDS {
@@ -172,7 +174,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         std::iter::once(first).chain(cur.iter().skip(1).cloned()).collect()
     };
     let saved: HashMap<&str, &str> = cur.iter().map(|p| (p["id"].as_str().unwrap_or(""), p["password"].as_str().unwrap_or(""))).collect();
-    let items: Vec<Value> = sent
+    let items: Vec<Value> = with_fresh_ids(sent, &cur, &retired)
         .iter()
         .filter(|i| i.is_object())
         .map(|i| {
@@ -188,7 +190,9 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
             return error(400, "That is not an address: use the lighting computer's IP address, like 192.168.1.50.");
         }
     }
-    let new = clean_settings(&json!({"programs": items, "pages": c.service.settings()["pages"]}));
+    let kept: Vec<Value> = clean_programs(&items_value);
+    retired.extend(cur.iter().filter_map(|p| p["id"].as_str()).filter(|id| !kept.iter().any(|p| p["id"] == *id)).map(str::to_owned));
+    let new = clean_settings(&json!({"programs": items, "pages": saved_settings["pages"], "bare": bare, "retired": retired}));
     let mut changes = legacy_flat();
     for (k, v) in new.as_object().into_iter().flatten() {
         changes.insert(k.clone(), v.clone());
@@ -223,6 +227,13 @@ async fn admin_pages(State(c): State<Ctx>, req: Request) -> Response {
         })
         .collect();
     cur["pages"] = json!(clean_pages(&Value::Array(sent), Some(&keys)));
+    // What each cue is, as its program says now: a level is never drawn as a button. A program that cannot be asked keeps what was saved.
+    let listed = c.service.listed().await;
+    for cue in cur["pages"].as_array_mut().into_iter().flatten().filter_map(|p| p["cues"].as_array_mut()).flatten() {
+        if let Some((_, known)) = listed.iter().find(|(r, _)| cue["id"] == r.as_str()) {
+            cue["kind"] = json!(known.kind);
+        }
+    }
     if c.host.save_settings(KEY, &cur).is_err() {
         return error(500, "The settings could not be saved.");
     }
@@ -427,7 +438,7 @@ async fn screen_page(State(c): State<Ctx>, RawQuery(q): RawQuery, req: Request) 
         Err(r) if r.status() == StatusCode::TOO_MANY_REQUESTS => return r,
         Err(_) => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
-    let cues: Vec<Value> = page["cues"].as_array().into_iter().flatten().map(|cue| json!({"id": cue["id"], "name": cue["name"], "x": cue["x"], "y": cue["y"], "w": cue["w"], "h": cue["h"], "style": cue["style"]})).collect();
+    let cues: Vec<Value> = page["cues"].as_array().into_iter().flatten().filter(|cue| !is_slider(cue)).map(|cue| json!({"id": cue["id"],"name": cue["name"], "x": cue["x"], "y": cue["y"], "w": cue["w"], "h": cue["h"], "style": cue["style"]})).collect();
     let shown = json!({"id": page["id"], "name": page["name"], "cols": page["cols"], "rows": page["rows"], "cues": cues});
     let data = script_json(&json!({"page": shown, "key": page["key"]}));
     let html = format!("{SCREEN_HEAD}{}{SCREEN_BODY}{}{SCREEN_MID}{data}{SCREEN_TAIL}", escape(page["name"].as_str().unwrap_or("")), escape(page["id"].as_str().unwrap_or("")));
@@ -482,11 +493,9 @@ async fn screen_press(State(c): State<Ctx>, Path(page_id): Path<String>, RawQuer
 /// none of them is in a building.
 fn cue_buildings(settings: &Value, cue: &str) -> Option<Vec<String>> {
     let building = |item: &Value| item.get("building").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
-    let programs = settings["programs"].as_array();
-    let program = match cue.split_once(':') {
-        Some((id, _)) => programs.into_iter().flatten().find(|p| p["id"] == id),
-        None => programs.and_then(|p| p.first()),
-    };
+    // The same program a press reaches: a Lightkey id of the bare program holds a colon of its own.
+    let reached = route(settings, cue).map(|(id, _)| id);
+    let program = settings["programs"].as_array().into_iter().flatten().find(|p| reached.as_deref().is_some_and(|id| p["id"] == id));
     let on = |page: &&Value| page["cues"].as_array().into_iter().flatten().any(|c| c["id"] == cue);
     let found: Vec<String> = settings["pages"].as_array().into_iter().flatten().filter(on).filter_map(building).chain(program.and_then(building)).collect();
     (!found.is_empty()).then_some(found)

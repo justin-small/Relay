@@ -61,6 +61,7 @@ pub fn run(done: Done) -> Response {
         Err(ControlError::Forbidden) => error(403, "That is not allowed by the operator-safe selection."),
         Err(ControlError::NoPlaylist) => error(404, "No playlist is active or focused in ProPresenter. Trigger an item first."),
         Err(ControlError::Invalid) => error(400, "That request was not valid."),
+        Err(ControlError::Moved) => error(409, "The playlist changed in ProPresenter, so nothing was put up. Check the list and click again."),
         Err(ControlError::Pro(e)) => pp_error(&e),
     }
 }
@@ -200,7 +201,7 @@ async fn playlist_trigger(State(c): State<Ctx>, Path(id): Path<String>, req: Req
         Ok(p) => p,
         Err(r) => return r,
     };
-    let res = run(c.control.trigger_playlist_item(&id, &payload["index"]).await);
+    let res = run(c.control.trigger_listed_item(&id, &payload["index"], payload["uuid"].as_str().unwrap_or("")).await);
     audited(&c, &parts, res).await
 }
 
@@ -449,9 +450,9 @@ async fn link_get(State(c): State<Ctx>) -> Response {
     Json(c.link.state()).into_response()
 }
 
-/// The presentations the last read found, for the operator's pairing picker (names and UUIDs only).
+/// The presentations the last read found, for the operator's pairing picker: name, UUID and where it was read, which tells two of one name apart.
 async fn link_presentations(State(c): State<Ctx>) -> Response {
-    let rows: Vec<Value> = c.link.pool().iter().map(|p| json!({"uuid": p["uuid"], "name": p["name"]})).collect();
+    let rows: Vec<Value> = c.link.pool().iter().map(|p| json!({"uuid": p["uuid"], "name": p["name"], "source": p["source"]})).collect();
     Json(json!({"presentations": rows})).into_response()
 }
 

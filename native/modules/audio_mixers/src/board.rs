@@ -89,8 +89,9 @@ pub fn data(service: &Arc<Service>, items: &[Value]) -> Value {
             out.insert(id, json!({"rows": if rows.is_empty() { vec![json!({"text": "No named mics"})] } else { rows }}));
             continue;
         }
-        let Some(d) = p["desk"].as_str().and_then(|i| service.desk(i)).or_else(|| service.desks().into_iter().next()) else {
-            out.insert(id, json!({"lines": ["No desk set up"], "rows": [{"text": "No desk set up"}], "strips": []}));
+        let Some(d) = chosen_desk(service, p) else {
+            let why = if p["desk"].as_str().is_some_and(|i| !i.is_empty()) { "That desk is gone" } else { "No desk set up" };
+            out.insert(id, json!({"lines": [why], "rows": [{"text": why}], "strips": []}));
             continue;
         };
         out.insert(id, one(&d, t, p));
@@ -98,7 +99,15 @@ pub fn data(service: &Arc<Service>, items: &[Value]) -> Value {
     Value::Object(out)
 }
 
-fn one(d: &Desk, t: &str, p: &Value) -> Value {
+/// The widget's desk. Only a widget with no desk chosen takes the first: one whose desk is gone shows and does nothing.
+fn chosen_desk(service: &Service, p: &Value) -> Option<Arc<Desk>> {
+    match p["desk"].as_str().filter(|i| !i.is_empty()) {
+        Some(id) => service.desk(id),
+        None => service.desks().into_iter().next(),
+    }
+}
+
+fn one(d: &Desk,t: &str, p: &Value) -> Value {
     let m = &d.mirror;
     let spec = p["strips"].as_str().unwrap_or("");
     match t {
@@ -159,7 +168,7 @@ fn one(d: &Desk, t: &str, p: &Value) -> Value {
 /// A press on a mute or scene button, or a move on a fader bank. `Ok` is what was done, in words for the audit log, with its action.
 pub fn press(service: &Service, item: &Value, body: &Value) -> Result<(String, String), String> {
     let (t, p) = (item["type"].as_str().unwrap_or(""), &item["props"]);
-    let Some(d) = p["desk"].as_str().and_then(|i| service.desk(i)).or_else(|| service.desks().into_iter().next()) else { return Err("No desk is set up.".to_owned()) };
+    let Some(d) = chosen_desk(service, p) else { return Err("This button's desk is gone, or none is set up.".to_owned()) };
     let (said, what) = match t {
         "audio_mixers.mute" => {
             let strip = p["strip"].as_str().unwrap_or("");

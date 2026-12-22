@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use crate::backend::Timing;
 use crate::routes::{do_cue, fire, Ctx, Guard};
 use crate::service::Service;
-use crate::settings::CUE_STYLE;
+use crate::settings::{is_slider, CUE_STYLE};
 
 pub const MANIFEST: Manifest = Manifest {
     id: "lighting",
@@ -100,7 +100,7 @@ impl Lighting {
 fn widgets(service: &Service) -> Vec<Value> {
     let mut seen: Vec<(String, Value, Value)> = Vec::new();
     for p in service.settings()["pages"].as_array().into_iter().flatten() {
-        for c in p["cues"].as_array().into_iter().flatten() {
+        for c in p["cues"].as_array().into_iter().flatten().filter(|c| !is_slider(c)) {
             let id = c["id"].as_str().unwrap_or("").to_owned();
             if !seen.iter().any(|(s, _, _)| *s == id) {
                 seen.push((id, c["name"].clone(), c["style"].clone()));
@@ -151,7 +151,7 @@ fn panel_colour(bg: &str) -> &'static str {
 async fn panel_buttons(service: &Service, page: &str) -> Option<Vec<Value>> {
     let found = panel_page(service, page)?;
     let lit = service.states().await;
-    let mut cues: Vec<&Value> = found["cues"].as_array().into_iter().flatten().collect();
+    let mut cues: Vec<&Value> = found["cues"].as_array().into_iter().flatten().filter(|c| !is_slider(c)).collect();
     cues.sort_by_key(|c| (c["y"].as_i64(), c["x"].as_i64()));
     Some(
         cues.iter()

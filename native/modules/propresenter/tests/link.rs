@@ -519,7 +519,7 @@ async fn the_routes_are_gated_and_answer_with_fixed_sentences() {
     let (st, _, _) = r.send(Method::POST, &format!("{B}/link/refresh"), Some(json!({}))).await;
     assert_eq!(st.as_u16(), 200, "refresh reads");
     let (_, body, _) = r.send(Method::GET, &format!("{B}/link/presentations"), None).await;
-    assert!(body["presentations"].as_array().unwrap().contains(&json!({"uuid": "LIB-SERM", "name": "Sermon: Grace"})), "the pairing picker's list");
+    assert!(body["presentations"].as_array().unwrap().iter().any(|p| p["uuid"] == "LIB-SERM" && p["name"] == "Sermon: Grace" && p["source"].as_str().is_some_and(|s| !s.is_empty())), "the pairing picker's list, with where each was read");
     let (st, _, _) = r.send(Method::POST, B, Some(json!({"link": {"drive": true, "dwell_s": 12}}))).await;
     assert_eq!(st.as_u16(), 200, "a save of the link settings");
     let l = r.ctx().follower.settings()["link"].clone();

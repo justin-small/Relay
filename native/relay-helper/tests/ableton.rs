@@ -199,3 +199,10 @@ async fn a_live_that_stays_open_is_said_to_be_asking() {
     let why = a.call("quit", json!({})).await.unwrap_err();
     assert!(why.starts_with("Live is asking"), "{why}");
 }
+
+#[test]
+fn a_jump_carries_the_time_that_tells_two_markers_of_one_name_apart() {
+    assert_eq!(clean_args("jump_to_cue", &json!({"name": "Chorus", "time": 64.0})).unwrap(), json!({"name": "Chorus", "time": 64.0}));
+    assert_eq!(clean_args("jump_to_cue", &json!({"name": "Chorus"})).unwrap(), json!({"name": "Chorus"}), "a rule sends the name alone");
+    assert!(clean_args("jump_to_cue", &json!({"name": "Chorus", "time": "soon"})).is_err());
+}
