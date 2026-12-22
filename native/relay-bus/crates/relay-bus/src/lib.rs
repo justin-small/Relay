@@ -34,6 +34,6 @@ pub use error::Error;
 pub use health::GlitchCounters;
 pub use link::{Link, LinkStatus};
 pub use meter::MeterReading;
-pub use status::{InputStatus, LaneStatus, OutputKind, OutputStatus, Status, StreamState, TapStatus};
+pub use status::{InputStatus, LaneStatus, OutputKind, OutputStatus, Status, StreamState, TapHealth, TapStatus};
 pub use tap::{TapOptions, TapRead};
 pub use util::{LANE_RATE, MAX_LANES};

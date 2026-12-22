@@ -80,6 +80,19 @@ pub struct OutputStatus {
     pub meters: Vec<MeterReading>,
 }
 
+/// What one tap's reader needs to know about its input.
+#[derive(Debug, Clone, Copy)]
+pub struct TapHealth {
+    /// Something is patched to the tap's lane.
+    pub patched: bool,
+    /// The input feeding the lane is open.
+    pub open: bool,
+    /// As [`LaneStatus::last_input_age_s`].
+    pub last_input_age_s: Option<f64>,
+    /// Frames lost because this tap's reader was too slow.
+    pub dropped: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct TapStatus {
     pub id: u64,

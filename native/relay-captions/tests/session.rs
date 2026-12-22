@@ -19,6 +19,8 @@ enum Step {
     /// A socket that sends these events, then hangs up (`Some(why)` is a failure) or stays open.
     #[allow(clippy::option_option, reason = "None stays open, Some(None) hangs up cleanly, Some(Some(why)) hangs up with a failure")]
     Socket(Vec<Value>, Option<Option<&'static str>>),
+    /// A socket that stays up this long, then hangs up cleanly.
+    Held(Duration),
 }
 
 struct Server {
@@ -54,9 +56,10 @@ impl Connect for Server {
         Box::pin(async move {
             self.requests.lock().unwrap().push(req.clone());
             let step = self.script.lock().unwrap().pop_front().unwrap_or(Step::Socket(Vec::new(), None));
-            let (events, hang_up) = match step {
+            let (events, hang_up, held) = match step {
                 Step::Fail(msg) => return Err(msg.to_owned()),
-                Step::Socket(e, h) => (e, h),
+                Step::Socket(e, h) => (e, h, Duration::ZERO),
+                Step::Held(up) => (Vec::new(), Some(None), up),
             };
             let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(256);
             let (inc_tx, inc_rx) = mpsc::channel::<Incoming>(256);
@@ -71,6 +74,7 @@ impl Connect for Server {
                     let _ = inc_tx.send(Incoming::Text(e.to_string())).await;
                     tokio::task::yield_now().await;
                 }
+                tokio::time::sleep(held).await; // allow-sleep: the scripted server's time up, on the paused clock
                 if let Some(why) = hang_up {
                     let _ = inc_tx.send(Incoming::Closed(why.map(str::to_owned))).await;
                 }
@@ -247,7 +251,7 @@ async fn a_failed_event_that_is_not_fatal_keeps_retrying() {
 #[tokio::test(start_paused = true)]
 async fn backoff_doubles_to_a_cap_and_resets_after_a_good_connection() {
     let mut script: Vec<Step> = (0..6).map(|_| Step::Fail("The connection could not be made.")).collect();
-    script.push(Step::Socket(vec![], Some(None)));
+    script.push(Step::Held(Duration::from_secs(11)));
     script.push(Step::Fail("The connection could not be made."));
     let r = rig("openai", json!({}), script);
     let start = tokio::time::Instant::now();
@@ -257,7 +261,31 @@ async fn backoff_doubles_to_a_cap_and_resets_after_a_good_connection() {
     assert!((45.0..46.5).contains(&waited), "{waited}");
     until("the one after a good connect", || r.server.connections() == 9).await;
     let after = start.elapsed().as_secs_f64() - waited;
-    assert!(after < 16.0, "the wait after a good connection starts again at one second, not fifteen: {after}");
+    // Eleven seconds up, then one and two seconds of waiting.
+    assert!(after < 15.0, "the wait after a connection that stayed up starts again at one second, not fifteen: {after}");
+    r.session.stop().await;
+}
+
+/// #1049: a provider that accepts and drops at once is not tried again every second.
+#[tokio::test(start_paused = true)]
+async fn a_connection_dropped_at_once_does_not_reset_the_backoff() {
+    let r = rig("openai", json!({}), (0..5).map(|_| Step::Socket(vec![], Some(None))).collect());
+    let start = tokio::time::Instant::now();
+    until("five connects", || r.server.connections() == 5).await;
+    let waited = start.elapsed().as_secs_f64();
+    assert!(waited >= 15.0, "1 + 2 + 4 + 8 seconds: {waited}");
+    r.session.stop().await;
+}
+
+/// #1049: one recoverable error is not the session's state for ever.
+#[tokio::test(start_paused = true)]
+async fn a_good_frame_after_a_recoverable_error_puts_the_session_back_and_keeps_the_words() {
+    let odd = json!({"type": "error", "error": {"message": "Something odd happened."}});
+    let r = rig("openai", json!({}), vec![Step::Socket(vec![odd, delta("still here.")], None)]);
+    until("the next frame", || r.got.deltas.lock().unwrap().len() == 1).await;
+    until("connected again", || r.session.state() == "connected").await;
+    assert_eq!(r.session.error().as_deref(), Some("Something odd happened."));
+    assert_eq!(r.server.connections(), 1, "without a new connection");
     r.session.stop().await;
 }
 

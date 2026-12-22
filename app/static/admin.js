@@ -428,6 +428,7 @@
      it is deliberately not on the 1 Hz status tick, which exists to keep the
      meter live and should not be re-reading a directory. */
   let recRunning = false;
+  let recTold = null;
 
   function fmtDur(secs) {
     if (!secs || secs < 0) return '—';
@@ -2442,9 +2443,9 @@
     $('masterDot').className = 'dot ' + (st.running ? 'ok' : '');
     paintPill(st.running);
     $('masterState').textContent = masterText(st.running);
-    $('startBtn').disabled = st.running;
+    $('startBtn').disabled = st.running && !st.captions_down;
     $('stopBtn').disabled = !st.running;
-    if (st.running) $('audioDot').className = 'dot ' + (st.speaking ? 'ok' : 'warn');
+    if (st.running && !st.lost) $('audioDot').className = 'dot ' + (st.speaking ? 'ok' : 'warn');
     paintMeter(st);
   }
 
@@ -2460,7 +2461,7 @@
     $('masterDot').className = 'dot ' + (st.running ? 'ok' : '');
     paintPill(st.running);
     $('masterState').textContent = masterText(st.running);
-    $('startBtn').disabled = st.running;
+    $('startBtn').disabled = st.running && !st.captions_down;
     $('stopBtn').disabled = !st.running;
     if (recRunning && !st.running) loadRuns();  // a run just ended: it is downloadable now
     recRunning = !!st.running;
@@ -2486,6 +2487,15 @@
           + (a.device && ch ? '  ·  ' + ch : '')
           + (drops ? '  ·  ' + drops + ' capture frame(s) dropped' : ''));
     $('audioNote').className = 'note' + (a.error || drops ? ' err' : '');
+
+    const recError = st.recording && st.recording.error;
+    if ($('recProblem')) {
+      $('recProblem').textContent = recError || '';
+      $('recProblem').hidden = !recError;
+    }
+    // Said once: most of the operator's time is not spent on the recordings page.
+    if (recError && recError !== recTold) alertMsg(recError);
+    recTold = recError;
 
     if (st.blocklist) renderBlocklist(st.blocklist, st.blocklist_file, st.blocklist_max);
     if (st.targets) renderTargets(st.targets);

@@ -19,7 +19,7 @@ use crate::output::{new_ring, target_frames, Clip, LaneRx, OutCmd, OutputCore, O
 use crate::resamp::resample_offline;
 use crate::discard::{discard_queue, DiscardRx};
 use crate::rt::{command_queue, CmdTx};
-use crate::status::{InputStatus, LaneStatus, OutputKind, OutputStatus, Status, StreamState, TapStatus};
+use crate::status::{InputStatus, LaneStatus, OutputKind, OutputStatus, Status, StreamState, TapHealth, TapStatus};
 use crate::tap::{TapOptions, TapRead, TapReader};
 use crate::util::{LANE_RATE, MAX_LANES};
 use std::collections::{BTreeMap, HashMap};
@@ -335,6 +335,19 @@ impl Engine {
     }
 
     // -- status ------------------------------------------------------------------------------------------------
+    /// One tap's input, cheap enough to ask every second: unlike [`Engine::status`] it leaves the outputs' fill figures alone.
+    pub fn tap_health(&self, tap: u64) -> Option<TapHealth> {
+        let now = self.backend.now();
+        let mut g = self.lock();
+        g.refresh_ages(now);
+        let t = g.taps.get(&tap)?;
+        let (n, dropped) = (t.lane, t.reader.dropped.load(Relaxed));
+        let spec = g.cfg.lanes.iter().find(|l| l.lane == n);
+        let open = spec.and_then(|s| g.inputs.get(&s.input_id())).is_some_and(|i| g.input_state(i, now) == StreamState::Open);
+        let last_input_age_s = g.lanes.get(n.checked_sub(1)?).and_then(|r| r.seen_at).map(|t| now - t);
+        Some(TapHealth { patched: spec.is_some(), open, last_input_age_s, dropped })
+    }
+
     pub fn status(&self) -> Status {
         let now = self.backend.now();
         let mut g = self.lock();

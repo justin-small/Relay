@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Map, Value};
 
@@ -51,6 +51,33 @@ enum Job {
 struct Run {
     file: File,
     failed: AtomicBool,
+    health: Health,
+}
+
+/// Fixed sentences for the status: the disk's own words go to the log.
+pub const NOT_STARTED_SENTENCE: &str = "The recording could not be started, so this service is not being recorded. Check the recordings folder and the disk.";
+pub const WRITE_FAILED_SENTENCE: &str = "The recording stopped: a line could not be written. Check the disk has room.";
+
+#[derive(Default)]
+struct Told {
+    run: Option<String>,
+    error: Option<&'static str>,
+}
+
+/// What the status says about the recording. Its own lock, so asking never waits for the disk.
+#[derive(Clone, Default)]
+pub struct Health(Arc<Mutex<Told>>);
+
+impl Health {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `{on, run, error}`.
+    pub fn status(&self) -> Value {
+        let t = self.told();
+        json!({"on": t.run.is_some() && t.error.is_none(), "run": t.run, "error": t.error})
+    }
 }
 
 fn write_lines(jobs: &Receiver<Job>) {
@@ -64,6 +91,7 @@ fn write_lines(jobs: &Receiver<Job>) {
                 if let Err(e) = (&run.file).write_all(text.as_bytes()) {
                     tracing::error!("Recording stopped, could not write line: {e}");
                     run.failed.store(true, Ordering::Release);
+                    run.health.told().error = Some(WRITE_FAILED_SENTENCE);
                 }
             }
             Job::Settle(done) => {
@@ -92,6 +120,7 @@ pub struct Recorder {
     count: u64,
     now: fn() -> f64,
     zone: Zone,
+    health: Health,
 }
 
 /// The recordings on disk as they stood when this was taken, so that reading or deleting them holds no lock on the recorder.
@@ -114,7 +143,7 @@ fn round3(x: f64) -> f64 {
 
 impl Recorder {
     pub fn new(now: fn() -> f64, zone: Zone) -> Self {
-        Self { root: None, keep_runs: 20, run_id: None, dir: None, run: None, queue: None, meta: Map::new(), count: 0, now, zone }
+        Self { root: None, keep_runs: 20, run_id: None, dir: None, run: None, queue: None, meta: Map::new(), count: 0, now, zone, health: Health::default() }
     }
 
     pub fn configure(&mut self, root: &Path, keep_runs: i64) {
@@ -133,6 +162,15 @@ impl Recorder {
             self.queue = Some(queue);
         }
         Ok(())
+    }
+
+    pub fn health(&self) -> Health {
+        self.health.clone()
+    }
+
+    /// Recording is off: an earlier failure is no longer news.
+    pub fn forget_failure(&self) {
+        *self.health.told() = Told::default();
     }
 
     pub fn run_id(&self) -> Option<&str> {
@@ -163,10 +201,12 @@ impl Recorder {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!("Could not start recording: {e}");
+                *self.health.told() = Told { run: None, error: Some(NOT_STARTED_SENTENCE) };
                 return None;
             }
         };
-        self.run = Some(Arc::new(Run { file, failed: AtomicBool::new(false) }));
+        *self.health.told() = Told { run: Some(id.clone()), error: None };
+        self.run = Some(Arc::new(Run { file, failed: AtomicBool::new(false), health: self.health.clone() }));
         self.run_id = Some(id.clone());
         self.dir = Some(dir.clone());
         self.count = 0;

@@ -117,6 +117,28 @@ async fn a_backlog_past_the_limit_drops_and_counts_the_oldest_lines() {
     assert_eq!(r.tr.health()["dropped_translations"], 5);
 }
 
+/// #1049: a refusal that was in flight when the provider changed is not the new provider's.
+#[tokio::test]
+async fn a_late_failure_from_the_old_provider_does_not_stop_the_new_one() {
+    let gate = Arc::new(Semaphore::new(0));
+    let mut r = rig(Box::new(|b| if text_of(b) == "old" { Err("HTTP 401: no".to_owned()) } else { answer("es", &text_of(b)) }), Some(Arc::clone(&gate)));
+    r.tr.set_targets(["SPANISH".to_owned()]);
+    r.tr.submit("old");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while r.chat.calls.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the old request is in flight");
+    r.tr.use_route("https://y/chat", "sk-2", "m-2");
+    r.tr.submit("new");
+    gate.add_permits(2);
+    assert_eq!(next(&mut r).await, ("SPANISH".to_owned(), "new".to_owned()));
+    assert!(!r.tr.fatal());
+    assert_eq!(r.tr.state(), "connected");
+}
+
 #[tokio::test]
 async fn a_backlog_is_sent_as_one_line() {
     let gate = Arc::new(Semaphore::new(0));

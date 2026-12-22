@@ -637,6 +637,11 @@ impl AudioBus {
         self.engine.read_tap(tap, max, wait).ok()
     }
 
+    /// The input behind a tap, or `None` once the tap is closed.
+    pub fn tap_health(&self, tap: u64) -> Option<relay_bus::TapHealth> {
+        self.engine.tap_health(tap)
+    }
+
     pub fn close_tap(&self, tap: u64) {
         let _ = self.engine.close_tap(tap);
     }
