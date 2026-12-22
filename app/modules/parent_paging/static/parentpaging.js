@@ -5,7 +5,7 @@
   if (!R || !document.getElementById('page-parentpaging')) return;
   const $ = R.$, api = R.api, post = R.post;
   const BASE = '/api/admin/parent-paging';
-  const STATUS = { waiting: 'Waiting for you', shown: 'On screen', sent: 'In the ProPresenter message' };
+  const STATUS = { waiting: 'Waiting for you', pending: 'Not on screen yet', shown: 'On screen', sent: 'In the ProPresenter message' };
   const can = relayUI.can;
   function showError(text) { $('ppgErr').textContent = text || ''; $('ppgErr').hidden = !text; }
   function ago(s) { return s < 60 ? s + ' s ago' : Math.floor(s / 60) + ' min ago'; }
@@ -40,7 +40,7 @@
     const room = document.createElement('div');
     room.textContent = p.room;
     const meta = document.createElement('div');
-    meta.className = 'note' + (p.status === 'waiting' ? ' err' : '');
+    meta.className = 'note' + (p.status === 'waiting' || p.status === 'pending' ? ' err' : '');
     meta.textContent = STATUS[p.status] + ' · ' + ago(p.age_s);
     meta.dataset.age = p.id;
     info.append(room, meta);

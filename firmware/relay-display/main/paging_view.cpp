@@ -42,6 +42,7 @@ struct PPane {
     uint32_t revision = 0;
     paging_state *shown = nullptr;   // what the list was built from; kept for the pane's taps
     char asked[kPagingIdBytes] = {};
+    char asked_name[kPagingNameBytes] = {};
     char message[kPagingNoteBytes] = {};
     uint32_t message_at = 0;
 };
@@ -87,7 +88,7 @@ void on_yes(lv_event_t *e)
 {
     int index = 0;
     PPane &p = tagged(e, &index);
-    paging_client_page(p.asked);
+    paging_client_page(p.asked, p.asked_name);
     close_confirm(p);
 }
 
@@ -106,6 +107,7 @@ void on_kid(lv_event_t *e)
     }
     const paging_kid &k = p.shown->kids[index];
     memcpy(p.asked, k.id, sizeof p.asked);
+    memcpy(p.asked_name, k.name, sizeof p.asked_name);
     const int pane = static_cast<int>(&p - s_p);
 
     p.confirm = ppv::plain_box(p.box);
@@ -136,7 +138,7 @@ void on_arrived(lv_event_t *e)
     int index = 0;
     PPane &p = tagged(e, &index);
     if (index < p.shown->page_count) {
-        paging_client_arrived(p.shown->pages[index].id);
+        paging_client_arrived(p.shown->pages[index].id, p.shown->pages[index].code);
     }
 }
 

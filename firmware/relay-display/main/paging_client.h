@@ -21,9 +21,10 @@ bool paging_client_get(paging_state *out, uint32_t *revision);
 // What happened to the last tap, in words; empty when there is nothing to say.
 void paging_client_message(char *out, size_t cap);
 
-// Page the parent of the child with this id, and mark a page's parent as arrived.
-void paging_client_page(const char *kid);
-void paging_client_arrived(const char *page);
+// Page the parent of the child with this id, and mark a page's parent as arrived. Each waits its turn; `name` and
+// `code` say which one a result is about.
+void paging_client_page(const char *kid, const char *name);
+void paging_client_arrived(const char *page, const char *code);
 
 // Forget the key and the certificate, and ask to be paired again.
 void paging_client_pair_again();

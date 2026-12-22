@@ -35,7 +35,7 @@ struct paging_kid {
     bool paged = false;
 };
 
-enum class paging_status : uint8_t { waiting, shown, sent };
+enum class paging_status : uint8_t { waiting, shown, sent, pending };
 
 struct paging_page {
     char id[kPagingIdBytes] = {};
@@ -172,9 +172,10 @@ inline bool paging_apply(paging_state *s, const char *json, size_t len)
             paging_text(item, e, "code", g.code, sizeof g.code);
             char status[12] = {};
             paging_text(item, e, "status", status, sizeof status);
-            g.status = strcmp(status, "shown") == 0  ? paging_status::shown
-                       : strcmp(status, "sent") == 0 ? paging_status::sent
-                                                     : paging_status::waiting;
+            g.status = strcmp(status, "shown") == 0     ? paging_status::shown
+                       : strcmp(status, "sent") == 0    ? paging_status::sent
+                       : strcmp(status, "pending") == 0 ? paging_status::pending
+                                                        : paging_status::waiting;
             ++s->page_count;
         }
     }
@@ -187,6 +188,7 @@ inline const char *paging_status_words(paging_status s)
     case paging_status::waiting: return "Waiting for the booth";
     case paging_status::shown: return "On screen";
     case paging_status::sent: return "Sent to ProPresenter";
+    case paging_status::pending: return "Not on screen yet";
     }
     return "";
 }
@@ -209,6 +211,53 @@ inline const char *paging_idle_text(paging_phase p)
     }
     return nullptr;
 }
+
+constexpr int kPagingActionsMax = 8;
+
+// A tap waiting to be sent: "page" a child or mark a page "arrived". `label` is the name or code its result is told by.
+struct paging_action {
+    char what[8] = {};
+    char target[kPagingIdBytes] = {};
+    char label[kPagingNameBytes] = {};
+};
+
+// Taps made while a request is on its way, sent in the order they were made.
+struct paging_queue {
+    paging_action items[kPagingActionsMax];
+    int head = 0;
+    int count = 0;
+
+    // False when it is full. The same tap already waiting is not added twice.
+    bool push(const char *what, const char *target, const char *label)
+    {
+        for (int i = 0; i < count; ++i) {
+            const paging_action &a = items[(head + i) % kPagingActionsMax];
+            if (strcmp(a.what, what) == 0 && strcmp(a.target, target) == 0) {
+                return true;
+            }
+        }
+        if (count >= kPagingActionsMax) {
+            return false;
+        }
+        paging_action &a = items[(head + count) % kPagingActionsMax];
+        snprintf(a.what, sizeof a.what, "%s", what);
+        snprintf(a.target, sizeof a.target, "%s", target);
+        snprintf(a.label, sizeof a.label, "%s", label);
+        ++count;
+        return true;
+    }
+
+    bool pop(paging_action *out)
+    {
+        if (count == 0) {
+            return false;
+        }
+        *out = items[head];
+        head = (head + 1) % kPagingActionsMax;
+        --count;
+        return true;
+    }
+};
 
 // The request for `what` ("state", "page" or "arrived"). `field` and `id` add one more member ("kid" or "page"), or are
 // null. 0 for anything that is not what it should be, or a buffer too small.

@@ -60,8 +60,8 @@
 (function () {
   var base = location.pathname.replace(/\/+$/, '');
   var STATE = { waiting: ['Waiting for the booth', 'wait'], shown: ['On screen', 'on'],
-                sent: ['Sent to ProPresenter', 'on'] };
-  var data = null, confirmId = '';
+                sent: ['Sent to ProPresenter', 'on'], pending: ['Not on screen yet', 'wait'] };
+  var data = null, confirmId = '', drawn = '', askTimer = 0, soonTimer = 0;
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -127,7 +127,11 @@
         row.append(no, yes);
       } else {
         var b = el('button', '', 'Page parent');
-        b.onclick = function () { confirmId = k.id; note(''); render(); };
+        b.onclick = function () {
+          confirmId = k.id; note(''); render();
+          clearTimeout(askTimer);
+          askTimer = setTimeout(function () { confirmId = ''; render(); }, 60000);
+        };
         row.appendChild(b);
       }
       kids.appendChild(row);
@@ -138,14 +142,19 @@
     return call('/state').then(function (d) {
       data = d;
       document.getElementById('room').textContent = d.room;
-      if (d.note) note(d.note);
-      render();
+      note(d.note);
+      // Redrawn only when it differs (ages aside), so a poll never swaps a button from under a finger.
+      var now = JSON.stringify(d, function (k, v) { return k === 'age_s' ? undefined : v; });
+      if (now !== drawn) { drawn = now; render(); }
+      // ProPresenter is being told: look again shortly.
+      clearTimeout(soonTimer);
+      if (d.pages.some(function (p) { return p.status === 'pending'; })) soonTimer = setTimeout(refresh, 2000);
     }, function (e) { note(e.message); });
   }
 
   document.getElementById('find').addEventListener('input', render);
   refresh();
-  setInterval(function () { if (!document.hidden && !confirmId) refresh(); }, 10000);
+  setInterval(function () { if (!document.hidden) refresh(); }, 10000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
 })();
 </script>

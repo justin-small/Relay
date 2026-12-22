@@ -3838,6 +3838,22 @@ void check_paging()
     char code[kPagingPairCodeBytes];
     paging_pair_code(digest, code);
     CHECK(strcmp(code, "A146 AAA4 616B B2F6") == 0);
+
+    const char *late = R"({"state":"ok","pages":[{"id":"1","code":"X","status":"pending"}]})";
+    CHECK(paging_apply(&s, late, strlen(late)) && s.pages[0].status == paging_status::pending);
+
+    // Taps made while one is being sent wait their turn, in order.
+    static paging_queue q;
+    paging_action a;
+    CHECK(q.push("page", "101", "Emma S.") && q.push("page", "102", "Liam") && q.push("page", "101", "Emma S."));
+    CHECK(q.count == 2 && q.pop(&a) && strcmp(a.target, "101") == 0 && strcmp(a.label, "Emma S.") == 0);
+    CHECK(q.pop(&a) && strcmp(a.target, "102") == 0 && !q.pop(&a));
+    for (int i = 0; i < kPagingActionsMax; ++i) {
+        char id[8];
+        snprintf(id, sizeof id, "%d", i);
+        CHECK(q.push("arrived", id, "X7K"));
+    }
+    CHECK(!q.push("page", "999", "Late") && q.pop(&a) && strcmp(a.target, "0") == 0);
 }
 
 // A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.

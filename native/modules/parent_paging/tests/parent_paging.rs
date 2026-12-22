@@ -13,8 +13,10 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use relay_core::caps::{CheckinsReads, Failure, MessageCalls, PageService, PagesCap, PlanCheckins, ProMessages, PAGES, PLAN_CHECKINS, PRO_MESSAGES};
+use relay_core::access::Caller;
+use relay_core::commands::{self, Dispatch, Sent};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Health, HealthState, Host, Module, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Health, HealthState, Host, Module, Net, SettingsStore, Shutdown};
 use relay_module_parent_paging::checkins::{self, clean_code, short_name, Unavailable};
 use relay_module_parent_paging::pager::{self, Fault, Pager};
 use relay_module_parent_paging::settings::{self, clean_stored};
@@ -191,9 +193,30 @@ struct Rig {
     board: Arc<Board>,
 }
 
+/// A network that knows this computer's LAN address.
+struct Lan(Net);
+
+impl relay_core::net::Router for Lan {
+    // allow-socket: the types of the router's own signature, passed straight through
+    fn connect_tcp<'a>(&'a self, class: &'a str, host: &'a str, port: u16, timeout: std::time::Duration) -> BoxFuture<'a, Result<tokio::net::TcpStream, relay_core::net::RouteError>> {
+        Box::pin(self.0.connect_tcp(class, host, port, timeout))
+    }
+    // allow-socket: as above
+    fn udp(&self, class: &str, options: &relay_core::net::UdpOptions) -> Result<tokio::net::UdpSocket, relay_core::net::RouteError> {
+        self.0.udp(class, options)
+    }
+    fn lan_address(&self) -> Option<std::net::IpAddr> {
+        Some([192, 168, 1, 20].into()) // allow-socket: an address only
+    }
+}
+
 fn rig() -> Rig {
+    rig_on(Net::unrouted())
+}
+
+fn rig_on(net: Net) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store);
+    let host = Host::new(Shutdown::new()).with_store(store).with_net(net);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let pc = Arc::new(FakePc::default());
@@ -210,7 +233,10 @@ fn rig() -> Rig {
 
 impl Rig {
     async fn send(&self, method: Method, uri: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (StatusCode, Value, String) {
-        let mut req = Request::builder().method(method).uri(uri).header("content-type", "application/json").header("host", "relay.local:8443");
+        let mut req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+        if headers.iter().all(|(k, _)| *k != "host") {
+            req = req.header("host", "relay.local:8443");
+        }
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -460,9 +486,10 @@ async fn auto_shows_at_once_and_fill_only_writes_the_token() {
     r.phone_state(&path).await;
     r.put(&format!("{A}/settings"), json!({"mode": "auto"})).await;
     let (_, v) = r.post(&format!("{path}/page"), json!({"kid": "2"})).await;
-    assert_eq!(v["page"]["status"], json!("shown"), "paged: on screen");
+    assert_eq!(v["page"]["status"], json!("pending"), "paged: not on screen until ProPresenter takes it");
     r.pager.sync().await;
     assert!(r.pp.log().last().unwrap().starts_with("post "), "triggered straight away");
+    assert_eq!(r.phone_state(&path).await["pages"][0]["status"], json!("shown"));
 
     r.put(&format!("{A}/settings"), json!({"mode": "fill"})).await;
     r.pager.sync().await;
@@ -534,6 +561,160 @@ async fn settings_save_only_what_is_asked_and_are_audited() {
     assert_eq!(st["needs"], json!([]), "both are on");
     r.host.withdraw_all("propresenter");
     assert_eq!(r.get(A).await.1["needs"], json!(["ProPresenter"]));
+}
+
+// ------------------------------------------------------------------------------------------------- what is and is not on screen
+/// Two rooms with the same children, the list loaded: a brother and a sister in two rooms of one family have one code.
+async fn two_rooms(r: &Rig) -> (String, String) {
+    let (_, one) = r.add_room().await;
+    r.phone_state(&one).await;
+    let (_, v) = r.post(&format!("{A}/rooms"), json!({"location_id": "301", "name": "Babies"})).await;
+    let (_, link) = r.get(&format!("{A}/rooms/{}/link", v["room"]["id"].as_str().unwrap())).await;
+    let two = link["path"].as_str().unwrap().to_owned();
+    r.phone_state(&two).await;
+    (one, two)
+}
+
+#[tokio::test]
+async fn a_page_propresenter_refused_is_not_said_to_be_shown() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.put(&format!("{A}/settings"), json!({"mode": "auto"})).await;
+    *r.pp.fail.lock().unwrap() = Some(Failure { kind: "network", status: 0 });
+    r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    r.pager.sync().await;
+    let st = r.phone_state(&path).await;
+    assert_eq!((&st["pages"][0]["status"], &st["note"]), (&json!("pending"), &json!("Could not reach ProPresenter.")));
+    *r.pp.fail.lock().unwrap() = None;
+    r.pager.sync().await;
+    let st = r.phone_state(&path).await;
+    assert_eq!((&st["pages"][0]["status"], &st["note"]), (&json!("shown"), &json!("")));
+}
+
+#[tokio::test]
+async fn a_failed_write_that_may_have_arrived_is_cleared() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.put(&format!("{A}/settings"), json!({"mode": "auto"})).await;
+    *r.pp.fail.lock().unwrap() = Some(Failure { kind: "timeout", status: 0 });
+    r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    r.pager.sync().await;
+    r.post(&format!("{A}/pages/clear"), json!({})).await;
+    *r.pp.fail.lock().unwrap() = None;
+    r.pager.sync().await;
+    assert_eq!((r.pp.log(), r.pager.error()), (vec![format!("get {MID}/clear")], ""));
+}
+
+#[tokio::test]
+async fn a_refused_write_leaves_no_warning_once_the_page_has_ended() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.put(&format!("{A}/settings"), json!({"mode": "auto"})).await;
+    *r.pp.fail.lock().unwrap() = Some(Failure { kind: "view_only", status: 0 });
+    r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    r.pager.sync().await;
+    r.post(&format!("{A}/pages/clear"), json!({})).await;
+    r.pager.sync().await;
+    assert_eq!(r.pager.error(), "");
+}
+
+#[tokio::test]
+async fn a_changed_message_or_switching_off_clears_the_old_one() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.module.start(r.host.clone(), json!({})).await.unwrap();
+    r.put(&format!("{A}/settings"), json!({"mode": "auto"})).await;
+    r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    r.pager.sync().await;
+    r.put(&format!("{A}/settings"), json!({"message": "Pickup"})).await;
+    r.pager.sync().await;
+    let log = r.pp.log();
+    let at = |what: String| log.iter().position(|l| l.starts_with(&what));
+    let (cleared, written) = (at(format!("get {MID}/clear")), at("post /v1/message/Pickup/trigger".into()));
+    assert!(cleared.is_some() && cleared < written, "the old message is cleared before the new one is written: {log:?}");
+    r.module.stop().await;
+    assert_eq!(r.pp.log().last().unwrap(), "get /v1/message/Pickup/clear", "off: nothing is left on screen");
+}
+
+#[tokio::test]
+async fn a_page_times_out_from_when_it_went_up() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.put(&format!("{A}/settings"), json!({"timeout_min": 5})).await;
+    let (_, v) = r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    r.pager.sync().await;
+    assert_eq!(r.pager.expire_at(f64::MAX), 0, "a page waiting for the operator is kept");
+    r.post(&format!("{A}/pages/{}/show", v["page"]["id"].as_str().unwrap()), json!({})).await;
+    let before = pager::now();
+    r.pager.sync().await;
+    assert_eq!(r.pager.expire_at(before + 299.0), 0);
+    assert_eq!(r.pager.expire_at(pager::now() + 301.0), 1, "that long after Show");
+}
+
+#[tokio::test]
+async fn two_rooms_with_one_code_both_see_it_and_both_end_it() {
+    let r = rig();
+    let (one, two) = two_rooms(&r).await;
+    let (_, v) = r.post(&format!("{one}/page"), json!({"kid": "1"})).await;
+    let id = v["page"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(r.post(&format!("{two}/page"), json!({"kid": "1"})).await.1["page"]["id"], json!(id));
+    for path in [&one, &two] {
+        let st = r.phone_state(path).await;
+        assert_eq!((&st["pages"][0]["id"], &st["kids"][0]["page"]), (&json!(id), &json!(id)), "both rooms see it");
+    }
+    assert_eq!(r.get(A).await.1["pages"][0]["room"], json!("Room 3, Babies"));
+    assert_eq!(r.post(&format!("{one}/arrived/{id}"), json!({})).await.0, StatusCode::OK);
+    assert_eq!(r.phone_state(&one).await["pages"], json!([]));
+    assert_eq!(r.pager.count(), 1, "the other room still waits");
+    assert_eq!(r.post(&format!("{two}/arrived/{id}"), json!({})).await.0, StatusCode::OK);
+    assert_eq!(r.pager.count(), 0);
+}
+
+#[tokio::test]
+async fn a_link_asked_for_on_this_computer_holds_its_lan_address() {
+    let r = rig_on(Net::new(Arc::new(Lan(Net::unrouted()))));
+    let (room, path) = r.add_room().await;
+    let link = format!("{A}/rooms/{}/link", room["id"].as_str().unwrap());
+    let want = json!(format!("https://192.168.1.20:8443{path}"));
+    for host in ["localhost:8443", "127.0.0.1:8443", "[::1]:8443"] {
+        let (_, v, _) = r.send(Method::GET, &link, None, &[("host", host)]).await;
+        assert_eq!(v["url"], want, "{host}");
+    }
+    let (_, v, _) = r.send(Method::GET, &link, None, &[("cf-ray", "1")]).await;
+    assert_eq!(v["url"], want, "the tunnel never serves the page");
+}
+
+/// Sends what a command asks for to the module's own routes.
+fn to_module(module: Arc<ParentPaging>) -> Dispatch {
+    Dispatch(Box::new(move |sent: Sent, _who| {
+        let routes = module.routes();
+        Box::pin(async move {
+            let req = Request::builder().method(sent.method).uri(sent.path).body(Body::empty()).unwrap();
+            (routes.oneshot(req).await.unwrap().status().as_u16(), Value::Null)
+        })
+    }))
+}
+
+#[tokio::test]
+async fn the_commands_name_a_page_by_its_id() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.module.start(r.host.clone(), json!({})).await.unwrap();
+    r.host.provide("core", commands::DISPATCH, Arc::new(to_module(Arc::clone(&r.module))));
+    let (_, v) = r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    let args = serde_json::Map::from_iter([("page".to_owned(), v["page"]["id"].clone())]);
+    let who = Caller { permissions: ["parent_paging.control".to_owned()].into(), ..Caller::default() };
+    commands::run(&r.host, "parent_paging.show", &args, &who).await.unwrap();
+    assert!(r.pager.pages()[0].shown);
+    commands::run(&r.host, "parent_paging.clear", &args, &who).await.unwrap();
+    assert_eq!(r.pager.count(), 0);
+    r.module.stop().await;
 }
 
 // --------------------------------------------------------------------------------------------------------------------- on and off
