@@ -22,6 +22,25 @@ pub struct Config {
     pub propresenter: ProPresenterConfig,
     #[serde(default)]
     pub reaper: ReaperConfig,
+    #[serde(default)]
+    pub ableton: AbletonConfig,
+}
+
+/// What the `ableton` capability may open and where Live's control script listens. Set on this computer only; the
+/// capability is offered once `enabled` (any `relay-helper ableton` command turns it on).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AbletonConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The folder Sets are opened from; empty means Relay can start and control Live but not open a Set.
+    #[serde(default)]
+    pub sets: String,
+    /// Empty for Live where it is normally installed.
+    #[serde(default)]
+    pub program: String,
+    /// The loopback port of Live's control script; 0 means the default.
+    #[serde(default)]
+    pub port: u16,
 }
 
 /// Where the `reaper` capability may write, what a new project starts from and what opens it. Set on this computer only.

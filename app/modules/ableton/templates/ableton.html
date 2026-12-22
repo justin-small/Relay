@@ -1,0 +1,46 @@
+{# The Ableton Live page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Ableton Live <span class="sumstate" id="ablSum"></span></h2>
+    <p class="sub">Relay asks Live, through a Relay Helper on the computer that runs it, what it is doing, and can play,
+      stop, jump to a song marker or fire a scene. Live needs the Relay script chosen once under Settings, Tempo &amp; MIDI.</p>
+
+    <section data-task="Now">
+      <h3>Now</h3>
+      <div id="ablState"></div>
+      <div class="note err" id="ablErr" hidden></div>
+      <div class="ctl" id="ablTransport"></div>
+      <div class="row">
+        <div class="field"><label for="ablTempo">Tempo (BPM)</label><input id="ablTempo" type="number" min="20" max="999" step="0.1"></div>
+        <div class="field"><label for="ablSets">Set</label><select id="ablSets"><option value="">Choose a Set</option></select></div>
+      </div>
+      <div class="ctl" id="ablApp"></div>
+    </section>
+
+    <section data-task="Markers">
+      <h3>Song markers</h3>
+      <p class="note">The marker the playhead has passed is the part of the song Live is in.</p>
+      <div id="ablCues"></div>
+      <div class="row">
+        <div class="field"><label for="ablCueName">Marker name</label><input id="ablCueName" maxlength="60"></div>
+        <div class="field"><label for="ablCueBar">At bar</label><input id="ablCueBar" type="number" min="1" max="9999" value="1"></div>
+      </div>
+      <div class="ctl"><button type="button" id="ablCueAdd">Add marker</button></div>
+    </section>
+
+    <section data-task="Scenes">
+      <h3>Scenes</h3>
+      <div class="ctl" id="ablScenes"></div>
+    </section>
+
+    <section data-task="Mixer">
+      <h3>Mixer</h3>
+      <div id="ablMixer"></div>
+    </section>
+
+    <section data-task="Settings">
+      <h3>How Relay watches</h3>
+      <div class="row">
+        <div class="field"><label for="ablEvery">Ask Live every (seconds)</label><input id="ablEvery" type="number" min="1" max="30"></div>
+        <div class="field"><label for="ablAnnounce">Log each new section</label><input id="ablAnnounce" type="checkbox"></div>
+      </div>
+      <div class="ctl"><button type="button" class="primary" id="ablSave">Save</button></div>
+    </section>

@@ -147,6 +147,7 @@ with Live() as relay:
             "ndi.view": "viewer", "ndi.manage": "admin",
             "obs.view": "viewer", "obs.control": "operator", "obs.manage": "admin",
             "reaper.view": "viewer", "reaper.control": "operator", "reaper.manage": "admin",
+            "ableton.view": "viewer", "ableton.control": "operator", "ableton.manage": "admin",
             "audio_mixers.view": "viewer", "audio_mixers.control": "operator", "audio_mixers.manage": "admin",
     "stage_timer.view": "viewer", "stage_timer.control": "operator", "stage_timer.manage": "admin",
             "youtube.view": "viewer", "youtube.publish": "operator", "youtube.manage": "admin",
