@@ -41,7 +41,18 @@ class RequestOptions : Record {
   @Field var fingerprint: String = ""
 }
 
-/** Trusts exactly the certificate whose SHA-256 is [pin]; with no pin it only notes what it sees. */
+private fun hex(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+/**
+ * [pin] is one SHA-256 or several separated by commas: of the certificate, or of its public key, which Relay keeps when it
+ * replaces the certificate.
+ */
+internal fun pinMatches(pin: String, leaf: X509Certificate): Boolean {
+  val pins = pin.lowercase().split(",")
+  return hex(leaf.encoded) in pins || hex(leaf.publicKey.encoded) in pins
+}
+
+/** Trusts the certificate [pin] matches; with no pin it only notes what it sees. */
 @SuppressLint("CustomX509TrustManager")
 internal class PinTrust(private val pin: String?) : X509TrustManager {
   var seen = ""
@@ -52,8 +63,8 @@ internal class PinTrust(private val pin: String?) : X509TrustManager {
 
   override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
     val leaf = chain?.firstOrNull() ?: throw CertificateException("No certificate")
-    seen = MessageDigest.getInstance("SHA-256").digest(leaf.encoded).joinToString("") { "%02x".format(it) }
-    if (pin != null && !pin.equals(seen, ignoreCase = true)) {
+    seen = hex(leaf.encoded)
+    if (pin != null && !pinMatches(pin, leaf)) {
       mismatch = true
       throw CertificateException("Certificate changed")
     }

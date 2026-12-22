@@ -3,7 +3,8 @@
  * `.local` name, tried when the address has changed.
  */
 /** `remote` is Relay's address from outside the building, when the operator allows this account to use it. */
-export type Server = { origin: string; fingerprint: string; alt?: string; remote?: string };
+/** `key` is the SHA-256 of Relay's public key, learnt once signed in: it survives a replaced certificate. */
+export type Server = { origin: string; fingerprint: string; key?: string; alt?: string; remote?: string };
 
 const ORIGIN = /^https:\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:\d{1,5})?$/i;
 

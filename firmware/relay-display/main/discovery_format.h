@@ -20,11 +20,14 @@ constexpr const char *kRelayProto = "_tcp";
 constexpr size_t kRelayNameCap = 33;
 // Answers kept from one browse.
 constexpr int kRelayFoundMax = 8;
+// The install id Relay announces in TXT `id`, which a rename does not change: 16 hex digits and the terminator.
+constexpr size_t kRelayIdCap = 17;
 
 struct relay_found {
     uint8_t ip[4];
     uint16_t port;
     char name[kRelayNameCap];
+    char id[kRelayIdCap];
 };
 
 // Make `out` the install name `in` stands for: printable ASCII only (anything else becomes one `?`, so two names
@@ -83,11 +86,17 @@ inline bool relay_url_make(const relay_found &f, char *out, size_t cap)
 }
 
 // Which answer to connect to, or -1 for none.
-//   * With a remembered name (`saved` not empty): the first answer of that name. A Relay of any other name is
+//   * With a remembered id: the answer of that id, whatever it is called now.
+//   * Else with a remembered name (`saved` not empty): the first answer of that name. A Relay of any other name is
 //     not taken, so a panel that chose one Relay does not move to another when the first is off.
-//   * With none remembered: the first usable answer, and the caller remembers its name.
-inline int relay_pick(const relay_found *list, int count, const char *saved)
+//   * With neither remembered: the first usable answer, and the caller remembers it.
+inline int relay_pick(const relay_found *list, int count, const char *saved, const char *saved_id = nullptr)
 {
+    for (int i = 0; saved_id != nullptr && saved_id[0] != '\0' && i < count; ++i) {
+        if (relay_found_usable(list[i]) && strcmp(list[i].id, saved_id) == 0) {
+            return i;
+        }
+    }
     const bool want = saved != nullptr && saved[0] != '\0';
     for (int i = 0; i < count; ++i) {
         if (!relay_found_usable(list[i])) {

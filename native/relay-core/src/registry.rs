@@ -13,7 +13,8 @@ use axum::Router;
 
 use crate::config::Config;
 use crate::error::{AppError, ErrorCode};
-use crate::module::{Health, Host, HealthState, Listener, Module, TAB_PAGES};
+use crate::screens::{ListenerPorts, LISTENER_PORTS};
+use crate::module::{Health,Host, HealthState, Listener, Module, TAB_PAGES};
 use serde_json::{json, Value};
 
 /// A listener of a module that is on.
@@ -242,7 +243,14 @@ impl Registry {
             return Health::new(HealthState::Idle, "Off");
         }
         let health = module.health();
-        let problem = module.traffic().iter().map(|t| self.host.net().problem(t.id)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        let mut problem = module.traffic().iter().map(|t| self.host.net().problem(t.id)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        // A module with a port of its own that is not open (switched on after Relay started, say) looks ready and is not.
+        let closed = self.host.using::<ListenerPorts>(LISTENER_PORTS).is_some_and(|ports| {
+            module.listeners().iter().any(|l| (ports.0)(&format!("{}.{}", module.manifest().id, l.name)).is_none())
+        });
+        if closed && !health.detail.contains("estart") {
+            problem = [problem.as_str(), "Its own port is not open: restart Relay."].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        }
         if problem.is_empty() {
             return health;
         }

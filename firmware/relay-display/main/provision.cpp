@@ -119,6 +119,7 @@ struct state_t {
     setup_form_t form = {};            // the last submitted form, to show again
     bool has_form = false;
     int64_t last_activity_us = 0;
+    char other_relay[33] = {};        // only other Relays answer: the name of this panel's
     bool link_down = false;           // normal mode: the station lost its network
     setup_failure last_drop = setup_failure::none;
 };
@@ -250,6 +251,8 @@ void draw_panel()
     memcpy(passphrase, s_.passphrase, sizeof passphrase);
     memcpy(ap_ssid, s_.ap_ssid, sizeof ap_ssid);
     memcpy(stored_ssid, s_.stored.wifi_ssid, sizeof stored_ssid);
+    char other_relay[sizeof s_.other_relay];
+    memcpy(other_relay, s_.other_relay, sizeof other_relay);
     unlock();
 
     panel_lines_t p;
@@ -289,6 +292,12 @@ void draw_panel()
         // The BOOT hint is the longest line the panel prints (51 characters), and the buffer has room for it.
         // A longer line is cut at the buffer.
         p.add("Hold BOOT 5 s and let go, or type recover on serial", 3);
+    } else if (other_relay[0] != '\0') {
+        p.add("Another Relay found,", 4);
+        p.add("not this panel's", 4);
+        p.add("Looking for", 3);
+        p.add(other_relay, 4);
+        p.add("Hold BOOT 5 s and let go to set its address", 3);
     }
 
     if (p.count > 0) {
@@ -1134,6 +1143,19 @@ bool provision_setup_open()
     const bool open = s_.open;
     unlock();
     return open;
+}
+
+void provision_other_relay(const char *wanted)
+{
+    lock();
+    const bool changed = strncmp(s_.other_relay, wanted, sizeof s_.other_relay - 1) != 0;
+    if (changed) {
+        snprintf(s_.other_relay, sizeof s_.other_relay, "%s", wanted);
+    }
+    unlock();
+    if (changed) {
+        draw_panel();
+    }
 }
 
 void provision_stored_settings(relay_settings_t *out)

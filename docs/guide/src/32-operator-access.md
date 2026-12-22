@@ -43,8 +43,10 @@ address and are on the right network.
 ::: note
 Relay makes a new certificate, with a new fingerprint, when the computer's
 IP address changes (for example at a new venue) or when the certificate is
-close to expiring. Always compare with what **Show certificate fingerprint**
-shows today, not an old note.
+close to expiring. Near expiry it waits until no service is running. Always
+compare with what **Show certificate fingerprint** shows today, not an old
+note. Caption panels and crew phones that have signed in or paired since this
+version of Relay go on working through a new certificate.
 :::
 
 ### Chrome

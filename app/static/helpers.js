@@ -87,9 +87,10 @@
       g('helperCodeBox').hidden = false;
       const cmd = g('helperCmd');
       // Relay's own HTTPS: dial wss:// and pin its certificate, which no public authority vouches for.
-      cmd.textContent = location.protocol === 'https:'
-        ? 'relay-helper pair wss://' + location.host + ' ' + made.code + (fingerprint ? ' --pin ' + fingerprint : '')
-        : 'relay-helper pair ws://' + location.host + ' ' + made.code;
+      // A page open on this computer (the desktop window, or 127.0.0.1) has an address no other computer can dial.
+      const own = /^(127\.|localhost$|\[?::1\]?$)/.test(location.hostname);
+      const host = own || location.protocol !== 'https:' ? made.address : location.host;
+      cmd.textContent = 'relay-helper pair wss://' + (host || location.host) + ' ' + made.code + (fingerprint ? ' --pin ' + fingerprint : '');
       cmd.hidden = false;
     } catch (e) {
       A.alertMsg(e.message);

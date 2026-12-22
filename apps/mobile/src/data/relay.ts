@@ -52,11 +52,12 @@ export function forgetSession(): Promise<void> {
 
 /** An answer Relay refused, with the sentence it gave. */
 export class RelayError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+  // Not a constructor shorthand: tests/js runs this file with Node, which only strips types.
+  readonly status: number;
+
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -77,33 +78,43 @@ const SYSTEM_TRUST = "system";
 const PROBE_MS = 60_000;
 let probed = 0;
 
+/** What the church network's certificate is checked against. */
+function pinOf(server: Server): string {
+  return server.key ? `${server.fingerprint},${server.key}` : server.fingerprint;
+}
+
 /** Where Relay is right now: at the church, pinned to its certificate, or at its outside address. */
 export function at(session: Session): { origin: string; fingerprint: string } {
   return session.away && session.remote
     ? { origin: session.remote, fingerprint: SYSTEM_TRUST }
-    : { origin: session.origin, fingerprint: session.fingerprint };
+    : { origin: session.origin, fingerprint: pinOf(session) };
 }
 
 /** Which certificate check a full address on this session's Relay needs. */
 export function trustFor(session: Session, url: string): string {
   const outside = session.remote?.replace(/\/remote-app$/, "");
-  return outside && url.startsWith(`${outside}/`) ? SYSTEM_TRUST : session.fingerprint;
+  return outside && url.startsWith(`${outside}/`) ? SYSTEM_TRUST : pinOf(session);
 }
 
-async function reaches(session: Session, origin: string, fingerprint: string): Promise<boolean> {
+/** `"mismatch"`: something answered there with a certificate that is not this Relay's. */
+async function answersAt(session: Session, origin: string, fingerprint: string): Promise<boolean | "mismatch"> {
   try {
     const answered = await request({ url: `${origin}/api/admin/me`, fingerprint, headers: { Cookie: session.cookie } });
     return answered.status === 200;
-  } catch {
-    return false;
+  } catch (error) {
+    return certificateChanged(error) ? "mismatch" : false;
   }
+}
+
+async function reaches(session: Session, origin: string, fingerprint: string): Promise<boolean> {
+  return (await answersAt(session, origin, fingerprint)) === true;
 }
 
 /** While away, looks now and then whether the phone is back on the church's network. */
 function lookHome(session: Session) {
   if (!session.away || Date.now() - probed < PROBE_MS) return;
   probed = Date.now();
-  void reaches(session, session.origin, session.fingerprint).then((home) => {
+  void reaches(session, session.origin, pinOf(session)).then((home) => {
     if (home) session.away = false;
   });
 }
@@ -112,13 +123,16 @@ function lookHome(session: Session) {
 export async function learnOutside(session: Session): Promise<void> {
   if (session.demo) return;
   try {
-    const { url } = await call<{ url: string }>(session, "/api/admin/me/outside");
+    const { url, key } = await call<{ url: string; key?: string }>(session, "/api/admin/me/outside");
+    // Heard over the pinned connection, or the outside one the system vouches for.
+    const learnt = !!key && /^[0-9a-f]{64}$/.test(key) && key !== session.key;
+    if (learnt) session.key = key;
     // Only an HTTPS address is ever trusted with the session.
     const next = url.startsWith("https://") ? url : undefined;
     // An empty answer from outside cannot take away the way the answer came.
-    if (next === session.remote || (!next && session.away)) return;
-    session.remote = next;
-    await keepSession(session);
+    const moved = next !== session.remote && !(!next && session.away);
+    if (moved) session.remote = next;
+    if (moved || learnt) await keepSession(session);
   } catch {
     // An older Relay, or none in reach: what was known stays.
   }
@@ -154,9 +168,13 @@ export async function call<T>(
   try {
     return answer<T>(await heard());
   } catch (error) {
-    // Only a read is tried again: a change may have reached Relay before the line dropped.
-    if ((error as { code?: string })?.code !== "ERR_NETWORK") throw error;
-    if (!(await elsewhere(session)) || method !== "GET") throw error;
+    // A certificate that does not match is something else at Relay's address, so Relay is looked for too. Nothing was
+    // sent over it, so even a change is safe to send again.
+    const wrong = certificateChanged(error);
+    if (!wrong && (error as { code?: string })?.code !== "ERR_NETWORK") throw error;
+    if (!(await elsewhere(session))) throw error;
+    // Only a read is tried again otherwise: a change may have reached Relay before the line dropped.
+    if (!wrong && method !== "GET") throw error;
     return answer<T>(await heard());
   }
 }
@@ -173,16 +191,18 @@ async function request(options: PinnedRequest): Promise<PinnedResponse> {
 
 /**
  * Relay did not answer: finds where it does. Its `.local` name with the same certificate comes first and becomes the
- * address, the old one the fallback; then the outside address. A failure away from the church tries home again.
+ * address, the old one the fallback; then the outside address. A failure away from the church tries home again. When
+ * nothing answers but the `.local` name shows another certificate, that is thrown, so the person is told to scan again.
  */
 async function elsewhere(session: Session): Promise<boolean> {
   if (session.away) {
-    if (!(await reaches(session, session.origin, session.fingerprint))) return false;
+    if (!(await reaches(session, session.origin, pinOf(session)))) return false;
     session.away = false;
     return true;
   }
   const other = session.alt;
-  if (other && (await reaches(session, other, session.fingerprint))) {
+  const there = other ? await answersAt(session, other, pinOf(session)) : false;
+  if (other && there === true) {
     if (session.alt !== other) return true; // another call got there first
     // Changed in place: the store knows this session by identity.
     session.alt = session.origin;
@@ -190,10 +210,13 @@ async function elsewhere(session: Session): Promise<boolean> {
     await keepSession(session);
     return true;
   }
-  if (!session.remote || !(await reaches(session, session.remote, SYSTEM_TRUST))) return false;
-  session.away = true;
-  probed = Date.now();
-  return true;
+  if (session.remote && (await reaches(session, session.remote, SYSTEM_TRUST))) {
+    session.away = true;
+    probed = Date.now();
+    return true;
+  }
+  if (there === "mismatch") throw Object.assign(new Error("certificate"), { code: "ERR_CERT_CHANGED" });
+  return false;
 }
 
 function keepSession(session: Session): Promise<void> {
@@ -278,7 +301,7 @@ export async function signIn(
   const response = await request({
     url: `${server.origin}/admin/login`,
     method: "POST",
-    fingerprint: server.fingerprint,
+    fingerprint: pinOf(server),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`,
   });

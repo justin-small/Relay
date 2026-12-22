@@ -59,7 +59,8 @@ already has an OpenAI key of its own, the import stops rather than replace it.
   dropped; the app chooses its own.
 - **Caption panels keep working.** Their pairing is in `config.json` and Relay
   announces itself under the same name, so a paired panel reconnects with no
-  action on the panel.
+  action on the panel. If you set `RELAY_INSTALL_NAME` for your 2.0 server, set
+  it to the same value for the new Relay, or panels will not recognise it.
 
 ## Remove the old install
 

@@ -526,6 +526,12 @@ impl Service {
         [name.as_str(), c["ssid"].as_str().unwrap_or("")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
+    /// False while the last read of the console failed: what is held is old, so the map is told nothing is being reported.
+    pub fn readable(&self) -> bool {
+        let i = lock(&self.inner);
+        i.problem.is_empty() && i.untrusted.is_empty()
+    }
+
     /// What this console knows, for the network map: the gear with its ports, the clients with the switch and port each is on, and which clients carry NDI
     /// or Dante. Read from what is already in memory.
     pub fn map_devices(&self) -> Vec<Value> {

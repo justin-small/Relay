@@ -305,3 +305,38 @@ inline void paging_pair_code(const uint8_t (&digest)[32], char (&out)[kPagingPai
     snprintf(out, sizeof out, "%02X%02X %02X%02X %02X%02X %02X%02X", digest[0], digest[1], digest[2], digest[3],
              digest[4], digest[5], digest[6], digest[7]);
 }
+
+// What a connection showed: the SHA-256 of the certificate, and of its public key (SubjectPublicKeyInfo).
+struct relay_seen {
+    uint8_t cert[32] = {};
+    uint8_t key[32] = {};
+};
+
+// The Relay a panel was added to. Relay keeps its key when it replaces its certificate, so the key's hash decides once
+// the panel has it. A panel added before it was kept has only the certificate's, and takes the key from that one.
+struct relay_pin {
+    relay_seen kept;
+    bool has_cert = false;
+    bool has_key = false;
+
+    bool set() const { return has_cert || has_key; }
+
+    bool matches(const relay_seen &seen) const
+    {
+        if (has_key) {
+            return memcmp(seen.key, kept.key, sizeof kept.key) == 0;
+        }
+        return has_cert && memcmp(seen.cert, kept.cert, sizeof kept.cert) == 0;
+    }
+
+    // Keep what this connection showed. True when that changed what is kept.
+    bool keep(const relay_seen &seen)
+    {
+        if (has_cert && has_key && memcmp(&kept, &seen, sizeof kept) == 0) {
+            return false;
+        }
+        kept = seen;
+        has_cert = has_key = true;
+        return true;
+    }
+};

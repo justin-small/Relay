@@ -848,12 +848,14 @@ impl Service {
     /// For the network map: the SDRs and where they are.
     pub fn gear(&self) -> Value {
         let s = self.settings();
+        let readers = lock(&self.readers).clone();
         let devices: Vec<Value> = s["devices"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|d| {
-                let mut device = json!({"name": d["name"], "kind": "other", "model": "RTL-SDR", "tags": ["RF monitor"], "identified_by": ["rtl_tcp"]});
+                let failed = readers.iter().any(|r| d["id"] == r.device.id.as_str() && r.shared.status().state == State::Failed);
+                let mut device = json!({"name": d["name"], "kind": "other", "model": "RTL-SDR", "tags": ["RF monitor"], "identified_by": ["rtl_tcp"], "offline": failed});
                 if d["source"] == "remote" {
                     let host = d["host"].as_str().unwrap_or("");
                     let key = if host.parse::<std::net::IpAddr>().is_ok() { "ip" } else { "host" };

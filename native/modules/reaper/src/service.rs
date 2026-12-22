@@ -307,6 +307,7 @@ impl Service {
             d["name"] = m["name"].clone();
             d["kind"] = json!("computer");
             d["tags"] = json!(["REAPER"]);
+            d["offline"] = json!(m["id"].as_str().and_then(|id| self.machine(id)).is_some_and(|x| !x.reached()));
             d
         }).collect();
         json!({"devices": devices})

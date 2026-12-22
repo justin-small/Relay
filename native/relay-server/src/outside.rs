@@ -36,6 +36,8 @@ pub struct Outside;
 pub struct Door {
     pub accounts: Arc<Accounts>,
     pub registry: Arc<Registry>,
+    /// SHA-256 of the panel certificate's public key, lowercase hex.
+    pub key_pin: String,
 }
 
 fn said(status: StatusCode, detail: &str) -> Response {
@@ -43,7 +45,7 @@ fn said(status: StatusCode, detail: &str) -> Response {
 }
 
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, Json(json!({"error": "Not found"}))).into_response()
+    (StatusCode::NOT_FOUND, Json(json!({"detail": "Not found"}))).into_response()
 }
 
 /// `/remote-app/x?q` as `/x?q`. `None` for a path that could be read two ways: an escape, a doubled slash or a dot segment.
@@ -129,12 +131,13 @@ async fn sign_in(door: &Door, conn: Option<Conn>, req: Request, next: Next) -> R
     said(StatusCode::UNAUTHORIZED, "That username or password did not work.")
 }
 
-/// `GET /api/admin/me/outside`: the address this account's phone may use away from the building, or an empty one.
+/// `GET /api/admin/me/outside`: the address this account's phone may use away from the building, or an empty one, and the
+/// pin of Relay's public key, so that a phone paired by certificate goes on trusting Relay when the certificate is replaced.
 pub async fn address(State(door): State<Arc<Door>>, conn: Option<axum::Extension<Conn>>, headers: HeaderMap) -> Response {
     let Some(caller) = door.caller(&headers, conn.map(|c| c.0)).await else { return said(StatusCode::UNAUTHORIZED, "Sign in required") };
     let tunnel = door.registry.status().get("remote_url").and_then(|v| v.as_str()).unwrap_or("").to_owned();
     let url = if tunnel.is_empty() || door.registry.outside_routes(&caller).is_empty() { String::new() } else { tunnel + PREFIX };
-    Json(json!({"url": url})).into_response()
+    Json(json!({"url": url, "key": door.key_pin})).into_response()
 }
 
 #[cfg(test)]

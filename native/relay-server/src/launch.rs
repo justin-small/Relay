@@ -76,6 +76,7 @@ fn first_run_files(settings: &relay_config::Settings, app_dir: &Path) -> Result<
 pub async fn start(launch: Launch) -> Result<Running, String> {
     let path = launch.config_path;
     tracing::info!(config = %path.display(), "reading config");
+    crate::openfiles::raise();
     let sealed = Arc::new(relay_config::Settings::new(&path));
     first_run_files(&sealed, &launch.app_dir)?;
     crate::upgrade::config(&path)?;

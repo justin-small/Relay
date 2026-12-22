@@ -175,7 +175,7 @@ async fn desks_are_gear_and_channels() {
     let feed = f.r.host.using::<GearFeed>(GEAR_AUDIO_MIXERS).expect("the feed is offered");
     let got = (feed.0)().expect("a feed");
     assert_eq!(got["devices"].as_array().unwrap().len(), 4);
-    assert_eq!(got["devices"][3], json!({"ip": "127.0.0.1", "name": "Chapel", "kind": "mixer", "model": "Behringer X32", "tags": ["Audio mixer"]}));
+    assert_eq!(got["devices"][3], json!({"ip": "127.0.0.1", "name": "Chapel", "kind": "mixer", "model": "Behringer X32", "tags": ["Audio mixer"], "offline": false}));
     let x = got["channels"].as_array().unwrap().iter().find(|c| c["within"] == json!("x:")).expect("the X32's channels");
     assert!(x["items"].as_array().unwrap().iter().any(|i| i["key"] == json!("x:in1") && i["direction"] == json!("source") && i["number"] == json!(1) && i["gear_name"] == json!("Lead")));
     // The group names the desk's own gear; four desks at one address are not one box, so none claims the address.

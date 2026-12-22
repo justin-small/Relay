@@ -65,6 +65,8 @@ async fn a_ups_on_battery_flashes_the_button_until_the_mains_are_back() {
     let port = device.local_addr().unwrap().port();
     let source = Arc::new(Mutex::new(5));
     let says = Arc::clone(&source);
+    let charge = Arc::new(Mutex::new(80));
+    let left = Arc::clone(&charge);
     tokio::spawn(async move {
         let mut buffer = vec![0; snmp::DATAGRAM_MAX];
         loop {
@@ -72,7 +74,8 @@ async fn a_ups_on_battery_flashes_the_button_until_the_mains_are_back() {
             let (_, community, id, _) = snmp::read_request(&buffer[..len]).unwrap();
             if community == "secret" {
                 let now = Value::Int(*says.lock().unwrap());
-                let _ = device.send_to(&snmp::response("secret", id, &[(SOURCE, &now), (CHARGE, &Value::Int(80))]), from).await;
+                let held = Value::Int(*left.lock().unwrap());
+                let _ = device.send_to(&snmp::response("secret", id, &[(SOURCE, &now), (CHARGE, &held)]), from).await;
             }
         }
     });
@@ -94,9 +97,34 @@ async fn a_ups_on_battery_flashes_the_button_until_the_mains_are_back() {
     assert_eq!(*board.0.lock().unwrap(), ["press"]);
     assert_eq!(module.health().detail, "A UPS is running on battery.");
 
+    // The alert runs out with nobody answering, then the battery runs low: it is raised again.
+    board.0.lock().unwrap().push("expired".to_owned());
+    service.poll().await;
+    assert_eq!(*board.0.lock().unwrap(), ["press", "expired"], "nothing new, and too soon to repeat");
+    *charge.lock().unwrap() = 10;
+    service.poll().await;
+    assert_eq!(*board.0.lock().unwrap(), ["press", "expired", "press"]);
+
     *source.lock().unwrap() = 3;
     service.poll().await;
-    assert_eq!(*board.0.lock().unwrap(), ["press", "cancel"]);
-    assert_eq!(service.view()["events"][0]["what"], "has mains power again");
+    assert_eq!(*board.0.lock().unwrap(), ["press", "expired", "press", "cancel"]);
+    assert_eq!(service.view()["events"][0]["what"], "no longer has a low battery");
+
+    // A button nobody made is said on the page and in the module's health.
+    assert_eq!(service.view()["button_missing"], false);
+    host.replace_settings("ups", &json!({"units": [{"name": "Rack", "host": "127.0.0.1", "port": port}], "community": "secret", "button": "Lights"})).unwrap();
+    assert_eq!(service.view()["button_missing"], true);
+    assert!(module.health().detail.starts_with("There is no alert button named Lights"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_alert_nobody_answered_is_raised_again_after_five_minutes() {
+    use relay_module_ups::service::due;
+    let ago = |secs| Some(std::time::Duration::from_secs(secs));
+    assert!(due(false, false, None), "new trouble");
+    assert!(!due(false, false, ago(299)), "too soon");
+    assert!(due(false, false, ago(300)));
+    assert!(!due(false, true, ago(3600)), "somebody answered it");
+    assert!(due(true, true, ago(1)), "something got worse");
 }

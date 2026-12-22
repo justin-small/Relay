@@ -938,6 +938,12 @@ impl Alerts {
         self.lock().latest.get(bid).is_some_and(|a| a.state == "on")
     }
 
+    /// The newest alert on a button: its id and how it stands (`on`, `seen`, `cancelled` or `missed`). Forgotten a while after
+    /// it ends.
+    pub fn latest_on(&self, bid: &str) -> Option<(String, String)> {
+        self.lock().latest.get(bid).map(|a| (a.id.clone(), a.state.to_string()))
+    }
+
     /// The button called `name` (any capitals), if there is one.
     pub fn button_named(&self, name: &str) -> Option<Value> {
         self.settings()["buttons"].as_array().and_then(|b| b.iter().find(|b| b["name"].as_str().is_some_and(|n| same_name(n, name))).cloned())

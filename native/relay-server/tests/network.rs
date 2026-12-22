@@ -561,6 +561,55 @@ async fn an_access_point_with_one_unflagged_port_is_still_cabled_by_it() {
     assert!(cables.iter().any(|c| c.to_string().contains("hall-ap") && c.to_string().contains("core-switch")), "{docs}");
 }
 
+/// One alert button named "Network", and whether it has been pressed.
+struct OneButton(Arc<Mutex<(bool, u32)>>);
+
+impl relay_core::caps::AlertButtons for OneButton {
+    fn buttons(&self) -> Vec<(String, String)> {
+        vec![("b1".to_owned(), "Network".to_owned())]
+    }
+    fn exists(&self, id: &str) -> bool {
+        id == "b1"
+    }
+    fn is_on(&self, _id: &str) -> bool {
+        self.0.lock().unwrap().0
+    }
+    fn press(&self, _id: &str, _by: &str) -> bool {
+        let mut held = self.0.lock().unwrap();
+        *held = (true, held.1 + 1);
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_device_its_module_cannot_reach_is_alerted_once_there_is_a_button() {
+    let feed = Arc::new(Mutex::new(json!({"devices": [{"ip": "10.9.9.9", "name": "desk", "offline": true}]})));
+    let s = site_with("offline-alert", Arc::clone(&feed), false).await;
+    let admin = s.cookie("pat", "admin").await;
+    let map = s.get("/api/admin/network/map?refresh=1", &admin).await;
+    assert!(map["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "offline" && i["title"] == "desk is not answering"), "{map}");
+
+    s.post("/api/admin/network/alerts", &admin, json!({"kinds": ["offline"], "after_s": 10, "button": "Network"})).await;
+    let pressed = Arc::new(Mutex::new((false, 0)));
+    let old = "update network_problems set since = 0";
+    relay_server::netops_routes::watch(&s.sync).await;
+    sqlx::query(old).execute(s.auth.pool()).await.unwrap();
+    // No button yet: the problem is long enough, but nothing was raised, so it is not marked alerted.
+    relay_server::netops_routes::watch(&s.sync).await;
+    assert_eq!(s.get("/api/admin/network/alerts", &admin).await["open"][0]["alerted"], false);
+
+    s.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(OneButton(Arc::clone(&pressed))))));
+    relay_server::netops_routes::watch(&s.sync).await;
+    assert_eq!(pressed.lock().unwrap().1, 1);
+    assert_eq!(s.get("/api/admin/network/alerts", &admin).await["open"][0]["alerted"], true);
+
+    // The alert does not outlast a restart, so it is raised again.
+    pressed.lock().unwrap().0 = false;
+    relay_server::netops_routes::forget_alerted(&s.sync).await;
+    relay_server::netops_routes::watch(&s.sync).await;
+    assert_eq!(pressed.lock().unwrap().1, 2);
+}
+
 #[tokio::test]
 async fn racks_lists_snapshots_and_checks_work_over_http() {
     let feed = Arc::new(Mutex::new(devices()));

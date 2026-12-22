@@ -116,7 +116,7 @@ final class PinnedLink: NSObject, URLSessionWebSocketDelegate, URLSessionDataDel
     guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
       let trust = challenge.protectionSpace.serverTrust,
       let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-      SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) }).joined() == pin
+      pinMatches(pin, leaf)
     else {
       end(code: 1015, reason: "certificate")
       return completionHandler(.cancelAuthenticationChallenge, nil)

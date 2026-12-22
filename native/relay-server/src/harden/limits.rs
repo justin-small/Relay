@@ -63,8 +63,11 @@ pub struct Limits {
     pub header_timeout: Duration,
     /// How long a body may go without a byte.
     pub body_timeout: Duration,
-    /// Open connections one address may hold, and all addresses together, on one listener.
+    /// Open connections one address may hold on the operator panel.
     pub conns_per_peer: usize,
+    /// The same on the viewer and module ports, where a whole congregation may share one address.
+    pub conns_per_viewer: usize,
+    /// Open connections for all addresses on all listeners together; some of them are kept for the panel.
     pub conns_total: usize,
     pub login: Rate,
     pub token: Rate,
@@ -103,6 +106,7 @@ impl Default for Limits {
             header_timeout: Duration::from_secs(10),
             body_timeout: Duration::from_secs(30),
             conns_per_peer: 128,
+            conns_per_viewer: 512,
             conns_total: 2048,
             login: Rate::new(10, 60),
             token: Rate::new(20, 60),
@@ -150,6 +154,7 @@ impl Limits {
             header_timeout: secs("header_timeout_s", d.header_timeout),
             body_timeout: secs("body_timeout_s", d.body_timeout),
             conns_per_peer: num(security, "conns_per_peer").map_or(d.conns_per_peer, |n| usize::try_from(n).unwrap_or(d.conns_per_peer)),
+            conns_per_viewer: num(security, "conns_per_viewer").map_or(d.conns_per_viewer, |n| usize::try_from(n).unwrap_or(d.conns_per_viewer)),
             conns_total: num(security, "conns_total").map_or(d.conns_total, |n| usize::try_from(n).unwrap_or(d.conns_total)),
             login: rate(security, Class::Login, d.login),
             token: rate(security, Class::Token, d.token),
@@ -194,6 +199,7 @@ impl Limits {
             "header_timeout_s": self.header_timeout.as_secs(),
             "body_timeout_s": self.body_timeout.as_secs(),
             "conns_per_peer": self.conns_per_peer,
+            "conns_per_viewer": self.conns_per_viewer,
             "conns_total": self.conns_total,
             "rate": {"login": rate(self.login), "token": rate(self.token), "pairing": rate(self.pairing), "static": rate(self.assets), "default": rate(self.default), "operator": rate(self.operator)},
             "allowed_hosts": self.allowed_hosts,

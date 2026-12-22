@@ -29,7 +29,7 @@ Two tools help with almost every problem:
 | Symptom | What to do |
 |---|---|
 | Another computer's browser warns **Your connection is not private** (or similar) | Expected: the certificate was made by Relay itself. Compare the fingerprint with **Show certificate fingerprint** in the Relay menu. If they match, continue. If they do not, stop and find out why. |
-| The fingerprint changed since last week | Relay renews its certificate when the computer's address changes (a different network) or when it is close to expiring. The **Viewer links** page says so. Check the new fingerprint and accept it. |
+| The fingerprint changed since last week | Relay renews its certificate when the computer's address changes (a different network) or when it is close to expiring. The **Viewer links** page says so. Check the new fingerprint and accept it. Near expiry it waits until no service is running. |
 | `http://192.168.1.50/admin` shows **404 Not Found** | The panel only works over HTTPS. Type `https://`, not `http://`. |
 | The **Set up Relay** page says to open it on the computer Relay runs on | Until the first account exists, the setup page answers only on that computer. Use the Relay window there. On a service install, use the setup code instead. |
 | Phones cannot open the viewer link | Check that the phones are on the same Wi-Fi network as the Relay computer, not a guest network or mobile data: guest networks often stop devices from seeing each other. Check the computer's firewall (Windows: allow Relay on **Private networks**, and make sure the network is **Private**; macOS: **Local Network** permission). Make sure people type `http://`, not `https://`. |
@@ -58,6 +58,7 @@ Later chapters explain the panel in detail.
 | Sessions say `reconnecting`, and the count climbs | A network problem. Relay reconnects by itself, waiting a little longer each time. Check the computer's internet connection. |
 | `No input device matched` | The audio interface was unplugged. Plug it in, choose it again and press **Start capture**. |
 | Viewers see **No target language is live** | The language is turned off, or capture is stopped. |
+| A notice says Relay refused more connections from an address | One address may hold 512 connections to the viewer pages and 128 to the operator panel. Many phones behind one router can share an address. To allow more, set `conns_per_viewer` or `conns_per_peer` in the `security` part of `config.json`. |
 | The CLIP indicator keeps lighting | The sound is too loud. Turn the gain down at the mixing desk or interface. |
 | The meter moves but stays far to the left | The sound is too quiet. Turn the gain up until the loudest speech reaches the marked band. |
 | Caption panels find an old Relay | A Relay 2.0 container is still running (Docker Desktop starts it again when it opens). Quit Docker Desktop, or remove the old install: see [Upgrading from Relay 2.0](#upgrading). |

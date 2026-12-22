@@ -35,5 +35,8 @@ void intercom_client_get(intercom_view *out);
 void intercom_client_press(bool down);
 void intercom_client_next_channel();
 // Whether talk buttons go to the intercom (the default) rather than Talkback. Kept in NVS.
+// Forget the certificate and take a new key, so Relay shows the panel as one to add. For `cert_changed`.
+void intercom_client_pair_again();
+
 bool intercom_client_chosen();
 void intercom_client_choose(bool intercom);

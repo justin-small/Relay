@@ -210,6 +210,8 @@ impl Module for Obs {
                             d["name"] = serde_json::json!(m["name"].as_str().unwrap_or(""));
                             d["kind"] = serde_json::json!("computer");
                             d["tags"] = serde_json::json!(["OBS Studio"]);
+                            let live = service.machines().into_iter().find(|x| Some(x.id()) == m["id"].as_str());
+                            d["offline"] = serde_json::json!(live.is_some_and(|x| !x.is_connected()));
                             Some(d)
                         })
                         .collect();

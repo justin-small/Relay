@@ -21,10 +21,6 @@
     "dir": "recordings",
     "keep_runs": 20
   },
-  "host": "0.0.0.0",
-  "admin_host": "127.0.0.1",
-  "port": 8000,
-  "admin_port": 8001,
   "admin_fqdn": "",
   "realtime": {
     "noise_reduction": null,

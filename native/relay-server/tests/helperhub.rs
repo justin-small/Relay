@@ -190,7 +190,7 @@ async fn rig(limits: Limits) -> Rig {
     let acc = Accounts::new(auth, Pages::new(&app_dir), config.clone());
     let hub = Arc::new(Hub::with_limits(Arc::new(relay_config::Settings::new(&config)), "1.2.3", limits));
     let shutdown = Shutdown::new();
-    let router = helperhub::routes(helperhub::Routes { hub: std::sync::Arc::clone(&hub), acc, fingerprint: Arc::default(), shutdown: shutdown.clone() });
+    let router = helperhub::routes(helperhub::Routes { hub: std::sync::Arc::clone(&hub), acc, fingerprint: Arc::default(), serving: Arc::default(), shutdown: shutdown.clone() });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws/helper", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });

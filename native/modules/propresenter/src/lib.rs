@@ -343,11 +343,13 @@ impl Module for ProPresenter {
             // The message calls parent paging makes (#681), while this module is on.
             host.provide(MANIFEST.id, PRO_MESSAGES, Arc::new(ProMessages(Arc::new(messages::Messages::new(Arc::clone(&c.follower))))));
             // The computers it controls, for the network map (`gear.propresenter`).
-            let owner = host.clone();
+            let (owner, primary) = (host.clone(), Arc::clone(&c.follower));
             host.provide(
                 MANIFEST.id,
                 relay_core::caps::GEAR_PROPRESENTER,
-                Arc::new(relay_core::caps::GearFeed(Box::new(move || Some(map_devices(&settings::clean_stored(&owner.settings(MANIFEST.settings_key).unwrap_or(Value::Null))))))),
+                Arc::new(relay_core::caps::GearFeed(Box::new(move || {
+                    Some(map_devices(&settings::clean_stored(&owner.settings(MANIFEST.settings_key).unwrap_or(Value::Null)), primary.is_up()))
+                }))),
             );
             // What a panel's menu may offer, asked for by name while this module is on.
             host.provide(MANIFEST.id, PRO_OFFERS, Arc::new(offers(&c.follower)));
@@ -496,7 +498,7 @@ impl Module for ProPresenter {
 }
 
 /// The configured ProPresenter computers as boxes for the network map.
-fn map_devices(settings: &Value) -> Value {
+fn map_devices(settings: &Value, up: bool) -> Value {
     let computers = settings["computers"].as_array().cloned().unwrap_or_default();
     let many = computers.len() > 1;
     let devices: Vec<Value> = computers
@@ -508,6 +510,8 @@ fn map_devices(settings: &Value) -> Value {
             d["kind"] = serde_json::json!("computer");
             let primary = many && c["id"] == settings["primary"];
             d["tags"] = if primary { serde_json::json!(["ProPresenter", "primary"]) } else { serde_json::json!(["ProPresenter"]) };
+            // Only the one Relay follows is asked, so only it can be said not to answer.
+            d["offline"] = serde_json::json!((primary || !many) && !up);
             Some(d)
         })
         .collect();

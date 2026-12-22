@@ -19,8 +19,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use crate::tls::HSTS_MAX_AGE;
-
 /// Everything under these prefixes is refused on the viewer port.
 pub const ADMIN_PREFIXES: [&str; 3] = ["/admin", "/api/admin", "/home"];
 /// The path of the board flasher, the one page that may use Web Serial.
@@ -105,7 +103,7 @@ pub fn refuses(kind: &Kind, prefixes: &Prefixes, path: &str) -> bool {
 }
 
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, Json(json!({"error": "Not found"}))).into_response()
+    (StatusCode::NOT_FOUND, Json(json!({"detail": "Not found"}))).into_response()
 }
 
 fn set(resp: &mut Response, name: &'static str, value: &str) {
@@ -131,7 +129,8 @@ pub async fn gate(State(state): State<GateState>, req: Request, next: Next) -> R
         if !resp.headers().contains_key("referrer-policy") {
             set(&mut resp, "referrer-policy", "same-origin");
         }
-        set(&mut resp, "strict-transport-security", &format!("max-age={HSTS_MAX_AGE}"));
+        // No Strict-Transport-Security: a browser keeps it for every port of the name, and would turn the plain viewer
+        // links on that name into HTTPS ones nothing answers, with no way past once the certificate is replaced.
     }
     if !resp.headers().contains_key("permissions-policy") {
         set(&mut resp, "permissions-policy", permissions_policy_for(&path));

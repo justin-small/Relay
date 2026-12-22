@@ -2140,6 +2140,16 @@ void check_discovery()
     CHECK(relay_pick(swapped, 2, "Chapel") == 0);
     CHECK(relay_pick(&b, 1, "Main Hall") == -1);
     CHECK(relay_pick(swapped, 2, "main hall") == -1);  // names are compared exactly
+    // With the id remembered too, a renamed Relay is still this panel's, ahead of one that took its old name.
+    relay_found renamed = a, taker = b;
+    snprintf(renamed.id, sizeof renamed.id, "%s", "0123456789abcdef");
+    snprintf(taker.name, sizeof taker.name, "%s", "Main Hall");
+    const relay_found moved[] = {taker, renamed};
+    CHECK(relay_pick(moved, 2, "Old name", "0123456789abcdef") == 1);
+    CHECK(relay_pick(moved, 2, "Main Hall", "0123456789abcdef") == 1);
+    // A Relay that announces no id, or another one, is still known by its name.
+    CHECK(relay_pick(moved, 1, "Main Hall", "0123456789abcdef") == 0);
+    CHECK(relay_pick(moved, 1, "Chapel", "0123456789abcdef") == -1);
 }
 
 // The panel's check-in with Relay, and what Relay tells it back (`panel_link_format.h`).
@@ -3855,6 +3865,24 @@ void check_paging()
         CHECK(q.push("arrived", id, "X7K"));
     }
     CHECK(!q.push("page", "999", "Late") && q.pop(&a) && strcmp(a.target, "0") == 0);
+
+    relay_seen first, renewed, other;
+    first.cert[0] = 1;
+    first.key[0] = 2;
+    renewed = first;
+    renewed.cert[0] = 3;  // a new certificate, the same key
+    other.cert[0] = 4;
+    other.key[0] = 5;
+    relay_pin pin;
+    CHECK(!pin.set() && !pin.matches(first));
+    CHECK(pin.keep(first) && pin.set() && !pin.keep(first));
+    CHECK(pin.matches(first) && pin.matches(renewed) && !pin.matches(other));
+    CHECK(pin.keep(renewed));
+    relay_pin old;  // added before the key was kept
+    old.has_cert = true;
+    old.kept.cert[0] = 1;
+    CHECK(old.matches(first) && !old.matches(renewed));
+    CHECK(old.keep(first) && old.matches(renewed));
 }
 
 // A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.

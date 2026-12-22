@@ -294,7 +294,9 @@ impl Service {
             dev.insert("kind".into(), json!("mixer"));
             dev.insert("model".into(), json!(d.mirror.model.label));
             dev.insert("tags".into(), json!(["Audio mixer"]));
-            devices.push(Value::Object(dev.clone()));
+            let mut mapped = dev.clone();
+            mapped.insert("offline".into(), json!(!d.driver.connected()));
+            devices.push(Value::Object(mapped));
             if !d.driver.connected() {
                 continue;
             }

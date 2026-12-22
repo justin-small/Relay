@@ -829,6 +829,11 @@ pub trait AlertButtons: Send + Sync + 'static {
     fn cancel(&self, _id: &str) -> bool {
         false
     }
+    /// The newest alert on the button: its id and `on`, `seen`, `cancelled` or `missed`, so a module can tell its own alert
+    /// from a later one and one nobody saw from one somebody did. `None` when there is none to tell of (the default).
+    fn latest(&self, _id: &str) -> Option<(String, String)> {
+        None
+    }
     /// The operator's saved stage messages, `(id, text)`. The default has none.
     fn messages(&self) -> Vec<(String, String)> {
         Vec::new()

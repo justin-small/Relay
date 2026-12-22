@@ -29,7 +29,7 @@ async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(mut payload): Js
     }
     let stored = s.settings();
     // An empty box keeps the stored community string, which the page is never sent.
-    if payload["community"].as_str().is_none_or(str::is_empty) {
+    if payload["clear_community"] != true && payload["community"].as_str().is_none_or(str::is_empty) {
         if let Some(map) = payload.as_object_mut() {
             map.insert("community".to_owned(), stored["community"].clone());
         }
@@ -37,6 +37,13 @@ async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(mut payload): Js
     let cleaned = settings::clean(&payload);
     if cleaned["units"].as_array().map_or(0, Vec::len) != asked {
         return refuse("Each UPS needs an address: an IP address or a host name.");
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let twice = cleaned["units"].as_array().into_iter().flatten().any(|u| {
+        !seen.insert((u["host"].as_str().unwrap_or("").to_ascii_lowercase(), u["port"].as_u64()))
+    });
+    if twice {
+        return refuse("Two UPSs have the same address and port. Each needs its own.");
     }
     let host = s.host();
     if host.replace_settings(KEY, &cleaned).is_err() {

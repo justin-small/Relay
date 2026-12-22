@@ -40,6 +40,8 @@ install_packages() {
   [ "$NO_APT" = 1 ] && return
   command -v apt-get >/dev/null 2>&1 || { say "No apt: install the ALSA library (libasound2) and CA certificates yourself."; return; }
   say "Installing system packages (libasound2, ca-certificates)"
+  # A new machine may have no package lists yet. A failure here (offline) still lets an install from cached lists work.
+  apt-get update >/dev/null 2>&1 || say "Couldn't refresh the package lists; going on with the ones here."
   # Debian 13 and Ubuntu 24.04 call it libasound2t64.
   local alsa=libasound2
   apt-cache show libasound2t64 >/dev/null 2>&1 && alsa=libasound2t64
@@ -51,8 +53,12 @@ make_user() {
     say "Creating the unprivileged user '$SVC_USER'"
     useradd --system --home-dir "$STATE_DIR" --no-create-home --shell /usr/sbin/nologin --user-group "$SVC_USER"
   fi
-  getent group audio >/dev/null || groupadd --system audio
-  id -nG "$SVC_USER" | tr ' ' '\n' | grep -qx audio || usermod -aG audio "$SVC_USER"
+  # audio: the sound card. dialout: serial ports.
+  local group
+  for group in audio dialout; do
+    getent group "$group" >/dev/null || groupadd --system "$group"
+    id -nG "$SVC_USER" | tr ' ' '\n' | grep -qx "$group" || usermod -aG "$group" "$SVC_USER"
+  done
   install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$STATE_DIR"
 }
 
@@ -74,6 +80,8 @@ copy_program() {
   done)
   cp "$SRC/blocklist.txt" "$SRC/config.example.json" "$APP_DIR/"
   # Moved into place, so a running service keeps its old file until it restarts.
+  # The program being replaced is kept, so a bad update can be undone by hand.
+  [ -f "$APP_DIR/relay-server" ] && cp -p "$APP_DIR/relay-server" "$APP_DIR/relay-server.previous"
   install -m 0755 "$binary" "$APP_DIR/relay-server.new"
   mv -f "$APP_DIR/relay-server.new" "$APP_DIR/relay-server"
   chown -R root:root "$APP_DIR"
@@ -114,14 +122,44 @@ fingerprint() {
   runuser -u "$SVC_USER" -- env RELAY_HOME="$STATE_DIR" "$APP_DIR/relay-server" --fingerprint 2>/dev/null | tail -1 || true
 }
 
+# The port a start-up line names ("Operator panel -> https://... port 443"), from this start of the service.
+port_of() {
+  journalctl -u relay -o cat --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value relay)" 2>/dev/null \
+    | sed -n "s/.*$1 *-> .* port \([0-9][0-9]*\).*/\1/p" | tail -1
+}
+
+# /healthz on the viewer port, with no curl needed.
+healthy() {
+  timeout 3 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -1 <&3 | grep -q " 200"' \
+    _ "$1" 2>/dev/null
+}
+
+wait_until_up() {
+  local port
+  for _ in $(seq 1 60); do
+    port="$(port_of 'Viewer pages')"
+    if [ -n "$port" ] && systemctl is-active --quiet relay && healthy "$port"; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
 report() {
-  local host ip fp code
+  local host ip fp code port
+  if ! wait_until_up; then
+    journalctl -u relay -n 30 --no-pager >&2 || true
+    die "Relay did not come up. Its last log lines are above; more with: journalctl -u relay"
+  fi
   host="$(hostname -f 2>/dev/null || hostname)"
   ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   fp="$(fingerprint)"
+  port="$(port_of 'Operator panel')"
+  [ "$port" = 443 ] && port=""
   echo
   say "Relay is running as the 'relay' service and starts at boot."
-  say "Open the operator panel from another device:  https://${ip:-$host}/admin"
+  say "Open the operator panel from another device:  https://${ip:-$host}${port:+:$port}/admin"
   [ -n "$fp" ] && say "The certificate is self-signed. Its SHA-256 fingerprint is: $fp"
   if wait_for_code; then
     code="$(cat "$STATE_DIR/setup-code")"

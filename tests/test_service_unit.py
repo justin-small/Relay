@@ -26,7 +26,8 @@ def one(name):
 
 
 print("the unit")
-check("runs as the unprivileged relay user in the audio group", one("User") == "relay" and one("SupplementaryGroups") == "audio")
+check("runs as the unprivileged relay user in the sound and serial port groups",
+      one("User") == "relay" and one("SupplementaryGroups") == "audio dialout")
 check("no new privileges", one("NoNewPrivileges") == "true")
 check("the system is read-only and home is hidden", one("ProtectSystem") == "strict" and one("ProtectHome") == "true")
 check("only the state folder is writable", keys.get("ReadWritePaths") == ["/var/lib/relay"], keys.get("ReadWritePaths"))
@@ -50,6 +51,10 @@ for word in ("install", "update", "uninstall", "reset-owner", "setup-code", "--p
     check(f"offers {word}", word in text)
 check("every file it ships exists", all((ROOT / p).exists() for p in re.findall(r"^SHIP=\((.*)\)", text, re.M)[0].split()))
 check("uninstall keeps the state folder unless asked", 'if [ "$PURGE" = 1 ]' in text)
+check("adds the user to the serial port group", "usermod -aG \"$group\"" in text and "audio dialout" in text)
+check("reports success only for a service that answers", "wait_until_up" in text and "/healthz" in text)
+check("reads the package lists before installing", "apt-get update" in text)
+check("an update keeps the program it replaces", "relay-server.previous" in text)
 check("installs no Python for itself", "venv/bin" not in text and "pip install" not in text and "python3-venv" not in text)
 
 print("the packaged files")

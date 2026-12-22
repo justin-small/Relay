@@ -78,14 +78,19 @@ pub struct App {
     pub server: Arc<Server>,
     /// The limits, Host list and refusal log (#691), shared with the listeners and the accounts.
     pub hard: Arc<Hardening>,
+    /// What panels know this install by, as the server started.
     install_name: String,
     registry: Arc<Registry>,
+    /// The module listeners there were at start-up; one a module switched on later waits for a restart.
+    wanted_listeners: BTreeSet<String>,
     config_path: PathBuf,
     settings: Settings,
     panel: Mutex<Panel>,
     /// The certificate's fingerprint as the Helpers page gets it.
     shown_fingerprint: crate::helperhub::Fingerprint,
     announcer: Mutex<Option<Announcer>>,
+    /// The network as the last announcement saw it.
+    network_now: Mutex<Option<Net>>,
     notices: Vec<String>,
     /// Where each running module's traffic class went out by at the last look, to tell a module when that moves.
     routes_seen: Mutex<std::collections::BTreeMap<String, String>>,
@@ -97,6 +102,7 @@ pub struct App {
     /// The captions engine, when it runs in this server.
     captions: Option<Arc<relay_captions::engine::Captions>>,
     campus: Option<Arc<crate::campus::Campus>>,
+    host: Host,
 }
 
 /// `relay.db`: `RELAY_DATABASE` when set, else beside config.json (`app/db.py` `path`).
@@ -169,12 +175,15 @@ fn names_for(settings: &Settings, net: &Net) -> Names {
     tls::names(&settings.admin_fqdn, &netinfo::lan_ips(&net.ports), &crew_addresses(net))
 }
 
-/// The address to announce: the "discovery" class's port when it is routed, else the first LAN address.
-fn discovery_ip(net: &Net) -> Option<String> {
+/// The discovery network's addresses: the "discovery" class's port when it is routed, else the LAN addresses.
+fn discovery_ips(net: &Net) -> Vec<String> {
     let label = netroute::core_classes().get("discovery").map_or("discovery", |c| c.0);
     let resolved = netroute::resolve("discovery", label, Policy::Fallback, &net.network, &net.ports);
-    netroute::link_addresses(&resolved, &net.ports).into_iter().next()
+    netroute::link_addresses(&resolved, &net.ports)
 }
+
+/// How long a refused connection is shown on the admin page.
+const REFUSALS_SHOWN: u64 = 600;
 
 impl App {
     /// Open everything. Fails with a plain sentence when the viewer or panel port cannot be opened at all.
@@ -184,11 +193,14 @@ impl App {
         let serving = crate::system_routes::SharedServing::default();
         let panel_port = Arc::new(std::sync::atomic::AtomicU16::new(settings.admin_port));
         let net = Net::read(&cfg);
+        let (install_name, install_id) = announce::identity(&opts.settings, &opts.install_name);
 
         let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names_for(&settings, &net))?;
         let fingerprint: crate::helperhub::Fingerprint = Arc::new(std::sync::RwLock::new(panel.fingerprint().to_owned()));
+        // The public key's pin, which a signed-in phone is told: it stays through renewals.
+        let key_pin = panel.key_pin();
         let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
-        hard.hosts.set(allowed_hosts(&settings, &net, &opts.install_name, &registry));
+        hard.hosts.set(allowed_hosts(&settings, &net, &install_name, &registry));
         // The operator port and its certificate, for a panel that talks to a module over HTTPS (#313).
         let (served, port) = (Arc::clone(&fingerprint), Arc::clone(&panel_port));
         host.provide("core", relay_core::caps::PANEL_CERT, Arc::new(relay_core::caps::PanelCert {
@@ -422,7 +434,7 @@ impl App {
                 {
                     let hub = Arc::new(crate::helperhub::Hub::new(Arc::clone(&settings_store), opts.version.clone()));
                     host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(std::sync::Arc::clone(&hub) as _)));
-                    routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), shutdown: shutdown.clone() }));
+                    routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), serving: Arc::clone(&serving), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
                     match crate::connections_routes::check_tables(&core_pool).await {
                         Ok(()) => routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::clone(&settings_store) })),
@@ -445,6 +457,7 @@ impl App {
                             routes = routes.merge(network).merge(crate::netops_routes::routes(Arc::clone(&sync)));
                             let stop = shutdown.clone();
                             tokio::spawn(async move {
+                                crate::netops_routes::forget_alerted(&sync).await;
                                 loop {
                                     tokio::select! {
                                         () = stop.wait() => break,
@@ -487,7 +500,7 @@ impl App {
                 let shell = Arc::new(crate::accounts::Shell { registry: Arc::clone(&registry) });
                 routes = routes.merge(crate::harden::routes::routes(Arc::clone(&hard), Arc::clone(&accounts)));
                 routes = routes.merge(crate::accounts::admin_route(Arc::clone(&accounts), shell)).merge(crate::accounts::routes(Arc::clone(&accounts)));
-                let entry = Arc::new(crate::outside::Door { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry) });
+                let entry = Arc::new(crate::outside::Door { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), key_pin: key_pin.clone() });
                 routes = routes.merge(axum::Router::new().route(crate::outside::ADDRESS, axum::routing::get(crate::outside::address)).with_state(Arc::clone(&entry)));
                 door = Some(entry);
                 routes = routes.merge(crate::accounts::phone_routes(accounts));
@@ -571,17 +584,20 @@ impl App {
             Arc::new(relay_core::screens::ListenerPorts(Box::new(move |key: &str| opened.upgrade()?.groups().into_iter().find(|g| g.spec.key == key).map(|g| g.port)))),
         );
 
-        let announcer = opts.announce.then(|| Announcer::new(&opts.install_name, &opts.version));
+        let announcer = opts.announce.then(|| Announcer::new(&install_name, &opts.version, &install_id));
+        let wanted_listeners = registry.listeners().iter().map(|l| format!("{}.{}", l.module, l.listener.name)).collect();
         let app = Arc::new(Self {
             server,
             hard,
-            install_name: opts.install_name.clone(),
+            install_name,
             registry: Arc::clone(&registry),
+            wanted_listeners,
             config_path: opts.config_path,
             settings,
             panel: Mutex::new(panel),
             shown_fingerprint: fingerprint,
             announcer: Mutex::new(announcer),
+            network_now: Mutex::new(None),
             notices,
             routes_seen: Mutex::default(),
             outbound: host.net().clone(),
@@ -591,10 +607,18 @@ impl App {
             shutdown,
             captions: engine_here,
             campus: campus_here,
+            host: host.clone(),
         });
-        app.announce(&net);
+        app.announce(&net, None);
         app.publish(&net);
         Ok(app)
+    }
+
+    /// A service is running or its schedule is open: not the moment to replace a certificate that still works.
+    fn service_on(&self) -> bool {
+        self.captions.as_ref().is_some_and(|c| c.running())
+            || self.campus.as_ref().is_some_and(|c| c.others().iter().any(|s| s.captions.running()))
+            || self.host.using::<relay_core::caps::ScheduleOpenCap>(relay_core::caps::SCHEDULE_OPEN).is_some_and(|s| (s.0)())
     }
 
     /// Captions stopped without anyone asking (`Captions::dropped`); the desktop app tells the operator.
@@ -622,6 +646,37 @@ impl App {
     pub fn notices(&self) -> Vec<String> {
         let mut out = self.notices.clone();
         out.extend(self.server.groups().into_iter().flat_map(|g| g.notes));
+        if let Ok(panel) = self.panel.lock() {
+            if panel.info.renewal_due {
+                let ends = panel.info.not_after.get(..10).unwrap_or_default();
+                out.push(format!(
+                    "The panel certificate ends on {ends}. Relay replaces it at the next start or when no service is running, and browsers will then ask you to trust the new one."
+                ));
+            }
+        }
+        let open: BTreeSet<String> = self.server.groups().into_iter().map(|g| g.spec.key).collect();
+        for l in self.registry.listeners() {
+            let key = format!("{}.{}", l.module, l.listener.name);
+            if !open.contains(&key) && !self.wanted_listeners.contains(&key) {
+                out.push(format!("{} ({}) opens its own port, {}, only after Relay restarts.", l.module_name, l.listener.label, l.port));
+            }
+        }
+        if let Some(who) = self.hard.rejections.lately(crate::harden::Why::TooManyConnections, REFUSALS_SHOWN) {
+            out.push(format!(
+                "Relay turned away connections from {who}: too many were open. If many people share that address, raise \"conns_per_viewer\" under \"security\" in config.json."
+            ));
+        }
+        if let Some((told, differs)) = self.announced_for() {
+            if differs {
+                out.push(format!(
+                    "The viewer pages do not answer on the network chosen for discovery, so panels are told {}. Route viewer pages and discovery to the same network port.",
+                    told.as_deref().unwrap_or("nothing")
+                ));
+            }
+        }
+        if let Some(problem) = self.announcer.lock().ok().and_then(|a| a.as_ref().and_then(Announcer::problem)) {
+            out.push(problem.to_owned());
+        }
         out
     }
 
@@ -680,10 +735,26 @@ impl App {
         }
     }
 
-    fn announce(&self, net: &Net) {
+    /// The address to announce, and whether it is not on the network chosen for discovery. `None` when not announcing.
+    fn announced_for(&self) -> Option<(Option<String>, bool)> {
+        self.announcer.lock().ok()?.as_ref()?;
+        let viewers = self.find("viewers")?.hosts;
+        let network = self.network_now.lock().ok()?.clone()?;
+        Some(announce::address_for(&discovery_ips(&network), &viewers))
+    }
+
+    fn announce(&self, net: &Net, cfg: Option<&Config>) {
+        if let Ok(mut now) = self.network_now.lock() {
+            *now = Some(net.clone());
+        }
+        let Some((at, _)) = self.announced_for() else { return };
+        let port = self.viewer_port();
         let Ok(mut slot) = self.announcer.lock() else { return };
         if let Some(a) = slot.as_mut() {
-            a.update(discovery_ip(net).map(|ip| announce::Where { ip, port: self.viewer_port() }));
+            if let Some(cfg) = cfg {
+                a.rename(&announce::name_in(&json!({announce::NAME_KEY: cfg.get(announce::NAME_KEY)}), &self.install_name));
+            }
+            a.update(at.map(|ip| announce::Where { ip, port }));
         }
     }
 
@@ -700,8 +771,9 @@ impl App {
         self.hard.hosts.set(allowed_hosts(&self.settings, &net, &self.install_name, &self.registry));
         self.hard.set_limits(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
         let names = names_for(&self.settings, &net);
+        let idle = !self.service_on();
         if let Ok(mut panel) = self.panel.lock() {
-            match panel.refresh(&names) {
+            match panel.refresh(&names, idle) {
                 Ok(true) => {
                     tracing::info!(fingerprint = %panel.fingerprint(), "the panel certificate was renewed");
                     if let Ok(mut shown) = self.shown_fingerprint.write() {
@@ -712,7 +784,7 @@ impl App {
                 Err(e) => tracing::error!("the panel certificate could not be renewed: {e}"),
             }
         }
-        self.announce(&net);
+        self.announce(&net, Some(&cfg));
         self.publish(&net);
         self.tell_modules(&cfg);
     }
