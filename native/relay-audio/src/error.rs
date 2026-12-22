@@ -43,6 +43,7 @@ pub fn sentence(key: &str) -> &'static str {
         "too_many" => "That is as many channels as Relay keeps.",
         "present" => "That channel is still reported; only a missing one can be forgotten.",
         "only_end" => "That is the only end of its channel; there is nothing to split.",
+        "output_id" => "Each output needs an id of its own: letters, numbers or underscores, and not \"bus\".",
         // routes
         "route_same" => "A channel cannot feed itself.",
         "route_kind" => "Only audio and video can be routed, and both ends must be the same kind.",
@@ -64,5 +65,9 @@ pub fn channel_status(key: &str) -> u16 {
 
 /// The status a route or preset refusal answers with (`app/main.py` `_routes_do`).
 pub fn route_status(key: &str) -> u16 {
-    if matches!(key, "no_channel" | "no_route" | "no_salvo") { 404 } else { 409 }
+    match key {
+        "no_channel" | "no_route" | "no_salvo" => 404,
+        "output_id" => 400,
+        _ => 409,
+    }
 }

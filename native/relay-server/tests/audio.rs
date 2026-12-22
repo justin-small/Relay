@@ -336,3 +336,16 @@ async fn meters_are_saved_cleaned_calibrated_and_audited() {
     assert_eq!(s.config()["metering"]["meters"][0]["calibrated"], true, "the calibration is saved");
     assert_eq!(s.audited("audio.metering").await.len(), 2);
 }
+
+#[tokio::test]
+async fn two_outputs_with_one_id_are_refused_and_not_dropped() {
+    let s = site("twins").await;
+    let owner = s.cookie("boss", "owner").await;
+    let mut setup = fake_setup();
+    let first = setup["outputs"][0].clone();
+    setup["outputs"].as_array_mut().unwrap().push(first);
+    let r = s.post("/api/admin/audiobus", &owner, setup).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.json()["error"], "Each output needs an id of its own: letters, numbers or underscores, and not \"bus\".");
+    assert!(s.config()["audio_bus"].is_null(), "nothing was saved");
+}

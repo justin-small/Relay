@@ -156,10 +156,15 @@
         on: onBox.checked, privacy: priv.value, days_ahead: parseInt(days.value, 10), title: title.value,
         description: desc.value, stream_id: keyHolder.sel ? keyHolder.sel.value : s.stream_id,
         stream_name: keyHolder.sel && keyHolder.sel.value ? keyHolder.sel.options[keyHolder.sel.selectedIndex].textContent : '',
-        plan_types: Array.prototype.map.call(types.querySelectorAll('input:checked'), function (x) { return x.value; }),
         rules: Array.prototype.map.call(rules.children, function (d) { return d.read(); }),
       };
-      if (!pub) delete body.plan_types;
+      // Sent only when the boxes were drawn; a saved type with no box (not listed just now) is kept.
+      const boxes = Array.from(types.querySelectorAll('input'));
+      if (boxes.length) {
+        const drawn = new Set(boxes.map(function (x) { return x.value; }));
+        body.plan_types = s.plan_types.filter(function (id) { return !drawn.has(id); })
+          .concat(boxes.filter(function (x) { return x.checked; }).map(function (x) { return x.value; }));
+      }
       data = await send('PUT', '/api/admin/youtube/schedule', body);
       formShown = false; render(); R.okMsg('Schedule saved.');
     }));

@@ -40,12 +40,20 @@ struct Pc {
     calls: Mutex<Vec<(String, String)>>,
     downloads: Mutex<Vec<String>>,
     broken: Mutex<bool>,
+    items: Mutex<Vec<Value>>,
+    broken_items: Mutex<bool>,
 }
 
 impl Services for Pc {
     fn call(&self, op: Op) -> BoxFuture<'_, Result<Value, PcError>> {
         Box::pin(async move {
             match op {
+                Op::Items { .. } => {
+                    if *self.broken_items.lock().unwrap() {
+                        return Err(PcError::new(relay_module_planning_center::client::Kind::Network, "no"));
+                    }
+                    Ok(json!(self.items.lock().unwrap().clone()))
+                }
                 Op::ItemAttachments { item, .. } => {
                     self.calls.lock().unwrap().push(("item".into(), item.clone()));
                     Ok(json!(self.item_files.lock().unwrap().get(&item).cloned().unwrap_or_default()))
@@ -206,6 +214,7 @@ fn rig() -> Rig {
         json!({"id": "i2", "title": "Worship <b>", "type": "item", "notes": []}),
         json!({"id": "i3", "title": "Prayer", "type": "item", "notes": []}),
     ];
+    pc.items.lock().unwrap().clone_from(&tr.items);
     follower.put_track(tr);
     let dir = std::env::temp_dir().join(format!("relay-pc-sync-{}-{}", std::process::id(), rand_tag()));
     let memory = Arc::new(Memory::at(dir.join("signage.json")));
@@ -340,4 +349,31 @@ async fn a_missing_plan_or_a_failing_planning_center_is_said_and_retried() {
     *r.pc.broken.lock().unwrap() = true;
     assert_eq!(r.sync.sync(true).await["error"], "Planning Center did not give Relay the plan's files; it will try again.");
     assert_eq!(r.lib.lists.lock().unwrap().len(), held, "what was stored is kept");
+}
+
+#[tokio::test]
+async fn the_next_plan_coming_keeps_its_item_files_and_a_failing_item_read_prunes_nothing() {
+    let r = rig();
+    signage_on(&r, true);
+    // No plan today: the follower holds the list of plans coming and no items.
+    let follower = Follower::new(r.host.clone(), {
+        let pc = Arc::clone(&r.pc);
+        Arc::new(move |_| Some(Arc::clone(&pc) as Arc<dyn Services>))
+    });
+    let mut tr = Track::new("77");
+    tr.plans = vec![json!({"id": "10", "title": "Next Sunday", "dates": "Nov 22", "times": []})];
+    follower.put_track(tr);
+    let maker: MakeClient = {
+        let pc = Arc::clone(&r.pc);
+        Arc::new(move |_| Some(Arc::clone(&pc) as Arc<dyn Services>))
+    };
+    let sync = PlanSync::new(r.host.clone(), follower, maker, Arc::clone(&r.memory));
+    save(&r, json!({"enabled": true, "service_type": "77", "text_slides": true, "playlist": true}));
+    let st = sync.sync(false).await;
+    assert_eq!((st["error"].as_str(), st["files"].clone(), st["texts"].clone()), (Some(""), json!(3), json!(3)), "the item files and slides of the plan coming");
+    let held = (names(&r), r.lib.lists.lock().unwrap().clone(), r.memory.texts().len());
+
+    *r.pc.broken_items.lock().unwrap() = true;
+    assert_ne!(sync.sync(true).await["error"], "");
+    assert_eq!((names(&r), r.lib.lists.lock().unwrap().clone(), r.memory.texts().len()), held, "nothing is pruned when the items were not read");
 }

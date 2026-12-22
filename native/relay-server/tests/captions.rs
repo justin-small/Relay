@@ -169,6 +169,10 @@ async fn site_in(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: bool,
     let dir = std::env::temp_dir().join(format!("relay-captions-routes-{tag}-{}-{}", std::process::id(), relay_auth::now().replace(':', "")));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    // A blocklist an earlier run left behind, for a test that boots onto one.
+    if let Some(words) = config["test_blocklist_file"].as_str() {
+        std::fs::write(dir.join("blocklist.txt"), words).unwrap();
+    }
     let auth = Auth::open(&dir.join("relay.db"), Cost::fast()).await.unwrap();
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
     let acc = Accounts::new(auth.clone(), Pages::new(&app_dir), dir.join("config.json"));
@@ -1434,4 +1438,12 @@ async fn two_buildings_caption_at_once_and_one_stops_without_the_other() {
     let own = base.join("buildings").join(youth.rsplit(':').next().unwrap());
     let runs = |folder: &Path| std::fs::read_dir(folder).map_or(0, |d| d.filter_map(Result::ok).filter(|e| e.file_name() != "buildings").count());
     assert!(runs(&base) >= 1 && runs(&own) >= 1, "each building records into its own folder");
+}
+
+#[tokio::test]
+async fn the_saved_blocklist_is_shown_before_captions_are_ever_started() {
+    let s = site("blocklist-boot", json!({"test_blocklist_file": "darn\nheck\n"}), vec![]).await;
+    let admin = s.cookie("pat", "admin").await;
+    let status = s.admin(Method::GET, "/api/admin/status", &admin, None).await.json();
+    assert_eq!(status["blocklist"], json!(["darn", "heck"]), "{status}");
 }

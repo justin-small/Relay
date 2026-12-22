@@ -164,7 +164,7 @@
     const body = await post('/api/admin/planning-center', { app_id: id, secret: secret });
     C().planning_center = body.planning_center;
     $('pcAppId').value = ''; $('pcSecret').value = '';
-    // A different token means a different account: its types and ticks start over.
+    // Another organisation's token starts the types and ticks over, so they are read again.
     pcTypes = null; pcPending = pcFollowed(); pcDirty = false; pcError = '';
   }
 
@@ -179,7 +179,13 @@
 
   $('pcTest').addEventListener('click', async function () {
     try {
-      await pcSaveFields();
+      // Typed values are tried as they are: only Save replaces the saved token.
+      const id = $('pcAppId').value.trim(), secret = $('pcSecret').value.trim();
+      if (id || secret) {
+        await post('/api/admin/planning-center/test', { app_id: id, secret: secret });
+        okMsg('Planning Center accepts that token. Press Save to use it.');
+        return;
+      }
       renderPc();
       await loadPcTypes(false);
       if (!pcError) okMsg('Connected to Planning Center.');

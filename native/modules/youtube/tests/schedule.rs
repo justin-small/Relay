@@ -211,6 +211,9 @@ async fn the_publishing_routes_ask_planning_center_by_name() {
     assert_eq!(*lock(&r.plan.asked), ["25769"]);
     assert_eq!(r.get(&format!("{a}/publishing/2x/episodes")).await.0, StatusCode::NOT_FOUND, "a channel id that is not one");
     assert_eq!(lock(&r.plan.asked).len(), 1, "never asked");
+    r.plan.no_types.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (s, d, _) = r.get(&format!("{a}/publishing")).await;
+    assert_eq!((s, &d["error"]), (StatusCode::BAD_GATEWAY, &json!("Planning Center did not answer.")), "never an empty list for one that was not read");
     r.plan.off.store(true, std::sync::atomic::Ordering::Relaxed);
     let (s, d, _) = r.get(&format!("{a}/publishing")).await;
     assert_eq!((s, &d["error"]), (StatusCode::CONFLICT, &json!(NO_PC)), "Planning Center off");

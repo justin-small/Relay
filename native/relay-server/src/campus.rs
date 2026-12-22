@@ -187,7 +187,7 @@ impl Campus {
         let captions = make(Arc::clone(&settings), (self.outside)(Arc::clone(&scheduler)));
         captions.attach();
         let cfg = settings.get();
-        captions.hub().set_blocklist(&relay_captions::redact::read_blocklist_file(&settings.blocklist_path()));
+        captions.load_blocklist();
         // So the list of recordings is there before the first start.
         captions.recorder().lock().unwrap_or_else(std::sync::PoisonError::into_inner).configure(&settings.recordings_path(), cfg.pointer("/recording/keep_runs").and_then(Value::as_i64).unwrap_or(20));
         scheduler.attach(&captions);

@@ -443,6 +443,14 @@ impl Captions {
         self.hub.broadcast_viewers(&self.targets_payload());
     }
 
+    /// Apply the blocklist file to the hub. Called as captions are assembled, so the page lists the terms (and saving it keeps
+    /// them) before the first start. A file that cannot be read leaves the hub as it was.
+    pub fn load_blocklist(&self) {
+        if let Some(terms) = read_blocklist_file(&self.settings.blocklist_path()) {
+            self.hub.set_blocklist(&terms);
+        }
+    }
+
     // ---- the pipeline -----------------------------------------------------------------------------------------------------
     /// Start the captions part: open the capture, the transcription session and the translator.
     pub async fn start_captions(&self) -> Result<Value, StartRefused> {
@@ -475,7 +483,7 @@ impl Captions {
 
         let history = cfg.get("history_lines").and_then(Value::as_u64).unwrap_or(40) as usize;
         self.hub.set_history_lines(history);
-        self.hub.set_blocklist(&read_blocklist_file(&self.settings.blocklist_path()));
+        self.load_blocklist();
         self.close_text_pipeline().await;
         let lane = match cfg.get("audio_lane") {
             Some(Value::String(s)) => s.clone(),

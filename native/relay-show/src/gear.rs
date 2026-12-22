@@ -261,6 +261,15 @@ pub async fn check_tables(pool: &SqlitePool) -> std::result::Result<(), String> 
     Ok(())
 }
 
+/// A closet as the Network page saves it: the rack's name, the place to make it in when there is no rack of that name,
+/// and its gear top to bottom.
+#[derive(Clone, Debug, Default)]
+pub struct Closet {
+    pub name: String,
+    pub place: Option<i64>,
+    pub gear: Vec<i64>,
+}
+
 async fn count(conn: &mut SqliteConnection, sql: &'static str) -> Result<i64> {
     Ok(sqlx::query(sql).fetch_one(conn).await?.get("n"))
 }
@@ -304,6 +313,20 @@ async fn merge(conn: &mut SqliteConnection, into: i64, other: i64) -> Result<()>
                     .bind(mine.id)
                     .execute(&mut *conn)
                     .await?;
+                // Its cables move to the kept port first (deleting a port deletes its cables). One that would then join a
+                // port to itself, or repeat a cable the kept port has, stays behind and goes with the port; a note on the
+                // repeat moves to the kept cable.
+                sqlx::query(
+                    "update cables set note = coalesce((select o.note from cables o where o.note != '' \
+                     and ((o.port_a = ?2 and o.port_b in (cables.port_a, cables.port_b)) or (o.port_b = ?2 and o.port_a in (cables.port_a, cables.port_b)))), '') \
+                     where note = '' and ?1 in (port_a, port_b)",
+                )
+                .bind(mine.id)
+                .bind(port.id)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query("update or ignore cables set port_a = ?1 where port_a = ?2").bind(mine.id).bind(port.id).execute(&mut *conn).await?;
+                sqlx::query("update or ignore cables set port_b = ?1 where port_b = ?2").bind(mine.id).bind(port.id).execute(&mut *conn).await?;
                 sqlx::query("delete from ports where id = ?").bind(port.id).execute(&mut *conn).await?;
             }
         }
@@ -317,6 +340,8 @@ async fn merge(conn: &mut SqliteConnection, into: i64, other: i64) -> Result<()>
          notes = case when notes = '' then (select notes from gear where id = ?2) else notes end, \
          place_id = coalesce(place_id, (select place_id from gear where id = ?2)), \
          position = case when rack_id is not null then position else (select position from gear where id = ?2) end, \
+         unit = case when rack_id is null then (select unit from gear where id = ?2) when rack_id = (select rack_id from gear where id = ?2) then coalesce(unit, (select unit from gear where id = ?2)) else unit end, \
+         units = case when rack_id is null or (unit is null and rack_id = (select rack_id from gear where id = ?2)) then (select units from gear where id = ?2) else units end, \
          rack_id = coalesce(rack_id, (select rack_id from gear where id = ?2)), \
          last_seen = max(last_seen, (select last_seen from gear where id = ?2)) where id = ?1",
     )
@@ -545,6 +570,47 @@ impl Registry {
             .bind(gid)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// The Network page's save, in one transaction: each closet's rack (made in its `place` when there is none) takes its
+    /// gear in order, `unplaced` gear leaves its rack, and a rack named in `removed` goes only when it holds nothing. Racks
+    /// and gear that are not named are left alone.
+    pub async fn save_closets(&self, closets: &[Closet], unplaced: &[i64], removed: &[String]) -> Result<()> {
+        let _one = self.write.lock().await;
+        let mut tx = self.pool.begin().await?;
+        for &gid in unplaced {
+            sqlx::query("update gear set rack_id = null, unit = null where id = ?").bind(gid).execute(&mut *tx).await?;
+        }
+        for (position, closet) in closets.iter().enumerate() {
+            let name = squeeze(&closet.name, RACK_MAX);
+            let found: Option<i64> = sqlx::query_scalar("select id from racks where name = ? collate nocase order by id").bind(&name).fetch_optional(&mut *tx).await?;
+            let rack = if let Some(id) = found {
+                id
+            } else {
+                let Some(place) = closet.place else { return Err(Error::Refused("name")) };
+                if count(&mut tx, "select count(*) n from racks").await? >= MAX_RACKS {
+                    return Err(Error::Refused("too_many"));
+                }
+                sqlx::query("insert into racks (place_id, name, created_at) values (?, ?, ?)").bind(place).bind(&name).bind(relay_auth::now()).execute(&mut *tx).await?.last_insert_rowid()
+            };
+            sqlx::query("update racks set position = ? where id = ?").bind(i64::try_from(position).unwrap_or(i64::MAX)).bind(rack).execute(&mut *tx).await?;
+            for (i, &gid) in closet.gear.iter().enumerate() {
+                sqlx::query("update gear set unit = case when rack_id = ?1 then unit else null end, rack_id = ?1, place_id = (select place_id from racks where id = ?1), position = ?2 where id = ?3")
+                    .bind(rack)
+                    .bind(i64::try_from(i).unwrap_or(i64::MAX))
+                    .bind(gid)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        for name in removed {
+            sqlx::query("delete from racks where name = ? collate nocase and not exists (select 1 from gear where rack_id = racks.id)")
+                .bind(squeeze(name, RACK_MAX))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 

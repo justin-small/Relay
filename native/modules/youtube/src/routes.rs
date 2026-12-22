@@ -191,7 +191,8 @@ async fn publishing_channels(State(c): State<Ctx>) -> Response {
     let followed: Vec<String> = c.host.settings("planning_center").map_or_default(|p| p["service_types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect());
     let types: Vec<Value> = match pc.0.service_types().await {
         Ok(v) => v.as_array().into_iter().flatten().filter(|t| t["id"].as_str().is_some_and(|i| followed.iter().any(|f| f == i))).cloned().collect(),
-        Err(_) => Vec::new(),
+        // An empty list would read as "nothing followed", and saving the schedule would forget what was.
+        Err(e) => return error(502, &e),
     };
     Json(json!({"channels": channels, "service_types": types})).into_response()
 }
