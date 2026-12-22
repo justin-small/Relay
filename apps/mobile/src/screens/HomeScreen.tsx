@@ -31,6 +31,7 @@ export function HomeScreen() {
   useRepeat(refreshHome, 30, true);
 
   async function arriveByLocation() {
+    if (demo) return checkIn();
     setFinding(true);
     setLocationNote(null);
     try {
@@ -91,7 +92,9 @@ export function HomeScreen() {
             <Text style={[styles.label, { color: t.success }]}>Checked in {clock(checkin.ts)}</Text>
           ) : checkin?.geofence ? (
             <>
-              <Muted>Check in sends your current location to your church’s Relay once to confirm you’re on site. Relay saves the check-in without your coordinates.</Muted>
+              <Muted>{demo
+                ? "Try checking in without sharing your location."
+                : "Check in sends your current location to your church’s Relay once to confirm you’re on site. Relay saves the check-in without your coordinates."}</Muted>
               <ActionButton title={finding ? "Finding you…" : "Check in"} disabled={finding} onPress={() => void arriveByLocation()} />
             </>
           ) : checkin ? (

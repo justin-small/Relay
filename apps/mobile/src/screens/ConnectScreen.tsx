@@ -23,8 +23,9 @@ export function ConnectScreen() {
   const [mustChange, setMustChange] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const [newPassword, setNewPassword] = useState("");
+  const showCrewRules = Platform.OS === "android" || Platform.OS === "ios";
   const canSignIn = !!username && !!password && (!mustChange || !!newPassword)
-    && !busy && (Platform.OS !== "android" || accepted);
+    && !busy && (!showCrewRules || accepted);
   const [problem, setProblem] = useState<string | null>(null);
   const [permission, askPermission] = useCameraPermissions();
 
@@ -92,7 +93,7 @@ export function ConnectScreen() {
               <Field placeholder="Username" value={username} onChangeText={setUsername} textContentType="username" />
               <Field placeholder="Password" value={password} onChangeText={setPassword} textContentType="password" secureTextEntry onSubmitEditing={() => void submit()} />
               {mustChange ? <Field placeholder="New password" value={newPassword} onChangeText={setNewPassword} textContentType="newPassword" secureTextEntry onSubmitEditing={() => void submit()} /> : null}
-              {Platform.OS === "android" ? (
+              {showCrewRules ? (
                 <>
                   <SectionTitle title="Crew rules" />
                   <Muted>No harassment, threats, hate speech, sexual content or sharing private information without permission. Press and hold a chat message to report it or block its author.</Muted>

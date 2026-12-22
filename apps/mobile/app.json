@@ -9,6 +9,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.relay.crew",
+      "buildNumber": "1",
       "supportsTablet": true,
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Relay Crew connects to your church's Relay on the local network.",
@@ -71,6 +72,12 @@
         }
       ],
       "expo-background-task",
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
       [
         "expo-local-authentication",
         {

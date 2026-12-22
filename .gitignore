@@ -55,6 +55,9 @@ docs/ui-audit/*
 # The shared-style exceptions (#463) are committed; the rest of the audit stays local.
 !docs/ui-audit/standardization-spec.md
 
+# Code audit: describes unfixed weaknesses, so it stays local
+docs/audit/
+
 # Mixing console snapshots and site mockups (local only)
 board configs/
 site/mockups/
