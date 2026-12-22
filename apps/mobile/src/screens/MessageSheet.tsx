@@ -30,7 +30,7 @@ export function MessageSheet({ message, onClose }: { message: Message | null; on
       {mine ? null : (
         <>
           <ActionButton
-            title="Report"
+            title="Report message and author"
             secondary
             onPress={() =>
               act(async (id) => {

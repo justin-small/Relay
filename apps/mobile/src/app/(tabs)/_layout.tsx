@@ -1,4 +1,5 @@
 import { Tabs } from "expo-router";
+import { Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, useCanvas } from "../../components";
 import { useTheme } from "../../theme";
@@ -20,8 +21,9 @@ export default function CrewTabs() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        // Tabs run down the left on a wide canvas (an iPad, the Duo unfolded in landscape), along the bottom otherwise.
-        tabBarPosition: canvas === "expanded" ? "left" : "bottom",
+        // Android keeps the bar after the screen in both layouts. Removing a left rail
+        // while rotating the Pixel Fold otherwise detaches the focused chat composer.
+        tabBarPosition: canvas === "expanded" ? (Platform.OS === "android" ? "right" : "left") : "bottom",
         tabBarActiveTintColor: t.success,
         tabBarInactiveTintColor: t.muted,
         tabBarStyle: {

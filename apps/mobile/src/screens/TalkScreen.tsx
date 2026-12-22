@@ -88,7 +88,9 @@ export function TalkScreen() {
         {status === "off" ? (
           <Card>
             <SectionTitle title="Intercom" />
-            <Muted>Join to hear your channels and talk to your crew. A headset works best.</Muted>
+            <Muted>{session?.demo
+              ? "Try the intercom with sample channels. The demo does not use your microphone."
+              : "Your microphone sends live audio to your selected channels while you hold Talk or leave it latched. Remote intercom uses Cloudflare. A headset works best."}</Muted>
             <ActionButton title="Join the intercom" onPress={() => session && void talk.join(session)} />
           </Card>
         ) : (
