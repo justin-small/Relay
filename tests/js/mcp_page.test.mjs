@@ -11,7 +11,13 @@ import { describe, it } from "node:test";
 import vm from "node:vm";
 
 class Node_ {
-  constructor(tag) { this.tagName = tag.toUpperCase(); this.childNodes = []; this.className = ""; this.hidden = false; this.disabled = false; this.value = ""; this.dataset = {}; this.listeners = {}; this._text = ""; }
+  constructor(tag) {
+    this.tagName = tag.toUpperCase(); this.childNodes = []; this.className = ""; this.hidden = false; this.disabled = false; this.value = ""; this.dataset = {}; this.listeners = {}; this._text = "";
+    // The element properties the page sets through relayUI.el, which assigns only what the element has.
+    for (const k of ["type", "id", "htmlFor", "placeholder", "rows", "maxLength", "href", "title", "name", "autocomplete"]) this[k] = "";
+    this.checked = false; this.selected = false; this.required = false; this.multiple = false;
+  }
+  setAttribute() {}
   get nodeType() { return 1; }
   appendChild(n) { this.childNodes.push(n); return n; }
   append(...all) { all.forEach((n) => this.appendChild(n)); }

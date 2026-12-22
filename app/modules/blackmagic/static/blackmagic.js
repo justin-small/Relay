@@ -664,7 +664,7 @@
     }
     if (manage) {
       (d.presets || []).forEach(function (p) {
-        box.append(el('div', 'bmgap', el('span', { text: p.name }), el('span', { className: 'muted', text: Object.keys(p.routes).length + ' outputs' }),
+        box.append(el('div', 'bmgap', el('span', { text: p.name }), el('span', { className: 'muted', text: p.outputs === undefined ? '' : p.outputs + ' outputs' }),
           button('Delete', async function () {
             if (!(await relayUI.confirm('Delete the preset "' + p.name + '"?'))) return;
             draw(await send('DELETE', '/api/admin/blackmagic/videohub/presets/' + encodeURIComponent(d.id) + '/' + encodeURIComponent(p.id)));

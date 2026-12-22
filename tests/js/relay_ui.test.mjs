@@ -11,7 +11,14 @@ import { describe, it } from "node:test";
 import vm from "node:vm";
 
 class Node_ {
-  constructor(tag) { this.tagName = tag; this.childNodes = []; this.className = ""; this.hidden = false; this._text = ""; this.dataset = {}; }
+  constructor(tag) {
+    this.tagName = tag; this.childNodes = []; this.className = ""; this.hidden = false; this._text = ""; this.dataset = {};
+    this.attrs = {};
+    // The element properties the helpers set: el() assigns only what the element has.
+    for (const k of ["htmlFor", "type", "value", "src", "alt", "decoding", "loading"]) this[k] = "";
+    this.disabled = false; this.selected = false; this.draggable = true;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
   get nodeType() { return 1; }
   appendChild(n) { this.childNodes.push(n); return n; }
   addEventListener(type, fn) { (this.listeners ||= {})[type] = fn; }
@@ -63,6 +70,12 @@ describe("el", () => {
     assert.equal(n.type, "button");
     assert.equal(n.disabled, true);
     assert.equal(n.textContent, "<b>Go</b>");
+  });
+  it("takes HTML attribute names, as properties where they have one and attributes where they do not", () => {
+    const n = ui.el("td", { class: "nk-sheet nk-l7160", for: "x", colspan: "3", "aria-label": "Name", "data-x": "1", list: "names", maxlength: 60, title: undefined, rowspan: null });
+    assert.equal(n.className, "nk-sheet nk-l7160");
+    assert.equal(n.htmlFor, "x");
+    assert.deepEqual(n.attrs, { colspan: "3", "aria-label": "Name", "data-x": "1", list: "names", maxlength: "60" });
   });
   it("adds children, skipping empty ones, flattening lists", () => {
     const n = ui.el("div", "", [ui.el("span", "a"), null, false, "", "x"], 0);

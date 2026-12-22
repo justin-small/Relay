@@ -43,19 +43,20 @@
         lv.appendChild(el('tr', '', el('td', '', d.device), el('td', '', c.channel), el('td', '', String(c.level))));
       });
     });
+    starred = new Set((s.starred || []).map(starKey));
     const stars = $('danteStars');
     stars.replaceChildren();
     s.devices.forEach(function (d) {
       d.transmit.forEach(function (c) {
         const box = el('input');
         box.type = 'checkbox';
-        box.checked = starred.has(d.name + '\n' + c);
+        box.checked = starred.has(starKey([d.name, c]));
         box.disabled = !can('dante.manage');
         box.onchange = async function () {
           showError('');
           try {
             const r = await send('POST', '/api/admin/dante/star', { device: d.name, channel: c, on: box.checked });
-            starred = new Set(r.starred.map(function (x) { return x[0] + '\n' + x[1]; }));
+            starred = new Set(r.starred.map(starKey));
           } catch (e) { showError(e.message); box.checked = !box.checked; }
         };
         stars.appendChild(el('label', '', box, ' ' + d.name + ': ' + c));
@@ -64,6 +65,7 @@
   }
 
   let starred = new Set();
+  function starKey(pair) { return pair[0] + '\n' + pair[1]; }
   async function history() {
     try {
       const h = await send('GET', '/api/admin/dante/history');

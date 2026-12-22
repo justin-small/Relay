@@ -50,7 +50,7 @@
   // ------------------------------------------------------------------------------------------ one desk, live
   function deskView(d) {
     let v = views[d.id];
-    const sig = d.model + '|' + d.can_name + '|' + d.colours + '|' + d.can_assign + '|' + can('audio_mixers.control');
+    const sig = d.model + '|' + d.can_name + '|' + d.colours + '|' + d.can_assign + '|' + d.gear_id + '|' + can('audio_mixers.control');
     if (v && v.sig === sig) return v;
     const root = el('section', 'amdesk');
     v = views[d.id] = { root: root, rows: {}, sig: sig, tab: (v && v.tab) || 'in' };

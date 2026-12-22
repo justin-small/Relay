@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::gate::{building_of_item, gate, gate_in, Buildings};
+use relay_core::gear::{GearCap, GEAR};
 use relay_core::Host;
 use serde_json::{json, Value};
 
@@ -50,9 +51,26 @@ async fn can_manage(c: &Ctx, parts: &axum::http::request::Parts) -> bool {
     c.host.caller(parts).await.is_some_and(|u| u.can("audio_mixers.manage"))
 }
 
-fn state(c: &Ctx, manage: bool) -> Value {
+/// Core's gear id of each desk it has recorded (`mixer:<id>`), which the page needs to draw the desk's route editor.
+async fn gear_ids(c: &Ctx) -> BTreeMap<String, i64> {
+    let mut out = BTreeMap::new();
+    let Some(gear) = c.host.using::<GearCap>(GEAR).map(|g| Arc::clone(&g.0)) else { return out };
+    for d in c.service.desks() {
+        if let Ok(Some(item)) = gear.find(&format!("mixer:{}", d.id())).await {
+            out.insert(d.id().to_owned(), item.id);
+        }
+    }
+    out
+}
+
+fn state(c: &Ctx, manage: bool, gears: &BTreeMap<String, i64>) -> Value {
     let s = c.service.settings();
     let mut out = c.service.snapshot(true);
+    for desk in out["desks"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = desk["id"].as_str().and_then(|i| gears.get(i)).copied() {
+            desk["gear_id"] = json!(id);
+        }
+    }
     out["settings"] = if manage { s } else { json!({"desks": s["desks"], "names": s["names"]}) };
     out["models"] = json!(models());
     out["colours"] = json!(COLOURS);
@@ -63,7 +81,7 @@ fn state(c: &Ctx, manage: bool) -> Value {
 async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let manage = can_manage(&c, &parts).await;
-    Json(state(&c, manage)).into_response()
+    Json(state(&c, manage, &gear_ids(&c).await)).into_response()
 }
 
 /// The state once it differs from version `since`, or after [`WAIT`] anyway (the page asks again at once).
@@ -73,7 +91,8 @@ async fn admin_wait(State(c): State<Ctx>, Query(q): Query<BTreeMap<String, Strin
     let mut rx = c.service.versions();
     let _ = tokio::time::timeout(WAIT, rx.wait_for(|v| i64::try_from(*v).ok() != Some(since))).await;
     let manage = can_manage(&c, &parts).await;
-    let body = c.service.shared_state(manage, || state(&c, manage));
+    let gears = gear_ids(&c).await;
+    let body = c.service.shared_state(manage, || state(&c, manage, &gears));
     ([(CONTENT_TYPE, "application/json")], body).into_response()
 }
 
@@ -134,7 +153,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         .collect();
     c.host.note(&parts, "audio_mixers.settings", "Changed the audio mixer setup", "", Some(json!({"desks": desks, "watchdog": new["watchdog"]["on"]}))).await;
     let manage = can_manage(&c, &parts).await;
-    Json(state(&c, manage)).into_response()
+    Json(state(&c, manage, &gear_ids(&c).await)).into_response()
 }
 
 /// How Python printed a value in the audit line.
@@ -206,7 +225,7 @@ async fn admin_baseline(State(c): State<Ctx>, Path(did): Path<String>, req: Requ
     }
     c.host.note(&parts, "audio_mixers.baseline", &format!("Saved the watchdog baseline for {}", d.cfg.name), "", None).await;
     let manage = can_manage(&c, &parts).await;
-    Json(state(&c, manage)).into_response()
+    Json(state(&c, manage, &gear_ids(&c).await)).into_response()
 }
 
 async fn admin_people(State(c): State<Ctx>) -> Response {

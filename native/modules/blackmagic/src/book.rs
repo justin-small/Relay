@@ -223,7 +223,7 @@ pub async fn read(gear: &dyn Gear, routes: Option<&Arc<dyn Routes>>, clean: &Val
         let mut held = Held { notes: gear.notes(item.id).await?, item, presets: Vec::new() };
         if let Some(routes) = routes.filter(|_| field(dev, "kind") == "videohub") {
             let salvos = routes.salvos(&preset_scope(id)).await.map_err(|_| GearError::Unavailable)?;
-            held.presets = salvos.iter().map(|s| json!({"id": s["id"].to_string(), "name": s["name"]})).collect();
+            held.presets = salvos.iter().map(|s| json!({"id": s["id"].to_string(), "name": s["name"], "outputs": s["routes"].as_array().map_or(0, Vec::len)})).collect();
         }
         book.devices.insert(id.to_owned(), held);
     }

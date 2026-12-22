@@ -209,6 +209,10 @@ with section("relay-mock and Relay together"):
                     eq(f"desk {desk}: the test channel is written", bench(f"audio_mixers/{desk}", strip=strip, confirm=True)["Mute a test channel"], wrote)
                 reads("the test channel is left muted, as it was", "audio_mixers", lambda x: all(desk["strips"][0]["muted"] for desk in x["desks"]))
 
+            # Core has recorded each connected desk, so the page can draw its sends (#1048).
+            if "allen_heath" in d:
+                reads("each desk carries core's gear id", "audio_mixers", lambda x: all(desk["gear_id"] for desk in x["desks"]))
+
             # The first button of each: QLC+ also lists its grand master and "stop all" after the console's own buttons.
             cues = {c["program"]: c["id"] for c in reversed(owner.get("/api/admin/lighting").json()["cues"]) if c["kind"] == "button"}
             for program in ("tlc", "qlcplus"):

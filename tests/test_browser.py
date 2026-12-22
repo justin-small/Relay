@@ -11,9 +11,12 @@ Skipped when Playwright is not installed. To run it:
     pip install playwright==1.65.2 && python -m playwright install chromium-headless-shell
     python tests/test_browser.py
 """
+import contextlib
 import json
 import os
+import socketserver
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import check, done, eq, section, skip, wait_for  # noqa: E402
@@ -41,6 +44,29 @@ ROLES = ["member", "viewer", "operator", "admin", "owner"]
 PERMISSIONS = {role: relay.user(role).get("/api/admin/me").json()["permissions"] for role in ROLES}
 BASE = relay.admin_url              # the operator panel
 VIEWER = relay.viewer_url
+
+
+@contextlib.contextmanager
+def videohub():
+    """A two by two Videohub on a port of its own: it sends its status to whoever connects, and listens."""
+    prelude = ("PROTOCOL PREAMBLE:\nVersion: 2.8\n\n"
+               "VIDEOHUB DEVICE:\nDevice present: true\nModel name: Blackmagic Smart Videohub\nVideo inputs: 2\nVideo outputs: 2\n\n"
+               "INPUT LABELS:\n0 Camera 1\n1 Camera 2\n\nOUTPUT LABELS:\n0 Main\n1 Overflow\n\n"
+               "VIDEO OUTPUT LOCKS:\n0 U\n1 U\n\nVIDEO OUTPUT ROUTING:\n0 0\n1 1\n\nEND PRELUDE:\n\n").encode()
+
+    class Hub(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.sendall(prelude)
+            while said := self.request.recv(4096):
+                self.request.sendall(b"ACK\n\n" * said.count(b"\n\n"))
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Hub) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server.server_address[1]
+        finally:
+            server.shutdown()
 
 
 def browser_context(browser, **kwargs):
@@ -698,6 +724,35 @@ try:
             wait_for(lambda: len(lane_of()["members"]) == 2)
             eq("both ticks are kept", len(lane_of()["members"]), 2)
             actx.close()
+
+        with section("NDI: a feed is added from the Going out tab (#1048)"):
+            octx, page, seen = owner_page()
+            page.evaluate("() => { location.hash = 'ndi' }")
+            page.get_by_role("tab", name="Going out", exact=True).click()
+            page.fill("#ndiRtName", "Lobby TV")
+            page.click("#ndiRtAdd")
+            page.wait_for_selector("#ndiRtNone", state="hidden")
+            eq("the feed is saved", [o["name"] for o in json.loads(relay.config_path.read_text(encoding="utf-8"))["ndi"]["router_outputs"]], ["Lobby TV"])
+            check("and its route editor is drawn", page.locator("#ndiRtGrid").is_visible())
+            eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+            octx.close()
+
+        with section("Videohub: the side panel is drawn once a preset is saved (#1048)"), videohub() as port, \
+                Live(config={"security": ROOMY, "modules": {"blackmagic": {"enabled": True}},
+                             "blackmagic": {"devices": [{"id": "hub", "name": "Hub", "kind": "videohub", "host": "127.0.0.1", "port": port, "enabled": True}]}}) as video:
+            boss = video.owner()
+            check("the router connects", wait_for(lambda: boss.get("/api/admin/blackmagic").json()["connected"] == 1))
+            made = boss.post("/api/admin/blackmagic/videohub/presets", json={"device": "hub", "name": "Sunday"})
+            eq("a preset is saved, and says how many outputs it holds", made.json()["devices"][0]["presets"][0]["outputs"], 2)
+            octx = browser_context(browser, viewport={"width": 1280, "height": 800})
+            octx.add_cookies([{"name": c.name, "value": c.value, "url": video.admin_url} for c in boss.cookies.jar])
+            page = octx.new_page()
+            seen = watch(page)
+            page.goto(video.admin_url + "/admin#blackmagic", wait_until="load")
+            page.wait_for_selector("#bmDrawer >> text=All routes, presets and labels")
+            check("the preset is listed with its size", "2 outputs" in page.text_content("#bmDrawer"), page.text_content("#bmDrawer"))
+            eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+            octx.close()
 
         with section("parent paging: a room page's warning goes once a read works again"), \
                 Live(config={"security": ROOMY, "modules": {"parent_paging": {"enabled": True}}}) as kids:

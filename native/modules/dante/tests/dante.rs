@@ -282,7 +282,7 @@ async fn the_state_route_reads_what_the_page_reads() {
     assert_eq!(status, StatusCode::OK);
     let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["devices", "error", "leader", "levels", "online", "problems", "reachable", "running", "scanned", "unreachable"]);
+    assert_eq!(keys, ["devices", "error", "leader", "levels", "online", "problems", "reachable", "running", "scanned", "starred", "unreachable"]);
     assert_eq!(body["devices"].as_array().unwrap().len(), 3);
     r.role("viewer");
     assert_eq!(r.post("/api/admin/dante/scan", json!({})).await.0, StatusCode::FORBIDDEN, "a viewer cannot scan");
