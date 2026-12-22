@@ -36,6 +36,12 @@ pub const FAILOVER_AFTER: Duration = Duration::from_secs(10);
 /// How often, while offline, the chosen service is tried again.
 pub const PROBE_EVERY: Duration = Duration::from_secs(30);
 const PROBE_WAIT: Duration = Duration::from_secs(10);
+/// An input gone this long counts as captions dropped.
+pub const INPUT_DROPPED_AFTER_S: f64 = 10.0;
+/// How long Stop waits for the last lines to be translated.
+const FINISH_WAIT: Duration = Duration::from_secs(3);
+/// How often the input and the recording are looked at for a change to announce.
+const HEALTH_EVERY: Duration = Duration::from_secs(1);
 pub const OFFLINE_WARNING: &str = "The transcription service cannot be reached, so captions are running offline. Translation still needs the internet.";
 
 pub const REHEARSAL_REFUSAL: &str = "Rehearsal mode: capture is disabled so nothing is billed. The viewer pages are showing canned captions. Restart Relay without RELAY_DEMO=1 to go live.";
@@ -140,6 +146,8 @@ struct View {
     consumer: Option<u64>,
     /// Watches the chosen service while the offline fallback is on.
     failover: Option<JoinHandle<()>>,
+    /// Announces a lost input or a failed recording.
+    health: Option<JoinHandle<()>>,
     stream_running: bool,
     stream_started_at: Option<f64>,
     /// The Captions module is on: it has added itself to the stream.
@@ -197,6 +205,7 @@ pub struct Captions {
     outside: Arc<dyn Outside>,
     backends: Mutex<Backends>,
     recorder: Arc<Mutex<Recorder>>,
+    recording: crate::recorder::Health,
     view: Mutex<View>,
     /// One start, stop or change at a time (the pipeline's `_lock`).
     op: tokio::sync::Mutex<()>,
@@ -215,6 +224,7 @@ impl Captions {
             connect: parts.connect,
             outside: parts.outside,
             backends: Mutex::new(parts.backends),
+            recording: parts.recorder.health(),
             recorder: Arc::new(Mutex::new(parts.recorder)),
             view: Mutex::new(View::default()),
             op: tokio::sync::Mutex::new(()),
@@ -264,9 +274,24 @@ impl Captions {
     }
 
     /// Captions are down although the show is running and wants them, so nobody asked for them to stop: a restart or a
-    /// switch-on that was refused.
+    /// switch-on that was refused, a session that gave up, or an input gone for [`INPUT_DROPPED_AFTER_S`].
     pub fn dropped(&self) -> bool {
         let wanted = self.captions_wanted();
+        let session = {
+            let v = lock(&self.view);
+            if !(wanted && v.attached && v.stream_running) {
+                return false;
+            }
+            if !v.running {
+                return true;
+            }
+            v.session.clone()
+        };
+        session.is_some_and(|s| s.fatal()) || self.capture.status().get("lost_s").and_then(Value::as_f64).is_some_and(|s| s > INPUT_DROPPED_AFTER_S)
+    }
+
+    /// The stream wants captions and has none: Start tries them again.
+    fn captions_down(&self, wanted: bool) -> bool {
         let v = lock(&self.view);
         wanted && v.attached && v.stream_running && !v.running
     }
@@ -349,6 +374,8 @@ impl Captions {
             "running": stream_running,
             "started_at": stream_started,
             "captions_running": running,
+            "captions_down": self.captions_down(cfg.get("stream_captions").and_then(Value::as_bool).unwrap_or(true)),
+            "recording": self.recording.status(),
             "stream": self.stream_status(),
             "error": self.last_error(),
             // What transcribes the main feed, and the sentence for why it is not what the operator chose.
@@ -397,6 +424,8 @@ impl Captions {
             "type": "meter",
             "running": stream_running,
             "started_at": started_at,
+            "captions_down": self.captions_down(self.captions_wanted()),
+            "lost": a.get("reconnecting").and_then(Value::as_bool).unwrap_or(false),
             "level": num("level", 0.0),
             "rms_dbfs": num("rms_dbfs", -60.0),
             "peak_dbfs": num("peak_dbfs", -60.0),
@@ -514,12 +543,16 @@ impl Captions {
             error = start_message("no_translation_key").map(str::to_owned);
         }
         lock(&self.view).last_error = error;
+        self.watch_health();
         self.push_status();
         Ok(self.status())
     }
 
     pub async fn stop_captions(&self) -> Value {
         let _op = self.op.lock().await;
+        if let Some(task) = lock(&self.view).health.take() {
+            task.abort();
+        }
         self.close_text_pipeline().await;
         self.capture.stop();
         {
@@ -533,6 +566,8 @@ impl Captions {
     }
 
     pub async fn restart(&self) -> Value {
+        // Held across both halves, so a Stop cannot land between them and be followed by a start.
+        let _s = self.stream_op.lock().await;
         if lock(&self.view).running {
             self.stop_captions().await;
             return match self.start_captions().await {
@@ -543,11 +578,35 @@ impl Captions {
         self.status()
     }
 
-    /// Open a run file, if recording is on. A failure is logged by the recorder and leaves no sink: the event still goes ahead.
+    /// Nothing tells the engine that its input has gone or its disk is full, so look, and announce a change.
+    fn watch_health(&self) {
+        let weak = Weak::clone(&self.weak);
+        let task = tokio::spawn(async move {
+            let mut last = None;
+            loop {
+                let Some(me) = weak.upgrade() else { return };
+                let now = (me.capture.status().get("error").cloned(), me.recording.status());
+                if last.as_ref().is_some_and(|l| *l != now) {
+                    me.push_status();
+                }
+                last = Some(now);
+                drop(me);
+                tokio::time::sleep(HEALTH_EVERY).await;
+            }
+        });
+        if let Some(old) = lock(&self.view).health.replace(task) {
+            old.abort();
+        }
+    }
+
+    /// Open a run file, if recording is on. A failure is logged and shown in the status, and leaves no sink: the event still goes
+    /// ahead.
     async fn begin_recording(&self, cfg: &Value, source: &str, targets: &[String]) {
         self.hub.remove_line_sink("recorder");
         let rec = cfg.get("recording").cloned().unwrap_or(Value::Null);
         if !rec.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+            // An earlier run's writer is done with by now, so this does not wait.
+            lock(&self.recorder).forget_failure();
             return;
         }
         let keep = rec.get("keep_runs").and_then(Value::as_i64).unwrap_or(20);
@@ -593,6 +652,32 @@ impl Captions {
             }
         }
         self.push_status();
+    }
+
+    /// A key was saved. A session that gave up (a refused key) is opened again with it, and the translator follows.
+    pub async fn apply_keys(&self) -> Value {
+        {
+            let _op = self.op.lock().await;
+            let (session, translator, chosen) = {
+                let v = lock(&self.view);
+                (v.session.clone(), v.translator.clone(), v.backend.clone())
+            };
+            if let (Some(_), Some(translator), Some(chosen)) = (session.filter(|s| s.fatal()), translator, chosen) {
+                let cfg = self.settings.get();
+                let src = source_language(&cfg);
+                let backend = lock(&self.backends).get(&chosen.id).cloned();
+                if let Some(backend) = backend {
+                    let spec = (backend.session)(&cfg, &backend.key(&cfg), &src);
+                    if let Some(watch) = lock(&self.view).failover.take() {
+                        watch.abort();
+                    }
+                    self.close_session().await;
+                    self.open_session(spec.clone(), &translator, &src);
+                    self.watch(&cfg, &backend, spec, &src);
+                }
+            }
+        }
+        self.apply_ai().await
     }
 
     /// Point the running translator at the provider and model the AI models page now picks, without touching the transcription
@@ -688,10 +773,12 @@ impl Captions {
             watch.abort();
         }
         self.close_session().await;
-        let translator = lock(&self.view).translator.take();
+        // The session's last line was just handed over: give it time to come back.
+        let translator = lock(&self.view).translator.clone();
         if let Some(t) = translator {
-            t.stop();
+            t.finish(FINISH_WAIT).await;
         }
+        lock(&self.view).translator = None;
     }
 
     // ---- offline fallback -------------------------------------------------------------------------------------------------
@@ -732,10 +819,11 @@ impl Captions {
             } else {
                 let session = lock(&me.view).session.clone();
                 let Some(session) = session else { continue };
-                if session.state() == "connected" || session.fatal() {
+                // Only a connection that stayed up ends an outage: one that is accepted and dropped again does not.
+                if session.steady() || session.fatal() {
                     since = Instant::now();
                 }
-                if since.elapsed() < after ||!me.connect.offline_ready(&local.model) {
+                if session.state() == "connected" || since.elapsed() < after || !me.connect.offline_ready(&local.model) {
                     continue;
                 }
             }
@@ -798,10 +886,14 @@ impl Captions {
     /// nothing is left half started.
     pub async fn start(&self) -> Result<Value, StartRefused> {
         let _s = self.stream_op.lock().await;
+        let wanted = self.captions_wanted() && lock(&self.view).attached;
         if lock(&self.view).stream_running {
+            // Captions that failed to come back are tried again.
+            if wanted && !lock(&self.view).running {
+                self.start_captions().await?;
+            }
             return Ok(self.status());
         }
-        let wanted = self.captions_wanted() && lock(&self.view).attached;
         if wanted {
             // A refused part leaves nothing half started.
             if let Err(e) = self.start_captions().await {

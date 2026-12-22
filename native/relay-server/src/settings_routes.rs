@@ -275,8 +275,11 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         // The lane set here is the first building's.
         if engine.running() && (has(&["source_language", "realtime"]) || (first && has(&["audio_lane"]))) {
             engine.restart().await;
-        } else if engine.running() && has(&["ai", "openai_api_key", "vercel_api_key"]) {
-            // A translation provider or key change moves the translator only; captions keep running.
+        } else if engine.running() && has(&["openai_api_key", "vercel_api_key", "elevenlabs_api_key"]) {
+            // Captions keep running; only a session that gave up is opened again.
+            engine.apply_keys().await;
+        } else if engine.running() && has(&["ai"]) {
+            // A translation provider change moves the translator only.
             engine.apply_ai().await;
         }
     }

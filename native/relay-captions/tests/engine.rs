@@ -58,6 +58,8 @@ struct Mic {
     open: AtomicBool,
     fail: Mutex<Option<String>>,
     started: Mutex<Vec<(String, bool)>>,
+    /// Seconds the input has been gone.
+    lost_s: AtomicUsize,
 }
 
 impl Capture for Mic {
@@ -73,7 +75,7 @@ impl Capture for Mic {
         self.open.store(false, Ordering::SeqCst);
     }
     fn status(&self) -> Value {
-        json!({"running": self.open.load(Ordering::SeqCst), "level": 0.25, "rms_dbfs": -12.0, "peak_dbfs": -6.0, "clipping": false, "clipped_samples": 0, "speaking": true})
+        json!({"running": self.open.load(Ordering::SeqCst), "level": 0.25, "rms_dbfs": -12.0, "peak_dbfs": -6.0, "clipping": false, "clipped_samples": 0, "speaking": true, "lost_s": self.lost_s.load(Ordering::SeqCst) as f64})
     }
     fn add_consumer(&self) -> (u64, AudioFeed) {
         self.consumers.add()
@@ -89,6 +91,8 @@ struct Socket {
     sent: Arc<Mutex<Vec<Outgoing>>>,
     /// The internet is out: only offline addresses open.
     down: AtomicBool,
+    /// The service accepts a connection and drops it at once.
+    flapping: AtomicBool,
 }
 
 impl Connect for Socket {
@@ -106,9 +110,13 @@ impl Connect for Socket {
             let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(256);
             let (inc_tx, inc_rx) = mpsc::channel::<Incoming>(256);
             let sent = Arc::clone(&self.sent);
+            let flapping = self.flapping.load(Ordering::SeqCst) && !req.url.starts_with("offline://");
             tokio::spawn(async move {
                 for e in events {
                     let _ = inc_tx.send(Incoming::Text(e.to_string())).await;
+                }
+                if flapping {
+                    let _ = inc_tx.send(Incoming::Closed(None)).await;
                 }
                 while let Some(o) = out_rx.recv().await {
                     sent.lock().unwrap().push(o);
@@ -194,8 +202,8 @@ fn rig(name: &str, cfg: Value, scripts: Vec<Vec<Value>>) -> Rig {
     let dir = tmp(name);
     let mem = Arc::new(Mem { cfg: Mutex::new(cfg), dir: dir.clone() });
     let hub = Hub::with(Box::new(redact::factory()), Box::new(relay_captions::clock::wall));
-    let mic = Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), fail: Mutex::new(None), started: Mutex::new(Vec::new()) });
-    let socket = Arc::new(Socket { events: Mutex::new(scripts.into()), connects: AtomicUsize::new(0), sent: Arc::new(Mutex::new(Vec::new())), down: AtomicBool::new(false) });
+    let mic = Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), fail: Mutex::new(None), started: Mutex::new(Vec::new()), lost_s: AtomicUsize::new(0) });
+    let socket = Arc::new(Socket { events: Mutex::new(scripts.into()), connects: AtomicUsize::new(0), sent: Arc::new(Mutex::new(Vec::new())), down: AtomicBool::new(false), flapping: AtomicBool::new(false) });
     let model = Arc::new(Model { calls: Mutex::new(Vec::new()) });
     let room = Arc::new(Room::default());
     let cap = Captions::new(Parts {
@@ -564,5 +572,110 @@ async fn without_the_fallback_an_outage_stays_on_the_chosen_service() {
     r.cap.start().await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await; // allow-sleep: shows that no switch happens
     assert_eq!(r.cap.status()["backend"]["id"], "scribe");
+    r.cap.stop().await;
+}
+
+// ---- lost audio, failed restarts and recording failures (#1049) --------------------------------------------------------
+
+#[tokio::test]
+async fn a_stop_during_a_restart_leaves_captions_stopped() {
+    let mut cfg = base_cfg();
+    cfg["recording"]["enabled"] = json!(true);
+    let r = rig("stoprestart", cfg, vec![]);
+    r.cap.start().await.unwrap();
+    until("connected", || r.socket.connects.load(Ordering::SeqCst) == 1).await;
+    tokio::join!(r.cap.restart(), async {
+        tokio::task::yield_now().await;
+        r.cap.stop().await
+    });
+    let status = r.cap.status();
+    assert_eq!((status["running"].clone(), status["captions_running"].clone()), (json!(false), json!(false)));
+    assert!(!r.mic.open.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn start_tries_captions_again_when_a_restart_failed() {
+    let r = rig("again", base_cfg(), vec![]);
+    r.cap.start().await.unwrap();
+    *r.mic.fail.lock().unwrap() = Some("The input is gone.".to_owned());
+    assert_eq!(r.cap.restart().await["captions_down"], true);
+    assert_eq!(r.cap.start().await.unwrap_err().key, "capture", "it does not say it worked");
+    assert_eq!(r.cap.status()["running"], true, "the show goes on");
+    *r.mic.fail.lock().unwrap() = None;
+    let status = r.cap.start().await.unwrap();
+    assert_eq!((status["captions_running"].clone(), status["captions_down"].clone()), (json!(true), json!(false)));
+    assert_eq!(r.room.announced.lock().unwrap().len(), 1, "the stream was started once");
+    r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_that_gave_up_or_a_long_lost_input_counts_as_dropped_and_a_new_key_reopens() {
+    let refused = vec![json!({"type": "error", "error": {"message": "Incorrect API key provided."}})];
+    let r = rig("gaveup", base_cfg(), vec![refused]);
+    r.cap.start().await.unwrap();
+    until("dropped", || r.cap.dropped()).await;
+    r.mem.save(&json!({"vercel_api_key": "vk2"}));
+    r.cap.apply_keys().await;
+    until("a new session", || r.socket.connects.load(Ordering::SeqCst) == 2).await;
+    until("working", || !r.cap.dropped()).await;
+    r.cap.apply_keys().await;
+    assert_eq!(r.socket.connects.load(Ordering::SeqCst), 2, "a working session is left alone");
+    r.mic.lost_s.store(3, Ordering::SeqCst);
+    assert!(!r.cap.dropped(), "a short gap");
+    r.mic.lost_s.store(60, Ordering::SeqCst);
+    assert!(r.cap.dropped());
+    r.cap.stop().await;
+    assert!(!r.cap.dropped());
+}
+
+#[tokio::test]
+async fn the_last_line_before_stop_is_translated() {
+    let r = rig("lastline", base_cfg(), vec![vec![json!({"type": "transcript-partial", "text": "Amen"})]]);
+    let mut source = r.hub.subscribe(TRANSCRIPTION_STREAM, "ENGLISH", None, false);
+    let mut spanish = r.hub.subscribe("translation", "SPANISH", None, false);
+    r.cap.start().await.unwrap();
+    until("the open line", || std::iter::from_fn(|| source.try_recv().ok()).any(|f| String::from_utf8_lossy(&f).contains("Amen"))).await;
+    r.cap.stop().await;
+    assert_eq!(finals(&mut spanish), ["[es] Amen"]);
+}
+
+#[tokio::test]
+async fn a_recording_that_cannot_start_is_in_the_status() {
+    let mut cfg = base_cfg();
+    cfg["recording"]["enabled"] = json!(true);
+    let r = rig("norecord", cfg, vec![]);
+    // A file where the recordings folder should be.
+    std::fs::write(r.mem.recordings_path(), "").unwrap();
+    let status = r.cap.start().await.unwrap();
+    assert_eq!(status["recording"], json!({"on": false, "run": null, "error": relay_captions::recorder::NOT_STARTED_SENTENCE}));
+    r.cap.stop().await;
+    std::fs::remove_file(r.mem.recordings_path()).unwrap();
+    let status = r.cap.start().await.unwrap();
+    assert_eq!((status["recording"]["on"].clone(), status["recording"]["error"].clone()), (json!(true), Value::Null));
+    r.cap.stop().await;
+}
+
+fn fallback_cfg() -> Value {
+    let mut cfg = base_cfg();
+    cfg["realtime"] = json!({"backend": "scribe", "offline_fallback": true, "offline_after_s": 0.2, "offline_probe_s": 60});
+    cfg
+}
+
+#[tokio::test]
+async fn a_recoverable_error_does_not_move_captions_offline() {
+    let odd = vec![json!({"type": "error", "error": {"message": "Something odd happened."}}), json!({"type": "transcript-partial", "text": "Still"})];
+    let r = rig("no-failover-error", fallback_cfg(), vec![odd]);
+    r.cap.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await; // allow-sleep: shows that no switch happens
+    assert_eq!(r.cap.status()["backend"]["id"], "scribe");
+    r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn a_service_that_accepts_and_drops_moves_captions_offline() {
+    let r = rig("flapping", fallback_cfg(), Vec::new());
+    r.socket.flapping.store(true, Ordering::SeqCst);
+    r.cap.start().await.unwrap();
+    until("offline takes over", || r.cap.status()["backend"]["id"] == "offline").await;
     r.cap.stop().await;
 }

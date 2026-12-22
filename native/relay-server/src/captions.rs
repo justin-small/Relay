@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use relay_audio::AudioBus;
-use relay_captions::capture::{Consumers, Pump, TARGET_RATE};
+use relay_captions::capture::{Consumers, Pump, INPUT_LOST_SENTENCE, LOST_AFTER_S, NOT_PATCHED_SENTENCE, TARGET_RATE};
 use relay_captions::clock;
 use relay_captions::engine::{Captions, Capture, Outside, Parts, Settings};
 use relay_captions::exporting::{build_exports, zip_bytes, Row};
@@ -152,11 +152,13 @@ pub struct TapCapture {
     pump: Arc<Mutex<Option<Pump>>>,
     running: Mutex<Option<Running>>,
     lane: Mutex<usize>,
+    /// When the input was first seen to be gone.
+    lost_since: Mutex<Option<Instant>>,
 }
 
 impl TapCapture {
     pub fn new(bus: Arc<AudioBus>) -> Arc<Self> {
-        Arc::new(Self { bus, consumers: Consumers::new(), pump: Arc::new(Mutex::new(None)), running: Mutex::new(None), lane: Mutex::new(0) })
+        Arc::new(Self { bus, consumers: Consumers::new(), pump: Arc::new(Mutex::new(None)), running: Mutex::new(None), lane: Mutex::new(0), lost_since: Mutex::new(None) })
     }
 }
 
@@ -213,10 +215,25 @@ impl Capture for TapCapture {
             self.bus.close_tap(r.tap);
         }
         *lock(&self.pump) = None;
+        *lock(&self.lost_since) = None;
     }
 
     fn status(&self) -> Value {
-        let running = lock(&self.running).is_some();
+        // The tap and whether its thread has ended, without holding the lock while the bus is asked.
+        let tap = lock(&self.running).as_ref().map(|r| (r.tap, r.thread.is_finished()));
+        let running = tap.is_some();
+        let health = tap.and_then(|(id, _)| self.bus.tap_health(id));
+        let lost = tap.is_some_and(|(_, ended)| ended || health.is_none_or(|h| !h.open || h.last_input_age_s.is_some_and(|a| a > LOST_AFTER_S)));
+        let lost_s = {
+            let mut since = lock(&self.lost_since);
+            if lost {
+                since.get_or_insert_with(Instant::now).elapsed().as_secs_f64()
+            } else {
+                *since = None;
+                0.0
+            }
+        };
+        let error = lost.then(|| if health.is_some_and(|h| !h.patched) { NOT_PATCHED_SENTENCE } else { INPUT_LOST_SENTENCE });
         let lane = *lock(&self.lane);
         let mut out = json!({
             "running": running,
@@ -224,17 +241,24 @@ impl Capture for TapCapture {
             "native_rate": LANE_RATE,
             "target_rate": TARGET_RATE,
             "channel": 0,
-            "error": null,
+            "error": error,
             "notice": null,
-            "reconnecting": false,
+            "reconnecting": lost,
+            "lost_s": lost_s,
             "consumers": self.consumers.len(),
-            "dropped_capture": 0,
+            "dropped_capture": health.map_or(0, |h| h.dropped),
         });
         let meter = lock(&self.pump).as_ref().map(|p| p.meter_status(clock::wall()));
         if let (Some(o), Some(Value::Object(m))) = (out.as_object_mut(), meter) {
             o.extend(m);
         } else if let Some(o) = out.as_object_mut() {
             for (k, v) in [("level", json!(0.0)), ("peak", json!(0.0)), ("peak_hold", json!(0.0)), ("rms_dbfs", json!(-60.0)), ("peak_dbfs", json!(-60.0)), ("clipping", json!(false)), ("clipped_samples", json!(0)), ("speaking", json!(false)), ("last_audio_ts", Value::Null)] {
+                o.insert(k.to_owned(), v);
+            }
+        }
+        // No blocks arrive while the input is gone, so the pump's last reading would stand: say silence instead.
+        if let Some(o) = out.as_object_mut().filter(|_| lost) {
+            for (k, v) in [("level", json!(0.0)), ("peak", json!(0.0)), ("peak_hold", json!(0.0)), ("rms_dbfs", json!(-60.0)), ("peak_dbfs", json!(-60.0)), ("speaking", json!(false))] {
                 o.insert(k.to_owned(), v);
             }
         }

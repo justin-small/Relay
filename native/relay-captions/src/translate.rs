@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
@@ -103,6 +103,10 @@ struct State {
     context: VecDeque<String>,
     queue: VecDeque<String>,
     worker: Option<JoinHandle<()>>,
+    /// Counts route changes, so a late failure from the old provider is not held against the new one.
+    route: u64,
+    /// [`Translator::finish`] was called: the worker leaves once nothing is waiting.
+    closing: bool,
 }
 
 struct Inner {
@@ -121,7 +125,8 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 enum Outcome {
     Published,
     Dropped,
-    Failed(String),
+    /// The route it went wrong on, and what went wrong.
+    Failed(u64, String),
 }
 
 #[derive(Clone)]
@@ -162,6 +167,8 @@ impl Translator {
                 context: VecDeque::new(),
                 queue: VecDeque::new(),
                 worker: None,
+                route: 0,
+                closing: false,
             }),
         }))
     }
@@ -176,7 +183,10 @@ impl Translator {
     }
 
     pub fn start(&self) {
-        lock(&self.0.state).fatal = false;
+        {
+            let mut s = lock(&self.0.state);
+            (s.fatal, s.closing) = (false, false);
+        }
         self.set_state("connected", None);
         let me = self.clone();
         let handle = tokio::spawn(async move { me.run().await });
@@ -192,6 +202,23 @@ impl Translator {
         self.set_state("idle", None);
     }
 
+    /// [`Translator::stop`] once the lines already waiting are translated, or `within` has passed.
+    pub async fn finish(&self, within: Duration) {
+        let worker = {
+            let mut s = lock(&self.0.state);
+            s.closing = true;
+            s.worker.take()
+        };
+        self.0.wake.notify_one();
+        if let Some(mut worker) = worker {
+            if tokio::time::timeout(within, &mut worker).await.is_err() {
+                tracing::warn!("[text] the last lines were not translated in time");
+                worker.abort();
+            }
+        }
+        self.set_state("idle", None);
+    }
+
     /// Send the next request somewhere else (the AI models page changed). A line in flight finishes where it started; a fatal error
     /// from the old provider is forgotten, since the new one may well work.
     pub fn use_route(&self, url: &str, key: &str, model: &str) {
@@ -201,6 +228,7 @@ impl Translator {
             key.clone_into(&mut s.key);
             model.clone_into(&mut s.model);
             s.fatal = false;
+            s.route += 1;
             s.state == "error"
         };
         if was_error {
@@ -260,6 +288,9 @@ impl Translator {
                 if !taken.is_empty() {
                     break taken;
                 }
+                if lock(&self.0.state).closing {
+                    return;
+                }
                 self.0.wake.notified().await;
             };
             let text = lines.join(" ");
@@ -288,7 +319,7 @@ impl Translator {
         let mut dropped = 0;
         while let Some(job) = jobs.join_next().await {
             match job {
-                Ok(Outcome::Failed(e)) => errors.push(e),
+                Ok(Outcome::Failed(route, e)) => errors.push((route, e)),
                 Ok(Outcome::Dropped) => dropped += 1,
                 Ok(Outcome::Published) | Err(_) => {}
             }
@@ -301,7 +332,8 @@ impl Translator {
             s.last_delta_ts = Some(clock::wall());
             s.state == "connected"
         };
-        if let Some(first) = errors.into_iter().next() {
+        let route = lock(&self.0.state).route;
+        if let Some((_, first)) = errors.into_iter().find(|(r, _)| *r == route) {
             self.set_state("error", Some(first));
         } else if !connected {
             self.set_state("connected", None);
@@ -310,15 +342,16 @@ impl Translator {
 
     async fn translate_one(&self, text: &str, target: &str) -> Outcome {
         let code = iso(target);
-        let reply = self.request(text, &code, &prompt_name(target)).await;
+        let (route, reply) = self.request(text, &code, &prompt_name(target)).await;
         let out = match reply {
             Ok(out) => out,
             Err(msg) => {
                 tracing::warn!("[text] {target}: {msg}");
-                if is_fatal(&msg) {
-                    lock(&self.0.state).fatal = true;
+                let mut s = lock(&self.0.state);
+                if is_fatal(&msg) && s.route == route {
+                    s.fatal = true;
                 }
-                return Outcome::Failed(msg);
+                return Outcome::Failed(route, msg);
             }
         };
         let good = check(text, &out, std::slice::from_ref(&code));
@@ -331,8 +364,8 @@ impl Translator {
     }
 
     /// One chat completion for one language: `code` is the key the model answers under, `name` what it is called in the prompt.
-    async fn request(&self, text: &str, code: &str, name: &str) -> Result<Value, String> {
-        let (url, key, body) = {
+    async fn request(&self, text: &str, code: &str, name: &str) -> (u64, Result<Value, String>) {
+        let (route, url, key, body) = {
             let s = lock(&self.0.state);
             let mut body = json!({
                 "model": s.model,
@@ -345,9 +378,13 @@ impl Translator {
             if !s.reasoning_effort.is_empty() {
                 body["reasoning_effort"] = json!(s.reasoning_effort);
             }
-            (s.url.clone(), s.key.clone(), body)
+            (s.route, s.url.clone(), s.key.clone(), body)
         };
-        let data = self.0.chat.complete(&url, &key, &body).await?;
+        (route, self.send(&url, &key, &body).await)
+    }
+
+    async fn send(&self, url: &str, key: &str, body: &Value) -> Result<Value, String> {
+        let data = self.0.chat.complete(url, key, body).await?;
         let content = data
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)

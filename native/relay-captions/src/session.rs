@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use bytes::Bytes;
+use relay_core::backoff::HEALTHY;
 use relay_core::caps::{OnMerge, OnTurn};
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
@@ -157,6 +158,8 @@ struct State {
     fatal: bool,
     last_delta_ts: Option<f64>,
     connected_at: Option<f64>,
+    /// When the open connection was made; `None` while there is none.
+    up_since: Option<Instant>,
     reconnects: u64,
     audio_s: f64,
 }
@@ -197,7 +200,7 @@ impl Session {
                 on_status,
                 on_turn: None,
                 on_merge: None,
-                state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, reconnects: 0, audio_s: 0.0 }),
+                state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, up_since: None, reconnects: 0, audio_s: 0.0 }),
                 dropped: Mutex::new(None),
             }),
             stop,
@@ -225,6 +228,11 @@ impl Session {
 
     pub fn fatal(&self) -> bool {
         lock(&self.shared.state).fatal
+    }
+
+    /// The connection has stayed up long enough to count as working ([`HEALTHY`]).
+    pub fn steady(&self) -> bool {
+        lock(&self.shared.state).up_since.is_some_and(|t| t.elapsed() >= HEALTHY)
     }
 
     pub fn error(&self) -> Option<String> {
@@ -342,10 +350,10 @@ async fn run(shared: Arc<Shared>, mut audio: AudioFeed, mut stop: watch::Receive
                 End::Closed(Some(msg))
             }
             Some(Ok(conn)) => {
-                let mut connected = false;
-                let ended = connection(&shared, conn, &mut transcript, &mut audio, &mut stop, epoch, &mut connected).await;
-                if connected {
-                    // A good connection starts the backoff again at a second.
+                let ended = connection(&shared, conn, &mut transcript, &mut audio, &mut stop, epoch).await;
+                let up = lock(&shared.state).up_since.take();
+                if up.is_some_and(|t| t.elapsed() >= HEALTHY) {
+                    // A connection that stayed up starts the backoff again at a second.
                     backoff = 1.0;
                 }
                 if let End::Closed(Some(msg)) = &ended {
@@ -408,14 +416,16 @@ async fn connection(
     audio: &mut AudioFeed,
     stop: &mut watch::Receiver<bool>,
     epoch: Instant,
-    connected: &mut bool,
 ) -> End {
     transcript.connected();
     if !shared.spec.start.is_null() && conn.out.send(Outgoing::Text(shared.spec.start.to_string())).await.is_err() {
         return End::Closed(Some("The connection closed before it was ready.".to_owned()));
     }
-    *connected = true;
-    lock(&shared.state).connected_at = Some(clock::wall());
+    {
+        let mut s = lock(&shared.state);
+        s.connected_at = Some(clock::wall());
+        s.up_since = Some(Instant::now());
+    }
     shared.set_state("connected", None);
     let mut tick = tokio::time::interval(SEGMENT_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -449,6 +459,16 @@ async fn connection(
                         lock(&shared.state).last_delta_ts = Some(ts);
                     }
                     shared.emit(emits);
+                    if fault.is_none() {
+                        // A good frame after a recoverable error: the session works again. The words stay.
+                        let recovered = {
+                            let s = lock(&shared.state);
+                            (s.state == "error" && !s.fatal).then(|| s.error.clone())
+                        };
+                        if let Some(error) = recovered {
+                            shared.set_state("connected", error);
+                        }
+                    }
                     if let Some(fault) = fault {
                         tracing::error!("[{}] API error: {}", shared.name, fault.message);
                         shared.set_state("error", Some(fault.message));

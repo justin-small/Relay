@@ -37,6 +37,8 @@ pub const CONSUMER_QUEUE: usize = 100;
 pub const LOST_AFTER_S: f64 = 2.0;
 /// Fixed text for the admin page while the input is gone; it names no device.
 pub const INPUT_LOST_SENTENCE: &str = "The audio input stopped. Check the interface is plugged in; Relay reconnects on its own when it comes back.";
+/// Fixed text for a lane with nothing feeding it.
+pub const NOT_PATCHED_SENTENCE: &str = "Nothing is patched to the captions' audio lane. Patch an input to it on the Audio bus page.";
 
 /// Linear amplitude (0..1) as dBFS, floored rather than -inf.
 pub fn dbfs(linear: f64) -> f64 {
