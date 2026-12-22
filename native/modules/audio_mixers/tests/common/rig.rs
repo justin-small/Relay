@@ -179,6 +179,11 @@ pub struct Rig {
 
 /// A module with `settings` saved, attached but not started.
 pub fn rig(settings: Value) -> Rig {
+    rig_with(settings, tuning())
+}
+
+/// [`rig`] with other waits.
+pub fn rig_with(settings: Value, tuning: Tuning) -> Rig {
     let store = Arc::new(Store(Mutex::new(HashMap::new())));
     lock(&store.0).insert("audio_mixers".to_owned(), clean_settings(&settings));
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
@@ -186,7 +191,7 @@ pub fn rig(settings: Value) -> Rig {
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let routes = Arc::new(FakeRoutes::default());
     host.provide("core", ROUTES, Arc::new(RoutesCap(std::sync::Arc::clone(&routes) as _)));
-    let module = Arc::new(AudioMixers::with_tuning(tuning()));
+    let module = Arc::new(AudioMixers::with_tuning(tuning));
     module.attach(&host);
     Rig { module, host, store, board, routes, notified: Arc::default() }
 }

@@ -37,10 +37,12 @@ fn cut(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// A desk's inputs. One Relay cannot hear keeps its names; whether they are muted and their levels are unknown.
 fn inputs(d: &Desk) -> Vec<(u32, crate::mirror::Strip)> {
+    let up = d.driver.connected();
     // Past 64, only inputs the desk has named: an Avantis on 1.x firmware stops there.
     let has = |n: u32, s: &crate::mirror::Strip| n <= 64 || d.mirror.model.id != "avantis" || s.name.is_some();
-    d.mirror.read().strips.iter().filter_map(|s| parse_strip(&s.key).filter(|(kind, n)| *kind == "in" && has(*n, s)).map(|(_, n)| (n, s.clone()))).collect()
+    d.mirror.read().strips.iter().filter_map(|s| parse_strip(&s.key).filter(|(kind, n)| *kind == "in" && has(*n, s)).map(|(_, n)| (n, if up { s.clone() } else { crate::mirror::Strip { muted: None, db: None, ..s.clone() } }))).collect()
 }
 
 /// What the panels' menu offers, and what the Status view lists: `{"desks": [{ref, name, pages}], "status": {scene, mics}}`.
@@ -56,7 +58,7 @@ pub fn offers(service: &Service) -> Value {
         .filter_map(|(_, s)| s.name.as_deref().filter(|n| !n.is_empty()).map(|n| json!({"name": cut(n, 12), "muted": s.muted})))
         .take(STATUS_MICS)
         .collect();
-    let scene = desks.first().map_or_default(|d| cut(&d.mirror.scene_name(), 40));
+    let scene = desks.first().filter(|d| d.driver.connected()).map_or_default(|d| cut(&d.mirror.scene_name(), 40));
     let status = if listed.is_empty() { Value::Null } else { json!({"scene": scene, "mics": mics}) };
     json!({"desks": listed, "status": status})
 }
@@ -105,12 +107,13 @@ pub async fn micboard(service: &Service) -> Value {
                     seen.insert(key.to_owned()).then_some((d, strip))
                 });
             let Some((d, strip)) = strip else { continue };
-            connected |= d.driver.connected();
+            let up = d.driver.connected();
+            connected |= up;
             let heard = d.mirror.strip(&strip);
             let person = m["person"]["name"].as_str().unwrap_or("");
             let who = if person.is_empty() { heard.as_ref().map_or_default(crate::mirror::Strip::shown) } else { person.to_owned() };
             tiles.push(json!({"n": cut(m["mic"].as_str().unwrap_or(""), 4), "who": cut(&who, 24), "role": cut(m["position"].as_str().unwrap_or(""), 24),
-                              "muted": heard.and_then(|s| s.muted)}));
+                              "muted": heard.filter(|_| up).and_then(|s| s.muted)}));
             if tiles.len() == PAGE {
                 break;
             }

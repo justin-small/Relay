@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -46,6 +46,7 @@ pub struct Wire {
     pub port: u16,
     pub got: Arc<Mutex<Vec<u8>>>,
     pub open: Arc<AtomicUsize>,
+    silent: Arc<AtomicBool>,
     pushes: Arc<Mutex<Vec<mpsc::UnboundedSender<Vec<u8>>>>>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -54,14 +55,16 @@ impl Wire {
     pub async fn start(make: impl Fn() -> Handler + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let wire = Self { port, got: Arc::default(), open: Arc::default(), pushes: Arc::default(), tasks: Arc::default() };
+        let wire = Self { port, got: Arc::default(), open: Arc::default(), silent: Arc::default(), pushes: Arc::default(), tasks: Arc::default() };
         let (got, open, pushes, tasks) = (Arc::clone(&wire.got), Arc::clone(&wire.open), Arc::clone(&wire.pushes), Arc::clone(&wire.tasks));
+        let silent = Arc::clone(&wire.silent);
         let accept = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 open.fetch_add(1, Ordering::SeqCst);
                 let (count, got, mut handler) = (Count(Arc::clone(&open)), Arc::clone(&got), make());
                 let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
                 lock(&pushes).push(tx);
+                let silent = Arc::clone(&silent);
                 let conn = tokio::spawn(async move {
                     let _count = count;
                     let (mut rd, mut wr) = tokio::io::split(stream);
@@ -75,7 +78,7 @@ impl Wire {
                                 }
                                 lock(&got).extend_from_slice(&buf[..n]);
                                 let out = handler(&buf[..n]);
-                                if !out.is_empty() && wr.write_all(&out).await.is_err() {
+                                if !silent.load(Ordering::SeqCst) && !out.is_empty() && wr.write_all(&out).await.is_err() {
                                     return;
                                 }
                             }
@@ -113,6 +116,11 @@ impl Wire {
         self.open.load(Ordering::SeqCst)
     }
 
+    /// The desk loses its cable: nothing closes, and nothing comes back.
+    pub fn go_silent(&self) {
+        self.silent.store(true, Ordering::SeqCst);
+    }
+
     /// The desk goes away: nothing listens and every connection drops.
     pub fn close(&self) {
         for t in lock(&self.tasks).drain(..) {
@@ -146,6 +154,10 @@ pub async fn avantis_with(strips: Strips) -> Wire {
                         if let Some((strip, 0x17, level, _)) = nrpn.cc(ch, ctl, val, false) {
                             lock(&strips).entry((ch, strip)).or_default().1 = Some(level);
                         }
+                    }
+                    // The show in scene 7 calls its first input something else.
+                    Midi::Pc { ch, program: 6 } => {
+                        lock(&names).insert((ch, 0), b"Speaker".to_vec());
                     }
                     _ => {}
                 }
@@ -309,7 +321,12 @@ impl Drop for Osc {
 
 impl Osc {
     pub async fn start(wing: bool) -> Self {
-        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+        Self::start_on(0, wing).await
+    }
+
+    /// A desk switched on at a port Relay is already asking.
+    pub async fn start_on(port: u16, wing: bool) -> Self {
+        let sock = Arc::new(UdpSocket::bind(("127.0.0.1", port)).await.expect("bind"));
         let port = sock.local_addr().expect("addr").port();
         let (got, values, peer): (Arc<Mutex<Vec<(String, Vec<Arg>)>>>, Arc<Mutex<HashMap<String, Arg>>>, Arc<Mutex<Option<SocketAddr>>>) = Default::default();
         let (s, g, v, p) = (Arc::clone(&sock), Arc::clone(&got), Arc::clone(&values), Arc::clone(&peer));

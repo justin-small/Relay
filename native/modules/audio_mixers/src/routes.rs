@@ -141,6 +141,8 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Err(_) => return bad("The settings could not be saved.", 400),
     };
     c.service.reload().await;
+    // A difference that was already there is told when the watchdog is turned on.
+    c.service.watch_soon();
     let desks: Vec<String> = new["desks"]
         .as_array()
         .into_iter()

@@ -139,6 +139,15 @@ impl Net {
     }
 }
 
+/// Have the OS probe a quiet connection and fail it after about half a minute of no answer, so a peer that lost power or its cable
+/// is noticed even when this side only listens. Best effort: a system that refuses leaves the connection as it was.
+pub fn keep_alive(stream: &TcpStream) {
+    let probes = socket2::TcpKeepalive::new().with_time(Duration::from_secs(10)).with_interval(Duration::from_secs(5));
+    #[cfg(not(windows))]
+    let probes = probes.with_retries(3);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
+}
+
 /// The IPv4 address a name resolves to first (Relay's networks are IPv4), or a fixed sentence.
 pub async fn resolve_v4(host: &str, port: u16) -> Result<SocketAddr, RouteError> {
     let found = tokio::net::lookup_host((host, port)).await.map_err(|_| RouteError::new("The address could not be found."))?;

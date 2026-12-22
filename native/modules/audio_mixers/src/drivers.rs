@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use relay_core::backoff::Backoff;
 use relay_core::bench::{Dir, Tap};
-use relay_core::net::{resolve_v4, Net, UdpOptions};
+use relay_core::net::{keep_alive, resolve_v4, Net, UdpOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use crate::ah::{self, Ah, Midi, MidiParser, NrpnState, Sq, SqValue, Sysex};
@@ -50,7 +50,7 @@ pub struct Tuning {
     pub name_poll: Duration,
     /// X32 /xremote and WING /*S last about ten seconds.
     pub keepalive: Duration,
-    /// A UDP or RCP desk that said nothing for this long is not reached.
+    /// A desk that is asked something every `keepalive` and said nothing for this long is not reached.
     pub lost: Duration,
     pub pace: Duration,
     /// Changes come in bursts (a scene recall): wait this long before the watchdog compares.
@@ -208,6 +208,10 @@ pub struct Driver {
     task: Mutex<Option<JoinHandle<()>>>,
     aux: Mutex<Option<JoinHandle<()>>>,
     stopping: AtomicBool,
+    /// A UDP desk came up, or answered again after a silence: everything is to be asked for.
+    reread: Notify,
+    /// A UDP desk has said a name since the last time everything was asked for.
+    named: AtomicBool,
     ahnet_state: Mutex<String>,
     /// Set only on a bench check's own connection (#936); a live desk's driver never records.
     tap: OnceLock<Arc<Tap>>,
@@ -235,6 +239,8 @@ pub fn make(cfg: Cfg, mirror: Arc<Mirror>, net: Net, tuning: Tuning) -> Arc<Driv
         task: Mutex::new(None),
         aux: Mutex::new(None),
         stopping: AtomicBool::new(false),
+        reread: Notify::new(),
+        named: AtomicBool::new(false),
         ahnet_state: Mutex::new(ahnet.to_owned()),
         tap: OnceLock::new(),
     })
@@ -412,6 +418,7 @@ impl Driver {
     // -- a TCP desk --------------------------------------------------------------------------------------------------------------
     async fn tcp_session(self: &Arc<Self>) -> Result<(), SessErr> {
         let stream = self.net.connect_tcp(TRAFFIC, &self.cfg.host, self.cfg.port, self.tuning.connect_timeout).await.map_err(|e| SessErr::Route(e.message))?;
+        keep_alive(&stream);
         let (mut rd, mut wr) = tokio::io::split(stream);
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         *lock(&self.tx) = Some(tx);
@@ -489,18 +496,21 @@ impl Driver {
             }
         });
         let _guard = Abort(reader);
+        // One thing every desk answers, asked with each keepalive: a WING says nothing to `/*S`, and a desk switched on later has to be asked.
+        let probe = self.family.osc_queries(self).into_iter().next().unwrap_or_default();
         self.family.osc_keepalive(self);
-        for (i, q) in self.family.osc_queries(self).iter().enumerate() {
-            let ask = osc::message(q, &[]);
-            self.tapped(Dir::Sent, &ask);
-            let _ = sock.send_to(&ask, peer).await;
-            if i % PACE == PACE - 1 {
-                tokio::time::sleep(self.tuning.pace).await;
-            }
-        }
+        self.ask(&probe);
+        let mut beat = Instant::now() + self.tuning.keepalive;
         loop {
-            tokio::time::sleep(self.tuning.keepalive).await;
+            tokio::select! {
+                () = self.reread.notified() => {
+                    self.ask_everything(&sock, peer).await;
+                    continue;
+                }
+                () = sleep_to(Some(beat)) => beat = Instant::now() + self.tuning.keepalive,
+            }
             self.family.osc_keepalive(self);
+            self.ask(&probe);
             let quiet = wall() - self.mirror.heard_at();
             if self.mirror.connected() && quiet > self.tuning.lost.as_secs_f64() {
                 self.mirror.link(false);
@@ -509,6 +519,21 @@ impl Driver {
             }
             if !self.mirror.connected() && self.mirror.heard_at() == 0.0 {
                 self.set_error(&format!("No answer from the desk at {host}:{}.", self.cfg.port));
+            }
+            // The asks or their answers were lost: ask again until names arrive.
+            if self.mirror.connected() && !self.named.load(Ordering::SeqCst) {
+                self.ask_everything(&sock, peer).await;
+            }
+        }
+    }
+
+    async fn ask_everything(&self, sock: &tokio::net::UdpSocket, peer: SocketAddr) { // allow-socket: the type of a socket Host::net() opened
+        for (i, q) in self.family.osc_queries(self).iter().enumerate() {
+            let ask = osc::message(q, &[]);
+            self.tapped(Dir::Sent, &ask);
+            let _ = sock.send_to(&ask, peer).await;
+            if i % PACE == PACE - 1 {
+                tokio::time::sleep(self.tuning.pace).await;
             }
         }
     }
@@ -519,10 +544,20 @@ impl Driver {
         if msgs.is_empty() {
             return;
         }
+        // Back after missing a keepalive or two: it may have restarted, so what it holds is asked for again.
+        let silent = wall() - self.mirror.heard_at() > 2.5 * self.tuning.keepalive.as_secs_f64();
         self.mirror.heard();
-        if !self.mirror.connected() {
+        let was_down = !self.mirror.connected();
+        if was_down {
             self.mirror.link(true);
             self.set_error("");
+        }
+        if was_down || silent {
+            self.named.store(false, Ordering::SeqCst);
+            self.reread.notify_one();
+        }
+        if msgs.iter().any(|(address, _)| address.ends_with("/name") && !address.contains("showfile")) {
+            self.named.store(true, Ordering::SeqCst);
         }
         for (address, args) in &msgs {
             self.family.osc_apply(self, address, args);
@@ -567,6 +602,11 @@ struct AhState {
     nrpn: NrpnState,
     bank: HashMap<u8, u8>,
     polls: u32,
+    /// The last strip that answered a name ask on this connection: asked again as a sign of life.
+    answered: Option<String>,
+    polled: Option<Instant>,
+    /// When Relay recalled a scene whose names have not been asked for yet.
+    recalled: Option<Instant>,
 }
 
 /// Every this many name polls asks every strip again, for one a newly recalled show added.
@@ -635,7 +675,10 @@ impl AllenHeath {
                 }
             }
             Midi::Sysex(frame) => match c.sysex(frame) {
-                Some(Sysex::Name(key, v)) => m.set_name(&key, &v),
+                Some(Sysex::Name(key, v)) => {
+                    m.set_name(&key, &v);
+                    st.answered = Some(key);
+                }
                 Some(Sysex::Colour(key, v)) => m.set_colour(&key, &v),
                 None => {}
             },
@@ -649,7 +692,7 @@ impl Family for AllenHeath {
     }
 
     fn tcp_start(&self, d: &Arc<Driver>) -> Vec<Vec<u8>> {
-        *lock(&self.state) = AhState::default();
+        *lock(&self.state) = AhState { polled: Some(Instant::now()), ..AhState::default() };
         if self.ahnet {
             let mut aux = lock(&d.aux);
             if aux.as_ref().is_none_or(JoinHandle::is_finished) {
@@ -669,16 +712,32 @@ impl Family for AllenHeath {
     }
 
     fn tick_mode(&self, d: &Driver) -> Option<(Duration, bool)> {
-        Some((d.tuning.name_poll, false))
+        Some((d.tuning.keepalive.min(d.tuning.name_poll), false))
     }
 
-    fn tick(&self, d: &Driver, _quiet: Duration) -> Result<Vec<Vec<u8>>, ()> {
-        let all = {
+    fn tick(&self, d: &Driver, quiet: Duration) -> Result<Vec<Vec<u8>>, ()> {
+        let (all, alive) = {
             let mut st = lock(&self.state);
-            st.polls = st.polls.wrapping_add(1);
-            st.polls.is_multiple_of(FULL_SWEEP)
+            if st.answered.is_some() && quiet > d.tuning.lost {
+                return Err(());
+            }
+            // A recalled scene is given a moment to load before its names are read.
+            if st.recalled.is_some_and(|t| t.elapsed() >= d.tuning.keepalive / 4) {
+                st.recalled = None;
+                st.polled = Some(Instant::now());
+                (Some(true), None)
+            } else if st.polled.is_none_or(|t| t.elapsed() >= d.tuning.name_poll) {
+                st.polled = Some(Instant::now());
+                st.polls = st.polls.wrapping_add(1);
+                (Some(st.polls.is_multiple_of(FULL_SWEEP)), None)
+            } else {
+                (None, st.answered.clone())
+            }
         };
-        Ok(self.ask_names(d, all))
+        Ok(match all {
+            Some(all) => self.ask_names(d, all),
+            None => alive.and_then(|key| self.addr(&key)).map(|a| self.codec.ask_name(a)).into_iter().collect(),
+        })
     }
 
     fn mute(&self, d: &Driver, key: &str, on: bool) -> String {
@@ -752,6 +811,7 @@ impl Family for AllenHeath {
     fn recall(&self, d: &Driver, scene: i64) -> String {
         let said = d.write(self.codec.scene(scene));
         if said.is_empty() {
+            lock(&self.state).recalled = Some(Instant::now());
             d.mirror.set_scene(Some(scene), None);
         }
         said
@@ -880,6 +940,18 @@ impl Family for SqDesk {
     fn tcp_start(&self, _d: &Arc<Driver>) -> Vec<Vec<u8>> {
         *lock(&self.state) = AhState::default();
         self.codec.ask_all().chunks(9).map(<[u8]>::to_vec).collect()
+    }
+
+    fn tick_mode(&self, d: &Driver) -> Option<(Duration, bool)> {
+        Some((d.tuning.keepalive, true))
+    }
+
+    /// The SQ says nothing on its own, so a quiet one is asked for one value again.
+    fn tick(&self, d: &Driver, quiet: Duration) -> Result<Vec<Vec<u8>>, ()> {
+        if quiet > d.tuning.lost {
+            return Err(());
+        }
+        Ok(self.codec.ask_all().chunks(9).next().map(<[u8]>::to_vec).into_iter().collect())
     }
 
     fn tcp_feed(&self, d: &Driver, data: &[u8]) -> Result<Vec<Vec<u8>>, ()> {

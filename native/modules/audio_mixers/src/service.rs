@@ -74,6 +74,10 @@ pub struct Service {
     shared: Mutex<[Option<(u64, Instant, Bytes)>; 2]>,
     running: AtomicBool,
     watcher: Mutex<Option<JoinHandle<()>>>,
+    /// Something changed since the watcher last started comparing.
+    watch_again: AtomicBool,
+    /// One comparison at a time, so a difference is not sent by two of them.
+    watching: tokio::sync::Mutex<()>,
     reloading: tokio::sync::Mutex<()>,
     me: Weak<Service>,
 }
@@ -96,6 +100,8 @@ impl Service {
             shared: Mutex::new([None, None]),
             running: AtomicBool::new(false),
             watcher: Mutex::new(None),
+            watch_again: AtomicBool::new(false),
+            watching: tokio::sync::Mutex::new(()),
             reloading: tokio::sync::Mutex::new(()),
             me: std::sync::Weak::clone(me),
         })
@@ -645,8 +651,9 @@ impl Service {
         out
     }
 
-    fn watch_soon(self: &Arc<Self>) {
+    pub(crate) fn watch_soon(self: &Arc<Self>) {
         let mut task = lock(&self.watcher);
+        self.watch_again.store(true, Ordering::SeqCst);
         if task.as_ref().is_some_and(|t| !t.is_finished()) || tokio::runtime::Handle::try_current().is_err() {
             return;
         }
@@ -654,19 +661,30 @@ impl Service {
         *task = Some(tokio::spawn(async move {
             tokio::time::sleep(me.tuning.watch_settle).await;
             loop {
+                me.watch_again.store(false, Ordering::SeqCst);
                 me.watch().await;
                 let until = me.desks().iter().map(|d| lock(&d.st).grace_until).fold(0.0, f64::max);
                 let wait = until - wall();
-                if wait <= 0.0 {
-                    return;
+                if wait > 0.0 {
+                    tokio::time::sleep(Duration::from_secs_f64(wait + 0.5)).await;
+                    continue;
                 }
-                tokio::time::sleep(Duration::from_secs_f64(wait + 0.5)).await;
+                {
+                    // Decided under the lock `watch_soon` takes, so a change that arrives now starts a new watcher.
+                    let mut task = lock(&me.watcher);
+                    if !me.watch_again.load(Ordering::SeqCst) {
+                        *task = None;
+                        return;
+                    }
+                }
+                tokio::time::sleep(me.tuning.watch_settle).await;
             }
         }));
     }
 
     /// Compare every desk with its baseline and notify the chosen person of new differences. The messages sent.
     pub async fn watch(&self) -> Vec<String> {
+        let _one = self.watching.lock().await;
         let w = self.settings()["watchdog"].clone();
         let mut sent = Vec::new();
         for d in self.desks() {
@@ -688,8 +706,8 @@ impl Service {
             let ids: BTreeSet<String> = diffs.iter().filter_map(|x| x["id"].as_str().map(str::to_owned)).collect();
             let new: Vec<&Value> = {
                 let mut st = lock(&d.st);
+                st.told.retain(|id| ids.contains(id)); // one that clears and comes back is sent again
                 let new = diffs.iter().filter(|x| !st.told.contains(x["id"].as_str().unwrap_or(""))).collect();
-                st.told = ids; // one that clears and comes back is sent again
                 new
             };
             let user = w["user_id"].as_i64().unwrap_or(0);
@@ -705,6 +723,7 @@ impl Service {
                 None => tracing::warn!("audio mixers watchdog: {text} (crew is off, nobody notified)"),
                 Some(notify) => {
                     if (notify.0)(text.clone(), vec![user]).await.is_some() {
+                        lock(&d.st).told.extend(ids);
                         sent.push(text);
                     } else {
                         tracing::warn!("audio mixers watchdog could not notify");
@@ -804,6 +823,10 @@ impl Service {
         let desks = self.desks();
         let mut lines = Vec::new();
         for d in &desks {
+            if !d.driver.connected() {
+                lines.push(format!("{}: not connected", d.cfg.name));
+                continue;
+            }
             for s in &d.mirror.read().strips {
                 let Some(name) = s.name.as_deref().filter(|n| !n.is_empty() && s.key.starts_with("in")) else { continue };
                 let state = match s.muted {
