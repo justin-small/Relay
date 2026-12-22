@@ -221,6 +221,8 @@ impl Accounts {
         if let Err(e) = acc.settings().load() {
             tracing::error!("the imported settings could not be read: {}", e.cause().unwrap_or(""));
         }
+        // Panels that found Relay 2.0 by name go on looking for that name (a Mac announced its computer name).
+        crate::announce::save_computer_name(acc.settings());
         if let Some(registry) = &first.registry {
             match registry.write_missing_switches() {
                 Ok(()) => registry.start_enabled().await,

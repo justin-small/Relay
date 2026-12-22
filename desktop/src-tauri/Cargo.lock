@@ -7154,6 +7154,7 @@ dependencies = [
  "relay-module-youtube",
  "relay-show",
  "rpassword",
+ "rustix 1.1.6",
  "rustls",
  "serde",
  "serde_json",

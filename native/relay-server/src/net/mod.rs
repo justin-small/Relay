@@ -4,5 +4,6 @@ pub mod mdnsscan;
 pub mod netinfo;
 pub mod netroute;
 pub mod netsock;
+pub mod openfiles;
 pub mod serve;
 pub mod tls;

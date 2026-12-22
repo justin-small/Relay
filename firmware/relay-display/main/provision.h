@@ -25,5 +25,8 @@ esp_err_t provision_open_setup(bool recovery);
 // a connection over a network the board is about to close.
 bool provision_setup_open();
 
+// Say on the panel that only Relays other than `wanted`, this panel's, answer. Empty takes it away.
+void provision_other_relay(const char *wanted);
+
 // A copy of the stored settings, as last read or saved. Readers never write it.
 void provision_stored_settings(relay_settings_t *out);

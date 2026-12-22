@@ -721,14 +721,15 @@ impl Service {
         let (mut ports, mut channels) = (Vec::new(), Vec::new());
         for cfg in self.devices_cfg() {
             let host = cfg["host"].as_str().unwrap_or("");
+            let snap = self.device_snapshot(&cfg);
             if !host.is_empty() {
                 let mut d = settings::addr(host);
                 d["name"] = json!(cfg["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(settings::kind_name(cfg["kind"].as_str().unwrap_or("atem"))));
                 d["kind"] = json!("av");
                 d["tags"] = json!([kind_tag(cfg["kind"].as_str().unwrap_or("atem"))]);
+                d["offline"] = json!(snap["connected"] != json!(true));
                 devices.push(d);
             }
-            let snap = self.device_snapshot(&cfg);
             if snap["connected"] != json!(true) {
                 continue; // an unreachable device says nothing, so nothing turns missing
             }

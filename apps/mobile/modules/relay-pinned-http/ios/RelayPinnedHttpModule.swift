@@ -159,7 +159,25 @@ private func run(
   session.finishTasksAndInvalidate()
 }
 
-/// Trusts exactly the certificate whose SHA-256 is `pin`; with no pin it only notes what it sees.
+private func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+/// What comes before the point in a P-256 public key's SubjectPublicKeyInfo, which is what Relay hashes.
+private let p256Header = Data([
+  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+  0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+])
+
+/// `pin` is one SHA-256 or several separated by commas: of the certificate, or of its public key, which Relay keeps when it
+/// replaces the certificate.
+func pinMatches(_ pin: String, _ leaf: SecCertificate) -> Bool {
+  let pins = pin.lowercased().split(separator: ",").map(String.init)
+  if pins.contains(hex(SecCertificateCopyData(leaf) as Data)) { return true }
+  guard let key = SecCertificateCopyKey(leaf), let point = SecKeyCopyExternalRepresentation(key, nil) as Data?, point.count == 65
+  else { return false }
+  return pins.contains(hex(p256Header + point))
+}
+
+/// Trusts the certificate `pin` matches; with no pin it only notes what it sees.
 private final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   let pin: String?
   var seen = ""
@@ -177,8 +195,8 @@ private final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Se
     else { return completionHandler(.cancelAuthenticationChallenge, nil) }
     // Relay's outside address has a certificate from a public authority: the system checks it, name and all.
     if pin == systemTrust { return completionHandler(.performDefaultHandling, nil) }
-    seen = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
-    if let pin, pin != seen {
+    seen = hex(SecCertificateCopyData(leaf) as Data)
+    if let pin, !pinMatches(pin, leaf) {
       mismatch = true
       return completionHandler(.cancelAuthenticationChallenge, nil)
     }

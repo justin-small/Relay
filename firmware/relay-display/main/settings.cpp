@@ -23,6 +23,7 @@ const char *TAG = "settings";
 constexpr const char *kNamespace = "relay";
 constexpr const char *kKey = "config";
 constexpr const char *kRelayNameKey = "relay_name";
+constexpr const char *kRelayIdKey = "relay_id";
 // The newest operator rotation revision applied (#122), its own key so the blob's layout stays as it is.
 constexpr const char *kRotationRevKey = "rot_rev";
 constexpr const char *kUpdateKey = "update";
@@ -227,6 +228,35 @@ esp_err_t settings_save_relay_name(const char *name)
     nvs_handle_t handle = 0;
     ESP_RETURN_ON_ERROR(nvs_open(kNamespace, NVS_READWRITE, &handle), TAG, "open for write");
     esp_err_t err = nvs_set_str(handle, kRelayNameKey, name);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+void settings_load_relay_id(char *out, size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    size_t len = cap;
+    if (nvs_get_str(handle, kRelayIdKey, out, &len) != ESP_OK) {
+        out[0] = '\0';
+    }
+    nvs_close(handle);
+}
+
+esp_err_t settings_save_relay_id(const char *id)
+{
+    nvs_handle_t handle = 0;
+    ESP_RETURN_ON_ERROR(nvs_open(kNamespace, NVS_READWRITE, &handle), TAG, "open for write");
+    esp_err_t err = nvs_set_str(handle, kRelayIdKey, id);
     if (err == ESP_OK) {
         err = nvs_commit(handle);
     }

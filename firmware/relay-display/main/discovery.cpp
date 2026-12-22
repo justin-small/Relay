@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "mdns.h"
 #include "net.h"
+#include "provision.h"
 #include "settings.h"
 
 namespace {
@@ -55,6 +56,8 @@ int browse(relay_found *list)
         for (size_t i = 0; i < r->txt_count; ++i) {
             if (strcmp(r->txt[i].key, "name") == 0 && r->txt[i].value != nullptr) {
                 name = r->txt[i].value;
+            } else if (strcmp(r->txt[i].key, "id") == 0 && r->txt[i].value != nullptr) {
+                relay_name_clean(r->txt[i].value, f.id, sizeof f.id);
             }
         }
         relay_name_clean(name, f.name, sizeof f.name);
@@ -80,15 +83,31 @@ void task(void *)
 
     char saved[kRelayNameCap] = {};
     settings_load_relay_name(saved, sizeof saved);
+    char saved_id[kRelayIdCap] = {};
+    settings_load_relay_id(saved_id, sizeof saved_id);
     char current[sizeof(relay_settings_t::relay_addr)] = {};
     relay_found list[kRelayFoundMax];
     bool warned_missing = false;
+    int others = 0;  // browses in a row that found only other Relays
 
     for (;;) {
         const int n = browse(list);
-        const int pick = relay_pick(list, n, saved);
+        const int pick = relay_pick(list, n, saved, saved_id);
+        others = pick < 0 && n > 0 ? others + 1 : 0;
+        // Only while the panel has not reached its Relay since it started: an address already in use may still work.
+        // Three browses, so that one missed answer does not say this.
+        if (current[0] == '\0' && (others == 3 || pick >= 0)) {
+            provision_other_relay(others == 3 ? saved : "");
+        }
         if (pick >= 0) {
             warned_missing = false;
+            // Learnt while the name still matches, so a later rename does not lose this panel.
+            if (saved_id[0] == '\0' && list[pick].id[0] != '\0') {
+                memcpy(saved_id, list[pick].id, sizeof saved_id);
+                if (settings_save_relay_id(saved_id) != ESP_OK) {
+                    ESP_LOGW(TAG, "discovery: the Relay's id could not be saved");
+                }
+            }
             char url[sizeof current];
             if (relay_url_make(list[pick], url, sizeof url) && strcmp(url, current) != 0) {
                 ESP_LOGI(TAG, "discovery: Relay \"%s\" at %s", list[pick].name, url);

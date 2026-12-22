@@ -259,6 +259,12 @@ void on_touch(lv_event_t *e)
         return;
     }
     if (intercom_client_chosen()) {
+        intercom_view v;
+        intercom_client_get(&v);
+        if (v.phase == intercom_phase::cert_changed) {
+            intercom_client_pair_again();
+            return;
+        }
         p.since = now_ms();
         intercom_client_press(true);
         return;
@@ -309,7 +315,7 @@ void intercom_tick(TPane &p)
         snprintf(words, sizeof words, "Add this panel to a channel\nin Relay > Intercom\n\nCode %s", v.code);
         break;
     case intercom_phase::cert_changed:
-        snprintf(words, sizeof words, "Relay's certificate changed\nRecover the panel to pair again");
+        snprintf(words, sizeof words, "Relay's certificate changed\n\nPair again");
         break;
     case intercom_phase::joining:
         snprintf(words, sizeof words, "Joining %s", v.channel);

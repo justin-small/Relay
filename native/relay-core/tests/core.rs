@@ -12,6 +12,8 @@ use axum::routing::get;
 use axum::Router;
 use relay_core::future::BoxFuture;
 use relay_core::paths::resolve_config_path;
+use relay_core::screens::{ListenerPorts, LISTENER_PORTS};
+use relay_core::module::Listener;
 use relay_core::{AppError, Config, ErrorCode, Host, Manifest, Module, Registry, Shutdown};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -411,4 +413,38 @@ fn a_module_that_says_nothing_adds_no_status_or_pills_and_an_unrouted_class_has_
     assert!(relay_core::Module::status(&Quiet).is_empty());
     assert!(relay_core::Module::pills(&Quiet).is_empty());
     assert_eq!(relay_core::Net::unrouted().problem("quiet"), "");
+}
+
+struct Ported;
+
+impl Module for Ported {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+    fn routes(&self) -> Router {
+        Router::new()
+    }
+    fn listeners(&self) -> Vec<Listener> {
+        vec![Listener { name: "share", label: "Share", port_setting: "port", default_port: 9999, prefixes: &[], traffic: "viewers" }]
+    }
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn a_module_whose_own_port_is_not_open_says_to_restart() {
+    let dir = folder("closed-port");
+    let config = Arc::new(Config::load(&dir.join("config.json")).expect("config"));
+    let host = Host::new(Shutdown::new());
+    host.provide("core", LISTENER_PORTS, Arc::new(ListenerPorts(Box::new(|_: &str| None))));
+    let mut registry = Registry::new(config, host);
+    registry.register(Arc::new(Ported)).expect("register");
+    registry.set_enabled("demo", true).await.expect("switch on");
+
+    let health = registry.describe("demo").expect("the module")["health"].to_string();
+    assert!(health.contains("restart Relay"), "{health}");
 }

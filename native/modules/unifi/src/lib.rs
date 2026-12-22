@@ -176,7 +176,7 @@ impl Module for UniFi {
             // What the module offers the rest of Relay while it is on: who is on the network (the crew's Wi-Fi check-in) and its gear for the network map.
             host.provide(MANIFEST.id, PRESENCE, Arc::new(PresenceCap(Arc::new(Who(Arc::clone(&c.service))))));
             let feed = Arc::clone(&c.service);
-            host.provide(MANIFEST.id, GEAR_UNIFI, Arc::new(GearFeed(Box::new(move || Some(json!({"devices": feed.map_devices()}))))));
+            host.provide(MANIFEST.id, GEAR_UNIFI, Arc::new(GearFeed(Box::new(move || feed.readable().then(|| json!({"devices": feed.map_devices()}))))));
             c.service.start();
             Ok(())
         })

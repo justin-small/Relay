@@ -343,6 +343,10 @@ impl relay_core::caps::AlertButtons for AlertButtonsForModules {
         self.0.cancel(id).is_ok()
     }
 
+    fn latest(&self, id: &str) -> Option<(String, String)> {
+        self.0.latest_on(id)
+    }
+
     fn messages(&self) -> Vec<(String, String)> {
         saved_messages(&self.0)
     }

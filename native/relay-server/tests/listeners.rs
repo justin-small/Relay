@@ -266,16 +266,60 @@ fn a_new_address_mints_again_and_keeps_the_old_names_so_a_returning_name_does_no
     let mut panel = Panel::start(&dir.0, "", &names(&["192.168.1.20", "127.0.0.1"])).expect("mints");
     let before = panel.info.fingerprint.clone();
 
-    assert!(!panel.refresh(&names(&["192.168.1.20", "127.0.0.1"])).expect("same names"), "nothing new, nothing minted");
-    assert!(panel.refresh(&names(&["10.1.1.9", "127.0.0.1"])).expect("a new network"), "a laptop on a new Wi-Fi network");
+    assert!(!panel.refresh(&names(&["192.168.1.20", "127.0.0.1"]), true).expect("same names"), "nothing new, nothing minted");
+    assert!(panel.refresh(&names(&["10.1.1.9", "127.0.0.1"]), true).expect("a new network"), "a laptop on a new Wi-Fi network");
     assert_ne!(panel.info.fingerprint, before);
     let changed = panel.changed.clone().expect("the move is recorded");
     assert_eq!((changed.from.as_str(), changed.to.as_str()), (before.as_str(), panel.info.fingerprint.as_str()));
     assert!(panel.info.ips.contains(&"10.1.1.9".to_owned()) && panel.info.ips.contains(&"192.168.1.20".to_owned()));
 
     let minted = panel.info.fingerprint.clone();
-    assert!(!panel.refresh(&names(&["192.168.1.20", "127.0.0.1"])).expect("back home"), "the old address is still named");
+    assert!(!panel.refresh(&names(&["192.168.1.20", "127.0.0.1"]), true).expect("back home"), "the old address is still named");
     assert_eq!(panel.info.fingerprint, minted);
+}
+
+#[test]
+fn a_replaced_certificate_keeps_the_key_that_panels_and_phones_pin() {
+    install_provider();
+    let dir = Scratch::new();
+    let mut panel = Panel::start(&dir.0, "", &names(&["127.0.0.1"])).expect("mints");
+    let (certificate, key) = (panel.info.fingerprint.clone(), panel.key_pin());
+    assert_eq!(key.len(), 64);
+    assert!(panel.refresh(&names(&["10.1.1.9", "127.0.0.1"]), true).expect("a new address"));
+    assert_ne!(panel.info.fingerprint, certificate);
+    assert_eq!(panel.key_pin(), key);
+}
+
+#[test]
+fn a_name_a_certificate_cannot_hold_as_typed_does_not_replace_it_at_every_look() {
+    install_provider();
+    let dir = Scratch::new();
+    let typed = ["2001:0db8:0000:0000:0000:0000:0000:0001".to_owned(), "not an address".to_owned()];
+    let wanted = tls::names("r\u{e9}lais.example.org", &typed, &[]);
+    let mut panel = Panel::start(&dir.0, "", &wanted).expect("mints");
+    assert!(!panel.refresh(&wanted, true).expect("the same names"));
+}
+
+#[test]
+fn a_certificate_near_its_end_waits_for_a_quiet_time() {
+    install_provider();
+    let dir = Scratch::new();
+    let want = names(&["127.0.0.1"]);
+    let mut panel = Panel::start(&dir.0, "", &want).expect("mints");
+
+    let key = rcgen::KeyPair::generate().expect("key");
+    let alt: Vec<String> = want.dns.iter().chain(&want.ips).cloned().collect();
+    let mut params = rcgen::CertificateParams::new(alt).expect("params");
+    params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(29);
+    std::fs::write(dir.0.join("admin.crt"), params.self_signed(&key).expect("certificate").pem()).expect("write");
+    std::fs::write(dir.0.join("admin.key"), key.serialize_pem()).expect("write");
+    let old = read_cert_fingerprint(&dir.0);
+
+    assert!(!panel.refresh(&want, false).expect("busy"));
+    assert_eq!(panel.info.fingerprint, old);
+    assert!(panel.info.renewal_due);
+    assert!(panel.refresh(&want, true).expect("quiet"));
+    assert_ne!(panel.info.fingerprint, old);
 }
 
 #[test]
@@ -424,6 +468,21 @@ struct Running {
     _dir: Scratch,
 }
 
+#[tokio::test]
+async fn the_note_about_a_taken_port_stays_after_the_routes_are_looked_at_again() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = taken.local_addr().expect("address").port();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").and_then(|s| s.local_addr()).expect("a free port").port();
+    let server = Server::new(routes());
+    server.open_via(Spec { port, ..spec("viewers", false, Kind::Viewer, Some("viewers")) }, &net(), Some(other)).expect("the other port");
+    let notes = || server.groups().into_iter().flat_map(|g| g.notes).collect::<Vec<_>>();
+    let said = notes();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&format!("so it is on port {other}")), "{said:?}");
+    server.rebind(&net()).await;
+    assert_eq!(notes(), said);
+}
+
 fn addr_of(server: &Server, key: &str) -> SocketAddr {
     let g = server.groups().into_iter().find(|g| g.spec.key == key).expect("group");
     SocketAddr::new("127.0.0.1".parse().expect("ip"), g.port)
@@ -459,7 +518,7 @@ async fn the_viewer_port_serves_viewer_pages_and_never_the_panel() {
     for path in ["/admin/page", "/admin", "/api/admin/users", "/home", "/crew", "/signage/screen"] {
         let refused = get(r.viewer, false, path, &[]).await;
         assert_eq!(refused.status, 404, "{path} must not answer on the viewer port");
-        assert_eq!(refused.json(), json!({"error": "Not found"}), "{path}");
+        assert_eq!(refused.json(), json!({"detail": "Not found"}), "{path}");
     }
     r.server.close();
 }
@@ -483,7 +542,7 @@ async fn the_panel_is_https_with_its_security_headers_and_the_fingerprint_that_w
     assert_eq!(ok.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(ok.header("x-frame-options"), Some("SAMEORIGIN"));
     assert_eq!(ok.header("referrer-policy"), Some("same-origin"));
-    assert_eq!(ok.header("strict-transport-security"), Some("max-age=34300800"));
+    assert_eq!(ok.header("strict-transport-security"), None, "HSTS would also turn the viewer links by name to HTTPS, which nothing answers");
     assert!(get(r.panel, true, "/crew", &[]).await.status == 200, "a panel prefix answers on the panel");
     assert_eq!(get(r.panel, true, "/hello", &[]).await.status, 200, "viewer pages answer there too");
     assert_eq!(get(r.panel, true, "/signage/screen", &[]).await.status, 404, "a module's own pages answer only on its own port");

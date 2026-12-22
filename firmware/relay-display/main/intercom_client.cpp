@@ -65,8 +65,8 @@ MessageBufferHandle_t s_said = nullptr;               // Opus packets for the ro
 
 char s_id[33] = {};
 char s_key[33] = {};
-uint8_t s_pin[32] = {};
-bool s_pinned = false;
+relay_pin s_pin;
+std::atomic<bool> s_pair_again{false};
 uint32_t s_channel = 0;                               // the chosen channel's id
 
 void say(intercom_phase phase)
@@ -93,11 +93,29 @@ void save()
     nvs_set_str(h, "key", s_key);
     nvs_set_u32(h, "channel", s_channel);
     nvs_set_u8(h, "talkback", s_chosen ? 0 : 1);
-    if (s_pinned) {
-        nvs_set_blob(h, "pin", s_pin, sizeof s_pin);
+    if (s_pin.has_cert) {
+        nvs_set_blob(h, "pin", s_pin.kept.cert, sizeof s_pin.kept.cert);
+    } else {
+        nvs_erase_key(h, "pin");
+    }
+    if (s_pin.has_key) {
+        nvs_set_blob(h, "kpin", s_pin.kept.key, sizeof s_pin.kept.key);
+    } else {
+        nvs_erase_key(h, "kpin");
     }
     nvs_commit(h);
     nvs_close(h);
+}
+
+// A new key, which Relay has not added: nothing kept from before applies to it.
+void new_key()
+{
+    uint8_t raw[16];
+    esp_fill_random(raw, sizeof raw);
+    for (int i = 0; i < 16; ++i) {
+        snprintf(s_key + 2 * i, 3, "%02x", raw[i]);
+    }
+    s_pin = {};
 }
 
 void load()
@@ -108,8 +126,10 @@ void load()
         if (nvs_get_str(h, "key", s_key, &n) != ESP_OK) {
             s_key[0] = '\0';
         }
-        n = sizeof s_pin;
-        s_pinned = nvs_get_blob(h, "pin", s_pin, &n) == ESP_OK && n == sizeof s_pin;
+        n = sizeof s_pin.kept.cert;
+        s_pin.has_cert = nvs_get_blob(h, "pin", s_pin.kept.cert, &n) == ESP_OK && n == sizeof s_pin.kept.cert;
+        n = sizeof s_pin.kept.key;
+        s_pin.has_key = nvs_get_blob(h, "kpin", s_pin.kept.key, &n) == ESP_OK && n == sizeof s_pin.kept.key;
         nvs_get_u32(h, "channel", &s_channel);
         uint8_t talkback = 0;
         nvs_get_u8(h, "talkback", &talkback);
@@ -117,12 +137,7 @@ void load()
         nvs_close(h);
     }
     if (!settings_panel_id_valid(s_key)) {
-        uint8_t raw[16];
-        esp_fill_random(raw, sizeof raw);
-        for (int i = 0; i < 16; ++i) {
-            snprintf(s_key + 2 * i, 3, "%02x", raw[i]);
-        }
-        s_pinned = false;
+        new_key();
         save();
     }
 }
@@ -137,7 +152,7 @@ void sha256(const uint8_t *data, size_t n, uint8_t (&out)[32])
 }
 
 // Relay's certificate as PEM, with its fingerprint. Nothing is sent on this connection.
-bool fetch_certificate(const char *host, uint16_t port, char *pem, size_t cap, uint8_t (&fingerprint)[32])
+bool fetch_certificate(const char *host, uint16_t port, char *pem, size_t cap, relay_seen &seen)
 {
     esp_tls_cfg_t cfg = {};
     cfg.timeout_ms = 5000;
@@ -152,7 +167,8 @@ bool fetch_certificate(const char *host, uint16_t port, char *pem, size_t cap, u
         const mbedtls_x509_crt *cert = ssl != nullptr ? mbedtls_ssl_get_peer_cert(ssl) : nullptr;
         size_t n = 0;
         if (cert != nullptr) {
-            sha256(cert->raw.p, cert->raw.len, fingerprint);
+            sha256(cert->raw.p, cert->raw.len, seen.cert);
+            sha256(cert->pk_raw.p, cert->pk_raw.len, seen.key);
             ok = mbedtls_pem_write_buffer("-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n",
                                           cert->raw.p, cert->raw.len, reinterpret_cast<unsigned char *>(pem), cap,
                                           &n) == 0;
@@ -318,8 +334,8 @@ struct session {
     livekit_room_handle_t room = nullptr;
     char host[sizeof(relay_settings_t::relay_addr)] = {};
     uint16_t port = 0;
-    uint8_t fingerprint[32] = {};
-    char pem[4096] = {};
+    relay_seen seen;
+char pem[4096] = {};
     intercom_channels channels;
     uint32_t joined = 0;        // the channel a token was asked for
     bool welcomed = false;
@@ -368,11 +384,11 @@ bool dial(session &s)
     char url[sizeof(relay_settings_t::relay_addr)];
     if (!feeds_relay_url(url, sizeof url) || !captions_has_address() ||
         !caption_url_split(url, s.host, sizeof s.host, &http_port) ||
-        !fetch_certificate(s.host, s.port, s.pem, sizeof s.pem, s.fingerprint)) {
+        !fetch_certificate(s.host, s.port, s.pem, sizeof s.pem, s.seen)) {
         say(intercom_phase::unreachable);
         return false;
     }
-    if (s_pinned && memcmp(s.fingerprint, s_pin, sizeof s_pin) != 0) {
+    if (s_pin.set() && !s_pin.matches(s.seen)) {
         say(intercom_phase::cert_changed);
         return false;
     }
@@ -402,7 +418,7 @@ bool dial(session &s)
 void show_waiting(const session &s)
 {
     char input[100];
-    paging_pair_input(s.fingerprint, s_key, input, sizeof input);
+    paging_pair_input(s.seen.cert, s_key, input, sizeof input);
     uint8_t digest[32] = {};
     sha256(reinterpret_cast<const uint8_t *>(input), strlen(input), digest);
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -486,9 +502,7 @@ void take(session &s, const char *json, size_t len)
     if (strcmp(type, "welcome") == 0 || strcmp(type, "config") == 0) {
         if (strcmp(type, "welcome") == 0) {
             s.welcomed = true;
-            if (!s_pinned) {
-                memcpy(s_pin, s.fingerprint, sizeof s_pin);
-                s_pinned = true;
+            if (s_pin.keep(s.seen)) {
                 save();
             }
         }
@@ -544,6 +558,14 @@ void task(void *)
     EXT_RAM_BSS_ATTR static char message[kMessageBytes];
     livekit_system_init();
     for (;;) {
+        if (s_pair_again.exchange(false)) {
+            if (s.ws != nullptr) {
+                hang_up(s);
+            }
+            new_key();
+            save();
+            say(intercom_phase::connecting);
+        }
         const uint16_t port = feeds_intercom_port();
         if (port == 0 || !s_chosen) {
             if (s.ws != nullptr) {
@@ -657,6 +679,11 @@ void intercom_client_next_channel()
     s_next = true;
 }
 
+void intercom_client_pair_again()
+{
+    s_pair_again = true;
+}
+
 bool intercom_client_chosen()
 {
     return s_chosen;
@@ -676,6 +703,7 @@ void intercom_client_start(const relay_settings_t &) {}
 void intercom_client_get(intercom_view *out) { memset(out, 0, sizeof *out); }
 void intercom_client_press(bool) {}
 void intercom_client_next_channel() {}
+void intercom_client_pair_again() {}
 bool intercom_client_chosen() { return false; }
 void intercom_client_choose(bool) {}
 

@@ -11,7 +11,7 @@ pub use relay_diar::run_if_asked as diarize_if_asked;
 mod web;
 pub use web::{buttons, clock, pages, statics, status, streams, ws};
 mod net;
-pub use net::{announce, listen, mdnsscan, netinfo, netroute, netsock, serve, tls};
+pub use net::{announce, listen, mdnsscan, netinfo, netroute, netsock, openfiles, serve, tls};
 pub mod accounts;
 pub mod app;
 pub mod boards_routes;

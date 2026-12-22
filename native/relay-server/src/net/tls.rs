@@ -7,6 +7,10 @@
 //! The certificate is reused while it still covers this machine's current names and has more than 30 days left, so a restart
 //! does not change the fingerprint an operator already trusted. When the machine's LAN address changes to one the certificate
 //! does not cover, a new one is minted and swapped into the running socket; `Panel::changed` then says the fingerprint moved.
+//! Inside the last 30 days it is replaced only at start-up or while no service is running.
+//!
+//! A new certificate keeps the private key of the one it replaces, so whatever pins the **public key** (a caption panel, a
+//! phone) goes on trusting Relay across renewals and new addresses.
 //! The files are the Python server's (`admin.crt`, `admin.key` in `certs/` of the state folder, an ECDSA P-256 key in PKCS#8),
 //! so either server reads what the other wrote. The private key is written 0600 and never logged.
 //!
@@ -29,10 +33,10 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 pub const VALID_DAYS: i64 = 397;
 /// Renew this far before expiry, not at the wire, so a renewal never lands in the middle of an event.
 pub const RENEW_WITHIN_DAYS: i64 = 30;
+/// With this little left, the certificate is replaced even while a service runs: an expired one is worse.
+pub const RENEW_ANYWAY_DAYS: i64 = 2;
 /// A new certificate keeps the names the one it replaces covered, up to this many of each kind (current names first).
 pub const MAX_KEPT_NAMES: usize = 16;
-/// Strict-Transport-Security for the panel: 397 days, the certificate's own life.
-pub const HSTS_MAX_AGE: u64 = 34_300_800;
 
 pub fn cert_dir() -> PathBuf {
     match std::env::var("RELAY_CERT_DIR").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
@@ -44,6 +48,8 @@ pub fn cert_dir() -> PathBuf {
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 pub struct CertReport {
     pub fingerprint: String,
+    /// SHA-256 of the public key, which stays the same across renewals.
+    pub key_fingerprint: String,
     pub names: Vec<String>,
     pub expires: String,
     pub changed: Option<ChangedReport>,
@@ -67,20 +73,24 @@ pub struct Names {
 /// address the panel is reached on (LAN addresses, the crew route's address, 127.0.0.1).
 pub fn names(fqdn: &str, lan_ips: &[String], crew_addresses: &[String]) -> Names {
     let mut ips: Vec<String> = Vec::new();
+    // In the one form a certificate reads back, and only what one can hold: a name that is wanted but cannot be put in
+    // would have the certificate replaced at every look.
     for ip in lan_ips.iter().chain(crew_addresses).map(String::as_str).chain(std::iter::once("127.0.0.1")) {
-        if !ips.iter().any(|i| i == ip) {
-            ips.push(ip.to_owned());
+        let Ok(ip) = ip.trim().parse::<std::net::IpAddr>() else { continue };
+        let ip = ip.to_string();
+        if !ips.contains(&ip) {
+            ips.push(ip);
         }
     }
     let mut dns: Vec<String> = vec!["localhost".to_owned()];
     let host = gethostname::gethostname().to_string_lossy().split('.').next().unwrap_or_default().to_owned();
     for cand in [host.clone(), format!("{host}.local")] {
-        if !cand.is_empty() && cand != ".local" && !dns.contains(&cand) {
+        if !host.is_empty() && cand.is_ascii() && !dns.contains(&cand) {
             dns.push(cand);
         }
     }
     let fqdn = fqdn.trim().trim_matches('.');
-    if !fqdn.is_empty() && !dns.iter().any(|d| d == fqdn) {
+    if !fqdn.is_empty() && fqdn.is_ascii() && !dns.iter().any(|d| d == fqdn) {
         dns.insert(0, fqdn.to_owned());
     }
     Names { dns, ips }
@@ -99,10 +109,13 @@ pub fn disk_fingerprint(dir: &Path) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub fingerprint: String,
+    pub key_fingerprint: String,
     pub dns: Vec<String>,
     pub ips: Vec<String>,
     pub not_after: String,
     pub reused: bool,
+    /// Inside the last 30 days: it is replaced at the next quiet time.
+    pub renewal_due: bool,
 }
 
 /// A certificate minted over an earlier one.
@@ -115,6 +128,7 @@ pub struct Changed {
 
 struct Loaded {
     der: Vec<u8>,
+    key_fingerprint: String,
     key_pem: String,
     dns: Vec<String>,
     ips: Vec<String>,
@@ -148,7 +162,8 @@ fn read_pair(dir: &Path) -> Option<Loaded> {
         }
     }
     let not_after = OffsetDateTime::from_unix_timestamp(cert.validity().not_after.timestamp()).ok()?;
-    Some(Loaded { der, key_pem, dns, ips, not_after })
+    let key_fingerprint = fingerprint(cert.public_key().raw);
+    Some(Loaded { der, key_fingerprint, key_pem, dns, ips, not_after })
 }
 
 fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
@@ -194,12 +209,14 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// True when the certificate names every one of these and is not near expiry.
-fn usable(loaded: &Loaded, want: &Names, now: OffsetDateTime) -> bool {
+/// True when the certificate can stay: it names every one of these, and it is not near expiry, or a service is running and
+/// it still has days left.
+fn usable(loaded: &Loaded, want: &Names, now: OffsetDateTime, idle: bool) -> bool {
     let have_dns: Vec<String> = loaded.dns.iter().map(|d| d.to_ascii_lowercase()).collect();
+    let keep_for = if idle { RENEW_WITHIN_DAYS } else { RENEW_ANYWAY_DAYS };
     want.dns.iter().all(|d| have_dns.contains(&d.to_ascii_lowercase()))
         && want.ips.iter().all(|i| loaded.ips.contains(i))
-        && loaded.not_after - now >= Duration::days(RENEW_WITHIN_DAYS)
+        && loaded.not_after - now >= Duration::days(keep_for)
 }
 
 /// `current`, then the `old` names it lacks, at most `MAX_KEPT_NAMES` of them (current ones are never dropped).
@@ -234,7 +251,7 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn mint(dir: &Path, fqdn: &str, dns: &[String], ips: &[String], now: OffsetDateTime) -> Result<(Vec<u8>, String), String> {
+fn mint(dir: &Path, fqdn: &str, dns: &[String], ips: &[String], now: OffsetDateTime) -> Result<(Vec<u8>, String, String), String> {
     let mut params = CertificateParams::default();
     let mut subject = DistinguishedName::new();
     let cn = if fqdn.is_empty() { dns.last().map(String::as_str).filter(|d| !d.is_empty()).unwrap_or("relay-panel") } else { fqdn };
@@ -251,7 +268,12 @@ fn mint(dir: &Path, fqdn: &str, dns: &[String], ips: &[String], now: OffsetDateT
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let key = KeyPair::generate().map_err(|e| format!("key: {e}"))?;
+    // The key in place is kept when it can be read: panels and phones pin it.
+    let kept = std::fs::read_to_string(dir.join("admin.key")).ok().and_then(|pem| KeyPair::from_pem(&pem).ok());
+    let key = match kept {
+        Some(key) => key,
+        None => KeyPair::generate().map_err(|e| format!("key: {e}"))?,
+    };
     let cert = params.self_signed(&key).map_err(|e| format!("certificate: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("certificate folder: {e}"))?;
     #[cfg(unix)]
@@ -263,7 +285,9 @@ fn mint(dir: &Path, fqdn: &str, dns: &[String], ips: &[String], now: OffsetDateT
     // The key lands first: a certificate on disk always has its key beside it.
     write_private(&dir.join("admin.key"), key_pem.as_bytes()).map_err(|e| format!("key file: {e}"))?;
     std::fs::write(dir.join("admin.crt"), cert.pem()).map_err(|e| format!("certificate file: {e}"))?;
-    Ok((cert.der().to_vec(), key_pem))
+    let der = cert.der().to_vec();
+    let spki = X509Certificate::from_der(&der).map(|(_, c)| fingerprint(c.public_key().raw)).map_err(|e| format!("certificate: {e}"))?;
+    Ok((der, key_pem, spki))
 }
 
 /// What the TLS acceptors ask for a certificate: the one in force, swapped for new handshakes when it is replaced
@@ -329,10 +353,16 @@ impl Panel {
         &self.info.fingerprint
     }
 
+    /// The SHA-256 of its public key as 64 lowercase hex digits: what a phone pins.
+    pub fn key_pin(&self) -> String {
+        self.info.key_fingerprint.replace(':', "").to_ascii_lowercase()
+    }
+
     /// What the admin page shows about the certificate.
     pub fn report(&self) -> CertReport {
         CertReport {
             fingerprint: self.info.fingerprint.clone(),
+            key_fingerprint: self.info.key_fingerprint.clone(),
             names: self.info.dns.iter().chain(self.info.ips.iter()).cloned().collect(),
             expires: self.info.not_after.clone(),
             changed: self.changed.as_ref().map(|c| ChangedReport { from: c.from.clone(), to: c.to.clone(), at: c.at.clone() }),
@@ -342,21 +372,24 @@ impl Panel {
     /// Make sure there is a certificate for these names in `dir` and load it.
     pub fn start(dir: &Path, fqdn: &str, want: &Names) -> Result<Self, String> {
         let fqdn = fqdn.trim().trim_matches('.').to_owned();
-        let (info, changed, der, key_pem) = Self::ensure(dir, &fqdn, want)?;
+        let (info, changed, der, key_pem) = Self::ensure(dir, &fqdn, want, true)?;
         let resolver = Arc::new(Resolver(RwLock::new(certified(&der, &key_pem)?)));
         Ok(Self { dir: dir.to_path_buf(), fqdn, info, changed, resolver })
     }
 
-    /// Reuse the certificate on disk or mint one: (info, what changed, DER, key PEM).
-    fn ensure(dir: &Path, fqdn: &str, want: &Names) -> Result<(Info, Option<Changed>, Vec<u8>, String), String> {
+    /// Reuse the certificate on disk or mint one: (info, what changed, DER, key PEM). `idle` is start-up, or no service
+    /// running.
+    fn ensure(dir: &Path, fqdn: &str, want: &Names, idle: bool) -> Result<(Info, Option<Changed>, Vec<u8>, String), String> {
         let now = OffsetDateTime::now_utc();
         let existing = read_pair(dir);
         if let Some(e) = &existing {
-            if usable(e, want, now) {
+            if usable(e, want, now, idle) {
                 // What it names, kept names included, not only today's.
                 let info = Info {
                     fingerprint: fingerprint(&e.der),
-                    dns: if e.dns.is_empty() { want.dns.clone() } else { e.dns.clone() },
+                    key_fingerprint: e.key_fingerprint.clone(),
+                    renewal_due: e.not_after - now < Duration::days(RENEW_WITHIN_DAYS),
+                    dns:if e.dns.is_empty() { want.dns.clone() } else { e.dns.clone() },
                     ips: if e.ips.is_empty() { want.ips.clone() } else { e.ips.clone() },
                     not_after: e.not_after.format(&Rfc3339).unwrap_or_default(),
                     reused: true,
@@ -371,7 +404,7 @@ impl Panel {
             Some(e) => (keep(&want.dns, &e.dns), keep(&want.ips, &e.ips)),
             None => (want.dns.clone(), want.ips.clone()),
         };
-        let (der, key_pem) = mint(dir, fqdn, &dns, &ips, now)?;
+        let (der, key_pem, key_fingerprint) = mint(dir, fqdn, &dns, &ips, now)?;
         let new = fingerprint(&der);
         let changed = existing.as_ref().map(|e| {
             let from = fingerprint(&e.der);
@@ -379,12 +412,13 @@ impl Panel {
             Changed { from, to: new.clone(), at: now.format(&Rfc3339).unwrap_or_default() }
         });
         let not_after = (now + Duration::days(VALID_DAYS)).format(&Rfc3339).unwrap_or_default();
-        Ok((Info { fingerprint: new, dns, ips, not_after, reused: false }, changed, der, key_pem))
+        Ok((Info { fingerprint: new, key_fingerprint, dns, ips, not_after, reused: false, renewal_due: false }, changed, der, key_pem))
     }
 
-    /// Re-check the names (call when the LAN address changes). True when a new certificate was minted and swapped in.
-    pub fn refresh(&mut self, want: &Names) -> Result<bool, String> {
-        let (info, changed, der, key_pem) = Self::ensure(&self.dir, &self.fqdn, want)?;
+    /// Re-check the names (call when the LAN address changes). `idle` says no service is running, so a certificate near its
+    /// end may be replaced now. True when a new certificate was minted and swapped in.
+    pub fn refresh(&mut self, want: &Names, idle: bool) -> Result<bool, String> {
+        let (info, changed, der, key_pem) = Self::ensure(&self.dir, &self.fqdn, want, idle)?;
         if info.reused {
             self.info = info;
             return Ok(false);

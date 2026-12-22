@@ -39,6 +39,7 @@ use crate::harden::{Hardening, Limits, Why};
 use crate::listen::{self, LOOPBACK};
 use crate::netinfo::Port;
 use crate::netroute::{self, Policy, Resolved};
+use crate::openfiles;
 
 /// A smaller answer than this is not worth the work of compressing it.
 const COMPRESS_ABOVE: u16 = 1024;
@@ -143,7 +144,10 @@ struct Group {
     spec: Spec,
     port: u16,
     tasks: BTreeMap<String, JoinHandle<()>>,
+    /// What the route plan says now; replaced at every look.
     notes: Vec<String>,
+    /// What opening the sockets said (a port that fell back), which stays true until Relay restarts.
+    opened: Vec<String>,
 }
 
 /// A listener's key and the hosts it is to move to.
@@ -263,13 +267,20 @@ impl Server {
         } else {
             None
         };
-        Ok(accepting.spawn(accept_loop(listener, self.router(&spec.kind), acceptor, port, Arc::clone(&self.hard), serving)))
+        let panel = spec.kind == Kind::Panel;
+        Ok(accepting.spawn(accept_loop(listener, self.router(&spec.kind), acceptor, panel, port, Arc::clone(&self.hard), serving)))
     }
 
     /// Open every socket of a listener. An error is a plain sentence; nothing is left open then.
     pub fn open(&self, spec: Spec, net: &Net) -> Result<(), String> {
+        let alt = listen::fallback(spec.port);
+        self.open_via(spec, net, alt)
+    }
+
+    /// `open` with the fallback port given, as `listen::listen_via` is.
+    pub fn open_via(&self, spec: Spec, net: &Net, alt: Option<u16>) -> Result<(), String> {
         let plan = spec.plan(net, spec.port);
-        let opening = listen::open_all(&plan.hosts, spec.port, &spec.what, plan.notes)?;
+        let opening = listen::open_all_via(&plan.hosts, spec.port, &spec.what, Vec::new(), alt)?;
         let mut tasks = BTreeMap::new();
         for (host, sock) in opening.sockets {
             match self.serve(&spec, sock, opening.port) {
@@ -285,7 +296,7 @@ impl Server {
             }
         }
         if let Ok(mut groups) = self.groups.lock() {
-            groups.push(Group { spec, port: opening.port, tasks, notes: opening.notes });
+            groups.push(Group { spec, port: opening.port, tasks, notes: plan.notes, opened: opening.notes });
         }
         Ok(())
     }
@@ -365,7 +376,7 @@ impl Server {
                 spec: g.spec.clone(),
                 port: g.port,
                 hosts: g.tasks.keys().cloned().collect(),
-                notes: g.notes.clone(),
+                notes: g.opened.iter().chain(&g.notes).cloned().collect(),
             })
             .collect()
     }
@@ -382,6 +393,43 @@ impl Server {
     }
 }
 
+/// How often a failing `accept` is logged.
+const ACCEPT_SAID: Duration = Duration::from_secs(10);
+
+/// The connections kept for the operator panel out of `total`.
+pub fn panel_reserve(total: usize) -> usize {
+    (total / 16).min(128)
+}
+
+/// The most connections `peer` may hold on a listener, and the count of everyone's past which it takes no more. `room` is
+/// what the open-file limit leaves.
+pub fn share(limits: &Limits, peer: std::net::IpAddr, panel: bool, room: usize) -> (usize, usize) {
+    // This computer's own connections are not capped per address: a tunnel or a reverse proxy opens one for every client it serves.
+    let per_peer = if peer.is_loopback() {
+        usize::MAX
+    } else if panel {
+        limits.conns_per_peer
+    } else {
+        limits.conns_per_viewer
+    };
+    let total = limits.conns_total.min(room);
+    // The last of them are the panel's and this computer's, so that a full viewer port cannot lock the operator out.
+    let total = if panel || peer.is_loopback() { total } else { total.saturating_sub(panel_reserve(total)) };
+    (per_peer, total)
+}
+
+/// Notice a client that left the network without closing (a phone out of Wi-Fi range): without this it keeps its place in
+/// the counts until the system gives up resending, which takes many minutes.
+pub fn keep_alive(sock: &TcpStream) {
+    let sock = socket2::SockRef::from(sock);
+    let alive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(60)).with_interval(Duration::from_secs(10));
+    #[cfg(not(windows))]
+    let alive = alive.with_retries(6);
+    let _ = sock.set_tcp_keepalive(&alive);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let _ = sock.set_tcp_user_timeout(Some(Duration::from_secs(120)));
+}
+
 /// The address of this computer a connection came in on: which of its networks the browser is using.
 #[derive(Clone, Copy, Debug)]
 pub struct LocalIp(pub std::net::IpAddr);
@@ -390,24 +438,34 @@ async fn accept_loop(
     listener: TcpListener,
     router: Router,
     tls: Option<TlsAcceptor>,
+    panel: bool,
     local_port: u16,
     hard: Arc<Hardening>,
     serving: Handle,
 ) {
+    let mut failed_at: Option<std::time::Instant> = None;
     loop {
-        let (sock, peer) = if let Ok(pair) = listener.accept().await { pair } else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
+        let (sock, peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(e) => {
+                // Said now and then, not at every turn of the loop: out of open files stays out for a while.
+                if failed_at.is_none_or(|at| at.elapsed() >= ACCEPT_SAID) {
+                    failed_at = Some(std::time::Instant::now());
+                    tracing::error!(port = local_port, error = %e, "a connection could not be accepted");
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
         };
         let limits = hard.limits();
         // Taken before any handshake and held until the connection ends, so a client that never speaks still counts.
-        // This computer's own connections are not capped per address: a tunnel or a reverse proxy opens one for every client it serves.
-        let per_peer = if peer.ip().is_loopback() { usize::MAX } else { limits.conns_per_peer };
-        let Some(permit) = hard.conns.admit(peer.ip(), per_peer, limits.conns_total) else {
+        let (per_peer, total) = share(&limits, peer.ip(), panel, openfiles::room());
+        let Some(permit) = hard.conns.admit(peer.ip(), per_peer, total) else {
             hard.rejections.record(Why::TooManyConnections, &peer.ip().to_string(), "");
             continue;
         };
         let _ = sock.set_nodelay(true);
+        keep_alive(&sock);
         // Taken off this runtime's poller, so that the serving one drives the connection.
         let Ok(sock) = sock.into_std() else { continue };
         let (router, tls, hard) = (router.clone(), tls.clone(), Arc::clone(&hard));

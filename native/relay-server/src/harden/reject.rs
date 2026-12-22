@@ -102,6 +102,13 @@ impl Rejections {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).counts.get(&why).copied().unwrap_or(0)
     }
 
+    /// Who was last refused for this reason, when that was within `seconds`.
+    pub fn lately(&self, why: Why, seconds: u64) -> Option<String> {
+        let since = now().saturating_sub(seconds);
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.recent.iter().rev().take_while(|e| e.at >= since).find(|e| e.why == why).map(|e| e.peer.clone())
+    }
+
     pub fn total(&self) -> u64 {
         *self.total.borrow()
     }

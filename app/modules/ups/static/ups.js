@@ -34,20 +34,24 @@
     $('upsEvents').replaceChildren(...(s.events.length ? s.events.map((e) =>
       el('div', {}, new Date(e.at * 1000).toLocaleString() + ' — ' + e.name + ' ' + e.what)) : [el('p', { class: 'note' }, 'Nothing since Relay started watching.')]));
     showError(s.network);
+    $('upsNoButton').textContent = s.button_missing ? 'There is no alert button named ' + s.button + ', so nothing flashes. Choose one below.' : '';
+    $('upsNoButton').hidden = !s.button_missing;
     if (editing) return;
     loaded = true;
     $('upsUnits').replaceChildren(...s.units.map(unitRow));
     $('upsEvery').value = s.interval_s;
     $('upsLow').value = s.low_pct;
-    $('upsButton').value = s.button;
+    const names = s.buttons.some((n) => n.toLowerCase() === s.button.toLowerCase()) || !s.button ? s.buttons : s.buttons.concat(s.button);
+    $('upsButton').replaceChildren(el('option', { value: '' }, 'None'), ...names.map((n) => el('option', { value: n }, n)));
+    $('upsButton').value = names.find((n) => n.toLowerCase() === s.button.toLowerCase()) || '';
     $('upsCommunity').placeholder = s.has_community ? 'saved (leave empty to keep it)' : 'public';
-    ['upsAdd', 'upsSave', 'upsEvery', 'upsLow', 'upsButton', 'upsCommunity'].forEach(function (id) { $(id).disabled = !manage; });
+    ['upsAdd', 'upsSave', 'upsEvery', 'upsLow', 'upsButton', 'upsCommunity', 'upsForget'].forEach(function (id) { $(id).disabled = !manage; });
   }
 
   async function refresh() {
     try { draw(await api('GET', '/api/admin/ups')); } catch (e) { showError(e.message); }
   }
-  ['upsEvery', 'upsLow', 'upsButton', 'upsCommunity'].forEach(function (id) { $(id).oninput = function () { editing = true; }; });
+  ['upsEvery', 'upsLow', 'upsButton', 'upsCommunity', 'upsForget'].forEach(function (id) { $(id).oninput = function () { editing = true; }; });
   $('upsAdd').onclick = function () { $('upsUnits').append(unitRow({})); editing = true; };
   $('upsSave').onclick = async function () {
     if (!loaded) return showError('The UPS settings have not loaded yet.');
@@ -56,10 +60,11 @@
       return { name: read('name'), host: read('host'), port: +read('port') || 161 };
     });
     try {
-      const s = await api('PUT', '/api/admin/ups/settings', { units: units, community: $('upsCommunity').value,
+      const s = await api('PUT', '/api/admin/ups/settings', { units: units, community: $('upsCommunity').value, clear_community: $('upsForget').checked,
         interval_s: +$('upsEvery').value, low_pct: +$('upsLow').value, button: $('upsButton').value.trim() });
       editing = false;
       $('upsCommunity').value = '';
+      $('upsForget').checked = false;
       draw(s);
     } catch (e) { showError(e.message); }
   };

@@ -52,8 +52,7 @@ size_t s_reply_len = 0;
 bool s_reply_over = false;
 char s_id[33] = {};
 char s_key[kPagingKeyBytes] = {};
-uint8_t s_pin[32] = {};
-bool s_pinned = false;
+relay_pin s_pin;
 uint8_t s_code_for[32] = {};   // the certificate the pairing code on the glass was made with
 bool s_code_shown = false;
 
@@ -79,10 +78,15 @@ void save()
         return;
     }
     nvs_set_str(h, "key", s_key);
-    if (s_pinned) {
-        nvs_set_blob(h, "pin", s_pin, sizeof s_pin);
+    if (s_pin.has_cert) {
+        nvs_set_blob(h, "pin", s_pin.kept.cert, sizeof s_pin.kept.cert);
     } else {
         nvs_erase_key(h, "pin");
+    }
+    if (s_pin.has_key) {
+        nvs_set_blob(h, "kpin", s_pin.kept.key, sizeof s_pin.kept.key);
+    } else {
+        nvs_erase_key(h, "kpin");
     }
     nvs_commit(h);
     nvs_close(h);
@@ -96,13 +100,15 @@ void load()
         if (nvs_get_str(h, "key", s_key, &n) != ESP_OK) {
             s_key[0] = '\0';
         }
-        n = sizeof s_pin;
-        s_pinned = nvs_get_blob(h, "pin", s_pin, &n) == ESP_OK && n == sizeof s_pin;
+        n = sizeof s_pin.kept.cert;
+        s_pin.has_cert = nvs_get_blob(h, "pin", s_pin.kept.cert, &n) == ESP_OK && n == sizeof s_pin.kept.cert;
+        n = sizeof s_pin.kept.key;
+        s_pin.has_key = nvs_get_blob(h, "kpin", s_pin.kept.key, &n) == ESP_OK && n == sizeof s_pin.kept.key;
         nvs_close(h);
     }
     if (!settings_panel_id_valid(s_key)) {
         new_key();
-        s_pinned = false;
+        s_pin = {};
         save();
     }
 }
@@ -130,7 +136,7 @@ void on_body(void *, const char *p, size_t n)
 enum class sent : uint8_t { answered, unreachable, wrong_certificate };
 
 // One POST over TLS. The certificate is checked against the pin before a byte of the key leaves.
-sent post(const char *what, const char *field, const char *target, int *status, uint8_t (&fingerprint)[32])
+sent post(const char *what, const char *field, const char *target, int *status, relay_seen &seen)
 {
     char url[sizeof(relay_settings_t::relay_addr)];
     char host[sizeof(relay_settings_t::relay_addr)];
@@ -157,8 +163,9 @@ sent post(const char *what, const char *field, const char *target, int *status, 
         auto *ssl = static_cast<mbedtls_ssl_context *>(esp_tls_get_ssl_context(tls));
         const mbedtls_x509_crt *cert = ssl != nullptr ? mbedtls_ssl_get_peer_cert(ssl) : nullptr;
         if (cert != nullptr) {
-            sha256(cert->raw.p, cert->raw.len, fingerprint);
-            if (s_pinned && memcmp(fingerprint, s_pin, sizeof s_pin) != 0) {
+            sha256(cert->raw.p, cert->raw.len, seen.cert);
+            sha256(cert->pk_raw.p, cert->pk_raw.len, seen.key);
+            if (s_pin.set() && !s_pin.matches(seen)) {
                 out = sent::wrong_certificate;
             } else {
                 const size_t n = paging_request(request, sizeof request, host, port, what, s_id, s_key, field, target,
@@ -235,9 +242,9 @@ void act(const paging_action &a)
 {
     const bool page = strcmp(a.what, "page") == 0;
     int status = 0;
-    uint8_t fingerprint[32] = {};
+    relay_seen seen;
     // Never act before the panel has a certificate it was paired with.
-    if (!s_pinned || post(a.what, page ? "kid" : "page", a.target, &status, fingerprint) != sent::answered) {
+    if (!s_pin.set() || post(a.what, page ? "kid" : "page", a.target, &status, seen) != sent::answered) {
         result(false, a.label, "Not sent, Relay did not answer");
         return;
     }
@@ -258,8 +265,8 @@ void poll()
         return;
     }
     int status = 0;
-    uint8_t fingerprint[32] = {};
-    const sent how = post("state", nullptr, nullptr, &status, fingerprint);
+    relay_seen seen;
+    const sent how = post("state", nullptr, nullptr, &status, seen);
     if (how == sent::wrong_certificate) {
         only(paging_phase::cert_changed);
         return;
@@ -270,22 +277,22 @@ void poll()
     }
     if (s_work->phase == paging_phase::pair) {
         char input[100];
-        paging_pair_input(fingerprint, s_key, input, sizeof input);
+        paging_pair_input(seen.cert, s_key, input, sizeof input);
         uint8_t digest[32] = {};
         sha256(reinterpret_cast<const uint8_t *>(input), strlen(input), digest);
         paging_pair_code(digest, s_work->pair_code);
-        memcpy(s_code_for, fingerprint, sizeof s_code_for);
+        memcpy(s_code_for, seen.cert, sizeof s_code_for);
         s_code_shown = true;
-    } else if (!s_pinned) {
+    } else {
         // Paired. The certificate kept is the one whose code the operator compared.
-        if (s_code_shown && memcmp(s_code_for, fingerprint, sizeof s_code_for) != 0) {
+        if (!s_pin.set() && s_code_shown && memcmp(s_code_for, seen.cert, sizeof s_code_for) != 0) {
             only(paging_phase::cert_changed);
             return;
         }
-        memcpy(s_pin, fingerprint, sizeof s_pin);
-        s_pinned = true;
-        save();
-        ESP_LOGI(TAG, "paging: paired; the certificate is kept");
+        if (s_pin.keep(seen)) {
+            save();
+            ESP_LOGI(TAG, "paging: paired; the certificate and its key are kept");
+        }
     }
     publish();
 }
@@ -309,7 +316,7 @@ void task(void *)
         xSemaphoreGive(s_lock);
         if (again) {
             new_key();
-            s_pinned = false;
+            s_pin = {};
             s_code_shown = false;
             save();
             only(paging_phase::connecting);

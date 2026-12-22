@@ -13,12 +13,14 @@
       <h3>What is watched</h3>
       <div id="upsUnits"></div>
       <div class="ctl"><button type="button" id="upsAdd">Add a UPS</button></div>
+      <div class="note err" id="upsNoButton" hidden></div>
       <div class="row">
         <div class="field"><label for="upsCommunity">Community string</label>
-          <input id="upsCommunity" type="password" autocomplete="new-password" maxlength="64"></div>
+          <input id="upsCommunity" type="password" autocomplete="new-password" maxlength="64">
+          <label><input type="checkbox" id="upsForget"> Clear the saved one</label></div>
         <div class="field"><label for="upsEvery">Ask every (seconds)</label><input id="upsEvery" type="number" min="5" max="300"></div>
         <div class="field"><label for="upsLow">Low battery at (%)</label><input id="upsLow" type="number" min="5" max="95"></div>
-        <div class="field"><label for="upsButton">Alert button to flash</label><input id="upsButton" maxlength="40"></div>
+        <div class="field"><label for="upsButton">Alert button to flash</label><select id="upsButton"></select></div>
       </div>
       <div class="ctl"><button type="button" class="primary" id="upsSave">Save</button></div>
     </section>

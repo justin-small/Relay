@@ -619,7 +619,7 @@ async fn health_counts_every_kind_and_the_gear_feed_follows_the_module() {
     let list = (feed.0)().unwrap();
     let devs = list["devices"].as_array().unwrap();
     assert_eq!(devs.iter().map(|d| (d["ip"].clone(), d["name"].clone(), d["tags"].clone())).collect::<Vec<_>>().len(), 3, "every device with an address is on the network map: {list}");
-    assert_eq!(devs[0], json!({"ip": "127.0.0.1", "name": "Main", "kind": "av", "tags": ["ATEM"]}));
+    assert_eq!(devs[0], json!({"ip": "127.0.0.1", "name": "Main", "kind": "av", "tags": ["ATEM"], "offline": false}));
     assert_eq!(list["ports"].as_array().unwrap().len(), 2, "the connectors of each connected device: {list}");
     assert!(list["ports"][0]["items"].as_array().unwrap().iter().any(|p| p["key"] == json!("in1") && p["kind"] == json!("hdmi") && p["direction"] == json!("in")), "{list}");
     assert_eq!(list["channels"].as_array().unwrap().len(), 1, "the switcher's inputs are video channels; a deck has none");

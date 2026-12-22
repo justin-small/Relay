@@ -45,6 +45,9 @@ void settings_defaults(relay_settings_t *out);
 // never races the blob. Empty when none is remembered. The factory reset erases it with everything else.
 void settings_load_relay_name(char *out, size_t cap);
 esp_err_t settings_save_relay_name(const char *name);
+// The install id of that Relay, or empty until it has been heard.
+void settings_load_relay_id(char *out, size_t cap);
+esp_err_t settings_save_relay_id(const char *id);
 
 // The firmware update's record, in its own NVS key so saving it never races the settings blob: the version this
 // panel is trying to boot, and a result not yet told to Relay. Two NUL-terminated fields; an empty record is a

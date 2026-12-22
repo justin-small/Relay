@@ -150,12 +150,17 @@ pub struct Opening {
     pub notes: Vec<String>,
 }
 
-pub fn open_all(hosts: &[String], port: u16, what: &str, mut notes: Vec<String>) -> Result<Opening, String> {
+pub fn open_all(hosts: &[String], port: u16, what: &str, notes: Vec<String>) -> Result<Opening, String> {
+    open_all_via(hosts, port, what, notes, fallback(port))
+}
+
+/// `open_all` with the fallback port given.
+pub fn open_all_via(hosts: &[String], port: u16, what: &str, mut notes: Vec<String>, alt: Option<u16>) -> Result<Opening, String> {
     let mut sockets: Vec<(String, std::net::TcpListener)> = Vec::new();
     let mut bound = port;
     for (i, host) in hosts.iter().enumerate() {
         if i == 0 {
-            let o = listen(host, port, what)?;
+            let o = listen_via(host, port, what, alt)?;
             bound = o.port;
             notes.extend(o.note);
             sockets.push((host.clone(), o.socket));

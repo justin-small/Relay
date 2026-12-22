@@ -85,7 +85,7 @@ pub fn clean_device(raw: &Value) -> Option<Value> {
         "uplink_port": raw["uplink_port"].as_i64(), "port_name": text(&raw["port_name"], 40), "speed": raw["speed"].as_f64(),
         "poe_w": raw["poe_w"].as_f64(), "model": text(&raw["model"], 60), "poe_budget_w": raw["poe_budget_w"].as_f64(),
         "errors": raw["errors"].as_i64(), "tags": tags(&raw["tags"], 8), "identified_by": tags(&raw["identified_by"], 6),
-        "ports": ports}))
+        "offline": raw["offline"] == true, "ports": ports}))
 }
 
 /// One source's devices, in priority order: the first to give a name or a kind wins.
@@ -161,6 +161,10 @@ fn fold(dev: &mut Dev, d: &Value, src: &Source) {
                 None => dev.says[i].push((src.label.clone(), v)),
             }
         }
+    }
+    // A module whose last read of the device failed says so, whatever another source last saw.
+    if d["offline"] == true {
+        dev.row.insert("offline".into(), json!(true));
     }
     push_new(&mut dev.row, "seen_by", &json!(src.id));
     if src.stale.is_some() {
@@ -397,9 +401,11 @@ pub fn issues(devices: &[Value], sources: &[Value]) -> Vec<Value> {
     for d in devices {
         let seen = strings(&d["seen_by"]);
         let stale = strings(&d["stale_by"]);
-        if (d["ndi"] == json!(true) || d["dante"] == json!(true)) && !seen.is_empty() && seen.iter().all(|s| stale.contains(s)) {
+        let old = (d["ndi"] == json!(true) || d["dante"] == json!(true)) && !seen.is_empty() && seen.iter().all(|s| stale.contains(s));
+        if old || d["offline"] == json!(true) {
+            let detail = if old { "Every source that saw it is showing an older read." } else { "Relay's last attempt to reach it failed." };
             out.push(json!({"level": "err", "kind": "offline", "title": format!("{} is not answering", name(d)),
-                "detail": "Every source that saw it is showing an older read.", "device": d["id"], "port": null, "switch": d["parent"]}));
+                "detail": detail, "device": d["id"], "port": null, "switch": d["parent"]}));
         }
         for n in d["notes"].as_array().into_iter().flatten() {
             out.push(json!({"level": "info", "kind": "note", "title": name(d),"detail": n, "device": d["id"], "port": null, "switch": d["parent"]}));

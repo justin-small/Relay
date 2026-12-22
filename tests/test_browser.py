@@ -776,6 +776,27 @@ try:
             eq("no script error on the room page", errors, [])
             pctx.close()
 
+        with section("UPS: a button that does not exist is named, and the saved community can be cleared (#1052)"), \
+                Live(config={"security": ROOMY, "modules": {"ups": {"enabled": True}},
+                             "ups": {"button": "Power", "community": "a" * 8}}) as power:
+            boss = power.owner()
+            octx = browser_context(browser, viewport={"width": 1280, "height": 800})
+            octx.add_cookies([{"name": c.name, "value": c.value, "url": power.admin_url} for c in boss.cookies.jar])
+            page = octx.new_page()
+            seen = watch(page)
+            page.goto(power.admin_url + "/admin#ups", wait_until="load")
+            page.click("text=Watched units")
+            page.wait_for_selector("#upsNoButton")
+            check("the missing button is named", "named Power" in page.text_content("#upsNoButton"), page.text_content("#upsNoButton"))
+            eq("and stays picked, to be changed by choice", page.input_value("#upsButton"), "Power")
+            page.select_option("#upsButton", "")
+            page.check("#upsForget")
+            page.click("#upsSave")
+            page.wait_for_selector("#upsNoButton", state="hidden")
+            eq("the community is cleared", boss.get("/api/admin/ups").json()["has_community"], False)
+            eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+            octx.close()
+
         browser.close()
 finally:
     relay.stop()

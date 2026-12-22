@@ -34,7 +34,9 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
     check("…and gets no session", "relay_admin" not in reply.headers.get("set-cookie", ""))
     eq("there is nothing to read", phone.get("/remote-app/api/admin/me").status_code, 401)
     inside = owner.get("/api/admin/me/outside")
-    eq("the panel gives no outside address", (inside.status_code, inside.json()), (200, {"url": ""}))
+    eq("the panel gives no outside address", (inside.status_code, inside.json()["url"]), (200, ""))
+    key = inside.json()["key"]
+    check("…and the pin of its public key, which phones keep", len(key) == 64 and set(key) <= set("0123456789abcdef"), key)
 
     section("operators only")
     setting(owner, "operators")
@@ -50,7 +52,7 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
     viewer = relay.viewer()
     eq("a viewer signs in", sign_in(viewer, "viewer").status_code, 303)
     eq("the crew's day", viewer.get("/remote-app/crew/api/today").status_code, 200)
-    eq("no tunnel, so no outside address", viewer.get("/remote-app/api/admin/me/outside").json(), {"url": ""})
+    eq("no tunnel, so no outside address", viewer.get("/remote-app/api/admin/me/outside").json()["url"], "")
 
     section("nothing but the list")
     boss = relay.viewer()

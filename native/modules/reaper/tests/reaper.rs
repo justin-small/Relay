@@ -477,8 +477,8 @@ async fn the_network_map_lists_the_computers_it_records_on() {
     // (Not started: a name that is not an address would be looked up, and a lookup cannot be cut short.)
     assert!(r.host.using::<GearFeed>(GEAR_REAPER).is_none(), "not offered until the module is on");
     assert_eq!(r.service().gear_list(), json!({"devices": [
-        {"ip": "127.0.0.1", "name": "Record PC", "kind": "computer", "tags": ["REAPER"]},
-        {"host": "studio.local", "name": "Named", "kind": "computer", "tags": ["REAPER"]},
+        {"ip": "127.0.0.1", "name": "Record PC", "kind": "computer", "tags": ["REAPER"], "offline": false},
+        {"host": "studio.local", "name": "Named", "kind": "computer", "tags": ["REAPER"], "offline": false},
     ]}));
 }
 

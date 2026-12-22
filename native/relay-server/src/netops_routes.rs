@@ -298,18 +298,29 @@ fn covered(ctx: &Ctx, devices: &[Value]) -> BTreeSet<String> {
     devices.iter().filter(|d| flags.iter().any(|f| d[*f] == json!(true))).filter_map(|d| d["id"].as_str().map(str::to_owned)).collect()
 }
 
-fn press_alert(ctx: &Ctx, button: &str, on: bool) {
-    let Some(buttons) = ctx.n.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return };
+/// Raise or stop the alert. True only when it was raised now: a problem found while the button is missing or already
+/// flashing is not marked alerted, so it is raised at a later look.
+fn press_alert(ctx: &Ctx, button: &str, on: bool) -> bool {
+    let Some(buttons) = ctx.n.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return false };
     let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, button)) else {
         if on {
-            tracing::info!("network: there is no alert button named {button}, so only the Network page shows this");
+            tracing::debug!("network: there is no alert button named {button}, so only the Network page shows this");
         }
-        return;
+        return false;
     };
-    if on && !buttons.0.is_on(&id) {
-        buttons.0.press(&id, "Network");
-    } else if !on && buttons.0.is_on(&id) {
+    if on {
+        return !buttons.0.is_on(&id) && buttons.0.press(&id, "Network");
+    }
+    if buttons.0.is_on(&id) {
         buttons.0.cancel(&id);
+    }
+    false
+}
+
+/// An alert does not outlast a restart, so a problem still there is raised again.
+pub async fn forget_alerted(ctx: &Ctx) {
+    if let Err(e) = sqlx::query("update network_problems set alerted = 0").execute(ctx.n.gear.pool()).await {
+        tracing::warn!("network: the problems could not be read for alerts: {e}");
     }
 }
 
@@ -332,15 +343,20 @@ pub async fn watch(ctx: &Ctx) {
     let list = |k: &str| map[k].as_array().cloned().unwrap_or_default();
     let issues = list("issues");
     let skip = covered(ctx, &list("devices"));
-    let step = netwatch::step(&was, &netwatch::wanted(&issues, &settings, &skip), &settings, now());
-    if let Err(e) = keep_problems(pool, &was, &step.open).await {
-        tracing::warn!("network: problems were not recorded: {e}");
-        return;
-    }
+    let mut step = netwatch::step(&was, &netwatch::wanted(&issues, &settings, &skip), &settings, now());
     if !step.raised.is_empty() {
-        press_alert(ctx, &settings.button, true);
+        if !press_alert(ctx, &settings.button, true) {
+            for key in &step.raised {
+                if let Some(open) = step.open.get_mut(key) {
+                    open.alerted = false;
+                }
+            }
+        }
     } else if step.cleared {
         press_alert(ctx, &settings.button, false);
+    }
+    if let Err(e) = keep_problems(pool, &was, &step.open).await {
+        tracing::warn!("network: problems were not recorded: {e}");
     }
 }
 

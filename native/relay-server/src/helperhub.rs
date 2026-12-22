@@ -520,7 +520,15 @@ pub struct Routes {
     pub hub: Arc<Hub>,
     pub acc: Arc<Accounts>,
     pub fingerprint: Fingerprint,
+    /// Where the panel is reached from other computers, for the pairing command.
+    pub serving: crate::system_routes::SharedServing,
     pub shutdown: Shutdown,
+}
+
+/// `host:port` of the first address the panel is reached at from another computer; empty when there is none.
+fn lan_address(serving: &Value) -> String {
+    let urls = serving["panel_urls"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    urls.filter_map(|u| u.strip_prefix("https://")?.split('/').next()).find(|h| !h.starts_with("127.")).unwrap_or_default().to_owned()
 }
 
 type St = State<Arc<Routes>>;
@@ -552,7 +560,8 @@ async fn code(State(ctx): St, conn: Ext, req: Request) -> Response {
     match ctx.hub.make_code() {
         Ok((code, expires_in)) => {
             ctx.acc.record(&who, "helper.code", "Made a helper pairing code", "", None).await;
-            Json(json!({"code": code, "expires_in": expires_in})).into_response()
+            let address = ctx.serving.read().map_or_default(|s| lan_address(&s.serving));
+            Json(json!({"code": code, "expires_in": expires_in, "address": address})).into_response()
         }
         Err(e) => detail(409, &e.0),
     }

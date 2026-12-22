@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use relay_core::caps::{AlertButtonsCap, ALERT_BUTTONS};
 use relay_core::net::{resolve_all, UdpOptions};
@@ -13,20 +13,40 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::reading::{self, Reading, State};
+use crate::reading::{self, Reading, Source, State};
 use crate::{settings, KEY};
 
 const WAIT: Duration = Duration::from_millis(1500);
 const EVENTS: usize = 100;
 const BY: &str = "UPS monitoring";
+/// How long after an alert nobody answered it is raised again, while the trouble lasts.
+const REPEAT: Duration = Duration::from_secs(300);
+/// What happened that is worse than before, so the alert is raised again even if the last one was answered.
+const WORSE: [&str; 3] = ["stopped answering", "is running on battery", "has a low battery"];
+
+/// Whether to raise the alert while the trouble lasts. `since` is how long ago this module raised one, if it has.
+pub fn due(worse: bool, answered: bool, since: Option<Duration>) -> bool {
+    worse || since.is_none_or(|ago| !answered && ago >= REPEAT)
+}
+
+/// The alert this module raised last.
+#[derive(Clone)]
+struct Raised {
+    button: String,
+    /// Which alert it was, when the board says.
+    alert: Option<String>,
+    at: Instant,
+}
 
 #[derive(Default)]
 struct Held {
     /// By `host:port`.
     units: BTreeMap<String, State>,
     events: VecDeque<Value>,
-    /// The alert button this module pressed, so it only ever stops its own.
-    pressed: Option<String>,
+    /// So it only ever stops its own.
+    raised: Option<Raised>,
+    /// Somebody saw or cancelled it: it is not repeated until something gets worse.
+    answered: bool,
 }
 
 pub struct Service {
@@ -78,7 +98,7 @@ impl Service {
             task.abort();
             let _ = task.await;
         }
-        self.press(false, "");
+        self.press(false, false, "");
         *lock(&self.held) = Held::default();
     }
 
@@ -130,36 +150,59 @@ impl Service {
             held.events.truncate(EVENTS);
             held.units.values().any(State::alarmed)
         };
+        let worse = said.iter().any(|(_, what)| WORSE.contains(what));
         for (name, what) in said {
             self.host.record("ups.event", &format!("{name} {what}"), &name).await;
         }
-        self.press(alarmed, settings["button"].as_str().unwrap_or(""));
+        self.press(alarmed, worse, settings["button"].as_str().unwrap_or(""));
     }
 
-    fn press(&self, on: bool, button: &str) {
+    /// The id of the button called `name`, if there is one.
+    fn button(&self, name: &str) -> Option<String> {
+        let buttons = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS)?;
+        buttons.0.buttons().into_iter().find(|(_, n)| same_name(n, name)).map(|(id, _)| id)
+    }
+
+    /// Raise the alert when it is new, when something got worse, or again after a while if nobody answered it. Stop it, if
+    /// it is still the one raised here, once nothing is wrong.
+    fn press(&self, on: bool, worse: bool, button: &str) {
         let Some(buttons) = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return };
-        let mine = lock(&self.held).pressed.clone();
-        match (on, mine) {
-            (true, None) if !button.is_empty() => {
-                let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, button)) else { return };
-                if !buttons.0.is_on(&id) {
-                    buttons.0.press(&id, BY);
-                    lock(&self.held).pressed = Some(id);
+        let (mine, mut answered) = {
+            let held = lock(&self.held);
+            (held.raised.clone(), held.answered)
+        };
+        // What became of the alert raised here; `None` when a later one took its place or the board does not say.
+        let state = mine.as_ref().and_then(|m| {
+            let (alert, state) = buttons.0.latest(&m.button)?;
+            (m.alert.as_deref() == Some(alert.as_str())).then_some(state)
+        });
+        if !on {
+            if let Some(mine) = mine {
+                let unknown = mine.alert.is_none() && buttons.0.is_on(&mine.button);
+                if unknown || state.as_deref() == Some("on") {
+                    buttons.0.cancel(&mine.button);
                 }
             }
-            (false, Some(id)) => {
-                if buttons.0.is_on(&id) {
-                    buttons.0.cancel(&id);
-                }
-                lock(&self.held).pressed = None;
-            }
-            _ => {}
+            let mut held = lock(&self.held);
+            (held.raised, held.answered) = (None, false);
+            return;
+        }
+        answered |= matches!(state.as_deref(), Some("seen" | "cancelled"));
+        answered &= !worse;
+        lock(&self.held).answered = answered;
+        let due = due(worse, answered, mine.as_ref().map(|m| m.at.elapsed()));
+        let Some(id) = self.button(button).filter(|id| due && !buttons.0.is_on(id)) else { return };
+        if buttons.0.press(&id, BY) {
+            let alert = buttons.0.latest(&id).map(|(alert, _)| alert);
+            lock(&self.held).raised = Some(Raised { button: id, alert, at: Instant::now() });
         }
     }
 
     /// The page: the settings without the community string, and what each UPS last said.
     pub fn view(&self) -> Value {
         let settings = self.settings();
+        let buttons: Vec<String> = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS).map_or_default(|b| b.0.buttons().into_iter().map(|(_, name)| name).collect());
+        let missing = self.missing_button(&settings).is_some();
         let held = lock(&self.held);
         let units: Vec<Value> = settings["units"]
             .as_array()
@@ -181,7 +224,7 @@ impl Service {
             })
             .collect();
         json!({"units": units, "events": held.events, "interval_s": settings["interval_s"], "low_pct": settings["low_pct"],
-               "button": settings["button"], "has_community": settings["community"].as_str().is_some_and(|c| !c.is_empty()),
+               "button": settings["button"], "buttons": buttons, "button_missing": missing, "has_community": settings["community"].as_str().is_some_and(|c| !c.is_empty()),
                "network": self.host.net().problem("ups")})
     }
 
@@ -195,7 +238,7 @@ impl Service {
             .map(|u| {
                 let host = u["host"].as_str().unwrap_or("");
                 let address = if host.parse::<std::net::IpAddr>().is_ok() { "ip" } else { "host" };
-                let mut device = json!({"name": u["name"], "kind": "other", "model": u["model"], "tags": ["UPS"], "identified_by": ["SNMP UPS"]});
+                let mut device = json!({"name": u["name"], "kind": "other", "model": u["model"], "tags": ["UPS"], "identified_by": ["SNMP UPS"], "offline": u["status"] == "lost"});
                 if let Some(map) = device.as_object_mut() {
                     map.insert(address.to_owned(), json!(host));
                 }
@@ -219,9 +262,27 @@ impl Service {
         }
     }
 
+    /// The button name asked for when no alert button is called that.
+    fn missing_button(&self, settings: &Value) -> Option<String> {
+        let name = settings["button"].as_str().filter(|n| !n.is_empty())?;
+        self.host.using::<AlertButtonsCap>(ALERT_BUTTONS)?;
+        self.button(name).is_none().then(|| name.to_owned())
+    }
+
     pub fn health(&self) -> Health {
+        let settings = self.settings();
+        let missing = self.missing_button(&settings).filter(|_| settings["units"].as_array().is_some_and(|u| !u.is_empty()));
+        let health = self.units_health();
+        let Some(name) = missing else { return health };
+        let state = if health.state == HealthState::Error { HealthState::Error } else { HealthState::Warn };
+        let detail = format!("There is no alert button named {name}, so nothing flashes. {}", health.detail);
+        Health::owned(state, detail.trim().to_owned())
+    }
+
+    fn units_health(&self) -> Health {
         let held = lock(&self.held);
         let any = |f: fn(&State) -> bool| held.units.values().any(f);
+        let source = |want: Source| held.units.values().any(|s| s.reading.as_ref().is_some_and(|r| r.source == want));
         if held.units.is_empty() {
             Health::idle()
         } else if any(|s| s.low) {
@@ -230,6 +291,12 @@ impl Service {
             Health::new(HealthState::Error, "A UPS is not answering.")
         } else if any(|s| s.on_battery) {
             Health::new(HealthState::Warn, "A UPS is running on battery.")
+        } else if source(Source::Bypass) {
+            Health::new(HealthState::Warn, "A UPS is on bypass: its battery would not take over.")
+        } else if source(Source::Unknown) {
+            Health::new(HealthState::Warn, "A UPS does not say where its power comes from.")
+        } else if any(|s| s.reading.is_none()) {
+            Health::new(HealthState::Idle, "Waiting for every UPS to answer.")
         } else {
             Health::new(HealthState::Ok, "Every UPS has mains power.")
         }

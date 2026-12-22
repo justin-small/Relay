@@ -10,8 +10,8 @@ Wants=network-online.target
 Type=simple
 User=relay
 Group=relay
-# The sound card (ALSA): /dev/snd is group audio.
-SupplementaryGroups=audio
+# The sound card (ALSA): /dev/snd is group audio. Serial gear (/dev/ttyUSB*, /dev/ttyACM*) is group dialout.
+SupplementaryGroups=audio dialout
 WorkingDirectory=/opt/relay
 # The server reads its pages from app/ beside it.
 ExecStart=/opt/relay/relay-server
