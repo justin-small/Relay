@@ -160,8 +160,13 @@ impl Mirror {
             st.connected = up;
             if !up {
                 // What the desk said before may have changed while Relay could not hear it.
+                // Names and colours stay: every desk that has them is asked again. A mute or fader that is not is unknown, not as it was.
+                st.scene = None;
                 for s in &mut st.strips {
                     s.meter = None;
+                    s.muted = None;
+                    s.db = None;
+                    s.sends.clear();
                 }
             }
         }

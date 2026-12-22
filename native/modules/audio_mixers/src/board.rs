@@ -111,10 +111,10 @@ fn one(d: &Desk,t: &str, p: &Value) -> Value {
     let m = &d.mirror;
     let spec = p["strips"].as_str().unwrap_or("");
     match t {
-        "audio_mixers.mute" => json!({"lit": m.strip(p["strip"].as_str().unwrap_or("")).is_some_and(|s| s.muted == Some(true))}),
+        "audio_mixers.mute" => json!({"lit": d.driver.connected() && m.strip(p["strip"].as_str().unwrap_or("")).is_some_and(|s| s.muted == Some(true))}),
         "audio_mixers.scene" => {
             let want = p["scene"].as_str().map_or_else(|| p["scene"].to_string(), |s| s.trim().to_owned());
-            json!({"lit": m.scene().is_some_and(|n| n.to_string() == want)})
+            json!({"lit": d.driver.connected() && m.scene().is_some_and(|n| n.to_string() == want)})
         }
         "audio_mixers.faders" => {
             if !d.driver.connected() {
@@ -148,6 +148,9 @@ fn one(d: &Desk,t: &str, p: &Value) -> Value {
             json!({"rows": rows})
         }
         "audio_mixers.meters" => {
+            if !d.driver.connected() {
+                return json!({"rows": [{"text": format!("{}: not connected", d.cfg.name)}]});
+            }
             let rows: Vec<Value> = strip_list(spec, m.model)
                 .iter()
                 .take(MAX_ROWS)

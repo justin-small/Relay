@@ -290,7 +290,7 @@ impl Module for AudioMixers {
         }
         let shown: Vec<Value> = desks
             .iter()
-            .map(|d| json!({"name": d.cfg.name, "connected": d.driver.connected(), "scene": d.mirror.read().scene, "scene_name": d.mirror.scene_name()}))
+            .map(|d| json!({"name": d.cfg.name, "connected": d.driver.connected(), "scene": d.mirror.scene(), "scene_name": d.mirror.scene_name()}))
             .collect();
         let mics: Vec<String> = c.service.mic_lines().into_iter().take(24).collect();
         [("audio_mixers".to_owned(), json!({"desks": shown, "mics": mics}))].into_iter().collect()

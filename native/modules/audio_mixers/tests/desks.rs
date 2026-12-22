@@ -6,7 +6,7 @@
 mod common;
 
 use common::fakes::{self, lock, wait_for, Osc};
-use common::rig::{desk, rig};
+use common::rig::{desk, rig, rig_with, tuning};
 use relay_core::caps::{GearFeed, GearRename, PatchList, RundownNow, GEAR_AUDIO_MIXERS, GEAR_RENAME_PREFIX, PATCH_PREFIX, RUNDOWN_NOW};
 use relay_core::routes::WantedSource;
 use axum::http::HeaderMap;
@@ -15,7 +15,9 @@ use relay_core::{HealthState, Module};
 use relay_module_audio_mixers::panel;
 use relay_module_audio_mixers::ah::{self, Ah};
 use relay_module_audio_mixers::board;
-use relay_module_audio_mixers::drivers::{NOT_CONNECTED, NO_NAMES};
+use relay_module_audio_mixers::drivers::{Tuning, NOT_CONNECTED, NO_NAMES};
+use relay_module_audio_mixers::mirror::Mirror;
+use std::time::Duration;
 use relay_module_audio_mixers::models::{model, OFF_DB};
 use relay_module_audio_mixers::osc::Arg;
 use relay_module_audio_mixers::yamaha;
@@ -414,4 +416,111 @@ async fn a_touch_panel_sees_the_wall_the_mics_and_the_status_list() {
     let mut remote = HeaderMap::default();
     remote.insert("cf-connecting-ip", "203.0.113.9".parse().expect("a header"));
     assert_eq!(r.module.stream("desk", &query, &remote).expect("a refusal").status().as_u16(), 403, "not through remote access");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_udp_desk_switched_on_after_relay_is_read() {
+    // Ports nothing is on yet: the desks' own, once they are switched on.
+    let ports: Vec<u16> = {
+        let held = (Osc::start(false).await, Osc::start(true).await);
+        vec![held.0.port, held.1.port]
+    };
+    let r = rig(json!({"desks": [desk("x", "Chapel", "x32", ports[0]), desk("w", "Hall", "wing", ports[1])]}));
+    r.start().await;
+    let s = r.service();
+    let (x, w) = (s.desk("x").expect("desk"), s.desk("w").expect("desk"));
+    wait_for("nothing answers", || x.driver.error().contains("No answer")).await;
+    let fx = Osc::start_on(ports[0], false).await;
+    fx.set("/ch/01/config/name", Arg::from("Lead"));
+    fx.set("/ch/01/mix/on", Arg::Int(0));
+    let fw = Osc::start_on(ports[1], true).await;
+    fw.set("/$ctl/lib/$actidx", Arg::Int(2));
+    fw.set("/ch/1/name", Arg::from("Choir"));
+    wait_for("the X32's strips fill", || x.mirror.strip("in1").is_some_and(|i| i.name.as_deref() == Some("Lead") && i.muted == Some(true))).await;
+    wait_for("and the WING's", || w.mirror.strip("in1").is_some_and(|i| i.name.as_deref() == Some("Choir"))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tcp_desk_that_stops_answering_is_not_connected() {
+    let (fah, fsq) = (fakes::avantis().await, fakes::sq().await);
+    let waits = Tuning { keepalive: Duration::from_millis(100), lost: Duration::from_secs(1), ..tuning() };
+    let r = rig_with(json!({"desks": [desk("av", "FOH", "avantis", fah.port), desk("sq", "Youth", "sq5", fsq.wire.port)]}), waits);
+    r.start().await;
+    let s = r.service();
+    let (av, sq) = (s.desk("av").expect("desk"), s.desk("sq").expect("desk"));
+    wait_for("both are read", || av.mirror.strip("in1").is_some_and(|x| x.name.is_some()) && sq.mirror.strip("in1").is_some_and(|x| x.muted == Some(true))).await;
+    fah.go_silent();
+    fsq.wire.go_silent();
+    wait_for("the Avantis is missed", || !av.driver.connected()).await;
+    wait_for("the SQ is missed", || !sq.driver.connected()).await;
+    assert_eq!(s.control("sq", "mute", Some("in1"), &json!(false)), NOT_CONNECTED, "a mute does not look done");
+}
+
+#[test]
+fn what_a_desk_said_before_an_outage_is_unknown_after_it() {
+    let m = Mirror::new(model("avantis").unwrap());
+    m.link(true);
+    m.set_name("in1", "Pastor");
+    m.set_muted("in1", false);
+    m.set_db("in1", -10.0);
+    m.set_send("in1", 1, Some(true), Some(0.0));
+    m.set_scene(Some(5), None);
+    m.link(false);
+    m.link(true);
+    let s = m.strip("in1").unwrap();
+    assert_eq!((s.muted, s.db, s.sends.len(), m.scene()), (None, None, 0, None));
+    assert_eq!(s.name.as_deref(), Some("Pastor"), "names are asked for again and kept meanwhile");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mic_states_are_not_shown_for_a_desk_that_is_gone() {
+    let fah = fakes::avantis().await;
+    let r = rig(json!({"desks": [desk("av", "FOH", "avantis", fah.port)]}));
+    r.start().await;
+    let s = r.service();
+    let av = s.desk("av").expect("desk");
+    wait_for("names are read", || av.mirror.strip("in1").is_some_and(|x| x.name.is_some())).await;
+    av.mirror.set_muted("in1", false);
+    assert!(s.mic_lines().iter().any(|l| l.contains("Pastor") && l.ends_with("live")));
+    fah.close();
+    wait_for("it is gone", || !av.driver.connected()).await;
+    assert_eq!(s.mic_lines(), ["FOH: not connected"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_difference_nobody_was_told_is_told_later() {
+    let fah = fakes::avantis().await;
+    let r = rig(json!({"desks": [desk("av", "FOH", "avantis", fah.port)]}));
+    r.start().await;
+    let s = std::sync::Arc::clone(r.service());
+    let av = s.desk("av").expect("desk");
+    wait_for("names are read", || av.mirror.strip("in1").is_some_and(|x| x.name.is_some())).await;
+    s.save_baseline("av").expect("a baseline");
+    s.save(&json!({"watchdog": {"on": true, "user_id": 7, "names": true}})).expect("saved");
+    av.mirror.set_name("in1", "Changed");
+    assert!(s.watch().await.is_empty(), "the crew is off");
+    r.crew_on();
+    // The module's own pass may tell it first.
+    s.watch().await;
+    wait_for("it is told", || !lock(&r.notified).is_empty()).await;
+    s.watch().await;
+    assert_eq!(lock(&r.notified).len(), 1, "once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recall_from_relay_takes_its_baseline_from_the_new_names() {
+    let fah = fakes::avantis().await;
+    let waits = Tuning { keepalive: Duration::from_millis(200), relay_grace: Duration::from_millis(1500), ..tuning() };
+    let r = rig_with(json!({"desks": [desk("av", "FOH", "avantis", fah.port)]}), waits);
+    r.start().await;
+    r.crew_on();
+    let s = std::sync::Arc::clone(r.service());
+    let av = s.desk("av").expect("desk");
+    wait_for("names are read", || av.mirror.strip("in1").is_some_and(|x| x.name.as_deref() == Some("Pastor"))).await;
+    s.save_baseline("av").expect("a baseline");
+    s.save(&json!({"watchdog": {"on": true, "user_id": 7, "names": true, "scene": true}})).expect("saved");
+    assert_eq!(s.control("av", "scene", None, &json!(7)), "");
+    wait_for("the new names are read and saved", || s.baseline("av").is_some_and(|b| b["names"]["in1"] == json!("Speaker"))).await;
+    s.watch().await;
+    assert!(lock(&r.notified).is_empty(), "nobody is paged about Relay's own recall");
 }
