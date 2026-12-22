@@ -131,6 +131,34 @@ relay-helper reaper --projects "D:\Services" --template "D:\Services\Template.RP
 Relay sends a name only, never a path: a name with a separator, a leading dot or a reserved Windows word is refused, as
 is a project folder that is a link out of the chosen one. The template and program are set on this computer only.
 
+### `ableton` (version 1)
+
+Offered once the computer is told it runs Live (a running helper picks it up by itself):
+
+```
+relay-helper ableton --sets "~/Music/Sets" [--program "/Applications/Ableton Live 12 Suite.app"] [--port 39200]
+relay-helper ableton --off
+```
+
+Live has no network API. It loads Python control scripts into its own process, and Relay's script
+(`tools/ableton-spike/RelaySpike`, copied to Live's *User Library > Remote Scripts* and chosen once under Settings, Tempo
+& MIDI, Control Surface; Live reads the list at launch) listens on this computer's loopback only (`127.0.0.1:39200`,
+newline-delimited JSON). The helper is the only thing that speaks to it. What Live exposes: `docs/ableton-spike.md`.
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `status` | none | `{running, bridge, live?, set?, sets_folder}`: whether Live is open, whether its script answers, the Live version and Set name (never a path) |
+| `launch` | none | `{opened: true}`: starts Live (macOS `open -a`, Windows the newest `Ableton Live*.exe`) |
+| `open` | `{name}` | `{opened: true}`: opens a Set from the chosen folder by its name under it, like `Sunday Project/Sunday.als`; Live asks on its own screen about unsaved work |
+| `quit` | none | `{closed, running}`: asks Live to quit the way its menu does, never forcing it, and answers once it has closed (up to 15 seconds); if it is still open, says Live is asking about saving |
+| `list` | none | `{sets: [name]}`: the `.als` files under the folder, three folders deep, skipping `Backup` and links |
+| `bridge` | `{op, args}` | what Live's script answered, for `op` in `ping`, `info`, `song`, `tracks`, `scenes`, `cues`, `snapshot`, `play`, `stop`, `stop_all`, `set_tempo`, `fire_scene`, `set_mixer`, `add_cue`, `jump_to_cue`, `show_message` |
+
+The helper rebuilds each `bridge` call's arguments from known keys of the right kind and range (tempo 20 to 999, mixer
+volume 0 to 1, a marker name of at most 60 characters with no control characters), so only those reach Live. A Set is
+named, never pathed: a name with a separator, a leading dot or a link out of the folder is refused. The script's own
+checks come back as a sentence (`Live: no such scene.`); anything else it raises is only "Live could not do that.".
+
 ### Adding a capability
 
 Any module may use a helper (ProPresenter and REAPER do): it asks the hub for a capability (`call`), or lists the helpers

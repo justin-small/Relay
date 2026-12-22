@@ -191,6 +191,10 @@ fn reaper_is_offered_only_once_a_folder_is_chosen_and_each_capability_says_what_
     let both = offered(&cfg);
     assert_eq!(both.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["propresenter", "reaper"]);
     assert!(both[0].label.starts_with("ProPresenter:") && both[1].label.starts_with("REAPER:"), "{both:?}");
+    cfg.ableton.enabled = true;
+    let all = offered(&cfg);
+    assert_eq!(all.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["ableton", "propresenter", "reaper"]);
+    assert!(all[0].label.starts_with("Ableton Live:"), "{all:?}");
 }
 
 #[test]
@@ -363,6 +367,7 @@ fn config_round_trips_and_is_private() {
         tls_pin: "AB".repeat(32),
         propresenter: ProPresenterConfig { api_host: "127.0.0.1".into(), api_port: 50402 },
         reaper: relay_helper::config::ReaperConfig { projects: "/records".into(), ..Default::default() },
+        ableton: relay_helper::config::AbletonConfig { enabled: true, sets: "/sets".into(), program: String::new(), port: 39201 },
     };
     cfg.save(&path).unwrap();
     assert_eq!(Config::load(&path).unwrap(), cfg);

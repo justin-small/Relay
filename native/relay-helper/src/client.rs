@@ -288,5 +288,9 @@ pub fn registry_for(config: &Config, opener: Arc<dyn crate::propresenter::Opener
     if !config.reaper.projects.is_empty() {
         r.register(Arc::new(crate::reaper::Reaper::new(config.reaper.clone(), Arc::new(crate::reaper::SystemLauncher))));
     }
+    // Offered only on the computer the operator said runs Live.
+    if config.ableton.enabled {
+        r.register(Arc::new(crate::ableton::Ableton::new(config.ableton.clone(), Arc::new(crate::ableton::SystemLive))));
+    }
     r
 }

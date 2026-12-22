@@ -165,6 +165,12 @@ over network MIDI (rtpMIDI). A key that cannot be read as one key, such as `G/B`
 With the Relay Helper on a REAPER computer, Relay can make a project folder and `.RPP` file for each coming service and
 open it. An existing project is never overwritten without asking. Setup is in [docs/helper.md](docs/helper.md).
 
+### Ableton Live
+
+With the Relay Helper on the Live computer and Relay's script chosen in Live, Relay shows what Live is doing and which
+song marker (bridge, chorus) it is in, and can play, stop, jump to a marker, fire a scene, mix, and open or quit Live.
+Setup is in [docs/helper.md](docs/helper.md#ableton-version-1).
+
 ---
 
 ## Live Captions & Translation
