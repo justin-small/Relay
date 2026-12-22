@@ -167,9 +167,13 @@ fn the_blocklist_file_round_trips_and_keeps_comments() {
     let dir = std::env::temp_dir().join(format!("relay-captions-redact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("blocklist.txt");
-    assert!(read_blocklist_file(&path).is_empty(), "a missing file is an empty list");
+    assert_eq!(read_blocklist_file(&path), Some(Vec::new()), "a missing file is an empty list");
+    std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+    assert_eq!(read_blocklist_file(&path), None, "an unreadable file is not an empty one");
+    assert!(write_blocklist_file(&path, &["x".to_owned()]).is_err(), "and is not written over");
+    assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, 0xfd]);
     std::fs::write(&path, "# my section\ndamn, hell # inline\noff the record\n").unwrap();
-    assert_eq!(read_blocklist_file(&path), ["damn", "hell", "off the record"]);
+    assert_eq!(read_blocklist_file(&path).unwrap(), ["damn", "hell", "off the record"]);
     let saved = write_blocklist_file(&path, &["heck".to_owned(), "Heck".to_owned(), "darn".to_owned()]).unwrap();
     assert_eq!(saved, ["heck", "darn"]);
     let text = std::fs::read_to_string(&path).unwrap();

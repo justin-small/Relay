@@ -187,6 +187,8 @@ pub struct FakePlan {
     pub plans: Mutex<HashMap<String, Vec<Value>>>,
     pub off: AtomicBool,
     pub asked: Mutex<Vec<String>>,
+    /// The service type list cannot be read.
+    pub no_types: AtomicBool,
 }
 
 impl PlanServices for FakePlan {
@@ -194,7 +196,12 @@ impl PlanServices for FakePlan {
         !self.off.load(Ordering::Relaxed)
     }
     fn service_types(&self) -> BoxFuture<'_, Result<Value, String>> {
-        Box::pin(async { Ok(json!([{"id": "671659", "name": "Sunday Morning"}, {"id": "9", "name": "Not followed"}])) })
+        Box::pin(async {
+            if self.no_types.load(Ordering::Relaxed) {
+                return Err("Planning Center did not answer.".to_owned());
+            }
+            Ok(json!([{"id": "671659", "name": "Sunday Morning"}, {"id": "9", "name": "Not followed"}]))
+        })
     }
     fn plans_from(&self, service_type: String, _after: i64) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move { Ok(json!(lock(&self.plans).get(&service_type).cloned().unwrap_or_default())) })

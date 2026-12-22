@@ -525,6 +525,20 @@ impl Channels {
             return Err(Error::Refused("kind"));
         }
         sqlx::query("update channel_ends set channel_id = ? where channel_id = ?").bind(a).bind(b).execute(&mut *tx).await?;
+        // Routes and preset routes are read by the kept channel's id, so they move with it. One the kept channel already has,
+        // or that would now route it to itself, is dropped.
+        for sql in [
+            "update or ignore routes set destination = ?1 where destination = ?2",
+            "update or ignore routes set source = ?1 where source = ?2",
+            "update or ignore salvo_routes set destination = ?1 where destination = ?2",
+            "update or ignore salvo_routes set source = ?1 where source = ?2",
+        ] {
+            sqlx::query(sql).bind(a).bind(b).execute(&mut *tx).await?;
+        }
+        for sql in ["delete from routes where destination = ?1 or source = ?1", "delete from salvo_routes where destination = ?1 or source = ?1"] {
+            sqlx::query(sql).bind(b).execute(&mut *tx).await?;
+        }
+        sqlx::query("delete from salvo_routes where destination = source").execute(&mut *tx).await?;
         sqlx::query("update channels set merged_into = ? where id = ?").bind(a).bind(b).execute(&mut *tx).await?;
         sqlx::query("update channels set merged_into = ? where merged_into = ?").bind(a).bind(b).execute(&mut *tx).await?;
         for field in ["name", "note"] {

@@ -73,6 +73,27 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
+/// An output's id as it is kept: lower case, letters, digits and `_`.
+fn output_id(item: &Value) -> String {
+    py_str(item.get("id").unwrap_or(&Value::Null))
+        .trim()
+        .to_lowercase()
+        .replace(' ', "_")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .take(24)
+        .collect()
+}
+
+/// Whether every posted output has an id of its own. [`normalize`] drops one that does not, so a save checks first.
+pub fn output_ids_usable(raw: &Value) -> bool {
+    let mut ids = std::collections::HashSet::new();
+    raw.get("outputs").and_then(Value::as_array).into_iter().flatten().filter(|o| o.is_object()).all(|o| {
+        let id = output_id(o);
+        !id.is_empty() && id != BUS_OUTPUT && ids.insert(id)
+    })
+}
+
 /// A clean `audio_bus` setting from whatever was saved or posted.
 pub fn normalize(raw: &Value) -> Value {
     let empty = Map::new();
@@ -110,14 +131,7 @@ pub fn normalize(raw: &Value) -> Value {
         if !item.is_object() {
             continue;
         }
-        let oid: String = py_str(item.get("id").unwrap_or(&Value::Null))
-            .trim()
-            .to_lowercase()
-            .replace(' ', "_")
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '_')
-            .take(24)
-            .collect();
+        let oid = output_id(&item);
         if oid.is_empty() || oid == BUS_OUTPUT || !ids.insert(oid.clone()) {
             continue;
         }

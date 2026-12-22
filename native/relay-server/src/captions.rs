@@ -578,6 +578,7 @@ pub fn assemble(a: Assemble) -> Api {
     clock::set_zone(a.settings.get().get("timezone").and_then(Value::as_str).unwrap_or(""));
     let captions = a.captions;
     captions.attach();
+    captions.load_blocklist();
     let view: Arc<dyn Show> = Arc::new(CaptionsShow { captions: Arc::clone(&captions), show: a.show.clone(), sound: a.sound.clone() });
     let acc = Arc::clone(&a.acc);
     let (modules_host, panels) = (a.host.clone(), a.show.as_ref().map(|s| Arc::clone(&s.panels)));
@@ -671,7 +672,7 @@ fn watch_blocklist(campus: &Arc<Campus>, settings: &Arc<ConfigSettings>, shutdow
             if now != mtime {
                 mtime = now;
                 for site in campus.all() {
-                    site.captions.hub().set_blocklist(&relay_captions::redact::read_blocklist_file(&settings.blocklist_path()));
+                    site.captions.load_blocklist();
                     site.captions.push_status();
                 }
             }

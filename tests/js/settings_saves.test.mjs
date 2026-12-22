@@ -1,0 +1,131 @@
+/*
+ * Saving a page must not erase or replace what is stored (#1045): the real page scripts against a small stand-in for the
+ * browser, checking the body each Save sends.
+ *
+ * Run: node --test tests/js/
+ */
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { describe, it } from "node:test";
+import vm from "node:vm";
+
+class Node_ {
+  constructor(tag) { this.tagName = tag.toUpperCase(); this.childNodes = []; this.attrs = {}; this.className = ""; this.hidden = false; this._text = ""; this._value = ""; }
+  get nodeType() { return 1; }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  appendChild(n) { this.childNodes.push(n); n.parent = this; return n; }
+  append(...nodes) { nodes.forEach((n) => this.appendChild(typeof n === "string" ? new Text_(n) : n)); }
+  replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
+  remove() { this.parent.childNodes = this.parent.childNodes.filter((c) => c !== this); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener() {}
+  closest() { return null; }
+  contains() { return false; }
+  scrollIntoView() {}
+  get textContent() { return this._text + this.childNodes.map((c) => c.textContent).join(""); }
+  set textContent(v) { this._text = String(v); this.childNodes = []; }
+  get classList() { return { toggle() {} }; }
+  all() { return this.children.flatMap((c) => [c, ...c.all()]); }
+  // A select takes only a value one of its options has, as a browser does.
+  get value() { return this._value; }
+  set value(v) { this._value = this.tagName !== "SELECT" || this.all().some((o) => o.tagName === "OPTION" && o.value === String(v)) ? String(v) : ""; }
+  get options() { return this.all().filter((o) => o.tagName === "OPTION"); }
+  get selectedIndex() { return this.options.findIndex((o) => o.value === this.value); }
+  querySelectorAll(q) {
+    const attr = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(q);
+    return this.all().filter((n) => (attr ? attr[1] in n.attrs && (attr[2] === undefined || n.attrs[attr[1]] === attr[2]) : n.tagName === q.toUpperCase()));
+  }
+  querySelector(q) { return this.querySelectorAll(q)[0] || null; }
+}
+class Text_ { constructor(t) { this.textContent = t; } get nodeType() { return 3; } }
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
+
+/** The page's script after relay-ui.js, with `answer(method, path)` standing in for the server. */
+function page(script, answer, extra = {}) {
+  const byId = {};
+  const $ = (id) => (byId[id] ||= new Node_(id === "screenState" || id === "scBuilding" ? "select" : "div"));
+  const sent = [];
+  const win = {
+    document: { createElement: (t) => new Node_(t), createTextNode: (t) => new Text_(t), getElementById: $, hidden: false, visibilityState: "visible" },
+    fetch: async (path, init) => {
+      sent.push({ method: init.method, path, body: init.body && JSON.parse(init.body) });
+      const [status, body] = await answer(init.method, path);
+      return { ok: status < 400, status, json: async () => body };
+    },
+    RelayAdmin: { $, okMsg() {}, agoText: () => "" },
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0,
+    ...extra,
+  };
+  win.window = win;
+  vm.createContext(win);
+  for (const file of ["../../app/static/relay-ui.js", script]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), win);
+  const find = (root, text) => $(root).all().find((n) => n.tagName === "BUTTON" && n.textContent === text);
+  return { $, sent, find, win, puts: () => sent.filter((r) => r.method !== "GET") };
+}
+
+describe("the UPS page", () => {
+  const state = { units: [], events: [], interval_s: 30, low_pct: 20, button: "", has_community: false, network: "" };
+
+  it("sends nothing before the saved rows have loaded", async () => {
+    const p = page("../../app/modules/ups/static/ups.js", () => new Promise(() => {}));
+    await p.$("upsSave").onclick();
+    assert.deepEqual(p.puts(), []);
+  });
+
+  it("saves the saved rows and the one just added", async () => {
+    const p = page("../../app/modules/ups/static/ups.js", async () => [200, { ...state, units: [{ name: "Rack", host: "10.0.0.2", port: 161, status: "mains" }] }]);
+    await settle();
+    p.$("upsAdd").onclick();
+    const row = p.$("upsUnits").querySelectorAll("[data-unit]")[1];
+    row.querySelector('[data-k="name"]').value = "Booth";
+    row.querySelector('[data-k="host"]').value = "10.0.0.3";
+    await p.$("upsSave").onclick();
+    assert.deepEqual(p.puts()[0].body.units, [{ name: "Rack", host: "10.0.0.2", port: 161 }, { name: "Booth", host: "10.0.0.3", port: 161 }]);
+  });
+});
+
+describe("the Screens page", () => {
+  it("leaves content that is not listed just now alone", async () => {
+    const screen = { id: 1, name: "Lobby", kind: "browser", place_id: null, address: "", online: true, links: [], now: {},
+      hold: { kind: "", ref: "" }, normal: { kind: "board", ref: "gone" }, during: { kind: "signage", ref: "7" }, schedule: "schedule:gone" };
+    const frame = { screens: [screen], places: [], boards: [], playlists: [], schedules: [], signage_on: false, limits: { name: 60 } };
+    const p = page("../../app/static/screens.js", async (method, path) => [200, path.endsWith("buildings") ? { several: false, organization: { name: "" }, buildings: [], limits: {} } : frame]);
+    await settle();
+    await p.find("scMain", "Edit").onclick();
+    await p.find("scEdit", "Save").onclick();
+    assert.deepEqual(p.puts().map((r) => r.body), [{ place_id: null, name: "Lobby" }]);
+  });
+});
+
+describe("the YouTube schedule", () => {
+  const schedule = { on: true, privacy: "public", days_ahead: 7, title: "", description: "", stream_id: "", plan_types: ["671659"], rules: [] };
+  const data = { schedule, upcoming: [], links: [], pc: true, can_write: true, zone: "" };
+
+  async function saved(publishing) {
+    const p = page("../../app/modules/youtube/static/ytschedule.js", async (method, path) => (path.endsWith("/publishing") ? publishing : [200, data]), { relayCan: () => true });
+    await settle();
+    await p.find("ytSchedule", "Save schedule").onclick();
+    return p.puts()[0].body;
+  }
+
+  it("keeps the followed types when the list could not be read", async () => {
+    assert.equal("plan_types" in (await saved([502, { error: "no" }])), false);
+  });
+
+  it("keeps a followed type that has no box", async () => {
+    assert.deepEqual([...(await saved([200, { channels: [], service_types: [{ id: "9", name: "Other" }] }])).plan_types], ["671659"]);
+  });
+});
+
+describe("Racks and closets", () => {
+  const M = createRequire(import.meta.url)("../../app/static/network_map.js");
+
+  it("names what was taken out, and nothing it does not list", () => {
+    const before = [{ name: "Booth", gear: ["sw1", "sw2"] }, { name: "Attic", gear: ["sw3"] }];
+    const after = [{ name: "Booth", gear: ["sw1"] }, { name: "Attic", gear: [] }];
+    assert.deepEqual(M.placesBody(before, after), { places: [{ name: "Booth", gear: ["sw1"] }], unplaced: ["sw2", "sw3"], removed: ["Attic"] });
+  });
+});

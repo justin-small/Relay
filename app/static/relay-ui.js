@@ -109,6 +109,8 @@
     else if (attrs) {
       Object.keys(attrs).forEach(function (k) {
         if (k === 'text') { if (attrs.text !== undefined && attrs.text !== null) node.textContent = attrs.text; }
+        // data-* and aria-* are attributes, not properties: assigning them would be silently ignored.
+        else if (k.indexOf('-') !== -1) node.setAttribute(k, attrs[k]);
         else node[k] = attrs[k];
       });
     }

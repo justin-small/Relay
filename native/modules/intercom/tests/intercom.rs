@@ -435,3 +435,18 @@ async fn core_is_offered_one_talk_channel_per_channel_as_they_change() {
     r.admin(Method::DELETE, &format!("/api/admin/intercom/channels/{id}"), None).await;
     assert_eq!(offered(&r), ["Booth"]);
 }
+
+#[tokio::test]
+async fn saving_thresholds_answers_the_whole_health_view_and_a_body_with_none_is_refused() {
+    let r = rig().await;
+    let put = |body: Value| r.admin(Method::PUT, "/api/admin/intercom/health/thresholds", Some(body));
+    let (_, before) = r.admin(Method::GET, "/api/admin/intercom/health", None).await;
+    let (code, after) = put(json!({"thresholds": {"lag_warn_ms": 90}})).await;
+    assert_eq!(code, StatusCode::OK, "{after}");
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&after), keys(&before), "the page redraws its form from this");
+    for body in [json!({}), json!({"lag_warn_ms": 1}), json!({"thresholds": {"nonsense": 1}})] {
+        assert_eq!(put(body.clone()).await.0, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(r.store.read("intercom").unwrap()["thresholds"]["lag_warn_ms"], 90, "a refused save resets nothing");
+}

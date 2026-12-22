@@ -282,3 +282,14 @@ async fn a_watch_may_follow_a_schedule_that_exists_or_none() {
     assert_eq!(r.put("/api/admin/ndi/settings", json!({"watch": {"schedule": 5}})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(r.put("/api/admin/ndi/settings", json!({"watch": {"schedule": "schedule:relay:zzz"}})).await.0, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn saving_the_outputs_keeps_one_whose_module_is_off() {
+    let r = rig(json!({"out_on": ["away:page"]}));
+    for body in [json!({"on": []}), json!({"on": ["away:page"]}), json!({"fps": 10})] {
+        let (code, said) = r.put("/api/admin/ndi/outputs", body.clone()).await;
+        assert_eq!(code, StatusCode::OK, "{body}: {said}");
+        assert_eq!(r.saved()["out_on"], json!(["away:page"]), "{body}");
+    }
+    assert_eq!(r.put("/api/admin/ndi/outputs", json!({"on": ["never:saved"]})).await.0, StatusCode::BAD_REQUEST);
+}

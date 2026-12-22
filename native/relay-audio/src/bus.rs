@@ -24,9 +24,9 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::channels::{Channels, Fut};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::fresh::Fresh;
-use crate::normalize::{engine_config, first_setup, needs_setup, normalize, Pick, DEFAULT_LATENCY_MS, LANES};
+use crate::normalize::{engine_config, first_setup, needs_setup, normalize, output_ids_usable, Pick, DEFAULT_LATENCY_MS, LANES};
 use crate::routing::{Provider, ReadItem, Routing, Wanted};
 
 pub const PROVIDER: &str = "audiobus";
@@ -533,6 +533,9 @@ impl AudioBus {
     /// Save the bus setting and apply it. Without a `matrix` key the routes are left alone (the Audio bus page edits them in the
     /// shared route editor); with one, every output channel takes exactly the lanes listed.
     pub async fn save(self: &Arc<Self>, payload: &Value) -> Result<Value> {
+        if !output_ids_usable(payload) {
+            return Err(Error::Refused("output_id"));
+        }
         let cfg = normalize(payload);
         let cells = cfg["matrix"].as_array().cloned().unwrap_or_default();
         let mut bare = cfg.clone();

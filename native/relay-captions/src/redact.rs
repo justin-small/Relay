@@ -490,20 +490,30 @@ pub fn format_terms(terms: &[String]) -> String {
     terms.join("\n")
 }
 
-/// Read a blocklist file: one per line, comma separated, or both; `#` starts a comment. A missing or unreadable file is an empty list.
-pub fn read_blocklist_file(path: &Path) -> Vec<String> {
-    let Ok(raw) = fs::read_to_string(path) else { return Vec::new() };
+/// The file's text; a missing file is empty, and one that cannot be read is an error.
+fn blocklist_text(path: &Path) -> std::io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// Read a blocklist file: one per line, comma separated, or both; `#` starts a comment. A missing file is an empty list;
+/// `None` when it cannot be read, so the terms already applied are kept.
+pub fn read_blocklist_file(path: &Path) -> Option<Vec<String>> {
+    let raw = blocklist_text(path).map_err(|e| tracing::warn!("{}: the blocklist could not be read: {e}", path.display())).ok()?;
     let report = parse_terms_report(&split_terms(&strip_comments(&raw)));
     if report.dropped > 0 {
         tracing::warn!("{}: {} term(s) past the {MAX_TERMS}-term limit are not applied", path.display(), report.dropped);
     }
-    report.terms
+    Some(report.terms)
 }
 
 /// Write terms back in the documented format, keeping the comment lines already in the file (an operator may have labelled sections).
 pub fn write_blocklist_file(path: &Path, terms: &[String]) -> std::io::Result<Vec<String>> {
     let terms = parse_terms(terms);
-    let existing = fs::read_to_string(path).unwrap_or_default();
+    // Never written over a file that cannot be read: what is in it would be lost.
+    let existing = blocklist_text(path)?;
     let comments: Vec<&str> = existing.lines().filter(|l| l.trim_start().starts_with('#')).collect();
     let header = if comments.is_empty() { FILE_HEADER.to_owned() } else { format!("{}\n", comments.join("\n")) };
     let mut tmp = path.as_os_str().to_owned();

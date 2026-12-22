@@ -23,6 +23,9 @@ use tower::ServiceExt;
 
 const APP_ID: &str = "appid-1234";
 const SECRET: &str = "s3cret-pat-value";
+/// A second token of the same organisation, and one of another.
+const ROTATED: &str = "rotated-pat-value";
+const OTHER_ORG: &str = "other-org-pat-value";
 
 #[derive(Default)]
 struct World {
@@ -49,11 +52,14 @@ async fn fake() -> (String, Arc<Mutex<World>>) {
                 let mut lines = text.split("\r\n");
                 let path = lines.next().unwrap_or("").split(' ').nth(1).unwrap_or("").to_owned();
                 let headers: HashMap<String, String> = lines.take_while(|l| !l.is_empty()).filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_lowercase(), v.to_owned())).collect();
-                let want = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{APP_ID}:{SECRET}")));
+                let want = |secret: &str| format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{APP_ID}:{secret}")));
+                let sent = headers.get("authorization").cloned().unwrap_or_default();
                 let (status, extra, body) = {
                     let mut w = w.lock().unwrap();
                     w.seen.push((path.clone(), headers.clone()));
-                    if headers.get("authorization") != Some(&want) {
+                    if sent == want(OTHER_ORG) {
+                        (200, String::new(), json!({"data": [{"id": "99", "type": "ServiceType", "attributes": {"name": "Elsewhere"}}], "links": {}}).to_string())
+                    } else if sent != want(SECRET) && sent != want(ROTATED) {
                         (401, String::new(), "HTTP Basic: Access denied.\n".to_owned())
                     } else if w.forbid {
                         (403, String::new(), json!({"errors": [{"code": "403"}]}).to_string())
@@ -257,13 +263,22 @@ async fn connecting_testing_following_and_disconnecting() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
     send(&r, Method::POST, URL, Some(json!({"app_id": "", "secret": ""}))).await;
     assert_eq!(settings::clean_stored(&r.store.read("planning_center").unwrap())["service_types"], json!(["7", "42"]), "blank fields keep the token and the choice");
-    send(&r, Method::POST, URL, Some(json!({"app_id": APP_ID, "secret": format!("{SECRET}x")}))).await;
-    assert_eq!(settings::clean_stored(&r.store.read("planning_center").unwrap())["service_types"], json!([]), "a different token resets the choice");
+    let saved = r.store.read("planning_center").unwrap();
+    let (st, _, text) = send(&r, Method::POST, URL, Some(json!({"app_id": APP_ID, "secret": format!("{SECRET}x")}))).await;
+    assert_eq!((st, r.store.read("planning_center").unwrap()), (StatusCode::BAD_REQUEST, saved.clone()), "a refused token leaves the settings as they were");
+    assert!(!text.contains(SECRET));
 
-    let (st, body, text) = send(&r, Method::POST, &format!("{URL}/test"), Some(json!({}))).await;
+    let (st, body, text) = send(&r, Method::POST, &format!("{URL}/test"), Some(json!({"secret": format!("{SECRET}x")}))).await;
+    assert_eq!(r.store.read("planning_center").unwrap(), saved, "testing saves nothing");
     assert_eq!((st, body["error"].as_str().unwrap().contains("did not accept")), (StatusCode::BAD_REQUEST, true), "a bad token gets a sentence");
     assert!(!text.contains(SECRET));
 
+    // A new token for the same organisation keeps the choice; another organisation's starts over.
+    send(&r, Method::POST, &format!("{URL}/service-types"), Some(json!({"ids": ["7"]}))).await;
+    for (secret, types) in [(ROTATED, json!(["7"])), (OTHER_ORG, json!([]))] {
+        let (st, _, _) = send(&r, Method::POST, URL, Some(json!({"secret": secret}))).await;
+        assert_eq!((st, &settings::clean_stored(&r.store.read("planning_center").unwrap())["service_types"]), (StatusCode::OK, &types), "{secret}");
+    }
     send(&r, Method::POST, URL, Some(json!({"app_id": APP_ID, "secret": SECRET}))).await;
     r.world.lock().unwrap().forbid = true;
     let (st, body, _) = send(&r, Method::POST, &format!("{URL}/test"), Some(json!({}))).await;

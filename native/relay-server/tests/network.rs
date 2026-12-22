@@ -307,7 +307,18 @@ async fn the_map_adopts_gear_and_keeps_what_the_operator_typed() {
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["places"], json!([{"name": "Booth closet", "gear": [sw, cam]}]));
     assert_eq!(s.post("/api/admin/network/map/places", &admin, json!({})).await.1, json!({"error": "places must be a list"}));
-    assert_eq!(s.post("/api/admin/network/map/places", &admin, json!({"places": []})).await.1["places"], json!([]));
+    // Only what is named changes: the page lists switches, so the camera and a rack it does not list stay.
+    let save = |body: Value| {
+        let (s, admin) = (&s, &admin);
+        async move { s.post("/api/admin/network/map/places", admin, body).await.1["places"].clone() }
+    };
+    assert_eq!(save(json!({"places": []})).await, saved["places"], "a list that names nothing changes nothing");
+    assert_eq!(save(json!({"places": [{"name": "Booth closet", "gear": [sw]}]})).await[0]["gear"].as_array().map(Vec::len), Some(2), "unlisted gear stays");
+    // A switch that is "Not placed" leaves; a rack still holding gear is not deleted.
+    let left = save(json!({"places": [], "unplaced": [sw], "removed": ["Booth closet"]})).await;
+    assert_eq!(left, json!([{"name": "Booth closet", "gear": [cam]}]));
+    let gone = save(json!({"places": [], "unplaced": [cam], "removed": ["Booth closet"]})).await;
+    assert_eq!(gone, json!([]));
 
     let map = s.get("/api/admin/network/map", &admin).await;
     let camera = named(&map["devices"], "id", cam);

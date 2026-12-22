@@ -208,8 +208,14 @@ async fn events_csv(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
 
 async fn thresholds_save(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Response {
     let d = object(body, 2048).await;
+    // `{}` for the thresholds is "back to the defaults"; a body that says nothing known is refused, not taken for that.
+    let Some(sent) = d.get("thresholds").and_then(Value::as_object) else { return error(400, "Send the thresholds to save.") };
+    let known = settings::clean_thresholds(&Value::Null);
+    if !sent.is_empty() && !sent.keys().any(|k| known.get(k).is_some()) {
+        return error(400, "Those are not thresholds Relay knows.");
+    }
     let mut saved = ctx.host.settings(settings::KEY).filter(Value::is_object).unwrap_or_else(settings::defaults);
-    saved["thresholds"] = settings::clean_thresholds(d.get("thresholds").unwrap_or(&Value::Null));
+    saved["thresholds"] = settings::clean_thresholds(&d["thresholds"]);
     if ctx.host.replace_settings(settings::KEY, &saved).is_err() {
         return error(500, "Internal error");
     }
@@ -221,7 +227,8 @@ async fn thresholds_save(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Re
             }
         }
     }
-    Json(json!({"thresholds": saved["thresholds"]})).into_response()
+    // The whole health view: the page draws the answer.
+    health_view(State(ctx)).await
 }
 
 // ---------------------------------------------------------------------------------------------------------- phones

@@ -8,6 +8,7 @@
     mains: 'mains', bypass: 'bypass', unknown: 'unknown' };
   const manage = relayUI.can('ups.manage');
   let editing = false;
+  let loaded = false;   // the rows on the page are the saved ones: until then Save would replace them with nothing
 
   function showError(text) { $('upsErr').textContent = text || ''; $('upsErr').hidden = !text; }
   const has = (v, unit) => (v === null || v === undefined ? '' : v + unit);
@@ -34,6 +35,7 @@
       el('div', {}, new Date(e.at * 1000).toLocaleString() + ' — ' + e.name + ' ' + e.what)) : [el('p', { class: 'note' }, 'Nothing since Relay started watching.')]));
     showError(s.network);
     if (editing) return;
+    loaded = true;
     $('upsUnits').replaceChildren(...s.units.map(unitRow));
     $('upsEvery').value = s.interval_s;
     $('upsLow').value = s.low_pct;
@@ -48,6 +50,7 @@
   ['upsEvery', 'upsLow', 'upsButton', 'upsCommunity'].forEach(function (id) { $(id).oninput = function () { editing = true; }; });
   $('upsAdd').onclick = function () { $('upsUnits').append(unitRow({})); editing = true; };
   $('upsSave').onclick = async function () {
+    if (!loaded) return showError('The UPS settings have not loaded yet.');
     const units = Array.from($('upsUnits').querySelectorAll('[data-unit]'), function (row) {
       const read = (k) => row.querySelector('[data-k="' + k + '"]').value.trim();
       return { name: read('name'), host: read('host'), port: +read('port') || 161 };

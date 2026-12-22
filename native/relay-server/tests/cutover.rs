@@ -154,7 +154,7 @@ fn an_older_config_is_rewritten_once() {
     assert!(["audio_source", "audio_device", "input_channel", "blocklist"].iter().all(|k| cfg.get(k).is_none()), "{text}");
     assert_eq!(cfg["audio_bus"]["lanes"], json!([{"lane": 1, "name": "Main input", "source": "device", "device": "Scarlett", "channel": 1}]));
     assert_eq!((&cfg["audio_lane"], &cfg["church_name"]), (&json!(1), &json!("Here")));
-    assert_eq!(relay_captions::redact::read_blocklist_file(&dir.at("blocklist.txt")), ["darn", "heck"]);
+    assert_eq!(relay_captions::redact::read_blocklist_file(&dir.at("blocklist.txt")).unwrap(), ["darn", "heck"]);
 
     upgrade::config(&config).unwrap();
     assert_eq!(std::fs::read_to_string(&config).unwrap(), text, "a second run changes nothing");
