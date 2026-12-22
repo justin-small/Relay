@@ -335,7 +335,7 @@ impl Service {
         if let Some(book) = self.book().filter(|b| b.presets_here) {
             return book.devices.get(cfg["id"].as_str().unwrap_or("")).map_or_default(|h| h.presets.clone());
         }
-        cfg["presets"].as_array().into_iter().flatten().map(|p| json!({"id": p["id"], "name": p["name"]})).collect()
+        cfg["presets"].as_array().into_iter().flatten().map(|p| json!({"id": p["id"], "name": p["name"], "outputs": p["routes"].as_object().map_or(0, serde_json::Map::len)})).collect()
     }
 
     /// Save the devices (and the cables that still join two of them). `false` when the settings could not be written.

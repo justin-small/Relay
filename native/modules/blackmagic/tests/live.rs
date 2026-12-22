@@ -574,6 +574,7 @@ async fn the_videohub_routes_labels_locks_and_presets() {
     let (st, body) = post("presets", json!({"device": "hub", "name": " Sunday   morning "})).await;
     assert_eq!((st, dev_of(&body, "hub")["presets"].as_array().unwrap().iter().map(|p| p["name"].clone()).collect::<Vec<_>>()), (StatusCode::OK, vec![json!("Sunday morning")]), "a preset is saved");
     let preset = dev_of(&body, "hub")["presets"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(dev_of(&body, "hub")["presets"][0]["outputs"], json!(3), "a preset says how many outputs it holds");
     assert_eq!(post("presets", json!({"device": "hub", "name": ""})).await.0, StatusCode::BAD_REQUEST, "a preset needs a name");
     post("route", json!({"device": "hub", "output": 1, "input": 0})).await;
     assert!(until(4.0, || c.read(|w| w.state.routing[&1] == 0)).await);

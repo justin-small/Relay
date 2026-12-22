@@ -268,6 +268,7 @@ async fn the_star_and_history_routes() {
     for k in ["problems", "levels", "leader"] {
         assert!(state.get(k).is_some(), "state carries {k}");
     }
+    assert_eq!(state["starred"], json!([["STAGE", "Lead Vox"]]), "a page that loads later sees the star");
     r.service().monitor.event("STAGE", "vanished", "x").await;
     let (_, history) = r.get("/api/admin/dante/history?limit=1").await;
     assert_eq!(history["history"].as_array().unwrap().len(), 1, "the limit is read");

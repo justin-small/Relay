@@ -50,15 +50,22 @@ fn pairs(set: impl IntoIterator<Item = (String, impl Into<Value>)>) -> Value {
     Value::Array(set.into_iter().map(|(d, c)| json!([d, c.into()])).collect())
 }
 
+/// The snapshot with the starred channels, which live in the database.
+async fn state(c: &Ctx) -> Value {
+    let mut out = c.service.snapshot();
+    out["starred"] = pairs(c.service.monitor.starred().await);
+    out
+}
+
 async fn admin_state(State(c): State<Ctx>) -> Response {
-    Json(c.service.snapshot()).into_response()
+    Json(state(&c).await).into_response()
 }
 
 async fn admin_scan(State(c): State<Ctx>, req: Request) -> Response {
     c.service.rescan().await;
     let (parts, _) = req.into_parts();
     c.host.note(&parts, "dante.scan", "Looked for Dante devices again", "", None).await;
-    Json(c.service.snapshot()).into_response()
+    Json(state(&c).await).into_response()
 }
 
 async fn admin_history(State(c): State<Ctx>, RawQuery(query): RawQuery) -> Response {

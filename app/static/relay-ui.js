@@ -103,15 +103,22 @@
     node.appendChild(typeof child === 'object' && child.nodeType ? child : root.document.createTextNode(String(child)));
   }
 
+  // HTML attribute names whose property is spelled differently. Writing `node[name]` for these sets nothing on the page.
+  const PROPS = { class: 'className', for: 'htmlFor' };
+
   function el(tag, attrs) {
     const node = root.document.createElement(tag);
     if (typeof attrs === 'string') { if (attrs) node.className = attrs; }
     else if (attrs) {
       Object.keys(attrs).forEach(function (k) {
         if (k === 'text') { if (attrs.text !== undefined && attrs.text !== null) node.textContent = attrs.text; }
-        // data-* and aria-* are attributes, not properties: assigning them would be silently ignored.
-        else if (k.indexOf('-') !== -1) node.setAttribute(k, attrs[k]);
-        else node[k] = attrs[k];
+        else {
+          const prop = PROPS[k] || k, v = attrs[k];
+          // `list` is a read-only property. Anything else the element has no property for (data-*, aria-*, colspan,
+          // maxlength) is an attribute: assigning it would be silently ignored.
+          if (typeof v === 'function' || (prop !== 'list' && prop in node)) node[prop] = v;
+          else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v);
+        }
       });
     }
     for (let i = 2; i < arguments.length; i++) add(node, arguments[i]);

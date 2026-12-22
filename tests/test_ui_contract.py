@@ -309,6 +309,25 @@ def main() -> None:
                 first = html.find("relay-ui.js")
                 check(f"{rel}: relay-ui.js before the module scripts", first != -1 and first < at)
 
+    with section("every element a module script asks for is on a page or made by a script (#1048)"):
+        # A module script stops at a missing id, or throws on it, and the page shows nothing wrong.
+        lookup = re.compile(r"""(?:\$|getElementById)\(\s*["']([\w-]+)["']\s*\)""")
+        # Pages are templates, static HTML, or HTML written by the server. A script makes an id by naming it anywhere
+        # other than in a lookup (an `id:` it sets, or an id it passes to a function that sets it).
+        made = set()
+        for p in [*APP.rglob("*.html"), *(ROOT / "native").glob("modules/*/src/**/*.rs")]:
+            made |= set(re.findall(r"""\bid=\\?["']?([\w-]+)""", p.read_text(encoding="utf-8")))
+        for p in scripts():
+            made |= set(re.findall(r"""["']([\w-]+)["']""", lookup.sub("", p.read_text(encoding="utf-8"))))
+        missing = []
+        for p in scripts():
+            rel = p.relative_to(ROOT).as_posix()
+            if rel.startswith("app/modules/"):
+                # page-<module> is made by admin.html's loop over the modules.
+                asked = {i for i in lookup.findall(p.read_text(encoding="utf-8")) if not i.startswith("page-")}
+                missing += [f"{rel}: {i}" for i in sorted(asked - made)]
+        eq("ids no page or script provides", missing, [])
+
     with section("the scanner reads every script"):
         # A script the scanner cannot balance would hide its copies; this keeps it honest.
         for p in scripts():
