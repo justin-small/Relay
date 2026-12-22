@@ -165,7 +165,7 @@ impl Module for ParentPaging {
             if let Some(old) = self.task.lock().unwrap_or_else(PoisonError::into_inner).replace(worker) {
                 old.abort();
             }
-            commands::offer(&host);
+            commands::offer(&host, &c.pager);
             Ok(())
         })
     }
@@ -179,6 +179,7 @@ impl Module for ParentPaging {
             }
             if let Some(c) = self.ctx.get() {
                 c.host.withdraw_all(MANIFEST.id);
+                c.pager.take_down().await;
                 c.pager.reset();
                 c.cache.clear();
                 c.pending.clear();

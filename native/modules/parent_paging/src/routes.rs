@@ -3,6 +3,7 @@
 //! The room pages (`/paging/<secret>`) need no sign-in: the secret in the link is the room's key. They list children's names, so they answer only on the
 //! operator (HTTPS) port (`panel_prefixes`) and never through the remote access tunnel, and a link an admin replaces stops working at once.
 
+use std::net::{IpAddr, SocketAddr}; // allow-socket: address types only, for the room link
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -90,7 +91,7 @@ impl Ctx {
         let now = pager::now();
         json!({
             "settings": settings::public(&s),
-            "pages": self.pager.pages().iter().map(|p| Pager::view(p, now, &mode)).collect::<Vec<_>>(),
+            "pages": self.pager.pages().iter().map(|p| self.pager.view(p, now, &mode)).collect::<Vec<_>>(),
             "on_screen": self.pager.codes(&mode),
             "error": self.pager.error(),
             "rev": self.pager.rev(),
@@ -130,16 +131,21 @@ async fn room_page(State(c): State<Ctx>, Path(secret): Path<String>, req: Reques
 
 fn room_state(c: &Ctx, room: &Value, kids: &[Value], note: &str) -> Value {
     let mode = c.settings()["mode"].as_str().unwrap_or("queue").to_owned();
-    let up = c.pager.for_room(room["id"].as_str().unwrap_or(""));
+    let rid = room["id"].as_str().unwrap_or("");
+    let up = c.pager.for_room(rid);
     let now = pager::now();
     let kids: Vec<Value> = kids
         .iter()
         .map(|k| {
-            let page = up.iter().find(|p| !p.kid.is_empty() && Some(p.kid.as_str()) == k["id"].as_str()).map_or("", |p| p.id.as_str());
+            let asked = |a: &pager::Asker| a.room_id == rid && !a.kid.is_empty() && Some(a.kid.as_str()) == k["id"].as_str();
+            let page = up.iter().find(|p| p.askers.iter().any(asked)).map_or("", |p| p.id.as_str());
             json!({"id": k["id"], "name": k["name"], "code": k["code"], "page": page})
         })
         .collect();
-    json!({"room": room["name"], "mode": mode, "kids": kids, "pages": up.iter().map(|p| Pager::view(p, now, &mode)).collect::<Vec<_>>(), "note": note})
+    let pages: Vec<Value> = up.iter().map(|p| c.pager.view(p, now, &mode)).collect();
+    // Why a page is not on screen yet, when nothing else is being said.
+    let note = if note.is_empty() && pages.iter().any(|p| p["status"] == "pending") { c.pager.error() } else { note };
+    json!({"room": room["name"], "mode": mode, "kids": kids, "pages": pages, "note": note})
 }
 
 fn no_store(mut r: Response) -> Response {
@@ -323,7 +329,7 @@ async fn send(c: &Ctx, room: &Value, kid_id: &str, from: &str) -> Response {
             }
             c.pager.poke();
             let mode = c.settings()["mode"].as_str().unwrap_or("queue").to_owned();
-            Json(json!({"ok": true, "page": Pager::view(&page, pager::now(), &mode)})).into_response()
+            Json(json!({"ok": true, "page": c.pager.view(&page, pager::now(), &mode)})).into_response()
         }
         Err(r) => refused(&r),
     }
@@ -435,10 +441,28 @@ fn save_room(c: &Ctx, rid: &str, change: impl FnOnce(&Value) -> Option<Value>) -
 fn link_of(c: &Ctx, rid: &str, headers: &HeaderMap) -> Response {
     let s = c.settings();
     let Some(room) = settings::room_by_id(s["rooms"].as_array().map_or(&[][..], Vec::as_slice), rid) else { return not_found() };
-    // Built from the address the admin is using now: the operator (HTTPS) port, which is where the page answers.
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).filter(|h| !h.is_empty()).unwrap_or("localhost");
+    // The operator (HTTPS) port, which is where the page answers.
+    let host = link_host(c, headers);
     let path = format!("/paging/{}", room["secret"].as_str().unwrap_or(""));
     Json(json!({"path": path, "url": format!("https://{host}{path}")})).into_response()
+}
+
+/// The address the admin is using now, unless a phone could not open the page there: this computer's own name for itself, or the remote access
+/// tunnel (which never serves it). Then its LAN address.
+fn link_host(c: &Ctx, headers: &HeaderMap) -> String {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).filter(|h| !h.is_empty()).unwrap_or("localhost");
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    }
+    .to_ascii_lowercase();
+    let loopback = name == "localhost" || name.ends_with(".localhost") || name.parse::<IpAddr>().is_ok_and(|a| a.is_loopback() || a.is_unspecified());
+    if !loopback && !via_tunnel(headers) {
+        return host.to_owned();
+    }
+    let Some(lan) = c.host.net().lan_address() else { return host.to_owned() };
+    let port = c.host.using::<PagesCap>(PAGES).map_or(443, |p| p.0.admin_port());
+    SocketAddr::new(lan, port).to_string()
 }
 
 async fn admin_room_link(State(c): State<Ctx>, Path(rid): Path<String>, req: Request) -> Response {

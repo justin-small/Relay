@@ -40,8 +40,9 @@ TaskHandle_t s_task = nullptr;
 paging_state *s_shown = nullptr;
 uint32_t s_revision = 1;
 char s_message[kPagingNoteBytes] = {};
-char s_action[8] = {};                 // "page" or "arrived", until it is sent
-char s_target[kPagingIdBytes] = {};
+paging_queue s_queue;                  // taps not yet sent
+bool s_busy = false;                   // one is on its way
+bool s_failed = false;                 // one of this run of taps did not go: later ones do not hide it
 bool s_again = false;
 volatile uint32_t s_wanted_at = 0;
 // The task's own.
@@ -210,14 +211,6 @@ void publish()
     xSemaphoreGive(s_lock);
 }
 
-void say(const char *words)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    snprintf(s_message, sizeof s_message, "%s", words);
-    ++s_revision;
-    xSemaphoreGive(s_lock);
-}
-
 void only(paging_phase phase)
 {
     memset(static_cast<void *>(s_work), 0, sizeof *s_work);
@@ -225,24 +218,37 @@ void only(paging_phase phase)
     publish();
 }
 
-void act(const char *what, const char *target)
+// What became of a tap. A failure stays on show while the taps after it succeed.
+void result(bool ok, const char *label, const char *words)
 {
-    const bool page = strcmp(what, "page") == 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!ok || !s_failed) {
+        snprintf(s_message, sizeof s_message, "%.47s: %.75s", label, words);
+        ++s_revision;
+    }
+    s_failed = s_failed || !ok;
+    s_busy = false;
+    xSemaphoreGive(s_lock);
+}
+
+void act(const paging_action &a)
+{
+    const bool page = strcmp(a.what, "page") == 0;
     int status = 0;
     uint8_t fingerprint[32] = {};
     // Never act before the panel has a certificate it was paired with.
-    if (!s_pinned || post(what, page ? "kid" : "page", target, &status, fingerprint) != sent::answered) {
-        say("Not sent: Relay did not answer");
+    if (!s_pinned || post(a.what, page ? "kid" : "page", a.target, &status, fingerprint) != sent::answered) {
+        result(false, a.label, "Not sent, Relay did not answer");
         return;
     }
-    ESP_LOGI(TAG, "paging: %s answered %d", what, status);
+    ESP_LOGI(TAG, "paging: %s answered %d", a.what, status);
     if (status == 200) {
-        say(page ? "Paged" : "Done");
+        result(true, a.label, page ? "Paged" : "Done");
         return;
     }
     char words[kPagingNoteBytes] = {};
     paging_text(s_reply, s_reply + s_reply_len, "error", words, sizeof words);
-    say(words[0] != '\0' ? words : "Relay refused it");
+    result(false, a.label, words[0] != '\0' ? words : "Relay refused it");
 }
 
 void poll()
@@ -287,16 +293,19 @@ void poll()
 void task(void *)
 {
     uint32_t polled_at = 0;
+    bool more = false;
     for (;;) {
-        const bool woken = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500)) != 0;
-        char what[sizeof s_action];
-        char target[sizeof s_target];
+        const bool woken = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(more ? 0 : 500)) != 0;
+        paging_action next;
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        memcpy(what, s_action, sizeof what);
-        memcpy(target, s_target, sizeof target);
         const bool again = s_again;
-        s_action[0] = '\0';
         s_again = false;
+        if (again) {
+            s_queue = paging_queue();   // they named the old pairing's list
+        }
+        const bool have = s_queue.pop(&next);
+        s_busy = have;
+        more = s_queue.count > 0;
         xSemaphoreGive(s_lock);
         if (again) {
             new_key();
@@ -306,9 +315,12 @@ void task(void *)
             only(paging_phase::connecting);
             polled_at = 0;
         }
-        if (what[0] != '\0') {
-            act(what, target);
+        if (have) {
+            act(next);
             polled_at = 0;
+        }
+        if (more) {
+            continue;   // send what is waiting before reading the list
         }
         const uint32_t wanted = s_wanted_at;
         if (wanted == 0 || now_ms() - wanted > kWantedMs) {
@@ -322,15 +334,21 @@ void task(void *)
     }
 }
 
-void queue(const char *what, const char *target)
+void queue(const char *what, const char *target, const char *label)
 {
     if (s_task == nullptr || target == nullptr || !paging_id_ok(target)) {
         return;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    snprintf(s_action, sizeof s_action, "%s", what);
-    snprintf(s_target, sizeof s_target, "%s", target);
-    snprintf(s_message, sizeof s_message, "Sending");
+    if (s_queue.count == 0 && !s_busy) {
+        s_failed = false;
+    }
+    if (!s_queue.push(what, target, label)) {
+        snprintf(s_message, sizeof s_message, "%.47s: Not sent, too many waiting", label);
+        s_failed = true;
+    } else if (!s_failed) {
+        snprintf(s_message, sizeof s_message, "%.47s: Sending", label);
+    }
     ++s_revision;
     xSemaphoreGive(s_lock);
     xTaskNotifyGive(s_task);
@@ -413,14 +431,14 @@ void paging_client_message(char *out, size_t cap)
     xSemaphoreGive(s_lock);
 }
 
-void paging_client_page(const char *kid)
+void paging_client_page(const char *kid, const char *name)
 {
-    queue("page", kid);
+    queue("page", kid, name);
 }
 
-void paging_client_arrived(const char *page)
+void paging_client_arrived(const char *page, const char *code)
 {
-    queue("arrived", page);
+    queue("arrived", page, code);
 }
 
 void paging_client_pair_again()
