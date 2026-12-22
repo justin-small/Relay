@@ -269,6 +269,29 @@ async fn a_talk_lease_unmutes_the_track_and_tells_the_listeners_and_its_end_undo
 }
 
 #[tokio::test]
+async fn a_phone_is_told_when_the_room_service_will_not_open_its_microphone() {
+    let s = site().await;
+    let (mut ada, _) = s.phone(&s.ada).await;
+    s.joined(1, s.ada.0, true);
+    s.fake.publish(&s.room, &identity(1, s.ada.0), "TR_ADA", true);
+    s.fake.set_broken(true);
+    say(&mut ada, json!({"type": "talk.request", "channels": [s.main], "seq": 1})).await;
+    assert_eq!(until(&mut ada, "talk.released").await.unwrap(), json!({"type": "talk.released", "channel": s.main, "reason": "no_audio"}));
+    s.fake.set_broken(false);
+}
+
+#[tokio::test]
+async fn clearing_talk_on_a_channel_lets_go_of_it() {
+    let s = site().await;
+    let (mut ada, _) = s.phone(&s.ada).await;
+    s.joined(1, s.ada.0, true);
+    say(&mut ada, json!({"type": "talk.request", "channels": [s.main], "seq": 1})).await;
+    assert!(until(&mut ada, "talk.granted").await.is_ok());
+    say(&mut ada, json!({"type": "choice", "channel": s.main, "talk_selected": false, "listen_selected": true})).await;
+    assert_eq!(until(&mut ada, "talk.released").await.unwrap()["reason"], "not_selected");
+}
+
+#[tokio::test]
 async fn a_listener_who_asks_to_talk_is_refused() {
     let s = site().await;
     let (mut ben, _) = s.phone(&s.ben).await;

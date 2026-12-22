@@ -36,6 +36,7 @@
       case 'cut': return 'Cut off' + (r.by ? ' · ' + r.by + ' has priority' : '');
       case 'denied': return DENIED[r.reason] || 'Not allowed';
       case 'ended': return ENDED[r.reason] || 'Stopped';
+      case 'noaudio': return 'No audio';
       default: return '';
     }
   }
@@ -43,7 +44,8 @@
     not_allowed: 'Not allowed to talk here' };
   const ENDED = { expired: 'Lost the link', latch_limit: 'Latch limit reached', muted: 'Muted by an operator',
     rights: 'Your talk right was removed', replaced: 'Talking from another phone', released_by_operator: 'Released by an operator',
-    channel_removed: 'Channel removed' };
+    channel_removed: 'Channel removed', no_audio: 'No audio: your microphone could not be opened', held_limit: 'Talk limit reached',
+    not_selected: 'Talk turned off' };
   function ordinal(n) {
     const v = n % 100;
     return n + (['th', 'st', 'nd', 'rd'][(v - 20) % 10] || ['th', 'st', 'nd', 'rd'][v] || 'th');
@@ -118,7 +120,10 @@
     ws: null, online: false, tries: 0, retry: null, rtt: null, pingAt: 0, channels: [], production: '', activity: {},
     rooms: new Map(),                 // channel id -> { room, joining, pub: LocalAudioTrack|null }
     results: {}, seq: 0, latched: false, pressed: false, beat: null, mic: null, muteAll: false, wake: null,
-    lastCut: '', joinTries: 0, joinRetry: null, since: 0
+    lastCut: '', joinTries: 0, joinRetry: null, since: 0,
+    hold: null,                       // what is holding Talk down: a pointer, Enter or Space
+    asked: [], down: new Map(),       // channels of this press; channel id -> why it has no audio
+    getting: null                     // the microphone request under way
   };
 
   function off(v) {
@@ -205,10 +210,8 @@
   function setOnline(on) {
     st.online = on;
     box.classList.toggle('offline', !on);
-    $('icLocal').textContent = on ? 'Local: connected' + (st.rtt === null ? '' : ' · ' + st.rtt + ' ms') : 'Local: offline';
-    $('icLocal').className = 'chip ' + (on ? 'ok' : 'bad');
     if (!on) {
-      st.results = {}; st.pressed = false; st.latched = false; st.since = 0; stopBeat(); muteLocal();
+      st.results = {}; st.pressed = false; st.latched = false; st.hold = null; st.since = 0; st.down.clear(); stopBeat(); muteLocal();
       // A token that was asked for will never come on this socket: ask again on the next one.
       st.rooms.forEach(function (slot, id) { if (!slot.room) leave(id); });
       $('icDown').hidden = false;
@@ -238,7 +241,7 @@
       case 'token': joinWith(m); break;
       case 'error':
         if (m.for === 'talk') announce(m.text);
-        if (m.for === 'token') failJoin(m.channel, st.rooms.get(m.channel));
+        if (m.for === 'token') failJoin(m.channel, st.rooms.get(m.channel), m.text);
         break;
       case 'talk.warning': {
         const c = chan(m.channel);
@@ -260,8 +263,8 @@
       st.lastCut = 'Cut off on ' + name + '. ' + m.by + ' has priority.';
       $('icCut').textContent = st.lastCut; $('icCut').hidden = false; announce(st.lastCut);
     }
-    // The limit ended the latch: once no channel holds it, the next tap starts a new one.
-    if (m.type === 'talk.released' && m.reason === 'latch_limit' && !busy(st.results)) {
+    // Every channel of a latch is over: the next tap starts a new one.
+    if (st.latched && !busy(st.results) && st.asked.every(function (c) { return st.results[c]; })) {
       st.latched = false; st.pressed = false; $('icLatchWarn').hidden = true;
     }
     if (!holding(st.results)) st.since = 0; else if (!st.since) st.since = Date.now();
@@ -288,15 +291,30 @@
   function join(id) {
     const slot = { room: null, joining: true, pub: null };
     st.rooms.set(id, slot);
-    slot.wait = root.setTimeout(function () { failJoin(id, slot); }, JOIN_WAIT_MS);
+    slot.wait = root.setTimeout(function () { failJoin(id, slot, 'The intercom server did not answer.'); }, JOIN_WAIT_MS);
     send({ type: 'token', channel: id });
   }
   // The token was refused or never answered: forget the try and ask again later.
-  function failJoin(id, slot) {
+  function failJoin(id, slot, why) {
     if (!slot || st.rooms.get(id) !== slot || slot.room) return;
     clearTimeout(slot.wait);
     st.rooms.delete(id);
+    lost(id, why);
     retryJoins();
+  }
+  function lost(id, why) {
+    st.down.set(id, why);
+    announce(mediaText());
+    render();
+  }
+  function mediaText() {
+    const why = st.down.values().next().value;
+    return why ? 'No audio: ' + why.charAt(0).toLowerCase() + why.slice(1).replace(/\.$/, '') : '';
+  }
+  // Whether this channel's microphone really is in its room.
+  function live(id) {
+    const slot = st.rooms.get(Number(id));
+    return !!(slot && slot.sent && !st.down.has(Number(id)));
   }
   function retryJoins() {
     if (st.joinRetry || !st.online) return;
@@ -322,59 +340,115 @@
     room.on(LK.RoomEvent.Disconnected, function () {
       if (st.rooms.get(m.channel) === slot) {
         st.rooms.delete(m.channel);
+        lost(m.channel, 'The connection to the intercom server was lost.');
         retryJoins();
       }
+    });
+    room.on(LK.RoomEvent.Reconnecting, function () {
+      if (st.rooms.get(m.channel) === slot) lost(m.channel, 'Reconnecting to the intercom server.');
+    });
+    room.on(LK.RoomEvent.Reconnected, function () { st.down.delete(m.channel); render(); });
+    // Relay allows publishing after the join, so a first try may have been refused.
+    room.on(LK.RoomEvent.ParticipantPermissionsChanged, function () {
+      slot.again = true;
+      publishIfArmed(m.channel);
     });
     try {
       await room.connect(RTC_URL, m.token, { autoSubscribe: true });
       slot.joining = false;
       st.joinTries = 0;
+      st.down.delete(m.channel);
       applyVolumes();
+      render();
       publishIfArmed(m.channel);
     } catch (e) {
-      if (st.rooms.get(m.channel) === slot) st.rooms.delete(m.channel);
+      if (st.rooms.get(m.channel) === slot) {
+        st.rooms.delete(m.channel);
+        lost(m.channel, 'The intercom server could not be reached.');
+      }
       retryJoins();
     }
   }
   function leave(id) {
     const slot = st.rooms.get(id);
     st.rooms.delete(id);
+    st.down.delete(id);
     if (slot) clearTimeout(slot.wait);
     if (slot && slot.room) slot.room.disconnect();
     doc.querySelectorAll('audio[data-channel="' + id + '"]').forEach(function (e) { e.remove(); });
   }
 
   // ---- the microphone: captured once, a clone published to each channel that has Talk selected, disabled between presses
-  async function ensureMic() {
-    if (st.mic && st.mic.readyState === 'live') return st.mic;
+  function ensureMic() {
+    if (st.mic && st.mic.readyState === 'live') return Promise.resolve(st.mic);
+    // Every channel asks at once: they share one request.
+    if (!st.getting) st.getting = getMic().finally(function () { st.getting = null; });
+    return st.getting;
+  }
+  async function getMic() {
     try {
       const stream = await root.navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-      st.mic = stream.getAudioTracks()[0];
-      st.mic.enabled = false;
-      st.mic.onended = function () { st.mic = null; };
+      const mic = stream.getAudioTracks()[0];
+      mic.enabled = false;
+      mic.onended = function () { if (st.mic === mic) micGone(); };
+      st.mic = mic;
       $('icMic').hidden = true;
       routeCheck();
-      return st.mic;
+      return mic;
     } catch (e) {
       $('icMic').textContent = 'The microphone is blocked. Allow it for this site in the browser settings, then try again.';
       $('icMic').hidden = false;
       return null;
     }
   }
+  // Unplugged or flat: every room holds a copy of the dead track, so each is published again from a new microphone.
+  async function micGone() {
+    st.mic = null;
+    const ids = Array.from(st.rooms.keys());
+    ids.forEach(unpublish);
+    render();
+    routeCheck();
+    await Promise.all(ids.map(publishIfArmed));
+    if (!st.mic && talkTargets(st.channels).length) {
+      $('icMic').textContent = 'The microphone was disconnected. Connect one, then press Talk.';
+      $('icMic').hidden = false;
+      announce($('icMic').textContent);
+    }
+  }
+  function unpublish(id) {
+    const slot = st.rooms.get(id);
+    if (!slot || !slot.pub) return;
+    const track = slot.pub;
+    slot.pub = null; slot.sent = false;
+    track.mediaStreamTrack.enabled = false;
+    if (slot.room.localParticipant.unpublishTrack) {
+      Promise.resolve(slot.room.localParticipant.unpublishTrack(track, true)).catch(function () { /* already gone */ });
+    }
+  }
   async function publishIfArmed(id) {
     const slot = st.rooms.get(id), ch = chan(id);
     if (!slot || !slot.room || slot.joining || slot.pub || !(ch && ch.can_talk && ch.talk_selected)) return;
     const mic = await ensureMic();
-    if (!mic || slot.pub || !st.rooms.has(id)) return;
+    if (!mic || slot.pub || st.rooms.get(id) !== slot) return;
     const clone = mic.clone();
     clone.enabled = !!(st.results[id] && st.results[id].state === 'talking');
     const track = new LK.LocalAudioTrack(clone, undefined, true);
     slot.pub = track;
+    slot.again = false;
     try {
       await slot.room.localParticipant.publishTrack(track, { dtx: true, red: false, source: LK.Track.Source.Microphone,
         name: 'mic', audioPreset: { maxBitrate: 24000 } });
-    } catch (e) { slot.pub = null; }
+    } catch (e) {
+      if (slot.pub !== track) return;
+      slot.pub = null;
+      if (slot.again) await publishIfArmed(id);             // allowed while this try was still out
+      return;
+    }
+    if (slot.pub !== track) return;
+    slot.sent = true;
+    clone.enabled = !!(st.results[id] && st.results[id].state === 'talking');
+    render();
   }
   function setTrack(id, on) {
     const slot = st.rooms.get(id);
@@ -390,11 +464,12 @@
   }
 
   // ---- pressing to talk
-  async function press(latched) {
+  async function press(latched, hold) {
     if (!st.online || st.pressed) return;
     const targets = talkTargets(st.channels);
     if (!targets.length) return;
-    st.pressed = true; st.latched = !!latched; st.results = {}; $('icCut').hidden = true;
+    st.pressed = true; st.latched = !!latched; st.hold = hold === undefined ? null : hold; st.asked = targets;
+    st.results = {}; $('icCut').hidden = true;
     st.rooms.forEach(function (s) { if (s.room && s.room.startAudio) s.room.startAudio().catch(function () {}); });
     render();
     if (!(await ensureMic())) { st.pressed = false; st.latched = false; render(); return; }
@@ -406,17 +481,28 @@
   }
   function release() {
     if (!st.pressed) return;
-    st.pressed = false; st.latched = false; st.since = 0;
+    st.pressed = false; st.latched = false; st.hold = null; st.since = 0;
     send({ type: 'talk.release' });
     muteLocal(); stopBeat();
     $('icLatchWarn').hidden = true;
     root.setTimeout(function () { if (!st.pressed) { st.results = {}; render(); } }, 1500);
     render();
   }
+  // The end of a hold: only what started it ends it, and never a latch. With no argument, whatever is holding.
+  function letGo(hold) { if (!st.latched && st.hold !== null && (hold === undefined || st.hold === hold)) release(); }
   function startBeat() { stopBeat(); st.beat = root.setInterval(function () { send({ type: 'talk.beat' }); }, 2000); }
   function stopBeat() { clearInterval(st.beat); st.beat = null; }
 
   // ---- drawing
+  function shown(id) {
+    const r = st.results[id];
+    return r && r.state === 'talking' && !live(id) ? { state: 'noaudio' } : r;
+  }
+  function paintChip() {
+    const bad = st.online ? mediaText() : '';
+    $('icLocal').textContent = !st.online ? 'Local: offline' : bad || 'Local: connected' + (st.rtt === null ? '' : ' · ' + st.rtt + ' ms');
+    $('icLocal').className = 'chip ' + (st.online && !bad ? 'ok' : 'bad');
+  }
   const el = relayUI.el;
   // Shown only while something lets crew in from outside; Relay says nothing otherwise.
   function showRemote(online) {
@@ -427,12 +513,23 @@
   }
   function talkLabel() {
     if (!st.pressed) return 'Hold to talk';
-    if (holding(st.results)) return 'Talking' + (st.latched ? ' (latched)' : '') + ' · ' + clock(Date.now() - st.since);
-    return busy(st.results) ? 'Waiting' : 'Talking…';
+    const ids = Object.keys(st.results);
+    if (holding(st.results)) {
+      if (!ids.some(function (id) { return st.results[id].state === 'talking' && live(id); })) return 'No audio';
+      return 'Talking' + (st.latched ? ' (latched)' : '') + ' · ' + clock(Date.now() - st.since);
+    }
+    if (busy(st.results)) return 'Waiting';
+    return ids.length ? resultText(st.results[ids[0]]) : 'Connecting…';
   }
   root.setInterval(function () { if (st.since) $('icTalk').textContent = talkLabel(); }, 500);
   function choose(c, patch) {
     Object.assign(c, patch);
+    if (!c.talk_selected) {
+      unpublish(c.id);
+      delete st.results[c.id];
+      st.asked = st.asked.filter(function (id) { return id !== c.id; });
+      if (st.pressed && !talkTargets(st.channels).length) release();
+    }
     send({ type: 'choice', channel: c.id, talk_selected: !!c.talk_selected, listen_selected: !!c.listen_selected, volume: c.volume });
     syncRooms(); render();
   }
@@ -440,6 +537,7 @@
   function render() {
     const up = st.online;
     box.hidden = false;
+    paintChip();
     $('icProd').textContent = st.production || 'Intercom';
     $('icProd').hidden = false;
     $('icNoChannels').hidden = !(up && !st.channels.length);
@@ -449,7 +547,7 @@
       const card = el('div', { className: 'ch' + (up ? '' : ' off') });
       card.style.borderLeftColor = /^#[0-9a-fA-F]{3,8}$/.test(c.colour) ? c.colour : 'var(--line)';
       card.appendChild(el('h3', { text: c.name }));
-      const res = st.results[c.id];
+      const res = shown(c.id);
       card.appendChild(el('div', { className: 'act', text: activityText(st.activity[c.id]) }));
       const row = el('div', { className: 'row' });
       const talk = el('button', { type: 'button', className: 'tog', text: 'Talk', disabled: !up || !c.can_talk });
@@ -481,15 +579,17 @@
     latch.disabled = !up || !targets.length;
     latch.setAttribute('aria-pressed', st.latched ? 'true' : 'false');
     $('icMuteAll').setAttribute('aria-pressed', st.muteAll ? 'true' : 'false');
-    const states = Object.keys(st.results).map(function (id) { const c = chan(Number(id)); return (c ? c.name + ': ' : '') + resultText(st.results[id]); });
+    const states = Object.keys(st.results).map(function (id) { const c = chan(Number(id)); return (c ? c.name + ': ' : '') + resultText(shown(id)); });
     if (states.length) announce(states.join('. '));
   }
 
-  $('icTalk').addEventListener('pointerdown', function (e) { e.preventDefault(); press(false); });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (n) { $('icTalk').addEventListener(n, release); });
+  $('icTalk').addEventListener('pointerdown', function (e) { e.preventDefault(); press(false, 'pointer' + e.pointerId); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (n) {
+    $('icTalk').addEventListener(n, function (e) { letGo('pointer' + e.pointerId); });
+  });
   $('icTalk').addEventListener('contextmenu', function (e) { e.preventDefault(); });
-  $('icTalk').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.repeat) { press(false); } });
-  $('icTalk').addEventListener('keyup', function (e) { if (e.key === 'Enter') release(); });
+  $('icTalk').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.repeat) { press(false, 'enter'); } });
+  $('icTalk').addEventListener('keyup', function (e) { if (e.key === 'Enter') letGo('enter'); });
   $('icLatch').addEventListener('click', function () { if (st.latched) release(); else press(true); });
   $('icMuteAll').addEventListener('click', function () { st.muteAll = !st.muteAll; applyVolumes(); render(); });
   $('icKeep').addEventListener('change', function () { const c = getCred(); if (c) setCred(c); });
@@ -498,9 +598,12 @@
   function tabShowing() { return !box.closest('[role=tabpanel]').hidden; }
   doc.addEventListener('keydown', function (e) {
     if (e.code !== 'Space' || e.repeat || !tabShowing() || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test((doc.activeElement || {}).tagName)) return;
-    e.preventDefault(); press(false);
+    e.preventDefault(); press(false, 'space');
   });
-  doc.addEventListener('keyup', function (e) { if (e.code === 'Space' && st.pressed && !st.latched) release(); });
+  doc.addEventListener('keyup', function (e) { if (e.code === 'Space') letGo('space'); });
+  // A key or button let go where this page cannot see it would leave the microphone open.
+  root.addEventListener('blur', function () { letGo(); });
+  doc.addEventListener('visibilitychange', function () { if (doc.hidden) letGo(); });
 
   // A headset's play/pause button toggles Latch where the browser lets a page see it.
   if ('mediaSession' in root.navigator) {

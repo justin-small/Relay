@@ -178,37 +178,42 @@ impl Rooms {
         } else {
             lock(&self.talking).remove(&key);
         }
+        let mut there = false;
         for p in self.participants(channel_id).await? {
             if p["identity"].as_str() != Some(ident.as_str()) {
                 continue;
             }
+            there = true;
             for t in audio_tracks(&p) {
                 if t["muted"].as_bool().unwrap_or(false) == on {
                     self.mute(channel_id, &ident, t["sid"].as_str().unwrap_or(""), !on).await?;
                 }
             }
         }
+        if on && !there {
+            return Err(RoomError("The phone is not in the channel."));
+        }
         Ok(())
     }
 
-    /// Mute any open track in the room whose phone holds no lease. Muting a muted track is skipped.
+    /// Make the armed phones' tracks agree with the leases: mute one that is open without a lease, open one that is closed under a lease (the phone
+    /// rejoined its room).
     pub async fn enforce(&self, channel_id: i64, only_device: Option<i64>) -> Result<(), RoomError> {
-        let mine: HashSet<i64> = {
-            let (armed, talking) = (lock(&self.armed), lock(&self.talking));
-            armed.iter().filter(|k| k.0 == channel_id && !talking.contains(k) && only_device.is_none_or(|d| d == k.1)).map(|k| k.1).collect()
-        };
+        let mine: HashSet<i64> = lock(&self.armed).iter().filter(|k| k.0 == channel_id && only_device.is_none_or(|d| d == k.1)).map(|k| k.1).collect();
         if mine.is_empty() {
             return Ok(());
         }
         for p in self.participants(channel_id).await? {
             let ident = p["identity"].as_str().unwrap_or("");
-            if !who(ident).is_some_and(|(_, d)| mine.contains(&d)) {
-                continue;
-            }
+            let Some((_, device)) = who(ident).filter(|(_, d)| mine.contains(d)) else { continue };
             for t in audio_tracks(&p) {
-                if !t["muted"].as_bool().unwrap_or(false) {
-                    self.mute(channel_id, ident, t["sid"].as_str().unwrap_or(""), true).await?;
-                    tracing::warn!("intercom: muted a track that was open without a talk lease");
+                // Read now, not before the calls above: a talk may have just ended.
+                let leased = self.is_talking(channel_id, device);
+                if t["muted"].as_bool().unwrap_or(false) == leased {
+                    self.mute(channel_id, ident, t["sid"].as_str().unwrap_or(""), !leased).await?;
+                    if !leased {
+                        tracing::warn!("intercom: muted a track that was open without a talk lease");
+                    }
                 }
             }
         }
@@ -254,7 +259,8 @@ impl Rooms {
         let done = match kind {
             "participant_joined" => self.apply(user, channel).await,
             "participant_left" => {
-                self.forget((channel, device));
+                // The lease outlives the visit: the phone may be back in a moment, and its track is opened again then.
+                lock(&self.armed).remove(&(channel, device));
                 Ok(())
             }
             "track_published" => self.enforce(channel, Some(device)).await,

@@ -52,15 +52,18 @@ export function load(script, { stored = {}, extra = {} } = {}) {
   }
   const byId = (id) => { if (!ids.has(id)) ids.set(id, element()); return ids.get(id); };
   const track = { enabled: true, readyState: "live", label: "", clone: () => ({ ...track }), stop: () => {} };
+  const heard = element("document");
+  const window = element("window");
   const document = {
-    getElementById: byId, createElement: element, querySelectorAll: () => [], addEventListener: () => {}, body: element("body"), hidden: false,
+    getElementById: byId, createElement: element, querySelectorAll: () => [], addEventListener: heard.addEventListener, fire: heard.fire,
+    body: element("body"), hidden: false,
   };
   const page = {
     document, WebSocket: Socket, localStorage: storage(stored), sessionStorage: storage(),
     location: { protocol: "https:", host: "church.test", reload: () => {} },
     navigator: { userAgent: "test", mediaDevices: { getUserMedia: async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }) } },
     performance: { now: () => 0 },
-    addEventListener: () => {},
+    addEventListener: window.addEventListener, fire: window.fire,
     setTimeout: (...a) => setTimeout(...a), clearTimeout: (t) => clearTimeout(t),
     setInterval: (...a) => setInterval(...a), clearInterval: (t) => clearInterval(t),
     Date: { now: () => Date.now() },
@@ -73,5 +76,5 @@ export function load(script, { stored = {}, extra = {} } = {}) {
   // The sandbox has its own Date; the page must see node's, so mocked time reaches it.
   page.Date = { now: () => Date.now() };
   vm.runInContext(readFileSync(new URL(script, import.meta.url), "utf8"), page);
-  return { page, $: byId, sockets, track, socket: () => sockets[sockets.length - 1] };
+  return { page, document, $: byId, sockets, track, socket: () => sockets[sockets.length - 1] };
 }

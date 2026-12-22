@@ -18,6 +18,8 @@ use crate::store::ChannelInfo;
 /// A phone beats every 2 s while it holds; this long without one and the lease is gone.
 pub const BEAT_EXPIRES_S: f64 = 6.0;
 pub const LATCH_WARN_S: f64 = 5.0;
+/// The longest a held (not latched) talk lasts: a stuck key or button must not keep a microphone open for good.
+pub const HELD_LIMIT_S: f64 = 600.0;
 pub const REQUESTS_PER_S: usize = 10;
 pub const SWEEP_EVERY_S: f64 = 0.5;
 /// Channels in one request.
@@ -29,8 +31,8 @@ pub trait Effects: Send + Sync + 'static {
     fn lookup(&self, user_id: i64, channel_id: i64) -> BoxFuture<'static, (Option<Rights>, Option<ChannelInfo>)>;
     /// A message to one phone.
     fn send(&self, device_id: i64, message: Value) -> BoxFuture<'static, ()>;
-    /// Unmute or mute that phone's track in LiveKit.
-    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, ()>;
+    /// Unmute or mute that phone's track in LiveKit. `false` when that could not be done.
+    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, bool>;
     /// A line in the connection log.
     fn record(&self, kind: &'static str, user_id: i64, device_id: i64, channel_id: Option<i64>, detail: Value) -> BoxFuture<'static, ()>;
     /// Who is talking on a channel changed.
@@ -280,8 +282,9 @@ impl Arbiter {
                 ops.list.push(Op::Apply(ch, user_id, held.device_id, false));
                 ops.send(held.device_id, json!({"type": "talk.released", "channel": ch, "reason": "replaced"}));
                 held.device_id = device_id;
-                ops.list.push(Op::Apply(ch, user_id, device_id, true));
             }
+            // Said even when nothing moved: the phone may have left the room and come back since the grant.
+            ops.list.push(Op::Apply(ch, user_id, device_id, true));
             held.last_beat = now;
             held.latched = latched;
             ops.send(device_id, json!({"type": "talk.granted", "channel": ch, "seq": seq}));
@@ -326,22 +329,56 @@ impl Arbiter {
     }
 
     // ------------------------------------------------------------------ effects
-    async fn run(&self, ops: Ops) {
+    async fn run(&self, mut ops: Ops) {
         let Some(fx) = self.effects() else { return };
-        let mut now = Vec::new();
-        for op in ops.list {
-            match op {
-                Op::Send(device, message) => now.push(fx.send(device, message)),
-                Op::Apply(ch, user, device, on) => now.push(fx.apply(ch, user, device, on)),
-                Op::Record(kind, user, device, ch, detail) => {
-                    let fut = fx.record(kind, user, device, ch, detail);
-                    tokio::spawn(fut);
+        // Each further round follows a lease that ended because its audio could not be opened, so it runs out of leases and waiters.
+        loop {
+            let (mut sends, mut applies) = (Vec::new(), Vec::new());
+            for op in ops.list {
+                match op {
+                    Op::Send(device, message) => sends.push(fx.send(device, message)),
+                    Op::Apply(ch, user, device, on) => {
+                        let done = fx.apply(ch, user, device, on);
+                        applies.push(async move { (!done.await && on).then_some((ch, user, device)) });
+                    }
+                    Op::Record(kind, user, device, ch, detail) => {
+                        let fut = fx.record(kind, user, device, ch, detail);
+                        tokio::spawn(fut);
+                    }
                 }
             }
+            let (_, applied) = tokio::join!(join_all(sends), join_all(applies));
+            for ch in ops.dirty {
+                tokio::spawn(fx.changed(ch));
+            }
+            ops = Ops::default();
+            let mut freed = Vec::new();
+            {
+                let mut s = self.state();
+                for (ch, user, device) in applied.into_iter().flatten() {
+                    if s.leases.get(&ch).and_then(|m| m.get(&user)).is_some_and(|l| l.device_id == device) {
+                        Self::end(&mut s, ch, user, &mut ops, Some(json!({"type": "talk.released", "reason": "no_audio"})));
+                        freed.push(ch);
+                    }
+                }
+            }
+            if freed.is_empty() {
+                return;
+            }
+            self.promote_into(&fx, freed, &mut ops).await;
         }
-        join_all(now).await;
-        for ch in ops.dirty {
-            tokio::spawn(fx.changed(ch));
+    }
+
+    /// Give free places on these channels to the head of each queue. The channel row is needed for its limits; any member's lookup returns it.
+    async fn promote_into(&self, fx: &Arc<dyn Effects>, chans: Vec<i64>, ops: &mut Ops) {
+        for ch in chans {
+            let head = self.state().queues.get(&ch).and_then(|q| q.first()).map(|w| w.user_id);
+            let Some(head) = head else { continue };
+            let (_, channel) = fx.lookup(head, ch).await;
+            if let Some(channel) = channel {
+                let mut s = self.state();
+                self.promote(&mut s, ch, &channel, ops);
+            }
         }
     }
 
@@ -458,20 +495,19 @@ impl Arbiter {
         }
     }
 
-    /// Give free places to the head of each queue (the channel row is needed for its limits; any member's lookup returns it), then run the effects.
+    /// Give free places to the head of each queue, then run the effects.
     async fn promote_all(&self, mut chans: Vec<i64>, mut ops: Ops) {
         chans.sort_unstable();
         chans.dedup();
-        for ch in chans {
-            let head = self.state().queues.get(&ch).and_then(|q| q.first()).map(|w| w.user_id);
-            let (Some(head), Some(fx)) = (head, self.effects()) else { continue };
-            let (_, channel) = fx.lookup(head, ch).await;
-            if let Some(channel) = channel {
-                let mut s = self.state();
-                self.promote(&mut s, ch, &channel, &mut ops);
-            }
+        if let Some(fx) = self.effects() {
+            self.promote_into(&fx, chans, &mut ops).await;
         }
         self.run(ops).await;
+    }
+
+    /// Talk was cleared on a channel: whatever the user holds or waits for there goes, on every phone of theirs.
+    pub async fn unchosen(&self, user_id: i64, channel_id: i64) {
+        self.revoke_matching("not_selected", |ch, l| ch == channel_id && l.user_id == user_id).await;
     }
 
     // ------------------------------------------------------------------ things that happen to a phone or channel
@@ -598,6 +634,9 @@ impl Arbiter {
             for (ch, lease) in leases {
                 if now - lease.last_beat > BEAT_EXPIRES_S {
                     Self::end(&mut s, ch, lease.user_id, &mut ops, Some(json!({"type": "talk.released", "reason": "expired"})));
+                    touched.push(ch);
+                } else if !lease.latched && now - lease.granted_at >= HELD_LIMIT_S {
+                    Self::end(&mut s, ch, lease.user_id, &mut ops, Some(json!({"type": "talk.released", "reason": "held_limit"})));
                     touched.push(ch);
                 } else if lease.latched && lease.latch_seconds > 0 {
                     let left = lease.latch_seconds as f64 - (now - lease.granted_at);

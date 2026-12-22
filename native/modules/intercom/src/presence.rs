@@ -624,7 +624,8 @@ impl Presence {
                 let Some(channel) = data["channel"].as_i64().filter(|_| !data["channel"].is_boolean()) else { return false };
                 let truthy = |v: &Value| v.as_bool().unwrap_or_else(|| v.as_i64().is_some_and(|i| i != 0) || v.as_str().is_some_and(|s| !s.is_empty()));
                 let volume = data.get("volume").cloned().unwrap_or_else(|| json!(100));
-                match devices::set_choice(&self.pool, conn.user_id, channel, truthy(&data["talk_selected"]), truthy(&data["listen_selected"]), &volume).await {
+                let talk = truthy(&data["talk_selected"]);
+                match devices::set_choice(&self.pool, conn.user_id, channel, talk, truthy(&data["listen_selected"]), &volume).await {
                     // Talk selected or cleared: arm or disarm. LiveKit not being up is the watch loop's to settle.
                     Ok(()) => {
                         // Every remote phone of this user follows the same choice.
@@ -632,6 +633,9 @@ impl Presence {
                             if let Some(hooks) = &other.hooks {
                                 hooks.changed(other.phone());
                             }
+                        }
+                        if !talk {
+                            self.arbiter.unchosen(conn.user_id, channel).await;
                         }
                         drop(self.rooms.apply(conn.user_id, channel).await);
                     }
@@ -672,14 +676,15 @@ impl Effects for Fx {
         })
     }
 
-    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, ()> {
+    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, bool> {
         let p = self.0.upgrade();
         Box::pin(async move {
-            if let Some(p) = p {
-                if p.rooms.set_talking(channel_id, user_id, device_id, on).await.is_err() {
-                    tracing::warn!("intercom: could not switch a talker in LiveKit");
-                }
+            let Some(p) = p else { return false };
+            let done = p.rooms.set_talking(channel_id, user_id, device_id, on).await.is_ok();
+            if !done {
+                tracing::warn!("intercom: could not switch a talker in LiveKit");
             }
+            done
         })
     }
 
