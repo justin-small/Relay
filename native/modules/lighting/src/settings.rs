@@ -13,6 +13,7 @@ use crate::layout::{self, Style};
 pub const MAX_PAGES: usize = 20;
 pub const MAX_CUES: usize = 200;
 pub const MAX_PROGRAMS: usize = 8;
+const MAX_RETIRED: usize = 64;
 /// A cue button's look when nothing is set: the colours the cue pages had before #421.
 pub const CUE_STYLE: Style = Style { shape: "rounded", bg: "#2b5fd9", fg: "#ffffff", pressed: "#5b8bff", icon: "" };
 /// A new page's grid.
@@ -158,6 +159,9 @@ pub fn clean_pages(raw: &Value, keys: Option<&HashMap<String, String>>) -> Vec<V
                 cue.insert(k.into(), c.get(k).cloned().unwrap_or(Value::Null));
             }
             cue.insert("style".into(), style);
+            if let Some(kind) = c.get("kind").and_then(Value::as_str).filter(|k| matches!(*k, "button" | "slider")) {
+                cue.insert("kind".into(), json!(kind));
+            }
             cues.push(cue);
         }
         let (cols, rows, cues) = if p.contains_key("cols") || p.contains_key("rows") {
@@ -313,7 +317,72 @@ pub fn clean_settings(raw: &Value) -> Value {
         .into_iter()
         .map(|p| Value::Object(p.as_object().into_iter().flatten().filter(|(k, _)| *k != "password").map(|(k, v)| (k.clone(), v.clone())).collect()))
         .collect();
-    json!({"programs": stripped, "passwords": if pw.is_empty() { String::new() } else { dumps(&pw) }, "pages": clean_pages(&raw["pages"], None)})
+    let mut out = json!({"programs": stripped, "passwords": if pw.is_empty() { String::new() } else { dumps(&pw) }, "pages": clean_pages(&raw["pages"], None)});
+    let bare = bare_of(&json!({"bare": raw["bare"], "programs": out["programs"]}));
+    if !bare.is_empty() {
+        out["bare"] = json!(bare);
+    }
+    let retired = retired_of(raw);
+    if !retired.is_empty() {
+        out["retired"] = json!(retired);
+    }
+    out
+}
+
+/// The program whose cues are known by their bare ids: the first one ever saved. It never passes to another program, so removing it
+/// leaves its cues refused rather than meaning the next program's.
+pub fn bare_of(settings: &Value) -> String {
+    let saved = settings["bare"].as_str().filter(|s| is_program_id(s));
+    saved.or_else(|| settings["programs"].as_array().and_then(|p| p.first()).and_then(|p| p["id"].as_str())).unwrap_or("").to_owned()
+}
+
+/// Ids of programs that were removed: never given to another, or the old one's cues would fire its cues.
+pub fn retired_of(settings: &Value) -> Vec<String> {
+    let all: Vec<String> = settings["retired"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| is_program_id(s)).map(str::to_owned).collect();
+    all.iter().skip(all.len().saturating_sub(MAX_RETIRED)).cloned().collect()
+}
+
+/// (program id, the program's own cue id) for Relay's id of a cue: `<program>:<cue>` for a program other than the bare one, else a
+/// cue of the bare program. `None` when the program it belonged to was removed.
+pub fn route(settings: &Value, cue: &str) -> Option<(String, String)> {
+    let bare = bare_of(settings);
+    let has = |id: &str| settings["programs"].as_array().into_iter().flatten().any(|p| p["id"] == id);
+    if let Some((head, rest)) = cue.split_once(':') {
+        if head != bare && has(head) {
+            return Some((head.to_owned(), rest.to_owned()));
+        }
+        if retired_of(settings).iter().any(|r| r == head) {
+            return None;
+        }
+    }
+    has(&bare).then(|| (bare.clone(), cue.to_owned()))
+}
+
+/// The programs as sent, each with an id that no removed program held: a new one gets one here.
+pub fn with_fresh_ids(sent: Vec<Value>, current: &[Value], retired: &[String]) -> Vec<Value> {
+    let mut taken: HashSet<String> = current.iter().chain(&sent).filter_map(|p| p["id"].as_str().map(str::to_owned)).chain(retired.iter().cloned()).collect();
+    sent.into_iter()
+        .map(|mut p| {
+            let usable = p["id"].as_str().is_some_and(|id| is_program_id(id) && !retired.iter().any(|r| r == id));
+            if p.is_object() && !usable {
+                #[allow(clippy::maybe_infinite_iter, reason = "`find` stops at the first free id, long before the range runs out")]
+                let fresh = std::iter::once("main".to_owned()).chain((2..).map(|n| format!("p{n}"))).find(|i| !taken.contains(i)).unwrap_or_default();
+                taken.insert(fresh.clone());
+                p["id"] = json!(fresh);
+            }
+            p
+        })
+        .collect()
+}
+
+/// A cue that is a level, which no button can press: as saved with the page, else (a page saved before the kind was) by QLC+'s ids.
+pub fn is_slider(cue: &Value) -> bool {
+    if let Some(kind) = cue["kind"].as_str() {
+        return kind == "slider";
+    }
+    let id = cue["id"].as_str().unwrap_or("");
+    let own = id.rsplit_once(':').map_or(id, |(_, own)| own);
+    own == "gm" || own.strip_prefix(['s', 'm']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What a read of the settings shows: no password and no key, only whether there is one.

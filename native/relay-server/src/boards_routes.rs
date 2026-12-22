@@ -781,6 +781,9 @@ async fn press(State(ctx): St, Path((bid, item_id)): Path<(String, String)>, con
     if too_many(&ctx, &ip) {
         return said(StatusCode::TOO_MANY_REQUESTS, "Too many presses. Wait a moment.");
     }
+    if boards::unknown_choice(def, &item["props"]) {
+        return said(StatusCode::CONFLICT, "What this button uses is no longer offered. Edit the board and choose again.");
+    }
     let got = if core_route {
         press_route(&ctx, &who, &item).await
     } else {

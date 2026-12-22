@@ -63,7 +63,7 @@ fn laying_a_board_out_checks_each_widget_against_its_definition() {
     .unwrap();
     let items: std::collections::HashMap<String, Value> = laid["pages"][0]["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_owned(), i.clone())).collect();
     assert!(!items.contains_key("bad"), "an unknown core widget is dropped");
-    assert_eq!(items["cap"]["props"], json!({"lang": "SOURCE", "lines": "3"}), "a language that is not offered falls back to the original speech");
+    assert_eq!(items["cap"]["props"], json!({"lang": "KLINGON", "lines": "9"}), "a choice that is not offered is kept, not swapped for another");
     assert_eq!((items["clk"]["x"].clone(), items["clk"]["y"].clone()), (json!(0), json!(3)), "an overlapping widget moves to the first free cells");
     let cells: Vec<(i64, i64)> = items.values().flat_map(|i| (0..i["w"].as_i64().unwrap()).flat_map(move |dx| (0..i["h"].as_i64().unwrap()).map(move |dy| (i["x"].as_i64().unwrap() + dx, i["y"].as_i64().unwrap() + dy)))).collect();
     let unique: std::collections::HashSet<_> = cells.iter().collect();
@@ -74,7 +74,7 @@ fn laying_a_board_out_checks_each_widget_against_its_definition() {
     assert_eq!(items["cue"]["style"]["bg"], "#18181b", "a colour cannot carry anything but a colour");
     assert_eq!(items["cue"]["style"]["label"], "<b>Walk</b>", "a label stays text");
     assert_eq!(items["cue"]["props"], json!({"cue": "walk"}), "a module widget keeps its plain settings");
-    assert_eq!(items["lnk"]["props"], json!({"board": ""}), "a link is kept only to a board that is on the list");
+    assert_eq!(items["lnk"]["props"], json!({"board": "lobby-tv-2"}), "a link to a board that is gone never becomes a link to another");
     let with_boards = boards::catalogue(&Choices::default(), &[], &[json!({"id": "lobby-tv-2", "name": "B"})]);
     let again = boards::update(&laid, &json!({"name": "Front lobby"}), &with_boards).unwrap();
     assert_eq!(again["id"], "lobby-tv", "the address never changes with the name");
@@ -88,7 +88,22 @@ fn select_choices_that_come_from_outside_are_kept() {
     let b = boards::create(&[], &json!({"name": "Snd", "pages": [{"items": [{"id": "s1", "type": "spl", "x": 0, "y": 0, "w": 3, "h": 2,
         "props": {"weighting": "Z", "response": "fast", "source": "dante:main"}}]}]}), &cat)
     .unwrap();
-    assert_eq!(b["pages"][0]["items"][0]["props"], json!({"weighting": "A", "response": "fast", "source": "dante:main"}), "a source a module registered is not lost on save");
+    assert_eq!(b["pages"][0]["items"][0]["props"], json!({"weighting": "Z", "response": "fast", "source": "dante:main"}), "a source a module registered is not lost on save");
+}
+
+#[test]
+fn a_choice_that_is_gone_is_kept_and_known_to_be_gone() {
+    let definition = boards::clean_definition(
+        &json!({"type": "dmx.button", "kind": "button", "fields": [{"key": "action", "type": "select", "options": [["house", "House lights"]]}]}),
+        "dmx",
+    )
+    .unwrap();
+    let kept = boards::clean_props(&json!({"action": "snap-1"}), Some(&definition));
+    assert_eq!(kept, json!({"action": "snap-1"}));
+    assert!(boards::unknown_choice(&definition, &kept));
+    let new = boards::clean_props(&json!({}), Some(&definition));
+    assert_eq!(new, json!({"action": "house"}), "only a new widget takes the first");
+    assert!(!boards::unknown_choice(&definition, &new));
 }
 
 #[test]

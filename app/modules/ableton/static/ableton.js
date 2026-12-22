@@ -57,10 +57,13 @@
 
   function drawCues(s) {
     const cues = ((s.song && s.song.cues) || []).slice().sort((a, b) => a[1] - b[1]);
-    $('ablCues').replaceChildren(...(cues.length ? cues.map(function (c) {
+    // Of two markers with the section's name, the one the playhead has reached is "now".
+    const time = (s.song || {}).time;
+    const now = cues.reduce((found, c, i) => (c[0] === s.section && !(c[1] > time + 1e-6) ? i : found), -1);
+    $('ablCues').replaceChildren(...(cues.length ? cues.map(function (c, i) {
       return el('div', { class: 'ctl' }, el('strong', {}, c[0]), ' bar ' + barOf(c[1]) + ' ',
-        c[0] === s.section ? relayUI.pill('now', 'on') : '',
-        control ? button('Jump', () => send('jump_to_cue', { name: c[0] }), 'sm') : '');
+        i === now ? relayUI.pill('now', 'on') : '',
+        control ? button('Jump', () => send('jump_to_cue', { name: c[0], time: c[1] }), 'sm') : '');
     }) : [el('p', { class: 'note' }, s.bridge ? 'This Set has no markers yet.' : 'Live is not answering.')]));
     $('ablCueAdd').disabled = !control || !s.bridge;
   }

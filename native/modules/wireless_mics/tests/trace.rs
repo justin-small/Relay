@@ -17,7 +17,7 @@ fn each_channel_runs_to_its_output_and_to_dante_at_the_same_address() {
     assert_eq!(got.len(), 2);
     assert_eq!((&got[0]["to"]["port"], &got[0]["state"], &got[1]["state"]), (&json!(["shure:r1", "out1"]), &json!("ok"), &json!("muted")));
 
-    let dante = [json!({"key": "ulxd", "name": "ULXD", "ips": ["10.0.0.9"], "transmit": ["One", "Two"]})];
+    let dante = [json!({"key": "ulxd", "name": "ULXD", "ips": ["10.0.0.9"], "transmit": ["Band", "One", "Two"], "names": {"1": "One", "2": "Two", "3": "Band"}})];
     let got = hops(&settings, &cards, &dante);
     let on_dante: Vec<_> = got.iter().filter(|h| h["by"] == "same address on Dante").collect();
     assert_eq!((&on_dante[0]["to"]["end"], &on_dante[0]["state"]), (&json!(["dante", "ulxd:tx:One"]), &json!("unknown")));

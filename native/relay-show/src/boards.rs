@@ -264,6 +264,15 @@ pub fn item_title(definition: &Value, props: &Value) -> String {
     name
 }
 
+/// Whether a widget holds a choice its definition does not offer now (a cue, snapshot or desk that is gone or not loaded). Fields
+/// that take any value (`open`) never count.
+pub fn unknown_choice(definition: &Value, props: &Value) -> bool {
+    definition["fields"].as_array().into_iter().flatten().filter(|f| f["type"] == "select" && f["open"] != true).any(|f| {
+        let value = &props[f["key"].as_str().unwrap_or("")];
+        value.as_str().is_some_and(|s| !s.is_empty()) && !f["options"].as_array().into_iter().flatten().any(|o| &o[0] == value)
+    })
+}
+
 // ------------------------------------------------------------------------------------------------------------------ cleaning
 /// A setting kept for a widget whose definition is not known: plain values only.
 fn plain(v: &Value) -> Value {
@@ -292,8 +301,10 @@ pub fn clean_props(raw: &Value, definition: Option<&Value>) -> Value {
         let value = match kind {
             "select" => {
                 let allowed: Vec<&Value> = f["options"].as_array().into_iter().flatten().map(|o| &o[0]).collect();
-                let open = f["open"] == true;
-                if value.is_string() && (allowed.contains(&&value) || (open && value.as_str().is_some_and(|s| s.chars().count() <= 80))) {
+                // A stored choice that is not offered now is kept: putting another in its place would make the button act on
+                // another cue, camera or desk. A press is refused while it is not offered (`unknown_choice`).
+                let kept = value.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= 80);
+                if value.is_string() && (kept || allowed.contains(&&value)) {
                     value
                 } else if allowed.contains(&&f["default"]) {
                     f["default"].clone()

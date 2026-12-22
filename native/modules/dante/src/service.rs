@@ -282,7 +282,12 @@ impl Service {
         for d in devices {
             let names: Vec<&str> = d["transmit"].as_array().into_iter().flatten().map(text).collect();
             let own = ips_of(d).iter().any(|ip| local.contains(ip));
-            let want: BTreeSet<usize> = names.iter().enumerate().filter(|(_, c)| own || starred.contains(&(text(&d["name"]).to_owned(), (**c).to_owned()))).map(|(i, _)| i).collect();
+            let wanted = |c: &str| own || starred.contains(&(text(&d["name"]).to_owned(), c.to_owned()));
+            let mut want: BTreeSet<usize> = names.iter().filter(|c| wanted(c)).filter_map(|c| d["numbers"][*c].as_u64()).filter_map(|n| usize::try_from(n).ok()?.checked_sub(1)).collect();
+            // A wanted channel whose number was not announced could be any of them: watch them all, shown by number.
+            if names.iter().any(|c| wanted(c) && d["numbers"][*c].is_null()) {
+                want.extend(0..names.len());
+            }
             if !want.is_empty() && d["ips"].as_array().is_some_and(|a| !a.is_empty()) {
                 out.insert(text(&d["key"]).to_owned(), want);
             }
@@ -311,12 +316,14 @@ impl Service {
                 got = self.meters.levels(&ips, Instant::now());
             }
             let Some(got) = got else { continue };
-            let names: Vec<&str> = d["transmit"].as_array().into_iter().flatten().map(text).collect();
-            let named = got.len() == names.len(); // a count that disagrees means the order cannot be trusted
+            // Level `i` is transmit channel `i + 1`; a channel with no announced name for that number goes by the number alone.
             let channels: Vec<Value> = want
                 .iter()
-                .filter(|i| **i < got.len())
-                .filter_map(|i| got[*i].map(|level| json!({"channel": if named { names[*i].to_owned() } else { format!("Channel {}", i + 1) }, "level": level})))
+                .filter_map(|i| {
+                    let level = (*got.get(*i)?)?;
+                    let name = d["names"][(i + 1).to_string()].as_str().map_or_else(|| format!("Channel {}", i + 1), str::to_owned);
+                    Some(json!({"channel": name, "level": level}))
+                })
                 .collect();
             out.push((key, json!({"device": text(&d["name"]), "channels": channels})));
         }
@@ -499,11 +506,13 @@ pub fn ips_of(d: &Value) -> Vec<String> {
     d["ips"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-/// The fields of a device a plain object holds, for a test that builds one.
+/// The fields of a device a plain object holds, for a test that builds one; `transmit` is in channel-number order.
 pub fn device(name: &str, ips: &[&str], arc_port: Option<u16>, transmit: &[&str]) -> Value {
     let mut ports = Map::new();
     if let Some(p) = arc_port {
         ports.insert("arc".into(), json!(p));
     }
-    json!({"name": name, "key": name.to_lowercase(), "host": "", "ips": ips, "ports": ports, "transmit": transmit, "via": false})
+    let numbers: Map<String, Value> = (1..).zip(transmit).map(|(n, c)| ((*c).to_owned(), json!(n))).collect();
+    let names: Map<String, Value> = (1..).zip(transmit).map(|(n, c): (usize, _)| (n.to_string(), json!(c))).collect();
+    json!({"name": name, "key": name.to_lowercase(), "host": "", "ips": ips, "ports": ports, "transmit": transmit, "numbers": numbers, "names": names, "via": false})
 }

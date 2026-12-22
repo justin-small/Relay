@@ -50,6 +50,7 @@
 #include "panel_link_format.h"
 #include "surface_format.h"
 #include "paging_format.h"
+#include "pane_tag.h"
 #include "signage_format.h"
 #include "stage_format.h"
 #include <math.h>
@@ -4235,8 +4236,22 @@ void check_sound()
     CHECK(sound_apply(&s, &scratch, "{", 1) == sound_change::malformed);
 }
 
+// A tap keeps its own pane, all four of the 10.1" panel's, and one the board lacks is dropped (#1047).
+static void check_pane_tag()
+{
+    for (int pane = 0; pane < 4; ++pane) {
+        for (const int index : {0, 1, 255, 999, 1000}) {
+            const intptr_t tag = pane_tag(pane, index);
+            CHECK(pane_tag_pane(tag, 4) == pane && pane_tag_index(tag) == index);
+        }
+    }
+    CHECK(pane_tag_pane(pane_tag(2, 0), 2) == -1 && pane_tag_pane(pane_tag(4, 0), 4) == -1);
+    CHECK(pane_tag_pane(-1, 4) == -1 && pane_tag_pane(pane_tag(kFeedPanes - 1, 0)) == kFeedPanes - 1);
+}
+
 int main()
 {
+    check_pane_tag();
     check_sound();
     check_desk();
     check_layout();

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use relay_module_lighting::layout;
-use relay_module_lighting::settings::{clean_pages, clean_program, clean_programs, clean_settings, cue_ref, new_key, passwords, public, runtime_programs};
+use relay_module_lighting::settings::{clean_pages, clean_program, clean_programs, clean_settings, cue_ref, is_slider, new_key, passwords, public, retired_of, route, runtime_programs, with_fresh_ids};
 use serde_json::{json, Value};
 
 fn cue_of(pages: &[Value], page: usize, cue: usize) -> &Value {
@@ -141,4 +141,30 @@ fn the_grid_places_each_item_once() {
     assert_eq!(placed.len(), 2, "a grid with no room left drops the rest");
     assert_eq!((layout::from_percent(&json!(50), &json!(50), &json!(25), &json!(20), 8, 6)), (4, 3, 2, 1));
     assert_eq!(layout::from_percent(&json!(12.5), &json!(0), &json!(0), &json!(0), 4, 4).0, 0, "a half goes to the even cell, as Python rounds");
+}
+
+#[test]
+fn removing_the_first_program_never_hands_its_cues_to_the_next() {
+    let two = json!({"programs": [{"id": "main", "backend": "qlcplus"}, {"id": "p2", "backend": "qlcplus"}], "bare": "main"});
+    assert_eq!(route(&two, "1"), Some(("main".to_owned(), "1".to_owned())));
+    let one = clean_settings(&json!({"programs": [{"id": "p2", "backend": "qlcplus"}], "bare": "main", "retired": ["main"]}));
+    assert_eq!(route(&one, "1"), None, "the removed program's cue is refused");
+    assert_eq!(route(&one, "p2:1"), Some(("p2".to_owned(), "1".to_owned())));
+    let added = with_fresh_ids(vec![json!({"id": "p2"}), json!({"backend": "qlcplus"}), json!({"id": "main"})], &[json!({"id": "p2"})], &retired_of(&one));
+    assert!(added.iter().all(|p| p["id"] != "main"), "a removed id is never given out again: {added:?}");
+}
+
+#[test]
+fn a_lightkey_cue_of_the_first_program_keeps_its_colon() {
+    let settings = json!({"programs": [{"id": "main", "backend": "lightkey"}]});
+    assert_eq!(route(&settings, "Page:Cue"), Some(("main".to_owned(), "Page:Cue".to_owned())));
+}
+
+#[test]
+fn a_level_is_not_a_button() {
+    for (cue, slider) in [(json!({"id": "s14"}), true), (json!({"id": "p2:s14"}), true), (json!({"id": "gm"}), true), (json!({"id": "14"}), false),
+        (json!({"id": "Page:Smoke"}), false), (json!({"id": "7", "kind": "slider"}), true), (json!({"id": "s1", "kind": "button"}), false)]
+    {
+        assert_eq!(is_slider(&cue), slider, "{cue}");
+    }
 }

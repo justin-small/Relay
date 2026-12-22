@@ -334,3 +334,17 @@ async fn a_changed_network_port_restarts_a_running_module_and_leaves_a_stopped_o
     assert!(until(4.0, || r.service().heartbeats.local().is_some_and(|a| a != before)).await, "it listens again on a new socket");
     r.module.stop().await;
 }
+
+#[test]
+fn each_channel_keeps_its_number_whatever_its_name_sorts_as() {
+    let found: Vec<_> = [("Pastor", "1"), ("01", "1"), ("Band L", "2"), ("Band R", "3")]
+        .iter()
+        .map(|(name, id)| {
+            let factory: &[(&str, &str)] = if *name == "01" { &[("id", "1"), ("default", "")] } else { &[("id", id)] };
+            found(CHAN, &format!("{name}@STAGE"), "stage.local", 4455, &["10.9.0.21"], factory)
+        })
+        .collect();
+    let d = &inventory(&found)[0];
+    assert_eq!(d["names"], json!({"1": "Pastor", "2": "Band L", "3": "Band R"}), "the operator's name wins over the factory one");
+    assert_eq!((d["numbers"]["01"].clone(), d["numbers"]["Pastor"].clone()), (json!(1), json!(1)));
+}
