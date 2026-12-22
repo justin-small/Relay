@@ -1,13 +1,14 @@
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
 import { Children, type PropsWithChildren, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme, type Theme } from "./theme";
 
 export function Screen({
   children,
   backgroundColor,
-}: PropsWithChildren<{ backgroundColor?: string }>) {
+  preserveAndroidFocus = false,
+}: PropsWithChildren<{ backgroundColor?: string; preserveAndroidFocus?: boolean }>) {
   const t = useTheme();
   const { width } = useWindowDimensions();
   return (
@@ -21,11 +22,10 @@ export function Screen({
       style={[styles.screen, { backgroundColor: backgroundColor ?? t.background }]}
     >
       {/*
-        Keyed by the window's width. After the Duo folds or unfolds, iOS leaves a scroll view's content at the
-        previous width (the right column ran under the status rail), so the page is made again at each new width.
-        Capped, so a landscape iPad does not get endless lines.
+        Scroll views can keep the previous column width after a fold on both Duo and Pixel Fold.
+        Chat uses a list and needs the same Android input view to retain keyboard focus.
       */}
-      <View key={Math.round(width)} style={styles.column}>{children}</View>
+      <View key={Platform.OS === "android" && preserveAndroidFocus ? "chat" : Math.round(width)} style={styles.column}>{children}</View>
     </SafeAreaView>
   );
 }

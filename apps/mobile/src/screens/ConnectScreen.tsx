@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { ActionButton, Card, Columns, commonStyles, Muted, Screen, SectionTitle } from "../components";
 import { parseOrigin, parsePairing, spacedFingerprint, type Server } from "../data/pairing";
 import { explain, MustChangePassword, readFingerprint } from "../data/relay";
@@ -21,7 +21,10 @@ export function ConnectScreen() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [mustChange, setMustChange] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [newPassword, setNewPassword] = useState("");
+  const canSignIn = !!username && !!password && (!mustChange || !!newPassword)
+    && !busy && (Platform.OS !== "android" || accepted);
   const [problem, setProblem] = useState<string | null>(null);
   const [permission, askPermission] = useCameraPermissions();
 
@@ -57,7 +60,7 @@ export function ConnectScreen() {
   }
 
   async function submit() {
-    if (!server || !username || !password) return;
+    if (!server || !canSignIn) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -89,8 +92,16 @@ export function ConnectScreen() {
               <Field placeholder="Username" value={username} onChangeText={setUsername} textContentType="username" />
               <Field placeholder="Password" value={password} onChangeText={setPassword} textContentType="password" secureTextEntry onSubmitEditing={() => void submit()} />
               {mustChange ? <Field placeholder="New password" value={newPassword} onChangeText={setNewPassword} textContentType="newPassword" secureTextEntry onSubmitEditing={() => void submit()} /> : null}
-              <ActionButton title={busy ? "Signing in…" : "Sign in"} disabled={busy || !username || !password || (mustChange && !newPassword)} onPress={() => void submit()} />
-              <ActionButton title="Choose another Relay" secondary onPress={() => { setServer(null); setTyped(null); setMustChange(false); }} />
+              {Platform.OS === "android" ? (
+                <>
+                  <SectionTitle title="Crew rules" />
+                  <Muted>No harassment, threats, hate speech, sexual content or sharing private information without permission. Press and hold a chat message to report it or block its author.</Muted>
+                  <Text style={{ color: t.text }}>I agree to the crew rules and Terms below.</Text>
+                  <Switch accessibilityLabel="I agree to the crew rules and Terms" value={accepted} onValueChange={setAccepted} />
+                </>
+              ) : null}
+              <ActionButton title={busy ? "Signing in…" : "Sign in"} disabled={!canSignIn} onPress={() => void submit()} />
+              <ActionButton title="Choose another Relay" secondary onPress={() => { setServer(null); setTyped(null); setMustChange(false); setAccepted(false); }} />
             </Card>
           ) : typed ? (
             <Card>

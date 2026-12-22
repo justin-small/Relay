@@ -64,7 +64,7 @@ export function ChatScreen() {
   const title = channels.find((c) => c.id === channel)?.title;
   const waiting = queued.filter((q) => q.channel === channel);
   return (
-    <Screen>
+    <Screen preserveAndroidFocus>
       <KeyboardAvoidingView
         style={local.fill}
         // Android draws edge to edge, so its window does not shrink for the keyboard: "height" left the box under it.

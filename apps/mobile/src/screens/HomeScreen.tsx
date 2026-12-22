@@ -90,7 +90,10 @@ export function HomeScreen() {
           {checkin?.arrived ? (
             <Text style={[styles.label, { color: t.success }]}>Checked in {clock(checkin.ts)}</Text>
           ) : checkin?.geofence ? (
-            <ActionButton title={finding ? "Finding you…" : "Check in"} disabled={finding} onPress={() => void arriveByLocation()} />
+            <>
+              <Muted>Check in sends your current location to your church’s Relay once to confirm you’re on site. Relay saves the check-in without your coordinates.</Muted>
+              <ActionButton title={finding ? "Finding you…" : "Check in"} disabled={finding} onPress={() => void arriveByLocation()} />
+            </>
           ) : checkin ? (
             <Muted>You are checked in by yourself when your phone is on the church Wi-Fi.</Muted>
           ) : null}
