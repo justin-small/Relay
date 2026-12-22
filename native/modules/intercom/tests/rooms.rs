@@ -218,6 +218,34 @@ async fn webhook_events_keep_armed_state_and_tracks_in_line() {
 }
 
 #[tokio::test]
+async fn a_lease_is_heard_again_after_the_phone_rejoins_its_room() {
+    let w = world().await;
+    talk_selected(&w, 1, true).await;
+    w.fake.join(&w.room, &ident(1, 11), true, true);
+    w.rooms.apply(1, w.main).await.unwrap();
+    w.rooms.set_talking(w.main, 1, 11, true).await.unwrap();
+    w.fake.leave(&w.room, &ident(1, 11));
+    w.rooms.event("participant_left", w.main, Some(1), Some(11)).await;
+    w.fake.join(&w.room, &ident(1, 11), true, false);
+    w.rooms.event("participant_joined", w.main, Some(1), Some(11)).await;
+    w.fake.publish(&w.room, &ident(1, 11), "TR_2", true);
+    w.rooms.event("track_published", w.main, Some(1), Some(11)).await;
+    assert_eq!(w.fake.muted(&w.room, &ident(1, 11), "TR_2"), Some(false));
+}
+
+#[tokio::test]
+async fn a_lease_for_a_phone_that_is_not_in_the_room_is_an_error() {
+    let w = world().await;
+    talk_selected(&w, 1, true).await;
+    w.rooms.ensure_room(w.main).await.unwrap();
+    w.fake.join(&w.room, &ident(1, 11), true, true);
+    w.rooms.apply(1, w.main).await.unwrap();
+    w.fake.leave(&w.room, &ident(1, 11));
+    assert!(w.rooms.set_talking(w.main, 1, 11, true).await.is_err());
+    w.rooms.set_talking(w.main, 1, 11, false).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_removed_phone_leaves_every_room_and_a_removed_channel_takes_its_room() {
     let w = world().await;
     talk_selected(&w, 1, true).await;

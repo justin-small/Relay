@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use relay_core::future::BoxFuture;
-use relay_module_intercom::arbiter::{Arbiter, Effects, BEAT_EXPIRES_S};
+use relay_module_intercom::arbiter::{Arbiter, Effects, BEAT_EXPIRES_S, HELD_LIMIT_S};
 use relay_module_intercom::devices::Rights;
 use relay_module_intercom::store::ChannelInfo;
 use serde_json::{json, Value};
@@ -23,6 +23,8 @@ struct World {
     rights: Mutex<Vec<(i64, i64, Rights)>>,
     channels: Mutex<Vec<(i64, ChannelInfo)>>,
     book: Mutex<Book>,
+    /// Users whose microphone the media server will not open.
+    refused: Mutex<Vec<i64>>,
 }
 
 impl Effects for World {
@@ -35,9 +37,10 @@ impl Effects for World {
         self.book.lock().unwrap().sent.push((device_id, message));
         Box::pin(async {})
     }
-    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, ()> {
+    fn apply(&self, channel_id: i64, user_id: i64, device_id: i64, on: bool) -> BoxFuture<'static, bool> {
         self.book.lock().unwrap().applied.push((channel_id, user_id, device_id, on));
-        Box::pin(async {})
+        let done = !self.refused.lock().unwrap().contains(&user_id);
+        Box::pin(async move { done })
     }
     fn record(&self, kind: &'static str, user_id: i64, _device_id: i64, channel_id: Option<i64>, detail: Value) -> BoxFuture<'static, ()> {
         self.book.lock().unwrap().recorded.push((kind.to_owned(), user_id, channel_id, detail));
@@ -94,6 +97,30 @@ impl Rig {
 
 fn outcome(got: &[(i64, String)]) -> Vec<&str> {
     got.iter().map(|g| g.1.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_microphone_that_cannot_be_opened_ends_the_lease_and_frees_the_place() {
+    let r = rig("queue", 1);
+    r.world.refused.lock().unwrap().push(1);
+    r.press(1, json!([1])).await;
+    assert_eq!(r.sent(10).last().unwrap(), &json!({"type": "talk.released", "channel": 1, "reason": "no_audio"}));
+    assert!(!r.arbiter.holds(1, 1));
+    assert_eq!(outcome(&r.press(2, json!([1])).await), ["granted"]);
+}
+
+#[tokio::test]
+async fn a_held_talk_ends_at_its_long_limit_even_while_it_beats() {
+    let r = rig("party", 3);
+    r.press(1, json!([1])).await;
+    r.tick(HELD_LIMIT_S - 1.0);
+    r.arbiter.beat(10);
+    r.arbiter.sweep().await;
+    assert!(r.arbiter.holds(1, 1));
+    r.tick(1.0);
+    r.arbiter.beat(10);
+    r.arbiter.sweep().await;
+    assert_eq!(r.sent(10).last().unwrap(), &json!({"type": "talk.released", "channel": 1, "reason": "held_limit"}));
 }
 
 #[tokio::test]
