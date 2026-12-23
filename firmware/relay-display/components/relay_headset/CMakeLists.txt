@@ -57,4 +57,7 @@ set(image "${CMAKE_CURRENT_LIST_DIR}/radio/network_adapter.bin")
 if(EXISTS "${image}")
     target_add_binary_data(${COMPONENT_LIB} "${image}" BINARY)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE RELAY_HAS_RADIO_IMAGE=1)
+elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    message(WARNING "No radio firmware at ${image}: this panel cannot set up Bluetooth headsets. "
+                    "Run firmware/relay-radio/build.sh first.")
 endif()

@@ -1992,11 +1992,23 @@
       f2.hidden = count !== 2;
       layoutBox.hidden = count !== 3;
       f1label.textContent = count === 2 ? ' · left / top' : ' · full screen';
-      if (count === 3 && !layout) layout = paneEditor(layoutBox, feed1, current, function () { drawerTouched = true; });
+      if (count === 3 && !layout) layout = paneEditor(layoutBox, feed1, current, function () { drawerTouched = true; paneChanged(); });
     }
+    let paneChanged = function () {};
     showCount();
     if (row.set_feeds) form.appendChild(el('div', 'note', 'Set from admin: ' + feedText(row.set_feeds, row.languages)
       + '. A change made at the panel\'s own screen afterwards wins until you set one again.'));
+    // Somebody at the screen chose something else: the form still shows what was set here, so saving it again is asked for.
+    let putBack = null;
+    const feedKeys = function (list) { return JSON.stringify((list || []).map(function (f) { return [feedValue(f), f.at || null]; })); };
+    if (row.set_feeds && row.feeds_changed_by === 'screen' && feedKeys(row.feeds) !== feedKeys(row.set_feeds)) {
+      putBack = document.createElement('input');
+      putBack.type = 'checkbox';
+      const backTo = el('label', 'check');
+      backTo.appendChild(putBack);
+      backTo.appendChild(el('span', '', 'Put back the feeds set here (changed at the screen to ' + feedText(row.feeds, row.languages) + ')'));
+      form.appendChild(backTo);
+    }
 
     // 0 or 180 (#122), starting from what the panel shows. The panel takes a new rotation by restarting, as its
     // screen is set up at boot. A turn made at the panel's own menu afterwards wins until one is set here again.
@@ -2105,7 +2117,10 @@
     const tmDefaults = row.set_timers || {};
     tmAmber.value = clockText(tmDefaults.amber_s !== undefined ? tmDefaults.amber_s : 120);
     tmRed.value = clockText(tmDefaults.red_s !== undefined ? tmDefaults.red_s : 30);
-    const tmShows = function (v) { return feed1.value === v || (count === 2 && feed2.value === v); };
+    const tmShows = function (v) {
+      if (count === 3) return !!layout && layout.get().items.some(function (p) { return p.type === v; });
+      return feed1.value === v || (count === 2 && feed2.value === v);
+    };
     const tmSync = function () {
       tmBox.hidden = !(tmShows('timers') || tmShows('clock') || row.set_timers);
       tmPickField.hidden = !tmGlobal;
@@ -2115,6 +2130,7 @@
     [feed1, feed2, tmOwn].forEach(function (n) { n.addEventListener('change', tmSync); });
     form.querySelectorAll('input[type=radio]').forEach(function (n) { n.addEventListener('change', tmSync); });
     tmSync();
+    paneChanged = tmSync;
     form.appendChild(tmBox);
     // ProPresenter's timers and global thresholds, from its module's script while it is on.
     (window.RelayAdmin.panelHooks.timers ? window.RelayAdmin.panelHooks.timers() : Promise.reject()).then(function (b) {
@@ -2256,7 +2272,7 @@
       }));
       if (!picked.length) {
         if (row.set_feeds) out.feeds = null;                   // back to the panel's own choice
-      } else if (JSON.stringify(picked) !== before) {
+      } else if (JSON.stringify(picked) !== before || (putBack && putBack.checked)) {
         out.feeds = picked;
       }
       if (rotation !== rotNow) out.rotation = rotation;

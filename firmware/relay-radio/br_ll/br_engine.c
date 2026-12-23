@@ -206,9 +206,10 @@ static void e0_cipher_adapter(void *ctx_ptr, uint8_t *buf, size_t len)
 
 static void sync_clk_to_now(br_engine_t *e, uint32_t now_us)
 {
-	int32_t diff = (int32_t)(now_us - e->clk_ref_us);
-	if (diff >= (int32_t)BR_TWO_SLOTS_US) {
-		uint32_t frames = (uint32_t)diff / BR_TWO_SLOTS_US;
+	/* Unsigned: time only goes forward, and a radio idle for more than 35 minutes must not read as the past. */
+	const uint32_t diff = now_us - e->clk_ref_us;
+	if (diff >= BR_TWO_SLOTS_US) {
+		uint32_t frames = diff / BR_TWO_SLOTS_US;
 		e->clk_ref_us += frames * BR_TWO_SLOTS_US;
 		e->clk_ref     = (e->clk_ref + frames * 4u) & 0x0FFFFFFFu;
 	}
@@ -1839,6 +1840,13 @@ static void handle_vendor_brc6(br_engine_t *e, const uint8_t *param, uint8_t ple
 		send_cmd_complete(e, BR_HCI_OP_VENDOR_BRC6, 0x00u, bd, 6u);
 		break;
 	}
+	case BR_VS_GET_BUILD: {
+		const uint32_t build = BR_RADIO_BUILD;
+		uint8_t ret[9] = { BR_VENDOR_MAGIC_0, BR_VENDOR_MAGIC_1, BR_VENDOR_MAGIC_2, BR_VENDOR_MAGIC_3, BR_VS_GET_BUILD };
+		memcpy(&ret[5], &build, sizeof(build));
+		send_cmd_complete(e, BR_HCI_OP_VENDOR_BRC6, 0x00u, ret, sizeof(ret));
+		break;
+	}
 	case BR_VS_ABORT_ALL: {
 		teardown_link_to_idle(e, 0x16u, true);
 		send_cmd_complete(e, BR_HCI_OP_VENDOR_BRC6, 0x00u, NULL, 0u);
@@ -2035,6 +2043,11 @@ bool br_engine_hci_from_host(br_engine_t *e, const uint8_t *h4, uint16_t len)
 	default:
 		return false;
 	}
+}
+
+bool br_engine_busy(const br_engine_t *e)
+{
+	return e && (e->state != BR_STATE_IDLE || s_listen || e->pair_in_flight);
 }
 
 br_state_t br_engine_get_state(const br_engine_t *e)

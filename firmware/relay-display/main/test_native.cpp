@@ -69,6 +69,8 @@
 #include "touch_format.h"
 #include "update_format.h"
 #include "wifi_policy.h"
+#include "video_format.h"
+#include "../components/relay_livekit/core/heard.h"
 
 namespace {
 
@@ -417,8 +419,47 @@ void check_settings_text()
     CHECK(none[0] == 'q' && none[1] == 'z');
 }
 
+// The rules for a stalled download, the video's pause and the one track heard.
+void check_small_rules()
+{
+    CHECK(!update_format::download_stalled(100, update_format::kDownloadIdleSeconds - 1));
+    CHECK(update_format::download_stalled(100, update_format::kDownloadIdleSeconds));
+    CHECK(update_format::download_stalled(update_format::kMaxDownloadSeconds + 1, 0));
+
+    // Not paused past the millisecond counter's half way, and a pause over its wrap still ends.
+    video_pause pause;
+    CHECK(!pause.paused(0x80000001u));
+    pause.start(0xFFFFFFF0u, 100);
+    CHECK(pause.paused(0xFFFFFFF0u) && pause.paused(50) && !pause.paused(84) && !pause.paused(0x80000100u));
+
+    heard_t h = {};
+    char drop[HEARD_SID_BYTES];
+    CHECK(!heard_choose(&h, drop));
+    heard_add(&h, "alice", "TR_a");
+    heard_add(&h, "bob", "TR_b");
+    CHECK(heard_choose(&h, drop) && drop[0] == '\0' && strcmp(h.chosen, "TR_a") == 0);
+    CHECK(!heard_choose(&h, drop));
+    // Alice mutes or leaves: Bob, who was already talking, is taken.
+    heard_forget(&h, "alice");
+    CHECK(heard_choose(&h, drop) && strcmp(drop, "TR_a") == 0 && strcmp(h.chosen, "TR_b") == 0);
+    // Bob leaves and nobody is left: nothing is held, so the next talker is heard.
+    heard_forget(&h, "bob");
+    CHECK(heard_choose(&h, drop) && strcmp(drop, "TR_b") == 0 && h.chosen[0] == '\0');
+    heard_add(&h, "carol", "TR_c");
+    CHECK(heard_choose(&h, drop) && strcmp(h.chosen, "TR_c") == 0);
+    for (int i = 0; i < HEARD_MAX + 3; ++i) {
+        heard_add(&h, "crowd", "TR_x");
+    }
+    CHECK(h.count == HEARD_MAX);
+}
+
 void check_wifi_policy()
 {
+    CHECK(wifi_retry_after_drop(true, true, 8, false));   // the access point's own reason 8
+    CHECK(!wifi_retry_after_drop(true, true, 8, true));   // the panel asked to leave
+    CHECK(wifi_retry_after_drop(true, true, 201, true));
+    CHECK(!wifi_retry_after_drop(false, true, 201, false) && !wifi_retry_after_drop(true, false, 201, false));
+
     // No SSID means no radio. Empty and missing both count.
     CHECK(!wifi_should_start(""));
     CHECK(!wifi_should_start(nullptr));
@@ -2036,6 +2077,11 @@ void check_targets_request()
 
 void check_feed_panes()
 {
+    // A failed save stays to be written, after a pause.
+    CHECK(feed_save_due(true, false, 0));
+    CHECK(!feed_save_due(false, false, 0) && !feed_save_due(false, true, kFeedSaveRetryMs));
+    CHECK(!feed_save_due(true, true, kFeedSaveRetryMs - 1) && feed_save_due(true, true, kFeedSaveRetryMs));
+
     // One feed takes the whole width; two split it with a divider, and the halves are equal.
     feed_pane_rect a = feed_pane_rect_for(false, 0, 800, 480);
     CHECK(a.x == 0 && a.w == 800 && a.h == 480);
@@ -2721,7 +2767,10 @@ void check_update()
     // The decisions.
     CHECK(may_restart(true, true, false) && may_restart(true, false, true) && !may_restart(true, false, false) &&
           !may_restart(false, true, true));
-    CHECK(!quiet_moment(kQuietSeconds - 1) && quiet_moment(kQuietSeconds));
+    CHECK(!quiet_moment(kQuietSeconds - 1, kQuietSeconds) && quiet_moment(kQuietSeconds, kQuietSeconds));
+    CHECK(!quiet_moment(kQuietSeconds, kQuietSeconds - 1));  // somebody is at the screen
+    CHECK(panel_parse_reply("{\"ok\":true,\"busy\":true}", 23).busy);
+    CHECK(!panel_parse_reply("{\"ok\":true}", 11).busy && !panel_parse_reply("{\"ok\":true,\"busy\":1}", 20).busy);
     CHECK(attempt_was_taken_back("0.2.0", "0.1.0", false));   // the attempt is on record and the old image runs
     CHECK(!attempt_was_taken_back("0.2.0", "0.2.0", false));  // confirmed: the record was not cleared
     CHECK(!attempt_was_taken_back("0.2.0", "0.2.0", true));   // on approval
@@ -2944,14 +2993,26 @@ void check_service()
         CHECK(service_apply(&fresh, tick, strlen(tick), 0) == service_change::ignored);  // a tick before any state
         CHECK(strcmp(service_footer(fresh, 0).text, "Waiting for Relay") == 0);
 
-        // A long plan keeps the first kServiceItemsMax and says how many there were.
+        // A long plan keeps the first kServiceItemsMax and says how many there were; a current item naming none of
+        // them leaves it so.
         std::string big = "{\"type\":\"service\",\"followed\":true,\"items\":[";
         for (int i = 0; i < kServiceItemsMax + 5; ++i) {
             big += (i ? "," : "") + std::string("{\"id\":\"") + std::to_string(i) + "\",\"title\":\"Item\"}";
         }
         big += "],\"current_item\":\"" + std::to_string(kServiceItemsMax + 2) + "\"}";
         service_apply(&s, big.c_str(), big.size(), 0);
-        CHECK(s.count == kServiceItemsMax && s.total == kServiceItemsMax + 5 && s.current == -1);
+        CHECK(s.count == kServiceItemsMax && s.total == kServiceItemsMax + 5 && s.current >= 0);
+        CHECK(strcmp(s.items[s.current].id, std::to_string(kServiceItemsMax + 2).c_str()) == 0);
+
+        // Item 55 of 60 is live: the list is the last 48, and current and next are both in it.
+        std::string plan = "{\"type\":\"service\",\"followed\":true,\"items\":[";
+        for (int i = 0; i < 60; ++i) {
+            plan += (i ? "," : "") + std::string("{\"id\":\"") + std::to_string(i) + "\",\"title\":\"Item\"}";
+        }
+        plan += "],\"current_item\":\"55\",\"next_item\":\"56\"}";
+        service_apply(&s, plan.c_str(), plan.size(), 0);
+        CHECK(s.count == kServiceItemsMax && s.total == 60 && strcmp(s.items[0].id, "12") == 0);
+        CHECK(s.current >= 0 && s.next == s.current + 1 && strcmp(s.items[s.current].id, "55") == 0);
     }
 
     // Clocks and the ASCII the Montserrat text needs.
@@ -4025,6 +4086,33 @@ void check_headset()
         peak = abs(out[i]) > peak ? abs(out[i]) : peak;
     }
     CHECK(peak < 200);
+    // A search that failed does not ask anyone to check the headset.
+    CHECK(strstr(headset_search_note(-1, 0), "did not work") != nullptr);
+    CHECK(strstr(headset_search_note(0, 0), "pairing mode") != nullptr && headset_search_note(3, 2)[0] == '\0');
+    // A radio from before build numbers, or an older build, is offered the newer image.
+    CHECK(headset_radio_outdated(0, 2) && headset_radio_outdated(1, 2) && !headset_radio_outdated(2, 2) &&
+          !headset_radio_outdated(3, 2));
+    // A headset that will not start its sound is left to the speaker, and asked again only later.
+    headset_stream_gate gate;
+    int asked = 0;
+    const auto refuses = [&asked] { return ++asked, false; };
+    CHECK(!gate.ready(false, 0, refuses) && !gate.ready(false, 5000, refuses) && asked == 1);
+    CHECK(!gate.ready(false, headset_stream_gate::kRetryMs, refuses) && asked == 2);
+    CHECK(gate.ready(true, 0, refuses) && gate.ready(false, 100000, [] { return true; }));
+    // A pairing whose write failed is written again.
+    bool dirty = true;
+    int writes = 0;
+    const auto take = [&dirty] {
+        const bool was = dirty;
+        dirty = false;
+        return was;
+    };
+    const auto write = [&writes] { return ++writes > 1; };
+    const auto mark = [&dirty] { dirty = true; };
+    for (int i = 0; i < 4; ++i) {
+        headset_flush(take, write, mark);
+    }
+    CHECK(writes == 2 && !dirty);
 }
 
 void check_talk()
@@ -4321,6 +4409,7 @@ int main()
     check_settings_decode();
     check_settings_text();
     check_panel_id();
+    check_small_rules();
     check_wifi_policy();
     check_glyphs();
     check_test_screen_bars_and_border();

@@ -206,8 +206,9 @@ the Relay team can make.
 2. In **Panels**, under **Panel firmware**, choose the file and
    click **Upload**.
 3. Each panel with older software shows **Update available** and the version.
-4. Open a panel's settings and click **Update**. It installs at a quiet moment, when no new
-   caption line has come in for two minutes. Or click **Update now** to
+4. Open a panel's settings and click **Update**. It installs at a quiet moment: when captions are
+   not running, no service is live in Planning Center, no new caption line has come in and nobody has touched the
+   panel for two minutes. Or click **Update now** to
    restart it at once. Captions stop for about half a minute. **Update all
    online panels** does every panel that is on.
 5. The panel's settings show each step: **Downloading**, **Downloaded and verified**,
@@ -399,6 +400,11 @@ Use the **BOOT** button on the back of the panel.
 
 After a factory reset, remove the old entry with **Forget** in the panel's
 settings.
+
+On the **10.1 inch** panel the button you can reach is not **BOOT**. When it
+cannot join its Wi-Fi, the screen that says so has a **Wi-Fi setup** button:
+tap it twice. A locked panel shows no button; unlock it from the operator panel,
+or open setup over USB by typing `recover`.
 
 ## Troubleshooting
 

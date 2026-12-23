@@ -312,7 +312,9 @@ impl ServerOutside {
     }
 }
 
-/// The most of each a panel's menu is offered: its `targets` buffer is 4 KB.
+/// The most of each a panel's menu lists; [`relay_captions::engine::fit_targets`] holds the whole set to its buffer.
+const PANEL_DESKS_MAX: usize = 4;
+const PANEL_TALK_MAX: usize = 8;
 const PANEL_PAGES_MAX: usize = 8;
 const PANEL_CAMERAS_MAX: usize = 12;
 const PANEL_SCREENS_MAX: usize = 8;
@@ -338,15 +340,15 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
     }
     if let Some(desks) = host.using::<caps::PanelDesks>(caps::PANEL_DESKS) {
         let listed = (desks.0)()["desks"].clone();
-        if listed.as_array().is_some_and(|d| !d.is_empty()) {
-            out.insert("desks".to_owned(), listed);
+        if let Some(desks) = listed.as_array().filter(|d| !d.is_empty()) {
+            out.insert("desks".to_owned(), desks.iter().take(PANEL_DESKS_MAX).cloned().collect());
         }
     }
     let talkers = host.using::<caps::PanelsCap>(caps::PANELS).is_some_and(|p| p.0.any_talker());
     if let Some(talk) = host.using::<caps::PanelTalk>(caps::PANEL_TALK).filter(|_| talkers) {
         let lanes = (talk.0)();
-        if lanes.as_array().is_some_and(|l| !l.is_empty()) {
-            out.insert("talk".to_owned(), lanes);
+        if let Some(lanes) = lanes.as_array().filter(|l| !l.is_empty()) {
+            out.insert("talk".to_owned(), lanes.iter().take(PANEL_TALK_MAX).cloned().collect());
         }
     }
     let pages: Vec<Value> = host

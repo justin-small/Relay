@@ -424,6 +424,42 @@ inline int index_of(const service_state &s, const char *obj, const char *e, cons
     return -1;
 }
 
+// The first item kept of a plan: 0, unless `current_item` (or else `next_item`) would fall past the end of the list,
+// and then a few before it, so the list is a window round what is live.
+inline int window_start(const char *json, const char *e)
+{
+    char id[kServiceIdBytes + 8] = {};
+    size_t n = 0;
+    const char *v = caption_json::get(json, e, "current_item");
+    if (v == nullptr || !caption_json::read_string(v, e, id, sizeof id, &n) || n == 0) {
+        v = caption_json::get(json, e, "next_item");
+        if (v == nullptr || !caption_json::read_string(v, e, id, sizeof id, &n) || n == 0) {
+            return 0;
+        }
+    }
+    int total = 0;
+    int at = -1;
+    caption_json::array_iter it;
+    const char *items = caption_json::get(json, e, "items");
+    if (items != nullptr && caption_json::array_begin(items, e, &it)) {
+        for (const char *obj = caption_json::array_next(&it); obj != nullptr; obj = caption_json::array_next(&it)) {
+            char item[kServiceIdBytes + 8] = {};
+            const char *iv = caption_json::get(obj, e, "id");
+            if (at < 0 && iv != nullptr && caption_json::read_string(iv, e, item, sizeof item, &n) &&
+                strcmp(item, id) == 0) {
+                at = total;
+            }
+            ++total;
+        }
+    }
+    // Room for the next item, and a couple of headers between the two.
+    if (at < kServiceItemsMax - 4) {
+        return 0;
+    }
+    const int start = at - 8;
+    return start > total - kServiceItemsMax ? total - kServiceItemsMax : start;
+}
+
 }  // namespace service_detail
 
 // Empty `s` as a new one is, without a temporary (see `service_apply`). Every field is plain data.
@@ -494,9 +530,9 @@ inline service_change service_apply(service_state *s, const char *json, size_t l
     caption_json::array_iter it;
     const char *items = caption_json::get(json, e, "items");
     if (items != nullptr && caption_json::array_begin(items, e, &it)) {
+        const int start = d::window_start(json, e);
         for (const char *obj = caption_json::array_next(&it); obj != nullptr; obj = caption_json::array_next(&it)) {
-            ++s->total;
-            if (s->count < kServiceItemsMax) {
+            if (++s->total > start && s->count < kServiceItemsMax) {
                 d::read_item(obj, e, &s->items[s->count++]);
             }
         }

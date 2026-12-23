@@ -62,6 +62,9 @@ constexpr int    kMaxFlightCreds = 8;     /* Leaves 4 credits in C6 Soft-BR (12 
 constexpr uint8_t kReqStart   = 1u << 0; /* BtcRuntime::upper_req */
 constexpr uint8_t kReqSuspend = 1u << 1;
 constexpr uint8_t kReqVolume  = 1u << 2;
+constexpr uint8_t kReqDetach  = 1u << 3;
+/* A connected radio answers the diagnostic question every second: this long without an answer and it is gone. */
+constexpr int64_t kRadioSilentUs = 5000000;
 
 struct BtcRuntime {
     std::mutex           api_mtx;
@@ -98,8 +101,12 @@ struct BtcRuntime {
 
     uint8_t              conn_status      = 0xFFu;
     bool                 acl_up           = false;
-    bool                 setup_ok         = false;
+    /* The setup ended without success: one value, set once setup_err is there to read. */
+    std::atomic<bool>    setup_failed{false};
     uint8_t              setup_err        = 0u;
+    /* What the event task starts on the next link that comes up (btc_lmp_goal_t). */
+    std::atomic<int>     lmp_goal{BTC_LMP_GOAL_CONNECT};
+    std::atomic<int64_t> last_diag_rx_us{0};
     /* Where the traces are copied to before they are printed: here, in PSRAM with the rest, and neither on the
      * caller's stack nor in the internal RAM. */
     btc_lmp_rec_t        lmp_trace_copy[BTC_LMP_TRACE]     = {};
@@ -349,6 +356,7 @@ static void keep_c6_diag(BtcRuntime *rt, const uint8_t *ret, size_t len)
     }
     o.c6_reports++;
     portEXIT_CRITICAL(&rt->diag_spin);
+    rt->last_diag_rx_us.store(esp_timer_get_time(), std::memory_order_release);
 }
 
 /* The gaps in the speaker's answers, as BR_VS_GET_GAPS returns (and forgets) them: summed up. Receive thread. */
@@ -483,8 +491,8 @@ static void cb_on_setup_done(void *ctx, bool ok, uint8_t err_reason)
     BtcRuntime *rt = static_cast<BtcRuntime *>(ctx);
     {
         std::lock_guard<std::mutex> sl(rt->state_mtx);
-        rt->setup_ok  = ok;
         rt->setup_err = err_reason;
+        rt->setup_failed.store(!ok, std::memory_order_release);
         if (ok && rt->lmp.goal == BTC_LMP_GOAL_CONNECT) {
             rt->status.encrypted = rt->lmp.encrypted;
             rt->status.state     = BT_CLASSIC_CONFIGURING;
@@ -495,6 +503,19 @@ static void cb_on_setup_done(void *ctx, bool ok, uint8_t err_reason)
         btc_upper_start_initiator(&rt->upper);
     }
     xSemaphoreGive(rt->setup_sem);
+}
+
+/* The headset sent LMP_detach: the controller is told to drop the link, which ends it as any disconnect does. */
+static void cb_on_detach(void *ctx, uint8_t reason)
+{
+    (void)ctx;
+    ESP_LOGI(kTag, "Classic: the device detached (reason 0x%02X)", reason);
+    const uint8_t disc[3] = {
+        (uint8_t)(BR_ACL_HANDLE_BASE & 0xFFu),
+        (uint8_t)((BR_ACL_HANDLE_BASE >> 8) & 0xFFu),
+        0x13u
+    };
+    send_hci_cmd_fire_and_forget(BR_HCI_OP_DISCONNECT, disc, sizeof(disc));
 }
 
 static bool cb_send_l2cap_pdu(void *ctx, const uint8_t *l2cap_sdu, uint16_t sdu_len)
@@ -746,6 +767,9 @@ static void evt_worker_task(void *arg)
             if (req & kReqStart) {
                 btc_upper_request_start(&rt->upper);
             }
+            if (req & kReqDetach) {
+                btc_lmp_detach(&rt->lmp, 0x13u /* Remote User Terminated Connection */);
+            }
         }
         if (rt->acl_up && esp_timer_get_time() - last_lmp_tick_us >= 500000) {
             last_lmp_tick_us = esp_timer_get_time();
@@ -833,6 +857,21 @@ static void evt_worker_task(void *arg)
                     rt->acl_up      = (st == 0x00u);
                     rt->acl_credits.store(kMaxFlightCreds, std::memory_order_release);
                     rt->last_credit_us.store(esp_timer_get_time(), std::memory_order_release);
+                    rt->last_diag_rx_us.store(esp_timer_get_time(), std::memory_order_release);
+                }
+                /* The setup starts here, in the task that handles the headset's messages: nothing it says first can
+                 * be cleared by another task starting over. */
+                if (st == 0x00u) {
+                    const auto goal = static_cast<btc_lmp_goal_t>(rt->lmp_goal.load(std::memory_order_acquire));
+                    btc_upper_reset(&rt->upper);
+                    btc_upper_trace_clear(&rt->upper);
+                    rt->setup_failed.store(false, std::memory_order_release);
+                    if (goal == BTC_LMP_GOAL_CONNECT) {
+                        std::lock_guard<std::mutex> sl(rt->state_mtx);
+                        rt->status.state = rt->lmp.has_link_key ? BT_CLASSIC_CONNECTING : BT_CLASSIC_PAIRING;
+                        rt->status.phase = BTC_PHASE_LMP_SETUP;
+                    }
+                    btc_lmp_start(&rt->lmp, &p[3], goal);
                 }
                 xSemaphoreGive(rt->conn_sem);
             } else if (evt == BR_HCI_EVT_DISCONN_COMPLETE && plen >= 4u) {
@@ -903,6 +942,27 @@ static uint32_t take_link_busy_pct(int64_t window_start_us, int64_t now_us)
     return pct > 100u ? 100u : (uint32_t)pct;
 }
 
+/* The radio stopped answering while connected (it restarted, or the event that ends the link was lost): the link
+ * counts as gone, and the controller is started again before it is next used. */
+static void radio_lost(BtcRuntime *rt)
+{
+    ESP_LOGW(kTag, "Classic: the radio stopped answering; the link is given up");
+    {
+        std::lock_guard<std::mutex> sl(rt->state_mtx);
+        rt->acl_up                  = false;
+        rt->avdtp_ready_flag        = false;
+        rt->c6_ready                = false;
+        rt->status.c6_soft_br_ready = false;
+        rt->status.encrypted        = false;
+        rt->status.avrcp_connected  = false;
+        rt->status.state            = BT_CLASSIC_IDLE;
+        rt->status.phase            = BTC_PHASE_NONE;
+    }
+    esp_hosted_cyberdeck_reset();
+    xSemaphoreGive(rt->conn_sem);
+    xSemaphoreGive(rt->setup_sem);
+}
+
 /* ---- Real-Time A2DP RTP+SBC Streamer Task (12 KB PSRAM stack) ---- */
 static void stream_worker_task(void *arg)
 {
@@ -922,6 +982,9 @@ static void stream_worker_task(void *arg)
     int64_t last_chan_us = 0;
     bool    was_streaming = false;
     for (;;) {
+        if (rt->acl_up && esp_timer_get_time() - rt->last_diag_rx_us.load(std::memory_order_acquire) >= kRadioSilentUs) {
+            radio_lost(rt);
+        }
         if (rt->acl_up && esp_timer_get_time() - last_diag_us >= 1000000) {
             last_diag_us = esp_timer_get_time();
             const uint8_t ask[5] = { BR_VENDOR_MAGIC_0, BR_VENDOR_MAGIC_1, BR_VENDOR_MAGIC_2, BR_VENDOR_MAGIC_3,
@@ -1113,13 +1176,6 @@ static void stream_worker_task(void *arg)
 
 static bool probe_c6_soft_br(BtcRuntime *rt)
 {
-    if (!esp_hosted_cyberdeck_transport_up()) {
-        if (esp_hosted_cyberdeck_connect(12000) != ESP_OK) {
-            ESP_LOGW(kTag, "ESP-Hosted SDIO transport not up yet");
-            return false;
-        }
-    }
-
     uint8_t ping[5] = {
         BR_VENDOR_MAGIC_0, BR_VENDOR_MAGIC_1, BR_VENDOR_MAGIC_2, BR_VENDOR_MAGIC_3, BR_VS_PING
     };
@@ -1127,15 +1183,27 @@ static bool probe_c6_soft_br(BtcRuntime *rt)
     uint8_t ret[32] = {};
     uint8_t rlen = 0u;
 
-    if (send_hci_cmd_sync(rt, BR_HCI_OP_VENDOR_BRC6, ping, sizeof(ping), 800u, &st, ret, &rlen) &&
-        rlen >= 12u && ret[0] == 'B' && ret[1] == 'R' && ret[2] == 'C' && ret[3] == '6') {
-        std::lock_guard<std::mutex> sl(rt->state_mtx);
-        memcpy(rt->local_bdaddr, &ret[6], 6u);
-        memcpy(rt->lmp.local_bdaddr, &ret[6], 6u);
-        rt->c6_ready = true;
-        rt->status.c6_soft_br_ready = true;
-        ESP_LOGI(kTag, "Classic: the C6 coprocessor has Soft-BR");
-        return true;
+    /* A second try after no answer at all: a radio that restarted needs its controller started again. */
+    for (int attempt = 0; attempt < 2 && st == 0xFFu; attempt++) {
+        if (!esp_hosted_cyberdeck_transport_up()) {
+            if (esp_hosted_cyberdeck_connect(12000) != ESP_OK) {
+                ESP_LOGW(kTag, "ESP-Hosted SDIO transport not up yet");
+                return false;
+            }
+        }
+        if (send_hci_cmd_sync(rt, BR_HCI_OP_VENDOR_BRC6, ping, sizeof(ping), 800u, &st, ret, &rlen) &&
+            rlen >= 12u && ret[0] == 'B' && ret[1] == 'R' && ret[2] == 'C' && ret[3] == '6') {
+            std::lock_guard<std::mutex> sl(rt->state_mtx);
+            memcpy(rt->local_bdaddr, &ret[6], 6u);
+            memcpy(rt->lmp.local_bdaddr, &ret[6], 6u);
+            rt->c6_ready = true;
+            rt->status.c6_soft_br_ready = true;
+            ESP_LOGI(kTag, "Classic: the C6 coprocessor has Soft-BR");
+            return true;
+        }
+        if (st == 0xFFu) {
+            esp_hosted_cyberdeck_reset();
+        }
     }
 
     std::lock_guard<std::mutex> sl(rt->state_mtx);
@@ -1148,6 +1216,10 @@ static bool probe_c6_soft_br(BtcRuntime *rt)
 static void abort_and_disconnect_sync(BtcRuntime *rt)
 {
     if (rt->acl_up) {
+        /* The headset is told first, and given time to hear it, so that it does not hold on to a dead link. */
+        rt->upper_req.fetch_or(kReqDetach, std::memory_order_acq_rel);
+        xSemaphoreGive(rt->rx_sem);
+        vTaskDelay(pdMS_TO_TICKS(150));
         uint8_t disc[3] = {
             (uint8_t)(BR_ACL_HANDLE_BASE & 0xFFu),
             (uint8_t)((BR_ACL_HANDLE_BASE >> 8) & 0xFFu),
@@ -1171,10 +1243,10 @@ static void abort_and_disconnect_sync(BtcRuntime *rt)
 }
 
 static esp_err_t connect_internal(BtcRuntime *rt, const uint8_t addr[6], uint16_t clk_off,
-                                  uint8_t sr, const char *known_name)
+                                  uint8_t sr, const char *known_name, bool may_pair)
 {
     std::lock_guard<std::mutex> al(rt->api_mtx);
-    if (!rt->c6_ready && !probe_c6_soft_br(rt)) {
+    if (!probe_c6_soft_br(rt)) {
         return ESP_ERR_NOT_SUPPORTED;
     }
 
@@ -1207,7 +1279,24 @@ static esp_err_t connect_internal(BtcRuntime *rt, const uint8_t addr[6], uint16_
         } else {
             btc_lmp_clear_link_key(&rt->lmp);
         }
+        btc_lmp_allow_pairing(&rt->lmp, may_pair);
+        rt->status.tx_frames = 0u;
+        rt->status.tx_drops  = 0u;
+        rt->avdtp_ready_flag = false;
     }
+    rt->setup_failed.store(false, std::memory_order_release);
+    rt->lmp_goal.store(BTC_LMP_GOAL_CONNECT, std::memory_order_release);
+    portENTER_CRITICAL(&rt->diag_spin);
+    rt->c6 = {};
+    portEXIT_CRITICAL(&rt->diag_spin);
+    s_media_lost.store(0u, std::memory_order_relaxed);
+    s_media_most.store(0u, std::memory_order_relaxed);
+    s_rate_windows.store(0u, std::memory_order_relaxed);
+    s_bitpool_up.store(0u, std::memory_order_relaxed);
+    s_bitpool_down.store(0u, std::memory_order_relaxed);
+    s_l2cap_rx.store(0u, std::memory_order_relaxed);
+    s_pcm_underruns.store(0u, std::memory_order_relaxed);
+    s_pcm_dropped.store(0u, std::memory_order_relaxed);
 
     /* 1. Baseband Page (HCI_Create_Connection) */
     uint8_t cc[13];
@@ -1246,35 +1335,18 @@ static esp_err_t connect_internal(BtcRuntime *rt, const uint8_t addr[6], uint16_
         rt->status.phase = BTC_PHASE_PAGING;
     }
 
-    portENTER_CRITICAL(&rt->diag_spin);
-    rt->c6 = {};
-    portEXIT_CRITICAL(&rt->diag_spin);
-    s_media_lost.store(0u, std::memory_order_relaxed);
-    s_media_most.store(0u, std::memory_order_relaxed);
-    s_rate_windows.store(0u, std::memory_order_relaxed);
-    s_bitpool_up.store(0u, std::memory_order_relaxed);
-    s_bitpool_down.store(0u, std::memory_order_relaxed);
-    s_l2cap_rx.store(0u, std::memory_order_relaxed);
-    s_pcm_underruns.store(0u, std::memory_order_relaxed);
-    s_pcm_dropped.store(0u, std::memory_order_relaxed);
-
-    /* 2. LMP Setup + Authentication/Pairing + E0 Encryption + SDP + AVDTP OPEN */
-    {
-        std::lock_guard<std::mutex> sl(rt->state_mtx);
-        rt->status.tx_frames = 0u;
-        rt->status.tx_drops  = 0u;
-        rt->setup_ok = false;
-        rt->avdtp_ready_flag = false;
-        rt->status.state = rt->lmp.has_link_key ? BT_CLASSIC_CONNECTING : BT_CLASSIC_PAIRING;
-        rt->status.phase = BTC_PHASE_LMP_SETUP;
-    }
-    btc_upper_reset(&rt->upper);
-    btc_upper_trace_clear(&rt->upper);
-    btc_lmp_start(&rt->lmp, addr, BTC_LMP_GOAL_CONNECT);
-
-    /* Wait up to 12 seconds for LMP + SSP/PIN + E0 + SDP + AVDTP OPEN */
+    /* 2. LMP Setup + Authentication/Pairing + E0 Encryption + SDP + AVDTP OPEN: the event task started it when the
+     * link came up.
+     * Wait up to 12 seconds for LMP + SSP/PIN + E0 + SDP + AVDTP OPEN */
     int64_t deadline = esp_timer_get_time() + 30000000LL;
     while (esp_timer_get_time() < deadline) {
+        /* Before the link is looked at: a headset that refuses often detaches at once. */
+        if (rt->setup_failed.load(std::memory_order_acquire)) {
+            const uint8_t why = rt->setup_err;
+            ESP_LOGW(kTag, "Classic: pairing or authentication failed (code 0x%02X)", why);
+            abort_and_disconnect_sync(rt);
+            return !may_pair && (why == 0x06u || why == 0x18u) ? ESP_ERR_INVALID_RESPONSE : ESP_FAIL;
+        }
         if (!rt->acl_up) {
             return ESP_FAIL;
         }
@@ -1300,11 +1372,6 @@ static esp_err_t connect_internal(BtcRuntime *rt, const uint8_t addr[6], uint16_
                 }
             }
             return ESP_OK;
-        }
-        if (rt->lmp.setup_finished && !rt->setup_ok) {
-            ESP_LOGW(kTag, "Classic: pairing or authentication failed (code 0x%02X)", rt->setup_err);
-            abort_and_disconnect_sync(rt);
-            return ESP_FAIL;
         }
         xSemaphoreTake(rt->setup_sem, pdMS_TO_TICKS(250));
     }
@@ -1379,6 +1446,7 @@ extern "C" esp_err_t bt_classic_init(const bt_classic_config_t *cfg)
         .on_link_key      = cb_on_link_key,
         .on_setup_done    = cb_on_setup_done,
         .on_peer_max_slots = cb_on_peer_max_slots,
+        .on_detach        = cb_on_detach,
     };
     btc_lmp_init(&rt->lmp, &lmp_ops, rt->local_bdaddr, rt->dev_name, rt->pin_str);
 
@@ -1432,7 +1500,7 @@ extern "C" int bt_classic_scan(bt_classic_device_t *out, int max_out, uint32_t d
         return -1;
     }
     std::lock_guard<std::mutex> al(rt->api_mtx);
-    if (!rt->c6_ready && !probe_c6_soft_br(rt)) {
+    if (!probe_c6_soft_br(rt)) {
         return -1;
     }
 
@@ -1506,9 +1574,9 @@ extern "C" int bt_classic_scan(bt_classic_device_t *out, int max_out, uint32_t d
 
             xSemaphoreTake(rt->conn_sem, 0);
             xSemaphoreTake(rt->setup_sem, 0);
+            rt->lmp_goal.store(BTC_LMP_GOAL_NAME_ONLY, std::memory_order_release);
             if (send_hci_cmd_sync(rt, BR_HCI_OP_CREATE_CONN, cc, sizeof(cc), 600u) &&
                 xSemaphoreTake(rt->conn_sem, pdMS_TO_TICKS(1800)) == pdTRUE && rt->acl_up) {
-                btc_lmp_start(&rt->lmp, dev.addr, BTC_LMP_GOAL_NAME_ONLY);
                 xSemaphoreTake(rt->setup_sem, pdMS_TO_TICKS(900));
                 if (rt->lmp.remote_name[0] != '\0') {
                     std::lock_guard<std::mutex> sl(rt->state_mtx);
@@ -1537,7 +1605,7 @@ extern "C" esp_err_t bt_classic_connect_device(const bt_classic_device_t *dev)
     if (!g_rt || !g_rt->initialized || !dev) {
         return ESP_ERR_INVALID_ARG;
     }
-    return connect_internal(g_rt, dev->addr, dev->clock_offset, dev->page_scan_rep, dev->name);
+    return connect_internal(g_rt, dev->addr, dev->clock_offset, dev->page_scan_rep, dev->name, true);
 }
 
 extern "C" esp_err_t bt_classic_connect_addr(const uint8_t addr[6], uint16_t clock_offset, uint8_t page_scan_rep)
@@ -1545,7 +1613,7 @@ extern "C" esp_err_t bt_classic_connect_addr(const uint8_t addr[6], uint16_t clo
     if (!g_rt || !g_rt->initialized || !addr) {
         return ESP_ERR_INVALID_ARG;
     }
-    return connect_internal(g_rt, addr, clock_offset, page_scan_rep, nullptr);
+    return connect_internal(g_rt, addr, clock_offset, page_scan_rep, nullptr, true);
 }
 
 extern "C" esp_err_t bt_classic_connect_bonded(void)
@@ -1562,7 +1630,38 @@ extern "C" esp_err_t bt_classic_connect_bonded(void)
         }
         rec = rt->bonds.items[0];
     }
-    return connect_internal(rt, rec.addr, rec.clock_offset, rec.page_scan_rep, rec.name);
+    /* A saved headset is connected to by itself, when it calls: never a new pairing on that. */
+    return connect_internal(rt, rec.addr, rec.clock_offset, rec.page_scan_rep, rec.name, false);
+}
+
+extern "C" void bt_classic_check_radio(void)
+{
+    BtcRuntime *rt = g_rt;
+    if (!rt || !rt->initialized) {
+        return;
+    }
+    std::lock_guard<std::mutex> al(rt->api_mtx);
+    if (!rt->acl_up) {
+        (void)probe_c6_soft_br(rt);
+    }
+}
+
+extern "C" uint32_t bt_classic_radio_build(void)
+{
+    BtcRuntime *rt = g_rt;
+    if (!rt || !rt->initialized) {
+        return 0u;
+    }
+    std::lock_guard<std::mutex> al(rt->api_mtx);
+    const uint8_t ask[5] = {
+        BR_VENDOR_MAGIC_0, BR_VENDOR_MAGIC_1, BR_VENDOR_MAGIC_2, BR_VENDOR_MAGIC_3, BR_VS_GET_BUILD
+    };
+    uint8_t ret[32] = {};
+    uint8_t rlen = 0u;
+    if (!send_hci_cmd_sync(rt, BR_HCI_OP_VENDOR_BRC6, ask, sizeof(ask), 800u, nullptr, ret, &rlen) || rlen < 9u) {
+        return 0u; /* radio firmware from before it had a build number */
+    }
+    return (uint32_t)ret[5] | ((uint32_t)ret[6] << 8) | ((uint32_t)ret[7] << 16) | ((uint32_t)ret[8] << 24);
 }
 
 extern "C" esp_err_t bt_classic_start(void)

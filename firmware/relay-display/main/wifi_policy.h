@@ -17,3 +17,10 @@ inline bool wifi_is_open(const char *password)
 {
     return password == nullptr || password[0] == '\0';
 }
+
+// Whether a dropped station is retried. Reason 8 (`ASSOC_LEAVE`) is the reason this panel's own disconnect reports,
+// but an access point sends it too, so it is only ignored when the panel did ask to leave.
+inline bool wifi_retry_after_drop(bool reconnect, bool station_wanted, int reason, bool asked_to_leave)
+{
+    return reconnect && station_wanted && !(reason == 8 && asked_to_leave);
+}

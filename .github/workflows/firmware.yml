@@ -17,10 +17,12 @@ on:
     branches: [main]
     paths:
       - firmware/relay-display/**
+      - firmware/relay-radio/**
       - .github/workflows/firmware.yml
   pull_request:
     paths:
       - firmware/relay-display/**
+      - firmware/relay-radio/**
       - .github/workflows/firmware.yml
 
 permissions:
@@ -59,9 +61,27 @@ jobs:
           . "$IDF_PATH/export.sh"
           firmware/relay-display/build.sh --qemu
 
+  # The 10.1" panel's radio (ESP32-C6), which its Settings page sends for Bluetooth headsets. `build.sh` runs its own
+  # pinned ESP-IDF container and the radio's host checks.
+  radio:
+    name: Radio firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: firmware/relay-radio/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: radio-firmware
+          path: firmware/relay-display/components/relay_headset/radio/network_adapter.bin
+          if-no-files-found: error
+
   # The 10.1" panel (ESP32-P4), where new panel work goes. It needs ESP-IDF 6.1: its touch component asks for it.
   build-p4:
     name: Build (JC8012P4A1C)
+    needs: radio
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
@@ -72,8 +92,21 @@ jobs:
 
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: radio-firmware
+          path: firmware/relay-display/components/relay_headset/radio
+
       - name: Release build, with the native checks and the image check
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
           firmware/relay-display/build.sh --board guition-jc8012p4a1c
+
+      - name: The panel image carries the radio firmware
+        run: |
+          python3 - <<'CHECK'
+          radio = open('firmware/relay-display/components/relay_headset/radio/network_adapter.bin', 'rb').read()
+          panel = open('firmware/relay-display/build-guition-jc8012p4a1c/relay-display-app.bin', 'rb').read()
+          assert radio and radio in panel, 'the radio firmware is not in the panel image'
+          CHECK

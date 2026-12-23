@@ -35,6 +35,7 @@ const BAD_JSON: &str = "body must be JSON";
 const NOT_OBJECT: &str = "body must be a JSON object";
 const TOO_LARGE: &str = "request too large";
 const UNKNOWN_PANEL: &str = "unknown panel";
+const NOT_SAVED: &str = "That could not be saved, so nothing was changed.";
 const BAD_REQUEST: &str = "That request is not valid.";
 const SIGN_IN: &str = "Sign in required";
 const KEEP_DAYS: i64 = 30;
@@ -57,10 +58,8 @@ impl Cfg for ConfigStore {
     fn panels(&self) -> Value {
         self.0.get().ok().and_then(|c| c.get("panels").cloned()).unwrap_or(Value::Null)
     }
-    fn save_panels(&self, stored: &Value) {
-        if let Err(e) = self.0.save(&json!({"panels": stored}), &["panels"]) {
-            tracing::error!("the panel list was not saved: {e:?}");
-        }
+    fn save_panels(&self, stored: &Value) -> bool {
+        self.0.save(&json!({"panels": stored}), &["panels"]).inspect_err(|e| tracing::error!("the panel list was not saved: {e:?}")).is_ok()
     }
     fn config(&self) -> Value {
         self.0.get().map_or(Value::Null, |c| Value::clone(&c))
@@ -130,13 +129,21 @@ pub struct ShowApi {
     pool: SqlitePool,
     clock: Arc<dyn relay_show::Clock>,
     followed: std::sync::OnceLock<Followed>,
+    /// What says a service is on: an update waiting for a quiet moment does not restart a panel then.
+    busy: std::sync::RwLock<Vec<Busy>>,
     /// Ends the event streams, which would otherwise hold the server open.
     shutdown: relay_core::Shutdown,
 }
 
 type Followed = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+type Busy = Box<dyn Fn() -> bool + Send + Sync>;
 
 impl ShowApi {
+    /// Add a sign that a service is on; a check-in's reply says `busy` while any of them does.
+    pub fn add_busy(&self, on: Busy) {
+        lock(&self.busy).push(on);
+    }
+
     /// Where the Planning Center service types Relay follows are read: a panel may be set to those only.
     pub fn set_followed_service_types(&self, followed: Followed) {
         let _ = self.followed.set(followed);
@@ -194,7 +201,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Se
     }
     prune(&pool).await;
     let org = Arc::new(relay_show::org::Org::new(pool.clone()));
-    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, org, fw, pool, clock, followed: std::sync::OnceLock::default(), shutdown }))
+    Some(Arc::new(ShowApi { acc, alerts, panels: registry, screens, org, fw, pool, clock, followed: std::sync::OnceLock::default(), busy: std::sync::RwLock::default(), shutdown }))
 }
 
 async fn refresh_places(screens: &Screens, link: &Link) {
@@ -257,7 +264,11 @@ async fn panel_checkin(State(api): State<Api>, conn: Ext, req: Request) -> Respo
         Err(_) => return detail(400, BAD_JSON),
     };
     match api.panels.checkin(&body, &peer) {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            if let Some(fields) = reply.as_object_mut() {
+                let busy = api.busy.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|on| on());
+                fields.insert("busy".to_owned(), Value::Bool(busy));
+            }
             // A panel that checks in is a screen of type panel, named as the Panels page names it. The check-in itself succeeds either way.
             let (screens, pid, panel) = (std::sync::Arc::clone(&api.screens), body["id"].as_str().unwrap_or("").to_owned(), api.panels.panel(body["id"].as_str().unwrap_or("")));
             if let Some(p) = panel {
@@ -746,6 +757,7 @@ fn panel_error(e: PanelError) -> Response {
         PanelError::Invalid(s) => detail(400, &s),
         PanelError::Conflict(s) => detail(409, &s),
         PanelError::Full => detail(429, "too many panels"),
+        PanelError::NotSaved => detail(500, NOT_SAVED),
     }
 }
 
@@ -872,7 +884,10 @@ async fn admin_panel_update(State(api): State<Api>, Path(pid): Path<String>, con
         }
         up.timers = Some(t.clone());
     }
-    match api.panels.update(&pid, &up) {
+    // Off the async threads: the change is written to config.json.
+    let (panels, id) = (std::sync::Arc::clone(&api.panels), pid.clone());
+    let done = tokio::task::spawn_blocking(move || panels.update(&id, &up)).await;
+    match done.unwrap_or(Err(PanelError::NotSaved)) {
         Ok(row) => {
             api.panels.timers_changed(); // a panel reading the timers is told its new thresholds at once
             api.acc.record(&who, "panels.change", "Changed a panel", &pid, None).await;
@@ -902,8 +917,10 @@ async fn admin_panel_forget(State(api): State<Api>, Path(pid): Path<String>, con
         Ok(w) => w,
         Err(r) => return r,
     };
-    if !api.panels.forget(&pid) {
-        return detail(404, UNKNOWN_PANEL);
+    let (panels, id) = (std::sync::Arc::clone(&api.panels), pid.clone());
+    let done = tokio::task::spawn_blocking(move || panels.forget(&id)).await;
+    if let Err(e) = done.unwrap_or(Err(PanelError::NotSaved)) {
+        return panel_error(e);
     }
     api.acc.record(&who, "panels.forget", "Forgot a panel", &pid, None).await;
     Json(json!({"ok": true})).into_response()

@@ -213,6 +213,28 @@ pub struct Captions {
     op: tokio::sync::Mutex<()>,
     /// Start and Stop of the stream.
     stream_op: tokio::sync::Mutex<()>,
+    /// How many entries the last target set had to leave out to fit a panel.
+    targets_left_out: std::sync::atomic::AtomicUsize,
+}
+
+/// The most bytes of the target set a panel holds: its buffer is 8 KB, with a little to spare.
+pub const TARGETS_BYTES_MAX: usize = 8000;
+
+/// The lists a panel's menu reads, then the viewers' own pills: what gives way when the set is too large.
+const TRIMMED: [&str; 7] = ["button_pages", "tally", "signage", "video", "talk", "service", "pills"];
+
+/// Leave entries out of the longest of those lists until the set fits [`TARGETS_BYTES_MAX`]: a panel drops a longer
+/// one whole. Returns how many were left out.
+pub fn fit_targets(out: &mut Value) -> usize {
+    let size = |v: &Value| serde_json::to_string(v).map_or(0, |s| s.len());
+    let mut left_out = 0;
+    while size(out) > TARGETS_BYTES_MAX {
+        let longest = TRIMMED.iter().filter(|k| out.get(**k).and_then(Value::as_array).is_some_and(|a| !a.is_empty())).max_by_key(|k| out.get(**k).map_or(0, size));
+        let Some(list) = longest.and_then(|k| out.get_mut(*k)).and_then(Value::as_array_mut) else { break };
+        list.pop();
+        left_out += 1;
+    }
+    left_out
 }
 
 impl Captions {
@@ -231,6 +253,7 @@ impl Captions {
             view: Mutex::new(View::default()),
             op: tokio::sync::Mutex::new(()),
             stream_op: tokio::sync::Mutex::new(()),
+            targets_left_out: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -475,6 +498,10 @@ impl Captions {
         if let Some(map) = out.as_object_mut() {
             // Whatever the modules that are on add: they override the empty defaults above.
             map.extend(self.outside.module_status());
+        }
+        let left_out = fit_targets(&mut out);
+        if left_out != self.targets_left_out.swap(left_out, std::sync::atomic::Ordering::Relaxed) && left_out > 0 {
+            tracing::warn!("The list of feeds is too large for a panel: {left_out} entries were left out of its menu. Shorter names make room.");
         }
         out
     }

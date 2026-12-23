@@ -62,7 +62,7 @@ def test_checks_in_with_what_relay_lists(panel: Board, relay: FakeRelay) -> None
     first = relay.wait_checkins(1)[0]
     assert first["id"] == PANEL_ID
     assert first["name"] == f"Panel {PANEL_ID[:4]}"
-    assert first["version"] == "0.1.0"
+    assert first["version"] == "0.2.0"
     assert first["scripts"] == ["latin"]
     assert first["feeds"] == [{"stream": "translation", "lang": "SPANISH"}]
     assert isinstance(first["uptime_s"], int) and first["uptime_s"] >= 0
@@ -152,7 +152,7 @@ def test_an_update_notice_without_what_to_fetch_is_not_acted_on(panel: Board, re
     """A notice with no size, checksum or path is not an offer: it is logged and nothing is fetched. The update
     itself is `test_update.py`."""
     relay.wait_panel_streams(1)
-    relay.push({"type": "update_available", "version": "0.2.0"})
+    relay.push({"type": "update_available", "version": "0.3.0"})
     wait_log(panel, r"panel_link: update available \(not one this panel reads\)")
     assert relay.image_requests == 0
 

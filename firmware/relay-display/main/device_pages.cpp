@@ -187,6 +187,11 @@ void bluetooth_page()
             act(2 * (bw + gap), y, bw, s_armed == 1 ? "Tap again" : "Forget", kForget);
         }
         y += ui_px(72) + gap;
+        if (st.update_offered) {
+            act(0, y, ui_px(420), s_armed == 2 ? "Tap again to update" : "Update radio firmware", kUpdate,
+                s_armed == 2);
+            y += ui_px(72) + gap;
+        }
         for (int i = 0; i < st.found_count; ++i) {
             lv_obj_t *b = s_page.button(s_page.card, st.found[i].name, w, ui_px(60), false, on_found,
                                         reinterpret_cast<void *>(static_cast<intptr_t>(i)));
@@ -297,6 +302,7 @@ uint32_t device_page_revision(settings_section which)
     mix(&st.mic, sizeof st.mic);
     mix(&st.update_percent, sizeof st.update_percent);
     mix(&st.found_count, sizeof st.found_count);
+    mix(&st.update_offered, sizeof st.update_offered);
     mix(st.name, strlen(st.name));
     mix(st.note, strlen(st.note));
     return h;

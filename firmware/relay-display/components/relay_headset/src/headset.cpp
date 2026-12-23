@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "aacdecoder_lib.h"
+#include "br_proto.h"
 #include "bt_classic.h"
 #include "esp_hosted.h"
 #include "esp_hosted_cyberdeck.h"
@@ -12,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -51,16 +53,20 @@ volatile int s_volume = 70;
 // Remembered pairings: a RAM copy the Bluetooth threads use, written to flash by `flush_bonds`.
 uint8_t s_bonds[768];
 size_t s_bonds_len;
-volatile bool s_bonds_dirty;
+bool s_bonds_dirty;
+portMUX_TYPE s_bonds_mux = portMUX_INITIALIZER_UNLOCKED;   // for the three above
 
 int bonds_get(void *, const char *, uint8_t *buf, size_t cap, size_t *len)
 {
-    if (s_bonds_len == 0 || s_bonds_len > cap) {
-        return -1;
+    int result = -1;
+    portENTER_CRITICAL(&s_bonds_mux);
+    if (s_bonds_len != 0 && s_bonds_len <= cap) {
+        memcpy(buf, s_bonds, s_bonds_len);
+        *len = s_bonds_len;
+        result = 0;
     }
-    memcpy(buf, s_bonds, s_bonds_len);
-    *len = s_bonds_len;
-    return 0;
+    portEXIT_CRITICAL(&s_bonds_mux);
+    return result;
 }
 
 int bonds_set(void *, const char *, const uint8_t *val, size_t len)
@@ -68,16 +74,20 @@ int bonds_set(void *, const char *, const uint8_t *val, size_t len)
     if (len > sizeof s_bonds) {
         return -1;
     }
+    portENTER_CRITICAL(&s_bonds_mux);
     memcpy(s_bonds, val, len);
     s_bonds_len = len;
     s_bonds_dirty = true;
+    portEXIT_CRITICAL(&s_bonds_mux);
     return 0;
 }
 
 int bonds_erase(void *, const char *)
 {
+    portENTER_CRITICAL(&s_bonds_mux);
     s_bonds_len = 0;
     s_bonds_dirty = true;
+    portEXIT_CRITICAL(&s_bonds_mux);
     return 0;
 }
 
@@ -92,20 +102,44 @@ void load_bonds()
     nvs_close(h);
 }
 
+// The headset task's alone. A write that fails is tried again the next time round.
 void flush_bonds()
 {
-    nvs_handle_t h;
-    if (!s_bonds_dirty || nvs_open("headset", NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    s_bonds_dirty = false;
-    if (s_bonds_len != 0) {
-        nvs_set_blob(h, "bonds", s_bonds, s_bonds_len);
-    } else {
-        nvs_erase_key(h, "bonds");
-    }
-    nvs_commit(h);
-    nvs_close(h);
+    static uint8_t copy[sizeof s_bonds];
+    static size_t len;
+    headset_flush(
+        [] {
+            portENTER_CRITICAL(&s_bonds_mux);
+            const bool dirty = s_bonds_dirty;
+            s_bonds_dirty = false;
+            len = s_bonds_len;
+            memcpy(copy, s_bonds, len);
+            portEXIT_CRITICAL(&s_bonds_mux);
+            return dirty;
+        },
+        [] {
+            nvs_handle_t h;
+            if (nvs_open("headset", NVS_READWRITE, &h) != ESP_OK) {
+                return false;
+            }
+            esp_err_t e = len != 0 ? nvs_set_blob(h, "bonds", copy, len) : nvs_erase_key(h, "bonds");
+            if (e == ESP_ERR_NVS_NOT_FOUND) {
+                e = ESP_OK;   // nothing to erase
+            }
+            if (e == ESP_OK) {
+                e = nvs_commit(h);
+            }
+            nvs_close(h);
+            if (e != ESP_OK) {
+                ESP_LOGW(TAG, "the pairings were not saved: %s", esp_err_to_name(e));
+            }
+            return e == ESP_OK;
+        },
+        [] {
+            portENTER_CRITICAL(&s_bonds_mux);
+            s_bonds_dirty = true;
+            portEXIT_CRITICAL(&s_bonds_mux);
+        });
 }
 
 struct held {
@@ -113,11 +147,17 @@ struct held {
     ~held() { xSemaphoreGive(s_lock); }
 };
 
-void set_state(headset_state state, const char *note = "")
+// Without a note, the one there stays while the state does.
+void set_state(headset_state state, const char *note = nullptr)
 {
     held h;
+    if (note == nullptr && s_status.state != state) {
+        note = "";
+    }
     s_status.state = state;
-    snprintf(s_status.note, sizeof s_status.note, "%s", note);
+    if (note != nullptr) {
+        snprintf(s_status.note, sizeof s_status.note, "%s", note);
+    }
 }
 
 // --- microphone ------------------------------------------------------------------------------------------
@@ -203,6 +243,11 @@ void update_radio()
 #if RELAY_HAS_RADIO_IMAGE
     static uint8_t chunk[1400];
     const size_t total = radio_end - radio_start;
+    headset_state before;
+    {
+        held h;
+        before = s_status.state;
+    }
     set_state(headset_state::updating_radio);
     esp_err_t e = esp_hosted_slave_ota_begin();
     for (size_t at = 0; e == ESP_OK && at < total; at += sizeof chunk) {
@@ -217,7 +262,7 @@ void update_radio()
     }
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "radio update: %s", esp_err_to_name(e));
-        set_state(headset_state::needs_radio, "The update did not finish. Try again.");
+        set_state(before, "The update did not finish. Try again.");
         return;
     }
     // Reports a timeout although the new image starts; the radio's own guard goes back if it does not.
@@ -286,8 +331,7 @@ void search()
         snprintf(d.name, sizeof d.name, "%s", devices[i].name);
     }
     s_status.state = headset_state::ready;
-    snprintf(s_status.note, sizeof s_status.note, "%s",
-             s_status.found_count ? "" : "Nothing found. Put the headset in pairing mode.");
+    snprintf(s_status.note, sizeof s_status.note, "%s", headset_search_note(n, s_status.found_count));
 }
 
 void connect_to(const uint8_t *addr)
@@ -301,7 +345,8 @@ void connect_to(const uint8_t *addr)
         connected();
     } else {
         ESP_LOGW(TAG, "connect: %s", esp_err_to_name(e));
-        set_state(headset_state::ready, "Could not connect.");
+        set_state(headset_state::ready,
+                  e == ESP_ERR_INVALID_RESPONSE ? "Pair this headset again: search for it." : "Could not connect.");
     }
     note_saved();
 }
@@ -330,20 +375,30 @@ void run(const command &c)
         break;
     case cmd::disconnect:
         bt_classic_disconnect();
-        set_state(headset_state::ready);
+        set_state(headset_state::ready, "");
         break;
     case cmd::forget:
         bt_classic_disconnect();
         bt_classic_forget_bonds();
         flush_bonds();
-        set_state(headset_state::ready);
+        set_state(headset_state::ready, "");
         note_saved();
         break;
     case cmd::tone:
         tone();
         break;
-    case cmd::update:
+    case cmd::update: {
+        bool offered;
+        {
+            held h;
+            offered = s_status.update_offered;
+        }
+        if (offered) {
+            bt_classic_disconnect();
+            update_radio();
+        }
         break;
+    }
     }
 }
 
@@ -392,11 +447,19 @@ void headset_task(void *arg)
         set_state(headset_state::failed, "Not enough memory.");
         vTaskDelete(nullptr);
     }
+#if RELAY_HAS_RADIO_IMAGE
+    {
+        const bool outdated = headset_radio_outdated(bt_classic_radio_build(), BR_RADIO_BUILD);
+        held h;
+        s_status.update_offered = outdated;
+    }
+#endif
     set_state(headset_state::ready);
     note_saved();
 
     bool hold = false;
     int without_network = 0;
+    int idle_rounds = 0;
     for (;;) {
         headset_state state;
         bool saved;
@@ -423,6 +486,11 @@ void headset_task(void *arg)
         } else if (state == headset_state::ready && saved && !hold &&
                    (without_network == 0 || without_network > 15) && called()) {
             connect_to(nullptr);
+        }
+        // A radio that restarted while nothing was connected is found here, about twice a minute.
+        if (state == headset_state::ready && ++idle_rounds >= 15) {
+            idle_rounds = 0;
+            bt_classic_check_radio();
         }
         flush_bonds();
     }
@@ -481,6 +549,7 @@ void headset_set_volume(int percent)
 }
 
 static bool s_streaming = false;   // only the player's task touches it
+static headset_stream_gate s_gate; // the same
 
 bool headset_play(const int16_t *pcm, size_t samples, uint32_t rate)
 {
@@ -490,13 +559,15 @@ bool headset_play(const int16_t *pcm, size_t samples, uint32_t rate)
         s_streaming = false;
         return false;
     }
-    if (!s_streaming) {
-        s_streaming = bt_classic_start() == ESP_OK;
-    }
+    // Asked of the radio each time: a headset may stop its stream in the middle of a call.
+    bt_classic_status_t bt = {};
+    bt_classic_get_status(&bt);
+    s_streaming = s_gate.ready(bt.state == BT_CLASSIC_STREAMING, esp_timer_get_time() / 1000,
+                               [] { return bt_classic_start() == ESP_OK; });
     if (s_streaming) {
         bt_classic_write_pcm(pcm, static_cast<int>(samples), rate, 1, 200);
     }
-    return true;
+    return s_streaming;   // false: the caller plays it on the speaker
 }
 
 void headset_play_end()

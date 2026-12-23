@@ -102,7 +102,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # Relay offers an update by the version's number, so a changed firmware under the old number reaches no panel.
+      - name: The firmware version moved with the firmware
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          previous="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
+          [[ -z "$previous" ]] && exit 0
+          git diff --quiet "$previous" HEAD -- firmware/relay-display ':!firmware/relay-display/tests' && exit 0
+          version() { git show "$1:firmware/relay-display/main/config.h" | grep '^#define RELAY_FW_VERSION '; }
+          if [[ "$(version "$previous")" == "$(version HEAD)" ]]; then
+            echo "::error::The panel firmware changed since $previous but RELAY_FW_VERSION did not (main/config.h)." >&2
+            exit 1
+          fi
       # **A tag signs; a pull request only proves the build.** The release key is the trust anchor the panels
       # in the field hold the public half of, and an unsigned image is one no panel will install (it is
       # refused on the panel and by Relay's upload). So a tag without the key fails here, loudly, and a pull

@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "pp_view_util.h"
 #include "ui_fonts.h"
+#include "video_format.h"
 
 #if CONFIG_IDF_TARGET_ESP32P4
 #include <unistd.h>
@@ -51,7 +52,7 @@ bool s_playing = false;    // the decoder has the glass
 uint32_t s_gen = 0;        // bumped when the view or its source changes
 char s_number[8] = {};
 link s_link = link::connecting;
-uint32_t s_pause_until = 0;
+video_pause s_pause;
 uint32_t s_frames = 0;
 lv_obj_t *s_catch = nullptr;
 TaskHandle_t s_task = nullptr;
@@ -72,7 +73,7 @@ void stop_playing()
 
 void on_tap(lv_event_t *)
 {
-    s_pause_until = lv_tick_get() + kTapPauseMs;
+    s_pause.start(lv_tick_get(), kTapPauseMs);
     stop_playing();
 }
 
@@ -264,7 +265,7 @@ void video_view_build(lv_obj_t *box, const char *number, int w, int h, bool sole
     s_want = true;
     s_allowed = false;
     s_link = link::connecting;
-    s_pause_until = 0;
+    s_pause = {};
     // Over everything while the video is up, so that a tap anywhere is this view's.
     s_catch = lv_obj_create(lv_layer_sys());
     lv_obj_remove_style_all(s_catch);
@@ -286,7 +287,7 @@ void video_view_tick(uint32_t now_ms, bool menu_open)
     if (!s_want) {
         return;
     }
-    const bool paused = static_cast<int32_t>(s_pause_until - now_ms) > 0;
+    const bool paused = s_pause.paused(now_ms);
     s_allowed = !menu_open && !paused && lv_obj_get_child_count(lv_layer_top()) == 0;
     if (!s_allowed) {
         stop_playing();

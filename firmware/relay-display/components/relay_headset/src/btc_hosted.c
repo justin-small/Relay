@@ -16,6 +16,12 @@ extern int esp_hosted_tx(uint8_t iface_type, uint8_t iface_num, uint8_t *payload
 static const char *TAG = "btc_hosted";
 static esp_hosted_cyberdeck_hci_rx_cb_t s_cb;
 static bool s_controller_up;
+static bool s_started_before; /* a controller that may already be running: refusing to start it again is no fault */
+
+void esp_hosted_cyberdeck_reset(void)
+{
+    s_controller_up = false;
+}
 
 /* Overrides esp_hosted's weak handler; the packet starts with its H4 type byte. */
 int hci_rx_handler(uint8_t *buf, size_t buf_len)
@@ -42,11 +48,12 @@ esp_err_t esp_hosted_cyberdeck_connect(uint32_t timeout_ms)
         /* The co-processor starts its controller (and the Classic radio) only when asked. */
         esp_err_t e = esp_hosted_bt_controller_init();
         if (e == ESP_OK) e = esp_hosted_bt_controller_enable();
-        if (e != ESP_OK) {
+        if (e != ESP_OK && !s_started_before) {
             ESP_LOGE(TAG, "co-processor Bluetooth: %s", esp_err_to_name(e));
             return e;
         }
         s_controller_up = true;
+        s_started_before = true;
     }
     return ESP_OK;
 }

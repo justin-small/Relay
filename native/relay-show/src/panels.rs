@@ -269,6 +269,38 @@ fn clean_policy(spec: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// Feeds a slide-note tag set on a panel, kept in its stored entry until the panel is back where it was, so neither a dead
+/// connection nor a restart of Relay loses the change.
+#[derive(Clone)]
+struct Tag {
+    /// What it showed before the lyrics; `None` while it is only being sent `pushed` until it says it has it.
+    restore: Option<Vec<Value>>,
+    pushed: Vec<Value>,
+    rev: i64,
+}
+
+impl Tag {
+    fn read(v: &Value) -> Option<Self> {
+        let feeds = |key: &str| v.get(key).and_then(clean_feeds).filter(|f| !f.is_empty());
+        Some(Self { restore: feeds("restore"), pushed: feeds("pushed")?, rev: clamp_int(v.get("rev"), 0, I31, 0) })
+    }
+
+    fn write(&self) -> Value {
+        json!({"restore": self.restore, "pushed": self.pushed, "rev": self.rev})
+    }
+
+    fn message(&self) -> Value {
+        json!({"type": "set_feed", "rev": self.rev, "feeds": self.pushed})
+    }
+}
+
+fn tag_of(stored: &Map<String, Value>, pid: &str) -> Option<Tag> {
+    stored.get(pid).and_then(|s| s.get("tag")).and_then(Tag::read)
+}
+
+/// The application image held for each board, read before the registry is locked.
+type Images = Vec<Info>;
+
 /// The `panels` block of config.json: what the operator set, validated. A hand-edited entry that does not validate is dropped.
 pub fn clean_stored(raw: &Value) -> Map<String, Value> {
     let mut out = Map::new();
@@ -315,6 +347,9 @@ pub fn clean_stored(raw: &Value) -> Map<String, Value> {
                 entry.insert(name.into(), json!(key));
             }
         }
+        if let Some(tag) = spec.get("tag").and_then(Tag::read) {
+            entry.insert("tag".into(), tag.write());
+        }
         out.insert(pid.clone(), Value::Object(entry));
     }
     out
@@ -357,13 +392,17 @@ pub enum PanelError {
     Conflict(String),
     /// Every slot holds a panel that is online, or one the operator named (429).
     Full,
+    /// config.json could not be written, so nothing changed (500).
+    NotSaved,
 }
 
 /// What the registry reads and writes outside itself.
 pub trait Cfg: Send + Sync + 'static {
     /// The `panels` block as stored.
     fn panels(&self) -> Value;
-    fn save_panels(&self, stored: &Value);
+    /// False if it could not be written.
+    #[must_use]
+    fn save_panels(&self, stored: &Value) -> bool;
     /// The whole configuration (`source_language`, `targets`).
     fn config(&self) -> Value;
 }
@@ -376,13 +415,13 @@ pub type AlertsFor = Box<dyn Fn(&str) -> Vec<Value> + Send + Sync>;
 struct State {
     panels: HashMap<String, Panel>,
     subs: HashMap<String, Vec<Sub>>,
-    /// Slide-note tags: panels switched to the lyrics, with what they showed (`restore`) and what Relay sent (`pushed`).
-    swapped: HashMap<String, (Vec<Value>, Vec<Value>)>,
     rev_floor: HashMap<String, i64>,
 }
 
 pub struct Registry {
     st: Mutex<State>,
+    /// Held while the stored block is read, changed and written back. Taken before `st`, never inside it.
+    writes: Mutex<()>,
     cfg: Arc<dyn Cfg>,
     fw: Arc<firmware::Store>,
     clock: Arc<dyn Clock>,
@@ -408,6 +447,7 @@ impl Registry {
     pub fn new(cfg: Arc<dyn Cfg>, fw: Arc<firmware::Store>, clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
             st: Mutex::default(),
+            writes: Mutex::default(),
             cfg,
             fw,
             clock,
@@ -452,8 +492,25 @@ impl Registry {
         clean_stored(&self.cfg.panels())
     }
 
-    fn save_stored(&self, stored: &Map<String, Value>) {
-        self.cfg.save_panels(&Value::Object(stored.clone()));
+    fn save_stored(&self, stored: &Map<String, Value>) -> bool {
+        self.cfg.save_panels(&Value::Object(stored.clone()))
+    }
+
+    /// Set or drop one panel's tag. The caller holds `writes`.
+    fn set_tag(stored: &mut Map<String, Value>, pid: &str, tag: Option<&Tag>) {
+        if let Some(t) = tag {
+            stored.entry(pid.to_owned()).or_insert_with(|| json!({"feed_rev": 0}))["tag"] = t.write();
+        } else if let Some(e) = stored.get_mut(pid).and_then(Value::as_object_mut) {
+            e.remove("tag");
+            // An entry that only held the tag leaves no panel behind it.
+            if e.iter().all(|(k, v)| matches!(k.as_str(), "feed_rev" | "rotation_rev") && v.as_i64() == Some(0)) {
+                stored.remove(pid);
+            }
+        }
+    }
+
+    fn images(&self) -> Images {
+        firmware::BOARDS.iter().filter_map(|b| self.fw.current(b.id, Kind::App)).collect()
     }
 
     fn online_at(&self, p: &Panel) -> bool {
@@ -484,17 +541,13 @@ impl Registry {
         out.into_iter().map(|(_, v)| v).collect()
     }
 
-    fn update_available_for(&self, p: &Panel) -> bool {
-        self.firmware_for(p).is_some_and(|info| !p.version.is_empty() && firmware::newer(&info.version, &p.version))
+    fn update_available_for(images: &Images, p: &Panel) -> bool {
+        Self::firmware_for(images, p).is_some_and(|info| !p.version.is_empty() && firmware::newer(&info.version, &p.version))
     }
 
-    fn firmware_for(&self, p: &Panel) -> Option<Info> {
+    fn firmware_for<'a>(images: &'a Images, p: &Panel) -> Option<&'a Info> {
         let board = firmware::panel_board(&p.board);
-        if board.is_empty() {
-            None
-        } else {
-            self.fw.current(board, Kind::App)
-        }
+        images.iter().find(|i| i.board == board)
     }
 
     fn update_view(&self, p: &Panel) -> Value {
@@ -504,7 +557,7 @@ impl Registry {
             "ago_s": r1((self.clock.epoch() - u["at"].as_f64().unwrap_or(0.0)).max(0.0))})
     }
 
-    fn view_in(&self, st: &State, stored_all: &Map<String, Value>, pid: &str) -> Value {
+    fn view_in(&self, st: &State, images: &Images, stored_all: &Map<String, Value>, pid: &str) -> Value {
         let empty = Value::Object(Map::new());
         let stored = stored_all.get(pid).unwrap_or(&empty);
         let default = Panel { id: pid.to_owned(), ..Panel::default() };
@@ -523,7 +576,7 @@ impl Registry {
             "ip": panel.ip, "uptime_s": panel.uptime_s, "rssi": panel.rssi, "languages": self.offered_languages_in(st, pid),
             "feeds_changed_ago_s": if panel.feeds_changed_at > 0.0 { json!(r1(self.clock.epoch() - panel.feeds_changed_at)) } else { Value::Null },
             "feeds_changed_by": if panel.feeds_changed_by.is_empty() { Value::Null } else { json!(panel.feeds_changed_by) },
-            "update_available": self.update_available_for(panel), "update_requested": panel.update_request.is_some(),
+            "update_available": Self::update_available_for(images, panel), "update_requested": panel.update_request.is_some(),
             "update": self.update_view(panel),
             "service_mode": stored["service_mode"].as_str().unwrap_or("off"),
             "buttons": stored["button_key"].as_str().is_some_and(|k| !k.is_empty()),
@@ -549,9 +602,9 @@ impl Registry {
     }
 
     pub fn view(&self, pid: &str) -> Value {
-        let stored = self.stored();
+        let (stored, images) = (self.stored(), self.images());
         let st = self.st();
-        self.view_in(&st, &stored, pid)
+        self.view_in(&st, &images, &stored, pid)
     }
 
     /// What the panel is told about its lock (#126), as a `panel_policy` event. The PIN goes over plain HTTP, as the Planning
@@ -607,7 +660,7 @@ impl Registry {
     }
 
     pub fn listing(&self) -> Vec<Value> {
-        let stored = self.stored();
+        let (stored, images) = (self.stored(), self.images());
         let st = self.st();
         let mut ids: Vec<String> = st.panels.keys().cloned().collect();
         for k in stored.keys() {
@@ -615,7 +668,7 @@ impl Registry {
                 ids.push(k.clone());
             }
         }
-        let mut rows: Vec<Value> = ids.iter().map(|p| self.view_in(&st, &stored, p)).collect();
+        let mut rows: Vec<Value> = ids.iter().map(|p| self.view_in(&st, &images, &stored, p)).collect();
         rows.sort_by(|a, b| {
             let key = |r: &Value| (!r["online"].as_bool().unwrap_or(false), r["name"].as_str().unwrap_or("").to_lowercase(), r["id"].as_str().unwrap_or("").to_owned());
             key(a).cmp(&key(b))
@@ -667,8 +720,9 @@ impl Registry {
     /// applied it yet. `Invalid` is the body's own fault (`id` must be 32 hex characters).
     pub fn checkin(&self, body: &Value, peer_ip: &str) -> Result<Value, PanelError> {
         let pid = body.get("id").and_then(Value::as_str).filter(|p| is_hex32(p)).ok_or_else(|| PanelError::Invalid("id must be 32 lower-case hex characters".into()))?.to_owned();
-        let stored = self.stored();
+        let (stored, images) = (self.stored(), self.images());
         let mut reply;
+        let tag_done;
         {
             let mut st = self.st();
             if !st.panels.contains_key(&pid) {
@@ -718,11 +772,17 @@ impl Registry {
                 }
             }
             reply = json!({"ok": true, "name": self.display_name_in(&st, &stored, &pid, &panel), "interval_s": CHECKIN_INTERVAL_S});
-            let pending = self.pending_feed(&stored, &panel).or_else(|| self.return_due(&mut st, &stored, &mut panel));
+            let tag = tag_of(&stored, &pid);
+            tag_done = tag.as_ref().is_some_and(|t| t.restore.is_none() && panel.acked_rev >= t.rev);
+            let pending = tag
+                .filter(|t| panel.acked_rev < t.rev)
+                .map(|t| t.message())
+                .or_else(|| self.pending_feed(&stored, &panel))
+                .or_else(|| self.return_due(&mut st, &stored, &mut panel));
             if let Some(p) = pending {
                 reply["set_feed"] = p;
             }
-            if let Some(offer) = self.update_offer(&panel) {
+            if let Some(offer) = Self::update_offer(&images, &panel) {
                 reply["update"] = offer;
             }
             if let Some(r) = pending_rotation(&stored, &panel) {
@@ -730,7 +790,18 @@ impl Registry {
             }
             reply["service"] = service_of(stored.get(&pid));
             reply["policy"] = policy_of(stored.get(&pid));
-            st.panels.insert(pid, panel);
+            st.panels.insert(pid.clone(), panel);
+        }
+        if tag_done {
+            // The panel has it, so there is nothing left to send again.
+            let _writes = lock(&self.writes);
+            let mut now = self.stored();
+            if tag_of(&now, &pid).is_some_and(|t| t.restore.is_none()) {
+                Self::set_tag(&mut now, &pid, None);
+                if !self.save_stored(&now) {
+                    not_saved();
+                }
+            }
         }
         self.changed();
         Ok(reply)
@@ -760,7 +831,7 @@ impl Registry {
         let minutes = s["return_min"].as_i64().filter(|m| *m != 0)?;
         let feeds = s.get("feeds").and_then(Value::as_array).filter(|f| !f.is_empty())?;
         let idle = panel.idle_s?;
-        if !panel.screen_choice || idle < minutes * 60 || panel.feeds == *feeds || st.swapped.contains_key(&panel.id) {
+        if !panel.screen_choice || idle < minutes * 60 || panel.feeds == *feeds || tag_of(stored, &panel.id).is_some() {
             return None;
         }
         let rev = self.rev_base(st, stored, &panel.id, Some(panel)) + 1;
@@ -773,27 +844,24 @@ impl Registry {
 
     fn rev_base(&self, st: &State, stored: &Map<String, Value>, pid: &str, panel: Option<&Panel>) -> i64 {
         let acked = panel.map(|p| p.acked_rev).or_else(|| st.panels.get(pid).map(|p| p.acked_rev)).unwrap_or(0);
-        stored.get(pid).and_then(|s| s["feed_rev"].as_i64()).unwrap_or(0).max(acked).max(st.rev_floor.get(pid).copied().unwrap_or(0))
+        stored.get(pid).and_then(|s| s["feed_rev"].as_i64()).unwrap_or(0).max(tag_of(stored, pid).map_or(0, |t| t.rev)).max(acked).max(st.rev_floor.get(pid).copied().unwrap_or(0))
     }
 
     // ------------------------------------------------------- firmware updates
-    fn update_offer(&self, panel: &Panel) -> Option<Value> {
+    fn update_offer(images: &Images, panel: &Panel) -> Option<Value> {
         let (version, now) = panel.update_request.clone()?;
-        let info = self.firmware_for(panel)?;
-        if version != info.version {
-            return None;
-        }
-        Some(update_message(&info, now))
+        let info = Self::firmware_for(images, panel)?;
+        (version == info.version).then(|| update_message(info, now))
     }
 
     /// Ask one panel to install the stored image: at a quiet moment, or at once with `now`. Pushed on its event stream if one is
     /// open, and carried in its next check-in reply either way.
     pub fn request_update(&self, pid: &str, now: bool) -> Result<Value, PanelError> {
-        let stored = self.stored();
+        let (stored, images) = (self.stored(), self.images());
         {
             let mut st = self.st();
             let panel = st.panels.get(pid).cloned().filter(|_| is_hex32(pid)).ok_or(PanelError::Unknown)?;
-            let Some(info) = self.firmware_for(&panel) else {
+            let Some(info) = Self::firmware_for(&images, &panel) else {
                 let board = firmware::panel_board(&panel.board);
                 return Err(PanelError::Conflict(if board.is_empty() {
                     format!("Relay keeps no firmware for this panel's board ({})", panel.board)
@@ -801,7 +869,7 @@ impl Registry {
                     format!("no firmware has been uploaded for the {}", firmware::board_label(board))
                 }));
             };
-            if !self.update_available_for(&panel) {
+            if !Self::update_available_for(&images, &panel) {
                 let running = if panel.version.is_empty() { "a version Relay cannot read".to_owned() } else { panel.version.clone() };
                 return Err(PanelError::Invalid(format!("{} already runs {running} or newer; the image held is {}", self.display_name_in(&st, &stored, pid, &panel), info.version)));
             }
@@ -809,7 +877,7 @@ impl Registry {
                 p.update_request = Some((info.version.clone(), now));
                 p.update = Some(json!({"state": "queued", "version": info.version, "progress": 0, "error": "", "at": self.clock.epoch()}));
             }
-            let mut m = update_message(&info, now);
+            let mut m = update_message(info, now);
             m["type"] = json!("update_available");
             push_in(&mut st, pid, &m);
         }
@@ -820,12 +888,13 @@ impl Registry {
     /// Ask every panel that is online and has an update available (of `board`, or of any board). Offline panels are left for the
     /// operator to ask one by one: an update should not be a surprise on a panel that comes back days later.
     pub fn request_update_all(&self, now: bool, board: Option<&str>) -> Value {
+        let images = self.images();
         let ids: Vec<(String, bool, bool)> = {
             let st = self.st();
             st.panels
                 .values()
                 .filter(|p| board.is_none_or(|b| firmware::panel_board(&p.board) == b))
-                .filter(|p| self.update_available_for(p))
+                .filter(|p| Self::update_available_for(&images, p))
                 .map(|p| (p.id.clone(), self.online_at(p), true))
                 .collect()
         };
@@ -885,7 +954,7 @@ impl Registry {
     /// A stream of finished SSE frames for one panel, primed with what it has not yet applied.
     pub fn subscribe(&self, pid: &str) -> mpsc::Receiver<Bytes> {
         let (tx, rx) = mpsc::channel(EVENT_QUEUE_MAX);
-        let stored = self.stored();
+        let (stored, images) = (self.stored(), self.images());
         let alerts: Vec<Value> = (lock(&self.alerts_for))(pid);
         let mut st = self.st();
         let subs = st.subs.entry(pid.to_owned()).or_default();
@@ -897,16 +966,20 @@ impl Registry {
         let send = |v: &Value| {
             let _ = tx.try_send(sse(v));
         };
+        let tag = tag_of(&stored, pid).filter(|t| panel.as_ref().is_none_or(|p| p.acked_rev < t.rev));
+        if let Some(t) = &tag {
+            send(&t.message());
+        }
         if let Some(p) = &panel {
-            if let Some(m) = self.pending_feed(&stored, p) {
+            if let Some(m) = self.pending_feed(&stored, p).filter(|_| tag.is_none()) {
                 send(&m);
             }
-            if let Some(offer) = self.update_offer(p) {
+            if let Some(offer) = Self::update_offer(&images, p) {
                 let mut m = offer;
                 m["type"] = json!("update_available");
                 send(&m);
             }
-        } else if let Some(s) = stored.get(pid) {
+        } else if let Some(s) = stored.get(pid).filter(|_| tag.is_none()) {
             let probe = Panel { id: pid.to_owned(), ..Panel::default() };
             if let Some(m) = self.pending_feed(&Map::from_iter([(pid.to_owned(), s.clone())]), &probe) {
                 send(&m);
@@ -952,17 +1025,23 @@ impl Registry {
     }
 
     // ------------------------------------------------- feeds set by slide-note tags
-    fn send_feeds(&self, st: &mut State, stored: &Map<String, Value>, pid: &str, feeds: &[Value]) -> usize {
+    /// Send feeds a tag chose, and keep them until the panel says it has them.
+    fn send_feeds(&self, st: &mut State, stored: &mut Map<String, Value>, pid: &str, feeds: &[Value], restore: Option<Vec<Value>>) {
         let rev = self.rev_base(st, stored, pid, None) + 1;
         st.rev_floor.insert(pid.to_owned(), rev);
-        let sent = push_in(st, pid, &json!({"type": "set_feed", "rev": rev, "feeds": feeds}));
-        if sent > 0 {
+        let tag = Tag { restore, pushed: feeds.to_vec(), rev };
+        if push_in(st, pid, &tag.message()) > 0 {
             if let Some(p) = st.panels.get_mut(pid) {
                 p.feeds = feeds.to_vec();
                 p.screen_choice = false;
             }
         }
-        sent
+        Self::set_tag(stored, pid, Some(&tag));
+    }
+
+    /// The panel holds the tag's feeds, or has not had them yet. False once somebody changed it at its screen.
+    fn still_tagged(panel: Option<&Panel>, tag: &Tag) -> bool {
+        panel.is_none_or(|p| p.feeds.is_empty() || p.feeds == tag.pushed || p.acked_rev < tag.rev)
     }
 
     fn reachable(&self, st: &State) -> Vec<Panel> {
@@ -993,56 +1072,57 @@ impl Registry {
         if !(lock(&self.lyrics_offered))() {
             return Err("Lyrics on caption panels are switched off (ProPresenter page, Lyrics), so no panel was changed.".into());
         }
-        let stored = self.stored();
+        let writes = lock(&self.writes);
+        let mut stored = self.stored();
         let lyrics = json!({"stream": LYRICS});
         let mut done = 0;
         {
             let mut st = self.st();
             for panel in self.reachable(&st) {
-                if let Some(held) = st.swapped.get(&panel.id) {
-                    if panel.feeds == held.1 {
-                        continue;
-                    }
+                if tag_of(&stored, &panel.id).is_some_and(|t| t.restore.is_some() && Self::still_tagged(Some(&panel), &t)) {
+                    continue;
                 }
-                st.swapped.remove(&panel.id);
                 let new = Self::with_caption(&panel.feeds, &lyrics);
                 if new == panel.feeds || clean_feeds(&Value::Array(new.clone())).is_none() {
                     continue;
                 }
-                let before = panel.feeds.clone();
-                if self.send_feeds(&mut st, &stored, &panel.id, &new) > 0 {
-                    st.swapped.insert(panel.id, (before, new));
-                    done += 1;
-                }
+                self.send_feeds(&mut st, &mut stored, &panel.id, &new, Some(panel.feeds.clone()));
+                done += 1;
             }
         }
+        if done > 0 && !self.save_stored(&stored) {
+            not_saved();
+        }
+        drop(writes);
         self.changed();
         Ok(format!("Lyrics shown on {done} panel{}.", Self::plural(done)))
     }
 
-    /// Put back what each panel showed before `show_lyrics`. A panel someone has changed at its screen since is left as it is.
+    /// Put back what each panel showed before `show_lyrics`, now or when it next checks in. A panel someone has changed at its
+    /// screen since is left as it is.
     pub fn show_captions(&self) -> String {
-        let stored = self.stored();
-        let mut done = 0;
+        let writes = lock(&self.writes);
+        let mut stored = self.stored();
+        let (mut done, mut changed) = (0, false);
         {
             let mut st = self.st();
-            let ids: Vec<String> = st.swapped.keys().cloned().collect();
+            let ids: Vec<String> = stored.keys().cloned().collect();
             for pid in ids {
-                let Some((restore, pushed)) = st.swapped.get(&pid).cloned() else { continue };
-                let gone = match st.panels.get(&pid) {
-                    None => true,
-                    Some(p) => !p.feeds.is_empty() && p.feeds != pushed,
-                };
-                if gone {
-                    st.swapped.remove(&pid);
+                let Some(tag) = tag_of(&stored, &pid) else { continue };
+                let Some(restore) = tag.restore.clone() else { continue };
+                changed = true;
+                if !Self::still_tagged(st.panels.get(&pid), &tag) {
+                    Self::set_tag(&mut stored, &pid, None);
                     continue;
                 }
-                if self.send_feeds(&mut st, &stored, &pid, &restore) > 0 {
-                    st.swapped.remove(&pid);
-                    done += 1;
-                }
+                self.send_feeds(&mut st, &mut stored, &pid, &restore, None);
+                done += 1;
             }
         }
+        if changed && !self.save_stored(&stored) {
+            not_saved();
+        }
+        drop(writes);
         self.changed();
         if done > 0 { format!("Captions back on {done} panel{}.", Self::plural(done)) } else { "No panel was showing lyrics from a tag.".into() }
     }
@@ -1059,7 +1139,8 @@ impl Registry {
         } else {
             return Err(format!("{} is not switched on under Languages, so no panel was changed.", spec.label));
         };
-        let stored = self.stored();
+        let writes = lock(&self.writes);
+        let mut stored = self.stored();
         let (mut done, mut skipped) = (0, 0);
         {
             let mut st = self.st();
@@ -1068,20 +1149,25 @@ impl Registry {
                     skipped += 1;
                     continue;
                 }
-                if let Some(held) = st.swapped.get_mut(&panel.id) {
-                    if panel.feeds == held.1 {
-                        held.0 = Self::with_caption(&held.0, &feed);
+                if let Some(mut tag) = tag_of(&stored, &panel.id).filter(|t| Self::still_tagged(Some(&panel), t)) {
+                    if let Some(restore) = &tag.restore {
+                        tag.restore = Some(Self::with_caption(restore, &feed));
+                        Self::set_tag(&mut stored, &panel.id, Some(&tag));
                         done += 1;
                         continue;
                     }
                 }
-                st.swapped.remove(&panel.id);
                 let new = Self::with_caption(&panel.feeds, &feed);
-                if new != panel.feeds && self.send_feeds(&mut st, &stored, &panel.id, &new) > 0 {
+                if new != panel.feeds {
+                    self.send_feeds(&mut st, &mut stored, &panel.id, &new, None);
                     done += 1;
                 }
             }
         }
+        if done > 0 && !self.save_stored(&stored) {
+            not_saved();
+        }
+        drop(writes);
         self.changed();
         let out = format!("{} set on {done} panel{}.", spec.label, Self::plural(done));
         Ok(if skipped > 0 { format!("{out} {skipped} cannot draw it.") } else { out })
@@ -1095,6 +1181,8 @@ impl Registry {
             return Err(PanelError::Unknown);
         }
         let bad = |s: &str| PanelError::Invalid(s.to_owned());
+        let images = self.images();
+        let writes = lock(&self.writes);
         let mut stored = self.stored();
         if stored.len() >= MAX_PANELS && !stored.contains_key(pid) {
             return Err(bad("too many named panels; forget one first"));
@@ -1110,6 +1198,7 @@ impl Registry {
         }
         let mut push = None;
         let mut st_guard = self.st();
+        let reported_rotation = st_guard.panels.get(pid).map_or(0, |p| p.rotation_rev);
         if let Some(feeds) = &up.feeds {
             if feeds.is_null() {
                 entry.remove("feeds");
@@ -1131,7 +1220,8 @@ impl Registry {
                 let rev = self.rev_base(&st_guard, &stored, pid, None).max(entry.get("feed_rev").and_then(Value::as_i64).unwrap_or(0)) + 1;
                 entry.insert("feeds".into(), json!(clean));
                 entry.insert("feed_rev".into(), json!(rev));
-                st_guard.swapped.remove(pid);
+                entry.remove("tag");
+                st_guard.rev_floor.insert(pid.to_owned(), rev);
                 push = Some(json!({"type": "set_feed", "rev": rev, "feeds": clean}));
             }
         }
@@ -1258,7 +1348,8 @@ impl Registry {
             if r.is_null() {
                 entry.remove("rotation");
             } else if let Some(deg) = r.as_i64().filter(|d| ROTATIONS.contains(d) && !r.is_boolean()) {
-                let rev = entry.get("rotation_rev").and_then(Value::as_i64).unwrap_or(0) + 1;
+                // Newer than what the panel holds too: after Forget the stored count starts again.
+                let rev = entry.get("rotation_rev").and_then(Value::as_i64).unwrap_or(0).max(reported_rotation) + 1;
                 entry.insert("rotation".into(), json!(deg));
                 entry.insert("rotation_rev".into(), json!(rev));
                 rotation_push = Some(json!({"type": "set_rotation", "rev": rev, "deg": deg}));
@@ -1269,6 +1360,7 @@ impl Registry {
         let empty = entry.get("name").is_none_or(|n| n.as_str().is_none_or(str::is_empty))
             && entry.get("feeds").is_none_or(|f| f.as_array().is_none_or(Vec::is_empty))
             && entry.get("service_mode").is_none_or(|m| m.as_str().is_none_or(str::is_empty))
+            && entry.get("tag").is_none()
             && entry.get("button_key").is_none()
             && entry.get("talk_key").is_none()
             && entry.get("rotation").is_none_or(Value::is_null)
@@ -1279,8 +1371,13 @@ impl Registry {
         } else {
             stored.insert(pid.to_owned(), Value::Object(entry));
         }
-        self.save_stored(&stored);
+        // The file is written with the panels' own lock free, so check-ins and pushes do not wait for the disk.
+        drop(st_guard);
+        if !self.save_stored(&stored) {
+            return Err(PanelError::NotSaved);
+        }
         let stored_now = self.stored();
+        let mut st_guard = self.st();
         if let Some(p) = push {
             push_in(&mut st_guard, pid, &p);
         }
@@ -1295,8 +1392,9 @@ impl Registry {
         if policy_push {
             push_in(&mut st_guard, pid, &policy_of(stored_now.get(pid)));
         }
-        let view = self.view_in(&st_guard, &stored_now, pid);
+        let view = self.view_in(&st_guard, &images, &stored_now, pid);
         drop(st_guard);
+        drop(writes);
         self.changed();
         Ok(view)
     }
@@ -1313,21 +1411,22 @@ impl Registry {
     }
 
     /// Drop a panel from the list and from config.json. A panel that is still checking in comes straight back, unnamed.
-    pub fn forget(&self, pid: &str) -> bool {
+    pub fn forget(&self, pid: &str) -> Result<(), PanelError> {
         if !is_hex32(pid) || !self.known(pid) {
-            return false;
+            return Err(PanelError::Unknown);
         }
-        let mut stored = self.stored();
-        stored.remove(pid);
-        self.save_stored(&stored);
         {
+            let _writes = lock(&self.writes);
+            let mut stored = self.stored();
+            if stored.remove(pid).is_some() && !self.save_stored(&stored) {
+                return Err(PanelError::NotSaved);
+            }
             let mut st = self.st();
             st.panels.remove(pid);
-            st.swapped.remove(pid);
             st.subs.remove(pid);
         }
         self.changed();
-        true
+        Ok(())
     }
 
     /// An `alert` or `alert_end` onto a panel's event stream. Returns how many streams took it.
@@ -1369,6 +1468,11 @@ pub struct Update {
     pub pin: Option<Value>,
     pub unlock_min: Option<Value>,
     pub return_min: Option<Value>,
+}
+
+/// A tag's bookkeeping could not be written: the panels are right, a restart of Relay would forget why.
+fn not_saved() {
+    tracing::error!("the panel list was not saved");
 }
 
 fn push_in(st: &mut State, pid: &str, message: &Value) -> usize {

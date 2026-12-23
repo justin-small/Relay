@@ -69,6 +69,11 @@ int s_line_count = 0;
 // Sized for the setup network's join code: at most about 90 characters with every character of a 32-byte name escaped.
 char s_line_qr[160] = "";
 char s_bench_version[16] = "";
+void (*s_line_wifi)() = nullptr;
+// The first tap on "Wi-Fi setup" arms it for this long. Kept here, not on the button: the screen is redrawn on every
+// failed retry.
+constexpr int64_t kWifiArmUs = 10 * 1000 * 1000;
+int64_t s_wifi_armed_until = 0;
 
 // PSRAM when the module has it, and internal RAM when it does not. The emulator's module has no PSRAM, and the
 // screen must still start there.
@@ -206,6 +211,33 @@ void activate()
     }
 }
 
+void on_wifi_tap(lv_event_t *e)
+{
+    if (s_line_wifi == nullptr) {
+        return;
+    }
+    if (esp_timer_get_time() >= s_wifi_armed_until) {
+        s_wifi_armed_until = esp_timer_get_time() + kWifiArmUs;
+        lv_label_set_text(static_cast<lv_obj_t *>(lv_event_get_user_data(e)), "Tap again to open Wi-Fi setup");
+        return;
+    }
+    s_wifi_armed_until = 0;
+    s_line_wifi();
+}
+
+void draw_wifi_button(lv_obj_t *root)
+{
+    const int w = ui_px(420);
+    const int h = ui_px(72);
+    lv_obj_t *b = box(root, (display_width() - w) / 2, display_height() - h - kLineGap, w, h,
+                      lv_color_make(0x40, 0x40, 0x40), ui_px(8));
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *text = label(b, 0, (h - line_height(3)) / 2, w,
+                           esp_timer_get_time() < s_wifi_armed_until ? "Tap again to open Wi-Fi setup" : "Wi-Fi setup",
+                           3, LV_TEXT_ALIGN_CENTER);
+    lv_obj_add_event_cb(b, on_wifi_tap, LV_EVENT_CLICKED, text);
+}
+
 void draw_lines_now()
 {
     caption_view_teardown();
@@ -227,6 +259,9 @@ void draw_lines_now()
         draw_stack(root, x, w - kMarginX - x, 0, h);
     } else {
         draw_stack(root, kMarginX, w - 2 * kMarginX, 0, h);
+    }
+    if (s_line_wifi != nullptr) {
+        draw_wifi_button(root);
     }
     activate();
 }
@@ -372,7 +407,7 @@ void screen_unlock()
     }
 }
 
-esp_err_t screen_show_lines(const panel_text_line *lines, int count, const char *qr)
+esp_err_t screen_show_lines(const panel_text_line *lines, int count, const char *qr, void (*wifi_setup)())
 {
     if (lines == nullptr || count <= 0) {
         return ESP_ERR_INVALID_ARG;
@@ -385,6 +420,7 @@ esp_err_t screen_show_lines(const panel_text_line *lines, int count, const char 
         ++s_line_count;
     }
     std::snprintf(s_line_qr, sizeof s_line_qr, "%s", qr != nullptr ? qr : "");
+    s_line_wifi = wifi_setup;
     ask(Request::lines);
     screen_unlock();
     return ESP_OK;

@@ -820,6 +820,36 @@ try:
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
 
+        with section("panels: feeds changed at the screen can be put back, and a layout offers its timer settings"), \
+                Live(config={"security": ROOMY}) as wall:
+            boss = wall.owner()
+            screen = wall.viewer()
+            pid = "a" * 32
+            report = {"id": pid, "name": "Lobby", "version": "0.2.0", "panes": 4, "feeds": [{"stream": "status"}]}
+            screen.post("/api/panels/checkin", json=report)
+            boss.post(f"/api/admin/panels/{pid}", json={"feeds": [{"stream": "status"}]})
+            screen.post("/api/panels/checkin", json=dict(report, feed_rev=1))
+            screen.post("/api/panels/checkin", json=dict(report, feed_rev=1, feeds=[{"stream": "transcription"}]))
+            octx = browser_context(browser, viewport={"width": 1280, "height": 900})
+            octx.add_cookies([{"name": c.name, "value": c.value, "url": wall.admin_url} for c in boss.cookies.jar])
+            page = octx.new_page()
+            seen = watch(page)
+            page.goto(wall.admin_url + "/admin#panels", wait_until="load")
+            page.click("#page-panels >> text=Lobby")
+            page.check("text=Put back the feeds set here")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(pid)) as sent:
+                page.click("#dFoot button:has-text('Save')")
+            eq("the same feed is sent again", sent.value.post_data_json.get("feeds"), [{"stream": "status"}])
+            page.click("#page-panels >> text=Lobby")
+            page.check("label:has-text('Layout') input")
+            check("a layout without the clock has no timer settings", not page.locator("h3:has-text('Timers')").is_visible())
+            boss.post(f"/api/admin/panels/{pid}", json={"feeds": [{"stream": "clock", "at": [0, 0, 6, 4]}, {"stream": "status", "at": [6, 0, 6, 4]}]})
+            page.reload(wait_until="load")
+            page.click("#page-panels >> text=Lobby")
+            check("a layout with the clock in a pane has them", page.locator("h3:has-text('Timers')").is_visible())
+            eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+            octx.close()
+
         # Every other module on, and each of its pages opened by the Owner and by a viewer. The modules the first server
         # runs are left off here: their pages were opened above, and two of them would fight over the same ports.
         already = {"ndi", "intercom", "remote_access", "intercom_remote", "talkback"}

@@ -17,10 +17,6 @@ namespace {
 
 const char *TAG = "net";
 
-// Reason codes from `esp_wifi_types_generic.h`. Only the one this file reads is named;
-// the rest go to the listener as numbers.
-constexpr uint8_t kReasonLeft = 8;  // WIFI_REASON_ASSOC_LEAVE: this station asked to leave
-
 // **Backoff, not a fixed wait.** A configured panel whose network is down
 // retries, with the wait doubling from 5 s to a 5 min ceiling. A fixed short wait
 // against a network that is genuinely down is a radio that is busy all day, and a
@@ -38,17 +34,31 @@ bool s_inited = false;
 bool s_started = false;
 bool s_station_wanted = false;  // a station is configured; a radio start connects it
 bool s_reconnect = false;
+bool s_asked_to_leave = false;  // this file disconnected or stopped the station, and its event is still to come
 bool s_link_up = false;
 bool s_has_address = false;
 uint64_t s_backoff_us = kRetryMinUs;
 net_sta_config s_sta_cfg = {};
 const net_listener *s_listener = nullptr;
 
-void retry_connect(void *)
+void arm_retry();
+
+// A connect call that is refused sends no event, so the next try is armed here or never.
+void connect_or_retry()
 {
     const esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "wifi: reconnect refused (%s)", esp_err_to_name(err));
+        if (s_reconnect && s_station_wanted) {
+            arm_retry();
+        }
+    }
+}
+
+void retry_connect(void *)
+{
+    if (!s_link_up) {
+        connect_or_retry();
     }
 }
 
@@ -68,11 +78,12 @@ void on_wifi_event(void *, esp_event_base_t, int32_t id, void *data)
     case WIFI_EVENT_STA_START:
         if (s_station_wanted) {
             esp_timer_stop(s_retry_timer);
-            esp_wifi_connect();
+            connect_or_retry();
         }
         break;
     case WIFI_EVENT_STA_CONNECTED:
         s_link_up = true;
+        s_asked_to_leave = false;
         if (s_listener != nullptr && s_listener->on_associated != nullptr) {
             s_listener->on_associated(s_listener->ctx);
         }
@@ -88,9 +99,10 @@ void on_wifi_event(void *, esp_event_base_t, int32_t id, void *data)
             s_listener->on_disconnected(s_listener->ctx, e->reason);
         }
         // A disconnect this station asked for is not a fault to retry from.
-        if (s_reconnect && s_station_wanted && e->reason != kReasonLeft) {
+        if (wifi_retry_after_drop(s_reconnect, s_station_wanted, e->reason, s_asked_to_leave)) {
             arm_retry();
         }
+        s_asked_to_leave = false;
         break;
     }
     default:
@@ -309,6 +321,7 @@ esp_err_t net_radio_start(const net_ap_config *ap, const net_sta_config *sta)
     if (s_started) {
         // Stopped first: the mode cannot change on a running radio. The error when it was
         // not running is not interesting.
+        s_asked_to_leave = true;
         esp_wifi_stop();
         s_started = false;
     }
@@ -344,6 +357,7 @@ esp_err_t net_radio_drop_ap()
     }
     // A started radio cannot change its mode, so it is stopped, moved to station-only and
     // started again. The start connects the station, with the configuration it has.
+    s_asked_to_leave = true;
     esp_wifi_stop();
     s_started = false;
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "station mode");
@@ -363,6 +377,7 @@ esp_err_t net_station_disconnect()
 #else
     s_station_wanted = false;
     esp_timer_stop(s_retry_timer);
+    s_asked_to_leave = true;
     return esp_wifi_disconnect();
 #endif
 }
@@ -394,6 +409,7 @@ esp_err_t net_station_connect(const net_sta_config *sta)
     // A link that is up is left first; its disconnect arrives as "left", which the
     // listener is told about and does not treat as a failure of the new attempt.
     if (s_link_up) {
+        s_asked_to_leave = true;
         esp_wifi_disconnect();
     }
     return esp_wifi_connect();

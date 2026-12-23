@@ -1646,3 +1646,28 @@ async fn only_a_chosen_language_pins_a_screen_or_an_overlay() {
     assert!(page("/overlay?lang=spanish").await.contains(r#"overlayLang: "SPANISH""#));
     s.captions.stop().await;
 }
+
+#[tokio::test]
+async fn a_panels_check_in_says_when_a_service_is_on_so_an_update_waits() {
+    let s = site("busy", config(false), vec![]).await;
+    let show = relay_server::show::start(s.auth.pool().clone(), Arc::clone(&s.api.acc), Arc::new(relay_config::Settings::new(&s.dir.join("config.json"))), s.shutdown.clone()).await.expect("the tables are there");
+    let campus = Arc::clone(&s.api.campus);
+    show.add_busy(Box::new(move || campus.all().iter().any(|site| site.captions.running())));
+    let routes = relay_server::show::routes(show);
+    let check_in = || {
+        let routes = routes.clone();
+        async move {
+            let body = json!({"id": "a".repeat(32), "name": "Booth", "version": "0.2.0"}).to_string();
+            let mut req = Request::builder().method(Method::POST).uri("/api/panels/checkin").header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
+            req.extensions_mut().insert(Peer { peer: LAN.parse::<SocketAddr>().unwrap(), local_port: 8000, secure: false });
+            let (_, body) = routes.oneshot(req).await.unwrap().into_parts();
+            serde_json::from_slice::<Value>(&body.collect().await.unwrap().to_bytes()).unwrap()["busy"].clone()
+        }
+    };
+    let op = s.cookie("pat", "admin").await;
+    assert_eq!(check_in().await, json!(false));
+    s.admin(Method::POST, "/api/admin/start", &op, None).await;
+    assert_eq!(check_in().await, json!(true));
+    s.captions.stop().await;
+    assert_eq!(check_in().await, json!(false));
+}

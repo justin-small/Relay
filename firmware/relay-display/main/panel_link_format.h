@@ -675,6 +675,8 @@ struct panel_reply {
     // The operator's lock (#126). A Relay from before it sends none, which leaves the lock as it was.
     bool has_policy = false;
     panel_policy policy = {};
+    // A service is on (captions running or a plan live): an update waiting for a quiet moment keeps waiting.
+    bool busy = false;
 };
 
 inline panel_reply panel_parse_reply(const char *json, size_t len, uint32_t slot_bytes = RELAY_APP_SLOT_BYTES)
@@ -687,6 +689,10 @@ inline panel_reply panel_parse_reply(const char *json, size_t len, uint32_t slot
         return r;
     }
     r.ok = true;
+    const char *busy = caption_json::get(json, e, "busy");
+    if (busy != nullptr && !caption_json::read_bool(busy, e, &r.busy)) {
+        r.busy = false;
+    }
     size_t n = 0;
     const char *name = caption_json::get(json, e, "name");
     if (name != nullptr) {
