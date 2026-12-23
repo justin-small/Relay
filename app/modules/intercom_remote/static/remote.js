@@ -77,6 +77,8 @@
   function feedState(f) {
     if (f.state === 'carried') return f.carried + ' carried, ' + f.refused + ' refused, ' + f.dropped + ' dropped';
     if (f.state === 'refused') return 'Refused: all 32 mixer lanes are in use, so this feed is left out.';
+    if (f.state === 'no_engine') return 'Not carried: the main audio bus is not running.';
+    if (f.state === 'failed') return 'Not carried: the lane could not be linked to the main audio bus. See the server log.';
     return 'Waiting for a remote phone to listen to this channel';
   }
 
@@ -109,7 +111,7 @@
       });
       const tdGain = el('td'); tdGain.appendChild(gain); tr.appendChild(tdGain);
       const st = cell(feedState(f));
-      if (f.state === 'refused') st.className = 'err';
+      if (['refused', 'no_engine', 'failed'].includes(f.state)) st.className = 'err';
       tr.appendChild(st);
       const tdX = el('td');
       if (manage) {

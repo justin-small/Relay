@@ -6919,6 +6919,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "fs2",
  "futures-core",
  "http-body-util",
  "image",

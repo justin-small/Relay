@@ -79,7 +79,9 @@ impl ScreenDirectory for Directory {
     fn get(&self, id: i64) -> BoxFuture<'_, ScreenResult<Option<Value>>> {
         Box::pin(async move {
             Ok(self.screens.lock().unwrap().iter().find(|(i, _, _)| *i == id).map(|(i, n, _)| {
-                json!({"id": i, "name": n, "normal_kind": "", "normal_ref": "", "during_kind": "", "during_ref": "", "during_schedule": "", "hold_kind": "", "hold_ref": "", "last_board": ""})
+                // A screen named `Held <kind> <ref>` is held on that by hand, as the Screens page does it.
+                let (kind, held) = n.strip_prefix("Held ").and_then(|r| r.split_once(' ')).unwrap_or_default();
+                json!({"id": i, "name": n, "normal_kind": "", "normal_ref": "", "during_kind": "", "during_ref": "", "during_schedule": "", "hold_kind": kind, "hold_ref": held, "last_board": ""})
             }))
         })
     }
@@ -775,4 +777,110 @@ async fn a_schedule_that_follows_the_services_opens_for_signage() {
     let (date, minute) = relay_core::schedules::local_of_utc((service - 600) / 60, &st(&r).tz_name());
     assert!(st(&r).open_ref("schedule:relay:svc1", date, minute), "inside the margin before the service");
     assert!(!st(&r).open_ref("schedule:relay:svc1", date, minute - 120), "and not two hours before");
+}
+
+#[tokio::test]
+async fn two_once_pushes_to_different_targets_both_stay_finished() {
+    let r = rig().await;
+    let s = st(&r);
+    let mid = upload(&r, "Once.jpg", jpeg(9)).await["id"].as_str().unwrap().to_owned();
+    let screen = s.screen_save(None, &json!({"name": "Hall", "slug": "hall"})).await.unwrap();
+    let mine = s.push_set("screen", screen["id"].as_i64().unwrap(), &mid, "once", 0).await.unwrap();
+    let all = s.push_set("all", 0, &mid, "once", 0).await.unwrap();
+    for p in [&mine, &all] {
+        s.finish_playing("hall", p["id"].as_i64().unwrap());
+    }
+    let taken = s.takeover_rows().await.unwrap();
+    assert_eq!(s.takeover_pick(&screen, &taken), None);
+}
+
+#[tokio::test]
+async fn a_file_being_pushed_cannot_be_deleted() {
+    let r = rig().await;
+    let mid = upload(&r, "Live.jpg", jpeg(10)).await["id"].as_str().unwrap().to_owned();
+    st(&r).push_set("all", 0, &mid, "cleared", 0).await.unwrap();
+    let (status, body, _) = send(&r, Method::DELETE, &format!("/api/admin/signage/media/{mid}"), None).await;
+    assert_eq!((status, body["error"].clone()), (StatusCode::CONFLICT, json!("That file is being pushed to screens. End the takeover first.")));
+    st(&r).takeover_clear_all().await.unwrap();
+    assert_eq!(send(&r, Method::DELETE, &format!("/api/admin/signage/media/{mid}"), None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn seconds_given_without_a_mode_give_the_push_an_end() {
+    let r = rig().await;
+    let mid = upload(&r, "Timed.jpg", jpeg(11)).await["id"].as_str().unwrap().to_owned();
+    let (status, row, _) = send(&r, Method::PUT, "/api/admin/signage/takeover", Some(json!({"kind": "push", "target": "all", "media_id": mid, "seconds": 30}))).await;
+    assert_eq!((status, row["mode"].clone()), (StatusCode::OK, json!("seconds")), "{row}");
+    assert_ne!(row["expires_at"], "");
+}
+
+#[tokio::test]
+async fn the_free_disk_space_is_known_and_an_upload_must_leave_some() {
+    let r = rig().await;
+    let state = send(&r, Method::GET, "/api/admin/signage", None).await.1;
+    assert!(state["storage"]["free"].as_i64().unwrap() > 0, "{}", state["storage"]);
+    assert!(media::room_for(media::KEEP_FREE + 20, 10));
+    assert!(!media::room_for(media::KEEP_FREE + 19, 10), "the library and its backup copy each take the size");
+    assert!(!media::room_for(u64::MAX - 1, u64::MAX));
+}
+
+#[test]
+fn a_backup_copy_goes_once_every_snapshot_is_newer_than_its_deletion() {
+    let dir = std::env::temp_dir().join(format!("relay-signage-mirror-{:08x}", rand::random::<u32>()));
+    let backups = dir.join("backups");
+    let media = Media::new(&dir, &backups);
+    let sha = "a".repeat(64);
+    let name = format!("{sha}.jpg");
+    std::fs::create_dir_all(media.mirror_dir()).unwrap();
+    std::fs::write(media.mirror_dir().join(&name), jpeg(1)).unwrap();
+    std::fs::write(backups.join("relay-20200101-000000.db.enc"), b"x").unwrap();
+    assert_eq!(media.prune_mirror(&[]), 0, "a snapshot from before the deletion may name it");
+    assert_eq!(media.prune_mirror(&[]), 0);
+    std::fs::rename(backups.join("relay-20200101-000000.db.enc"), backups.join("relay-29990101-000000.db.enc")).unwrap();
+    assert_eq!(media.prune_mirror(std::slice::from_ref(&sha)), 0, "the library has it again, so the count starts over");
+    assert_eq!(media.prune_mirror(&[]), 1, "deleted before the only snapshot kept");
+    assert!(!media.mirror_dir().join(&name).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_admin_list_and_preview_show_what_the_screens_page_set() {
+    let r = rig().await;
+    let s = st(&r);
+    let pid = s.playlist_create(&json!("Held loop")).await.unwrap()["id"].as_i64().unwrap();
+    s.screen_save(None, &json!({"name": format!("Held signage {pid}"), "slug": "held"})).await.unwrap();
+    s.screen_save(None, &json!({"name": "Held board b1", "slug": "boarded"})).await.unwrap();
+    r.settings.save("boards", &json!({})).unwrap();
+    r.settings.replace("boards", &json!([{"id": "b1", "name": "Lobby board"}])).unwrap();
+    let mid = upload(&r, "Over.jpg", jpeg(12)).await["id"].as_str().unwrap().to_owned();
+    s.push_set("all", 0, &mid, "cleared", 0).await.unwrap();
+
+    let admin = send(&r, Method::GET, "/api/admin/signage", None).await.1;
+    let of = |slug: &str| admin["screens"].as_array().unwrap().iter().find(|x| x["slug"] == slug).unwrap().clone();
+    let player = send(&r, Method::GET, "/signage/_/state/held", None).await.1;
+    assert_eq!((of("held")["playing_playlist"]["id"].clone(), player["playlist"]["id"].clone()), (json!(pid), json!(pid)));
+    assert_eq!(of("held")["playing_playlist"]["why"], "Chosen on the Screens page");
+    let boarded = of("boarded");
+    assert_eq!((boarded["board"].clone(), boarded["playing_playlist"].clone(), boarded["taken_over"].clone()), (json!("Lobby board"), Value::Null, Value::Null), "{boarded}");
+
+    let preview = send(&r, Method::GET, "/api/admin/signage/preview?screen=held", None).await.1;
+    assert_eq!(preview["playlist"]["id"], json!(pid));
+    assert!(preview["takeover"]["item"]["url"].as_str().unwrap().starts_with("/api/admin/signage/file/"), "{preview}");
+}
+
+#[tokio::test]
+async fn an_override_until_the_next_change_is_quick_with_many_slots() {
+    let r = rig().await;
+    let s = st(&r);
+    let schedules: Vec<Value> = (0..200).map(|i| json!({"id": format!("off{i}"), "name": format!("Off {i}"), "enabled": false, "windows": [{"repeat": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "start_time": "10:00", "stop_time": "12:00"}]})).collect();
+    r.settings.replace("schedules", &json!(schedules)).unwrap();
+    let pid = s.playlist_create(&json!("Loop")).await.unwrap()["id"].as_i64().unwrap();
+    for i in 0..200 {
+        s.slot_save(None, &json!({"target": "all", "playlist_id": pid, "schedule_ref": format!("schedule:relay:off{i}")})).await.unwrap();
+    }
+    s.screen_save(None, &json!({"name": "Busy", "slug": "busy"})).await.unwrap();
+    let began = std::time::Instant::now();
+    let row = s.override_set("all", 0, pid, "next_change").await.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    assert_eq!(row["expires_at"], "", "nothing on the schedule ever changes");
 }

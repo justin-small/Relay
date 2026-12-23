@@ -197,7 +197,9 @@ async fn feed_view(running: &Running) -> Value {
             let (state, counters) = match &mix {
                 Some(mix) if heard.contains(&f.channel) => match mix.feed_status(f.channel, usize::try_from(f.lane).unwrap_or(0)) {
                     Some(s) => ("carried", Some(s)),
-                    None => ("refused", None),
+                    None if running.shared.main_engine().is_none() => ("no_engine", None),
+                    None if mix.full() => ("refused", None),
+                    None => ("failed", None),
                 },
                 _ => ("waiting", None),
             };
@@ -290,21 +292,23 @@ async fn put_feeds(State(c): State<Ctx>, parts: Parts, raw: Bytes) -> Response {
     };
     let data = body(&raw);
     let Some(sent) = data["feeds"].as_array() else { return error(StatusCode::BAD_REQUEST, "Send the list of feeds.") };
-    let new = clean_list(&data["feeds"]);
+    let mut new = clean_list(&data["feeds"]);
     if new.len() != sent.len() {
         return error(
             StatusCode::BAD_REQUEST,
             &format!("Each feed needs an intercom channel, a main-bus lane from 1 to {LANES} that is not already used for that channel, and a gain from {GAIN_MIN} to {GAIN_MAX} dB."),
         );
     }
-    let channels = match c.host.using::<IntercomCap>(INTERCOM) {
-        Some(i) => i.0.channels().await,
-        None => Vec::new(),
-    };
-    if new.iter().any(|f| !channels.iter().any(|ch| ch["id"].as_i64() == Some(f.channel))) {
+    let Some(intercom) = c.host.using::<IntercomCap>(INTERCOM) else { return error(StatusCode::SERVICE_UNAVAILABLE, "The intercom is off.") };
+    let channels = intercom.0.channels().await;
+    let exists = |f: &Feed| channels.iter().any(|ch| ch["id"].as_i64() == Some(f.channel));
+    let old = running.shared.feeds();
+    let saved = |f: &Feed| old.iter().any(|o| (o.channel, o.lane) == (f.channel, f.lane));
+    if new.iter().any(|f| !exists(f) && !saved(f)) {
         return error(StatusCode::BAD_REQUEST, "That intercom channel does not exist.");
     }
-    let old = running.shared.feeds();
+    // A channel deleted since its feed was saved: the feed goes, or the list (always sent whole) could never be saved again.
+    new.retain(exists);
     if let Err(e) = c.host.replace_settings(KEY, &json!({"feeds": new.iter().map(Feed::json).collect::<Vec<_>>()})) {
         return broke(e);
     }

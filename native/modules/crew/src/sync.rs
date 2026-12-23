@@ -103,7 +103,9 @@ pub async fn scan(pool: &SqlitePool, found: &[Person]) -> Result<Vec<(i64, bool)
         if mine.contains(&uid) {
             continue;
         }
-        let Some(person) = best_match(&name, &found, &taken) else { continue };
+        let mut not_them = taken.clone();
+        not_them.extend(sqlx::query_scalar::<_, String>("select external_id from crew_unlinked where user_id = ?").bind(uid).fetch_all(pool).await?);
+        let Some(person) = best_match(&name, &found, &not_them) else { continue };
         let dismissed: Option<String> = sqlx::query_scalar("select name from person_link_dismissed where user_id = ? and provider = ?").bind(uid).bind(PCO).fetch_optional(pool).await?;
         let differs = person.name.trim() != name.trim() && Some(&person.name) != dismissed.as_ref();
         let linked = sqlx::query(

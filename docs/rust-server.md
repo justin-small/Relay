@@ -535,9 +535,7 @@ made by the browser and only stored. `Host::note` writes the audit entry Python'
 - There is no slide source to port: `signage.source.propresenter_slide` is only the example in `sources.py`. ProPresenter's announcement
   slides reach signage as media and a playlist ([ProPresenter](#propresenter-667)).
 
-**Not in the module yet:**
-
-- `prune_mirror` keeps every backup copy while any `relay-*.db` snapshot exists, where Python reads each snapshot to see what it names.
+A backup copy of a deleted file is removed once every kept `relay-*.db` snapshot is newer than the deletion.
 
 ### Signage: web pages and YouTube (#660)
 

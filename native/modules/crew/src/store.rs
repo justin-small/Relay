@@ -42,7 +42,7 @@ const CORE: [(&str, &str); 2] = [
 ];
 
 /// Crew's own migrations, in order (`NNNN_name.sql`).
-pub const MIGRATIONS: [(&str, &str); 16] = [
+pub const MIGRATIONS: [(&str, &str); 17] = [
     ("0001_people", include_str!("../../../../app/modules/crew/migrations/0001_people.sql")),
     ("0002_paging", include_str!("../../../../app/modules/crew/migrations/0002_paging.sql")),
     ("0003_calltimes", include_str!("../../../../app/modules/crew/migrations/0003_calltimes.sql")),
@@ -59,6 +59,7 @@ pub const MIGRATIONS: [(&str, &str); 16] = [
     ("0014_iso_times_and_notifications", include_str!("../../../../app/modules/crew/migrations/0014_iso_times_and_notifications.sql")),
     ("0015_app_phones", include_str!("../../../../app/modules/crew/migrations/0015_app_phones.sql")),
     ("0016_chat_safety", include_str!("../../../../app/modules/crew/migrations/0016_chat_safety.sql")),
+    ("0017_unlinked", include_str!("../../../../app/modules/crew/migrations/0017_unlinked.sql")),
 ];
 
 async fn apply(pool: &SqlitePool, namespace: &str, list: &[(&'static str, &'static str)]) -> std::result::Result<(), sqlx::Error> {
@@ -113,6 +114,11 @@ pub async fn unlink(pool: &SqlitePool, user_id: i64) -> Result<()> {
         return Ok(());
     };
     let mut tx = pool.begin().await?;
+    // The person too, so the next scan does not link the same two again.
+    sqlx::query("insert into crew_unlinked (user_id, external_id) select user_id, external_id from person_links where user_id = ? and provider = 'pco' on conflict do nothing")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("delete from person_links where user_id = ? and provider = 'pco'").bind(user_id).execute(&mut *tx).await?;
     sqlx::query("insert into person_link_dismissed (user_id, provider, name) values (?, 'pco', ?) on conflict (user_id, provider) do update set name = excluded.name")
         .bind(user_id)
@@ -226,9 +232,17 @@ pub async fn set_role(pool: &SqlitePool, user_id: i64, raw: Option<&str>, curren
 }
 
 // ----------------------------------------------------------------------------------------------------------------- arrivals
-/// Record the first arrival for this plan; later ones change nothing. Arrivals of any other plan are forgotten. Returns when they arrived (epoch).
+/// How long an arrival is kept. Not by plan key: while Planning Center's plans are still loading the key is the day, or only some of the plans.
+pub const ARRIVAL_KEPT_S: f64 = 36.0 * 3600.0;
+
+pub async fn forget_old_arrivals(pool: &SqlitePool, now: f64) -> Result<()> {
+    sqlx::query("delete from crew_arrivals where arrived_at < strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')").bind(now - ARRIVAL_KEPT_S).execute(pool).await?;
+    Ok(())
+}
+
+/// Record the first arrival for this plan; later ones change nothing. Old arrivals are forgotten. Returns when they arrived (epoch).
 pub async fn arrive(pool: &SqlitePool, user_id: i64, key: &str, method: &str, now: f64) -> Result<i64> {
-    sqlx::query("delete from crew_arrivals where plan_id != ?").bind(key).execute(pool).await?;
+    forget_old_arrivals(pool, now).await?;
     sqlx::query("insert into crew_arrivals (plan_id, user_id, arrived_at, method) values (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch'), ?) on conflict do nothing")
         .bind(key)
         .bind(user_id)

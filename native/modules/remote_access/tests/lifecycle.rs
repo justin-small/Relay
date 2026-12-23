@@ -261,8 +261,38 @@ async fn enroll_check_in_run_the_tunnel_and_release() {
     until("the tunnel to stop after the release", || tunnel.state() == State::Off && service.cloud_error() == "unauthorised").await;
     assert_eq!(module.health().state, relay_core::HealthState::Error);
 
-    // With no cloudflared the tunnel says so instead of retrying forever.
+    // A check-in that fails is tried again soon, not in twelve hours.
     module.stop().await;
+    cloud_state.lock().unwrap().released = false;
+    host.save_settings("remote_access", &json!({ "secret": pending, "hostname": "h.example", "tunnel_token": "tok-old" })).unwrap();
+    cloud_state.lock().unwrap().secret = Some(pending.clone());
+    cloud_state.lock().unwrap().fail_next = Some("provision_failed");
+    let soon = Service::with(host.clone(), Cloud::new(Net::unrouted()), tunnel.clone(), Duration::from_hours(1)).retrying_after(Duration::from_millis(50));
+    let before = cloud_state.lock().unwrap().check_ins;
+    soon.begin().await;
+    until("the retry", || cloud_state.lock().unwrap().check_ins > before).await;
+    soon.end().await;
+
+    // A cloud that never answers holds nothing up: the tunnel runs on the saved token.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    host.save_settings("remote_access", &json!({ "cloud_url": format!("http://{}", silent.local_addr().unwrap()) })).unwrap();
+    let held = Service::with(host.clone(), Cloud::new(Net::unrouted()), tunnel.clone(), Duration::from_hours(1));
+    tokio::time::timeout(Duration::from_secs(1), held.begin()).await.expect("begin does not wait for the cloud");
+    until("the tunnel on the saved token", || tunnel.state() == State::Connected).await;
+    held.end().await;
+
+    // One lost connection logged twice is one loss.
+    for index in 0..4 {
+        tunnel.observe(&format!("INF Registered tunnel connection connIndex={index}"));
+    }
+    for index in [0, 1] {
+        tunnel.observe(&format!("ERR Connection terminated connIndex={index}"));
+        tunnel.observe(&format!("INF Unregistered tunnel connection connIndex={index}"));
+    }
+    assert_eq!((tunnel.state(), tunnel.connections()), (State::Connected, 2));
+    tunnel.stop().await;
+
+    // With no cloudflared the tunnel says so instead of retrying forever.
     std::env::set_var("RELAY_CLOUDFLARED", dir.join("nope"));
     tunnel.start("tok");
     until("missing", || tunnel.state() == State::Missing).await;

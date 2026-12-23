@@ -49,6 +49,11 @@ describe("the talk button", () => {
     p.$("go").onclick();
     await answer(p);
     p.$("ptt").fire("pointerdown");
+    assert.deepEqual([p.$("ptt").disabled, p.socket().types().includes("talk.request")], [true, false], "not before the microphone is in the rooms");
+    assert.equal(p.$("msg").textContent, "Audio connected. Getting Talk ready…");
+    p.socket().hear({ type: "cf.talk_ready" });
+    assert.deepEqual([p.$("ptt").disabled, p.$("msg").textContent], [false, "Audio connected."]);
+    p.$("ptt").fire("pointerdown");
     assert.equal(p.track.enabled, false);
     p.socket().hear({ type: "talk.queued", channel: 1, position: 2 });
     assert.equal(p.$("ptt").textContent, "Waiting · you're 2nd in line");
@@ -89,6 +94,15 @@ describe("audio", () => {
     p.socket().hear({ type: "config", channels: [{ ...channel, can_talk: 0 }] });
     await answer(p);
     assert.equal(count(p.socket(), "cf.open"), 3, "a right taken away too");
+  });
+  it("still listens when the microphone is refused", async (t) => {
+    const p = open(t);
+    p.page.navigator.mediaDevices.getUserMedia = async () => { throw new Error("NotAllowedError"); };
+    p.socket().hear({ type: "welcome", channels: [{ ...channel, listen_selected: 1 }] });
+    p.$("go").onclick();
+    await answer(p);
+    assert.deepEqual([count(p.socket(), "cf.push"), count(p.socket(), "cf.pull")], [0, 1]);
+    assert.match(p.$("msg").textContent, /^Listening only/);
   });
   it("is not connected by a choice made before Connect audio", async (t) => {
     const p = open(t);

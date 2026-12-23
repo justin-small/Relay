@@ -79,6 +79,8 @@ pub struct Service {
     lock: Arc<tokio::sync::Mutex<()>>,
     beat: Arc<Mutex<Option<JoinHandle<()>>>>,
     every: Duration,
+    /// The first wait after a check-in that failed; it doubles up to `every`.
+    retry: Duration,
 }
 
 impl Service {
@@ -88,7 +90,14 @@ impl Service {
     }
 
     pub fn with(host: Host, cloud: Cloud, tunnel: Tunnel, every: Duration) -> Self {
-        Self { host, cloud, tunnel, cloud_error: Arc::default(), lock: Arc::default(), beat: Arc::default(), every }
+        Self { host, cloud, tunnel, cloud_error: Arc::default(), lock: Arc::default(), beat: Arc::default(), every, retry: Duration::from_mins(1) }
+    }
+
+    /// The first wait after a failed check-in, for a test.
+    #[must_use]
+    pub fn retrying_after(mut self, retry: Duration) -> Self {
+        self.retry = retry;
+        self
     }
 
     pub fn settings(&self) -> Value {
@@ -115,17 +124,23 @@ impl Service {
         }
     }
 
-    /// At start (and after enrolling): check in, then run the tunnel with the token the cloud holds.
+    /// At start (and after enrolling): run the tunnel with the saved token and check in behind it. Nothing here waits for the cloud: cloudflared
+    /// talks to Cloudflare, not to us, and Relay's start must not stand still while the cloud does not answer.
     pub async fn begin(&self) {
-        // The cloud being unreachable doesn't stop the tunnel: cloudflared talks to Cloudflare, not to us.
-        if self.check_in(true).await {
-            self.ensure_heartbeat();
+        {
+            let _guard = self.lock.lock().await;
+            let s = self.settings();
+            if !enrolled(&s) {
+                self.tunnel.stop().await;
+                return;
+            }
+            self.tunnel.start(&text(&s, "tunnel_token"));
         }
+        self.ensure_heartbeat();
     }
 
-    /// Check in and bring the tunnel in line with the answer; with `keep_running`, start it even when the cloud did not answer.
-    /// `false` when there is no address to keep. `lock` is not held while the cloud is waited for.
-    async fn check_in(&self, keep_running: bool) -> bool {
+    /// Check in and bring the tunnel in line with the answer. `lock` is not held while the cloud is waited for.
+    async fn check_in(&self) {
         let asked = self.settings();
         let answer = if enrolled(&asked) {
             Some(self.cloud.check_in(&text(&asked, "cloud_url"), &text(&asked, "secret"), self.host.viewer_port(), &version()).await)
@@ -136,10 +151,10 @@ impl Service {
         let s = self.settings();
         if !enrolled(&s) {
             self.tunnel.stop().await;
-            return false;
+            return;
         }
-        // Released and enrolled afresh while the cloud was answering: that enrollment checks in for itself.
-        let Some(answer) = answer.filter(|_| text(&s, "secret") == text(&asked, "secret")) else { return false };
+        // Released and enrolled afresh while the cloud was answering: that enrollment brought its own token.
+        let Some(answer) = answer.filter(|_| text(&s, "secret") == text(&asked, "secret")) else { return };
         match answer {
             Err(e) => {
                 self.set_error(e.kind);
@@ -147,10 +162,6 @@ impl Service {
                 if e.kind == "unauthorised" {
                     // Released from the cloud side: the token no longer works, so don't keep trying it.
                     self.tunnel.stop().await;
-                    return false;
-                }
-                if keep_running {
-                    self.tunnel.start(&text(&s, "tunnel_token"));
                 }
             }
             Ok(got) => {
@@ -161,7 +172,6 @@ impl Service {
                 self.tunnel.start(&got.tunnel_token);
             }
         }
-        true
     }
 
     fn ensure_heartbeat(&self) {
@@ -171,9 +181,19 @@ impl Service {
         }
         let me = self.clone();
         *beat = Some(tokio::spawn(async move {
+            let mut retry = me.retry;
             loop {
-                tokio::time::sleep(me.every).await;
-                me.check_in(false).await;
+                me.check_in().await;
+                let failed = me.cloud_error();
+                let wait = if failed.is_empty() || failed == "unauthorised" {
+                    retry = me.retry;
+                    me.every
+                } else {
+                    let wait = retry.min(me.every);
+                    retry = wait.saturating_mul(2);
+                    wait
+                };
+                tokio::time::sleep(wait).await;
             }
         }));
     }

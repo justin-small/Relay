@@ -42,7 +42,8 @@
       $('raUrl').href = v.url;
       paintQr(v.url);
     }
-    const text = v.cloud_error || v.detail;
+    // Both: the tunnel can be live while Relay's cloud is not answering.
+    const text = [v.detail, v.cloud_error].filter(Boolean).join(' · ');
     $('raState').textContent = text;
     $('raState').className = 'note ' + (v.state === 'connected' && !v.cloud_error ? 'ok'
       : (v.state === 'missing' || v.state === 'retrying' || v.cloud_error ? 'err' : ''));

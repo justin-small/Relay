@@ -32,6 +32,7 @@ use livekit::webrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverIn
 use livekit::webrtc::session_description::{SdpType, SessionDescription};
 use livekit::webrtc::stats::RtcStats;
 use relay_core::future::BoxFuture;
+use tokio::sync::mpsc::UnboundedReceiver;
 use relay_core::remote::{CloudFailure, IntercomCap, INTERCOM};
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -182,8 +183,34 @@ struct Mic {
     mid: String,
     track: RtcAudioTrack,
     sources: Arc<Mutex<HashMap<i64, NativeAudioSource>>>,
-    rooms: HashMap<i64, Room>,
+    rooms: HashMap<i64, Publisher>,
     pump: Option<JoinHandle<()>>,
+}
+
+/// A room a microphone is published into, and the task that watches it.
+struct Publisher {
+    room: Room,
+    watch: JoinHandle<()>,
+}
+
+impl Publisher {
+    /// Leaving on purpose: the watcher goes first, so that this is not taken for a loss.
+    async fn close(self) {
+        self.watch.abort();
+        self.room.close().await.ok();
+    }
+}
+
+/// Set `gone` when a room a microphone is published into disconnects, so that [`Media::alive`] says so and the bridge is built again.
+pub fn watch_publisher(mut events: UnboundedReceiver<RoomEvent>, gone: Arc<AtomicBool>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if matches!(event, RoomEvent::Disconnected { .. }) {
+                gone.store(true, Ordering::SeqCst);
+                break;
+            }
+        }
+    })
 }
 
 /// One remote phone's microphone, or none yet.
@@ -203,7 +230,8 @@ pub struct LiveMedia {
     /// Microphones held or being pulled.
     held: AtomicUsize,
     /// Kept beside `mics` so [`Media::alive`] need not wait for a talk that is starting.
-    pumps_dead: Arc<AtomicBool>,
+    /// A microphone's audio ended, or a room it is published into disconnected.
+    mics_dead: Arc<AtomicBool>,
     mix: Mutex<Option<Arc<MixBus>>>,
     closed: AtomicBool,
 }
@@ -220,7 +248,7 @@ impl LiveMedia {
             starting: AtomicUsize::new(0),
             mics: Mutex::default(),
             held: AtomicUsize::new(0),
-            pumps_dead: Arc::default(),
+            mics_dead: Arc::default(),
             mix: Mutex::default(),
             closed: AtomicBool::new(false),
         })
@@ -392,11 +420,11 @@ impl LiveMedia {
     }
 
     /// The participant that publishes into one room: joined, armed by the arbiter, publishing.
-    async fn publisher(&self, channel: i64, user: i64, device: i64, name: &str) -> Result<(Room, NativeAudioSource), CloudFailure> {
+    async fn publisher(&self, channel: i64, user: i64, device: i64, name: &str) -> Result<(Publisher, NativeAudioSource), CloudFailure> {
         let intercom = self.host.using::<IntercomCap>(INTERCOM).ok_or_else(|| broke("the intercom is off"))?;
         let joined = intercom.0.talker(channel, user, device).await.map_err(|e| broke(&e))?;
         let connected = tokio::time::timeout(JOIN_WAIT, Room::connect(&joined.url, &joined.token, RoomOptions::default())).await;
-        let Ok(Ok((room, _events))) = connected else { return Err(broke("a talker could not join a room")) };
+        let Ok(Ok((room, events))) = connected else { return Err(broke("a talker could not join a room")) };
         let feed = source();
         let local = LocalAudioTrack::create_audio_track(name, RtcAudioSource::Native(feed.clone()));
         // Publishing is off at join until the arbiter arms this participant. Asked before that, LiveKit leaves the request hanging for about 10 s.
@@ -409,7 +437,7 @@ impl LiveMedia {
         for attempt in 1..=PUBLISH_TRIES {
             let options = TrackPublishOptions { source: TrackSource::Microphone, ..TrackPublishOptions::default() };
             match room.local_participant().publish_track(LocalTrack::Audio(local.clone()), options).await {
-                Ok(_) => return Ok((room, feed)),
+                Ok(_) => return Ok((Publisher { watch: watch_publisher(events, Arc::clone(&self.mics_dead)), room }, feed)),
                 Err(_) if attempt < PUBLISH_TRIES => tokio::time::sleep(TICK).await,
                 Err(_) => break,
             }
@@ -431,8 +459,8 @@ impl LiveMedia {
             pump.abort();
         }
         lock(&mic.sources).clear();
-        for room in mic.rooms.into_values() {
-            room.close().await.ok();
+        for publisher in mic.rooms.into_values() {
+            publisher.close().await;
         }
         self.into.close_track(&self.realtime, &mic.mid).await;
         self.give_back_mic().await;
@@ -441,7 +469,7 @@ impl LiveMedia {
     /// One microphone fewer; with none left, the incoming connection goes back.
     async fn give_back_mic(&self) {
         if self.held.fetch_sub(1, Ordering::SeqCst) == 1 {
-            self.pumps_dead.store(false, Ordering::SeqCst);
+            self.mics_dead.store(false, Ordering::SeqCst);
             self.into.reset(&self.realtime, || self.held.load(Ordering::SeqCst) == 0).await;
         }
     }
@@ -490,7 +518,7 @@ impl Media for LiveMedia {
         !self.closed.load(Ordering::SeqCst)
             && !self.out.failed.load(Ordering::SeqCst)
             && !self.into.failed.load(Ordering::SeqCst)
-            && !self.pumps_dead.load(Ordering::SeqCst)
+            && !self.mics_dead.load(Ordering::SeqCst)
             && lock(&self.listens).values().all(|l| !l.gone.load(Ordering::SeqCst))
     }
 
@@ -553,7 +581,7 @@ impl Media for LiveMedia {
             lock(&mic.sources).insert(channel, feed);
             mic.rooms.insert(channel, room);
             if mic.pump.is_none() {
-                mic.pump = Some(tokio::spawn(pump(mic.track.clone(), Arc::clone(&mic.sources), Arc::clone(&self.pumps_dead))));
+                mic.pump = Some(tokio::spawn(pump(mic.track.clone(), Arc::clone(&mic.sources), Arc::clone(&self.mics_dead))));
             }
             Ok(())
         })
@@ -565,8 +593,8 @@ impl Media for LiveMedia {
             let mut slot = slot.lock().await;
             let Some(mic) = slot.as_mut() else { return };
             lock(&mic.sources).remove(&channel);
-            if let Some(room) = mic.rooms.remove(&channel) {
-                room.close().await.ok();
+            if let Some(publisher) = mic.rooms.remove(&channel) {
+                publisher.close().await;
             }
             if mic.rooms.is_empty() {
                 self.stop_mic(&mut slot).await;

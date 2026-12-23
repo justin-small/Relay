@@ -22,6 +22,7 @@ pub const MAX_SDP: usize = 12_000;
 /// Each try is a call to the cloud, which limits an install to about 30 a minute.
 const TALK_TRIES: u32 = 3;
 const TALK_WAIT: Duration = Duration::from_secs(2);
+pub const TALK_FAILED_TEXT: &str = "Your microphone did not reach the church. Connecting again…";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -136,7 +137,9 @@ fn chosen(rows: &[Value], may: &str, picked: &str) -> Vec<i64> {
     rows.iter().filter(|r| yes(&r[may]) && yes(&r[picked])).filter_map(|r| r["id"].as_i64()).collect()
 }
 
-async fn start_talk(bridge: Arc<Bridge>, phone: Phone, cf: String, channels: Vec<i64>) {
+/// Bring the phone's microphone into the rooms, and tell it how that went: it offers Talk only on `cf.talk_ready`. After the last failure it is hung up
+/// on as for a lost link, so that it starts over.
+async fn start_talk(shared: Arc<Shared>, bridge: Arc<Bridge>, phone: Phone, cf: String, channels: Vec<i64>) {
     for attempt in 1..=TALK_TRIES {
         let mut failed = false;
         for channel in &channels {
@@ -146,6 +149,9 @@ async fn start_talk(bridge: Arc<Bridge>, phone: Phone, cf: String, channels: Vec
             }
         }
         if !failed {
+            if let Some(intercom) = shared.host.using::<IntercomCap>(INTERCOM) {
+                intercom.0.send(phone.device, &json!({"type": "cf.talk_ready"}));
+            }
             return;
         }
         tracing::warn!("intercom_remote: remote microphone not in the rooms yet (try {attempt})");
@@ -154,6 +160,10 @@ async fn start_talk(bridge: Arc<Bridge>, phone: Phone, cf: String, channels: Vec
         }
     }
     tracing::error!("intercom_remote: could not bring a remote microphone into the rooms");
+    if let Some(intercom) = shared.host.using::<IntercomCap>(INTERCOM) {
+        intercom.0.send(phone.device, &json!({"type": "error", "for": "talk", "text": TALK_FAILED_TEXT}));
+        intercom.0.hang_up(phone.device, CODE_LINK_LOST, "talk_failed");
+    }
 }
 
 fn refused(kind: &str, text: &str) -> Value {
@@ -233,7 +243,7 @@ impl Hooks {
                     if let Some(task) = held.starting.take() {
                         task.abort();
                     }
-                    held.starting = Some(tokio::spawn(start_talk(Arc::clone(bridge), phone, held.cf.clone(), held.talking.clone())));
+                    held.starting = Some(tokio::spawn(start_talk(Arc::clone(&self.shared), Arc::clone(bridge), phone, held.cf.clone(), held.talking.clone())));
                 }
                 json!({"type": "cf.ack"})
             }
@@ -306,7 +316,7 @@ impl PhoneHooks for Hooks {
                     bridge.media().untalk(channel, phone.device).await;
                 }
                 if held.up && !held.talking.is_empty() {
-                    held.starting = Some(tokio::spawn(start_talk(Arc::clone(&bridge), phone, held.cf.clone(), held.talking.clone())));
+                    held.starting = Some(tokio::spawn(start_talk(Arc::clone(&shared), Arc::clone(&bridge), phone, held.cf.clone(), held.talking.clone())));
                 }
             }
             if !silenced {

@@ -14,6 +14,7 @@ path = "src/lib.rs"
 relay-core = { path = "../../relay-core" }
 axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
 bytes = "1"
+fs2 = "0.4"
 futures-core = "0.3"
 http-body-util = "0.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

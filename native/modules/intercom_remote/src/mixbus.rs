@@ -101,6 +101,11 @@ impl MixBus {
         }
     }
 
+    /// Every lane is taken: the next track or feed is left out.
+    pub fn full(&self) -> bool {
+        self.lock().free_lane().is_none()
+    }
+
     pub fn open_channel(&self, channel: i64) {
         let mut inner = self.lock();
         if inner.channels.insert(channel) {

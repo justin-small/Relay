@@ -7,6 +7,7 @@
 //! The tunnel's ingress is set in Relay's cloud and points at this machine's viewer port only, so the operator panel is never
 //! reachable through it. Relay refuses admin paths on the viewer port as well.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -61,7 +62,8 @@ pub fn find_binary() -> Option<PathBuf> {
 
 struct Inner {
     state: State,
-    connections: u32,
+    /// The `connIndex` of each edge connection cloudflared holds. A set, not a count: one loss can be logged by more than one line.
+    connections: BTreeSet<u32>,
     since: u64,
     token: String,
     task: Option<JoinHandle<()>>,
@@ -85,7 +87,7 @@ impl Tunnel {
     }
 
     pub fn with_backoff(net: Net, backoff: Vec<Duration>) -> Self {
-        let inner = Inner { state: State::Off, connections: 0, since: now(), token: String::new(), task: None };
+        let inner = Inner { state: State::Off, connections: BTreeSet::new(), since: now(), token: String::new(), task: None };
         Self { inner: Arc::new(Mutex::new(inner)), net, backoff: Arc::new(backoff) }
     }
 
@@ -94,7 +96,7 @@ impl Tunnel {
     }
 
     pub fn connections(&self) -> u32 {
-        self.inner.lock().map_or(0, |i| i.connections)
+        self.inner.lock().map_or(0, |i| u32::try_from(i.connections.len()).unwrap_or(u32::MAX))
     }
 
     fn set(&self, state: State) {
@@ -148,7 +150,7 @@ impl Tunnel {
             let _ = task.await; // the child has kill_on_drop, so ending the task ends cloudflared
         }
         if let Ok(mut i) = self.inner.lock() {
-            i.connections = 0;
+            i.connections.clear();
         }
         self.set(State::Off);
     }
@@ -167,7 +169,7 @@ impl Tunnel {
             // A run that stayed up a while was healthy: start the back-off again from the beginning.
             attempt = if started.elapsed() > Duration::from_secs(120) { 0 } else { attempt + 1 };
             if let Ok(mut i) = self.inner.lock() {
-                i.connections = 0;
+                i.connections.clear();
             }
             self.set(State::Retrying);
             let wait = self.backoff.get(attempt.min(self.backoff.len().saturating_sub(1))).copied().unwrap_or(Duration::from_secs(60));
@@ -207,19 +209,26 @@ impl Tunnel {
 
     /// Follow cloudflared's log: it says when each edge connection registers and drops.
     pub fn observe(&self, line: &str) {
-        if line.contains("Registered tunnel connection") {
-            if let Ok(mut i) = self.inner.lock() {
-                i.connections += 1;
-            }
-            self.set(State::Connected);
-        } else if line.contains("Unregistered tunnel connection") || line.contains("Connection terminated") {
+        let index = line.split_once("connIndex=").and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
+        // "Unregistered" first: it holds "registered tunnel connection" itself.
+        if line.contains("Unregistered tunnel connection") || line.contains("Connection terminated") {
             let left = self.inner.lock().map_or(0, |mut i| {
-                i.connections = i.connections.saturating_sub(1);
-                i.connections
+                if let Some(index) = index {
+                    i.connections.remove(&index);
+                }
+                i.connections.len()
             });
-            if left == 0 {
+            if left == 0 && index.is_some() {
                 self.set(State::Retrying);
             }
+        } else if line.contains("Registered tunnel connection") {
+            if let Ok(mut i) = self.inner.lock() {
+                // cloudflared keeps a few; a line saying otherwise must not grow this without end.
+                if i.connections.len() < 64 {
+                    i.connections.insert(index.unwrap_or(0));
+                }
+            }
+            self.set(State::Connected);
         }
         if line.contains(" ERR ") {
             // The start of the message only: cloudflared's lines can carry addresses and ids.

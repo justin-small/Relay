@@ -277,7 +277,15 @@ impl Module for Crew {
                     let pool = notify_pool.clone();
                     Box::pin(async move {
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                        notifications::create(&pool, &serde_json::json!(message), None, &users, now).await.ok()
+                        // Another module's text may be long (a list of failed mics): shortened, never dropped.
+                        let mut message = relay_core::text::squeeze(&message);
+                        if message.chars().count() > notifications::MESSAGE_MAX {
+                            message = message.chars().take(notifications::MESSAGE_MAX - 1).chain(['…']).collect();
+                        }
+                        notifications::create(&pool, &serde_json::json!(message), None, &users, now)
+                            .await
+                            .map_err(|e| tracing::warn!("crew: a notification from another module was not sent: {}", e.text))
+                            .ok()
                     })
                 }))),
             );

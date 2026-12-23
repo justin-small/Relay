@@ -49,6 +49,18 @@ self.addEventListener('push', function (e) {
   }));
 });
 
+// The browser replaced or dropped this phone's subscription: make it again and tell Relay. Failing that, the crew page does it when next opened.
+self.addEventListener('pushsubscriptionchange', function (e) {
+  e.waitUntil(fetch('/crew/api/push/key', { credentials: 'same-origin' }).then(function (res) { return res.json(); }).then(function (k) {
+    const pad = '='.repeat((4 - k.key.length % 4) % 4), raw = atob((k.key + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return self.registration.pushManager.subscribe({ userVisibleOnly: true,
+      applicationServerKey: Uint8Array.from(raw, function (c) { return c.charCodeAt(0); }) });
+  }).then(function (sub) {
+    return fetch('/crew/api/push', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sub.toJSON()) });
+  }).catch(function () {}));
+});
+
 self.addEventListener('notificationclick', function (e) {
   e.notification.close();
   const url = e.notification.data && e.notification.data.url || '/crew';

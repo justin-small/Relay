@@ -123,11 +123,17 @@ async fn screen_or_404(s: &Service, slug: &str) -> Result<Value, Response> {
     }
 }
 
-/// What a player needs. The screen's core record (#527) can decide it shows a board instead, or a playlist of its own choosing: that is
-/// the `board` redirect and the `playlist_id` the schedule layers sit on.
-pub(crate) async fn player_payload(s: &Service, screen: &Value) -> Result<Value, Error> {
+/// What the screen's core record (#527) makes of a signage screen now.
+struct Seen {
+    /// The screen as the schedule layers read it: with the playlist the Screens page chose, if it chose one.
+    screen: Value,
+    chosen: bool,
+    /// `(core screen id, board id)` when it shows a board instead.
+    board: Option<(Value, String)>,
+}
+
+async fn seen(s: &Service, screen: &Value, now: i64) -> Result<Seen, Error> {
     let st = &s.store;
-    let now = epoch_secs();
     let core = match screen["core_id"].as_i64() {
         Some(id) => st.screen(id).await?,
         None => None,
@@ -143,19 +149,31 @@ pub(crate) async fn player_payload(s: &Service, screen: &Value) -> Result<Value,
     if let (Some(board), Some(core)) = (board, &core) {
         let known = st.host_settings("boards").and_then(|b| b.as_array().map(|a| a.iter().any(|x| x["id"] == board))).unwrap_or(false);
         if known {
-            return Ok(json!({"screen": {"slug": screen["slug"], "name": screen["name"], "sound": screen["sound"] == true}, "playlist": null, "items": [], "today": "",
-                "server_time": now * 1000, "takeover": null, "banner": null,
-                "board": {"port": st.viewer_port(), "path": format!("/board/{board}?screen=screen-{}", core["id"])}}));
+            return Ok(Seen { screen: screen.clone(), chosen: false, board: Some((core["id"].clone(), board.to_owned())) });
         }
     }
-    let mut screen = screen.clone();
+    let (mut screen, mut chosen) = (screen.clone(), false);
     if shows["kind"] == "signage" {
         if let Some(pid) = shows["ref"].as_str().and_then(|r| r.parse::<i64>().ok()) {
             if st.playlist_get(pid).await?.is_some() {
                 screen["playlist_id"] = json!(pid);
                 screen["group_id"] = Value::Null;
+                chosen = true;
             }
         }
+    }
+    Ok(Seen { screen, chosen, board: None })
+}
+
+/// What a player needs: the board redirect, or the playlist with the takeover and banner over it.
+pub(crate) async fn player_payload(s: &Service, screen: &Value) -> Result<Value, Error> {
+    let st = &s.store;
+    let now = epoch_secs();
+    let Seen { screen, board, .. } = seen(s, screen, now).await?;
+    if let Some((core, board)) = board {
+        return Ok(json!({"screen": {"slug": screen["slug"], "name": screen["name"], "sound": screen["sound"] == true}, "playlist": null, "items": [], "today": "",
+            "server_time": now * 1000, "takeover": null, "banner": null,
+            "board": {"port": st.viewer_port(), "path": format!("/board/{board}?screen=screen-{core}")}}));
     }
     let mut out = st.player_state(&screen, now).await?;
     let taken = st.takeover_rows().await?;
@@ -447,13 +465,25 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
         let info = port_info(&c.host);
         let port = served_port(&c.host);
         for sc in &mut screens {
-            let plan = st.resolve(sc, now, Some(&slot_rows), Some(&over)).await?;
-            let tk = st.takeover_pick(sc, &taken);
+            // What the player is sent: the Screens page's board or playlist included.
+            let shown = seen(&s, sc, now).await?;
+            let plan = match &shown.board {
+                Some((_, board)) => {
+                    let name = st.host_settings("boards").and_then(|b| b.as_array()?.iter().find(|x| x["id"] == board.as_str())?["name"].as_str().map(str::to_owned));
+                    let name = name.unwrap_or_else(|| board.clone());
+                    sc["board"] = json!(name);
+                    json!({"playlist_id": null, "why": "Set on the Screens page"})
+                }
+                None => st.resolve(&shown.screen, now, Some(&slot_rows), Some(&over)).await?,
+            };
+            let on_board = shown.board.is_some();
+            let tk = (!on_board).then(|| st.takeover_pick(&shown.screen, &taken)).flatten();
             sc["taken_over"] = tk.map_or(Value::Null, |t| json!({"kind": t["kind"], "label": t["label"], "from": t["target"], "until": t["expires_at"]}));
-            sc["banner"] = st.banner(sc).unwrap_or(Value::Null);
+            sc["banner"] = (!on_board).then(|| st.banner(&shown.screen)).flatten().unwrap_or(Value::Null);
             let pid = plan["playlist_id"].as_i64();
+            let why = if shown.chosen && plan["layer"] == "screen" { json!("Chosen on the Screens page") } else { plan["why"].clone() };
             sc["playing_playlist"] = match pid {
-                Some(p) => json!({"id": p, "name": names.get(&p).cloned().unwrap_or_default(), "from": plan["layer"], "why": plan["why"], "until": plan["until"]}),
+                Some(p) => json!({"id": p, "name": names.get(&p).cloned().unwrap_or_default(), "from": plan["layer"], "why": why, "until": plan["until"]}),
                 None => Value::Null,
             };
             if pid.is_none() {
@@ -509,10 +539,10 @@ async fn admin_preview(State(c): State<Ctx>, req: Request) -> Response {
             let Some(p) = st.playlist_get(playlist).await? else { return Ok(None) };
             let day = st.today(Some(now));
             let items = st.playable_items(p["id"].as_i64().unwrap_or(0), now).await?;
-            Ok::<_, Error>(Some(json!({"screen": {"slug": "", "name": p["name"], "sound": false}, "playlist": {"id": p["id"], "name": p["name"], "from": ""}, "items": items, "today": day})))
+            Ok::<_, Error>(Some(json!({"screen": {"slug": "", "name": p["name"], "sound": false}, "playlist": {"id": p["id"], "name": p["name"], "from": ""}, "items": items, "today": day, "utc_offset_min": st.utc_offset_min(now)})))
         } else {
             let Some(sc) = st.screen_by_slug(&screen).await? else { return Ok(None) };
-            Ok(Some(st.player_state(&sc, now).await?))
+            Ok(Some(player_payload(&s, &sc).await?))
         }
     };
     let mut state = match built.await {
@@ -520,10 +550,16 @@ async fn admin_preview(State(c): State<Ctx>, req: Request) -> Response {
         Ok(None) => return detail(404, "Not Found"),
         Err(e) => return refuse(e),
     };
-    for it in state["items"].as_array_mut().into_iter().flatten() {
+    let admin_url = |it: &mut Value| {
         if let Some(rest) = it["url"].as_str().and_then(|u| u.strip_prefix(media::PUBLIC_PREFIX)).map(str::to_owned) {
             it["url"] = json!(format!("/api/admin/signage/file/{rest}"));
         }
+    };
+    for it in state["items"].as_array_mut().into_iter().flatten() {
+        admin_url(it);
+    }
+    if let Some(item) = state.get_mut("takeover").and_then(|t| t.get_mut("item")) {
+        admin_url(item);
     }
     state["server_time"] = json!(now * 1000);
     Json(state).into_response()
@@ -722,7 +758,9 @@ async fn takeover_set(State(c): State<Ctx>, req: Request) -> Response {
     let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
     let row = match kind {
         "push" => {
-            let mode = payload.get("mode").and_then(Value::as_str).filter(|m| !m.is_empty()).unwrap_or("cleared").to_owned();
+            // Seconds given without a mode mean "for that long".
+            let unsaid = if seconds > 0 { "seconds" } else { "cleared" };
+            let mode = payload.get("mode").and_then(Value::as_str).filter(|m| !m.is_empty()).unwrap_or(unsaid).to_owned();
             s.store.push_set(&target, target_id, &text("media_id"), &mode, seconds).await
         }
         "live" => s.store.live_view_set(&target, target_id, &text("view")).await,

@@ -283,6 +283,14 @@ impl Tracker {
         out
     }
 
+    /// A whole line from somewhere else (a panel), while the lane's own line may be half said: that line is left as it was, and the cooldowns are shared.
+    pub fn aside(&mut self, rules: &[Rule], text: &str, now: f64) -> Vec<Found> {
+        let (used, carried) = (std::mem::take(&mut self.used), std::mem::take(&mut self.carried));
+        let out = self.finish(rules, text, "", now);
+        (self.used, self.carried) = (used, carried);
+        out
+    }
+
     /// The line was dropped, or a new session begins. Cooldowns stay.
     pub fn reset(&mut self) {
         self.used.clear();

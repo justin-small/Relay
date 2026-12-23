@@ -108,11 +108,11 @@ pub struct Plan<'a> {
     pub times: PlanTimes<'a>,
 }
 
-/// Everyone on today's plan against their call time (`checkin.board`): arrived, arrived late, overdue or waiting. Arrivals of an
-/// earlier plan are forgotten.
+/// Everyone on today's plan against their call time (`checkin.board`): arrived, arrived late, overdue or waiting. Arrivals older than
+/// [`ARRIVAL_KEPT_S`](crate::store::ARRIVAL_KEPT_S) are forgotten.
 pub async fn board(pool: &SqlitePool, rules: &[Value], plan: &Plan<'_>, now: f64) -> crate::store::Result<Value> {
     let key = plan_key(plan.tracks, now);
-    sqlx::query("delete from crew_arrivals where plan_id != ?").bind(&key).execute(pool).await?;
+    crate::store::forget_old_arrivals(pool, now).await?;
     let arrivals: BTreeMap<i64, (i64, String)> = sqlx::query("select user_id, cast(strftime('%s', arrived_at) as integer) as ts, method from crew_arrivals where plan_id = ?")
         .bind(&key)
         .fetch_all(pool)

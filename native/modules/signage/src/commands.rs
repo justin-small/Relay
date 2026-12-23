@@ -35,14 +35,14 @@ pub(crate) fn offer(host: &Host) {
     );
     on(
         "signage.live_view",
-        put("Put a live view on screens", "Take over a screen or group with a live view.", TAKEOVER).with("kind", "live").arg(Arg::text("view", "The live view")),
+        put("Put a live view on screens", "Take over a screen or group with a live view.", TAKEOVER).with("kind", "live").arg(Arg::one_of("view", "The live view", &crate::takeover::VIEWS)),
     );
     on(
         "signage.push",
         put("Push a picture or video to screens", "Take over a screen or group with one file from the signage library.", TAKEOVER)
             .with("kind", "push")
             .arg(Arg::text("media_id", "The file's id in the library"))
-            .arg(Arg::text("mode", "When it goes away").optional())
+            .arg(Arg::one_of("mode", "When it goes away: played once, after the seconds, or when cleared", &crate::takeover::MODES).optional())
             .arg(seconds()),
     );
     on(

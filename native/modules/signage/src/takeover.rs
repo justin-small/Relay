@@ -37,6 +37,7 @@ impl Store {
     /// The takeovers that have not run out, each with a `label`.
     pub async fn takeover_rows(&self) -> Result<Vec<Value>> {
         let mut out: Vec<Value> = sqlx::query("select * from signage_takeovers where expires_at = '' or expires_at > ? order by id").bind(now_iso()).fetch_all(&self.pool).await?.iter().map(row_json).collect();
+        self.live.done_keep(&out.iter().filter_map(|r| r["id"].as_i64()).collect());
         // Every screen asks for these, so the files' names come in one read, and only when a takeover shows a file.
         let names: HashMap<String, String> = if out.iter().any(|r| r["kind"] != "live") {
             sqlx::query_as("select id, name from signage_media where id in (select media_id from signage_takeovers)").fetch_all(&self.pool).await?.into_iter().collect()
@@ -74,6 +75,8 @@ impl Store {
         }
         let target_id = self.takeover_target(target, target_id).await?;
         let now = crate::store::epoch_secs();
+        // Against `media_delete` of the pushed file: it must see this push, or this push must see the file gone.
+        let _library = if kind == "push" { Some(self.library.lock().await) } else { None };
         let (mut expires, mut seconds, mut mode, mut media_id) = (String::new(), seconds, mode.to_owned(), media_id.to_owned());
         if kind == "push" {
             if !MODES.contains(&mode.as_str()) {
@@ -171,12 +174,12 @@ impl Store {
     /// The takeover row `screen` shows now, or `None`. A push beats a live view; then the most specific target, then the newest. A
     /// "once" push the screen has already played is skipped.
     pub fn takeover_pick<'a>(&self, screen: &Value, taken: &'a [Value]) -> Option<&'a Value> {
-        let done = self.live.done_id(screen["slug"].as_str().unwrap_or(""));
+        let slug = screen["slug"].as_str().unwrap_or("");
         taken
             .iter()
             .filter_map(|r| {
                 let rank = Self::applies(r, screen)?;
-                if r["kind"] == "push" && r["mode"] == "once" && r["id"].as_i64() == done {
+                if r["kind"] == "push" && r["mode"] == "once" && r["id"].as_i64().is_some_and(|id| self.live.has_done(slug, id)) {
                     return None;
                 }
                 Some(((i64::from(r["kind"] != "push"), rank, -r["id"].as_i64().unwrap_or(0)), r))
