@@ -13,7 +13,7 @@ use crate::backend::{Backend, DeviceFormat, Stream};
 use crate::config::{db_to_gain, ChannelSel, Config, OutputSpec, DEVICE_SOURCE};
 use crate::error::Error;
 use crate::health::Glitches;
-use crate::input::{InCmd, InputCore, InputShared, Sink, Tap};
+use crate::input::{InCmd, InputCore, InputShared, Sink, Tap, MAX_SINKS};
 use crate::meter::MeterShared;
 use crate::output::{new_ring, target_frames, Clip, LaneRx, OutCmd, OutputCore, OutputShared, RING_FRAMES};
 use crate::resamp::resample_offline;
@@ -34,6 +34,9 @@ const RETRY_MAX_S: f64 = 8.0;
 /// How long an output keeps a lane's ring after the matrix stops using it (plenty of blocks for the ramp).
 const WIRE_GRACE_S: f64 = 0.25;
 pub const LOST_SENTENCE: &str = "The audio input stopped. Check the device is plugged in; Relay reconnects on its own.";
+pub const OUTPUT_LOST_SENTENCE: &str = "The audio output stopped. Check the device is plugged in; Relay reconnects on its own.";
+/// Why a listener on a full lane (an output, a meter, captions) gets no sound.
+pub const LANE_FULL_SENTENCE: &str = "This lane already feeds 16 listeners, so one more gets no sound. Take something else off the lane.";
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Who {
@@ -98,6 +101,9 @@ struct OutputRt {
     format: Option<DeviceFormat>,
     /// The matrix last sent (dense, lane-major), so an unchanged matrix is not sent again.
     matrix_sent: Option<Vec<f32>>,
+    /// The stall watch of a device output: the frames it had asked for when last seen to move, and when.
+    seen_frames: u64,
+    seen_at: f64,
 }
 
 struct TapRec {
@@ -120,10 +126,21 @@ struct Inner {
     now: f64,
 }
 
+/// The cores a network source or sender runs on its own thread. Kept apart from [`Inner`], whose lock is held while
+/// device drivers list and open devices: [`Engine::push`] and [`Engine::pull_into`] must not wait for that.
+#[derive(Default)]
+struct Callers {
+    inputs: HashMap<String, Arc<Mutex<InputCore>>>,
+    /// The core and its channel count.
+    outputs: HashMap<String, (Arc<Mutex<OutputCore>>, usize)>,
+}
+
 pub struct Engine {
     backend: Arc<dyn Backend>,
     glitches: Arc<Glitches>,
     inner: Mutex<Inner>,
+    /// Taken after `inner` when both are held, and only for a lookup or a swap.
+    callers: Mutex<Callers>,
 }
 
 impl Engine {
@@ -152,11 +169,25 @@ impl Engine {
             next_gen: 1,
             now: 0.0,
         };
-        Self { backend, glitches, inner: Mutex::new(inner) }
+        Self { backend, glitches, inner: Mutex::new(inner), callers: Mutex::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn callers(&self) -> MutexGuard<'_, Callers> {
+        self.callers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Let `push` and `pull` see the external inputs and pull outputs there are now.
+    fn publish(&self, g: &Inner) {
+        let next = Callers {
+            inputs: g.inputs.iter().filter_map(|(k, i)| Some((k.clone(), Arc::clone(i.ext.as_ref()?)))).collect(),
+            outputs: g.outputs.iter().filter_map(|(k, o)| Some((k.clone(), (Arc::clone(o.pull.as_ref()?), o.spec.channels)))).collect(),
+        };
+        let old = std::mem::replace(&mut *self.callers(), next);
+        drop(old);
     }
 
     // -- configuration ------------------------------------------------------------------------------------
@@ -172,6 +203,7 @@ impl Engine {
         g.cfg = cfg.clone();
         if !cfg.enabled {
             g.stop_all();
+            self.publish(&g);
             return Ok(());
         }
         g.running = true;
@@ -180,12 +212,15 @@ impl Engine {
         g.send_matrices();
         g.rewire();
         g.reap();
+        self.publish(&g);
         Ok(())
     }
 
     /// Close everything. Taps stay registered and reconnect on the next `apply`.
     pub fn shutdown(&self) {
-        self.lock().stop_all();
+        let mut g = self.lock();
+        g.stop_all();
+        self.publish(&g);
     }
 
     /// Call every half second or so from a non-realtime thread: notices failed streams, reopens them with
@@ -235,13 +270,8 @@ impl Engine {
     /// `config::input_id`); `data` is interleaved `channels` x frames at `rate`. Runs the same path as a device
     /// callback, on the calling thread.
     pub fn push(&self, input_id: &str, data: &[f32], channels: usize, rate: u32) -> Result<(), Error> {
-        let core = {
-            let g = self.lock();
-            match g.inputs.get(input_id).and_then(|i| i.ext.clone()) {
-                Some(c) => c,
-                None => return Err(Error::UnknownInput(input_id.to_string())),
-            }
-        };
+        let core = self.callers().inputs.get(input_id).map(Arc::clone);
+        let Some(core) = core else { return Err(Error::UnknownInput(input_id.to_string())) };
         let mut core = core.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         core.ensure_format(channels, rate);
         core.process(data);
@@ -264,12 +294,8 @@ impl Engine {
     }
 
     fn pull_core(&self, output_id: &str) -> Result<(Arc<Mutex<OutputCore>>, usize), Error> {
-        let g = self.lock();
-        match g.outputs.get(output_id) {
-            Some(o) => match &o.pull {
-                Some(core) => Ok((std::sync::Arc::clone(core), o.spec.channels)),
-                None => Err(Error::UnknownOutput(output_id.to_string())),
-            },
+        match self.callers().outputs.get(output_id) {
+            Some((core, channels)) => Ok((Arc::clone(core), *channels)),
             None => Err(Error::UnknownOutput(output_id.to_string())),
         }
     }
@@ -345,7 +371,8 @@ impl Engine {
         let spec = g.cfg.lanes.iter().find(|l| l.lane == n);
         let open = spec.and_then(|s| g.inputs.get(&s.input_id())).is_some_and(|i| g.input_state(i, now) == StreamState::Open);
         let last_input_age_s = g.lanes.get(n.checked_sub(1)?).and_then(|r| r.seen_at).map(|t| now - t);
-        Some(TapHealth { patched: spec.is_some(), open, last_input_age_s, dropped })
+        let refused = g.refused(n.checked_sub(1)?, &Who::Tap(tap));
+        Some(TapHealth { patched: spec.is_some(), open, refused, last_input_age_s, dropped })
     }
 
     pub fn status(&self) -> Status {
@@ -364,7 +391,9 @@ impl Engine {
                     patched: spec.is_some(),
                     input: spec.map(|s| s.input_id()),
                     state: spec.map(|_| input.map_or(StreamState::Closed, |i| g.input_state(i, now))),
-                    error: input.and_then(|i| g.input_error(i, now)),
+                    error: input
+                        .and_then(|i| g.input_error(i, now))
+                        .or_else(|| g.desired_consumers(n).iter().any(|(who, _)| g.refused(n, who)).then(|| LANE_FULL_SENTENCE.to_string())),
                     subscribers: rec.wires.iter().filter(|w| w.stale_at.is_none()).count(),
                     meter: rec.shared.reading(),
                     last_input_age_s: if spec.is_some() { rec.seen_at.map(|t| now - t) } else { None },
@@ -400,7 +429,7 @@ impl Engine {
                     name: o.spec.name.clone(),
                     kind: if o.spec.is_device() { OutputKind::Device } else { OutputKind::Pull },
                     state: o.state,
-                    error: o.error.clone(),
+                    error: o.error.clone().or_else(|| (0..MAX_LANES).any(|n| g.refused(n, &Who::Output(o.spec.id.clone()))).then(|| LANE_FULL_SENTENCE.to_string())),
                     channels: o.spec.channels,
                     rate: o.format.map(|f| f.rate),
                     latency_ms: o.spec.latency_ms,
@@ -623,6 +652,8 @@ impl Inner {
                 pull: None,
                 format: None,
                 matrix_sent: None,
+                seen_frames: 0,
+                seen_at: now,
             };
             self.open_output(&mut rt, now);
             self.outputs.insert(rt.spec.id.clone(), rt);
@@ -663,11 +694,19 @@ impl Inner {
         rt.error = None;
         rt.backoff = RETRY_FIRST_S;
         rt.matrix_sent = None;
+        rt.seen_frames = rt.shared.frames_out.load(Relaxed);
+        rt.seen_at = now;
     }
 
     fn check_output(&mut self, rt: &mut OutputRt, now: f64) {
+        let frames = rt.shared.frames_out.load(Relaxed);
+        if frames != rt.seen_frames {
+            rt.seen_frames = frames;
+            rt.seen_at = now;
+        }
         if let Some(stream) = &rt.stream {
-            if let Some(msg) = stream.error() {
+            let failure = stream.error().or_else(|| (now - rt.seen_at > LOST_AFTER_S).then(|| OUTPUT_LOST_SENTENCE.to_string()));
+            if let Some(msg) = failure {
                 rt.stream = None;
                 rt.cmd = None;
                 rt.discards = None;
@@ -751,6 +790,12 @@ impl Inner {
         out
     }
 
+    /// `who` should be listening to lane `n` (0-based) but the lane is full, so it has no wire.
+    fn refused(&self, n: usize, who: &Who) -> bool {
+        let Some(rec) = self.lanes.get(n) else { return false };
+        rec.wires.len() >= MAX_SINKS && !rec.wires.iter().any(|w| w.who == *who) && self.desired_consumers(n).iter().any(|(d, _)| d == who)
+    }
+
     fn rewire_lane(&mut self, n: usize) {
         if !self.running {
             return;
@@ -810,7 +855,9 @@ impl Inner {
         });
         if let Some((k, g)) = tap_at.clone() {
             for (who, who_gen) in desired {
-                if wires.iter().any(|w| w.who == who && w.who_gen == who_gen) {
+                // A lane serves MAX_SINKS rings, those still ramping down included. One more would be dropped by the
+                // input without a word, so it is not made here and is asked for again at the next rewire.
+                if wires.len() >= MAX_SINKS || wires.iter().any(|w| w.who == who && w.who_gen == who_gen) {
                     continue;
                 }
                 if let Some(w) = self.make_wire(n, &k, g, who, who_gen) {

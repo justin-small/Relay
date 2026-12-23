@@ -75,6 +75,8 @@ pub struct LineEvent {
     /// When the line's first delta arrived (its own commit time when it never had one).
     pub started: f64,
     pub ended: f64,
+    /// For a translation, the `seq` of each committed line it translates. Empty for every other line.
+    pub sources: Vec<u64>,
 }
 
 pub type LineSink = Arc<dyn Fn(&LineEvent) + Send + Sync>;
@@ -113,7 +115,6 @@ pub struct Channel {
     lang: String,
     redactor: Box<dyn Redact>,
     history: VecDeque<Line>,
-    history_cap: usize,
     open_text: String,
     /// The seq of the latest delta in the open segment.
     open_seq: u64,
@@ -261,9 +262,15 @@ impl Hub {
         (self.clock)()
     }
 
-    /// How many committed lines a channel keeps for a late viewer. Applies to channels made after the call (as in Python).
+    /// How many committed lines a channel keeps for a late viewer. Applies to every channel at once: a shorter history is cut now.
     pub fn set_history_lines(&self, n: usize) {
-        lock(&self.inner).history_lines = n.max(1);
+        let mut inner = lock(&self.inner);
+        let cap = n.max(1);
+        inner.history_lines = cap;
+        for ch in &mut inner.channels {
+            let extra = ch.history.len().saturating_sub(cap);
+            ch.history.drain(..extra);
+        }
     }
 
     /// Modules that take every committed line too (the OBS caption sender, the recorder): added in a module's `attach` and removed
@@ -301,7 +308,6 @@ impl Hub {
             lang: lang.to_owned(),
             redactor: (self.factory)(&inner.blocklist),
             history: VecDeque::new(),
-            history_cap: inner.history_lines,
             open_text: String::new(),
             open_seq: 0,
             delta_count: 0,
@@ -334,6 +340,14 @@ impl Hub {
         if !ch.final_subscribers.is_empty() {
             let finals = sse_frame(&ch.snapshot(true, now), None);
             Channel::push(&mut ch.final_subscribers, &finals);
+        }
+    }
+
+    /// [`Hub::reset`] every channel there is of `stream`, whatever its language.
+    pub fn reset_stream(&self, stream: &str) {
+        let langs: Vec<String> = lock(&self.inner).channels.iter().filter(|c| c.stream == stream).map(|c| c.lang.clone()).collect();
+        for lang in langs {
+            self.reset(stream, &lang);
         }
     }
 
@@ -373,6 +387,21 @@ impl Hub {
     /// segment from the API when there is one: it is redacted in one pass so the committed line is authoritative whatever the
     /// delta chunking was.
     pub fn publish_final(&self, stream: &str, lang: &str, text: Option<&str>) -> String {
+        self.commit(stream, lang, text, &[]).map_or_default(|e| e.text)
+    }
+
+    /// [`Hub::publish_final`], returning the committed line with its `seq`; `None` when nothing was left to publish.
+    pub fn publish_final_line(&self, stream: &str, lang: &str, text: Option<&str>) -> Option<LineEvent> {
+        self.commit(stream, lang, text, &[])
+    }
+
+    /// Commit a translation of the lines numbered `sources`, so that the sinks can tell which lines it answers: a translation lands
+    /// after its source, often while the next line is being spoken, so its time says nothing about that.
+    pub fn publish_translation(&self, stream: &str, lang: &str, text: &str, sources: &[u64]) -> String {
+        self.commit(stream, lang, Some(text), sources).map_or_default(|e| e.text)
+    }
+
+    fn commit(&self, stream: &str, lang: &str, text: Option<&str>, sources: &[u64]) -> Option<LineEvent> {
         let now = self.now();
         let event;
         {
@@ -401,20 +430,21 @@ impl Hub {
                     let frame = ch.cleared_frame(now);
                     ch.fanout(&frame, false);
                 }
-                return String::new();
+                return None;
             }
             inner.seq += 1;
+            let cap = inner.history_lines;
             let seq = inner.seq;
             let ch = &mut inner.channels[i];
             ch.last_delta_ts = Some(now);
             ch.history.push_back(Line { seq, text: final_text.clone(), ts: now });
-            while ch.history.len() > ch.history_cap {
+            while ch.history.len() > cap {
                 ch.history.pop_front();
             }
             let msg = json!({"stream": stream, "lang": lang, "seq": seq, "delta": "", "text": final_text, "final": true, "ts": now});
             let frame = sse_frame(&msg, Some(seq));
             ch.fanout(&frame, true);
-            event = LineEvent { stream: stream.to_owned(), lang: lang.to_owned(), seq, text: final_text, started: started.unwrap_or(now), ended: now };
+            event = LineEvent { stream: stream.to_owned(), lang: lang.to_owned(), seq, text: final_text, started: started.unwrap_or(now), ended: now, sources: sources.to_vec() };
         }
         // The sinks run without the hub's lock, so one that publishes or subscribes cannot deadlock it.
         let sinks: Vec<LineSink> = lock(&self.sinks).iter().map(|(_, s)| Arc::clone(s)).collect();
@@ -423,7 +453,7 @@ impl Hub {
                 tracing::warn!("a line sink failed; the line was still published");
             }
         }
-        event.text
+        Some(event)
     }
 
     /// A control message (a target-set change) to every viewer on every channel. No `id:`: it is not a caption.

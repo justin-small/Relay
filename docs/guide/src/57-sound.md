@@ -56,7 +56,8 @@ not use the words SPL or Leq.
 4. Take the calibrator off and click **Save meters**.
 
 The card now says **dB SPL**. Calibrate again if you change the microphone, its
-gain or the lane.
+gain or the lane. Saving a meter on another lane marks it as not calibrated,
+unless you typed a new calibration figure at the same time.
 
 ## Warn and limit
 
@@ -110,13 +111,20 @@ out of the figures unless you tick **Include rehearsal**.
    that flashes.
 5. Click **Save**.
 
+The two stream alerts need **Record the stream mix** turned on. While captions
+are running, a stream with no sound at all counts as quieter than your level.
+
+The log saves a second only while a meter hears something, and keeps at most
+six hours for one service.
+
 An alert is raised once, then not again for a minute. It clears after five
 seconds of being back in range.
 
 Pick a **Service** and click **Show report** for the graph and the totals.
 Levels are averaged as energy, not as plain decibel numbers, so a short loud
 moment is not hidden. **Recent services** compares the last services side by
-side. Two downloads are offered:
+side. Sound heard while captions were not running is listed under **Service**
+by its day, but is left out of **Recent services**. Two downloads are offered:
 
 - **Download every second** is one row per second per meter.
 - **Download by plan item** gives each plan item's average, loudest level and

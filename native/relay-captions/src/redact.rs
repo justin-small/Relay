@@ -226,7 +226,7 @@ impl Redactor {
         false
     }
 
-    /// The spans of `folded` a term matches: whole words only, the first term that fits at a position wins.
+    /// The spans of `folded` a term matches: whole words only, the longest term that fits at a position wins.
     fn matches(&self, folded: &[char]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut i = 0;
@@ -245,6 +245,8 @@ impl Redactor {
     }
 
     fn match_at(&self, folded: &[char], start: usize) -> Option<usize> {
+        // Where the longest term found so far ends, so that the order of the list changes nothing.
+        let mut longest = None;
         'terms: for words in &self.folded {
             let mut at = start;
             for (n, word) in words.iter().enumerate() {
@@ -265,9 +267,9 @@ impl Redactor {
             if at < folded.len() && is_w(folded[at]) {
                 continue;
             }
-            return Some(at);
+            longest = longest.max(Some(at));
         }
-        None
+        longest
     }
 
     fn remove(&self, text: &[char], allow_match_at_start: bool) -> Vec<char> {

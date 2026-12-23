@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use relay_captions::engine::{Captions, Outside, Settings};
+use relay_captions::engine::{Captions, NotSaved, Outside, Settings};
 use relay_core::screens::{BuildingsCap, BUILDINGS};
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -73,8 +73,8 @@ impl Settings for BuildingSettings {
     fn get(&self) -> Value {
         overlay(self.base.get(), &self.building)
     }
-    fn save(&self, patch: &Value) {
-        self.base.save(&json!({BLOCK: {self.building.as_str(): patch}}));
+    fn save(&self, patch: &Value) -> Result<(), NotSaved> {
+        self.base.save(&json!({BLOCK: {self.building.as_str(): patch}}))
     }
     fn blocklist_path(&self) -> PathBuf {
         self.base.blocklist_path()

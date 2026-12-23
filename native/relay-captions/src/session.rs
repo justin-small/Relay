@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::clock;
+use crate::offline::SCHEME;
 use crate::transcribe::{Audio, SessionSpec, MAX_AUDIO_FRAME_BYTES};
 use crate::transcript::{is_fatal, Emit, Transcript};
 
@@ -38,6 +39,10 @@ const TAIL_S: f64 = 1.0;
 /// before that.
 pub const KEEPALIVE_AFTER: Duration = Duration::from_secs(8);
 const KEEPALIVE_S: f64 = 0.1;
+/// How long Stop waits for a session's loop to end.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+/// How long a session of the offline engine is given, on Stop, to read what was being said.
+pub const LAST_WORDS_WAIT: Duration = Duration::from_secs(5);
 
 /// Where to connect.
 #[derive(Clone, Debug)]
@@ -124,6 +129,11 @@ impl AudioFeed {
     pub fn channel(capacity: usize) -> (AudioSender, AudioFeed) {
         let q = Arc::new(Queue { frames: Mutex::new(VecDeque::new()), wake: Notify::new(), closed: AtomicBool::new(false), capacity: capacity.max(1), dropped: AtomicU64::new(0) });
         (AudioSender(Arc::clone(&q)), AudioFeed(q))
+    }
+
+    /// The next frame if one is waiting now.
+    fn try_recv(&mut self) -> Option<Bytes> {
+        lock(&self.0.frames).pop_front()
     }
 
     /// The next frame, or `None` once the sender is gone and the queue is empty.
@@ -256,7 +266,8 @@ impl Session {
         let task = lock(&self.task).take();
         if let Some(mut task) = task {
             // The loop closes its socket and commits the open line on the way out; a stuck one is cut short.
-            if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
+            let wait = if self.shared.spec.url.starts_with(SCHEME) { LAST_WORDS_WAIT + STOP_WAIT } else { STOP_WAIT };
+            if tokio::time::timeout(wait, &mut task).await.is_err() {
                 tracing::warn!("[{}] did not stop in time", self.shared.name);
                 task.abort();
             }
@@ -443,6 +454,11 @@ async fn connection(
         tokio::select! {
             changed = stop.changed() => {
                 if changed.is_err() || *stop.borrow() {
+                    // The offline engine reads whole phrases, so the one being spoken is not text yet. A service sends it as it
+                    // hears it, and is not waited for.
+                    if shared.spec.url.starts_with(SCHEME) {
+                        last_words(shared, conn, transcript, audio, epoch).await;
+                    }
                     return End::Stopped;
                 }
             }
@@ -532,6 +548,35 @@ async fn connection(
                 shared.emit(transcript.commit_idle(epoch.elapsed().as_secs_f64()));
             }
         }
+    }
+}
+
+/// Send what audio is still waiting, close the sending end, and read what comes back until the engine is done or
+/// [`LAST_WORDS_WAIT`] has passed.
+async fn last_words(shared: &Shared, conn: Conn, transcript: &mut Transcript, audio: &mut AudioFeed, epoch: Instant) {
+    let Conn { out, mut inc } = conn;
+    let heard = async {
+        let send = async {
+            while let Some(pcm) = audio.try_recv() {
+                lock(&shared.state).audio_s += pcm.len() as f64 / PCM_BYTES_PER_S;
+                if !send_binary(&out, &pcm).await {
+                    break;
+                }
+            }
+            drop(out);
+        };
+        let read = async {
+            while let Some(Incoming::Text(raw)) = inc.recv().await {
+                if let Ok(evt) = serde_json::from_str::<Value>(&raw) {
+                    let (emits, _) = transcript.handle(&evt, epoch.elapsed().as_secs_f64(), clock::wall());
+                    shared.emit(emits);
+                }
+            }
+        };
+        tokio::join!(send, read);
+    };
+    if tokio::time::timeout(LAST_WORDS_WAIT, heard).await.is_err() {
+        tracing::warn!("[{}] the last words were not read in time", shared.name);
     }
 }
 

@@ -44,6 +44,8 @@ const FINISH_WAIT: Duration = Duration::from_secs(3);
 const HEALTH_EVERY: Duration = Duration::from_secs(1);
 pub const OFFLINE_WARNING: &str = "The transcription service cannot be reached, so captions are running offline. Translation still needs the internet.";
 
+pub const NO_TARGET_WARNING: &str = "No target language is enabled, so captions run without translation. Turn one on.";
+
 pub const REHEARSAL_REFUSAL: &str = "Rehearsal mode: capture is disabled so nothing is billed. The viewer pages are showing canned captions. Restart Relay without RELAY_DEMO=1 to go live.";
 
 /// A fixed sentence for each way a start can be refused, by key. `capture` has none: the audio device's own sentence is in the
@@ -72,7 +74,7 @@ pub trait Settings: Send + Sync + 'static {
     /// The whole settings object, as `config.get()` returns it.
     fn get(&self) -> Value;
     /// Merge a patch in and save it (`config.save`).
-    fn save(&self, patch: &Value);
+    fn save(&self, patch: &Value) -> Result<(), NotSaved>;
     fn blocklist_path(&self) -> PathBuf;
     fn recordings_path(&self) -> PathBuf;
 }
@@ -303,10 +305,20 @@ impl Captions {
     pub fn last_error(&self) -> Option<String> {
         let v = lock(&self.view);
         if v.attached {
-            v.last_error.clone()
+            v.last_error.clone().or_else(|| Self::missing(&v))
         } else {
             None
         }
+    }
+
+    /// What running captions lack to be translated, as it stands now.
+    fn missing(v: &View) -> Option<String> {
+        let translator = v.translator.as_ref().filter(|_| v.running)?;
+        // With no target enabled there is nothing to translate, and the captions still run; say so.
+        if translator.targets().is_empty() {
+            return Some(NO_TARGET_WARNING.to_owned());
+        }
+        v.translation_route.as_ref().filter(|r| r.key.is_empty()).and_then(|_| start_message("no_translation_key")).map(str::to_owned)
     }
 
     fn sessions(&self) -> Vec<Value> {
@@ -419,7 +431,8 @@ impl Captions {
             let v = lock(&self.view);
             (v.stream_running, v.stream_started_at)
         };
-        let sessions: Vec<Value> = self.sessions().iter().map(|s| json!({"name": s["name"], "state": s["state"]})).collect();
+        // Each session's whole health, so the page's table (cost, last text) moves with the meter.
+        let sessions = self.sessions();
         json!({
             "type": "meter",
             "running": stream_running,
@@ -533,16 +546,15 @@ impl Captions {
         }
         let src = source_language(&cfg);
         self.hub.reset(TRANSCRIPTION_STREAM, &src);
+        // Every language starts empty, not only the one being spoken: the last run's translations are still in their channels.
+        self.hub.reset_stream(TRANSLATION_STREAM);
         let enabled = enabled_targets(&cfg);
         // The recorded window is exactly this start to the matching stop.
         self.begin_recording(&cfg, &src, &enabled).await;
         self.open_text_pipeline(&enabled, &cfg, &backend, &key, &src);
-        // With no target enabled there is nothing to translate, and the captions still run; say so.
-        let mut error = if enabled.is_empty() { Some("No target language is enabled, so captions run without translation. Turn one on.".to_owned()) } else { None };
-        if !enabled.is_empty() && lock(&self.view).translation_route.as_ref().is_some_and(|r| r.key.is_empty()) {
-            error = start_message("no_translation_key").map(str::to_owned);
-        }
-        lock(&self.view).last_error = error;
+        // What is missing for translation is read from the state as it is asked for ([`Captions::last_error`]), so it follows a
+        // language or a key added later.
+        lock(&self.view).last_error = None;
         self.watch_health();
         self.push_status();
         Ok(self.status())
@@ -624,7 +636,7 @@ impl Captions {
             self.hub.add_line_sink(
                 "recorder",
                 Arc::new(move |e: &LineEvent| {
-                    lock(&recorder).append(&e.stream, &e.lang, e.seq, &e.text, e.started, e.ended);
+                    lock(&recorder).append_line(e);
                 }),
             );
         }
@@ -702,8 +714,8 @@ impl Captions {
         let hub = Arc::clone(&self.hub);
         let on_final: crate::translate::Final = {
             let hub = Arc::clone(&hub);
-            Arc::new(move |target, text| {
-                hub.publish_final(TRANSLATION_STREAM, target, Some(text));
+            Arc::new(move |target, text, sources| {
+                hub.publish_translation(TRANSLATION_STREAM, target, text, sources);
             })
         };
         let source_label = relay_core::languages::SOURCE.label;
@@ -742,8 +754,9 @@ impl Captions {
         // side could catch once they are Arabic or Chinese. A removed word is never sent to the model, so it cannot reach any language.
         let on_final_source: crate::session::OnText = {
             Arc::new(move |text| {
-                let line = hub.publish_final(TRANSCRIPTION_STREAM, &lang, Some(text));
-                translator.submit(&line);
+                if let Some(line) = hub.publish_final_line(TRANSCRIPTION_STREAM, &lang, Some(text)) {
+                    translator.submit_line(&line.text, line.seq);
+                }
             })
         };
         let session = Arc::new(Session::new("transcribe", spec, Arc::clone(&self.connect), on_delta, on_final_source, self.push_status_later()));
@@ -861,14 +874,14 @@ impl Captions {
 
     // ---- per-target toggling ----------------------------------------------------------------------------------------------
     /// Switch a target on or off: saved, and followed by a running translator at once.
-    pub async fn set_target(&self, target: &str, enabled: bool) -> Result<Value, UnknownTarget> {
+    pub async fn set_target(&self, target: &str, enabled: bool) -> Result<Value, TargetError> {
         let cfg = self.settings.get();
         if !relay_core::languages::target_names(&source_language(&cfg)).contains(&target) {
-            return Err(UnknownTarget);
+            return Err(TargetError::Unknown);
         }
         let mut spec = cfg.get("targets").and_then(|t| t.get(target)).cloned().unwrap_or_else(|| json!({}));
         spec["enabled"] = json!(enabled);
-        self.settings.save(&json!({"targets": {target: spec}}));
+        self.settings.save(&json!({"targets": {target: spec}})).map_err(|NotSaved| TargetError::NotSaved)?;
         if lock(&self.view).attached {
             self.apply_target(target, enabled).await;
         } else {
@@ -987,6 +1000,14 @@ impl Captions {
     }
 }
 
-/// `set_target` named a language Relay does not offer.
+/// Why `set_target` changed nothing.
 #[derive(Debug, PartialEq, Eq)]
-pub struct UnknownTarget;
+pub enum TargetError {
+    /// A language Relay does not offer.
+    Unknown,
+    NotSaved,
+}
+
+/// A settings change that could not be written.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotSaved;

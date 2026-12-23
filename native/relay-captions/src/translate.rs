@@ -84,7 +84,8 @@ pub fn check(source: &str, out: &Value, codes: &[String]) -> Vec<(String, String
 }
 
 /// What a session reports to the status feed (`health()`).
-pub type Final = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// A translation to publish: the target, the text, and the `seq` of each source line it translates.
+pub type Final = Arc<dyn Fn(&str, &str, &[u64]) + Send + Sync>;
 pub type Status = Arc<dyn Fn() + Send + Sync>;
 
 struct State {
@@ -101,7 +102,8 @@ struct State {
     dropped: u64,
     last_latency_s: Option<f64>,
     context: VecDeque<String>,
-    queue: VecDeque<String>,
+    /// Lines waiting, each with its source line's `seq` when it has one.
+    queue: VecDeque<(String, Option<u64>)>,
     worker: Option<JoinHandle<()>>,
     /// Counts route changes, so a late failure from the old provider is not held against the new one.
     route: u64,
@@ -262,6 +264,15 @@ impl Translator {
 
     /// A committed source line. Never blocks the caller.
     pub fn submit(&self, line: &str) {
+        self.queue_line(line, None);
+    }
+
+    /// [`Translator::submit`] a line the hub numbered `seq`, so that its translations say which line they answer.
+    pub fn submit_line(&self, line: &str, seq: u64) {
+        self.queue_line(line, Some(seq));
+    }
+
+    fn queue_line(&self, line: &str, seq: Option<u64>) {
         let line = line.trim();
         if line.is_empty() {
             return;
@@ -276,15 +287,15 @@ impl Translator {
                 s.queue.pop_front();
                 s.dropped += 1;
             }
-            s.queue.push_back(line.to_owned());
+            s.queue.push_back((line.to_owned(), seq));
         }
         self.0.wake.notify_one();
     }
 
     async fn run(self) {
         loop {
-            let lines: Vec<String> = loop {
-                let taken: Vec<String> = lock(&self.0.state).queue.drain(..).collect();
+            let lines: Vec<(String, Option<u64>)> = loop {
+                let taken: Vec<(String, Option<u64>)> = lock(&self.0.state).queue.drain(..).collect();
                 if !taken.is_empty() {
                     break taken;
                 }
@@ -293,10 +304,11 @@ impl Translator {
                 }
                 self.0.wake.notified().await;
             };
-            let text = lines.join(" ");
+            let sources: Arc<[u64]> = lines.iter().filter_map(|(_, seq)| *seq).collect();
+            let text = lines.into_iter().map(|(line, _)| line).collect::<Vec<_>>().join(" ");
             let targets = self.targets();
             if !targets.is_empty() {
-                self.translate(&text, &targets).await;
+                self.translate(&text, &sources, &targets).await;
             }
             let mut s = lock(&self.0.state);
             s.context.push_back(text);
@@ -306,14 +318,14 @@ impl Translator {
         }
     }
 
-    async fn translate(&self, text: &str, targets: &[String]) {
+    async fn translate(&self, text: &str, sources: &Arc<[u64]>, targets: &[String]) {
         let started = Instant::now();
         // A set, so that aborting the worker (`stop`) drops the calls in flight with it.
         let mut jobs = tokio::task::JoinSet::new();
         for target in targets {
             let me = self.clone();
-            let (text, target) = (text.to_owned(), target.clone());
-            jobs.spawn(async move { me.translate_one(&text, &target).await });
+            let (text, sources, target) = (text.to_owned(), Arc::clone(sources), target.clone());
+            jobs.spawn(async move { me.translate_one(&text, &sources, &target).await });
         }
         let mut errors = Vec::new();
         let mut dropped = 0;
@@ -340,7 +352,7 @@ impl Translator {
         }
     }
 
-    async fn translate_one(&self, text: &str, target: &str) -> Outcome {
+    async fn translate_one(&self, text: &str, sources: &[u64], target: &str) -> Outcome {
         let code = iso(target);
         let (route, reply) = self.request(text, &code, &prompt_name(target)).await;
         let out = match reply {
@@ -358,7 +370,7 @@ impl Translator {
         let Some((_, said)) = good.into_iter().next() else { return Outcome::Dropped };
         // Still in the list? It may have been switched off while in flight.
         if lock(&self.0.state).targets.contains(target) {
-            (self.0.on_final)(target, &said);
+            (self.0.on_final)(target, &said, sources);
         }
         Outcome::Published
     }

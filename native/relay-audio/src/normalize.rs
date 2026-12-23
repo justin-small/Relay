@@ -69,6 +69,20 @@ fn device_of(item: &Value) -> Value {
     }
 }
 
+/// The host APIs PortAudio named devices after. v2.0 saved a sound card as "<host API>: <name>".
+const HOST_APIS: [&str; 9] = ["Core Audio: ", "Windows WASAPI: ", "Windows DirectSound: ", "Windows WDM-KS: ", "MME: ", "ASIO: ", "ALSA: ", "OSS: ", "JACK Audio Connection Kit: "];
+
+/// The device of a lane or an output of the kind `source`. A sound card saved the v2.0 way is rewritten to the bare name the
+/// engine knows it by, whether or not it is plugged in.
+fn saved_device(item: &Value, source: &str) -> Value {
+    let device = device_of(item);
+    if source != DEVICE_SOURCE {
+        return device;
+    }
+    let bare = device.as_str().and_then(|s| HOST_APIS.iter().find_map(|api| s.trim().strip_prefix(api))).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    bare.map_or(device, Value::String)
+}
+
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
@@ -115,11 +129,12 @@ pub fn normalize(raw: &Value) -> Value {
             other => json!(int_in(other, 0, 255, 0, false)),
         };
         let source = py_str(item.get("source").unwrap_or(&Value::Null)).trim().to_lowercase();
+        let source = clip(if source.is_empty() { DEVICE_SOURCE } else { &source }, 40);
         lanes.push(json!({
             "lane": n,
             "name": clip(py_str(item.get("name").unwrap_or(&Value::Null)).trim(), 40),
-            "source": clip(if source.is_empty() { DEVICE_SOURCE } else { &source }, 40),
-            "device": device_of(&item),
+            "device": saved_device(&item, &source),
+            "source": source,
             "channel": channel,
         }));
     }
@@ -136,11 +151,12 @@ pub fn normalize(raw: &Value) -> Value {
             continue;
         }
         let kind = py_str(item.get("output").unwrap_or(&Value::Null)).trim().to_lowercase();
+        let kind = clip(if kind.is_empty() { DEVICE_SOURCE } else { &kind }, 40);
         outputs.push(json!({
             "id": oid,
             "name": clip(py_str(item.get("name").unwrap_or(&Value::Null)).trim(), 40),
-            "output": clip(if kind.is_empty() { DEVICE_SOURCE } else { &kind }, 40),
-            "device": device_of(&item),
+            "device": saved_device(&item, &kind),
+            "output": kind,
             "channels": int_in(item.get("channels"), 1, LANES, 2, false),
             "latency_ms": int_in(item.get("latency_ms"), MIN_LATENCY_MS, MAX_LATENCY_MS, DEFAULT_LATENCY_MS, false),
         }));

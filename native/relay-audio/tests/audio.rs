@@ -38,16 +38,21 @@ async fn database() -> (Auth, PathBuf) {
 struct Memory {
     audio_bus: Mutex<Value>,
     metering: Mutex<Value>,
+    /// The disk is full: nothing is written.
+    full: std::sync::atomic::AtomicBool,
 }
 
 impl Store for Memory {
     fn audio_bus(&self) -> Value {
         self.audio_bus.lock().unwrap().clone()
     }
-    fn save_audio_bus(&self, cfg: &Value) -> Value {
+    fn save_audio_bus(&self, cfg: &Value) -> Result<Value, Error> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(Error::NotSaved);
+        }
         let clean = normalize(cfg);
         *self.audio_bus.lock().unwrap() = clean.clone();
-        clean
+        Ok(clean)
     }
     fn targets(&self) -> Vec<String> {
         vec!["es".into(), "fr".into()]
@@ -59,10 +64,13 @@ impl MeterStore for Memory {
         let m = self.metering.lock().unwrap().clone();
         if m.is_null() { json!({"meters": []}) } else { m }
     }
-    fn save_metering(&self, cfg: &Value) -> Value {
+    fn save_metering(&self, cfg: &Value) -> Result<Value, Error> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(Error::NotSaved);
+        }
         let clean = metering::normalize(cfg);
         *self.metering.lock().unwrap() = clean.clone();
-        clean
+        Ok(clean)
     }
 }
 
@@ -487,7 +495,7 @@ async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
     let w = world().await;
     w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": []})).await.unwrap();
     let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);
-    let saved = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}]})).await;
+    let saved = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}]})).await.unwrap();
     assert_eq!(saved["config"]["meters"][0]["calibrated"], false);
     let m = std::sync::Arc::clone(&meters);
     wait_for("the meter to hear the lane", || {
@@ -502,14 +510,68 @@ async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
     assert_eq!(meters.calibrate("zz", &json!(94)).unwrap_err(), "off");
     assert_eq!(meters.calibrate("m1", &json!("loud")).unwrap_err(), "reference");
     let cal = meters.calibrate("m1", &json!(94)).expect("a signal is arriving");
-    let done = meters.save_calibration("m1", cal);
+    let done = meters.save_calibration("m1", cal).unwrap();
     assert_eq!(done["config"]["meters"][0]["calibrated"], true);
     // a hand-set calibration counts as calibrated, unless the post says otherwise
-    let hand = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1, "calibration_db": 100.0}]})).await;
+    let hand = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1, "calibration_db": 100.0}]})).await.unwrap();
     assert_eq!(hand["config"]["meters"][0]["calibrated"], true);
+    // a write that fails is reported, and what was saved stays
+    w.store.full.store(true, Ordering::SeqCst);
+    assert!(matches!(meters.save(&json!({"meters": []})).await, Err(Error::NotSaved)));
+    assert!(matches!(meters.save_calibration("m1", 1.0), Err(Error::NotSaved)));
+    assert!(matches!(w.bus.save(&json!({"lanes": [], "outputs": []})).await, Err(Error::NotSaved)));
+    assert_eq!(meters.config()["meters"][0]["calibration_db"], 100.0);
+    assert_eq!(w.bus.page().await["config"]["lanes"].as_array().unwrap().len(), setup_payload()["lanes"].as_array().unwrap().len());
     meters.stop();
     assert_eq!(meters.snapshot("m1").unwrap()["state"], "off");
     w.bus.close();
+}
+
+#[tokio::test]
+async fn a_meter_moved_to_another_lane_is_no_longer_calibrated() {
+    let w = world().await;
+    let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);
+    let save = |lane: i64, extra: Value| {
+        let mut m = json!({"id": "m1", "name": "Room", "lane": lane});
+        m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let meters = std::sync::Arc::clone(&meters);
+        async move { meters.save(&json!({"meters": [m]})).await.unwrap()["config"]["meters"][0]["calibrated"].clone() }
+    };
+    save(1, json!({})).await;
+    meters.save_calibration("m1", 110.0).unwrap();
+    // The page sends a whole number for 110.0, which is not a new calibration.
+    assert_eq!(save(1, json!({"calibration_db": 110})).await, true);
+    assert_eq!(save(2, json!({"calibration_db": 110})).await, false);
+    assert_eq!(save(2, json!({"calibration_db": 110})).await, false);
+    assert_eq!(save(3, json!({"calibration_db": 101.5})).await, true, "a figure typed for the new input counts");
+    meters.stop();
+    w.bus.close();
+}
+
+#[tokio::test]
+async fn changes_to_one_destination_at_the_same_time_all_stay() {
+    let w = world().await;
+    let mut found: Vec<Value> = (1..=12).map(|n| report(&format!("s{n}"), "audio", "source", &format!("Src {n}"), n)).collect();
+    found.push(report("d", "audio", "destination", "Mix", 1));
+    w.channels.sync("x", &found, None, "").await.unwrap();
+    let mix = json!(w.channels.listing("").await.unwrap().iter().find(|c| c.shown == "Mix").unwrap().reference());
+    let sources: Vec<Value> = w.channels.listing("").await.unwrap().iter().filter(|c| c.shown != "Mix").map(|c| json!(c.reference())).collect();
+    let add = |source: Value| {
+        let (routing, mix) = (std::sync::Arc::clone(&w.routing), mix.clone());
+        tokio::spawn(async move { routing.set(&mix, &source, &Value::Null, false).await.map(|_| ()) })
+    };
+    for t in sources.iter().cloned().map(add).collect::<Vec<_>>() {
+        t.await.unwrap().unwrap();
+    }
+    assert_eq!(w.routing.wanted(&mix).await.unwrap().len(), 12);
+    let take = |source: Value| {
+        let (routing, mix) = (std::sync::Arc::clone(&w.routing), mix.clone());
+        tokio::spawn(async move { routing.clear(&mix, &source, false).await.map(|_| ()) })
+    };
+    for t in sources.into_iter().map(take).collect::<Vec<_>>() {
+        t.await.unwrap().unwrap();
+    }
+    assert!(w.routing.wanted(&mix).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -580,4 +642,77 @@ async fn merging_moves_routes_and_presets_to_the_kept_channel() {
         let rows: Vec<(i64, i64)> = sqlx::query_as(sql).fetch_all(pool).await.unwrap();
         assert_eq!(rows, [(3, 1)], "{sql}");
     }
+}
+
+// ------------------------------------------------------------------------------------------------- audit (issue 1072)
+#[tokio::test]
+async fn routes_that_cannot_be_read_leave_the_outputs_playing() {
+    let w = world().await;
+    let cells = json!([{"in": 1, "out": "main", "ch": 1}]);
+    w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": setup_payload()["outputs"], "matrix": cells})).await.unwrap();
+    let World { _auth: auth, .. } = &w;
+    sqlx::query("drop table routes").execute(auth.pool()).await.unwrap();
+    w.bus.invalidate();
+    let saved = w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": setup_payload()["outputs"]})).await.unwrap();
+    assert_eq!(saved["config"]["matrix"].as_array().unwrap().len(), 1);
+    assert_eq!(w.bus.status()["matrix"].as_array().unwrap().len(), 1, "the engine keeps the last routes it read");
+    w.bus.invalidate();
+    assert_eq!(w.bus.reapply().await, relay_audio::bus::ROUTES_UNREAD, "and a route change says it did not take");
+    assert_eq!(w.bus.status()["matrix"].as_array().unwrap().len(), 1);
+    w.bus.close();
+}
+
+#[test]
+fn a_v2_sound_card_name_loses_its_host_api_with_the_card_unplugged() {
+    let cfg = normalize(&json!({
+        "lanes": [
+            {"lane": 1, "source": "portaudio", "device": "ALSA: USB Audio (hw:1,0)"},
+            {"lane": 2, "source": "ndi", "device": "MME: a camera"},
+            {"lane": 3, "device": "Scarlett: left"}
+        ],
+        "outputs": [{"id": "main", "device": "Core Audio: Scarlett 2i2"}]
+    }));
+    assert_eq!(cfg["lanes"][0]["device"], "USB Audio (hw:1,0)");
+    assert_eq!(cfg["lanes"][1]["device"], "MME: a camera", "only a sound card's name is rewritten");
+    assert_eq!(cfg["lanes"][2]["device"], "Scarlett: left", "only a host API is taken off");
+    assert_eq!(cfg["outputs"][0]["device"], "Scarlett 2i2");
+}
+
+#[tokio::test]
+async fn a_sound_card_plugged_in_after_start_joins_the_channel_directory() {
+    let w = world().await;
+    let changed = w.bus.devices_changed();
+    w.bus.report_input_channels().await;
+    let follow = tokio::spawn(std::sync::Arc::clone(&w.bus).follow_devices(changed));
+    let fake = w.bus.fake().unwrap();
+    fake.add_input("New Card", relay_bus::fake::DeviceSpec::new(2, 48000, 480), relay_bus::fake::signal::silence());
+    w.bus.notify_devices_changed();
+    let channels = std::sync::Arc::clone(&w.channels);
+    wait_for("the new card's channels", || {
+        let channels = std::sync::Arc::clone(&channels);
+        async move { channels.listing("audio").await.unwrap().iter().any(|c| c.shown == "New Card 2") }
+    })
+    .await;
+    follow.abort();
+    w.bus.close();
+}
+
+#[test]
+fn two_sound_cards_of_one_name_are_both_offered_and_saved_by_id() {
+    let card = |name: &str, id: &str, default: bool| relay_bus_cpal::DeviceInfo {
+        name: name.into(),
+        id: id.into(),
+        inputs: 2,
+        outputs: 0,
+        default_rate: 48000,
+        is_default_input: default,
+        is_default_output: false,
+    };
+    let listed = |cards: &[relay_bus_cpal::DeviceInfo]| -> Vec<(String, String, bool)> {
+        relay_audio::bus::device_list(cards, true).iter().map(|d| (d["label"].as_str().unwrap().to_owned(), d["value"].as_str().unwrap().to_owned(), d["default"] == true)).collect()
+    };
+    let got = listed(&[card("USB Audio", "hw:2", true), card("Mic", "m", false), card("USB Audio", "hw:1", true)]);
+    let want = [("USB Audio".to_owned(), "hw:1".to_owned(), true), ("USB Audio (2)".to_owned(), "hw:2".to_owned(), false), ("Mic".to_owned(), "Mic".to_owned(), false)];
+    assert_eq!(got, want);
+    assert_eq!(listed(&[card("USB Audio", "hw:1", true), card("Mic", "m", false), card("USB Audio", "hw:2", true)]), want, "whichever the system lists first");
 }

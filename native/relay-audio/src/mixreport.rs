@@ -19,8 +19,10 @@ use crate::bus::AudioBus;
 
 pub const OCTAVE_LABELS: [&str; 10] = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 const MAX_FILES: usize = 100;
-/// A file stops growing after six hours of sound.
-const MAX_ROWS: usize = 86_400 * 6;
+/// A file stops growing after six hours of sound, one row a second. The sound-level log stops at the same size.
+pub(crate) const MAX_ROWS: usize = 3600 * 6;
+/// What starts the id of a file of sound heard with no captions session running.
+pub(crate) const DAY_PREFIX: &str = "day-";
 const SERIES_POINTS: usize = 600;
 const BASS_HEAVY_DB: f64 = 8.0;
 const THIN_DB: f64 = -12.0;
@@ -244,7 +246,7 @@ pub(crate) fn session_for(service: &Service, zone: Zone, now: f64) -> (String, f
     }
     let [y, mo, d, h, mi, s] = zone(now);
     let midnight = now.floor() - f64::from(h * 3600 + mi * 60 + s);
-    (format!("day-{y:04}{mo:02}{d:02}"), midnight, "No captions session running")
+    (format!("{DAY_PREFIX}{y:04}{mo:02}{d:02}"), midnight, "No captions session running")
 }
 
 pub(crate) fn session_path(root: &Path, id: &str) -> PathBuf {
@@ -262,17 +264,24 @@ fn files(root: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// The saved sessions, newest first by when each started: an id is not a date, as `day-` ids sort after every service's.
 pub fn list_sessions(root: &Path) -> Vec<Value> {
-    let mut found = files(root);
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut found: Vec<(f64, String, PathBuf, Value)> = files(root)
+        .into_iter()
+        .filter_map(|(id, path)| {
+            let line = BufReader::new(fs::File::open(&path).ok()?).split(b'\n').next()?.ok()?;
+            let head: Value = serde_json::from_slice(&line).ok()?;
+            Some((head["started"].as_f64().unwrap_or_default(), id, path, head))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     found
         .into_iter()
         .take(MAX_FILES)
-        .filter_map(|(id, path)| {
-            let mut lines = BufReader::new(fs::File::open(path).ok()?).split(b'\n');
-            let head: Value = serde_json::from_slice(&lines.next()?.ok()?).ok()?;
+        .filter_map(|(_, id, path, head)| {
+            let rows = BufReader::new(fs::File::open(path).ok()?).split(b'\n').count().saturating_sub(1);
             let label = head["label"].as_str().unwrap_or("");
-            Some(json!({"id": id, "started": head["started"], "label": label, "seconds": lines.count()}))
+            Some(json!({"id": id, "started": head["started"], "label": label, "seconds": rows}))
         })
         .collect()
 }
@@ -486,6 +495,12 @@ impl Recorder {
                 "Could not save the report. Check the disk has room."
             }
         };
+    }
+
+    /// Whether a meter is open on the stream mix, so that no new row means no sound.
+    pub fn listening(&self) -> bool {
+        let s = self.state();
+        s.stop.is_some() && s.probe.is_some()
     }
 
     pub fn status(&self) -> Value {

@@ -354,3 +354,28 @@ impl StatusExt for Status {
         self.inputs.iter().find(|i| i.device.as_deref() == Some(device)).expect("input").state
     }
 }
+
+#[test]
+fn an_output_that_stops_asking_for_audio_is_reopened() {
+    let r = rig();
+    r.fake.add_output("spk", DeviceSpec::new(2, 48_000, 480));
+    r.eng.apply(&Config { enabled: true, outputs: vec![device_output("main", "spk", 2, 60)], ..Default::default() }).unwrap();
+    let run = |from: u32, to: u32| {
+        for step in from..=to {
+            r.fake.run_until(f64::from(step) * 0.25);
+            r.eng.supervise();
+        }
+    };
+    run(1, 12);
+    assert_eq!(output(&r.eng.status(), "main").state, StreamState::Open, "a running output is left alone");
+    r.fake.stall_output("spk", true);
+    run(13, 21);
+    let st = r.eng.status();
+    assert_eq!(output(&st, "main").state, StreamState::Waiting);
+    assert_eq!(output(&st, "main").error.as_deref(), Some(OUTPUT_LOST_SENTENCE));
+    r.fake.stall_output("spk", false);
+    let had = r.fake.output_blocks("spk");
+    run(22, 40);
+    assert_eq!(output(&r.eng.status(), "main").state, StreamState::Open);
+    assert!(r.fake.output_blocks("spk") > had);
+}

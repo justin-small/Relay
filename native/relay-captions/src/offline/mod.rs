@@ -82,11 +82,11 @@ impl Offline {
 
     /// Whether the speaker library and model are downloaded.
     pub fn speakers_installed(&self) -> bool {
-        install::library_path(&self.dir).is_file() && install::diar_model_path(&self.dir).is_file()
+        install::library_path(&self.dir).is_file() && install::complete(&install::diar_model_path(&self.dir), install::DIAR_MODEL_SIZE)
     }
 
     pub fn installed(&self, model: &str) -> bool {
-        install::model(model).is_some_and(|m| install::engine_path(&self.dir).is_file() && install::model_path(&self.dir, m).is_file())
+        install::model(model).is_some_and(|m| install::engine_path(&self.dir).is_file() && install::complete(&install::model_path(&self.dir, m), m.size))
     }
 
     /// The models, which are downloaded, and the download under way.
@@ -169,9 +169,7 @@ async fn fetch_all(net: &Net, dir: &std::path::Path, engine: &install::Asset, mo
         unpacked?;
     }
     let to = install::model_path(dir, model);
-    if !to.is_file() {
-        install::download(net, class, &install::model_asset(model), &to, model.size, &|n| lock(fetching).done = n).await?;
-    }
+    install::ensure(net, class, &install::model_asset(model), &to, model.size, &|n| lock(fetching).done = n).await?;
     fetch_speakers(net, dir, fetching).await
 }
 
@@ -188,10 +186,37 @@ async fn fetch_speakers(net: &Net, dir: &std::path::Path, fetching: &Mutex<Fetch
         tokio::fs::remove_file(&archive).await.ok();
         unpacked?;
     }
-    if !install::diar_model_path(dir).is_file() {
-        install::download(net, class, &install::diar_model_asset(), &install::diar_model_path(dir), install::DIAR_MODEL_SIZE, &|n| lock(fetching).done = n).await?;
+    install::ensure(net, class, &install::diar_model_asset(), &install::diar_model_path(dir), install::DIAR_MODEL_SIZE, &|n| lock(fetching).done = n).await
+}
+
+/// The engine's parent on macOS and Linux. It holds a pipe from Relay, and ends the engine when that closes: when Relay drops the
+/// engine, and also when Relay crashes or is killed, which runs no destructor.
+#[cfg(unix)]
+const WATCHER: &str = r#"exec 3<&0
+"$@" </dev/null 3<&- &
+engine=$!
+{ while read -r _ <&3; do :; done; kill -9 "$engine" 2>/dev/null; } &
+watch=$!
+wait "$engine"
+status=$?
+kill "$watch" 2>/dev/null
+exit "$status"
+"#;
+
+/// The command that runs the engine at `program`, tied to this process's life where the system needs help with that.
+fn tied(program: PathBuf) -> Command {
+    #[cfg(unix)]
+    {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", WATCHER, "relay-offline-watcher"]).arg(program).stdin(Stdio::piped());
+        command
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let mut command = Command::new(program);
+        command.stdin(Stdio::null()).kill_on_drop(true);
+        command
+    }
 }
 
 /// A running engine. Dropping it kills the process.
@@ -222,17 +247,15 @@ impl Engine {
         let failed = || NOT_STARTED.to_owned();
         let port = free_port().ok_or_else(failed)?;
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_THREADS);
-        let mut command = Command::new(install::engine_path(dir));
+        let mut command = tied(install::engine_path(dir));
         command
             .arg("--model")
             .arg(install::model_path(dir, model))
             .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--threads", &threads.to_string()])
             // The packed models run on the CPU only, and captions must not compete for the video graphics.
             .env("PARAKEET_DEVICE", "cpu")
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stderr(Stdio::null());
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // no console window
         let mut child = command.spawn().map_err(|_| failed())?;
@@ -288,7 +311,8 @@ impl Engine {
 async fn run(engine: Engine, mut speakers: speakers::Speakers, mut audio: mpsc::Receiver<Outgoing>, events: mpsc::Sender<Incoming>) {
     let mut segmenter = Segmenter::default();
     let mut carry = Vec::new();
-    loop {
+    let mut ended = false;
+    while !ended {
         let cuts = tokio::select! {
             frame = audio.recv() => match frame {
                 Some(Outgoing::Binary(pcm)) => {
@@ -297,17 +321,25 @@ async fn run(engine: Engine, mut speakers: speakers::Speakers, mut audio: mpsc::
                     segmenter.push(&heard)
                 }
                 Some(Outgoing::Text(_)) => Vec::new(),
-                None => break,
+                // The session is closing: what was being said is a line.
+                None => {
+                    ended = true;
+                    segmenter.finish().into_iter().collect()
+                }
             },
             () = tokio::time::sleep(GAP), if segmenter.pending() => segmenter.finish().into_iter().collect(),
         };
         for cut in cuts {
             let (kind, samples) = match cut {
                 // Behind on the audio: skip the open line's preview and keep up.
-                Cut::Partial(_) if !audio.is_empty() => continue,
+                Cut::Partial(_) if !audio.is_empty() || audio.is_closed() => continue,
                 Cut::Partial(samples) => ("transcript-partial", samples),
                 Cut::Final(samples) => ("transcript-final", samples),
             };
+            // Nobody is listening any more: there is no one to read it for.
+            if events.is_closed() {
+                return;
+            }
             let event = match engine.read(&samples).await {
                 Ok(text) => Incoming::Text(json!({"type": kind, "text": text}).to_string()),
                 Err(why) => Incoming::Closed(Some(why.to_owned())),

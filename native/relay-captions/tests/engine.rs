@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use relay_captions::capture::Consumers;
-use relay_captions::engine::{Alone, Capture, Captions, Outside, Parts, Settings, REHEARSAL_REFUSAL, TRANSCRIPTION_STREAM};
+use relay_captions::engine::{Alone, Capture, Captions, NotSaved, Outside, Parts, Settings, TargetError, REHEARSAL_REFUSAL, TRANSCRIPTION_STREAM};
 use relay_captions::recorder::{read_lines, Recorder};
 use relay_captions::redact;
 use relay_captions::session::{AudioFeed, Conn, Connect, Incoming, Outgoing, WsRequest};
@@ -25,6 +25,8 @@ use tokio::sync::mpsc;
 struct Mem {
     cfg: Mutex<Value>,
     dir: PathBuf,
+    /// The disk is full: nothing is written.
+    full: AtomicBool,
 }
 
 fn merge(into: &mut Value, patch: &Value) {
@@ -38,12 +40,23 @@ fn merge(into: &mut Value, patch: &Value) {
     }
 }
 
+impl Mem {
+    /// A test's own change to the settings, which always lands.
+    fn save(&self, patch: &Value) {
+        Settings::save(self, patch).unwrap();
+    }
+}
+
 impl Settings for Mem {
     fn get(&self) -> Value {
         self.cfg.lock().unwrap().clone()
     }
-    fn save(&self, patch: &Value) {
+    fn save(&self, patch: &Value) -> Result<(), NotSaved> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(NotSaved);
+        }
         merge(&mut self.cfg.lock().unwrap(), patch);
+        Ok(())
     }
     fn blocklist_path(&self) -> PathBuf {
         self.dir.join("blocklist.txt")
@@ -200,7 +213,7 @@ fn base_cfg() -> Value {
 
 fn rig(name: &str, cfg: Value, scripts: Vec<Vec<Value>>) -> Rig {
     let dir = tmp(name);
-    let mem = Arc::new(Mem { cfg: Mutex::new(cfg), dir: dir.clone() });
+    let mem = Arc::new(Mem { cfg: Mutex::new(cfg), dir: dir.clone(), full: AtomicBool::new(false) });
     let hub = Hub::with(Box::new(redact::factory()), Box::new(relay_captions::clock::wall));
     let mic = Arc::new(Mic { consumers: Consumers::new(), open: AtomicBool::new(false), fail: Mutex::new(None), started: Mutex::new(Vec::new()), lost_s: AtomicUsize::new(0) });
     let socket = Arc::new(Socket { events: Mutex::new(scripts.into()), connects: AtomicUsize::new(0), sent: Arc::new(Mutex::new(Vec::new())), down: AtomicBool::new(false), flapping: AtomicBool::new(false) });
@@ -391,6 +404,8 @@ async fn a_blocked_word_never_reaches_the_viewers_the_model_or_the_file() {
     let texts: Vec<&str> = rows.iter().map(|v| v["text"].as_str().unwrap()).collect();
     assert!(texts.contains(&"Well that is fast.") && texts.contains(&"[es] Well that is fast."), "{texts:?}");
     assert!(!std::fs::read_to_string(run.join("lines.jsonl")).unwrap().contains("damn"));
+    let of = |stream: &str| rows.iter().find(|v| v["stream"] == stream).unwrap();
+    assert_eq!(of("translation")["src"], json!([of("transcription")["seq"]]), "the translation names the line it answers");
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(run.join("meta.json")).unwrap()).unwrap();
     assert_eq!((meta["lines"].clone(), meta["ended"].is_null(), meta["targets"].clone()), (json!(2), false, json!(["SPANISH"])));
 }
@@ -408,6 +423,9 @@ async fn switching_a_target_is_saved_and_a_running_translator_follows_at_once() 
     assert_eq!(status["targets"].as_array().unwrap().iter().find(|t| t["target"] == "SPANISH").unwrap()["enabled"], false);
     assert!(r.cap.set_target("KLINGON", true).await.is_err(), "unknown");
     assert!(r.cap.set_target("ENGLISH", true).await.is_err(), "the source language is not offered");
+    r.mem.full.store(true, Ordering::SeqCst);
+    assert_eq!(r.cap.set_target("SPANISH", true).await.unwrap_err(), TargetError::NotSaved);
+    assert_eq!(r.cap.live_targets().len(), 1, "a change that could not be saved is not applied");
     r.cap.stop().await;
 }
 
@@ -512,6 +530,7 @@ async fn the_meter_is_the_small_slice_and_the_targets_payload_carries_what_modul
     assert_eq!(meter["type"], "meter");
     assert_eq!((meter["level"].clone(), meter["rms_dbfs"].clone(), meter["speaking"].clone()), (json!(0.25), json!(-12.0), json!(true)));
     assert_eq!(meter["sessions"][0]["name"], "transcribe");
+    assert_eq!(meter["sessions"], r.cap.status()["sessions"], "cost and last text move with the meter");
     let t = r.cap.targets_payload();
     assert_eq!((t["type"].clone(), t["running"].clone(), t["font_px"].clone(), t["status"].clone()), (json!("targets"), json!(true), json!(48), json!(true)));
     assert_eq!(t["clock"], json!(true), "the panels are offered the Clock view (#222)");
@@ -678,4 +697,44 @@ async fn a_service_that_accepts_and_drops_moves_captions_offline() {
     r.cap.start().await.unwrap();
     until("offline takes over", || r.cap.status()["backend"]["id"] == "offline").await;
     r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_start_empties_every_language_of_the_last_services_lines() {
+    let r = rig("empty-languages", base_cfg(), vec![say("Good morning.")]);
+    let history = || {
+        let frame = r.hub.subscribe("translation", "SPANISH", None, false).try_recv().unwrap();
+        let text = String::from_utf8_lossy(&frame).into_owned();
+        let v: Value = serde_json::from_str(text.lines().find_map(|l| l.strip_prefix("data: ")).unwrap()).unwrap();
+        v["lines"].as_array().unwrap().len()
+    };
+    r.cap.start().await.unwrap();
+    until("the translation is kept", || history() == 1).await;
+    r.cap.stop().await;
+    r.cap.start().await.unwrap();
+    assert_eq!(history(), 0);
+    r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn the_missing_language_and_key_warnings_follow_what_is_changed_while_running() {
+    let mut cfg = base_cfg();
+    cfg["targets"]["SPANISH"]["enabled"] = json!(false);
+    cfg["ai"] = json!({"tasks": {"translation": {"provider": "openai"}}});
+    cfg["openai_api_key"] = json!("ok");
+    let r = rig("warnings", cfg, vec![]);
+    r.cap.start().await.unwrap();
+    assert_eq!(r.cap.last_error().as_deref(), Some(relay_captions::engine::NO_TARGET_WARNING));
+    r.cap.set_target("SPANISH", true).await.unwrap();
+    assert_eq!(r.cap.status()["error"], Value::Null, "a language was turned on");
+    r.mem.save(&json!({"openai_api_key": "", "vercel_api_key": ""}));
+    r.cap.apply_ai().await;
+    assert!(r.cap.last_error().unwrap().starts_with("Captions are running, but translating them needs"));
+    r.mem.save(&json!({"openai_api_key": "ok"}));
+    r.cap.apply_ai().await;
+    assert_eq!(r.cap.last_error(), None, "the key was added");
+    r.cap.set_target("SPANISH", false).await.unwrap();
+    assert_eq!(r.cap.last_error().as_deref(), Some(relay_captions::engine::NO_TARGET_WARNING));
+    r.cap.stop().await;
+    assert_eq!(r.cap.last_error(), None, "nothing is running to warn about");
 }

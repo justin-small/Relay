@@ -29,7 +29,7 @@ mod rt;
 pub use analysis::probe::{ProbeHub, ProbeReading, ProbeSpec, ProbeStatus};
 pub use backend::{Backend, DeviceFormat, InputCallback, OutputCallback, Stream};
 pub use config::{db_to_gain, input_id, Cell, ChannelSel, Config, LaneSpec, OutputSpec, DEVICE_SOURCE};
-pub use engine::Engine;
+pub use engine::{Engine, LANE_FULL_SENTENCE, LOST_SENTENCE, OUTPUT_LOST_SENTENCE};
 pub use error::Error;
 pub use health::GlitchCounters;
 pub use link::{Link, LinkStatus};
