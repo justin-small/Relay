@@ -2,6 +2,7 @@
 pub mod ableton;
 pub mod autostart;
 pub mod capability;
+mod child;
 pub mod client;
 pub mod config;
 mod listen;

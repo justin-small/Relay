@@ -358,6 +358,23 @@
     } catch (e) { alertMsg(e.message); }
   });
 
+  // The last good database backup, and a failure since (dbbackup.rs).
+  async function renderBackups() {
+    if (!can('credentials.manage')) return;
+    try {
+      const b = await api('/api/admin/backups');
+      const when = function (t) { return new Date(t).toLocaleString(); };
+      $('backupStatus').textContent = b.last ? 'Last backup: ' + when(b.last) + '.' : 'No backup has been made yet.';
+      $('backupFailed').hidden = !b.failed;
+      $('backupFailed').textContent = b.failed ? 'The backup at ' + when(b.failed) + ' failed. Relay tries again every hour; the log says why.' : '';
+    } catch (e) {
+      $('backupStatus').textContent = e.message;
+    }
+  }
+  window.addEventListener('hashchange', function () {
+    if (location.hash === '#credentials' && $('backupStatus')) renderBackups();
+  });
+
   function renderKeyState() {
     $('keyState').textContent = cfg && cfg.openai_api_key_set
       ? '· set ' + cfg.openai_api_key_hint
@@ -371,6 +388,7 @@
     if ($('backupPassState')) {
       $('backupPassState').textContent = cfg && cfg.backup_passphrase_set ? '· set' : '· not set';
       $('keyStore').textContent = (cfg && cfg.secret_store) || '';
+      renderBackups();
     }
   }
 
@@ -3126,11 +3144,11 @@
   }
 
   /* ---- live transcript on Session health: the same /stream the viewers use ---- */
-  /* Each stream owns its cursor, partial line and retry timer. Pausing the display
+  /* Each stream owns its cursor, partial line and connection. Pausing the display
      leaves the bounded live log running so resuming needs no new subscription. */
   const FEED_MAX = 200;
   function transcript(box, state) {
-    let connection = null, retryTimer = null, retry = 500;
+    let connection = null;
     let openLine = null, last = 0, key = null, log = box;
 
     function line(text, open) {
@@ -3176,38 +3194,27 @@
     }
 
     function connect() {
-      last = 0;
-      const query = new URLSearchParams(key ? { stream: 'translation', lang: key } : { stream: 'transcription' });
-      const es = new EventSource('/stream?' + query.toString());
-      connection = es;
-      state.textContent = 'Connecting…';
-      es.onopen = function () {
-        if (connection !== es) return;
-        retry = 500;
-        state.textContent = 'Connected';
-      };
-      es.onmessage = function (ev) {
-        if (connection !== es) return;
-        let msg;
-        try { msg = JSON.parse(ev.data); } catch (e) { return; }
-        apply(msg);
-      };
-      es.onerror = function () {
-        if (connection !== es) return;
-        state.textContent = 'Reconnecting…';
-        es.close();
-        connection = null;
-        retryTimer = setTimeout(connect, retry);
-        retry = Math.min(5000, retry * 2);
-      };
+      // A new stream after any error, starting again with a snapshot.
+      connection = relayUI.stream(function () {
+        last = 0;
+        state.textContent = 'Connecting…';
+        return '/stream?' + new URLSearchParams(key ? { stream: 'translation', lang: key } : { stream: 'transcription' }).toString();
+      }, {
+        fresh: true, wait: 500, max: 5000,
+        open: function () { state.textContent = 'Connected'; },
+        message: function (ev) {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          apply(msg);
+        },
+        error: function () { state.textContent = 'Reconnecting…'; },
+      });
     }
 
     function select(lang) {
       if (lang === key) return;
-      clearTimeout(retryTimer);
       if (connection) connection.close();
       connection = null;
-      retry = 500;
       state.textContent = '';
       log.replaceChildren();
       box.replaceChildren();
@@ -3303,14 +3310,13 @@
 
     showPage(location.hash.slice(1));
 
-    const es = new EventSource('/api/admin/status/stream');
-    es.onmessage = function (ev) {
-      try { applyStatus(JSON.parse(ev.data)); } catch (e) {}
-    };
-    // A stream the server refuses (the session ended) is not retried by the browser: ask once, and the shared
-    // helper sends the browser to the sign-in page if that is why.
-    es.onerror = function () {
-      if (es.readyState === 2) api('/api/admin/me').catch(function () {});
-    };
+    // When the server refuses the stream, ask why: the shared helper sends the browser to the sign-in page if the
+    // session ended.
+    relayUI.stream('/api/admin/status/stream', {
+      message: function (ev) {
+        try { applyStatus(JSON.parse(ev.data)); } catch (e) {}
+      },
+      error: function (closed) { if (closed) api('/api/admin/me').catch(function () {}); },
+    });
   })();
 })();

@@ -107,10 +107,10 @@ where
     upgrade.max_message_size(opts.max_message).max_frame_size(opts.max_message).on_upgrade(move |socket| async move {
         let (in_tx, in_rx) = mpsc::channel(32);
         let (out_tx, out_rx) = mpsc::channel(32);
-        let mut task = tokio::spawn(handler(Peer { rx: in_rx, tx: out_tx.clone() }));
+        // Only the handler holds the sender, so the pump sees it return.
+        let mut task = tokio::spawn(handler(Peer { rx: in_rx, tx: out_tx }));
         pump(socket, in_tx, out_rx, shutdown, opts).await;
         // The handler ends on its own when `recv` gives `None`; abort one that is stuck on something else.
-        drop(out_tx);
         if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
             tracing::debug!("a websocket handler did not stop with its socket");
             task.abort();

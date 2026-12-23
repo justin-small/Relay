@@ -154,13 +154,16 @@
   function listen() {
     hush();
     list.textContent = '';
-    talk = new EventSource('/crew/api/chat/talkback?lane=' + encodeURIComponent(lane()));
-    talk.onmessage = function (m) { take(JSON.parse(m.data)); note.textContent = deaf ? 'Talkback is not listening.' : ''; };
-    talk.onerror = function () {
-      note.textContent = 'Reconnecting…';
-      // A dropped connection retries by itself and is caught up. A refused one is closed: the lane may be gone.
-      if (talk && talk.readyState === EventSource.CLOSED) { hush(); talkTimer = setTimeout(wake, 3000); }
-    };
+    talk = relayUI.stream('/crew/api/chat/talkback?lane=' + encodeURIComponent(lane()), {
+      message: function (m) { take(JSON.parse(m.data)); note.textContent = deaf ? 'Talkback is not listening.' : ''; },
+      error: function (closed) {
+        note.textContent = 'Reconnecting…';
+        // A dropped connection retries by itself and is caught up. A refused one is closed: the lane may be gone.
+        if (!closed) return true;
+        hush(); talkTimer = setTimeout(wake, 3000);
+        return false;
+      },
+    });
   }
   // Show the chosen channel: a talkback one has no history to ask for, no box to write in and no notification.
   function view() {
@@ -190,18 +193,21 @@
   function open() {
     close();
     if (!window.EventSource) { note.textContent = 'This browser cannot show new messages as they arrive.'; return; }
-    source = new EventSource('/crew/api/chat/stream');
-    source.onmessage = function (e) {
-      let ev; try { ev = JSON.parse(e.data); } catch (x) { return; }
-      if (ev.type === 'ready') { retry = 0; view(); }
-      else if (ev.type === 'message') add(ev.message);
-      else if (ev.type === 'report') load();
-      else if (ev.type === 'delete') { const li = list.querySelector('[data-id="' + ev.id + '"]'); if (li && ev.channel === current) li.remove(); }
-    };
-    source.onerror = function () {      // the stream ended: reconnect with a growing pause, and reload on 'ready'
-      close(); retry = Math.min(retry + 1, 6);
-      timer = setTimeout(function () { if (active()) { loadChannels().then(open); } }, 1000 * retry);
-    };
+    source = relayUI.stream('/crew/api/chat/stream', {
+      message: function (e) {
+        let ev; try { ev = JSON.parse(e.data); } catch (x) { return; }
+        if (ev.type === 'ready') { retry = 0; view(); }
+        else if (ev.type === 'message') add(ev.message);
+        else if (ev.type === 'report') load();
+        else if (ev.type === 'delete') { const li = list.querySelector('[data-id="' + ev.id + '"]'); if (li && ev.channel === current) li.remove(); }
+      },
+      // The stream ended: reconnect with a growing pause, reading the channels first, and reload on 'ready'.
+      error: function () {
+        close(); retry = Math.min(retry + 1, 6);
+        timer = setTimeout(function () { if (active()) { loadChannels().then(open); } }, 1000 * retry);
+        return false;
+      },
+    });
   }
   function close() { clearTimeout(timer); if (source) { source.close(); source = null; } }
   function active() { return relayUI.shown(root); }

@@ -15,6 +15,7 @@
   const button = ui.buttons(fail);
   let data = { rules: [], triggers: [], actions: [], log: [] };
   let editing = null;
+  let formRevision = '';
   let timer = null;
 
   function byKey(list, key, value) { return list.filter(function (x) { return x[key] === value; })[0]; }
@@ -36,7 +37,11 @@
     return out;
   }
 
-  function saveRules(rules) { return send('PUT', '/api/admin/automation/rules', { rules: rules }); }
+  // `revision` is the list the change was made from; the server refuses one that has since changed, and the list is read again.
+  function saveRules(rules, revision) {
+    return send('PUT', '/api/admin/automation/rules', { rules: rules, revision: revision || data.revision })
+      .catch(async function (e) { await load(); throw e; });
+  }
 
   function swapped(i, j) {
     const rules = data.rules.slice();
@@ -143,6 +148,7 @@
 
   function open(r) {
     editing = r || null;
+    formRevision = data.revision;
     const rule = r || { name: '', trigger: {}, when: {}, actions: [null], cooldown_s: 5 };
     const when = rule.when || {};
     const kinds = data.triggers.map(function (t) { return [t.kind, t.label]; });
@@ -187,11 +193,14 @@
       rehearsal_live: $('autoLive').checked,
       cooldown_s: Number($('autoCooldown').value) || 5,
     };
-    const rules = editing ? data.rules.map(function (x) { return x.id === editing.id ? rule : x; }) : data.rules.concat([rule]);
+    const kept = editing && data.rules.some(function (x) { return x.id === editing.id; });
+    const rules = kept ? data.rules.map(function (x) { return x.id === editing.id ? rule : x; }) : data.rules.concat([rule]);
     try {
-      await saveRules(rules);
+      await saveRules(rules, formRevision);
       close();
     } catch (e) {
+      // The form stays filled in; saving again is made from the list as it was just read.
+      formRevision = data.revision;
       fail(e.message);
     }
   }

@@ -1,22 +1,35 @@
 //! The daily database backup and its restore (`app/db.py` `backup`, `app/backup.py` `restore`, #278, #664). A backup is a
 //! whole copy of relay.db (`VACUUM INTO`), encrypted (`relay_config::backup`), written `relay-<UTC time>.db.enc` into
 //! `backups/` beside config.json (or `RELAY_DB_BACKUPS`). The newest [`KEEP`] stay. The same hourly look prunes the audit log.
+//! The Credentials page shows the last good backup and a failure since. A running server holds [`hold`], so a restore is refused.
 
+use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::extract::{Request, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
 use relay_config::{backup, private, Settings};
+use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 use sqlx::{ConnectOptions, Connection};
+
+use crate::accounts::Accounts;
+use crate::captions::Ext;
 
 pub const KEEP: usize = 7;
 /// After start-up, so the copy does not compete with the boot.
 const FIRST: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(3600);
 const DAY_S: i64 = 24 * 3600;
+/// When the latest attempt for a folder failed. A success clears it.
+static FAILED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
 pub fn backups_dir(state_dir: &Path) -> PathBuf {
     match std::env::var("RELAY_DB_BACKUPS").map(|v| v.trim().to_owned()) {
@@ -50,10 +63,34 @@ pub fn list(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Whether a backup is stamped later than `now`: a wrong clock made it, so its time says nothing.
+fn ahead(path: &Path, now: &str) -> bool {
+    path.file_name().and_then(|n| n.to_str()).and_then(taken).is_some_and(|t| t > now)
+}
+
+/// The time of the newest backup that is not stamped in the future.
+fn newest(dir: &Path) -> Option<String> {
+    let now = stamp(&relay_auth::now());
+    let found = list(dir).into_iter().rev().find(|p| !ahead(p, &now))?;
+    found.file_name()?.to_str().and_then(taken).map(str::to_owned)
+}
+
 /// True when no backup was taken in the last day.
 pub fn due(dir: &Path) -> bool {
     let day_ago = stamp(&relay_auth::later(-DAY_S));
-    list(dir).last().and_then(|p| p.file_name()?.to_str().and_then(taken).map(|t| t <= day_ago.as_str())).unwrap_or(true)
+    newest(dir).is_none_or(|t| t <= day_ago)
+}
+
+/// A backup's stamp (`20261205-093000`) as a database time.
+fn time_of(stamp: &str) -> Option<String> {
+    let part = |range| stamp.get(range);
+    Some(format!("{}-{}-{}T{}:{}:{}Z", part(0..4)?, part(4..6)?, part(6..8)?, part(9..11)?, part(11..13)?, part(13..15)?))
+}
+
+/// `{"last": time|null, "failed": time|null}`: the last good backup in `dir`, and when the latest attempt failed.
+pub fn status(dir: &Path) -> Value {
+    let failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner).get(dir).cloned();
+    json!({"last": newest(dir).as_deref().and_then(time_of), "failed": failed})
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -130,8 +167,11 @@ fn keep(copy: &[u8], target: PathBuf, dir: &Path, settings: &Settings, passphras
             Err(e) => tracing::warn!("could not encrypt an older backup: {e}"),
         }
     }
-    let all = list(dir);
-    for old in &all[..all.len().saturating_sub(KEEP)] {
+    // One stamped in the future is neither counted nor removed: it takes no place from a real one, and the clock that is wrong
+    // may be today's.
+    let now = stamp(&relay_auth::now());
+    let all: Vec<PathBuf> = list(dir).into_iter().filter(|p| !ahead(p, &now)).collect();
+    for old in all.iter().take(all.len().saturating_sub(KEEP)) {
         if let Err(e) = std::fs::remove_file(old) {
             tracing::warn!("could not remove an old backup: {e}");
         }
@@ -139,8 +179,63 @@ fn keep(copy: &[u8], target: PathBuf, dir: &Path, settings: &Settings, passphras
     Ok(target)
 }
 
-/// Shortly after start-up, then hourly: prune the audit log, and back up when none was taken in the last day.
-pub async fn run(auth: relay_auth::Auth, settings: Arc<Settings>, dir: PathBuf, shutdown: relay_core::Shutdown) {
+/// Back up when none was taken in the last day, and remember a failure for the panel.
+pub async fn back_up_if_due(pool: &SqlitePool, settings: &Arc<Settings>, dir: &Path) {
+    let looked = dir.to_owned();
+    if !blocking(move || Ok(due(&looked))).await.unwrap_or(false) {
+        return;
+    }
+    let result = take(pool, settings, dir).await;
+    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    match result {
+        Ok(path) => {
+            failed.remove(dir);
+            tracing::info!("database backup written: {}", path.display());
+        }
+        Err(e) => {
+            failed.insert(dir.to_owned(), relay_auth::now());
+            tracing::warn!("database backup failed: {e}");
+        }
+    }
+}
+
+/// The file whose lock says whether a server is using the database at `db`.
+fn lock_file(db: &Path) -> std::io::Result<File> {
+    let mut name = db.as_os_str().to_owned();
+    name.push(".lock");
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(name)
+}
+
+/// Mark the database at `db` as in use until the returned file is dropped. A server holds this for as long as it runs.
+pub fn hold(db: &Path) -> Option<File> {
+    let held = lock_file(db).and_then(|f| f.try_lock_shared().map(|()| f).map_err(std::io::Error::from));
+    held.map_err(|e| tracing::warn!("could not mark the database as in use: {e}")).ok()
+}
+
+#[derive(Clone)]
+struct Ctx {
+    acc: Arc<Accounts>,
+    dir: PathBuf,
+}
+
+/// `GET /api/admin/backups`: [`status`], for the Credentials page.
+pub fn routes(acc: Arc<Accounts>, dir: PathBuf) -> Router {
+    Router::new().route("/api/admin/backups", get(show)).with_state(Ctx { acc, dir })
+}
+
+async fn show(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
+    if let Err(r) = c.acc.caller(req.headers(), conn.map(|x| x.0), Some("credentials.manage")).await {
+        return r;
+    }
+    match blocking(move || Ok(status(&c.dir))).await {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => crate::accounts::detail(500, "The backups could not be read."),
+    }
+}
+
+/// Shortly after start-up, then hourly: prune the audit log, and back up when none was taken in the last day. `_held` is
+/// [`hold`]'s mark, kept while the server runs.
+pub async fn run(auth: relay_auth::Auth, settings: Arc<Settings>, dir: PathBuf, _held: Option<File>, shutdown: relay_core::Shutdown) {
     let mut wait = FIRST;
     loop {
         tokio::select! {
@@ -151,13 +246,7 @@ pub async fn run(auth: relay_auth::Auth, settings: Arc<Settings>, dir: PathBuf, 
         if auth.prune_audit().await.is_err() {
             tracing::warn!("the audit log was not pruned");
         }
-        let looked = dir.clone();
-        if blocking(move || Ok(due(&looked))).await.unwrap_or(false) {
-            match take(auth.pool(), &settings, &dir).await {
-                Ok(path) => tracing::info!("database backup written: {}", path.display()),
-                Err(e) => tracing::warn!("database backup failed: {e}"),
-            }
-        }
+        back_up_if_due(auth.pool(), &settings, &dir).await;
     }
 }
 
@@ -169,9 +258,21 @@ async fn sound(path: &Path) -> bool {
     ok
 }
 
-/// Write the database inside `file` to `dest`. The database already there is kept beside it as `.before-restore`, whose
-/// path is returned. A plain backup is copied as it is. The error is a sentence for the person at the keyboard.
+/// Write the database inside `file` to `dest`. The database already there is kept beside it as `.before-restore-<time>`,
+/// whose path is returned. A plain backup is copied as it is. Refused while a server has `dest` in use ([`hold`]). The
+/// error is a sentence for the person at the keyboard.
 pub async fn restore(file: &Path, dest: &Path, passphrase: &str, settings: &Arc<Settings>) -> Result<Option<PathBuf>, String> {
+    let db = dest.to_owned();
+    // Held to the end, so a server that starts now does not mark it as its own.
+    let _alone = blocking(move || {
+        let lock = lock_file(&db).map_err(failed)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) => Err("Relay is running. Quit it, then restore again.".to_owned()),
+            Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
+        }
+    })
+    .await?;
     let tmp = temp(dest, "restore.tmp");
     let (held, from, to, passphrase) = (Arc::clone(settings), file.to_owned(), tmp.clone(), passphrase.to_owned());
     blocking(move || unpack(&from, &to, &passphrase, &held)).await?;
@@ -211,16 +312,24 @@ fn put_in_place(tmp: &Path, dest: &Path, sound: bool) -> Result<Option<PathBuf>,
         }
     };
     let mut kept = None;
+    // A name of its own each time, so an earlier restore's copy (and the first database in it) is never replaced.
+    let time = stamp(&relay_auth::now());
+    let taken = |suffix: &str| ["", "-wal", "-shm"].iter().any(|side| beside(&format!("{suffix}{side}")).exists());
+    let mut aside = format!(".before-restore-{time}");
+    let mut n = 1u32;
+    while taken(&aside) {
+        n = n.saturating_add(1);
+        aside = format!(".before-restore-{time}-{n}");
+    }
     if dest.exists() {
-        let to = beside(".before-restore");
+        let to = beside(&aside);
         std::fs::rename(dest, &to).map_err(failed)?;
         moved.push((dest.to_owned(), to.clone()));
         kept = Some(to);
     }
     // The log and its index go with the database they belong to, under the names SQLite looks for beside the kept copy.
     for side in ["-wal", "-shm"] {
-        let (from, to) = (beside(side), beside(&format!(".before-restore{side}")));
-        let _ = std::fs::remove_file(&to);
+        let (from, to) = (beside(side), beside(&format!("{aside}{side}")));
         match std::fs::rename(&from, &to) {
             Ok(()) => moved.push((from, to)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

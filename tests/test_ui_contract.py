@@ -7,7 +7,7 @@ This file is the rule's enforcement, run in CI on every pull request. It fails w
   and may only shrink: a new copy fails, and a copy that is gone fails until its line is deleted;
 * a module script defines its own function named like a relayUI helper (can, api, el, say, confirm) instead of
   using window.relayUI;
-* any script other than relay-ui.js calls the browser's confirm() (use relayUI.confirm);
+* any script other than relay-ui.js calls the browser's confirm() (use relayUI.confirm) or prompt() (use relayUI.ask);
 * a page loads a script that uses relayUI without loading relay-ui.js before it;
 * a script other than relay-ui.js reads core's routes, or its port or channel list, to build a picker of its own (#546):
   a page that chooses a port, a channel or a route uses relayUI.portPicker, channelPicker or routeEditor. The baseline for
@@ -259,6 +259,11 @@ def templates() -> list[Path]:
     return sorted(list((APP / "templates").glob("*.html")) + list((APP / "modules").glob("*/templates/*.html")))
 
 
+def native_calls(name: str) -> re.Pattern:
+    """A call of the browser's own `name`, bare or through window, not a method of something else."""
+    return re.compile(r"(?<![\w$.])(?:(?:window|globalThis)\.)?" + name + r"\s*\(")
+
+
 def main() -> None:
     if "--rebaseline" in sys.argv:
         now, old = copies(), read_baseline()
@@ -275,8 +280,9 @@ def main() -> None:
     with section("the shared script"):
         check("app/static/relay-ui.js exists", SHARED.exists())
         text = SHARED.read_text()
-        for name in HELPERS:
-            check(f"relayUI exports {name}", re.search(r"\b" + name + r": " + name + r"\b", text))
+        # ask and stream are exported too, but a module may use those names for functions of its own.
+        for name in HELPERS + ("ask", "stream"):
+            check(f"relayUI exports {name}",re.search(r"\b" + name + r": " + name + r"\b", text))
 
     with section("scripts written into templates are read"):
         sample = Path(tmpdir("relay-ui-")) / "sample.html"
@@ -305,15 +311,21 @@ def main() -> None:
                 bad[rel] = names
         eq("module scripts defining can/api/el/say/confirm (use relayUI's)", bad, {})
 
-    with section("confirm() goes through relayUI"):
-        bad = []
-        for p in all_scripts():
-            if p == SHARED:
-                continue
-            masked = mask(source(p))
-            for m in re.finditer(r"(?<![\w$.])(?:window\.)?confirm\s*\(", masked):
-                bad.append(f"{p.relative_to(ROOT).as_posix()}:{masked.count(chr(10), 0, m.start()) + 1}")
-        eq("direct confirm() calls (use await relayUI.confirm)", bad, [])
+    with section("the browser's dialogs are recognised"):
+        found = [m.group() for m in native_calls("prompt").finditer("x = prompt( window.prompt(")]
+        eq("direct and window calls", found, ["prompt(", "window.prompt("])
+        eq("a method of another object is left alone", native_calls("prompt").findall("relayUI.prompt( myprompt("), [])
+
+    for native, instead in (("confirm", "relayUI.confirm"), ("prompt", "relayUI.ask")):
+        with section(f"{native}() goes through relayUI"):
+            bad = []
+            for p in all_scripts():
+                if p == SHARED:
+                    continue
+                masked = mask(source(p))
+                for m in native_calls(native).finditer(masked):
+                    bad.append(f"{p.relative_to(ROOT).as_posix()}:{masked.count(chr(10), 0, m.start()) + 1}")
+            eq(f"direct {native}() calls (use await {instead})", bad, [])
 
     with section("ports, channels and routes are chosen with the shared pickers (#546)"):
         bad = []

@@ -354,27 +354,23 @@
     if (building) qs.set('building', building);
     if (this.lang) qs.set('lang', this.lang);
     if (this.finals) qs.set('finals', '1');
-    if (this.lastSeq) qs.set('last_id', this.lastSeq);
-    const es = new EventSource('/stream?' + qs.toString());
-    this.es = es;
-
-    es.onopen = function () { self.retry = 500; hideToast(); setFault(false); };
-    es.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      // The server pushes target-set changes on the same connection; they are
-      // control messages, not captions, so they never reach the pane renderer.
-      if (msg.type === 'targets') { applyTargets(msg); return; }
-      self.apply(msg);
-    };
-    es.onerror = function () {
-      showToast('Reconnecting…');
-      setFault(true);
-      es.close();
-      self.es = null;
-      setTimeout(function () { self.connect(); }, self.retry);
-      self.retry = Math.min(5000, self.retry * 2);
-    };
+    // Each opening asks for what came after the last line shown.
+    this.es = relayUI.stream(function () {
+      if (self.lastSeq) qs.set('last_id', self.lastSeq);
+      return '/stream?' + qs.toString();
+    }, {
+      fresh: true, wait: 500, max: 5000,
+      open: function () { hideToast(); setFault(false); },
+      message: function (ev) {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        // The server pushes target-set changes on the same connection; they are
+        // control messages, not captions, so they never reach the pane renderer.
+        if (msg.type === 'targets') { applyTargets(msg); return; }
+        self.apply(msg);
+      },
+      error: function () { showToast('Reconnecting…'); setFault(true); },
+    });
   };
 
   Pane.prototype.disconnect = function () {
@@ -524,7 +520,7 @@
 
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') {
-      panes.forEach(function (p) { if (!p.es && (p.stream !== 'translation' || p.lang)) p.connect(); });
+      panes.forEach(function (p) { if (!(p.es && p.es.live()) && (p.stream !== 'translation' || p.lang)) p.connect(); });
       refreshTargets();
       acquireWake();  // the OS drops the lock when the tab hides
     }

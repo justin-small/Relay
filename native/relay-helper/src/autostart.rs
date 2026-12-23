@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::child::hidden;
+
 pub const LABEL: &str = "org.relay.helper";
 #[cfg_attr(not(windows), expect(dead_code, reason = "only the Windows autostart uses the Run key"))]
 const RUN_VALUE: &str = "Relay Helper";
@@ -71,7 +73,7 @@ fn run(cmd: &mut Command) -> Result<bool, String> {
 
 #[cfg(target_os = "macos")]
 fn uid() -> Result<String, String> {
-    let out = Command::new("id").arg("-u").output().map_err(|e| format!("Could not find the user id: {e}"))?;
+    let out = hidden("id").arg("-u").output().map_err(|e| format!("Could not find the user id: {e}"))?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -86,8 +88,8 @@ pub fn install(config_override: Option<&Path>) -> Result<String, String> {
         std::fs::create_dir_all(path.parent().ok_or("The launch agent path has no folder.")?).map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
         std::fs::write(&path, plist(&exe, config_override, &log)).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
         let domain = format!("gui/{}", uid()?);
-        let _ = run(Command::new("launchctl").args(["bootout", &format!("{domain}/{LABEL}")]));
-        if !run(Command::new("launchctl").args(["bootstrap", &domain]).arg(&path))? {
+        let _ = run(hidden("launchctl").args(["bootout", &format!("{domain}/{LABEL}")]));
+        if !run(hidden("launchctl").args(["bootstrap", &domain]).arg(&path))? {
             return Err(format!("launchd would not load {}. Log out and in again to start it.", path.display()));
         }
         Ok(format!("The helper now starts at login and is running. Its log is {}.", log.display()))
@@ -96,13 +98,14 @@ pub fn install(config_override: Option<&Path>) -> Result<String, String> {
     {
         use std::os::windows::process::CommandExt;
         let _ = config_override;
-        if !run(Command::new("reg").args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &run_value(&exe), "/f"]))? {
+        if !run(hidden("reg").args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &run_value(&exe), "/f"]))? {
             return Err("Windows would not save the startup entry.".to_string());
         }
-        // CREATE_NO_WINDOW | DETACHED_PROCESS: running now, with no console, and not tied to this one.
-        Command::new(&exe)
+        // CREATE_NO_WINDOW | DETACHED_PROCESS (these replace the flags `hidden` set): running now, with no console, and not
+        // tied to this one.
+        hidden(&exe)
             .args(["run", "--background"])
-            .creation_flags(0x0800_0000 | 0x0000_0008)
+            .creation_flags(crate::child::CREATE_NO_WINDOW | 0x0000_0008)
             .spawn()
             .map_err(|e| format!("The startup entry is saved, but the helper did not start: {e}"))?;
         Ok("The helper now starts when you sign in to Windows and is running.".to_string())
@@ -120,7 +123,7 @@ pub fn uninstall() -> Result<String, String> {
     {
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set.")?);
         let path = launch_agent_path(&home);
-        let _ = run(Command::new("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid()?)]));
+        let _ = run(hidden("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid()?)]));
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -130,8 +133,8 @@ pub fn uninstall() -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        let _ = run(Command::new("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]));
-        let _ = run(Command::new("taskkill").args(["/F", "/IM", "relay-helper.exe", "/FI", &format!("PID ne {}", std::process::id())]));
+        let _ = run(hidden("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]));
+        let _ = run(hidden("taskkill").args(["/F", "/IM", "relay-helper.exe", "/FI", &format!("PID ne {}", std::process::id())]));
         Ok("The helper no longer starts when you sign in.".to_string())
     }
     #[cfg(not(any(target_os = "macos", windows)))]

@@ -623,6 +623,16 @@ async fn a_handler_stuck_after_its_socket_closed_is_aborted() {
     assert!(tokio::time::timeout(Duration::from_secs(5), gone).await.expect("the handler is still running").is_err());
 }
 
+#[tokio::test]
+async fn a_handler_that_returns_without_closing_closes_the_socket() {
+    let router = Router::new().route("/ws/echo", get(|upgrade: WebSocketUpgrade| async { ws::serve(upgrade, Shutdown::new(), Options::default(), |_peer| async {}) }));
+    let mut c = connect(serve(router).await).await;
+    match next(&mut c).await {
+        Some(Message::Close(Some(f))) => assert_eq!(u16::from(f.code), 1000),
+        other => panic!("expected a close, got {other:?}"),
+    }
+}
+
 type Client2 =tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
 async fn connect(addr: SocketAddr) -> Client2 {

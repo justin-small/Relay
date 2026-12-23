@@ -476,6 +476,37 @@ async fn a_connection_that_goes_quiet_is_dropped_so_run_dials_again() {
     assert_eq!(ended, Ok(false));
 }
 
+#[tokio::test]
+async fn a_connection_that_can_no_longer_send_ends_while_relay_still_talks() {
+    // Every send fails; Relay's pings keep arriving, so the silence limit never runs out.
+    let sink = Box::pin(futures_util::sink::unfold((), |(), _: Message| async { Err::<(), &str>("broken") }));
+    let stream = Box::pin(futures_util::stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: the gap between Relay's pings
+        Some((Ok(Message::text(r#"{"type":"ping"}"#)), ()))
+    }));
+    let reg = registry(1, Arc::new(Recorder(Mutex::new(vec![]))));
+    let keep = client::Keepalive { ping_every: Duration::from_millis(100), dead_after: Duration::from_secs(60) };
+    let ended = tokio::time::timeout(Duration::from_secs(4), client::converse(sink, stream, &reg, keep)).await;
+    assert!(!ended.expect("the helper kept a connection it cannot answer on"), "not a refusal");
+}
+
+/// The flags a hidden child needs are set in one place (`child.rs`); the flicker itself only shows on Windows.
+#[test]
+fn every_program_the_helper_starts_goes_through_the_hidden_helper() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(src).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") || path.file_name().is_some_and(|n| n == "child.rs") {
+            continue;
+        }
+        seen += 1;
+        let code = std::fs::read_to_string(&path).unwrap();
+        assert!(!code.contains("Command::new"), "{}: start programs with child::hidden", path.display());
+    }
+    assert!(seen > 5, "the sources were read");
+}
+
 #[test]
 fn the_login_entries_name_the_program() {
     let exe = std::path::Path::new("/Applications/Relay Helper/relay-helper");

@@ -428,8 +428,8 @@
       c.appendChild(el('div', 'muted', m.uses ? 'In ' + m.uses + (m.uses === 1 ? ' playlist item' : ' playlist items') : 'Not in a playlist'));
       if (manage) {
         const ctl = el('div', 'ctl');
-        ctl.appendChild(button('Rename', '', function () {
-          const name = prompt('Name', m.name);
+        ctl.appendChild(button('Rename', '', async function () {
+          const name = await relayUI.ask('Name', m.name);
           if (name === null) return;
           call(async function () { await send('PATCH', '/api/admin/signage/media/' + m.id, { name: name }); await refresh(); });
         }));

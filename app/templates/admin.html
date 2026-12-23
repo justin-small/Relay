@@ -913,6 +913,8 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <section data-task="Backup passphrase">
       <h3>Backup passphrase</h3>
     <p class="sub">Relay backs up its database every day, encrypted with this computer's key. With a passphrase, a copy can also be restored on another computer. Relay keeps only a key made from it, never the passphrase, so write it down somewhere safe.</p>
+    <p class="note" id="backupStatus" role="status"></p>
+    <div class="field err" id="backupFailed" hidden></div>
     <div class="field">
       <label for="backupPass">Passphrase <span id="backupPassState" class="muted"></span></label>
       <input id="backupPass" type="password" placeholder="10 characters or more" autocomplete="new-password" minlength="10">

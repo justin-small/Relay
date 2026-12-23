@@ -14,7 +14,7 @@ function screen() {
     EventSource,
     setTimeout: (f, ms) => { timers.set(++n, { f, ms }); return n; },
     clearTimeout: (id) => timers.delete(id),
-  }, data: { alert: "Booth TV" } });
+  }, data: { alert: "Booth TV" }, first: ["../../app/static/relay-ui.js"] });
   const send = (msg) => stream.onmessage({ data: JSON.stringify(msg) });
   const fire = () => [...timers.values()].forEach((t) => t.f());
   return { ...page, send, fire, timers };

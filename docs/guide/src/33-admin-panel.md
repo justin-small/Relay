@@ -814,8 +814,11 @@ keep working, but the operator panel says **The user database is not available**
 until it can be. Once a day Relay saves an encrypted copy into the `backups`
 folder beside it, and keeps the newest 7. A copy opens only on this computer,
 unless an Owner sets a backup passphrase on the **Credentials** page; then it also
-opens with that passphrase anywhere. To restore one, stop Relay and run
-`relay --restore-backup <file>` (add `--passphrase` on another computer). Deleting
+opens with that passphrase anywhere. The **Credentials** page shows when the last
+copy was made, and says if a later one failed. To restore one, quit Relay (the
+restore is refused while it runs) and run `relay --restore-backup <file>` (add
+`--passphrase` on another computer). The database it replaces is kept beside it,
+named `relay.db.before-restore-` and the time. Deleting
 `relay.db` deletes all accounts, and Relay asks for the first Owner again.
 
 ## AI models {#aimodels}

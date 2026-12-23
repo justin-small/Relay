@@ -8,7 +8,7 @@ use std::sync::Arc;
 use relay_auth::{Auth, Cost};
 use relay_config::{backup, SecretBox, Settings, Store};
 use relay_server::cli::make_owner;
-use relay_server::dbbackup::{due, list, restore, take, KEEP};
+use relay_server::dbbackup::{back_up_if_due, due, hold, list, restore, status, take, KEEP};
 use relay_server::upgrade;
 use serde_json::{json, Value};
 
@@ -72,9 +72,14 @@ async fn a_backup_restores_the_database_and_keeps_the_one_it_replaced() {
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
 
     let kept = restore(&file, &db, "", &settings).await.unwrap().expect("the old database is kept");
-    assert_eq!(kept, dir.at("relay.db.before-restore"));
+    assert!(kept.file_name().unwrap().to_str().unwrap().starts_with("relay.db.before-restore-"));
     assert!(has_user(&db, "before").await && !has_user(&db, "after").await);
     assert!(has_user(&kept, "after").await);
+
+    // A second restore keeps both earlier databases.
+    let again = restore(&file, &db, "", &settings).await.unwrap().expect("the restored database is kept too");
+    assert_ne!(again, kept);
+    assert!(has_user(&kept, "after").await && has_user(&again, "before").await);
 
     let elsewhere = dir.at("copy.db");
     assert_eq!(restore(&file, &elsewhere, "", &settings).await, Ok(None));
@@ -97,7 +102,54 @@ async fn a_restore_that_cannot_work_leaves_the_database_alone() {
     }
     assert!(restore(&dir.at("missing.db.enc"), &db, "", &settings).await.unwrap_err().starts_with("Could not restore: "));
     assert_eq!(std::fs::read(&db).unwrap(), b"the database in use");
-    assert!(!dir.at("relay.db.before-restore").exists() && !dir.at(".relay.db.restore.tmp").exists());
+    let names: Vec<String> = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.contains("before-restore") || n.ends_with(".restore.tmp")), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_restore_is_refused_while_a_server_holds_the_database() {
+    const RUNNING: &str = "Relay is running. Quit it, then restore again.";
+    let dir = Dir::new("running");
+    let (db, settings) = (dir.at("relay.db"), dir.settings());
+    std::fs::write(&db, b"the database in use").unwrap();
+    std::fs::write(dir.at("plain.db"), b"SQLite format 3\0").unwrap();
+    let held = hold(&db).expect("held");
+    assert_eq!(restore(&dir.at("plain.db"), &db, "", &settings).await, Err(RUNNING.to_owned()));
+    assert_eq!(std::fs::read(&db).unwrap(), b"the database in use");
+    drop(held);
+    assert_ne!(restore(&dir.at("plain.db"), &db, "", &settings).await, Err(RUNNING.to_owned()));
+}
+
+#[tokio::test]
+async fn a_backup_from_the_future_counts_for_nothing_and_a_failure_is_remembered() {
+    let dir = Dir::new("future");
+    let (backups, settings) = (dir.at("backups"), dir.settings());
+    std::fs::create_dir_all(&backups).unwrap();
+    let ahead = backups.join("relay-29990101-000000.db.enc");
+    std::fs::write(&ahead, b"made by a wrong clock").unwrap();
+    assert!(due(&backups), "a future stamp is no backup of today");
+    assert_eq!(status(&backups), json!({"last": null, "failed": null}));
+
+    // It holds none of the places: the newest KEEP real ones stay beside it.
+    for day in 1..=KEEP {
+        std::fs::write(backups.join(format!("relay-202001{day:02}-000000.db.enc")), b"old").unwrap();
+    }
+    assert_eq!(status(&backups)["last"], format!("2020-01-{KEEP:02}T00:00:00Z"));
+    let auth = open(&dir.at("relay.db")).await;
+    let new = take(auth.pool(), &settings, &backups).await.unwrap();
+    let left = list(&backups);
+    assert_eq!(left.len(), KEEP + 1);
+    assert!(left.contains(&new) && left.contains(&ahead));
+
+    // A folder that cannot be made fails the backup; one that works again clears it.
+    let blocked = dir.at("blocked");
+    std::fs::write(&blocked, b"a file where the folder goes").unwrap();
+    back_up_if_due(auth.pool(), &settings, &blocked).await;
+    assert!(status(&blocked)["failed"].is_string(), "{}", status(&blocked));
+    std::fs::remove_file(&blocked).unwrap();
+    back_up_if_due(auth.pool(), &settings, &blocked).await;
+    assert!(status(&blocked)["failed"].is_null() && status(&blocked)["last"].is_string(), "{}", status(&blocked));
+    auth.pool().close().await;
 }
 
 #[tokio::test]

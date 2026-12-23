@@ -158,16 +158,6 @@ describe("say", () => {
   });
 });
 
-describe("confirm", () => {
-  it("answers the native dialog as a promise", async () => {
-    const asked = [];
-    const { ui } = load({ confirm: (t) => { asked.push(t); return t === "yes?"; } });
-    assert.equal(await ui.confirm("yes?"), true);
-    assert.equal(await ui.confirm("no?"), false);
-    assert.deepEqual(asked, ["yes?", "no?"]);
-  });
-});
-
 describe("button", () => {
   it("is a type=button with the class and a plain click listener", () => {
     const { ui } = load();
@@ -334,14 +324,17 @@ describe("bench", () => {
 
   async function run(answer, pick) {
     const sent = [];
-    const { ui } = load({
-      confirm: () => answer,
+    const { ui, win } = load({
       fetch: async (path, init) => {
         sent.push(JSON.parse(init.body));
         return { ok: true, status: 200, json: async () => ({ module: "audio_mixers", trace: [],
           steps: [{ label: "Connect", result: "pass", detail: "Connected." }] }) };
       },
     });
+    win.document.body = new Node_("body");
+    Object.assign(Node_.prototype, { focus() {}, remove() {}, close() { this.listeners.close(); },
+      // The operator answers the dialog as soon as it is shown.
+      showModal() { if (answer) tag(this, "form")[0].onsubmit({ preventDefault() {} }); else this.close(); } });
     Node_.prototype.setAttribute = function () {};
     Node_.prototype.replaceChildren = function (...nodes) { this.childNodes = nodes; };
     const box = ui.bench("/api/bench", { channels: [{ value: "in1", label: "in1 Pastor" }] });

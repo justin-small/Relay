@@ -39,7 +39,7 @@
       const rename = el('button', 'sm', 'Rename');
       rename.type = 'button';
       rename.addEventListener('click', async function () {
-        const name = window.prompt('Name for this computer', h.name);
+        const name = await U.ask('Name for this computer', h.name);
         if (name === null || !name.trim()) return;
         try { await A.post('/api/admin/helpers/' + h.id, { name: name.trim() }); load(); }
         catch (e) { A.alertMsg(e.message); }
