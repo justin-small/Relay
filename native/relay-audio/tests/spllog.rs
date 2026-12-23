@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, reason = "a test or example panics to fail")]
 //! The sound-level log and the loudness alerts (#149): what is saved, how it adds up, and when an alert is raised.
 
 use std::path::PathBuf;
@@ -26,7 +27,80 @@ fn setting() -> Value {
 }
 
 fn look<'a>(config: &'a Value, meters: &'a [Value], item: &'a str, rehearsal: bool) -> Look<'a> {
-    Look { config, meters, mix: None, peak_limit_dbfs: -1.0, item, rehearsal }
+    Look { config, meters, mix: None, mix_listening: false, peak_limit_dbfs: -1.0, item, rehearsal }
+}
+
+/// A saved file of one service or day, with `rows` seconds of sound.
+fn saved(dir: &std::path::Path, id: &str, started: f64, rows: usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut text = format!("{}\n", json!({"v": 1, "id": id, "started": started, "label": ""}));
+    let row = format!("{}\n", json!({"t": started, "it": "", "m": {"m1": [80.0, 86.0, 1]}}));
+    text.push_str(&row.repeat(rows));
+    std::fs::write(dir.join(format!("{id}.jsonl")), text).unwrap();
+}
+
+#[test]
+fn days_without_captions_neither_lead_the_list_nor_crowd_out_the_services() {
+    let dir = root("order");
+    // Twenty-six days of sound outside captions, then a service newer than all of them, and one older than all of them.
+    for day in 1..=26_u32 {
+        saved(&dir, &format!("day-202611{day:02}"), f64::from(day) * 1000.0, 1);
+    }
+    saved(&dir, "20261213-100000", 100_000.0, 2);
+    saved(&dir, "20261001-100000", 500.0, 2);
+    let ids: Vec<String> = list_sessions(&dir).iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(ids.len(), 28);
+    assert_eq!((ids[0].as_str(), ids[1].as_str(), ids[27].as_str()), ("20261213-100000", "day-20261126", "20261001-100000"));
+    let trend = trends(&dir, &setting());
+    let compared: Vec<&str> = trend.iter().filter(|s| s["meters"].is_array()).map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(compared, ["20261213-100000", "20261001-100000"]);
+    assert_eq!(trend.len(), 28, "a day can still be opened");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_running_service_whose_stream_goes_silent_is_quieter_than_the_level() {
+    let config = json!({"quiet": true, "after_s": 5});
+    let last = json!({"t": 100, "s": -16.0, "tp": -6.0});
+    let raised = |service: Option<f64>, listening: bool| {
+        let log = SplLog::new(root("dead-air"), utc, Box::new(move || service));
+        (101..120)
+            .filter(|t| log.tick(&Look { mix: Some(&last), mix_listening: listening, ..look(&config, &[], "", false) }, f64::from(*t)).is_some())
+            .collect::<Vec<_>>()
+    };
+    // The last row is fresh until 103; five seconds of nothing from there.
+    assert_eq!(raised(Some(1.0), true), [107]);
+    assert!(raised(None, true).is_empty(), "nothing is expected outside a service");
+    assert!(raised(Some(1.0), false).is_empty(), "with no meter on the mix nothing is known");
+}
+
+#[test]
+fn a_silent_input_adds_no_row_to_the_log() {
+    let dir = root("silence");
+    let log = SplLog::new(dir.clone(), utc, Box::new(|| None));
+    let on = json!({"log": true});
+    let mut nothing = meter(0.0);
+    nothing["c_slow"] = json!(0.0);
+    let mut faint = meter(10.0);
+    faint["c_slow"] = json!(16.0);
+    faint["calibration_db"] = json!(110.0);
+    log.tick(&look(&on, &[nothing, faint], "", false), 100.0);
+    assert!(list_sessions(&dir).is_empty(), "no file for a day of silence");
+    log.tick(&look(&on, &[meter(40.0)], "", false), 101.0);
+    assert_eq!(list_sessions(&dir)[0]["seconds"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_saved_file_stops_at_six_hours() {
+    let dir = root("cap");
+    saved(&dir, "day-20261213", 0.0, 6 * 3600 - 1);
+    let log = SplLog::new(dir.clone(), utc, Box::new(|| None));
+    let on = json!({"log": true});
+    log.tick(&look(&on, &[meter(80.0)], "", false), 100.0);
+    log.tick(&look(&on, &[meter(80.0)], "", false), 101.0);
+    assert_eq!(list_sessions(&dir)[0]["seconds"], 6 * 3600);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

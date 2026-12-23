@@ -61,10 +61,11 @@ async fn look(api: &Api, metering: &Metering, mix: &Recorder, log: Arc<SplLog>) 
     let latest = mix.status()["latest"].clone();
     let mixed = mixreport::normalize(&settings["mixreport"]);
     let (peak, rehearsal) = (mixed["peak_limit_dbfs"].as_f64().unwrap_or(-1.0), mixed["rehearsal"] == true);
+    let mix_listening = mix.listening();
     let button = config["button"].as_str().unwrap_or("").to_owned();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let raised = tokio::task::spawn_blocking(move || {
-        let look = Look { config: &config, meters: &meters, mix: latest.is_object().then_some(&latest), peak_limit_dbfs: peak, item: &item, rehearsal };
+        let look = Look { config: &config, meters: &meters, mix: latest.is_object().then_some(&latest), mix_listening, peak_limit_dbfs: peak, item: &item, rehearsal };
         log.tick(&look, now)
     })
     .await;

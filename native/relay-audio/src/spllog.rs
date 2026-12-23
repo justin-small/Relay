@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Map, Value};
 
-use crate::mixreport::{self, Service, Zone};
+use crate::mixreport::{self, Service, Zone, DAY_PREFIX, MAX_ROWS};
 
-/// A file stops growing after six hours of sound.
-const MAX_ROWS: usize = 86_400 * 6;
+/// A meter hears nothing at or under this C level, in dB below full scale: an open input with nothing on it.
+const SILENT_DBFS: f64 = -90.0;
 const SERIES_POINTS: usize = 600;
 /// How many services the week-to-week list reads.
 const TREND_SESSIONS: usize = 26;
@@ -95,6 +95,8 @@ pub struct Look<'a> {
     pub meters: &'a [Value],
     /// The stream-mix report's latest saved row, and its true-peak limit.
     pub mix: Option<&'a Value>,
+    /// A meter is open on the stream mix ([`crate::mixreport::Recorder::listening`]), so no new row means no sound.
+    pub mix_listening: bool,
     pub peak_limit_dbfs: f64,
     /// The plan item that is live, or empty.
     pub item: &'a str,
@@ -152,11 +154,13 @@ impl SplLog {
                 seen.push((format!("spl:{id}"), level > limit, after, why));
             }
         }
-        // A row older than a few seconds is from before the sound stopped.
+        // A row older than a few seconds is from before the sound stopped: silent seconds write none.
         let mix = look.mix.filter(|r| r["t"].as_f64().is_some_and(|t| now - t < 3.0));
         if cfg["quiet"] == true {
             let floor = cfg["quiet_lufs"].as_f64().unwrap_or(-30.0);
-            let quiet = mix.and_then(|r| r["s"].as_f64()).is_some_and(|s| s < floor);
+            // Dead air during a service is as quiet as a stream gets.
+            let dead = mix.is_none() && look.mix_listening && (self.service)().is_some();
+            let quiet = dead || mix.and_then(|r| r["s"].as_f64()).is_some_and(|s| s < floor);
             seen.push(("quiet".to_owned(), quiet, after, format!("The stream mix is under {floor} LUFS")));
         }
         if cfg["clip"] == true {
@@ -179,7 +183,7 @@ impl SplLog {
         let meters: Map<String, Value> = look
             .meters
             .iter()
-            .filter(|m| m["state"] == "ok")
+            .filter(|m| m["state"] == "ok" && hears(m))
             .filter_map(|m| Some((m["id"].as_str()?.to_owned(), json!([m["a_slow"].as_f64()?, m["c_slow"].as_f64()?, u8::from(m["calibrated"] == true)]))))
             .collect();
         if meters.is_empty() {
@@ -227,6 +231,12 @@ impl SplLog {
             }
         };
     }
+}
+
+/// Whether a meter's input carries sound. A silent input reads 0 dB, or a level far under the offset.
+fn hears(meter: &Value) -> bool {
+    let offset = meter["calibration_db"].as_f64().unwrap_or(110.0);
+    meter["c_slow"].as_f64().is_some_and(|c| c > 0.0 && c - offset > SILENT_DBFS)
 }
 
 /// Levels added up as energy: an average of decibels would read too low.
@@ -403,17 +413,22 @@ pub fn csv_items(rows: &[Value], config: &Value) -> String {
     out
 }
 
-/// The last services, newest first, each with every meter's figures; rehearsal seconds are left out.
+/// The saved sessions, newest first. The last services also carry every meter's figures, rehearsal seconds left out; a `day-`
+/// file of sound outside captions is listed without them, so it is not compared with the services.
 pub fn trends(root: &Path, config: &Value) -> Vec<Value> {
+    let mut services = 0;
     mixreport::list_sessions(root)
         .into_iter()
-        .take(TREND_SESSIONS)
-        .filter_map(|head| {
-            let (_, rows) = mixreport::read_session(root, head["id"].as_str()?)?;
+        .filter_map(|mut head| {
+            let id = head["id"].as_str()?;
+            if services == TREND_SESSIONS || id.starts_with(DAY_PREFIX) {
+                return Some(head);
+            }
+            let (_, rows) = mixreport::read_session(root, id)?;
+            services += 1;
             let kept: Vec<Value> = rows.into_iter().filter(|r| r["r"].is_null()).collect();
-            let mut out = head;
-            out["meters"] = report(&kept, config)["meters"].clone();
-            Some(out)
+            head["meters"] = report(&kept, config)["meters"].clone();
+            Some(head)
         })
         .collect()
 }

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use relay_auth::now;
 use serde_json::{json, Value};
@@ -74,7 +74,14 @@ pub struct Routing {
     external: RwLock<HashMap<String, Arc<dyn Provider>>>,
     native: RwLock<HashMap<String, Arc<dyn Provider>>>,
     generation: AtomicU64,
+    /// Held while a destination's routes are read, changed and written, so one change cannot undo another.
+    edits: tokio::sync::Mutex<()>,
+    /// One turn at a time for each provider's gear, so an older set of routes is never applied after a newer one.
+    turns: Mutex<Turns>,
 }
+
+/// A lock for each `(provider, gear)`.
+type Turns = HashMap<(String, Option<i64>), Arc<tokio::sync::Mutex<()>>>;
 
 /// `_gain`: a number is clamped to the range and rounded to two places; anything else (a bool, text, NaN) is no gain.
 pub fn gain_of(raw: &Value) -> Option<f64> {
@@ -99,7 +106,7 @@ fn salvo_ref(id: i64) -> String {
 impl Routing {
     /// `pool` is the database `channels` reads: routes and salvos live beside the channels there.
     pub fn new(channels: Arc<Channels>, pool: SqlitePool) -> Arc<Self> {
-        Arc::new(Self { channels, pool, core: RwLock::default(), external: RwLock::default(), native: RwLock::default(), generation: AtomicU64::new(0) })
+        Arc::new(Self { channels, pool, core: RwLock::default(), external: RwLock::default(), native: RwLock::default(), generation: AtomicU64::new(0), edits: tokio::sync::Mutex::default(), turns: Mutex::default() })
     }
 
     /// Every route as asked for: destination channel to its (source channel, gain), in the order they were made.
@@ -370,14 +377,17 @@ impl Routing {
 
     /// Tell every module that owns an end of `dest` what it should take now. Sentences for what would not apply.
     async fn push(&self, dest: &Channel) -> Result<Vec<String>> {
-        let world = self.world().await?;
-        let wanted: Vec<Wanted> = self.wanted_rows(dest.id).await?.into_iter().filter_map(|(_, s, g)| world.get(&s).map(|c| Wanted { ends: c.ends.clone(), gain_db: g })).collect();
         let appliers = self.appliers(dest);
         if appliers.is_empty() {
             return Ok(vec![NO_PROVIDER.to_owned()]);
         }
         let mut problems = Vec::new();
         for (end, api) in appliers {
+            let turn = Arc::clone(self.turns.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry((end.provider.clone(), end.gear)).or_default());
+            let _turn = turn.lock().await;
+            // Read inside the turn: whoever goes last applies what was asked last.
+            let world = self.world().await?;
+            let wanted: Vec<Wanted> = self.wanted_rows(dest.id).await?.into_iter().filter_map(|(_, s, g)| world.get(&s).map(|c| Wanted { ends: c.ends.clone(), gain_db: g })).collect();
             let said = api.apply(&end, &wanted).await;
             if !said.is_empty() {
                 problems.push(said);
@@ -396,6 +406,14 @@ impl Routing {
     /// Make `wanted` (`[(source channel, gain_db or null)]`) the sources `destination` takes, and apply it. An empty list takes the
     /// destination off everything. Returns `{status, problems}`.
     pub async fn replace(&self, destination: &Value, wanted: &[(Value, Value)], apply: bool) -> Result<Value> {
+        let edit = self.edits.lock().await;
+        let dest = self.write(destination, wanted).await?;
+        drop(edit);
+        self.applied(&dest, apply).await
+    }
+
+    /// The database half of [`Self::replace`]; the caller holds `edits`.
+    async fn write(&self, destination: &Value, wanted: &[(Value, Value)]) -> Result<Channel> {
         let dest = self.channel_of(destination).await?.ok_or(Error::Refused("no_channel"))?;
         let mut pairs: Vec<(i64, Option<f64>)> = Vec::new();
         for (src_ref, gain) in wanted {
@@ -424,7 +442,11 @@ impl Routing {
         }
         tx.commit().await?;
         self.generation.fetch_add(1, Ordering::AcqRel);
-        let problems = if apply { self.push(&dest).await? } else { Vec::new() };
+        Ok(dest)
+    }
+
+    async fn applied(&self, dest: &Channel, apply: bool) -> Result<Value> {
+        let problems = if apply { self.push(dest).await? } else { Vec::new() };
         Ok(json!({"status": self.status(&json!(dest.id)).await?, "problems": problems}))
     }
 
@@ -435,6 +457,7 @@ impl Routing {
         Self::check(dest.as_ref(), src.as_ref())?;
         let (dest, src) = (dest.unwrap_or_else(|| unreachable!()), src.unwrap_or_else(|| unreachable!()));
         let mut keep: Vec<(Value, Value)> = Vec::new();
+        let edit = self.edits.lock().await;
         if !self.exclusive(&dest) {
             for (_, s, g) in self.wanted_rows(dest.id).await? {
                 if s != src.id {
@@ -443,22 +466,27 @@ impl Routing {
             }
         }
         keep.push((json!(src.id), gain_db.clone()));
-        self.replace(&json!(dest.id), &keep, apply).await
+        let dest = self.write(&json!(dest.id), &keep).await?;
+        drop(edit);
+        self.applied(&dest, apply).await
     }
 
     /// Take `destination` off `source`, or off everything when `source` is null.
     pub async fn clear(&self, destination: &Value, source: &Value, apply: bool) -> Result<Value> {
         let dest = self.channel_of(destination).await?.ok_or(Error::Refused("no_channel"))?;
         let mut keep: Vec<(Value, Value)> = Vec::new();
+        let edit = self.edits.lock().await;
         if !source.is_null() {
-            let drop = self.cid(source).await?;
+            let gone = self.cid(source).await?;
             for (_, s, g) in self.wanted_rows(dest.id).await? {
-                if Some(s) != drop {
+                if Some(s) != gone {
                     keep.push((json!(s), g.map_or(Value::Null, |g| json!(g))));
                 }
             }
         }
-        self.replace(&json!(dest.id), &keep, apply).await
+        let dest = self.write(&json!(dest.id), &keep).await?;
+        drop(edit);
+        self.applied(&dest, apply).await
     }
 
     /// Apply every route asked for on a destination of `provider` again: for a module whose gear forgets its routes when it restarts.
