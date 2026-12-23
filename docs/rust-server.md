@@ -1498,6 +1498,14 @@ Routes are under `/api/admin/rf-monitor` with `rf_monitor.view`, `.control` (swe
 
 **Not done:** the pre-service result is not written into a Crew checklist (core has no checklist capability; it pages instead), there is no read-only Crew-board meter, the page polls once a second rather than streaming, and Windows and Linux are untested (Windows needs the WinUSB driver, e.g. through Zadig).
 
+## Rolling back to a network snapshot
+
+`POST /api/admin/network/snapshots/{id}/rollback` needs `network.manage` and `modules.manage`. It puts back module
+settings, module on/off switches and routes, after saving a "Before rolling back to <name>" snapshot. Settings are
+merged three ways (`relay_show::netsnap::merge`), so what a public view hides (passwords, keys) is kept. It does not
+restore the computer's network interfaces or anything on the gear itself. A snapshot saved before rollback existed is
+refused with 409.
+
 ## The helper hub (#762)
 
 `relay-server/src/helperhub.rs` is `app/helperhub.py` and its routes: `/ws/helper`, `/api/admin/helpers*`, the one-use pairing codes with their

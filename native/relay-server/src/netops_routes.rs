@@ -10,7 +10,7 @@ use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use relay_core::caps::{AlertButtonsCap, NetCovers, Preflight, ALERT_BUTTONS, NETWATCH_COVERS_PREFIX, PREFLIGHT_PREFIX};
+use relay_core::caps::{AlertButtonsCap, NetCovers, PreService, Preflight, Readiness, ALERT_BUTTONS, NETWATCH_COVERS_PREFIX, PREFLIGHT_PREFIX, PRE_SERVICE, READINESS_PREFIX};
 use relay_core::text::same_name;
 use relay_show::gear::{self, squeeze};
 use relay_show::netdocs::{self, Sheets, Where};
@@ -467,18 +467,165 @@ async fn snapshot_save(State(ctx): St, conn: Peer, req: Request) -> Response {
         Ok(m) => m,
         Err(e) => return failed(e, 400, "the network map cannot be read"),
     };
-    let taken = netsnap::take(&map, &settings_now(&ctx).await).to_string();
-    let pool = ctx.n.gear.pool();
-    let saved = async {
-        sqlx::query("insert into network_snapshots (name, body, created_at) values (?, ?, ?)").bind(&name).bind(taken).bind(relay_auth::now()).execute(pool).await?;
-        sqlx::query("delete from network_snapshots where id not in (select id from network_snapshots order by id desc limit ?)").bind(netsnap::KEEP).execute(pool).await
-    }
-    .await;
-    if let Err(e) = saved {
-        return down(e, "snapshots cannot be saved");
+    if let Err(r) = keep_snapshot(&ctx, &name, &map).await {
+        return r;
     }
     ctx.n.acc.record(&who, "network.snapshot", "Saved a network snapshot", "", Some(json!({ "name": name }))).await;
     snapshots_list(&ctx).await
+}
+
+/// Save the network and settings as they are now, keeping the newest [`netsnap::KEEP`].
+async fn keep_snapshot(ctx: &Ctx, name: &str, map: &Value) -> Result<(), Response> {
+    let mut taken = netsnap::take(map, &settings_now(ctx).await);
+    // The routes by channel, which names alone cannot put back. A snapshot without this cannot be rolled back to.
+    if let Some(routes) = routes_now(ctx).await {
+        taken["restore"] = json!({ "routes": routes });
+    }
+    let pool = ctx.n.gear.pool();
+    let saved = async {
+        sqlx::query("insert into network_snapshots (name, body, created_at) values (?, ?, ?)").bind(name).bind(taken.to_string()).bind(relay_auth::now()).execute(pool).await?;
+        sqlx::query("delete from network_snapshots where id not in (select id from network_snapshots order by id desc limit ?)").bind(netsnap::KEEP).execute(pool).await
+    }
+    .await;
+    saved.map(|_| ()).map_err(|e| down(e, "snapshots cannot be saved"))
+}
+
+/// Every destination with a route asked for: `{destination: {"name", "sources": [[source, gain_db]]}}`. `None` when the
+/// routes cannot be read.
+async fn routes_now(ctx: &Ctx) -> Option<Map<String, Value>> {
+    let Some(routing) = &ctx.n.routing else { return Some(Map::new()) };
+    let mut out = Map::new();
+    for view in &routing.listing("", None).await.ok()? {
+        let mut sources: Vec<Value> = view["wanted"].as_array().into_iter().flatten().map(|s| json!([s["ref"], s["gain_db"]])).collect();
+        sources.sort_by_key(ToString::to_string);
+        if let (Some(dest), false) = (view["destination"].as_str(), sources.is_empty()) {
+            out.insert(dest.to_owned(), json!({"name": view["name"], "sources": sources}));
+        }
+    }
+    Some(out)
+}
+
+/// Put back the routes a snapshot holds, leaving alone each destination that is already as it was.
+async fn restore_routes(ctx: &Ctx, saved: &Value, done: &mut Vec<String>, problems: &mut Vec<String>) {
+    let (Some(routing), Some(saved)) = (&ctx.n.routing, saved.as_object()) else { return };
+    let Some(now) = routes_now(ctx).await else {
+        problems.push("The routes cannot be read, so none were changed.".to_owned());
+        return;
+    };
+    let dests: BTreeSet<&String> = saved.keys().chain(now.keys()).collect();
+    for dest in dests {
+        let (was, is) = (saved.get(dest), now.get(dest));
+        if was.map(|w| &w["sources"]) == is.map(|i| &i["sources"]) {
+            continue;
+        }
+        let name = was.or(is).and_then(|v| v["name"].as_str()).unwrap_or(dest);
+        let wanted: Vec<(Value, Value)> = was.and_then(|w| w["sources"].as_array()).into_iter().flatten().map(|s| (s[0].clone(), s[1].clone())).collect();
+        match routing.replace(&json!(dest), &wanted, true).await {
+            Ok(got) => {
+                done.push(format!("Put back the route to {name}."));
+                problems.extend(got["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|p| format!("{name}: {p}")));
+            }
+            Err(_) => problems.push(format!("The route to {name} could not be put back.")),
+        }
+    }
+}
+
+/// Put back each module's settings and on/off switch. Secrets, and anything a module does not show, stay as they are.
+async fn restore_modules(ctx: &Ctx, saved: &Value, done: &mut Vec<String>, problems: &mut Vec<String>) {
+    for module in ctx.n.modules.modules() {
+        let manifest = module.manifest();
+        let was = &saved[manifest.id];
+        let (Some(on), shown) = (was["on"].as_bool(), &was["settings"]) else { continue };
+        let changed = ctx.n.host.update_settings(manifest.settings_key, |stored| {
+            let now = module.public(&module.clean(stored));
+            if *shown == now || !shown.is_object() {
+                return Err(());
+            }
+            let next = module.clean(&netsnap::merge(stored, &now, shown));
+            if module.public(&next) == now {
+                return Err(());
+            }
+            *stored = next;
+            Ok(())
+        });
+        let changed = match changed {
+            Ok(c) => c.is_ok(),
+            Err(e) => {
+                tracing::error!(module = manifest.id, "settings were not rolled back: {e}");
+                problems.push(format!("The {} settings could not be saved.", manifest.name));
+                continue;
+            }
+        };
+        let was_on = ctx.n.modules.enabled(manifest.id);
+        if !changed && on == was_on {
+            continue;
+        }
+        // Switched off and on again, so a running module takes its old settings.
+        let switched = async {
+            if was_on && (changed || !on) {
+                ctx.n.modules.set_enabled(manifest.id, false).await?;
+            }
+            if on && (changed || !was_on) {
+                ctx.n.modules.set_enabled(manifest.id, true).await?;
+            }
+            Ok::<(), relay_core::AppError>(())
+        }
+        .await;
+        if changed {
+            done.push(format!("Put back the {} settings.", manifest.name));
+        }
+        if on != was_on {
+            done.push(format!("Switched {} {}.", manifest.name, if on { "on" } else { "off" }));
+        }
+        if let Err(e) = switched {
+            tracing::error!(module = manifest.id, "module did not restart after a rollback: {e}");
+            problems.push(format!("{} did not start. Its health on the Modules page says why.", manifest.name));
+        }
+    }
+}
+
+/// One rollback at a time.
+static ROLLING_BACK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn snapshot_rollback(State(ctx): St, Path(id): Path<i64>, conn: Peer, req: Request) -> Response {
+    let who = match manage(&ctx, conn, req.headers()).await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    // It changes modules' settings and switches too, so it takes the right to do that.
+    if let Err(r) = guard(&ctx, conn, req.headers(), "modules.manage").await {
+        return r;
+    }
+    let _one = ROLLING_BACK.lock().await;
+    let row = match sqlx::query("select name, body from network_snapshots where id = ?").bind(id).fetch_optional(ctx.n.gear.pool()).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return detail(404, "That snapshot does not exist."),
+        Err(e) => return down(e, "snapshots cannot be read"),
+    };
+    let name: String = row.get("name");
+    let saved: Value = serde_json::from_str(&row.get::<String, _>("body")).unwrap_or(Value::Null);
+    if !saved["restore"].is_object() {
+        return said(409, "This snapshot was saved before Relay could roll back. Save a new one.");
+    }
+    let map = match ctx.snapshot(false).await {
+        Ok(m) => m,
+        Err(e) => return failed(e, 400, "the network map cannot be read"),
+    };
+    // What is there now, so a rollback can itself be undone.
+    if let Err(r) = keep_snapshot(&ctx, &squeeze(&format!("Before rolling back to {name}"), gear::NAME_MAX), &map).await {
+        return r;
+    }
+    // A task of its own: a browser that goes away must not leave it half done.
+    let owner = Arc::clone(&ctx);
+    let job = tokio::spawn(async move {
+        let (mut done, mut problems) = (Vec::new(), Vec::new());
+        restore_modules(&owner, &saved["settings"]["modules"], &mut done, &mut problems).await;
+        restore_routes(&owner, &saved["restore"]["routes"], &mut done, &mut problems).await;
+        (done, problems)
+    });
+    let Ok((done, problems)) = job.await else { return detail(500, "The rollback stopped part way. Compare with the snapshot to see what is left.") };
+    ctx.n.acc.record(&who, "network.rollback", "Rolled back to a network snapshot", &id.to_string(), Some(json!({"name": name, "changed": done.len(), "problems": problems.len()}))).await;
+    Json(json!({"done": done, "problems": problems})).into_response()
 }
 
 async fn snapshot_delete(State(ctx): St, Path(id): Path<i64>, conn: Peer, req: Request) -> Response {
@@ -532,11 +679,41 @@ async fn snapshot_ignore(State(ctx): St, conn: Peer, req: Request) -> Response {
 
 /// A kind of route and the presets there are for it: core's salvos by scope, and each module's own.
 async fn checks_view(ctx: &Ctx) -> Response {
+    match checks(ctx).await {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// What is ready and what is not, beyond routes: every provider of [`READINESS_PREFIX`].
+fn readiness(ctx: &Ctx) -> Vec<Value> {
+    ctx.n.host.using_all::<Readiness>(READINESS_PREFIX).iter().map(|(_, r)| json!({"label": r.label, "rows": (r.check)()})).filter(|r| r["rows"].as_array().is_some_and(|a| !a.is_empty())).collect()
+}
+
+/// Offer the check to modules that show it to the crew ([`PRE_SERVICE`]).
+pub fn offer(ctx: &Arc<Ctx>) {
+    // Weak: the host would otherwise keep the context that keeps the host.
+    let weak = Arc::downgrade(ctx);
+    ctx.n.host.provide("core", PRE_SERVICE, Arc::new(PreService(Box::new(move || {
+        let weak = std::sync::Weak::clone(&weak);
+        Box::pin(async move {
+            let Some(ctx) = weak.upgrade() else { return Value::Null };
+            let Ok(all) = checks(&ctx).await else { return Value::Null };
+            // Only what the crew can act on: no preset lists, gear addresses or health detail.
+            let list = |k: &str| all[k].as_array().cloned().unwrap_or_default();
+            let routes: Vec<Value> = list("routes").iter().filter(|r| r["state"] != "unset" && r["state"] != "off").map(|r| json!({"label": r["label"], "state": r["state"]})).collect();
+            let modules: Vec<Value> = list("modules").iter().filter(|m| m["health"] == "error").map(|m| json!({"name": m["name"], "health": m["health"]})).collect();
+            json!({"routes": routes, "ready": list("ready"), "modules": modules})
+        })
+    }))));
+}
+
+async fn checks(ctx: &Ctx) -> Result<Value, Response> {
     let chosen = config(ctx, "network_checks");
     let (salvos, views) = match &ctx.n.routing {
         Some(routing) => match (routing.salvos(None).await, routing.listing("", None).await) {
             (Ok(s), Ok(v)) => (s, v),
-            _ => return said(503, "The database is down, so routes cannot be checked right now."),
+            _ => return Err(said(503, "The database is down, so routes cannot be checked right now.")),
         },
         None => (Vec::new(), Vec::new()),
     };
@@ -597,7 +774,7 @@ async fn checks_view(ctx: &Ctx) -> Response {
             Some(json!({"id": id, "name": m.manifest().name, "health": health.get(id)?}))
         })
         .collect();
-    Json(json!({"routes": out, "modules": modules})).into_response()
+    Ok(json!({"routes": out, "ready": readiness(ctx), "modules": modules}))
 }
 
 async fn checks_get(State(ctx): St, conn: Peer, req: Request) -> Response {
@@ -645,6 +822,7 @@ pub fn routes(ctx: Arc<Ctx>) -> Router {
         .route("/api/admin/network/snapshots/ignore", post(snapshot_ignore))
         .route("/api/admin/network/snapshots/{id}", delete(snapshot_delete))
         .route("/api/admin/network/snapshots/{id}/compare", get(snapshot_compare))
+        .route("/api/admin/network/snapshots/{id}/rollback", post(snapshot_rollback))
         .route("/api/admin/network/checks", get(checks_get).post(checks_save))
         .with_state(ctx)
 }

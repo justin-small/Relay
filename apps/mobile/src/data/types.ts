@@ -116,3 +116,10 @@ export type Notice = {
   sender: string | null;
   sent_ts: number;
 };
+
+/** The booth's pre-service check, read only. */
+export type PreService = {
+  routes: { label: string; state: string }[];
+  ready: { label: string; rows: { name: string; ok: boolean; detail: string }[] }[];
+  modules: { name: string; health: string }[];
+};

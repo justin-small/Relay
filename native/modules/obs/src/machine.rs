@@ -750,6 +750,12 @@ impl Machine {
         }
         let mut later: Option<Later> = None;
         let mut renamed = None;
+        // Only OBS's own word of a change: what is read on connecting is not a switch.
+        if kind == "CurrentProgramSceneChanged" {
+            if let Some(n) = data["sceneName"].as_str().filter(|n| !n.is_empty()) {
+                relay_core::automation::event(&self.host, "obs.scene", n);
+            }
+        }
         {
             let mut st = lock(&self.state);
             match kind {

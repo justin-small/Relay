@@ -100,6 +100,8 @@ export function HomeScreen() {
           {locationNote ? <Muted>{locationNote}</Muted> : null}
         </Card>
 
+        <PreServiceCard />
+
         {me?.permissions?.includes("crew.page") ? <ActionButton title="Team: arrivals, checklists, notify" secondary onPress={() => router.push("/team")} /> : null}
 
           </>}
@@ -131,6 +133,29 @@ export function HomeScreen() {
       </ScrollView>
       <ProfileSheet visible={sheet} onClose={() => setSheet(false)} />
     </Screen>
+  );
+}
+
+/** The booth's pre-service check: what is not ready, or that all of it is. Nothing when Relay has nothing to check. */
+function PreServiceCard() {
+  const t = useTheme();
+  const check = useCrewStore((s) => s.preservice);
+  if (!check || !(check.routes.length + check.ready.length + check.modules.length)) return null;
+  const bad = [
+    ...check.routes.filter((r) => r.state !== "ok").map((r) => [r.label || "Routes", r.state === "differs" ? "Differs" : "Unknown"]),
+    ...check.ready.flatMap((g) => g.rows.filter((r) => !r.ok).map((r) => [`${g.label}: ${r.name}`, r.detail])),
+    ...check.modules.map((m) => [m.name, "Has a problem"]),
+  ];
+  return (
+    <Card>
+      <SectionTitle title="Pre-service check" detail={bad.length ? `${bad.length} to look at` : "All ready"} />
+      {bad.map(([what, why], i) => (
+        <View key={i}>
+          <Text style={[styles.body, { color: t.text }]}>{what}</Text>
+          <Text style={[styles.meta, { color: t.warning }]}>{why}</Text>
+        </View>
+      ))}
+    </Card>
   );
 }
 

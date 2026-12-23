@@ -366,6 +366,22 @@ impl Wireless {
             .collect()
     }
 
+    /// Each receiver channel for the pre-service check: its receiver answering, its transmitter on, and its battery above the
+    /// threshold. Manual mics report nothing, so they are left out.
+    pub fn ready(&self) -> Vec<Value> {
+        let low = self.settings()["low_battery"].as_i64().unwrap_or(LOW_BATTERY);
+        let row = |c: Value| {
+            let (ok, detail) = match (c["online"] == true, c["present"] == true, c["battery"].as_i64()) {
+                (false, _, _) => (false, "Receiver offline".to_owned()),
+                (_, false, _) => (false, "Transmitter off".to_owned()),
+                (_, _, Some(b)) => (b > low, format!("Battery {b}%")),
+                (_, _, None) => (true, "On, no battery reading".to_owned()),
+            };
+            json!({"name": c["name"], "ok": ok, "detail": detail})
+        };
+        self.cards().into_iter().filter(|c| c["source"] == "shure").map(row).collect()
+    }
+
     pub fn snapshot(&self) -> Value {
         let s = self.settings();
         let receivers: Vec<Value> = s["receivers"]

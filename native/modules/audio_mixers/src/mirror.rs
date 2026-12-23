@@ -135,6 +135,15 @@ impl Mirror {
         self.read().scene_name()
     }
 
+    /// The scenes the desk has named, and the current one.
+    pub fn scene_numbers(&self) -> Vec<i64> {
+        let st = self.read();
+        let mut out: Vec<i64> = st.scene_names.keys().copied().chain(st.scene).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub fn product(&self) -> String {
         self.read().product.clone()
     }

@@ -89,6 +89,7 @@ const TABS: &[CrewTab] = &[
 const OUTSIDE: &[(&str, &str)] = &[
     ("GET", "/crew/api/today"),
     ("GET", "/crew/api/plan"),
+    ("GET", "/crew/api/preservice"),
     ("GET", "/crew/api/tally"),
     ("GET", "/crew/api/activity"),
     ("GET", "/crew/api/checkin"),

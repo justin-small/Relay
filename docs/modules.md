@@ -73,6 +73,15 @@ module's `name` that opens to its pages, so give those pages short titles that r
 told to people who are not looking: core offers the automation triggers "A module stops working" and "A module works
 again", and the Network page's alerts can raise an alert button for it, so report `Error` only for a real failure.
 
+**The pre-service check** (Network page, and read only on crew phones) lists routes, modules that report `Error` and
+every `ready.<owner>` capability: `Arc<relay_core::caps::Readiness>` with a label and rows of `{"name", "ok",
+"detail"}`. A module provides one in `start()` for things that are not routes (Wireless mics: receivers, transmitters
+and batteries; core: caption panels checked in). Looking must change nothing. Crew reads the whole check through
+`core.preservice` (`PreService`), which leaves out gear addresses and health detail.
+
+**Scene changes** are automation triggers: `obs.scene` (value: the scene's name) and `audio_mixers.scene` (value:
+`Desk=number`). The scene a desk reports as it connects is not a recall.
+
 What the registry (`native/relay-core/src/registry.rs`) does with it:
 
 | While the module is **on**                          | While it is **off**                         |
