@@ -10,10 +10,9 @@ shows the exact links, with a QR code for each. See
 [Viewer links](#viewer-links).
 
 ::: note
-Captions only appear while capture is running **and** at least one target
-language is switched on. This is true even for the English transcript: the
-English text comes from the same OpenAI connection as the translation. With
-every language off, all the viewer pages stay empty.
+Captions only appear while capture is running. With every target language off,
+the **Transcription** page still shows the English, and there is nothing to
+translate.
 :::
 
 ## The chooser page (Live Captions)

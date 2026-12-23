@@ -8,8 +8,12 @@
   release_tools.py latest-json DIR --tag v1.2.0 --repo owner/name [--notes FILE]
       Write DIR/latest.json, the file the Tauri updater reads: for each platform, the update artifact's URL on
       the release and the contents of its .sig (the updater's own signature, made with the key in the
-      repository secret). An artifact with no .sig is an error, not a gap: a release that quietly could not
-      update some platform would be worse than one that does not publish.
+      repository secret). An artifact with no .sig is an error, not a gap, and so is a platform with no
+      update at all: a release that quietly could not update some platform would be worse than one that does
+      not publish.
+
+  release_tools.py ableton-script DIR
+      Write DIR/Relay-Ableton-Script.zip: the RelaySpike folder an operator copies into Live's Remote Scripts.
 """
 from __future__ import annotations
 
@@ -18,10 +22,14 @@ import datetime
 import json
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TAURI = ROOT / "desktop" / "src-tauri"
+ABLETON_SCRIPT = ROOT / "tools" / "ableton-spike" / "RelaySpike"
+# Every desktop release.yml builds on a tag; installed copies on each read their own key from latest.json.
+PLATFORMS = ("darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
 
 
@@ -87,14 +95,26 @@ def latest_json(directory: Path, tag: str, repo: str, notes: str = "", pub_date:
         key = platform_of(artifact.name)
         if key and key not in platforms:
             raise SystemExit(f"{artifact.name} has no .sig: was the build signed?")
-    if not platforms:
-        raise SystemExit(f"no signed update artifacts in {directory}")
+    missing = [p for p in PLATFORMS if p not in platforms]
+    if missing:
+        raise SystemExit(f"no signed update artifact for {', '.join(missing)} in {directory}")
     return {
         "version": version,
         "notes": notes,
         "pub_date": pub_date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": platforms,
     }
+
+
+def ableton_script(directory: Path, source: Path = ABLETON_SCRIPT) -> Path:
+    """Zip the Live control script under its folder name, which is the name Live lists it by."""
+    if not (source / "__init__.py").is_file():
+        raise SystemExit(f"no Ableton Live script in {source}")
+    out = directory / "Relay-Ableton-Script.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(source.glob("*.py")):
+            z.write(f, f"{source.name}/{f.name}")
+    return out
 
 
 def main(argv: list[str]) -> int:
@@ -107,8 +127,12 @@ def main(argv: list[str]) -> int:
     j.add_argument("--tag", required=True)
     j.add_argument("--repo", required=True)
     j.add_argument("--notes", type=Path)
+    s = sub.add_parser("ableton-script")
+    s.add_argument("directory", type=Path)
     a = ap.parse_args(argv)
-    if a.cmd == "version":
+    if a.cmd == "ableton-script":
+        print(ableton_script(a.directory))
+    elif a.cmd == "version":
         set_version(version_from_tag(a.tag))
         print(version_from_tag(a.tag))
     else:

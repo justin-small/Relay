@@ -3,7 +3,8 @@
 ## The Relay menu
 
 Relay lives in the menu bar (macOS) or the system tray (Windows, Linux). Click
-its icon:
+its icon on a Mac or Linux. On Windows, right-click it: a left click opens the
+panel.
 
 | To | Choose |
 |---|---|
@@ -51,9 +52,9 @@ To leave rehearsal mode: **Quit Relay**, then open Relay normally.
 
 ::: warning
 **Press Stop between sessions.** In the panel, press **Stop** whenever
-nobody is speaking for a while. OpenAI charges for every minute that capture
-is running, for each language that is turned on, even during silence. Viewers
-cost nothing.
+nobody is speaking for a while. Transcription is charged for every minute that
+capture is running, even during silence, once however many languages are on.
+Translation adds a little for each language. Viewers cost nothing.
 :::
 
 ## Where your settings live

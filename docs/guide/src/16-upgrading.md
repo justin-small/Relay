@@ -34,8 +34,14 @@ works once, for that, and is then removed from the settings.
 4. Enter your old admin token and your church's name, choose a username and
    password, and create the Owner.
 
-Running the import twice is safe: the second run changes nothing. If this Relay
-already has an OpenAI key of its own, the import stops rather than replace it.
+Running the import twice from the same old folder is safe: the second run
+changes nothing. If this Relay already has an OpenAI key or admin token of its
+own, the import stops rather than replace it. To replace your settings, tick
+**Replace the settings already on this computer** and import again. Relay keeps
+a copy of the replaced settings as `config.json.before-import`.
+
+If part of the import did not work, the page says **Imported with problems** and
+lists what to check after you sign in.
 
 ## What changes
 
@@ -82,6 +88,10 @@ menu item **Check for updates** changes to **Install Relay *x.y.z* and restart**
 right of the admin page. Relay never installs an update by itself. When you choose to, it asks first if captions
 are running, stops cleanly, installs, and starts again. Your settings, recordings and accounts stay where they
 are. Only final releases are offered; test releases (`-rc`, `-beta`) are not.
+
+A Relay installed from the Linux `.deb` package does not replace itself. The menu item says **Download Relay
+*x.y.z*** instead, and opens the release page in your browser. Download the new `.deb` and install it as you did
+the first one.
 
 Before installing, Relay copies the current app and your settings (not recordings) into a `backups` folder inside
 its state folder. If the new version does not start, Relay puts the old version and your settings back by itself and

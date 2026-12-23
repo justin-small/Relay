@@ -14,6 +14,11 @@ const BAD_CODE: &str = "That setup code is not right.";
 const LOCAL_ONLY: &str = "Finish setting up Relay on the computer it runs on: open this page there.";
 const ALREADY_SET_UP: &str = "Relay is already set up. Sign in instead.";
 const UNREADABLE: &str = "The old folder could not be read.";
+const NOT_UPDATED: &str = "Relay could not bring the old settings up to date, so schedules, the audio input or blocked terms may be missing. Check them after you sign in.";
+const NOT_LOADED: &str =
+    "Relay could not read the imported settings. Check the Relay log before you go on.";
+const NOT_SWITCHED: &str =
+    "Relay could not switch on the modules the old settings use. Turn them on in Modules.";
 
 /// What first run needs beyond the accounts.
 pub struct FirstRun {
@@ -185,10 +190,66 @@ impl Accounts {
         }
     }
 
-    async fn admin_import(State((acc, first)): FirstState, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
+    /// Bring an old file's audio input and blocklist forward, seal what it kept in plain text, then switch on what it had set
+    /// up. What did not work, as sentences for the operator.
+    async fn finish_import(&self, registry: Option<&Registry>) -> Vec<String> {
+        let mut problems = Vec::new();
+        if let Err(e) = crate::upgrade::config(&self.config_path) {
+            tracing::error!("the imported settings could not be brought up to date: {e}");
+            problems.push(NOT_UPDATED.to_owned());
+        }
+        if let Err(e) = self.settings().load() {
+            tracing::error!(
+                "the imported settings could not be read: {}",
+                e.cause().unwrap_or("")
+            );
+            problems.push(NOT_LOADED.to_owned());
+        }
+        // Panels that found Relay 2.0 by name go on looking for that name (a Mac announced its computer name).
+        crate::announce::save_computer_name(self.settings());
+        let Some(registry) = registry else {
+            return problems;
+        };
+        if let Err(e) = registry.write_missing_switches() {
+            tracing::error!("the module switches could not be saved: {e}");
+            problems.push(NOT_SWITCHED.to_owned());
+            return problems;
+        }
+        registry.start_enabled().await;
+        let stopped: Vec<String> = registry
+            .states()
+            .into_iter()
+            .filter(|(_, (enabled, running))| *enabled && !*running)
+            .map(|(id, _)| {
+                registry
+                    .describe(id)
+                    .and_then(|d| d["name"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| id.to_owned())
+            })
+            .collect();
+        if !stopped.is_empty() {
+            problems.push(format!(
+                "These modules did not start: {}. Check them in Modules.",
+                stopped.join(", ")
+            ));
+        }
+        problems
+    }
+
+    async fn admin_import(
+        State((acc, first)): FirstState,
+        conn: Option<axum::Extension<Conn>>,
+        req: Request,
+    ) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
-        let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
-        let folder = field(&form(&body), "folder", 1000);
+        let body = axum::body::to_bytes(req.into_body(), 1 << 16)
+            .await
+            .unwrap_or_default();
+        let posted = form(&body);
+        let (folder, replace) = (
+            field(&posted, "folder", 1000),
+            posted.contains_key("replace"),
+        );
         let _guard = acc.first_run_lock.lock().await;
         match acc.any_users().await {
             Ok(false) => {}
@@ -200,8 +261,20 @@ impl Accounts {
             return refused(LOCAL_ONLY, 403);
         }
         let config_path = acc.config_path.clone();
-        let blocklist = first.app_dir.parent().unwrap_or_else(|| Path::new("")).join("blocklist.txt");
-        let copied = tokio::task::spawn_blocking(move || importdocker::import_from(folder.trim().trim_matches('"'), &config_path, &blocklist)).await;
+        let blocklist = first
+            .app_dir
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join("blocklist.txt");
+        let copied = tokio::task::spawn_blocking(move || {
+            importdocker::import_from(
+                folder.trim().trim_matches('"'),
+                &config_path,
+                &blocklist,
+                replace,
+            )
+        })
+        .await;
         let report = match copied {
             Ok(Ok(r)) => r,
             Ok(Err(Failure::Refused(sentence))) => return refused(sentence, 400),
@@ -214,24 +287,30 @@ impl Accounts {
                 return refused(UNREADABLE, 400);
             }
         };
-        // Bring an old file's audio input and blocklist forward, seal what it kept in plain text, then switch on what it had set up.
-        if let Err(e) = crate::upgrade::config(&acc.config_path) {
-            tracing::error!("the imported settings could not be brought up to date: {e}");
-        }
-        if let Err(e) = acc.settings().load() {
-            tracing::error!("the imported settings could not be read: {}", e.cause().unwrap_or(""));
-        }
-        // Panels that found Relay 2.0 by name go on looking for that name (a Mac announced its computer name).
-        crate::announce::save_computer_name(acc.settings());
-        if let Some(registry) = &first.registry {
-            match registry.write_missing_switches() {
-                Ok(()) => registry.start_enabled().await,
-                Err(e) => tracing::error!("the module switches could not be saved: {e}"),
-            }
-        }
-        acc.auth.record("setup.import", "Imported the settings of a Docker install", Record { detail: Some(&json!({"copied": report.copied})), ip: &who.ip, ..Default::default() }).await;
-        let what = if report.copied.is_empty() { "nothing new".to_owned() } else { report.copied.join(", ") };
-        let mut parts = vec![format!("Imported: {what}.")];
+        let problems = acc.finish_import(first.registry.as_deref()).await;
+        acc.auth
+            .record(
+                "setup.import",
+                "Imported the settings of a Docker install",
+                Record {
+                    detail: Some(&json!({"copied": report.copied})),
+                    ip: &who.ip,
+                    ..Default::default()
+                },
+            )
+            .await;
+        let what = if report.copied.is_empty() {
+            "nothing new".to_owned()
+        } else {
+            report.copied.join(", ")
+        };
+        let lead = if problems.is_empty() {
+            "Imported"
+        } else {
+            "Imported with problems"
+        };
+        let mut parts = vec![format!("{lead}: {what}.")];
+        parts.extend(problems);
         parts.extend(report.notes);
         if let Some(fp) = crate::tls::disk_fingerprint(&crate::tls::cert_dir()) {
             parts.push(format!("New certificate fingerprint (SHA-256): {fp}"));

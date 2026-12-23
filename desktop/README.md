@@ -74,7 +74,8 @@ If the domain lapses, installs stop finding updates until it is back or each one
 **Flow.** Checks 20 s after start and daily; the tray's *Check for updates* item turns into *Install Relay
 X and restart* and the panel shows a banner with the same button. Installing is always the operator's click,
 with one more question if captions are running. The backend is stopped gracefully, the files are replaced,
-Relay restarts. The state folder is never touched. A download whose signature does not verify is refused.
+Relay restarts. Installing leaves the state folder as it is; a rollback (below) puts the copy taken before the
+install back. A download whose signature does not verify is refused.
 
 **To test by hand** (nothing here has run on real machines yet): install the build for N, serve a `latest.json`
 for N+1 from a local HTTPS-capable host or a draft release, point `RELAY_UPDATE_URL` at it, and check the

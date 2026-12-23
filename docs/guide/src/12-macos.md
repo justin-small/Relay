@@ -161,6 +161,12 @@ If phones cannot open the viewer link but the panel works on the Mac, open
 If the Mac's firewall is on (**System Settings → Network → Firewall**) and
 asks whether Relay may accept incoming connections, click **Allow**.
 
+### Sleep
+
+While captions run, Relay asks the Mac not to sleep for being idle. The screen
+may still turn off. Closing a laptop's lid or choosing **Sleep** still puts the
+Mac to sleep, and captions stop.
+
 ## Rehearsal mode
 
 **Rehearsal mode** shows made-up captions on the viewer pages. Use it to check

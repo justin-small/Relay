@@ -10,6 +10,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A [skip ci] merge starts no push run, so main is also tested once a day.
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
   # release.yml runs this whole workflow on the tagged commit before it publishes anything.
   workflow_call:
 

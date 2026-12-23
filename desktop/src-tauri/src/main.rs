@@ -14,6 +14,7 @@
 // A panic in the shell takes Relay down with it, so shipped code returns errors (tests may still `expect`).
 #![cfg_attr(not(test), warn(clippy::expect_used))]
 
+mod awake;
 mod backend;
 mod deeplink;
 mod geometry;
@@ -29,6 +30,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use backend::{Backend, Status};
+#[cfg(target_os = "macos")]
+use tauri::menu::{Menu, MenuItem, MenuItemKind};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
@@ -37,6 +40,9 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::AppHandleExt as _;
+
+#[cfg(target_os = "macos")]
+const APP_QUIT: &str = "app_quit";
 
 struct Shell {
     backend: Backend,
@@ -248,6 +254,38 @@ pub fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
+/// The Mac menu's own Quit ends the process through AppKit, past the graceful stop, so it is replaced (with
+/// Cmd+Q) by one that goes through [`begin_quit`]. The rest is Tauri's default menu.
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::default(app)?;
+    // The first submenu is the app's own, and its last item is Quit.
+    if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+        if let Some(last) = first.items()?.len().checked_sub(1) {
+            first.remove_at(last)?;
+        }
+        first.append(&MenuItem::with_id(
+            app,
+            APP_QUIT,
+            "Quit Relay",
+            true,
+            Some("CmdOrCtrl+Q"),
+        )?)?;
+    }
+    Ok(menu)
+}
+
+/// The app is ending, whichever way (the Dock's Quit, a logout, a restart): nothing is left running.
+fn on_exit(app: &AppHandle) {
+    if let Some(sh) = app.try_state::<Shell>() {
+        sh.quitting.store(true, Ordering::SeqCst);
+        // Returns at once if `begin_quit` or an update has already stopped it.
+        tauri::async_runtime::block_on(sh.backend.quit());
+    }
+    // A restart starts the next process right after this.
+    rollback::release_instance();
+}
+
 /// Stop the backend gracefully (it is force-killed after a timeout), then exit. No backend is left behind.
 fn begin_quit(app: &AppHandle) {
     if shell(app).quitting.swap(true, Ordering::SeqCst) {
@@ -352,7 +390,14 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .plugin(geometry::plugin())
+        .plugin(geometry::plugin());
+    #[cfg(target_os = "macos")]
+    let built = built.menu(mac_menu).on_menu_event(|app, event| {
+        if event.id().as_ref() == APP_QUIT {
+            begin_quit(app);
+        }
+    });
+    let built = built
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 let app = webview.app_handle();
@@ -417,9 +462,11 @@ fn main() {
             let mut rx = backend.state;
             tauri::async_runtime::spawn(async move {
                 let mut watcher = notify::Watcher::default();
+                let mut awake = awake::Awake::default();
                 loop {
                     let snap = rx.borrow_and_update().clone();
                     tell(&handle, &mut watcher, &snap);
+                    awake.follow(snap.status);
                     on_backend_change(&handle, snap);
                     if rx.changed().await.is_err() {
                         break;
@@ -447,12 +494,12 @@ fn main() {
         }
     };
 
-    app.run(|handle, event| {
+    app.run(|handle, event| match event {
         // Closing the last window must not end the app, and an exit that did not come from Quit still
-        // stops the backend gracefully first.
-        if let RunEvent::ExitRequested { api, code, .. } = event {
+        // stops the backend gracefully first. A restart cannot be prevented, and is stopped in `on_exit`.
+        RunEvent::ExitRequested { api, code, .. } => {
             if let Some(sh) = handle.try_state::<Shell>() {
-                if !sh.quitting.load(Ordering::SeqCst) {
+                if !sh.quitting.load(Ordering::SeqCst) && code != Some(tauri::RESTART_EXIT_CODE) {
                     api.prevent_exit();
                     if code.is_some() {
                         begin_quit(handle);
@@ -460,5 +507,13 @@ fn main() {
                 }
             }
         }
+        RunEvent::Exit => on_exit(handle),
+        // The Dock icon, or opening Relay again on a Mac, which starts no second process to hand over.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => open_panel(handle),
+        _ => {}
     });
 }

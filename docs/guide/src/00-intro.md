@@ -38,8 +38,9 @@ it starts.
 
 The viewer pages are open to anyone on the network. The operator panel needs
 a sign-in: each person has their own username and password, and a role that
-decides what they may do. The first time, you create the first account with
-the **admin token** you choose during setup.
+decides what they may do. The first time, you create the first account, the
+**Owner**, on the Relay computer. A Linux service install, which has no screen,
+asks for the one-time setup code that the installer prints.
 
 ::: note
 The operator panel address starts with `https://`. The `s` means the

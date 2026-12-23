@@ -16,9 +16,12 @@ warn about them once. This is expected; the steps to get past it:
 - **Relay Helper** (`Relay-Helper-windows-x64.exe`, `Relay-Helper-macos-arm64.pkg`, `Relay-Helper-macos-x64.pkg`): the same
   warnings. On Windows choose **More info**, then **Run anyway**. On a Mac, Control-click the package, choose **Open**,
   then **Open** again (or **Open Anyway** in **Privacy & Security**).
+- **Ableton Live** (`Relay-Ableton-Script.zip`): unzip it, copy the `RelaySpike` folder to Live's *User Library >
+  Remote Scripts*, restart Live and choose **RelaySpike** under Settings, Tempo & MIDI, Control Surface.
 
 Installed copies of Relay offer new stable releases from the tray menu (**Check for updates**) and on the admin
-page. Nothing is installed without you choosing it. Pre-releases (`-rc`, `-beta`) are never offered.
+page. Nothing is installed without you choosing it. Pre-releases (`-rc`, `-beta`) are never offered. A Relay
+installed from the `.deb` does not replace itself: it opens the release page, and you install the new `.deb`.
 
 ---
 

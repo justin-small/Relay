@@ -141,8 +141,10 @@ relay-helper ableton --off
 ```
 
 Live has no network API. It loads Python control scripts into its own process, and Relay's script
-(`tools/ableton-spike/RelaySpike`, copied to Live's *User Library > Remote Scripts* and chosen once under Settings, Tempo
-& MIDI, Control Surface; Live reads the list at launch) listens on this computer's loopback only (`127.0.0.1:39200`,
+(the `RelaySpike` folder in
+[`Relay-Ableton-Script.zip`](https://github.com/justin-small/Relay/releases/latest/download/Relay-Ableton-Script.zip);
+unzip it, copy the folder to Live's *User Library > Remote Scripts* and choose it once under Settings, Tempo & MIDI,
+Control Surface; Live reads the list at launch) listens on this computer's loopback only (`127.0.0.1:39200`,
 newline-delimited JSON). The helper is the only thing that speaks to it. What Live exposes: `docs/ableton-spike.md`.
 
 | Operation | Arguments | Result |

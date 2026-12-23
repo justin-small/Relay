@@ -30,6 +30,8 @@ const MAX_BACKOFF_S: u64 = 30;
 const POLL: Duration = Duration::from_secs(3);
 const LOG_TAIL_LINES: usize = 20;
 const LOG_KEEP_BYTES: u64 = 5 * 1024 * 1024;
+/// How many looks in a row may go unanswered before the server is restarted (about half a minute).
+const HEALTH_MISSES: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -104,13 +106,57 @@ impl Backend {
 #[derive(Default)]
 struct Logs {
     ring: Mutex<VecDeque<String>>,
-    file: Mutex<Option<std::fs::File>>,
+    file: Mutex<Option<LogFile>>,
+}
+
+/// A log file that is moved to `relay.log.1` once it reaches `limit`, so the two never hold much more than twice it.
+struct LogFile {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    size: u64,
+    limit: u64,
+}
+
+impl LogFile {
+    fn open(path: PathBuf, limit: u64) -> LogFile {
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        LogFile {
+            path,
+            file,
+            size,
+            limit,
+        }
+    }
+
+    fn write(&mut self, line: &str) {
+        let bytes = line.len() as u64 + 1;
+        if self.size > 0 && self.size.saturating_add(bytes) > self.limit {
+            self.file = None; // closed before the rename
+            let _ = std::fs::rename(&self.path, self.path.with_file_name("relay.log.1"));
+            *self = LogFile::open(std::mem::take(&mut self.path), self.limit);
+            self.size = 0; // a rename that failed is tried again after another `limit`, not on every line
+        }
+        if let Some(f) = self.file.as_mut() {
+            let _ = writeln!(f, "{line}");
+            self.size = self.size.saturating_add(bytes);
+        }
+    }
 }
 
 impl Logs {
     fn push(&self, line: &str) {
-        if let Some(f) = self.file.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            let _ = writeln!(f, "{line}");
+        if let Some(f) = self
+            .file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            f.write(line);
         }
         let mut ring = self.ring.lock().unwrap_or_else(PoisonError::into_inner);
         if ring.len() >= LOG_TAIL_LINES {
@@ -147,11 +193,8 @@ impl Write for LogLine {
 pub fn init_logging() {
     let dir = paths::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("relay.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_KEEP_BYTES) {
-        let _ = std::fs::rename(&path, dir.join("relay.log.1"));
-    }
-    *logs().file.lock().unwrap_or_else(PoisonError::into_inner) = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
+    *logs().file.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(LogFile::open(dir.join("relay.log"), LOG_KEEP_BYTES));
     let filter = EnvFilter::try_from_env("RELAY_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(|| LogLine).try_init();
     let default = std::panic::take_hook();
@@ -192,13 +235,31 @@ fn supervise(launch: impl Fn() -> Launch, mut cmds: mpsc::UnboundedReceiver<Cmd>
     loop {
         set(&state, Status::Starting, None, if restarts == 0 { String::new() } else { "Restarting Relay.".into() });
         pins.starts.fetch_add(1, Ordering::SeqCst);
-        let outcome = match tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("relay-server").build() {
-            Ok(runtime) => {
-                let outcome = runtime.block_on(run_once(launch(), &mut cmds, &state, &pins));
-                runtime.shutdown_timeout(Duration::from_secs(5));
+        // The server has a runtime to itself and is watched from another: a server whose threads are all
+        // stuck must not also stop the clock that notices.
+        let server = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("relay-server")
+            .build();
+        let watching = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let outcome = match (server, watching) {
+            (Ok(server), Ok(watching)) => {
+                let outcome = watching.block_on(run_once(
+                    server.handle(),
+                    launch(),
+                    &mut cmds,
+                    &state,
+                    &pins,
+                ));
+                server.shutdown_timeout(Duration::from_secs(5));
                 outcome
             }
-            Err(e) => Outcome::Failed { why: e.to_string(), was_running: false },
+            (Err(e), _) | (_, Err(e)) => Outcome::Failed {
+                why: e.to_string(),
+                was_running: false,
+            },
         };
         restarts += 1;
         match outcome {
@@ -253,6 +314,28 @@ async fn health(client: &reqwest::Client, port: u16) -> Option<bool> {
     r.json::<H>().await.ok().map(|h| h.running)
 }
 
+/// The health endpoint, one look after another.
+#[derive(Default)]
+struct Answers {
+    missed: u32,
+}
+
+impl Answers {
+    /// The status after a look (an unanswered one leaves it as it was), or `None` once the server has stopped answering.
+    fn see(&mut self, answer: Option<bool>, last: Status) -> Option<Status> {
+        let Some(capturing) = answer else {
+            self.missed += 1;
+            return (self.missed < HEALTH_MISSES).then_some(last);
+        };
+        self.missed = 0;
+        Some(if capturing {
+            Status::Capturing
+        } else {
+            Status::Running
+        })
+    }
+}
+
 fn look(running: &Running, pins: &Pins) -> Info {
     let info = Info {
         viewer_port: running.app.viewer_port(),
@@ -266,9 +349,18 @@ fn look(running: &Running, pins: &Pins) -> Info {
 }
 
 /// One run of the server, from start to the end of it.
-async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state: &watch::Sender<Snapshot>, pins: &Pins) -> Outcome {
-    let failed = |why: String| Outcome::Failed { why, was_running: false };
-    let mut starting = tokio::spawn(launch::start(launch));
+async fn run_once(
+    server: &tokio::runtime::Handle,
+    launch: Launch,
+    cmds: &mut mpsc::UnboundedReceiver<Cmd>,
+    state: &watch::Sender<Snapshot>,
+    pins: &Pins,
+) -> Outcome {
+    let failed = |why: String| Outcome::Failed {
+        why,
+        was_running: false,
+    };
+    let mut starting = server.spawn(launch::start(launch));
     let running = tokio::select! {
         done = &mut starting => match done {
             Ok(Ok(running)) => running,
@@ -289,6 +381,7 @@ async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // A restart of the captions is briefly down on purpose, so a drop counts once two looks in a row see it.
     let mut was_down = false;
+    let mut answers = Answers::default();
     let ended = loop {
         tokio::select! {
             _ = poll.tick() => {
@@ -297,10 +390,10 @@ async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state
                 }
                 let info = look(&running, pins);
                 // Listening is not enough: the health endpoint confirms the server answers.
-                let status = match health(&http, info.viewer_port).await {
-                    Some(true) => Status::Capturing,
-                    Some(false) => Status::Running,
-                    None => state.borrow().status,
+                let answer = health(&http, info.viewer_port).await;
+                let last = state.borrow().status;
+                let Some(status) = answers.see(answer, last) else {
+                    break Outcome::Failed { why: "Relay stopped answering.".into(), was_running: true };
                 };
                 let down = running.app.captions_dropped();
                 let dropped = down && was_down;
@@ -316,7 +409,7 @@ async fn run_once(launch: Launch, cmds: &mut mpsc::UnboundedReceiver<Cmd>, state
             },
         }
     };
-    let _ = tokio::time::timeout(STOP_TIMEOUT, running.stop()).await;
+    let _ = tokio::time::timeout(STOP_TIMEOUT, server.spawn(running.stop())).await;
     ended
 }
 
@@ -350,6 +443,63 @@ mod tests {
             assert!(Instant::now() < end, "never {what}: {:?} {}\n{}", snap.status, snap.message, logs().tail());
             std::thread::sleep(Duration::from_millis(50)); // allow-sleep: polling the supervisor's state
         }
+    }
+
+    #[test]
+    fn a_log_past_its_limit_is_moved_aside_while_the_app_runs() {
+        let dir = std::env::temp_dir().join(format!("relay-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, old) = (dir.join("relay.log"), dir.join("relay.log.1"));
+        let mut file = LogFile::open(log.clone(), 20);
+        file.write("first line");
+        file.write("second");
+        assert!(!old.exists(), "18 bytes are within the limit");
+        file.write("third");
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "first line\nsecond\n"
+        );
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "third\n");
+        // A file already at the limit when the app starts is moved aside by the first line.
+        let mut again = LogFile::open(log, 6);
+        again.write("fourth");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "third\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A viewer port that takes the connection and never answers, as a stuck server does.
+    #[test]
+    fn a_server_that_stops_answering_is_given_up() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let _ = crate::proxy::ring_provider().install_default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_millis(200))
+                .no_proxy()
+                .build()
+                .unwrap();
+            let mut answers = Answers::default();
+            assert_eq!(
+                answers.see(Some(true), Status::Starting),
+                Some(Status::Capturing)
+            );
+            for _ in 1..HEALTH_MISSES {
+                assert_eq!(
+                    answers.see(health(&http, port).await, Status::Capturing),
+                    Some(Status::Capturing)
+                );
+            }
+            assert_eq!(
+                answers.see(health(&http, port).await, Status::Capturing),
+                None
+            );
+        });
     }
 
     /// The whole server starts in this process, serves, restarts and stops, freeing its ports.

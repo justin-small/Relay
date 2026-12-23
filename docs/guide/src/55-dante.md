@@ -31,25 +31,11 @@ Dante Controller stays the place for anything important.
 1. Install one of the routes above and restart the computer if it asks.
 2. In **Dante Controller**, **subscribe**
    the desk's output channels to the sound card's receive channels.
-3. In Relay's admin panel, open **Audio** and click **Rescan**.
-4. Pick the sound card as the **Capture device**, then pick the **channel**
-   (or **Mix**).
-
-Relay marks the inputs it recognises with **[Dante]** after the
-name. It recognises them by name, so a sound card renamed by hand may show no
-mark. The mark changes nothing about how it works.
-
-## Which channel feeds Relay?
-
-With the **Dante** module switched on, and the sound card being Dante Virtual
-Soundcard or Dante Via on **this** computer, the Audio page shows **Fed by**
-under the capture device: the Dante channel (for example *Lead Vox@STAGE*)
-subscribed to the channel you picked.
-
-This line comes from asking the device for its subscriptions, a feature that has
-**not been tried on real Dante equipment** yet. If the device answers in a way
-Relay cannot read, the line stays empty. An empty line does not mean the route
-is broken.
+3. In Relay's admin panel, open **Audio bus** and click **Rescan devices**.
+4. Click **Add a lane**, choose the sound card and its **channel** (or **Mix**),
+   then click **Save lanes and outputs**.
+5. Open **Audio input** and pick that lane. The meter should move when someone
+   speaks.
 
 ## If you hear nothing
 
@@ -67,8 +53,8 @@ sound device.
 
 1. Install **Dante Virtual Soundcard** (or Dante Via, or plug in a Dante AVIO
    USB adapter) and restart the computer if it asks.
-2. In Relay's admin panel, open **Audio** and click **Rescan**.
-3. On the **Audio bus** page, add an **output**, choose the Dante sound card as
+2. In Relay's admin panel, open **Audio bus** and click **Rescan devices**.
+3. On the same page, add an **output**, choose the Dante sound card as
    its device, and patch the alert tones and each spoken language to the
    channels you want them on.
 4. In **Dante Controller**, **subscribe** the receivers you want (a desk input,

@@ -565,12 +565,73 @@ async fn an_old_docker_install_is_imported_once_and_its_token_then_works() {
     assert!(r.body.contains("Imported: config.json, recordings/ (1 files)."), "{}", r.body);
     assert!(r.body.contains("PulseAudio") && r.body.contains("The old certificate was not imported"));
     let saved = std::fs::read_to_string(s.dir.join("config.json")).unwrap();
-    assert!(!saved.contains("tok-old") && !saved.contains("/app/config"), "{saved}");
-    assert_eq!(std::fs::read_to_string(s.dir.join("recordings/a.txt")).unwrap(), "hello");
-    let r = s.form("/admin/import", "", &[("folder", &folder)], LOCAL).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "it now has a token of its own, which differs from the old file: {}", r.body);
+    assert!(
+        !saved.contains("tok-old") && !saved.contains("/app/config"),
+        "{saved}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("recordings/a.txt")).unwrap(),
+        "hello"
+    );
+    let r = s
+        .form("/admin/import", "", &[("folder", &folder)], LOCAL)
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "a repeat of the same import changes nothing: {}",
+        r.body
+    );
+    assert!(r.body.contains("Imported: nothing new."), "{}", r.body);
 
     assert_eq!(s.form("/admin/setup", "", &owner_form("tok-old", None), LAN).await.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn an_import_that_could_not_be_brought_up_to_date_says_so_and_settings_of_its_own_can_be_replaced(
+) {
+    let s = site("import-problem").await;
+    let old = s.dir.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    // The blocked words are to be written under a name that is a file, so the rewrite fails.
+    std::fs::write(old.join("blocklist.txt"), "word").unwrap();
+    std::fs::write(
+        old.join("config.json"),
+        r#"{"blocklist": ["x"], "blocklist_file": "blocklist.txt/words"}"#,
+    )
+    .unwrap();
+    store(&s.dir)
+        .save(&json!({"admin_token": "tok-mine"}), &[])
+        .unwrap();
+    let folder = old.display().to_string();
+
+    let r = s
+        .form("/admin/import", "", &[("folder", &folder)], LOCAL)
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.body
+            .contains("Replace the settings already on this computer"),
+        "{}",
+        r.body
+    );
+    let r = s
+        .form(
+            "/admin/import",
+            "",
+            &[("folder", &folder), ("replace", "on")],
+            LOCAL,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(
+        r.body.contains("Imported with problems:")
+            && r.body
+                .contains("could not bring the old settings up to date"),
+        "{}",
+        r.body
+    );
+    assert!(s.dir.join("config.json.before-import").is_file());
 }
 
 #[tokio::test]

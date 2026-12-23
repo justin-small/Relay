@@ -50,6 +50,9 @@ with Live() as relay:
     client = relay.anonymous()
     section("import and first Owner")
     eq("import", client.post("/admin/import", data={"folder": str(old)}).status_code, 200)
+    again = client.post("/admin/import", data={"folder": str(old)})
+    eq("a second import is accepted", again.status_code, 200)
+    check("and replaces nothing", "Imported: nothing new." in again.text)
     made = client.post("/admin/setup", data={"token": "test-admin-token", "username": "owner", "name": "Owner",
                                              "church": "First Church", "password": PASSWORD, "confirm": PASSWORD})
     eq("the old admin token makes the Owner", made.status_code, 303)
