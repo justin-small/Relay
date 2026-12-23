@@ -6,7 +6,7 @@ It fails when:
 * a crate in native/modules/ is not named `relay-module-<id>` in a folder `<id>`, or its id is not a valid module id;
 * a crate other than relay-server depends on a module crate (core, the engine crates, the helper, another module);
 * a module crate depends on relay-server, the helper, the front door or the PyO3 wheels (it may depend on relay-core and
-  the engine crates relay-bus, relay-ndi and relay-rf);
+  the engine crates relay-bus, relay-links, relay-ndi and relay-rf);
 * relay-server's dependencies on module crates and the list in relay-server/src/modules.rs disagree;
 * core's sources (relay-core, relay-server except modules.rs) name a module crate;
 * a module's crate is missing from the workspace (`modules/*` in native/Cargo.toml);
@@ -26,7 +26,7 @@ NATIVE = Path(__file__).resolve().parent.parent / "native"
 PREFIX = "relay-module-"
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
 # What a module crate may depend on inside the workspace.
-MODULE_MAY_USE = {"relay-core", "relay-bus", "relay-ndi", "relay-rf"}
+MODULE_MAY_USE = {"relay-core", "relay-bus", "relay-links", "relay-ndi", "relay-rf"}
 # A module opens no socket of its own (the Rust form of netsock's rule, #345): `tokio::net`, `std::net::*Socket/Stream/Listener`,
 # `socket2`. A `// allow-socket: <reason>` on the line marks one that is right (an address type is not a socket).
 SOCKET_USE = re.compile(r"\b(?:tokio::net|std::net::(?:Tcp|Udp)\w*|socket2)\b"
@@ -171,7 +171,7 @@ with section("the real tree obeys the rules"):
 
 #: Modules that hold a connection open: each connects again when its network port changes (docs/modules.md).
 HOLDS_A_CONNECTION = {
-    "audio_mixers", "blackmagic", "cameras", "dante", "dmx", "intercom", "lighting", "obs", "open_sound_meter",
+    "audio_mixers", "blackmagic", "cameras", "dante", "dmx", "furman", "intercom", "lighting", "obs", "open_sound_meter",
     "planning_center", "prodmesh_rta", "propresenter", "reaper", "remote_access", "rf_monitor", "song_key",
     "tally_arbiter", "unifi", "wireless_mics",
 }

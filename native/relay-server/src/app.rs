@@ -458,7 +458,11 @@ impl App {
                     routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), serving: Arc::clone(&serving), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
                     match crate::connections_routes::check_tables(&core_pool).await {
-                        Ok(()) => routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::clone(&settings_store) })),
+                        Ok(()) => {
+                            let saved = Arc::new(crate::connections_routes::SavedLinks(core_pool.clone()));
+                            host.provide("core", relay_core::caps::SERIAL_CONNECTIONS, Arc::new(relay_core::caps::SerialConnectionsCap(saved)));
+                            routes = routes.merge(crate::connections_routes::routes(crate::connections_routes::Connections { acc: Arc::clone(&accounts), pool: core_pool.clone(), net: host.net().clone(), modules: Arc::clone(&registry), settings: Arc::clone(&settings_store) }));
+                        }
                         Err(e) => tracing::error!("connections cannot be set up: {e}"),
                     }
                     match relay_show::gear::check_tables(&core_pool).await {

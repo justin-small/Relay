@@ -1,0 +1,35 @@
+{# The Furman power sequencers page, rendered inside admin.html only while the module is on. #}
+    <h2 class="title">Power <span class="sumstate" id="furmanSum"></span></h2>
+    <p class="sub">Furman Contractor Series sequencers (CN-1800S, CN-2400S). Switching these outlets cuts or restores
+      power to whatever is plugged into them.</p>
+
+    <section data-task="Sequencers">
+      <h3>Sequencers</h3>
+      <div class="ctl" id="furmanChain"></div>
+      <div id="furmanUnits"></div>
+      <div class="note err" id="furmanErr" role="status" hidden></div>
+    </section>
+
+    <section data-task="Connection">
+      <h3>Connection</h3>
+      <p class="note">Wire the sequencer's DE-9 RS-232 port with a straight-through cable (pin 2 to 2, 3 to 3, 5 to 5,
+        not a null modem) to a serial server or this computer. Set the line to 19200 baud, 8 data bits, no parity, 1 stop
+        bit, no flow control. On the primary sequencer turn DIP switch 8 on and the key switch to REMOTE, or it ignores
+        Relay. Add the connection on System &gt; Connections, then choose it here.</p>
+      <div class="row">
+        <div class="field"><label for="furmanConnection">Connection</label><select id="furmanConnection"></select></div>
+        <div class="field"><label for="furmanEvery">Ask every (seconds)</label><input id="furmanEvery" type="number" min="5" max="120"></div>
+        <div class="field"><label for="furmanButton">Alert button to flash</label><select id="furmanButton"></select></div>
+      </div>
+      <div class="note err" id="furmanNoButton" hidden></div>
+      <div class="ctl">
+        <button type="button" class="primary" id="furmanSave">Save</button>
+        <button type="button" id="furmanDiscover">Find sequencers again</button>
+        <button type="button" id="furmanEnumerate">Number the chain again</button>
+      </div>
+    </section>
+
+    <section data-task="History">
+      <h3>What happened</h3>
+      <div id="furmanEvents"></div>
+    </section>
