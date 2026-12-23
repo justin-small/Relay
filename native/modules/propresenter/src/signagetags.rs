@@ -15,7 +15,9 @@
 //! ```
 //!
 //! A playlist put on by a tag is the "tag" layer of signage's schedule: above a playlist chosen by hand and the schedule, below a takeover. It stays
-//! until another tag, a resume tag or a restart of Relay. These actions do nothing while the signage module is off (the tag's result says so). Names are
+//! until another tag, a resume tag or a restart of Relay. The latest tag wins: one for every screen or for a group replaces what earlier tags put on
+//! the screens inside it, and resuming one screen or group takes it out of a wider pick. A wider captions or service view cannot be lifted from one
+//! screen, so the resume says it is still up. These actions do nothing while the signage module is off (the tag's result says so). Names are
 //! not case-sensitive.
 
 use std::collections::BTreeMap;
@@ -93,13 +95,39 @@ fn aim(kind: &str, value: &str, screens: &[Value], groups: &[Value], takes_rest:
 
 pub struct SignageTags {
     host: Host,
-    /// `(target, id)` -> playlist id: what tags have put on screens. Nothing else is kept; a restart forgets it.
+    /// `(target, id)` -> playlist id: what tags have put on screens; 0 keeps a resumed screen or group out of a wider pick. A restart forgets it.
     picks: Mutex<BTreeMap<(String, i64), i64>>,
+    /// The captions and service views tags have put up, so a resume can say when a wider one is still showing.
+    views: Mutex<BTreeMap<(String, i64), String>>,
+}
+
+/// Whether `key` is `aim` or a screen inside it.
+fn within(key: &(String, i64), aim: &(String, i64), screens: &[Value]) -> bool {
+    match aim.0.as_str() {
+        "all" => true,
+        "group" => key == aim || key.0 == "screen" && screens.iter().any(|s| s["id"].as_i64() == Some(key.1) && s["group_id"].as_i64() == Some(aim.1)),
+        _ => key == aim,
+    }
+}
+
+/// The wider targets that also cover `aim`, narrowest first.
+fn wider(aim: &(String, i64), screens: &[Value]) -> Vec<(String, i64)> {
+    let mut out = Vec::new();
+    if aim.0 == "screen" {
+        let group = screens.iter().find(|s| s["id"].as_i64() == Some(aim.1)).and_then(|s| s["group_id"].as_i64()).unwrap_or(0);
+        if group != 0 {
+            out.push(("group".to_owned(), group));
+        }
+    }
+    if aim.0 != "all" {
+        out.push(("all".to_owned(), 0));
+    }
+    out
 }
 
 impl SignageTags {
     pub fn new(host: Host) -> Arc<Self> {
-        Arc::new(Self { host, picks: Mutex::new(BTreeMap::new()) })
+        Arc::new(Self { host, picks: Mutex::new(BTreeMap::new()), views: Mutex::new(BTreeMap::new()) })
     }
 
     fn control(&self) -> Option<Arc<ControlCap>> {
@@ -115,8 +143,8 @@ impl SignageTags {
         let picks = self.picks.lock().unwrap_or_else(PoisonError::into_inner);
         let group = screen["group_id"].as_i64().unwrap_or(0);
         for key in [("screen".to_owned(), screen["id"].as_i64().unwrap_or(0)), ("group".to_owned(), group), ("all".to_owned(), 0)] {
-            if let Some(pid) = picks.get(&key).filter(|p| **p > 0) {
-                return Some(json!({"playlist_id": pid, "why": "Put on by a ProPresenter slide-note tag"}));
+            if let Some(pid) = picks.get(&key) {
+                return (*pid > 0).then(|| json!({"playlist_id": pid, "why": "Put on by a ProPresenter slide-note tag"}));
             }
         }
         None
@@ -124,6 +152,24 @@ impl SignageTags {
 
     pub fn forget(&self) {
         self.picks.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.views.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    /// Drop what tags put on `aim` and the screens inside it, then hold `pick` there (a playlist, or 0 for "nothing from a wider pick").
+    fn put(&self, aim: &(String, i64), screens: &[Value], pick: Option<i64>) {
+        let mut picks = self.picks.lock().unwrap_or_else(PoisonError::into_inner);
+        picks.retain(|k, _| !within(k, aim, screens));
+        let pick = pick.or_else(|| wider(aim, screens).iter().any(|k| picks.get(k).is_some_and(|p| *p > 0)).then_some(0));
+        if let Some(pick) = pick {
+            picks.insert(aim.clone(), pick);
+        }
+    }
+
+    /// End the record of views on `aim`, and return the wider view still showing there, if any.
+    fn end_views(&self, aim: &(String, i64), screens: &[Value]) -> Option<String> {
+        let mut views = self.views.lock().unwrap_or_else(PoisonError::into_inner);
+        views.retain(|k, _| !within(k, aim, screens));
+        wider(aim, screens).iter().find_map(|k| views.get(k).cloned())
     }
 
     /// What tags have put on screens now, for the tag panel: `[{target, name, playlist}]`.
@@ -176,7 +222,7 @@ impl SignageTags {
         match what {
             "playlist" => {
                 let pl = Self::playlist(c, if target == "all" { value } else { &a.rest }).await?;
-                self.picks.lock().unwrap_or_else(PoisonError::into_inner).insert((a.target.to_owned(), a.id), pl["id"].as_i64().unwrap_or(0));
+                self.put(&(a.target.to_owned(), a.id), &screens, Some(pl["id"].as_i64().unwrap_or(0)));
                 c.bump();
                 Ok(format!("{} now plays {}.", a.label, pl["name"].as_str().unwrap_or("")))
             }
@@ -187,19 +233,27 @@ impl SignageTags {
             }
             "captions" | "service" => {
                 c.live_view_set(a.target, a.id, what).await.map_err(|e| e.0)?;
+                let aim = (a.target.to_owned(), a.id);
+                let mut views = self.views.lock().unwrap_or_else(PoisonError::into_inner);
+                views.retain(|k, _| !within(k, &aim, &screens));
+                views.insert(aim, what.to_owned());
                 Ok(format!("{} shows the live {what} until a signage-resume tag.", a.label))
             }
             _ => {
+                let aim = (a.target.to_owned(), a.id);
+                self.put(&aim, &screens, None);
+                let still = self.end_views(&aim, &screens);
                 if a.target == "all" {
-                    self.picks.lock().unwrap_or_else(PoisonError::into_inner).clear();
                     let n = c.takeover_clear_all().await.map_err(|e| e.0)?;
                     c.bump();
                     return Ok(format!("Every screen is back on its playlist ({n} takeover{} ended).", if n == 1 { "" } else { "s" }));
                 }
-                self.picks.lock().unwrap_or_else(PoisonError::into_inner).remove(&(a.target.to_owned(), a.id));
                 c.takeover_clear(a.target, a.id).await.map_err(|e| e.0)?;
                 c.bump();
-                Ok(format!("{} is back on its playlist.", a.label))
+                match still {
+                    Some(view) => Err(format!("{} still shows the live {view} put on a wider set of screens; a signage-resume tag ends it.", a.label)),
+                    None => Ok(format!("{} is back on its playlist.", a.label)),
+                }
             }
         }
     }

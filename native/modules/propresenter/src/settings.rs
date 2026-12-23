@@ -101,7 +101,7 @@ pub fn default_view() -> Value {
 
 pub fn default_link() -> Value {
     json!({"follow": false, "drive": false, "dwell_s": LINK_DWELL_DEFAULT_S, "allow_back": false, "service_type": "",
-           "threshold": DEFAULT_MATCH_THRESHOLD, "mapping": [], "owned": {}})
+           "threshold": DEFAULT_MATCH_THRESHOLD, "mapping": [], "owned": {}, "owned_before": []})
 }
 
 pub fn default_settings() -> Value {
@@ -285,9 +285,17 @@ fn clean_owned(raw: &Value) -> Value {
     }
 }
 
+/// How many of the playlists Relay made earlier are remembered, so it can go back to one.
+pub const OWNED_BEFORE_MAX: usize = 20;
+
+fn clean_owned_before(raw: &Value) -> Value {
+    Value::Array(raw.as_array().into_iter().flatten().map(clean_owned).filter(|o| o["uuid"].is_string()).take(OWNED_BEFORE_MAX).collect())
+}
+
 pub fn clean_link_settings(raw: &Value, base: &Value) -> Value {
     let mut out = merged(base, link_fields(raw).0);
     out["owned"] = clean_owned(&base["owned"]);
+    out["owned_before"] = clean_owned_before(&base["owned_before"]);
     out
 }
 
@@ -481,6 +489,7 @@ pub fn clean_stored(raw: &Value) -> Value {
     let owned = if link_in.is_object() { link_in["owned"].clone() } else { json!({}) };
     let mut link_base = merged(&base["link"], Map::new());
     link_base["owned"] = owned;
+    link_base["owned_before"] = if link_in.is_object() { link_in["owned_before"].clone() } else { json!([]) };
     let helper = drives.map_or_default(|d| s(d, "helper"));
     let mut stored = json!({
         "enabled": truthy(raw.get("enabled").unwrap_or(&json!(false))),

@@ -146,6 +146,17 @@ fn call(name: &str, value: Option<&str>) -> (String, Option<String>) {
 }
 
 #[tokio::test]
+async fn an_outage_does_not_run_the_same_slide_again() {
+    let h = Harness::new();
+    h.slide(0, "[relay:capture-start]");
+    h.settled().await;
+    h.t.suspend();
+    h.slide(0, "[relay:capture-start]");
+    h.settled().await;
+    assert_eq!(h.calls(), [call("capture-start", None)]);
+}
+
+#[tokio::test]
 async fn settle_debounces_a_fast_run_of_slides() {
     let h = Harness::new();
     h.slide(0, "[relay:capture-start]");

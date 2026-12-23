@@ -134,14 +134,18 @@ impl Module for SongKey {
                 c.service.start();
                 commands::offer(&host);
                 let service = Arc::clone(&c.service);
-                let runtime = tokio::runtime::Handle::current();
+                // One worker reading the latest name, so two quick presentations cannot finish out of order. It ends when the listener is withdrawn.
+                let (latest, mut names) = tokio::sync::watch::channel(String::new());
+                tokio::spawn(async move {
+                    while names.changed().await.is_ok() {
+                        let name = names.borrow_and_update().clone();
+                        service.presentation(&name).await;
+                    }
+                });
                 host.listen(
                     MANIFEST.id,
                     PRESENTATION_UP,
-                    Arc::new(move |name: &str| {
-                        let (service, name) = (Arc::clone(&service), name.to_owned());
-                        runtime.spawn(async move { service.presentation(&name).await });
-                    }),
+                    Arc::new(move |name: &str| drop(latest.send(name.to_owned()))),
                 );
             }
             Ok(())

@@ -26,6 +26,8 @@ impl Drop for Own {
         self.ctx.follower.shutdown();
         self.ctx.link.cancel();
         self.run.abort();
+        self.ctx.lyrics.close();
+        self.ctx.timers.close();
     }
 }
 

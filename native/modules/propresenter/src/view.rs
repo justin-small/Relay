@@ -52,8 +52,9 @@ impl View {
         let n = usize::try_from(idx + i64::from(which == "next")).ok()?;
         let cues = &pres.cues;
         cues.get(n)?;
-        let texts: Vec<&str> = cues.iter().map(|c| c["text"].as_str().unwrap_or("")).collect();
-        Some(Target { uuid: pres.uuid.clone(), index: n, v: rev_of(&json!([pres.uuid, n, texts])) })
+        // The described cues carry no text: the live slide's own words are what tell an edited slide from the cached picture.
+        let side = if which == "next" { self.f.next_side() } else { self.f.current() };
+        Some(Target { uuid: pres.uuid.clone(), index: n, v: rev_of(&json!([pres.uuid, n, side.text])) })
     }
 
     fn timer(&self, at: f64) -> Option<Value> {

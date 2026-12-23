@@ -187,6 +187,21 @@ impl Control {
         self.cached(key, format!("/v1/presentation/{}/thumbnail/{n}?quality={quality}&thumbnail_type=jpeg", seg(uuid)?)).await
     }
 
+    /// Forget the cached playlist pictures, so the next ask reads them from ProPresenter again. A picture can change while its words, which the
+    /// change marker is made from, do not.
+    pub(crate) fn forget_playlist_thumbnails(&self) {
+        let mut t = self.thumbs.lock().unwrap_or_else(PoisonError::into_inner);
+        let Thumbs { map, order, bytes } = &mut *t;
+        map.retain(|k, (_, data)| {
+            let keep = !k.starts_with("playlist\x1f");
+            if !keep {
+                *bytes = bytes.saturating_sub(data.len());
+            }
+            keep
+        });
+        order.retain(|k| map.contains_key(k));
+    }
+
     /// A cue of a playlist item. ProPresenter draws it for the item's own arrangement, so a chorus that the arrangement repeats has a thumbnail at
     /// each place. Same cache and same rule as presentation thumbnails. `quality` is the longest side in pixels (signage asks for a large one).
     pub async fn playlist_thumbnail(&self, playlist: &str, item: &Value, cue: &Value, marker: &str, quality: i64) -> Done<(String, Vec<u8>)> {
@@ -506,7 +521,7 @@ impl Control {
                 "countdown"
             } else if has("count_down_to_time") {
                 "to_time"
-            } else if has("count_up") || has("elapsed") {
+            } else if crate::client::counts_up(o) {
                 "elapsed"
             } else {
                 "timer"

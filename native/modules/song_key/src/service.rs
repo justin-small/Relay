@@ -30,6 +30,10 @@ struct State {
     /// The live item seen per service type, so a re-poll of the same item sends nothing.
     live: HashMap<String, String>,
     presentation: String,
+    /// The presentation that is up and no followed plan holds (yet).
+    waiting: Option<String>,
+    /// The plan song ProPresenter has up: its service type and place in that plan.
+    pp_up: Option<(String, usize)>,
     /// The item whose key went last.
     sent_item: String,
     last: Option<Value>,
@@ -119,6 +123,7 @@ impl Service {
             (st.rtp_send, st.midi) = (None, None);
             st.live.clear();
             st.presentation.clear();
+            (st.waiting, st.pp_up) = (None, None);
             st.sent_item.clear();
             std::mem::take(&mut st.tasks)
         };
@@ -146,16 +151,31 @@ impl Service {
 
     /// Send the key of a LIVE item that was not up at the last look.
     pub async fn look(&self) {
+        // A presentation that was not in any plan when it came up may be by now.
+        let waiting = self.lock().waiting.clone();
+        if let Some(name) = waiting {
+            self.find_presentation(&name).await;
+        }
         if self.lock().settings["planning_center"] != true {
             return;
         }
         for t in self.tracks() {
             let Some(item) = t.live.as_ref().and_then(|l| l["current"]["item"].as_str()) else { continue };
-            let new = self.lock().live.insert(t.service_type.clone(), item.to_owned()).as_deref() != Some(item);
-            if !new {
+            if self.lock().live.get(&t.service_type).map(String::as_str) == Some(item) {
                 continue;
             }
-            if let Some(s) = t.items.iter().find(|i| str_of(i, "id") == item).and_then(song) {
+            // Not read into the plan yet: looked for again at the next look, not marked as seen.
+            let Some(at) = t.items.iter().position(|i| str_of(i, "id") == item) else {
+                "The live item is not in the plan yet.".clone_into(&mut self.lock().unread);
+                continue;
+            };
+            let behind = {
+                let mut st = self.lock();
+                st.live.insert(t.service_type.clone(), item.to_owned());
+                // LIVE catching up from behind the song ProPresenter has up must not take the key back.
+                st.pp_up.as_ref().is_some_and(|(service, up)| *service == t.service_type && at < *up)
+            };
+            if let Some(s) = t.items.get(at).and_then(song).filter(|_| !behind) {
                 self.song_up(s, "Planning Center").await;
             }
         }
@@ -169,11 +189,36 @@ impl Service {
                 return;
             }
             name.clone_into(&mut st.presentation);
+            (st.waiting, st.pp_up) = (None, None);
         }
-        let found = self.tracks().iter().flat_map(|t| &t.items).filter_map(song).find(|s| relay_core::text::same_name(&s.title, name));
-        if let Some(s) = found {
-            self.song_up(s, "ProPresenter").await;
+        self.find_presentation(name).await;
+    }
+
+    /// The plan song of this name: the one in the service whose LIVE is running, nearest its live item, when two plans hold it.
+    async fn find_presentation(&self, name: &str) {
+        let tracks = self.tracks();
+        let found = tracks
+            .iter()
+            .flat_map(|t| {
+                let live = t.live.as_ref().and_then(|l| l["current"]["item"].as_str()).and_then(|id| t.items.iter().position(|i| str_of(i, "id") == id));
+                t.items.iter().enumerate().filter_map(move |(at, i)| {
+                    let s = song(i).filter(|s| relay_core::text::same_name(&s.title, name))?;
+                    Some(((live.is_none(), live.map_or(at, |l| l.abs_diff(at))), t.service_type.clone(), at, s))
+                })
+            })
+            .min_by_key(|(rank, ..)| *rank);
+        let Some((_, service, at, s)) = found else {
+            let mut st = self.lock();
+            st.waiting = Some(name.to_owned());
+            st.unread = format!("{} is not in the plan yet.", name.chars().take(120).collect::<String>());
+            return;
+        };
+        {
+            let mut st = self.lock();
+            st.waiting = None;
+            st.pp_up = Some((service, at));
         }
+        self.song_up(s, "ProPresenter").await;
     }
 
     async fn song_up(&self, s: Song, source: &str) {

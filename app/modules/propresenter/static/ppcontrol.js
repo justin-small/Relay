@@ -145,9 +145,17 @@
     slidesFor = s.presentation ? s.presentation.uuid : '';
     const grid = $('pcGrid');
     if (!slidesFor) { slides = null; grid.textContent = ''; gridCards = []; $('pcGridName').textContent = ''; $('pcGridNote').textContent = 'No presentation is up. Trigger a slide or a playlist item.'; return; }
+    const want = slidesFor;
+    let got;
     try {
-      slides = await call(BASE + '/slides?uuid=' + encodeURIComponent(slidesFor));
-    } catch (e) { $('pcGridNote').textContent = e.message; slidesFor = ''; return; }
+      got = await call(BASE + '/slides?uuid=' + encodeURIComponent(want));
+    } catch (e) {
+      if (want === slidesFor) { $('pcGridNote').textContent = e.message; slidesFor = ''; }
+      return;
+    }
+    // Another presentation came up while this one was being read: its own request draws it.
+    if (want !== slidesFor) return;
+    slides = got;
     $('pcGridName').textContent = slides.name;
     $('pcGridNote').textContent = slides.cues.length ? '' : 'This presentation has no slides.';
     grid.textContent = '';

@@ -101,7 +101,8 @@ pub fn song_of(s: &Value) -> Option<Value> {
         .collect();
     let mut song = json!({
         "name": said(s, "title"), "sections": sections, "author": said(s, "author"), "publisher": said(s, "copyright"),
-        "music_key": said(s, "key"), "ccli_number": s["ccli_number"].as_i64().unwrap_or(0), "show_ccli": s["ccli_number"].as_i64().unwrap_or(0) > 0,
+        // A key ProPresenter cannot hold is left off rather than losing the song.
+        "music_key": Some(said(s, "key")).filter(|k| crate::ppfile::key_known(k)).unwrap_or_default(), "ccli_number": s["ccli_number"].as_i64().unwrap_or(0), "show_ccli": s["ccli_number"].as_i64().unwrap_or(0) > 0,
     });
     if let Some(order) = order.filter(|o| !o.is_empty()) {
         let name = Some(said(s, "arrangement")).filter(|n| !n.is_empty()).unwrap_or_else(|| "Plan".to_owned());
@@ -147,13 +148,16 @@ pub async fn make(host: &Host, link: &Link) -> Result<Value, LinkFail> {
     link.refresh().await?;
     let plan_songs = (source.0)(track.service_type.clone(), plan).await.map_err(|_| LinkFail::Told("no_lyrics_read"))?;
     let picked = pick(&plan_songs, &link.rows(), &link.pool());
-    let sent = if picked.songs.is_empty() {
+    // A song that cannot be made into a file is named, and the others still go.
+    let (ready, failed): (Vec<Value>, Vec<Value>) = picked.songs.into_iter().partition(|s| songs::build_files(&json!([s])).is_ok());
+    let failed: Vec<String> = failed.iter().map(|s| said(s, "name")).collect();
+    let sent = if ready.is_empty() {
         json!({"sent": 0, "files": []})
     } else {
-        songs::send(host, &Value::Array(picked.songs)).await.map_err(|e| match e {
+        songs::send(host, &Value::Array(ready)).await.map_err(|e| match e {
             SendError::Helper(_) => LinkFail::Told("no_helper"),
             SendError::Song(_) => LinkFail::Invalid,
         })?
     };
-    Ok(json!({"sent": sent["sent"], "files": sent["files"], "already_there": picked.have, "check_pairing": picked.unsure, "no_lyrics": picked.no_lyrics}))
+    Ok(json!({"sent": sent["sent"], "files": sent["files"], "already_there": picked.have, "check_pairing": picked.unsure, "no_lyrics": picked.no_lyrics, "failed": failed}))
 }

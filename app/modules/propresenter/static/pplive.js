@@ -23,44 +23,47 @@
     });
     return out;
   }
+  // Which of ProPresenter's lists were read: one that failed is asked for again at the next poll.
+  let listed = { playlists: false, timers: false };
+
+  function choices(sel, none, rows, saved) {
+    const chosen = sel.dataset.filled ? sel.value : (saved || '');
+    sel.textContent = '';
+    [{ uuid: '', name: none }].concat(rows || []).forEach(function (p) { const o = h('option', '', p.name); o.value = p.uuid; sel.appendChild(o); });
+    // A saved choice that ProPresenter no longer lists is kept visible rather than silently dropped.
+    if (chosen && !(rows || []).some(function (p) { return p.uuid === chosen; })) {
+      const o = h('option', '', rows ? 'Saved choice (not found in ProPresenter)' : 'Saved choice');
+      o.value = chosen;
+      sel.appendChild(o);
+    }
+    sel.value = chosen;
+    sel.dataset.filled = rows ? '1' : '';
+  }
+
   async function fill() {
     const settings = (body && body.settings) || {};
-    const lobby = settings.lobby || {}, view_ = settings.view || {};
-    $('lbInterval').value = lobby.interval_s || 8;
-    $('lbLoop').checked = lobby.loop !== false;
-    $('svPublic').checked = !!view_.public;
-    const pick = $('lbPlaylist'), sgPick = $('ppSgPlaylist'), sg = settings.signage || {};
-    pick.textContent = '';
-    sgPick.textContent = '';
-    [pick, sgPick].forEach(function (sel) {
-      const none = h('option', '', 'Choose a playlist');
-      none.value = '';
-      sel.appendChild(none);
-    });
-    const tsel = $('svTimer');
-    tsel.textContent = '';
-    const nt = h('option', '', 'No countdown');
-    nt.value = '';
-    tsel.appendChild(nt);
-    try {
-      const pl = flatten((await call(BASE + '/playlists')).playlists, []);
-      pl.forEach(function (p) {
-        [pick, sgPick].forEach(function (sel) { const o = h('option', '', p.name); o.value = p.uuid; sel.appendChild(o); });
-      });
-    } catch (e) { /* ProPresenter not answering: the list stays empty */ }
-    try {
-      ((await call(BASE + '/timers')).timers || []).forEach(function (t) { const o = h('option', '', t.name); o.value = t.uuid; tsel.appendChild(o); });
-    } catch (e) { /* the same */ }
-    // A saved choice that ProPresenter no longer lists is kept visible rather than silently dropped.
-    [[pick, lobby.playlist], [sgPick, sg.playlist], [tsel, view_.timer]].forEach(function (pair) {
-      if (pair[1] && !Array.prototype.some.call(pair[0].options, function (o) { return o.value === pair[1]; })) {
-        const o = h('option', '', 'Saved choice (not found in ProPresenter)');
-        o.value = pair[1];
-        pair[0].appendChild(o);
-      }
-      pair[0].value = pair[1] || '';
-    });
-    filled = true;
+    const lobby = settings.lobby || {}, view_ = settings.view || {}, sg = settings.signage || {};
+    if (!filled) {
+      $('lbInterval').value = lobby.interval_s || 8;
+      $('lbLoop').checked = lobby.loop !== false;
+      $('svPublic').checked = !!view_.public;
+      listed = { playlists: false, timers: false };
+      ['lbPlaylist', 'ppSgPlaylist', 'svTimer'].forEach(function (id) { $(id).dataset.filled = ''; });
+      filled = true;
+    }
+    if (!listed.playlists) {
+      let pl = null;
+      try { pl = flatten((await call(BASE + '/playlists')).playlists, []); } catch (e) { /* ProPresenter not answering */ }
+      choices($('lbPlaylist'), 'Choose a playlist', pl, lobby.playlist);
+      choices($('ppSgPlaylist'), 'Choose a playlist', pl, sg.playlist);
+      listed.playlists = !!pl;
+    }
+    if (!listed.timers) {
+      let timers = null;
+      try { timers = (await call(BASE + '/timers')).timers || []; } catch (e) { /* the same */ }
+      choices($('svTimer'), 'No countdown', timers, view_.timer);
+      listed.timers = !!timers;
+    }
   }
 
   function renderLobby(l) {
@@ -112,7 +115,8 @@
     $('ppSgSave').hidden = !manage;
     $('ppSgSync').hidden = !manage;
     $('ppSgSync').disabled = !g.enabled;
-    if (document.activeElement !== $('ppSgOn')) $('ppSgOn').checked = !!g.enabled;
+    // A tick not yet saved stays as it was left.
+    if (!$('ppSgOn').dataset.edited) $('ppSgOn').checked = !!g.enabled;
   }
 
   async function poll() {
@@ -120,7 +124,7 @@
     if (pageOpen()) {
       try {
         body = await call(BASE);
-        if (!filled) await fill();
+        await fill();
         renderLobby(body.lobby || {});
         renderSignage(body.signage || {});
         const settings = body.settings || {};
@@ -157,7 +161,9 @@
   $('lbSave').addEventListener('click', function () {
     save('lbMsg', { lobby: { playlist: $('lbPlaylist').value, interval_s: Number($('lbInterval').value), loop: $('lbLoop').checked } });
   });
+  $('ppSgOn').addEventListener('change', function () { $('ppSgOn').dataset.edited = '1'; });
   $('ppSgSave').addEventListener('click', function () {
+    delete $('ppSgOn').dataset.edited;
     save('ppSgMsg', { signage: { enabled: $('ppSgOn').checked, playlist: $('ppSgPlaylist').value } });
   });
   $('ppSgSync').addEventListener('click', function () {

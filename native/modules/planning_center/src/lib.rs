@@ -458,12 +458,12 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
     f.tracks()
         .into_iter()
         .map(|t| LinkTrack {
+            day: plan_day(&zone, &t).map_or_default(|d| d.to_string()),
             name: names.get(&t.st).cloned().unwrap_or_default(),
             buildings: stored["building_types"].as_object().into_iter().flatten().filter(|(_, l)| lists(l, &t.st)).map(|(b, _)| b.clone()).collect(),
             whole_church: lists(&stored["service_types"], &t.st),
             service_type: t.st,
             plan: t.plan.as_ref().map(|p| json!({"id": p["id"], "title": p["title"], "dates": p["dates"]})),
-            day: t.day.map_or_default(|d| d.to_string()),
             items: t.items.iter().map(|i| json!({"id": i["id"], "title": i["title"], "type": i["type"], "key": i["key"]})).collect(),
             live: t.live,
             team: t.team,
@@ -471,6 +471,14 @@ fn link_tracks(f: &Follower) -> Vec<LinkTrack> {
             zone: zone.name.clone(),
         })
         .collect()
+}
+
+/// The day of the plan held: that of its first service (else its first time of any kind), in the zone plan days are read in. A plan picked for
+/// another day is not today's. Without times, the day it was followed on.
+fn plan_day(zone: &plan::Zone, t: &follower::Track) -> Option<jiff::civil::Date> {
+    let times = t.plan.as_ref().and_then(|p| p["times"].as_array());
+    let first = |service: bool| times.into_iter().flatten().filter(|x| !service || x["type"] == "service").filter_map(|x| plan::f(x, "starts_at")).reduce(f64::min);
+    first(true).or_else(|| first(false)).map(|at| zone.day_of(at)).or(t.day)
 }
 
 /// The time left of the LIVE item of service type `st`, or of the first one with an item running among those a building

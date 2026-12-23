@@ -122,6 +122,13 @@ impl LyricsFeed {
         }
     }
 
+    /// End every open stream: nothing updates this feed any more (the module is switched off, or its computer is gone). Screens connect again.
+    pub fn close(&self) {
+        let mut inner = lock(&self.inner);
+        inner.subs.clear();
+        inner.sigs.clear();
+    }
+
     /// Send each audience with readers whatever changed for it. Called when the follower's state changes and when the lyrics switches move.
     pub fn refresh(&self) {
         let audiences: Vec<String> = {
@@ -351,6 +358,13 @@ impl TimersFeed {
                 inner.sigs.remove(pid);
             }
         }
+    }
+
+    /// End every open stream, as [`LyricsFeed::close`] does.
+    pub fn close(&self) {
+        let mut inner = lock(&self.inner);
+        inner.subs.clear();
+        inner.sigs.clear();
     }
 
     /// Send each reader whatever changed for it. Called when the follower's state changes and when the settings (the global ones, or a panel's own)

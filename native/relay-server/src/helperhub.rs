@@ -296,7 +296,13 @@ impl Hub {
         let id = said(&first["helper_id"]);
         let joined = if first["type"] == "hello" {
             let (id, out) = (id.clone(), peer.sender());
-            self.off_worker(move |hub| hub.join(&id, &first, out)).await.flatten()
+            // Settings that cannot be read are not a refusal: "refused" is final to a helper, so only the connection is closed.
+            let asked = self.off_worker(move |hub| hub.settings.get().is_ok().then(|| hub.join(&id, &first, out))).await.flatten();
+            let Some(joined) = asked else {
+                peer.close(1011, "").await;
+                return;
+            };
+            joined
         } else {
             None
         };

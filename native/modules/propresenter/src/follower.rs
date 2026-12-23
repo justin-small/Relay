@@ -52,6 +52,8 @@ pub const SLOW_EVERY: u64 = 5;
 pub const HEARTBEAT_PATH: &str = "timer/system_time";
 pub const MISSES_FOR_DOWN: u32 = 2;
 pub const STAGE_MESSAGE_MAX: usize = 200;
+/// A video whose position moved by more than this against the clock was seeked.
+const SEEK_S: f64 = 2.0;
 /// The timers' configuration (count down or up) is re-read this many resyncs apart.
 pub const TIMERS_RESYNC_EVERY: u64 = 20;
 pub const AUDIENCES: [&str; 4] = ["viewer", "screen", "overlay", "panel"];
@@ -166,7 +168,14 @@ struct State {
     resyncs: u64,
     ticks: u64,
     stage_message: String,
-    stage_owner: Option<String>,
+    /// The alert whose message is up, and the words Relay wrote for it.
+    stage_owner: Option<(String, String)>,
+    /// The alert has ended but its message could not be taken down yet.
+    stage_clear_due: bool,
+    /// The groups, library and notes of the presentation that is up have been read.
+    details_read: bool,
+    /// This connection has read what is up: the next drop starts the backoff over.
+    synced: bool,
     announced_down: bool,
     sig: String,
     conn_key: Option<(bool, String, i64)>,
@@ -205,6 +214,9 @@ impl Default for State {
             ticks: 0,
             stage_message: String::new(),
             stage_owner: None,
+            stage_clear_due: false,
+            details_read: false,
+            synced: false,
             announced_down: false,
             sig: String::new(),
             conn_key: None,
@@ -330,7 +342,11 @@ impl Follower {
 
     fn build_client(&self, s: &Value) -> Client {
         // A building's computer is only read: control stays with the church's primary.
-        let (host, always) = (self.host.clone(), !self.building.is_empty());
+        self.client_to(s, !self.building.is_empty())
+    }
+
+    fn client_to(&self, s: &Value, always: bool) -> Client {
+        let host = self.host.clone();
         let view_only = Arc::new(move || always || clean_stored(&host.settings(KEY).unwrap_or_else(|| json!({})))["view_only"] == Value::Bool(true));
         let helper = settings::s(s, "helper");
         if !helper.is_empty() {
@@ -438,6 +454,9 @@ impl Follower {
                 Ok(()) => attempt = 0,
                 Err(e) => self.miss(e.detail()),
             }
+            if std::mem::take(&mut self.st().synced) {
+                attempt = 0;
+            }
             self.hang_up();
             let again = self.settings();
             if configured(&again) && Self::key(&again) == key {
@@ -485,11 +504,9 @@ impl Follower {
     async fn session_loop(self: &Arc<Self>, client: &Client, key: &(bool, String, i64), stop: &AtomicBool, rx: &mut mpsc::Receiver<Event>) -> Result<(), ProError> {
         let (mut last_beat, mut last_sync) = (Instant::now(), Instant::now());
         let mut first = true;
-        if self.st().version.is_none() {
-            if let Ok(v) = client.version().await {
-                self.st().version = Some(v);
-            }
-        }
+        // Read again on every connection: ProPresenter may have been upgraded, or this is another computer.
+        let version = client.version().await.ok();
+        self.st().version = version;
         loop {
             let s = self.settings();
             if stop.load(Ordering::SeqCst) || !configured(&s) || &Self::key(&s) != key {
@@ -527,6 +544,9 @@ impl Follower {
                     }
                 }
                 self.flush_signals(client).await;
+                if !first {
+                    self.st().synced = true;
+                }
                 if let Some(e) = ended {
                     return Err(e.unwrap_or_else(|| ProError::new(Kind::Network, "ProPresenter closed the live connection.")));
                 }
@@ -642,7 +662,12 @@ impl Follower {
         let known = self.st().presentation.as_ref().map(|p| p.uuid.clone());
         self.st().slide_index = idx["index"].as_i64();
         let mut changed = false;
-        if uuid != known {
+        if uuid == known {
+            let due = uuid.filter(|_| !self.st().details_read);
+            if let Some(uuid) = due {
+                changed = self.read_details(client, &uuid).await;
+            }
+        } else {
             match client.read("/v1/presentation/current").await {
                 Ok(data) => changed = self.read_presentation(client, &data).await,
                 Err(e) => {
@@ -677,6 +702,7 @@ impl Follower {
         }
         self.read_timer_kinds(client).await;
         self.read_media(client).await;
+        self.retry_stage_clear().await;
         self.note_change();
     }
 
@@ -699,9 +725,14 @@ impl Follower {
         let cur = if cur.is_object() { cur } else { json!({}) };
         let ok = |v: &Value| v.as_f64().filter(|f| v.is_number() && *f >= 0.0 && f.is_finite());
         let name: String = squeeze(&client::text(&cur, "name")).chars().take(120).collect();
-        self.st().media = Some(json!({
-            "time": ok(&at).unwrap_or(0.0), "duration": ok(&cur["duration"]).unwrap_or(0.0), "playing": cur["is_playing"] == Value::Bool(true),
-            "name": name, "audio_only": cur["audio_only"] == Value::Bool(true), "read_at": now(),
+        let (time, read_at, playing) = (ok(&at).unwrap_or(0.0), now(), cur["is_playing"] == Value::Bool(true));
+        // Where the video "started": steady while it plays, so a change of it means a start or a seek.
+        let start = if playing { read_at - time } else { time };
+        let mut st = self.st();
+        let start = st.media.as_ref().filter(|m| m["playing"] == playing).and_then(|m| m["start"].as_f64()).filter(|was| (was - start).abs() < SEEK_S).unwrap_or(start);
+        st.media = Some(json!({
+            "time": time, "duration": ok(&cur["duration"]).unwrap_or(0.0), "playing": playing,
+            "name": name, "audio_only": cur["audio_only"] == Value::Bool(true), "read_at": read_at, "start": start,
         }));
     }
 
@@ -728,7 +759,7 @@ impl Follower {
         let mut kinds = BTreeMap::new();
         for item in body.as_array().into_iter().flatten() {
             if let Some(uuid) = item["id"]["uuid"].as_str() {
-                kinds.insert(uuid.to_owned(), if item.get("elapsed_time").is_some() { "up" } else { "down" }.to_owned());
+                kinds.insert(uuid.to_owned(), if client::counts_up(item) { "up" } else { "down" }.to_owned());
             }
         }
         let mut st = self.st();
@@ -776,22 +807,34 @@ impl Follower {
         {
             let mut st = self.st();
             st.presentation = Some(describe(&uuid, &name, &Value::Null, false));
+            st.details_read = false;
             st.deck = None;
             st.current = Side::default();
             st.next = Side::default();
         }
-        match client.read(&format!("/v1/presentation/{}", encode(&uuid))).await {
+        self.read_details(client, &uuid).await;
+        true
+    }
+
+    /// The groups, library and notes of the presentation that is up. A failed read is tried again at the next resync; true when they were read.
+    async fn read_details(&self, client: &Client, uuid: &str) -> bool {
+        match client.read(&format!("/v1/presentation/{}", encode(uuid))).await {
             Ok(detail) => {
                 let inner = &detail["presentation"];
-                let deck = self.tags.deck_for(&uuid, &slide_notes(inner));
+                let deck = self.tags.deck_for(uuid, &slide_notes(inner));
                 let mut st = self.st();
-                st.presentation = Some(describe(&uuid, &name, inner, false));
+                let Some(name) = st.presentation.as_ref().filter(|p| p.uuid == uuid).map(|p| p.name.clone()) else { return false };
+                st.presentation = Some(describe(uuid, &name, inner, false));
                 st.deck = Some(deck);
+                st.details_read = true;
+                true
             }
             // The slide text still works without the library and group names; the song test says "not a song" until they are known.
-            Err(e) => tracing::info!("Could not read the presentation's details: {e}"),
+            Err(e) => {
+                tracing::info!("Could not read the presentation's details: {e}");
+                false
+            }
         }
-        true
     }
 
     async fn resync_announcement(&self, client: &Client) {
@@ -941,7 +984,8 @@ impl Follower {
         self.note_change();
     }
 
-    fn reset_state(&self) {
+    /// Forget everything read from ProPresenter (it is switched off, or the module is).
+    pub(crate) fn reset_state(&self) {
         let had = {
             let mut st = self.st();
             let had = st.up || st.misses > 0 || st.client.is_some();
@@ -961,6 +1005,12 @@ impl Follower {
             st.announcement_index = None;
             st.stage_message.clear();
             st.stage_owner = None;
+            st.stage_clear_due = false;
+            st.details_read = false;
+            st.synced = false;
+            st.pending_slide = false;
+            st.pending_presentation = false;
+            st.pending_announcement = false;
             st.data = Map::new();
             st.media = None;
             st.timers_read_at = 0.0;
@@ -1089,11 +1139,17 @@ impl Follower {
     fn observe_tags(&self) {
         let s = self.settings();
         let tg = &s["tags"];
+        let wanted = tg["enabled"] == Value::Bool(true) && configured(&s);
         let (on, pres, index, notes, deck) = {
             let st = self.st();
-            let on = tg["enabled"] == Value::Bool(true) && configured(&s) && st.up;
+            let on = wanted && st.up;
             (on, st.presentation.clone().filter(|_| on), st.slide_index, st.current.notes.clone(), st.deck.clone())
         };
+        if wanted && !on {
+            // ProPresenter is away, not switched off: what last ran is remembered so it does not run again when it answers.
+            self.tags.suspend();
+            return;
+        }
         self.tags.observe(&Observed {
             enabled: on,
             settle_s: tg["settle_s"].as_f64().unwrap_or(settings::SETTLE_DEFAULT_S),
@@ -1112,7 +1168,7 @@ impl Follower {
         json!([
             st.up, st.connecting, st.error, st.presentation.as_ref().map(Described::to_json), st.slide_index,
             [st.current.text, st.current.notes, st.current.uuid], [st.next.text, st.next.notes, st.next.uuid], st.stage_message,
-            st.data, lyrics, st.timer_kinds, st.announcement.as_ref().map(Described::to_json), st.announcement_index,
+            st.data, lyrics, st.media.as_ref().map(|m| json!([m["playing"], m["start"], m["duration"], m["name"], m["audio_only"]])), st.timer_kinds, st.announcement.as_ref().map(Described::to_json), st.announcement_index,
         ])
         .to_string()
     }
@@ -1176,25 +1232,64 @@ impl Follower {
         if text.is_empty() {
             return self.clear_stage_message().await;
         }
-        self.need_client()?.put("/v1/stage/message", &json!(text)).await?;
+        self.stage_client()?.put("/v1/stage/message", &json!(text)).await?;
         {
             let mut st = self.st();
-            st.stage_message = text;
-            st.stage_owner = owner.map(str::to_owned);
+            st.stage_message.clone_from(&text);
+            st.stage_owner = owner.map(|id| (id.to_owned(), text));
+            st.stage_clear_due = false;
         }
         self.note_change();
         Ok(())
     }
 
     pub async fn clear_stage_message(&self) -> Result<(), ProError> {
-        self.need_client()?.delete("/v1/stage/message").await?;
+        self.stage_client()?.delete("/v1/stage/message").await?;
         {
             let mut st = self.st();
             st.stage_message.clear();
             st.stage_owner = None;
+            st.stage_clear_due = false;
         }
         self.note_change();
         Ok(())
+    }
+
+    /// The client that writes the stage message. A building's computer is otherwise only read; its stage display still shows alerts, unless the
+    /// operator's view-only mode is on.
+    fn stage_client(&self) -> Result<Client, ProError> {
+        let live = self.need_client()?;
+        Ok(if self.building.is_empty() { live } else { self.client_to(&self.settings(), false) })
+    }
+
+    fn owns_stage(&self, alert_id: &str) -> bool {
+        self.st().stage_owner.as_ref().is_some_and(|(id, _)| id == alert_id)
+    }
+
+    /// Take down the ended alert's message, unless someone has typed another one in ProPresenter since. A failure is tried again at the next resync.
+    async fn take_down(&self) -> Result<(), ProError> {
+        let Some((id, wrote)) = self.st().stage_owner.clone() else { return Ok(()) };
+        self.st().stage_clear_due = true;
+        let up = self.stage_client()?.read("/v1/stage/message").await?;
+        if !self.owns_stage(&id) {
+            return Ok(()); // a newer alert wrote while this one was reading
+        }
+        if up.as_str().is_some_and(|t| t != wrote) {
+            let mut st = self.st();
+            st.stage_owner = None;
+            st.stage_clear_due = false;
+            return Ok(());
+        }
+        self.clear_stage_message().await
+    }
+
+    async fn retry_stage_clear(&self) {
+        if !self.st().stage_clear_due {
+            return;
+        }
+        if let Err(e) = self.take_down().await {
+            tracing::debug!("Could not take the alert off the stage display yet: {e}");
+        }
     }
 
     // -- Alerts (#145): an alert may also show on the stage display and goes away when it ends ---------------------------------
@@ -1221,12 +1316,13 @@ impl Follower {
         let done = match text {
             Some(t) => self.set_stage_message(t, Some(alert_id)).await,
             // Only the alert that wrote the message takes it down: a newer alert, or the operator's own message, is not wiped by an older alert ending.
-            None if self.st().stage_owner.as_deref() == Some(alert_id) => self.clear_stage_message().await,
+            None if self.owns_stage(alert_id) => self.take_down().await,
             None => Ok(()),
         };
         match done {
             Ok(()) => {}
             Err(e) if e.kind == Kind::ViewOnly => {
+                self.st().stage_clear_due = false;
                 let first = !std::mem::replace(&mut self.st().warned_view_only, true);
                 if first {
                     tracing::info!("An alert asked for the ProPresenter stage display, but view-only mode is on");

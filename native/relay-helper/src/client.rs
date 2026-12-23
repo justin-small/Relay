@@ -211,6 +211,9 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
     Ok(refused)
 }
 
+/// How long a helper that was refused waits before it asks again.
+const AFTER_REFUSAL: Duration = Duration::from_secs(300);
+
 /// The pause to take after a connection that lasted `up`, when `pause` was next, and the one after it.
 pub fn pauses(pause: Duration, up: Duration) -> (Duration, Duration) {
     let now = if up >= HEALTHY { Duration::from_secs(1) } else { pause };
@@ -273,7 +276,11 @@ pub async fn serve(path: &Path, waiting: bool, every: Duration, registry: impl F
                     return Err(why);
                 }
                 log(&why);
-                changed(path, &config, every).await;
+                // Asked again now and then: a refusal can be Relay's passing trouble.
+                tokio::select! {
+                    () = changed(path, &config, every) => {}
+                    () = tokio::time::sleep(AFTER_REFUSAL) => {}
+                }
             }
             () = changed(path, &config, every) => log("The settings changed. Connecting again."),
         }
