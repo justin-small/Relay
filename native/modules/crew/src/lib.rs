@@ -116,6 +116,8 @@ const OUTSIDE: &[(&str, &str)] = &[
     ("DELETE", "/crew/api/chat/block/*"),
     ("GET", "/crew/api/chat/blocks"),
     ("GET", "/crew/api/notifications"),
+    // "Got it": without it a notification could not be dismissed away from the building.
+    ("POST", "/crew/notification/*"),
     ("POST", "/crew/api/phone-app"),
     ("GET", "/api/admin/crew/arrivals"),
     ("GET", "/api/admin/crew/checklists"),
@@ -132,6 +134,7 @@ pub struct Ctx {
     pub pool: Arc<std::sync::Mutex<Option<SqlitePool>>>,
     pub hub: Arc<chat::Hub>,
     pub rate: Arc<chat::Rate>,
+    pub sent: Arc<chat::Sent>,
     /// The last list of Planning Center people matched, so an unchanged list is not matched again.
     pub seen: Arc<std::sync::Mutex<String>>,
     /// How a push reaches a push service: over the network by default, a recording one in a test.
@@ -242,7 +245,7 @@ impl Module for Crew {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default(), seen: Arc::default(), sender: Arc::default() });
+        let _ = self.ctx.set(Ctx { host: host.clone(), pool: Arc::default(), hub: Arc::default(), rate: Arc::default(), sent: Arc::default(),seen: Arc::default(), sender: Arc::default() });
     }
 
     fn detach(&self, host: &Host) {

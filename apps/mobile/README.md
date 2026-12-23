@@ -25,9 +25,12 @@ Not in the app yet:
 - **Push.** The background check runs only when the phone allows (at most about every 15 minutes) and only in reach of
   Relay. Reaching a closed app at once needs APNs and FCM
   ([Relay#503](https://github.com/justin-small/Relay/issues/503)).
-- **Talk with the screen locked on Android** needs a foreground service. iOS declares background audio; neither has
-  been tried on a physical phone.
 - The watch apps.
+
+Not yet tried on a physical phone: Talk with the screen locked (iOS background audio; on Android the foreground service
+in `modules/relay-talk`), headset and push-to-talk buttons (Android, off until switched on in the profile), and the
+"on air" Live Activity (iOS) or ongoing notification (Android). Those two follow tally only while the app is in front
+or the phone is on the intercom: without push, nothing wakes a closed app.
 
 ## Away from the building
 

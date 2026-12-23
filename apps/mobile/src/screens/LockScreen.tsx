@@ -1,9 +1,10 @@
 import * as LocalAuthentication from "expo-local-authentication";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Modal, StyleSheet, Text } from "react-native";
+import { AppState, StyleSheet, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionButton } from "../components";
 import { useTheme } from "../theme";
+import { Cover } from "./Cover";
 
 /** Away for longer than this, the app asks again. */
 const AWAY_MS = 30_000;
@@ -33,12 +34,12 @@ export function LockScreen({ unlock }: { unlock: () => Promise<void> }) {
   const t = useTheme();
   useEffect(() => void unlock(), [unlock]);
   return (
-    <Modal visible animationType="none" onRequestClose={() => {}}>
+    <Cover>
       <SafeAreaView style={[local.page, { backgroundColor: t.background }]}>
         <Text style={[local.title, { color: t.text }]}>Relay Crew is locked</Text>
         <ActionButton title="Unlock" onPress={() => void unlock()} />
       </SafeAreaView>
-    </Modal>
+    </Cover>
   );
 }
 

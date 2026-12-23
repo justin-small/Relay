@@ -1,0 +1,34 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="com.relay.talk" >
+4
+5    <uses-sdk android:minSdkVersion="24" />
+5-->INJECTED
+5-->INJECTED
+6
+7    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+7-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:2:3-75
+7-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:2:20-72
+8    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+8-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:3:3-86
+8-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:3:20-83
+9    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+9-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:4:3-90
+9-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:4:20-87
+10    <uses-permission android:name="android.permission.WAKE_LOCK" />
+10-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:5:3-66
+10-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:5:20-63
+11
+12    <application>
+12-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:6:3-11:17
+13        <service
+13-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:7:5-10:66
+14            android:name="com.relay.talk.TalkService"
+14-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:8:7-48
+15            android:exported="false"
+15-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:9:7-31
+16            android:foregroundServiceType="microphone|mediaPlayback" />
+16-->/Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/AndroidManifest.xml:10:7-63
+17    </application>
+18
+19</manifest>

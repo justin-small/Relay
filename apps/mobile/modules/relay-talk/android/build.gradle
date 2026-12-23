@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.relay.talk'
+version = '1.0.0'
+
+android {
+  namespace "com.relay.talk"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+// TalkService extends React Native's headless task service.
+dependencies {
+  implementation 'com.facebook.react:react-android'
+}

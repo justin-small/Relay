@@ -1,23 +1,25 @@
 import { StatusBar } from "expo-status-bar";
-import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionButton } from "../components";
+import { Cover } from "./Cover";
 import { clock } from "../format";
 import { useRepeat } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
 
-/** A notification fills the screen until its person taps Got it. */
-export function NoticeScreen() {
+/** A notification fills the screen until its person taps Got it. `hidden` while the app is locked: still read and buzzed. */
+export function NoticeScreen({ hidden }: { hidden: boolean }) {
   const signedIn = useCrewStore((s) => !!s.session);
   const notice = useCrewStore((s) => s.notices[0]);
   const problem = useCrewStore((s) => s.problem);
   const refresh = useCrewStore((s) => s.refreshNotices);
   const gotIt = useCrewStore((s) => s.gotIt);
   const wanted = useCrewStore((s) => s.prefs.pages);
+  const putAside = useCrewStore((s) => s.putAside);
   useRepeat(refresh, 10, signedIn && wanted);
-  if (!notice || !wanted) return null;
+  if (!notice || !wanted || hidden) return null;
   return (
-    <Modal visible animationType="fade" onRequestClose={() => {}}>
+    <Cover>
       {/* Dark status bar text on the amber page, in either appearance. */}
       <StatusBar style="dark" />
       <SafeAreaView style={styles.page}>
@@ -28,9 +30,10 @@ export function NoticeScreen() {
         <View style={styles.foot}>
           {problem ? <Text style={styles.from}>{problem}</Text> : null}
           <ActionButton title="Got it" secondary onPress={() => void gotIt(notice.token)} />
+          {problem ? <ActionButton title="Put aside for now" secondary onPress={() => putAside(notice.token)} /> : null}
         </View>
       </SafeAreaView>
-    </Modal>
+    </Cover>
   );
 }
 

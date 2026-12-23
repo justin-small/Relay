@@ -32,6 +32,7 @@ export function ChatScreen() {
   const seen = useCrewStore((s) => s.seen);
   const queued = useCrewStore((s) => s.queued);
   const problem = useCrewStore((s) => s.problem);
+  const refused = useCrewStore((s) => s.refused);
   const setChannel = useCrewStore((s) => s.setChannel);
   const markSeen = useCrewStore((s) => s.markSeen);
   const refresh = useCrewStore((s) => s.refreshChat);
@@ -74,7 +75,8 @@ export function ChatScreen() {
       >
         <PageHeader title="Chat" />
         <View style={[local.fill, wide && local.split]}>
-          <View style={wide && local.sidebar}>
+          {/* A phone on its side has less room beside the rail, so the channel list is narrower there. */}
+          <View style={wide && [local.sidebar, (insets.left > 0 || insets.right > 0) && local.narrow]}>
             <Chips
               vertical={wide}
               onPress={setChannel}
@@ -134,6 +136,7 @@ export function ChatScreen() {
               {waiting.map((q) => (
                 <Muted key={q.key}>Waiting to send: {q.body}</Muted>
               ))}
+              {refused ? <Text style={{ color: t.warning }}>{refused}</Text> : null}
               {problem ? (
                 <Text style={{ color: t.warning }}>{problem}</Text>
               ) : null}
@@ -181,6 +184,7 @@ const local = StyleSheet.create({
   fill: { flex: 1 },
   split: { flexDirection: "row" },
   sidebar: { width: 220 },
+  narrow: { width: 160 },
   list: { padding: 18, paddingTop: 4, gap: 10, flexGrow: 1 },
   message: {
     maxWidth: "86%",

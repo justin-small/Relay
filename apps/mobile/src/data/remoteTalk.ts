@@ -1,6 +1,7 @@
 import { mediaDevices, RTCPeerConnection, type MediaStream } from "@livekit/react-native-webrtc";
 import * as SecureStore from "expo-secure-store";
 import { userAgent } from "./agent";
+import { keepItem, rekeep } from "./keychain";
 import { openLink, type Link } from "./link";
 import PinnedHttp from "../../modules/relay-pinned-http";
 import { trustFor, type Session } from "./relay";
@@ -29,6 +30,10 @@ export type RemoteTalk = {
   follow: () => void;
   /** Opens or closes the microphone to match the talk lease. */
   paint: () => void;
+  /** Whether the microphone is connected, so that asking to talk means being heard. */
+  ready: () => boolean;
+  /** Closes a line that has gone silent and opens it again. */
+  drop: () => void;
   stop: () => void;
 };
 
@@ -37,14 +42,22 @@ const BACKOFF_S = [1, 2, 5, 10, 30];
 const STUN = [{ urls: "stun:stun.cloudflare.com:3478" }];
 const ANSWER_MS = 30_000;
 
+/** Held while the app runs, so a reconnect does not need the phone unlocked. */
+let secretKept: string | null = null;
+
 export function forgetRemoteTalk(): Promise<void> {
+  secretKept = null;
   return SecureStore.deleteItemAsync(CREDENTIAL);
+}
+
+export function rekeepRemoteTalk(): Promise<void> {
+  return rekeep(CREDENTIAL);
 }
 
 /** This phone's sign-in to the outside intercom, made once from the account's session. */
 async function credential(session: Session, base: string): Promise<string> {
-  const kept = await SecureStore.getItemAsync(CREDENTIAL);
-  if (kept) return kept;
+  const kept = secretKept ?? (await SecureStore.getItemAsync(CREDENTIAL));
+  if (kept) return (secretKept = kept);
   const url = `${base}/intercom/remote/api/sign-in`;
   const answer = await PinnedHttp.request({
     url,
@@ -56,8 +69,8 @@ async function credential(session: Session, base: string): Promise<string> {
   if (answer.status === 403) throw new Refused("Your account may not use the intercom from outside. Ask your Relay administrator.");
   if (answer.status !== 200) throw new Error("sign-in");
   const { credential: made } = JSON.parse(answer.body) as { credential: string };
-  await SecureStore.setItemAsync(CREDENTIAL, made, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
-  return made;
+  await keepItem(CREDENTIAL, made);
+  return (secretKept = made);
 }
 
 class Refused extends Error {}
@@ -205,7 +218,7 @@ export function startRemoteTalk(session: Session, on: RemoteHandlers): RemoteTal
     if (m.type === "welcome") {
       tries = 0;
       online = true;
-      if (typeof m.credential === "string") void SecureStore.setItemAsync(CREDENTIAL, m.credential);
+      if (typeof m.credential === "string") void keepItem(CREDENTIAL, (secretKept = m.credential));
       on.message(m);
       built = "";
       void build();
@@ -266,6 +279,14 @@ export function startRemoteTalk(session: Session, on: RemoteHandlers): RemoteTal
     send,
     follow,
     paint,
+    ready: () => !!mic?.getAudioTracks()[0] && pc?.connectionState === "connected",
+    drop: () => {
+      const dead = link;
+      link = null;
+      dead?.close();
+      offline();
+      later("Lost the link to the church.");
+    },
     stop: () => {
       stopped = true;
       clearTimeout(retry);

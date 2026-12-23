@@ -9,6 +9,7 @@ import { useLive } from "../hooks";
 import { useCrewStore } from "../state/crewStore";
 import { useTheme } from "../theme";
 import { AddFile, type Pick } from "./AddFile";
+import { EmbeddedPage } from "./EmbeddedPage";
 import { Field } from "./Field";
 import { styles } from "./styles";
 
@@ -27,6 +28,7 @@ export function FilesScreen() {
   const [note, setNote] = useState<string | null>(null);
   const [manage, setManage] = useState<Manage | null>(null);
   const [adding, setAdding] = useState(false);
+  const [page, setPage] = useState<Resource | null>(null);
   useLive(refresh, 60);
 
   async function loadManage(): Promise<Manage | null> {
@@ -64,6 +66,11 @@ export function FilesScreen() {
         const uri = await download(session, `/crew/api/resources/${resource.id}/file`, `${resource.id}-${safe}.${resource.ext}`);
         await Sharing.shareAsync(uri);
       } else if (resource.url && /^https?:\/\//i.test(resource.url)) {
+        if (resource.kind === "embed") {
+          setPage(resource);
+          setOpening(null);
+          return;
+        }
         // In the app's own browser view, so the person comes straight back.
         await WebBrowser.openBrowserAsync(resource.url);
       } else {
@@ -90,7 +97,7 @@ export function FilesScreen() {
             <Pressable key={r.id} accessibilityRole="button" onPress={() => void show(r)} onLongPress={editor ? () => void askRemove(r) : undefined} style={[styles.row, { borderBottomColor: t.border }]}>
               <View style={styles.grow}>
                 <Text style={[styles.label, { color: t.text }]}>{r.title}</Text>
-                <Muted>{[r.kind === "file" ? r.ext?.toUpperCase() : "Link", r.position].filter(Boolean).join(" · ")}</Muted>
+                <Muted>{[r.kind === "file" ? r.ext?.toUpperCase() : r.kind === "embed" ? "Page" : "Link", r.position].filter(Boolean).join(" · ")}</Muted>
               </View>
               {opening === r.id ? <Muted>Opening…</Muted> : <Icon name={{ ios: "chevron.forward", android: "chevron_right", web: "chevron_right" }} color={t.muted} size={14} />}
             </Pressable>
@@ -104,6 +111,7 @@ export function FilesScreen() {
           </>
         ) : null}
       </ScrollView>
+      {page?.url ? <EmbeddedPage title={page.title} url={page.url} onClose={() => setPage(null)} /> : null}
       {adding && manage ? (
         <AddFile
           picks={manage.picks}

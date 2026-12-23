@@ -1,8 +1,11 @@
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
-import { Children, type PropsWithChildren, type ReactNode } from "react";
+import { Children, createContext, useContext, type PropsWithChildren, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme, type Theme } from "./theme";
+
+/** The side the tabs run down, if they do. That side's inset is the rail's, so the page must not take it again. */
+export const Rail = createContext<"left" | "right" | null>(null);
 
 export function Screen({
   children,
@@ -11,14 +14,12 @@ export function Screen({
 }: PropsWithChildren<{ backgroundColor?: string; preserveAndroidFocus?: boolean }>) {
   const t = useTheme();
   const { width } = useWindowDimensions();
+  const rail = useContext(Rail);
+  const sides = (["left", "right"] as const).filter((side) => side !== rail);
   return (
     <SafeAreaView
       // With the tabs down the side nothing else keeps the page clear of the system's gesture bar.
-      edges={
-        canvasFor(width) === "expanded"
-          ? ["top", "left", "right", "bottom"]
-          : ["top", "left", "right"]
-      }
+      edges={canvasFor(width) === "expanded" ? ["top", "bottom", ...sides] : ["top", ...sides]}
       style={[styles.screen, { backgroundColor: backgroundColor ?? t.background }]}
     >
       {/*

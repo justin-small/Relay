@@ -3,13 +3,14 @@ import { create } from "zustand";
 import { planCallReminders, startAlerts, stopAlerts } from "../data/alerts";
 import { forgetAll, recall, remember } from "../data/localDatabase";
 import type { Server } from "../data/pairing";
-import { defaults, loadPrefs, savePrefs, type Prefs } from "../data/prefs";
+import { defaults, loadPrefs, rekeepPrefs, savePrefs, type Prefs } from "../data/prefs";
 import {
   call,
   explain,
   forgetSession,
   learnOutside,
   loadSession,
+  rekeepSession,
   RelayError,
   signIn,
   signOut,
@@ -49,8 +50,6 @@ type Answers = {
   editsLists: boolean;
   editsFiles: boolean;
   moderates: boolean;
-  /** The ref of the building picked in the profile; "" opens the first. */
-  building: string;
 };
 
 const empty: Answers = {
@@ -67,7 +66,6 @@ const empty: Answers = {
   editsLists: false,
   editsFiles: false,
   moderates: false,
-  building: "",
 };
 
 /** More than this waiting to send means something else is wrong. */
@@ -79,6 +77,8 @@ type CrewState = Answers & {
   channel: string;
   notices: Notice[];
   prefs: Prefs;
+  /** Why Relay would not take a message written offline; it was dropped. */
+  refused: string | null;
   /** Why the last call failed, or null while Relay is answering. */
   problem: string | null;
   restore: () => Promise<void>;
@@ -87,7 +87,6 @@ type CrewState = Answers & {
   /** Opens the app on sample data, with no Relay. */
   tryDemo: () => Promise<void>;
   setPref: (name: keyof Prefs, on: boolean) => Promise<boolean>;
-  openBuilding: (ref: string) => void;
   /** One call for a screen that keeps its own answer. Null when it failed; `problem` says why. */
   request: <T>(path: string, method?: "GET" | "POST" | "PUT" | "DELETE", body?: unknown) => Promise<T | null>;
   refreshHome: () => Promise<void>;
@@ -108,9 +107,14 @@ type CrewState = Answers & {
   tick: (itemId: number, done: boolean) => Promise<void>;
   checkIn: (position?: { lat: number; lon: number; accuracy: number }) => Promise<void>;
   gotIt: (token: string) => Promise<void>;
+  /** Moves a notification out of the way when it cannot be confirmed now; Relay still counts it unread. */
+  putAside: (token: string) => void;
 };
 
 export const useCrewStore = create<CrewState>((set, get) => {
+  /** Notifications put aside on this phone, so the next read does not bring them back. */
+  const aside = new Set<string>();
+
   /** Keeps an answer on screen and on the phone. */
   function keep<K extends keyof Answers>(name: K, value: Answers[K]) {
     set({ [name]: value } as Partial<CrewState>);
@@ -119,7 +123,8 @@ export const useCrewStore = create<CrewState>((set, get) => {
 
   /** Forgets everything about the account on this phone. */
   async function forget() {
-    set({ ...empty, session: null, notices: [], problem: null });
+    aside.clear();
+    set({ ...empty, session: null, notices: [], problem: null, refused: null });
     clearDrafts();
     await useTalkStore.getState().forget();
     await forgetAll().catch(() => {});
@@ -164,10 +169,12 @@ export const useCrewStore = create<CrewState>((set, get) => {
     try {
       for (const message of get().queued) {
         try {
-          await call(session, "/crew/api/chat/send", "POST", { channel: message.channel, body: message.body });
+          const { channel, body, key } = message;
+          await call(session, "/crew/api/chat/send", "POST", { channel, body, key });
         } catch (error) {
-          // Relay refused it (not merely out of reach or busy): sending it again would not help.
-          if (!(error instanceof RelayError) || error.status === 401 || error.status === 429) throw error;
+          // Only a refusal of the message itself drops it: anything else (restarting, module off) may pass.
+          if (!(error instanceof RelayError) || (error.status !== 400 && error.status !== 403)) throw error;
+          set({ refused: `Not sent: "${message.body.slice(0, 40)}". ${error.message}` });
         }
         keep("queued", get().queued.filter((q) => q.key !== message.key));
       }
@@ -182,6 +189,11 @@ export const useCrewStore = create<CrewState>((set, get) => {
   void learnOutside(session);
   }
 
+  /** Background checks stop at sign-out: they start again here when the switch is still on. */
+  async function resumeAlerts() {
+    if (get().prefs.reminders && !get().session?.demo) await startAlerts().catch(() => false);
+  }
+
   function remind() {
     const { prefs, today, checkin } = get();
     if (prefs.reminders) void planCallReminders(today?.call?.ts ?? null, !!checkin?.arrived).catch(() => {});
@@ -194,6 +206,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
     channel: "team",
     notices: [],
     prefs: defaults,
+    refused: null,
     problem: null,
 
     restore: async () => {
@@ -201,7 +214,12 @@ export const useCrewStore = create<CrewState>((set, get) => {
       const kept = session ? await recall().catch(() => ({})) : {};
       const prefs = await loadPrefs();
       set({ ...(kept as Partial<Answers>), prefs, session, ready: true });
-      if (session) onPhonesList(session);
+      // What a locked phone must read was once kept readable only when unlocked.
+      void Promise.all([rekeepSession(), rekeepPrefs(), useTalkStore.getState().rekeep()]).catch(() => {});
+      if (session) {
+        onPhonesList(session);
+        void resumeAlerts();
+      }
     },
 
     signIn: async (server, username, password, newPassword) => {
@@ -210,6 +228,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
       set({ ...empty, session, channel: "team", problem: null });
       keep("me", me);
       onPhonesList(session);
+      await resumeAlerts();
     },
 
     signOut: async () => {
@@ -225,8 +244,6 @@ export const useCrewStore = create<CrewState>((set, get) => {
       set({ ...empty, session, channel: "team", problem: null });
       keep("me", await whoAmI(session));
     },
-
-    openBuilding: (ref) => keep("building", ref),
 
     setPref: async (name, on) => {
       if (name === "reminders") {
@@ -320,7 +337,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
         const data = await call<{ notifications: Notice[] }>(s, "/crew/api/notifications");
         const known = new Set(get().notices.map((n) => n.token));
         if (get().prefs.pages && data.notifications.some((n) => !known.has(n.token))) Vibration.vibrate([0, 500, 250, 500]);
-        set({ notices: data.notifications });
+        set({ notices: data.notifications.filter((n) => !aside.has(n.token)) });
       });
     },
 
@@ -339,8 +356,11 @@ export const useCrewStore = create<CrewState>((set, get) => {
       const body = text.trim();
       const { session, channel, queued } = get();
       if (!body || !session) return false;
+      set({ refused: null });
+      // Relay ignores a repeat of this key, so a message it took before the line dropped is not posted twice.
+      const key = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       try {
-        await call(session, "/crew/api/chat/send", "POST", { channel, body });
+        await call(session, "/crew/api/chat/send", "POST", { channel, body, key });
       } catch (error) {
         // Out of reach: keep it and send it later. Anything Relay refused stays in the box.
         const offline = (error as { code?: string })?.code === "ERR_NETWORK";
@@ -349,7 +369,7 @@ export const useCrewStore = create<CrewState>((set, get) => {
           return false;
         }
         const ts = Math.floor(Date.now() / 1000);
-        keep("queued", [...queued, { key: `${Date.now()}`, channel, body, ts }]);
+        keep("queued", [...queued, { key, channel, body, ts }]);
         set({ problem: explain(error) });
         return true;
       }
@@ -397,6 +417,11 @@ export const useCrewStore = create<CrewState>((set, get) => {
         await call(s, `/crew/notification/${token}`, "POST");
       });
       if (done) set((state) => ({ notices: state.notices.filter((n) => n.token !== token) }));
+    },
+
+    putAside: (token) => {
+      aside.add(token);
+      set((state) => ({ notices: state.notices.filter((n) => n.token !== token), problem: null }));
     },
   };
 });

@@ -905,6 +905,10 @@ async fn chat_history(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Re
 
 async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, true);
+    let key = c.body["key"].as_str().unwrap_or("");
+    if let Some(msg) = ctx.sent.find(c.me.id, key) {
+        return Json(json!({"message": msg})).into_response();
+    }
     let not_allowed = settings::clean_words(&current_settings(&ctx)["chat_words"]);
     if c.body["body"].as_str().is_some_and(|b| chat::objectionable(b, &not_allowed)) {
         return detail(400, "That message has a word your church does not allow in chat.");
@@ -914,6 +918,7 @@ async fn chat_send(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(m) => m,
         Err(e) => return fail(e),
     };
+    ctx.sent.keep(c.me.id, key, &msg);
     ctx.hub.publish(msg["channel"].as_str().unwrap_or(""), &json!({"type": "message", "message": msg}));
     ctx.host.note(&c.parts, "crew.chat_send", "Sent a chat message", msg["channel"].as_str().unwrap_or(""), None).await;
     // The quiet notifications go in the background: the sender does not wait for the push services.
