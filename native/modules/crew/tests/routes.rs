@@ -146,6 +146,16 @@ async fn rig() -> Rig {
     Rig { sender, posted, status, host, module, pool, accounts, store }
 }
 
+/// CREW-11: a crew page with nothing to keep things in says so.
+#[tokio::test]
+async fn a_start_without_a_database_is_not_healthy() {
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default()) as _);
+    let module = relay_module_crew::Crew::new();
+    module.attach(&host);
+    module.start(host.clone(), json!({})).await.expect("start");
+    assert_eq!(module.health().state, relay_core::HealthState::Error);
+}
+
 impl Rig {
     async fn call(&self, method: Method, uri: &str, who: Option<(&str, &str)>, from: [u8; 4], body: Option<Value>) -> (StatusCode, Value) {
         let mut req = Request::builder().method(method).uri(uri).header("content-type", "application/json").header("user-agent", "Mozilla/5.0 (iPhone)");

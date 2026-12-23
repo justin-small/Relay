@@ -79,6 +79,8 @@ pub struct Service {
     pub store: Store,
     pub app_dir: PathBuf,
     /// The open screens' feeds, one producer per screen address however many are watching it.
+    /// Fired by `stop`: every stream opened on this service ends (CREW-22).
+    pub stopped: relay_core::Shutdown,
     pub feeds: Arc<relay_core::fanout::Fanout<String, relay_core::fanout::Framed>>,
 }
 
@@ -212,7 +214,7 @@ impl Module for Signage {
             let backups = std::env::var("RELAY_DB_BACKUPS").ok().filter(|v| !v.trim().is_empty()).map_or_else(|| state.join("backups"), PathBuf::from);
             let app_dir = host.using::<relay_core::screens::AppDir>(relay_core::screens::APP_DIR).map_or_else(|| PathBuf::from("app"), |a| a.0.clone());
             let store = Store::open((*pool).clone(), Arc::clone(&screens.0), Arc::new(Live::default()), host.clone(), Media::new(&state, &backups)).await.map_err(|_| internal("signage's tables could not be opened"))?;
-            let service = Arc::new(Service { store, app_dir, feeds: Arc::default() });
+            let service = Arc::new(Service { store, app_dir, stopped: relay_core::Shutdown::new(), feeds: Arc::default() });
             if let Ok(mut s) = self.slot.lock() {
                 *s = Some(Arc::clone(&service));
             }
@@ -267,6 +269,9 @@ impl Module for Signage {
         Box::pin(async move {
             if let Some(host) = self.host.get() {
                 host.withdraw_all(MANIFEST.id);
+            }
+            if let Some(service) = self.slot.lock().ok().and_then(|mut s| s.take()) {
+                service.stopped.trigger();
             }
             let tasks = self.tasks.lock().map_or_default(|mut t| std::mem::take(&mut *t));
             for t in tasks {

@@ -138,7 +138,7 @@ async fn rig() -> Rig {
     host.set_authorizer(std::sync::Arc::clone(&audit) as _);
     let media = Media::new(&dir, &dir.join("backups"));
     let store = Store::open(pool, Arc::new(Directory::default()), Arc::new(Live::default()), host.clone(), media).await.unwrap();
-    let service = Service { store, app_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app"), feeds: Arc::default() };
+    let service = Service { store, app_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app"), stopped: Shutdown::new(), feeds: Arc::default() };
     let module = Signage::with_service(host.clone(), service);
     let router = module.routes();
     let store = module_service(&module);
@@ -182,6 +182,25 @@ async fn a_panel_is_sent_a_screens_pictures_at_its_pane_size() {
     assert!(shown.get_pixel(160, 80)[0] > 200 && shown.get_pixel(4, 80)[0] < 40, "the picture sits in the middle, on black");
     for bad in ["4000x160", "321x160"] {
         assert_eq!(send_raw(&r, Method::GET, &url.replace("320x160", bad), None, "").await.0, StatusCode::NOT_FOUND, "{bad}");
+    }
+}
+
+/// CREW-22: a panel's feed and a TV's feed end when the module is switched off, not only when Relay shuts down.
+#[tokio::test]
+async fn switching_the_module_off_ends_the_open_streams() {
+    use relay_core::Module as _;
+    let r = rig().await;
+    let screen = st(&r).screen_save(None, &json!({"name": "Lobby TV", "slug": "lobby-tv"})).await.unwrap()["id"].to_string();
+    let q = [("screen".to_owned(), screen)].into_iter().collect();
+    let mut panel = r.module.stream("signage", &q, &axum::http::HeaderMap::new()).unwrap().into_body();
+    let request = Request::builder().uri("/signage/_/events/lobby-tv").body(Body::empty()).unwrap();
+    let mut tv = r.router.clone().oneshot(request).await.unwrap().into_body();
+    panel.frame().await.unwrap().unwrap();
+    tv.frame().await.unwrap().unwrap();
+
+    r.module.stop().await;
+    for body in [panel, tv] {
+        tokio::time::timeout(Duration::from_secs(5), body.collect()).await.expect("the stream ends").unwrap();
     }
 }
 

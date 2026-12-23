@@ -301,6 +301,7 @@ async fn produce(out: watch::Sender<Option<Framed>>, s: Arc<Service>, slug: Stri
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
             () = shutdown.wait() => break,
+            () = s.stopped.wait() => break,
         }
     }
 }
@@ -344,6 +345,7 @@ async fn public_events(State(c): State<Ctx>, Path(slug): Path<String>) -> Respon
                 () = tokio::time::sleep(HEARTBEAT) => if tx.send(Bytes::from_static(b"event: ping\ndata: {}\n\n")).await.is_err() { break },
                 () = tx.closed() => break,
                 () = shutdown.wait() => break,
+                () = s.stopped.wait() => break,
             }
         }
     });
