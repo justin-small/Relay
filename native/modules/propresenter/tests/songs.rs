@@ -490,3 +490,15 @@ async fn the_ccli_route_asks_the_helper_and_answers_with_sentences() {
     let (st, body, _) = r.send(Method::GET, B, None).await;
     assert_eq!((st.as_u16(), body["detail"].clone()), (409, json!("ProPresenter has not written a CCLI log on this computer.")));
 }
+
+#[test]
+fn a_key_given_once_is_both_keys_so_propresenter_does_not_move_the_chords() {
+    let keys = |music: &str, original: &str| {
+        let song = Song { name: "K".into(), music_key: music.into(), original_key: original.into(), sections: vec![Section { name: "V".into(), slides: slides(&["a"]), colour: None, hot_key: String::new() }], ..Song::default() };
+        let back = pf::parse_song(&pf::build_song(&song).unwrap()).unwrap();
+        (back.music_key, back.original_key)
+    };
+    assert_eq!(keys("G", ""), ("G".to_owned(), "G".to_owned()));
+    assert_eq!(keys("", "D"), ("D".to_owned(), "D".to_owned()));
+    assert_eq!(keys("A", "G"), ("A".to_owned(), "G".to_owned()), "a real change of key is kept");
+}
