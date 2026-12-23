@@ -231,3 +231,24 @@ fn any_speaker_events_give_turns_with_an_id_a_span_and_a_confidence_in_range() {
     }
     QuickCheck::new().tests(500).quickcheck(prop as fn(Vec<(u8, u8, u8, i16, i16, f64)>) -> bool);
 }
+
+#[test]
+fn the_order_of_the_blocklist_changes_nothing() {
+    const TERMS: [&str; 6] = ["off", "off the record", "the record", "off the", "damn", "niño"];
+    fn prop(text: Speech, cuts: Cuts, order: Vec<usize>) -> bool {
+        let listed: Vec<String> = TERMS.iter().map(|s| (*s).to_owned()).collect();
+        let mut shuffled = listed.clone();
+        for (i, pick) in order.iter().enumerate().take(TERMS.len()) {
+            shuffled.swap(i, i + pick % (TERMS.len() - i));
+        }
+        let run = |terms: &[String]| {
+            let mut r = Redactor::new(terms);
+            let mut shown: String = chunked(&text.0, &cuts.0).iter().map(|d| r.feed(d)).collect();
+            shown.push_str(&r.flush());
+            r.reset();
+            (r.whole(&text.0), shown)
+        };
+        run(&listed) == run(&shuffled)
+    }
+    QuickCheck::new().tests(2000).quickcheck(prop as fn(Speech, Cuts, Vec<usize>) -> bool);
+}

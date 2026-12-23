@@ -237,3 +237,83 @@ fn the_relay_zone_reads_in_eastern_by_default_and_follows_daylight_saving() {
     assert_eq!(relay_zone(1_789_914_612.0).stamp(), "2026-09-20 10:30:12", "a zone Relay does not offer is Eastern");
     set_zone("");
 }
+
+#[test]
+fn a_translation_is_paired_with_the_line_it_translates_not_the_one_being_spoken_when_it_lands() {
+    let dir = tmp("linked");
+    let recorder = std::sync::Arc::new(std::sync::Mutex::new(recorder(&dir)));
+    let id = recorder.lock().unwrap().start_run("ENGLISH", &["SPANISH".to_owned()]).unwrap();
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let now = std::sync::Arc::clone(&clock);
+    let hub = relay_core::hub::Hub::with(
+        Box::new(|_| Box::new(relay_core::hub::PassThrough)),
+        Box::new(move || 1_789_914_600.0 + now.load(std::sync::atomic::Ordering::SeqCst) as f64 / 10.0),
+    );
+    let sink = std::sync::Arc::clone(&recorder);
+    hub.add_line_sink("recorder", std::sync::Arc::new(move |e| sink.lock().unwrap().append_line(e)));
+    let at_s = |tenths| clock.store(tenths, std::sync::atomic::Ordering::SeqCst);
+    let speak = |from, to, text: &str| {
+        at_s(from);
+        hub.publish_delta("transcription", "ENGLISH", text);
+        at_s(to);
+        hub.publish_final_line("transcription", "ENGLISH", None).unwrap().seq
+    };
+    let a = speak(0, 30, "A.");
+    at_s(32);
+    hub.publish_delta("transcription", "ENGLISH", "B.");
+    // A's translation lands while B is being spoken.
+    at_s(45);
+    hub.publish_translation("translation", "SPANISH", "A en español.", &[a]);
+    at_s(60);
+    hub.publish_final("transcription", "ENGLISH", None);
+    recorder.lock().unwrap().finish_run();
+
+    let rows: Vec<Row> = read_lines(&dir.join(&id)).iter().map(Row::from_json).collect();
+    let (source, targets) = split_streams(&rows);
+    let pairs = pair_lines(&source, &targets["SPANISH"], PAIR_TOLERANCE_S, at);
+    let got: Vec<(&str, &str, &str)> = pairs.iter().map(|p| (p.source.as_str(), p.target.as_str(), p.confidence)).collect();
+    assert_eq!(got, [("A.", "A en español.", "exact"), ("B.", "", "unpaired")]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_recording_with_no_links_never_calls_a_bare_arrival_time_exact() {
+    let s = row("transcription", "ENGLISH", 1, 100.0, 103.0, "A");
+    let landed = row("translation", "SPANISH", 2, 102.0, 102.0, "a");
+    assert_eq!(grades(&[s], &[landed]), ["loose"]);
+}
+
+#[test]
+fn a_translation_of_several_lines_is_merged_and_one_whose_source_is_gone_is_not_guessed() {
+    let source = [row("transcription", "ENGLISH", 1, 100.0, 101.0, "a"), row("transcription", "ENGLISH", 2, 101.5, 103.0, "b")];
+    let linked = |src: &[u64]| Row::from_json(&json!({"stream": "translation", "lang": "SPANISH", "seq": 9, "t0": 102.0, "t1": 102.0, "text": "x", "src": src}));
+    assert_eq!(grades(&source, &[linked(&[1, 2])]), ["merged"]);
+    assert_eq!(grades(&source, &[linked(&[7])]), ["unpaired", "unpaired", "unpaired"]);
+}
+
+#[test]
+fn a_run_whose_details_file_is_cut_short_is_still_listed_and_pruned_by_its_age() {
+    let dir = tmp("cut");
+    let run = dir.join("20260920-120000");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = "{\"stream\":\"transcription\",\"lang\":\"SPANISH\",\"seq\":1,\"t0\":1789905600.0,\"t1\":1789905601.0,\"text\":\"uno\"}\n";
+    std::fs::write(run.join("lines.jsonl"), line).unwrap();
+    for details in [Some(""), Some("{\"run_id\":\"202609"), None] {
+        match details {
+            Some(text) => std::fs::write(run.join("meta.json"), text).unwrap(),
+            None => std::fs::remove_file(run.join("meta.json")).unwrap(),
+        }
+        let listed = recorder(&dir).list_runs();
+        assert_eq!(listed.len(), 1, "{details:?}");
+        assert_eq!(listed[0]["run_id"], "20260920-120000");
+        assert_eq!((listed[0]["lines"].clone(), listed[0]["interrupted"].clone(), listed[0]["source_language"].clone()), (json!(1), json!(true), json!("SPANISH")));
+        assert_eq!(listed[0]["started"], 1_789_905_600.0);
+    }
+    // Keeping one run, it is older than the new one and goes.
+    let mut r = recorder(&dir);
+    r.configure(&dir, 1);
+    r.start_run("ENGLISH", &[]).unwrap();
+    assert!(!run.exists());
+    assert!(!dir.join("20260920-143012/meta.json.tmp").exists(), "written aside and renamed");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

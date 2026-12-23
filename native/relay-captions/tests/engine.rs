@@ -391,6 +391,8 @@ async fn a_blocked_word_never_reaches_the_viewers_the_model_or_the_file() {
     let texts: Vec<&str> = rows.iter().map(|v| v["text"].as_str().unwrap()).collect();
     assert!(texts.contains(&"Well that is fast.") && texts.contains(&"[es] Well that is fast."), "{texts:?}");
     assert!(!std::fs::read_to_string(run.join("lines.jsonl")).unwrap().contains("damn"));
+    let of = |stream: &str| rows.iter().find(|v| v["stream"] == stream).unwrap();
+    assert_eq!(of("translation")["src"], json!([of("transcription")["seq"]]), "the translation names the line it answers");
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(run.join("meta.json")).unwrap()).unwrap();
     assert_eq!((meta["lines"].clone(), meta["ended"].is_null(), meta["targets"].clone()), (json!(2), false, json!(["SPANISH"])));
 }
@@ -678,4 +680,44 @@ async fn a_service_that_accepts_and_drops_moves_captions_offline() {
     r.cap.start().await.unwrap();
     until("offline takes over", || r.cap.status()["backend"]["id"] == "offline").await;
     r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_start_empties_every_language_of_the_last_services_lines() {
+    let r = rig("empty-languages", base_cfg(), vec![say("Good morning.")]);
+    let history = || {
+        let frame = r.hub.subscribe("translation", "SPANISH", None, false).try_recv().unwrap();
+        let text = String::from_utf8_lossy(&frame).into_owned();
+        let v: Value = serde_json::from_str(text.lines().find_map(|l| l.strip_prefix("data: ")).unwrap()).unwrap();
+        v["lines"].as_array().unwrap().len()
+    };
+    r.cap.start().await.unwrap();
+    until("the translation is kept", || history() == 1).await;
+    r.cap.stop().await;
+    r.cap.start().await.unwrap();
+    assert_eq!(history(), 0);
+    r.cap.stop().await;
+}
+
+#[tokio::test]
+async fn the_missing_language_and_key_warnings_follow_what_is_changed_while_running() {
+    let mut cfg = base_cfg();
+    cfg["targets"]["SPANISH"]["enabled"] = json!(false);
+    cfg["ai"] = json!({"tasks": {"translation": {"provider": "openai"}}});
+    cfg["openai_api_key"] = json!("ok");
+    let r = rig("warnings", cfg, vec![]);
+    r.cap.start().await.unwrap();
+    assert_eq!(r.cap.last_error().as_deref(), Some(relay_captions::engine::NO_TARGET_WARNING));
+    r.cap.set_target("SPANISH", true).await.unwrap();
+    assert_eq!(r.cap.status()["error"], Value::Null, "a language was turned on");
+    r.mem.save(&json!({"openai_api_key": "", "vercel_api_key": ""}));
+    r.cap.apply_ai().await;
+    assert!(r.cap.last_error().unwrap().starts_with("Captions are running, but translating them needs"));
+    r.mem.save(&json!({"openai_api_key": "ok"}));
+    r.cap.apply_ai().await;
+    assert_eq!(r.cap.last_error(), None, "the key was added");
+    r.cap.set_target("SPANISH", false).await.unwrap();
+    assert_eq!(r.cap.last_error().as_deref(), Some(relay_captions::engine::NO_TARGET_WARNING));
+    r.cap.stop().await;
+    assert_eq!(r.cap.last_error(), None, "nothing is running to warn about");
 }

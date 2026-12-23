@@ -181,3 +181,13 @@ fn the_blocklist_file_round_trips_and_keeps_comments() {
     assert!(text.ends_with("heck\ndarn\n"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_longest_term_that_fits_is_removed_whole() {
+    let terms = ["off", "off the record"];
+    assert_eq!(whole(&terms, "This is off the record now"), "This is now");
+    assert_eq!(whole(&terms, "off the records"), "the records", "the longer one does not end a word here");
+    let (seen, last) = stream(&terms, &["This is off ", "the ", "record now"]);
+    assert!(seen.iter().all(|s| !s.contains("the") && !s.contains("record")), "{seen:?}");
+    assert_eq!(last, "This is now");
+}

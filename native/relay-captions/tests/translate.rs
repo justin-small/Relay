@@ -55,7 +55,7 @@ struct Rig {
 fn rig(reply: Reply, gate: Option<Arc<Semaphore>>) -> Rig {
     let chat = Arc::new(Fake { calls: Mutex::new(Vec::new()), reply, gate });
     let (tx, out) = mpsc::unbounded_channel();
-    let on_final: relay_captions::translate::Final = Arc::new(move |t, x| {
+    let on_final: relay_captions::translate::Final = Arc::new(move |t, x, _: &[u64]| {
         let _ = tx.send((t.to_owned(), x.to_owned()));
     });
     let tr = Translator::new(std::sync::Arc::clone(&chat) as _, &Setup { url: "https://x/chat", key: "sk-1", model: "m-1", reasoning_effort: "", source_label: "English" }, on_final, Arc::new(|| {}));

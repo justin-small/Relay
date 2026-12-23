@@ -53,7 +53,7 @@ async fn scribe_through_the_live_gateway_commits_a_turn() {
 async fn translation_through_the_live_gateway_answers_each_language() {
     let Some(key) = key() else { return };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let on_final: relay_captions::translate::Final = Arc::new(move |t, x| {
+    let on_final: relay_captions::translate::Final = Arc::new(move |t, x, _: &[u64]| {
         let _ = tx.send((t.to_owned(), x.to_owned()));
     });
     let tr = Translator::new(Arc::new(Https::new(Net::unrouted())), &Setup { url: VERCEL_CHAT_URL, key: &key, model: "openai/gpt-4o-mini", reasoning_effort: "", source_label: "English" }, on_final, Arc::new(|| {}));
