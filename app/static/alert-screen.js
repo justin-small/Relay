@@ -10,6 +10,7 @@
   const toEl = document.getElementById('alertTo');
   const repliesEl = document.getElementById('alertReplies');
   let current = null;   // the alert flashing now: {id, from, to}
+  const on = new Map();   // every alert on for this screen, oldest first: id -> {msg, timer}
 
   const LEVELS = { info: 1, attention: 1, urgent: 1 };
   // Info is steady blue, attention flashes amber, urgent flashes red and white (#215). An alert with none is urgent, a message info.
@@ -35,9 +36,31 @@
   }
 
   function hide(id) {
-    if (current && id && current.id !== id) return;   // an older alert's end
+    const held = on.get(id);
+    if (held) clearTimeout(held.timer);
+    on.delete(id);
+    if (current && current.id !== id) return;   // an older alert's end
     current = null;
-    overlay.hidden = true;
+    const next = Array.from(on.values()).pop();   // the newest still on comes back
+    if (next) show(next.msg);
+    else overlay.hidden = true;
+  }
+
+  function raise(msg) {
+    const held = on.get(msg.id);
+    if (held) clearTimeout(held.timer);
+    on.delete(msg.id);
+    // The timer is a backstop if Relay's end never arrives.
+    on.set(msg.id, { msg: msg, timer: setTimeout(function () { hide(msg.id); }, ((msg.ends_in_s || 120) + 5) * 1000) });
+    show(msg);
+  }
+
+  // What is on, sent first on every connection: anything else ended while this screen was not listening.
+  function sync(msg) {
+    const alerts = msg.alerts || [];
+    const messages = msg.messages || [];
+    Array.from(on.keys()).forEach(function (id) { if (alerts.indexOf(id) === -1) hide(id); });
+    Object.keys(live).forEach(function (id) { if (messages.indexOf(id) === -1) dropMessage(id); });
   }
 
   function ack(reply) {
@@ -61,12 +84,15 @@
     es.onmessage = function (ev) {
       let msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type === 'alert') show(msg);
+      if (msg.type === 'alert') raise(msg);
+      else if (msg.type === 'screen_sync') sync(msg);
       else if (msg.type === 'alert_end') hide(msg.id);
       else if (msg.type === 'message') showMessage(msg);
       else if (msg.type === 'message_end') dropMessage(msg.id);
     };
-    // EventSource reconnects by itself; the stream opens with any alert still on.
+    // EventSource reconnects by itself; the stream opens with what is still on. A refusal (too many browsers) ends it for
+    // good, so ask again later.
+    es.onerror = function () { if (es.readyState === 2) setTimeout(connect, 10000); };
   }
   /* Stage messages (#214): words over the captions, no flash, nothing to tap. They end on their own timer, or when
      Relay says so. */

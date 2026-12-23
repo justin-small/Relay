@@ -58,6 +58,24 @@ impl Conversation {
     }
 }
 
+const DROPPED: &str = r#"{"dropped":"An older answer, left out to keep the request small. Read it again if you need it."}"#;
+
+/// The messages one request sends: [`Conversation::trim`] cannot cut inside a turn, so a long one gives up its oldest tool
+/// answers until it fits.
+pub fn fitted(messages: &[Value]) -> Vec<Value> {
+    let mut out = messages.to_vec();
+    let mut size: usize = out.iter().map(|v| v.to_string().len()).sum();
+    for message in out.iter_mut().filter(|m| m["role"] == "tool") {
+        if size <= BYTES_MAX {
+            break;
+        }
+        let before = message.to_string().len();
+        message["content"] = json!(DROPPED);
+        size = size.saturating_sub(before).saturating_add(message.to_string().len());
+    }
+    out
+}
+
 pub async fn list(pool: &SqlitePool, user: i64) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query("select id, title, updated_at from mcp_conversations where user_id = ? order by updated_at desc, id desc").bind(user).fetch_all(pool).await?;
     rows.iter().map(|r| Ok(json!({"id": r.try_get::<i64, _>("id")?, "title": r.try_get::<String, _>("title")?, "updated_at": r.try_get::<String, _>("updated_at")?}))).collect()

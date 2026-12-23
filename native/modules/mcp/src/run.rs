@@ -1,5 +1,5 @@
 //! Running a tool, the same for the chat and for an outside client: as the person who asked, with the state read back after, and
-//! nothing that asks for a yes run at all while this is a rehearsal.
+//! nothing but a read run at all while this is a rehearsal.
 
 use axum::http::request::Parts;
 use relay_core::access::Caller;
@@ -32,7 +32,7 @@ pub async fn run(host: &Host, tool: &Tool, args: &Map<String, Value>, who: &Call
     if let Err(why) = tools::check(tool, args) {
         return Ran::not(why);
     }
-    if tool.confirm && commands::rehearsing(host) {
+    if !tool.reads_only && commands::rehearsing(host) {
         return Ran { ok: true, said: format!("Rehearsal: nothing was run. It would: {}", tools::words(tool, args)), state: None };
     }
     match &tool.act {

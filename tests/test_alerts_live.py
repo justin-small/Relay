@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _harness import check, done, eq, section  # noqa: E402
+from _harness import check, done, eq, section, wait_for  # noqa: E402
 from _live import Live, skip_without_server  # noqa: E402
 
 skip_without_server()
@@ -212,8 +212,9 @@ with Live() as relay:
         r = admin.get("/api/admin/alerts/history?limit=2")
         eq("admin reads it, with a page cursor", (r.status_code, len(r.json()["entries"]), r.json()["more"]), (200, 2, True))
         e = r.json()["entries"][0]
-        entries = admin.get("/api/admin/alerts/history?limit=50").json()["entries"]
-        e = next(x for x in entries if x["kind"] == "alert" and x["name"] == "Rep" and x["reply"] == "On my way")
+        # History is written off the request, so the row can be a moment behind the ack.
+        e = wait_for(lambda: next((x for x in admin.get("/api/admin/alerts/history?limit=50").json()["entries"]
+                                   if x["kind"] == "alert" and x["name"] == "Rep" and x["reply"] == "On my way"), None))
         eq("an ended alert is a row with who, where and the reply", (e["sender"], e["outcome"], e["seen_on"]), ("Drums", "seen", "Booth TV"))
         first = r.json()["entries"][-1]["id"]
         eq("and pages older", admin.get(f"/api/admin/alerts/history?limit=2&before={first}").json()["entries"][0]["id"] < first, True)

@@ -74,9 +74,10 @@ impl Presser {
         *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) = match result {
             Ok(()) => "",
             Err(Failed::Unreachable) => "The last press got no answer.",
+            Err(Failed::Moved) => "The address has moved; enter the new one.",
             Err(Failed::Refused) => "The last press was answered with an error.",
         };
-        result.map_err(|e| Refused(if e == Failed::Refused { "refused" } else { "unreachable" }))
+        result.map_err(|e| Refused(if e == Failed::Unreachable { "unreachable" } else { "refused" }))
     }
 
     /// A panel's press. Nothing is logged until the key has been checked: anyone on the LAN can get that far.

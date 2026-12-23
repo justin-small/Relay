@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function element(tag = "div") {
+export function element(tag = "div") {
   const classes = new Set();
   const el = {
     tagName: tag.toUpperCase(), hidden: false, disabled: false, value: "", checked: false, dataset: {}, style: {}, children: [], listeners: {},
@@ -22,6 +22,7 @@ function element(tag = "div") {
     appendChild: (c) => el.children.push(c),
     closest: () => ({ hidden: false }),
     remove: () => {},
+    focus: () => {},
     play: async () => {},
   };
   let text = "";
@@ -37,7 +38,7 @@ const storage = (seed = {}) => {
 /** Let the page's own promises run. */
 export const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
-export function load(script, { stored = {}, extra = {} } = {}) {
+export function load(script, { stored = {}, extra = {}, data = {} } = {}) {
   const ids = new Map();
   const sockets = [];
   class Socket {
@@ -58,6 +59,7 @@ export function load(script, { stored = {}, extra = {} } = {}) {
     getElementById: byId, createElement: element, querySelectorAll: () => [], addEventListener: heard.addEventListener, fire: heard.fire,
     body: element("body"), hidden: false,
   };
+  Object.assign(document.body.dataset, data);
   const page = {
     document, WebSocket: Socket, localStorage: storage(stored), sessionStorage: storage(),
     location: { protocol: "https:", host: "church.test", reload: () => {} },

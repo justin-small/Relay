@@ -390,6 +390,115 @@ inline bool alert_flash_expired(const alert_flash &f, uint32_t elapsed_ms)
 }
 
 // ---------------------------------------------------------------------------
+// What is on, and what is still to be said
+// ---------------------------------------------------------------------------
+
+// Every alert (or message) Relay has said is on, oldest first: the newest is shown, and an older one comes back when
+// it ends. `T` has an `id`.
+template <typename T, int N>
+struct alert_stack {
+    T items[N] = {};
+    uint32_t at_ms[N] = {};  // when each came
+    int count = 0;
+
+    int find(const char *id) const
+    {
+        for (int i = 0; i < count; ++i) {
+            if (strcmp(items[i].id, id) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    void drop(int i)
+    {
+        for (--count; i < count; ++i) {
+            items[i] = items[i + 1];
+            at_ms[i] = at_ms[i + 1];
+        }
+    }
+
+    bool remove(const char *id)
+    {
+        const int i = find(id);
+        if (i >= 0) {
+            drop(i);
+        }
+        return i >= 0;
+    }
+
+    // Said again (a reconnect), it keeps its place; a new one goes on top, pushing out the oldest when full.
+    void put(const T &item, uint32_t now_ms)
+    {
+        int i = find(item.id);
+        if (i < 0) {
+            if (count == N) {
+                drop(0);
+            }
+            i = count++;
+        }
+        items[i] = item;
+        at_ms[i] = now_ms;
+    }
+
+    // Drop what `expired(item, ms since it came)` says is over. True when anything went.
+    template <typename F>
+    bool prune(uint32_t now_ms, F expired)
+    {
+        bool any = false;
+        for (int i = count - 1; i >= 0; --i) {
+            if (expired(items[i], now_ms - at_ms[i])) {
+                drop(i);
+                any = true;
+            }
+        }
+        return any;
+    }
+};
+
+// Ids waiting to be sent, oldest first. A full one forgets the oldest.
+constexpr int kAlertQueueMax = 4;
+
+struct alert_queue {
+    char ids[kAlertQueueMax][kAlertFlashIdBytes] = {};
+    int count = 0;
+
+    void push(const char *id)
+    {
+        for (int i = 0; i < count; ++i) {
+            if (strcmp(ids[i], id) == 0) {
+                return;
+            }
+        }
+        if (count == kAlertQueueMax) {
+            pop(nullptr);
+        }
+        snprintf(ids[count++], sizeof ids[0], "%s", id);
+    }
+
+    bool pop(char *out)  // `out` holds kAlertFlashIdBytes, or is null
+    {
+        if (count == 0) {
+            return false;
+        }
+        if (out != nullptr) {
+            memcpy(out, ids[0], sizeof ids[0]);
+        }
+        memmove(ids[0], ids[1], sizeof ids[0] * static_cast<size_t>(--count));
+        return true;
+    }
+};
+
+// An acknowledgement is tried this often; only no answer, or Relay failing, is worth another try.
+constexpr int kAlertAckTries = 4;
+
+inline bool alert_ack_retry(int status)
+{
+    return status == 0 || status >= 500;
+}
+
+// ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
 

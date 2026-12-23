@@ -80,7 +80,7 @@ def powershell(host: str, script: str, tty: bool = False) -> int:
 def sync(host: str) -> None:
     files = subprocess.run(  # nosec B603 B607
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-         "firmware/relay-display", ".github/workflows/firmware.yml"],
+         "firmware/relay-display", "firmware/relay-radio/br_ll", ".github/workflows/firmware.yml"],
         cwd=REPO, check=True, capture_output=True).stdout
     names = [n for n in files.split(b"\0") if n and (REPO / os.fsdecode(n)).exists()]
     print(f"==> sending {len(names)} files to {host} (WSL {WSL_ROOT})", flush=True)
@@ -88,6 +88,7 @@ def sync(host: str) -> None:
     script = (f"set -e; mkdir -p {WSL_PROJECT}; "
               f"find {WSL_ROOT} -mindepth 1 -maxdepth 1 ! -name firmware -exec rm -rf {{}} +; "
               f"find {WSL_PROJECT} -mindepth 1 -maxdepth 1 {keep} -exec rm -rf {{}} +; "
+              f"rm -rf {WSL_ROOT}/firmware/relay-radio; "
               f"tar -xf - -C {WSL_ROOT}")
     encoded = base64.b64encode(script.encode()).decode()
     tar = subprocess.Popen(["tar", "-cf", "-", "--null", "-T", "-"], cwd=REPO,  # nosec B603 B607
@@ -158,7 +159,7 @@ def cmd_build(host: str, args: list[str]) -> int:
 def source_hash() -> str:
     """The firmware's sources as the update image is built from them: everything synced but the tests."""
     files = subprocess.run(  # nosec B603 B607
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "firmware/relay-display"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "firmware/relay-display", "firmware/relay-radio/br_ll"],
         cwd=REPO, check=True, capture_output=True).stdout
     digest = hashlib.sha256()
     for name in sorted(n for n in files.split(b"\0") if n and not n.startswith(b"firmware/relay-display/tests/")):

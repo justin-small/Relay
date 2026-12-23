@@ -172,7 +172,15 @@ async fn flash(ctx: &Ctx, core: &Value) -> Result<usize, Error> {
         }
     }
     if core["kind"] == "browser" {
-        took += ctx.show.alerts.test(None, Some(&core["name"])).unwrap_or(0);
+        // By the addresses it opened, which a rename does not change.
+        let keys = ctx.show.screens.keys(core["id"].as_i64().unwrap_or(0)).await?;
+        let mut names: Vec<&str> = keys.iter().filter_map(|k| k.strip_prefix("alert:")).collect();
+        if names.is_empty() {
+            names.extend(core["name"].as_str());
+        }
+        for name in names {
+            took += ctx.show.alerts.test(None, Some(&json!(name))).unwrap_or(0);
+        }
     }
     Ok(took)
 }
@@ -303,6 +311,7 @@ async fn place_remove(State(ctx): St, Path(pid): Path<i64>, conn: Ext, headers: 
     let outcome = ctx.show.screens.place_delete(pid).await;
     if outcome.is_ok() {
         carry_to_boards(&ctx, pid, None).await;
+        ctx.show.alerts.forget_place(&screens::place_ref(pid));
     }
     done(&ctx, &who, outcome, "screens.place_delete", "Deleted a place", &pid.to_string()).await
 }

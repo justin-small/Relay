@@ -74,6 +74,7 @@ impl Cfg for ConfigStore {
 struct Link {
     panels: std::sync::OnceLock<Arc<Registry>>,
     places: RwLock<HashMap<i64, Vec<(String, String)>>>,
+    place_names: RwLock<Vec<(i64, String)>>,
 }
 
 impl Env for Link {
@@ -85,6 +86,9 @@ impl Env for Link {
     }
     fn in_place(&self, place: i64) -> Option<Vec<(String, String)>> {
         self.places.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&place).cloned()
+    }
+    fn places(&self) -> Vec<(i64, String)> {
+        self.place_names.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 }
 
@@ -157,7 +161,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Se
     let state_dir = settings.path().parent().map_or_default(std::path::Path::to_path_buf);
     let store = Arc::new(ConfigStore(settings));
     let clock = relay_show::SystemClock::shared();
-    let link = Arc::new(Link { panels: std::sync::OnceLock::new(), places: RwLock::default() });
+    let link = Arc::new(Link { panels: std::sync::OnceLock::new(), places: RwLock::default(), place_names: RwLock::default() });
     let screens = Arc::new(Screens::new(pool.clone()));
     let fw = Arc::new(firmware::Store::new(&state_dir));
     let registry = Registry::new(std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&fw), std::sync::Arc::clone(&clock));
@@ -198,6 +202,9 @@ pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Se
 async fn refresh_places(screens: &Screens, link: &Link) {
     let Ok(map) = screens.by_place().await else { return };
     *lock(&link.places) = map;
+    if let Ok(places) = screens.places().await {
+        *lock(&link.place_names) = places.iter().filter_map(|p| Some((p["id"].as_i64()?, p["name"].as_str()?.to_owned()))).collect();
+    }
 }
 
 /// Delete rows older than [`KEEP_DAYS`], then any beyond the newest [`MAX_ROWS`].

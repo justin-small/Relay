@@ -84,6 +84,17 @@ fn now() -> String {
     relay_auth::now()
 }
 
+const PLACE_MEMBERS: &str = "select s.place_id, s.name, (select substr(k.key, 7) from screen_keys k where k.screen_id = s.id and k.key like 'panel:%' limit 1) panel_id, (select group_concat(substr(k.key, 7), char(10)) from screen_keys k where k.screen_id = s.id and k.key like 'alert:%') alerts from screens s where s.place_id is not null and (? is null or s.place_id = ?) order by s.name collate nocase";
+
+/// One screen of a place as alerts address it: a panel by its id, a browser by each alert address it has opened.
+fn members(r: &SqliteRow) -> Vec<(String, String)> {
+    let name: String = r.get("name");
+    let panel = r.get::<Option<String>, _>("panel_id").unwrap_or_default();
+    let keys = r.get::<Option<String>, _>("alerts").filter(|_| panel.is_empty());
+    let Some(keys) = keys else { return vec![(name, panel)] };
+    keys.split('\n').map(|k| (if same_name(k, &name) { name.clone() } else { k.to_owned() }, String::new())).collect()
+}
+
 pub struct Screens {
     pool: SqlitePool,
 }
@@ -233,23 +244,19 @@ impl Screens {
 
     /// [`Self::in_place`] for every place that has a screen, in one read.
     pub async fn by_place(&self) -> Result<std::collections::HashMap<i64, Vec<(String, String)>>> {
-        let rows = sqlx::query("select s.place_id, s.name, (select substr(k.key, 7) from screen_keys k where k.screen_id = s.id and k.key like 'panel:%' limit 1) panel_id from screens s where s.place_id is not null order by s.name collate nocase")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(PLACE_MEMBERS).bind(None::<i64>).bind(None::<i64>).fetch_all(&self.pool).await?;
         let mut out: std::collections::HashMap<i64, Vec<(String, String)>> = std::collections::HashMap::new();
         for r in &rows {
-            out.entry(r.get("place_id")).or_default().push((r.get("name"), r.get::<Option<String>, _>("panel_id").unwrap_or_default()));
+            out.entry(r.get("place_id")).or_default().extend(members(r));
         }
         Ok(out)
     }
 
-    /// The screens in a place: `(name, panel id)`, the panel id "" for a browser.
+    /// The screens in a place: `(name, panel id)`, the panel id "" for a browser. A browser is named by each alert address it
+    /// has opened, which a rename does not change.
     pub async fn in_place(&self, pid: i64) -> Result<Vec<(String, String)>> {
-        let rows = sqlx::query("select s.name, (select substr(k.key, 7) from screen_keys k where k.screen_id = s.id and k.key like 'panel:%' limit 1) panel_id from screens s where s.place_id = ? order by s.name collate nocase")
-            .bind(pid)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(|r| (r.get::<String, _>("name"), r.get::<Option<String>, _>("panel_id").unwrap_or_default())).collect())
+        let rows = sqlx::query(PLACE_MEMBERS).bind(pid).bind(pid).fetch_all(&self.pool).await?;
+        Ok(rows.iter().flat_map(members).collect())
     }
 
     /// The same, with ids and kinds, for the Screens page.

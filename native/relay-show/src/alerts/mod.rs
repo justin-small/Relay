@@ -27,7 +27,9 @@ pub const QUEUE_MAX: usize = 16;
 pub const FLASH_HZ: i64 = 1;
 pub const MAX_LIVE_MESSAGES: usize = 8;
 pub const TEST_TEXT: &str = "Test from Relay";
-const SCREEN_SUBS_PER_NAME: usize = 4;
+const SCREEN_SUBS_PER_NAME: usize = 16;
+/// A screen's stream opens with everything that is on it, so its queue holds more than a sender's.
+const SCREEN_QUEUE_MAX: usize = 64;
 
 /// A refusal: the HTTP status and the key of the fixed sentence (never an error's own text).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,7 @@ pub fn sentence(key: &str) -> &'static str {
         "not_this_screen" => "this screen is not flashed by that alert",
         "who_saw" => "say which panel or screen saw it",
         "too_many_screens" => "too many alert screens are open",
+        "too_many_same_screen" => "Too many browsers are open under this screen name. Close one, or give this one its own name.",
         "no_preset" => "no such message",
         "no_words" => "write the message first",
         "bad_level" => "level must be info, attention or urgent",
@@ -75,6 +78,10 @@ pub trait Env: Send + Sync + 'static {
     fn panel_name(&self, pid: &str) -> String;
     /// The screens in a place (`screens.in_place`): `(name, panel id or "")`. `None` while the database is unavailable.
     fn in_place(&self, place: i64) -> Option<Vec<(String, String)>>;
+    /// Every place, `(id, name)`, for the Alerts page's columns.
+    fn places(&self) -> Vec<(i64, String)> {
+        Vec::new()
+    }
 }
 
 /// The `alerts` block of config.json.
@@ -124,6 +131,9 @@ struct Alert {
     reply: String,
     at: String,
     targets: Vec<String>,
+    /// Who was told it is on, so that the same ones are told it ended.
+    panels: Vec<String>,
+    screens: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -298,10 +308,70 @@ impl Alerts {
             for m in stale {
                 self.end_message(&mut st, &m);
             }
+            self.retarget(&mut st, &clean);
             self.broadcast_state(&mut st);
             self.broadcast_messages(&mut st);
         }
         Ok(self.admin_view())
+    }
+
+    /// The settings changed under an alert that is on: the screens taken off it are told it ended, the new ones that it is on.
+    fn retarget(&self, st: &mut State, cfg: &Value) {
+        let on: Vec<Alert> = st.latest.values().filter(|a| a.state == "on").cloned().collect();
+        for mut alert in on {
+            let Some(button) = Self::button_in(cfg, &alert.button) else { continue };
+            let (panels, screens) = self.targets_of(&button);
+            let end = json!({"type": "alert_end", "id": alert.id, "why": "cancelled"});
+            let message = self.alert_message(&alert, &button, cfg);
+            for pid in alert.panels.iter().filter(|p| !panels.contains(p)) {
+                self.env.push_panel(pid, &end);
+            }
+            for pid in panels.iter().filter(|p| !alert.panels.contains(p)) {
+                self.env.push_panel(pid, &message);
+            }
+            for name in alert.screens.iter().filter(|n| !has_name(&screens, n)) {
+                Self::push_screen(st, name, &end);
+            }
+            for name in screens.iter().filter(|n| !has_name(&alert.screens, n)) {
+                Self::push_screen(st, name, &message);
+            }
+            alert.targets = self.target_names(&button);
+            alert.panels = panels;
+            alert.screens = screens;
+            st.latest.insert(alert.button.clone(), alert);
+        }
+    }
+
+    /// A place was deleted: take it off every button and message that named it. One left with nowhere to go stays, to be
+    /// given somewhere: the next save says so.
+    pub fn forget_place(&self, place: &str) {
+        let mut cfg = self.settings();
+        let mut found = false;
+        let mut strip = |item: &mut Value| {
+            if let Some(screens) = item.get_mut("screens").and_then(Value::as_array_mut) {
+                let before = screens.len();
+                screens.retain(|s| s != place);
+                found |= screens.len() != before;
+            }
+        };
+        if let Some(buttons) = cfg.get_mut("buttons").and_then(Value::as_array_mut) {
+            buttons.iter_mut().for_each(&mut strip);
+        }
+        if let Some(messages) = cfg.get_mut("messages") {
+            if let Some(presets) = messages.get_mut("presets").and_then(Value::as_array_mut) {
+                presets.iter_mut().for_each(&mut strip);
+            }
+            if let Some(free) = messages.get_mut("free") {
+                strip(free);
+            }
+        }
+        if found {
+            self.store.save(&cfg);
+            let mut st = self.lock();
+            self.retarget(&mut st, &cfg);
+            self.broadcast_state(&mut st);
+            self.broadcast_messages(&mut st);
+        }
     }
 
     // --------------------------------------------------------------- state
@@ -348,7 +418,8 @@ impl Alerts {
         let state = self.state_json(&mut st);
         let live = self.message_state_in(&mut st)["live"].clone();
         let screens = self.screen_names_in(&st);
-        json!({"alerts": cfg, "screens": screens, "state": state["buttons"],
+        let places: Vec<Value> = self.env.places().into_iter().map(|(id, name)| json!({"ref": crate::screens::place_ref(id), "name": name})).collect();
+        json!({"alerts": cfg, "screens": screens, "places": places, "state": state["buttons"],
             "icons": ICONS, "levels": LEVELS,
             "limits": {"buttons": MAX_BUTTONS, "targets": MAX_TARGETS, "name": NAME_MAX, "auto_stop_min_s": AUTO_STOP_MIN_S,
                 "auto_stop_max_s": AUTO_STOP_MAX_S, "presets": MAX_PRESETS, "text": TEXT_MAX, "message_min_s": MESSAGE_MIN_S,
@@ -376,7 +447,7 @@ impl Alerts {
         let mut out = Vec::new();
         for b in Self::buttons(&cfg) {
             if let Some(alert) = st.latest.get(b["id"].as_str().unwrap_or("")) {
-                if alert.state == "on" && self.targets_of(b).0.iter().any(|p| p == pid) {
+                if alert.state == "on" && alert.panels.iter().any(|p| p == pid) {
                     out.push(self.alert_message(alert, b, &cfg));
                 }
             }
@@ -414,6 +485,7 @@ impl Alerts {
             }
             self.end_alert(&mut st, alert, "cancelled");
         } else {
+            let (panels, screens) = self.targets_of(&button);
             let alert = Alert {
                 id: token_hex(8),
                 button: bid.to_owned(),
@@ -426,6 +498,8 @@ impl Alerts {
                 reply: String::new(),
                 at: self.clock.stamp(),
                 targets: self.target_names(&button),
+                panels,
+                screens,
             };
             st.latest.insert(bid.to_owned(), alert.clone());
             self.emit("alert.sent", Some(&alert), None, Some(&button));
@@ -435,12 +509,11 @@ impl Alerts {
                 let text = if alert.sender.is_empty() { name.to_owned() } else { format!("{name} (from {})", alert.sender) };
                 self.stage(&alert.id, Some(&text));
             }
-            let (panels, names) = self.targets_of(&button);
-            for pid in &panels {
+            for pid in &alert.panels {
                 self.env.push_panel(pid, &message);
             }
-            for name in &names {
-                self.push_screen(&st, name, &message);
+            for name in &alert.screens {
+                Self::push_screen(&mut st, name, &message);
             }
         }
         self.broadcast_state(&mut st);
@@ -522,15 +595,15 @@ impl Alerts {
         let mut st = self.lock();
         self.expire_in(&mut st);
         let alert = st.latest.values().find(|a| a.id == alert_id).cloned().ok_or(Refused::new(404, "no_alert"))?;
-        let button = Self::button_in(&cfg, &alert.button).ok_or(Refused::new(404, "no_alert"))?;
+        Self::button_in(&cfg, &alert.button).ok_or(Refused::new(404, "no_alert"))?;
         let where_ = if let Some(panel) = panel {
-            if !self.targets_of(&button).0.iter().any(|p| p == panel) {
+            if !alert.panels.iter().any(|p| p == panel) {
                 return Err(Refused::new(403, "not_this_panel"));
             }
             Some(self.env.panel_name(panel)).filter(|n| !n.is_empty()).unwrap_or_else(|| "a panel".into())
         } else if let Some(screen) = screen {
             let want = clean_name_str(screen).to_lowercase();
-            let found = self.targets_of(&button).1.into_iter().find(|s| s.to_lowercase() == want).unwrap_or_default();
+            let found = alert.screens.iter().find(|s| s.to_lowercase() == want).cloned().unwrap_or_default();
             if found.is_empty() {
                 return Err(Refused::new(403, "not_this_screen"));
             }
@@ -585,16 +658,21 @@ impl Alerts {
                 changed = true;
             }
         }
+        // Whoever found it due, every reader is told, not only the one asking.
+        if changed {
+            let cfg = self.settings();
+            let alerts = frame(&self.state_with(st, &cfg));
+            st.senders.retain(|q| offer(q, &alerts));
+            let messages = frame(&self.message_json(st, &cfg));
+            st.msg_senders.retain(|q| offer(q, &messages));
+            self.admin_changed();
+        }
         changed
     }
 
     /// Once a second: end what is due and tell the readers.
     pub fn tick(&self) {
-        let mut st = self.lock();
-        if self.expire_in(&mut st) {
-            self.broadcast_state(&mut st);
-            self.broadcast_messages(&mut st);
-        }
+        self.expire();
     }
 
     fn end_alert(&self, st: &mut State, mut alert: Alert, state: &'static str) {
@@ -619,14 +697,11 @@ impl Alerts {
             ..Row::default()
         });
         self.emit(if seen { "alert.acknowledged" } else { "alert.ended" }, Some(&alert), None, button.as_ref());
-        if let Some(button) = button {
-            let (panels, names) = self.targets_of(&button);
-            for pid in &panels {
-                self.env.push_panel(pid, &message);
-            }
-            for name in &names {
-                self.push_screen(st, name, &message);
-            }
+        for pid in &alert.panels {
+            self.env.push_panel(pid, &message);
+        }
+        for name in &alert.screens {
+            Self::push_screen(st, name, &message);
         }
     }
 
@@ -687,7 +762,10 @@ impl Alerts {
 
     fn message_state_in(&self, st: &mut State) -> Value {
         self.expire_in(st);
-        let cfg = self.settings();
+        self.message_json(st, &self.settings())
+    }
+
+    fn message_json(&self, st: &State, cfg: &Value) -> Value {
         let m = &cfg["messages"];
         let now = self.clock.now();
         let free = &m["free"];
@@ -736,6 +814,7 @@ impl Alerts {
             is_banner = banner == Some(&Value::Bool(true));
             own = clean_level(&m["free"]["level"], DEFAULT_MESSAGE_LEVEL);
         }
+        let (panels, screens) = self.targets_of(&json!({"panels": panels, "screens": screens}));
         let mut st = self.lock();
         self.expire_in(&mut st);
         if let Some(old) = st.live.iter().find(|x| x.key == key).cloned() {
@@ -763,14 +842,11 @@ impl Alerts {
         self.history.record(Row { kind: "message", at: self.clock.stamp(), text: msg.text.clone(), level: msg.level.to_owned(), sender: msg.sender.clone(), targets, outcome: "shown".into(), ..Row::default() });
         self.emit("message.sent", None, Some(&msg), None);
         let wire = self.message_wire(&msg);
-        for pid in &msg.panels {
-            self.env.push_panel(pid, &wire);
-        }
-        for name in &msg.screens {
-            self.push_screen(&st, name, &wire);
-        }
+        let reached = self.deliver(&mut st, &msg, &wire);
         self.broadcast_messages(&mut st);
-        Ok(self.message_state_in(&mut st))
+        let mut out = self.message_state_in(&mut st);
+        out["reached"] = json!(reached);
+        Ok(out)
     }
 
     /// Show "Test from Relay" on one panel or browser screen for a message's time. Steady info blue: nothing flashes, nothing
@@ -780,7 +856,8 @@ impl Alerts {
             (vec![p.to_owned()], vec![], format!("test:panel:{p}"))
         } else if let Some(name) = screen.map(clean_name).filter(|n| !n.is_empty()) {
             let key = format!("test:screen:{}", name.to_lowercase());
-            (vec![], vec![name], key)
+            let (panels, screens) = self.targets_of(&json!({"screens": [name]}));
+            (panels, screens, key)
         } else {
             return Err(Refused::new(400, "no_test_target"));
         };
@@ -808,13 +885,18 @@ impl Alerts {
         };
         st.live.push(msg.clone());
         let wire = self.message_wire(&msg);
-        let mut took: usize = msg.panels.iter().map(|p| self.env.push_panel(p, &wire)).sum();
-        for name in &msg.screens {
-            took += st.screens.get(&name.to_lowercase()).map_or(0, Vec::len);
-            self.push_screen(&st, name, &wire);
-        }
+        let took = self.deliver(&mut st, &msg, &wire);
         self.broadcast_messages(&mut st);
         Ok(took)
+    }
+
+    /// Send a message to its screens: how many open streams took it.
+    fn deliver(&self, st: &mut State, msg: &Message, wire: &Value) -> usize {
+        let mut took: usize = msg.panels.iter().map(|p| self.env.push_panel(p, wire)).sum();
+        for name in &msg.screens {
+            took += Self::push_screen(st, name, wire);
+        }
+        took
     }
 
     /// Take one showing message down (by its id), or every one when no id is given.
@@ -836,7 +918,7 @@ impl Alerts {
             self.env.push_panel(pid, &end);
         }
         for name in &msg.screens {
-            self.push_screen(st, name, &end);
+            Self::push_screen(st, name, &end);
         }
     }
 
@@ -873,34 +955,39 @@ impl Alerts {
         rx
     }
 
-    /// A browser screen's stream, started with what is flashing on it. Refused (429) past 32 distinct screen names.
+    /// A browser screen's stream, started with what is on it: first `screen_sync`, the ids of everything on, so a screen that
+    /// missed an end takes it down, then each alert and message. Refused (429) past 32 distinct screen names, or 16 browsers
+    /// under one name.
     pub fn subscribe_screen(&self, name: &str) -> Result<mpsc::Receiver<Bytes>, Refused> {
         let key = name.to_lowercase();
-        let (tx, rx) = mpsc::channel(QUEUE_MAX);
+        let (tx, rx) = mpsc::channel(SCREEN_QUEUE_MAX);
         let cfg = self.settings();
         let mut st = self.lock();
+        self.expire_in(&mut st);
         if !st.screens.contains_key(&key) && st.screens.len() >= MAX_SCREEN_STREAMS {
             return Err(Refused::new(429, "too_many_screens"));
         }
-        let subs = st.screens.entry(key.clone()).or_default();
-        while subs.len() >= SCREEN_SUBS_PER_NAME {
-            subs.remove(0);
-        }
-        subs.push(tx.clone());
-        st.screen_names.insert(key.clone(), name.to_owned());
-        self.expire_in(&mut st);
+        let mut alerts = Vec::new();
         for b in Self::buttons(&cfg) {
             if let Some(alert) = st.latest.get(b["id"].as_str().unwrap_or("")) {
-                if alert.state == "on" && self.targets_of(b).1.iter().any(|s| s.to_lowercase() == key) {
-                    let _ = tx.try_send(frame(&self.alert_message(alert, b, &cfg)));
+                if alert.state == "on" && alert.screens.iter().any(|s| s.to_lowercase() == key) {
+                    alerts.push(self.alert_message(alert, b, &cfg));
                 }
             }
         }
-        for msg in &st.live {
-            if msg.screens.iter().any(|s| s.to_lowercase() == key) {
-                let _ = tx.try_send(frame(&self.message_wire(msg)));
-            }
+        let messages: Vec<Value> = st.live.iter().filter(|m| m.screens.iter().any(|s| s.to_lowercase() == key)).map(|m| self.message_wire(m)).collect();
+        let ids = |list: &[Value]| list.iter().map(|m| m["id"].clone()).collect::<Vec<_>>();
+        let sync = json!({"type": "screen_sync", "alerts": ids(&alerts), "messages": ids(&messages)});
+        let subs = st.screens.entry(key.clone()).or_default();
+        subs.retain(|s| !s.is_closed());
+        if subs.len() >= SCREEN_SUBS_PER_NAME {
+            return Err(Refused::new(429, "too_many_same_screen"));
         }
+        for message in std::iter::once(&sync).chain(&alerts).chain(&messages) {
+            let _ = tx.try_send(frame(message));
+        }
+        subs.push(tx);
+        st.screen_names.insert(key, name.to_owned());
         self.admin_changed();
         Ok(rx)
     }
@@ -919,12 +1006,12 @@ impl Alerts {
         }
     }
 
-    fn push_screen(&self, st: &State, name: &str, message: &Value) {
+    /// How many of a screen's streams took it. One whose queue is full is closed, so it reconnects and is told what is on.
+    fn push_screen(st: &mut State, name: &str, message: &Value) -> usize {
         let f = frame(message);
-        // A reader that stopped reading is dropped when it is next closed; here it only misses the frame.
-        for q in st.screens.get(&name.to_lowercase()).into_iter().flatten() {
-            let _ = offer(q, &f);
-        }
+        let Some(subs) = st.screens.get_mut(&name.to_lowercase()) else { return 0 };
+        subs.retain(|q| offer(q, &f));
+        subs.len()
     }
 
     fn broadcast_state(&self, st: &mut State) {
@@ -953,6 +1040,10 @@ impl Alerts {
 fn is_panel_id_prefix(s: &str) -> bool {
     // Python's `re.match(r"^[0-9a-f]{32}$")` accepts a trailing newline; a panel id never has one.
     is_panel_id(s)
+}
+
+fn has_name(names: &[String], name: &str) -> bool {
+    names.iter().any(|n| n.to_lowercase() == name.to_lowercase())
 }
 
 fn dedup(items: Vec<String>) -> Vec<String> {

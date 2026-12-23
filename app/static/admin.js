@@ -983,6 +983,7 @@
      keystroke is never lost to a redraw. */
   let alertCfg = { auto_stop_s: 120, buttons: [], messages: { presets: [], free: { panels: [], screens: [] }, message_s: 10, banner_s: 300 } };
   let alertScreens = [];
+  let alertPlaces = [];
   let alertState = [];
   let alertDirty = false;
   let viewerHosts = [];
@@ -1002,6 +1003,7 @@
 
   function applyAlerts(frame) {
     alertScreens = frame.screens || [];
+    alertPlaces = frame.places || [];
     alertState = frame.state || [];
     if (!alertDirty) {
       alertCfg = JSON.parse(JSON.stringify(frame.alerts || alertCfg));
@@ -1072,7 +1074,7 @@
     const screens = [];
     function addScreen(name) {
       const key = name.toLowerCase();
-      if (!name || seen[key]) return;
+      if (!name || seen[key] || key.indexOf('place:') === 0) return;
       seen[key] = true;
       screens.push(name);
     }
@@ -1083,6 +1085,15 @@
     const open = alertScreens.map(function (s) { return s.toLowerCase(); });
     screens.forEach(function (name) {
       cols.push({ kind: 'screen', id: name, name: name, online: open.indexOf(name.toLowerCase()) !== -1 });
+    });
+    // A place stands for every screen in it. One a row still names after it was deleted stays, so it can be unticked.
+    alertPlaces.forEach(function (p) { cols.push({ kind: 'place', id: p.ref, name: p.name }); });
+    items.forEach(function (it) {
+      (it.screens || []).forEach(function (s) {
+        if (s.indexOf('place:') === 0 && !cols.some(function (c) { return c.id === s; })) {
+          cols.push({ kind: 'place', id: s, name: 'Deleted place' });
+        }
+      });
     });
     return cols;
   }
@@ -1175,13 +1186,16 @@
       const th = el('th', 'acol');
       th.scope = 'col';
       const name = el('span', 'acolname');
-      const dot = el('span', 'dot' + (c.online ? ' ok' : ''));
-      dot.setAttribute('role', 'img');
-      dot.setAttribute('aria-label', c.online ? 'Connected' : 'Not connected');
-      dot.title = c.online ? 'Connected now' : 'Not connected now';
-      name.append(dot, el('span', '', c.name));
+      if (c.kind !== 'place') {
+        const dot = el('span', 'dot' + (c.online ? ' ok' : ''));
+        dot.setAttribute('role', 'img');
+        dot.setAttribute('aria-label', c.online ? 'Connected' : 'Not connected');
+        dot.title = c.online ? 'Connected now' : 'Not connected now';
+        name.appendChild(dot);
+      }
+      name.appendChild(el('span', '', c.name));
       th.appendChild(name);
-      if (c.kind === 'panel') th.appendChild(el('span', 'acolkind', 'panel'));
+      if (c.kind !== 'screen') th.appendChild(el('span', 'acolkind', c.kind));
       else {
         const link = relayUI.link('screen link', viewerBase() + '/screen?alert=' + encodeURIComponent(c.name));
         link.className = 'acolkind';
@@ -1363,10 +1377,10 @@
   async function testAlertTarget(c, btn) {
     btn.disabled = true;
     try {
-      const res = await post('/api/admin/alerts/test', c.kind === 'panel' ? { panel: c.id } : { screen: c.name });
+      const res = await post('/api/admin/alerts/test', c.kind === 'panel' ? { panel: c.id } : { screen: c.id });
       if (res.delivered) okMsg('Test sent to ' + c.name + '. It shows for a few seconds.');
       else alertMsg(c.name + ' is not connected, so the test showed nowhere. ' +
-        (c.kind === 'panel' ? 'Check that the panel is on and on the network.' : 'Open its screen link on that TV or laptop first.'));
+        (c.kind === 'panel' ? 'Check that the panel is on and on the network.' : c.kind === 'place' ? 'Check that a screen in that place is on.' : 'Open its screen link on that TV or laptop first.'));
     } catch (e) { alertMsg(e.message); }
     btn.disabled = false;
   }
