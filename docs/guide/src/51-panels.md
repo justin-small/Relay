@@ -327,10 +327,19 @@ read it.
 
 ## The 10.1 inch panel {#panel-10}
 
-The views below are only on the **Guition JC8012P4A1C 10.1 inch** panel. Relay
-does not release its software yet: you build it yourself (see
-`firmware/relay-display/README.md`). The 7 inch panel keeps what it has and gets
-no new views.
+The views below are only on the **Guition JC8012P4A1C 10.1 inch** panel. The
+7 inch panel keeps what it has and gets no new views.
+
+The 10.1 inch panel has its own software files. In Steps 1 and 4, use these
+instead:
+
+- `relay-display-guition-jc8012p4a1c.bin` to set up a new panel
+- `relay-display-app-guition-jc8012p4a1c.bin` to update a panel
+
+The 10.1 inch panel also sounds a tone when an alert flashes on it, and when a
+new page appears while it shows **Parent paging**. While you hold a talk button
+it stays quiet. To change how loud it is, or turn it off, set **Panel speaker**
+in the settings on the panel's own screen.
 
 ### Several panes
 

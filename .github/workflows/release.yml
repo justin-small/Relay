@@ -30,6 +30,8 @@ name: Release
 #                                    operator uploads in the admin page's Panels section (#74)
 #   relay-display.bin                the same, merged with the bootloader and partition table, for the first
 #                                    flash of a panel over USB (firmware/relay-display/README.md)
+#   relay-display-app-guition-jc8012p4a1c.bin, relay-display-guition-jc8012p4a1c.bin
+#                                    the same two for the 10.1" panel; the two above are the CrowPanel's
 #   Relay-Helper-windows-x64.exe, Relay-Helper-macos-arm64.pkg, Relay-Helper-macos-x64.pkg
 #                                    the Relay Helper for the show computer (#636). The names do not end in
 #                                    -setup.exe or .app.tar.gz, so the updater's latest.json never lists them;
@@ -150,6 +152,77 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: panel-firmware
+          path: panel/*.bin
+          if-no-files-found: error
+
+  # The 10.1" panel's radio (ESP32-C6), which goes inside its image. `build.sh` runs its own pinned container.
+  panel-radio:
+    name: Radio firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: firmware/relay-radio/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: radio-firmware
+          path: firmware/relay-display/components/relay_headset/radio/network_adapter.bin
+          if-no-files-found: error
+
+  # The 10.1" panel (ESP32-P4), signed as the CrowPanel's is and published under its board's name. It needs ESP-IDF
+  # 6.1, as in `firmware.yml`. The version check is `panel-firmware`'s: both boards share RELAY_FW_VERSION.
+  panel-firmware-p4:
+    name: Panel firmware (JC8012P4A1C)
+    needs: panel-radio
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: radio-firmware
+          path: firmware/relay-display/components/relay_headset/radio
+      - name: Build and sign
+        shell: bash
+        env:
+          PANEL_SIGNING_KEY: ${{ secrets.PANEL_FIRMWARE_SIGNING_KEY }}
+          IS_TAG: ${{ github.ref_type == 'tag' }}
+        run: |
+          . "$IDF_PATH/export.sh"
+          if [[ "$IS_TAG" == true ]]; then
+            if [[ -z "$PANEL_SIGNING_KEY" ]]; then
+              echo "::error::PANEL_FIRMWARE_SIGNING_KEY is not set. A release without it would ship panel firmware no panel will install." >&2
+              exit 1
+            fi
+            umask 077
+            key="$RUNNER_TEMP/panel_signing_key.pem"
+            printf '%s\n' "$PANEL_SIGNING_KEY" > "$key"
+            trap 'rm -f "$key"' EXIT
+            firmware/relay-display/build.sh --board guition-jc8012p4a1c --sign "$key"
+          else
+            firmware/relay-display/build.sh --board guition-jc8012p4a1c
+          fi
+      - name: Stage the images, with the radio firmware inside
+        shell: bash
+        run: |
+          python3 - <<'CHECK'
+          radio = open('firmware/relay-display/components/relay_headset/radio/network_adapter.bin', 'rb').read()
+          panel = open('firmware/relay-display/build-guition-jc8012p4a1c/relay-display-app.bin', 'rb').read()
+          assert radio and radio in panel, 'the radio firmware is not in the panel image'
+          CHECK
+          mkdir -p panel
+          build=firmware/relay-display/build-guition-jc8012p4a1c
+          cp "$build/relay-display-app.bin" panel/relay-display-app-guition-jc8012p4a1c.bin
+          cp "$build/relay-display.bin" panel/relay-display-guition-jc8012p4a1c.bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: panel-firmware-p4
           path: panel/*.bin
           if-no-files-found: error
 
@@ -455,7 +528,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: [test, guide, panel-firmware, desktop, server, helper]
+    needs: [test, guide, panel-firmware, panel-firmware-p4, desktop, server, helper]
     if: github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -473,6 +546,16 @@ jobs:
         with:
           name: panel-firmware
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: panel-firmware-p4
+          path: dist
+      - name: Every panel board's images are here
+        run: |
+          for f in relay-display-app.bin relay-display.bin \
+                   relay-display-app-guition-jc8012p4a1c.bin relay-display-guition-jc8012p4a1c.bin; do
+            [[ -s "dist/$f" ]] || { echo "::error::$f is missing from the release" >&2; exit 1; }
+          done
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: desktop-*
