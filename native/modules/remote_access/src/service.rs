@@ -118,10 +118,11 @@ impl Service {
         }
     }
 
-    fn save(&self, changes: &Value) {
-        if let Err(e) = self.host.save_settings(KEY, changes) {
+    fn save(&self, changes: &Value) -> Result<(), CloudError> {
+        self.host.save_settings(KEY, changes).map_err(|e| {
             tracing::error!("Remote access: settings could not be saved: {e}");
-        }
+            CloudError::new("not_saved", 500)
+        })
     }
 
     /// At start (and after enrolling): run the tunnel with the saved token and check in behind it. Nothing here waits for the cloud: cloudflared
@@ -167,7 +168,8 @@ impl Service {
             Ok(got) => {
                 self.set_error("");
                 if got.tunnel_token != text(&s, "tunnel_token") || got.hostname != text(&s, "hostname") {
-                    self.save(&json!({ "tunnel_token": got.tunnel_token, "hostname": got.hostname }));
+                    // Logged there; the next check-in tries again.
+                    let _ = self.save(&json!({ "tunnel_token": got.tunnel_token, "hostname": got.hostname }));
                 }
                 self.tunnel.start(&got.tunnel_token);
             }
@@ -224,13 +226,14 @@ impl Service {
             let mut secret = text(&s, "pending_secret");
             if secret.is_empty() {
                 secret = new_secret();
-                self.save(&json!({ "pending_secret": secret }));
+                // Not saved, not sent: the code would be spent on a secret Relay could not repeat.
+                self.save(&json!({ "pending_secret": secret }))?;
             }
             let got = self.cloud.enroll(&text(&s, "cloud_url"), code, &secret, self.host.viewer_port(), &version()).await?;
             self.save(&json!({
                 "secret": secret, "pending_secret": "", "install_id": got.install_id,
                 "hostname": got.hostname, "tunnel_token": got.tunnel_token,
-            }));
+            }))?;
             self.set_error("");
             tracing::info!("Remote access: enrolled as {}", got.hostname);
         }
@@ -250,7 +253,7 @@ impl Service {
             }
         }
         self.tunnel.stop().await;
-        self.save(&json!({ "secret": "", "pending_secret": "", "install_id": "", "hostname": "", "tunnel_token": "" }));
+        self.save(&json!({ "secret": "", "pending_secret": "", "install_id": "", "hostname": "", "tunnel_token": "" }))?;
         self.set_error("");
         tracing::info!("Remote access: address released");
         Ok(())

@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use relay_core::caps::{PlanApi, PLAN_API};
-use relay_core::{Host, Net, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Host, Net, Shutdown};
 use relay_module_planning_center::client::{Client, Services};
 use relay_module_planning_center::follower::MakeClient;
 use relay_module_planning_center::publishing::Publishing;
@@ -119,29 +120,10 @@ async fn channels_episodes_and_the_video_link() {
     assert_eq!(seen.lock().unwrap().len(), before, "and never reaches a path");
 }
 
-struct Store(Mutex<Value>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        (key == "planning_center").then(|| self.0.lock().unwrap().clone())
-    }
-    fn save(&self, _: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            self.0.lock().unwrap()[k] = v.clone();
-        }
-        Ok(())
-    }
-    fn replace(&self, _: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        *self.0.lock().unwrap() = value.clone();
-        Ok(())
-    }
-    fn add_secret(&self, _: &str, _: &str) {}
-}
-
 #[tokio::test]
 async fn the_capability_uses_the_token_saved_now_and_answers_in_fixed_sentences() {
     let (base, _) = fake().await;
-    let store = Arc::new(Store(Mutex::new(json!({}))));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let make: MakeClient = Arc::new(move |s: &Value| {
         let (id, secret) = (s["app_id"].as_str()?, s["secret"].as_str()?);
@@ -152,7 +134,7 @@ async fn the_capability_uses_the_token_saved_now_and_answers_in_fixed_sentences(
 
     assert!(!api.0.connected(), "no token yet");
     assert_eq!(api.0.channels().await.unwrap_err(), "Planning Center is off or not connected.");
-    *store.0.lock().unwrap() = json!({"app_id": "id", "secret": "secret"});
+    store.put("planning_center", json!({"app_id": "id", "secret": "secret"}));
     assert!(api.0.connected(), "a token saved is used at once");
     let channels = api.0.channels().await.unwrap();
     assert_eq!(channels[0]["name"], json!("Live"));
@@ -166,7 +148,7 @@ async fn the_capability_uses_the_token_saved_now_and_answers_in_fixed_sentences(
 async fn check_ins_reads_use_the_saved_token_and_reach_only_check_ins() {
     use relay_core::caps::{PlanCheckins, PLAN_CHECKINS};
     let (base, seen) = fake().await;
-    let store = Arc::new(Store(Mutex::new(json!({}))));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let make: MakeClient = Arc::new(move |s: &Value| {
         let (id, secret) = (s["app_id"].as_str()?, s["secret"].as_str()?);
@@ -176,7 +158,7 @@ async fn check_ins_reads_use_the_saved_token_and_reach_only_check_ins() {
     let reads = host.using::<PlanCheckins>(PLAN_CHECKINS).expect("offered");
     assert!(!reads.0.connected());
     assert_eq!(reads.0.get("/check-ins/v2/events".into(), vec![]).await.unwrap_err().kind, "off", "no token: off");
-    *store.0.lock().unwrap() = json!({"app_id": "id", "secret": "secret"});
+    store.put("planning_center", json!({"app_id": "id", "secret": "secret"}));
     assert!(reads.0.connected());
     let doc = reads.0.get("/check-ins/v2/events".into(), vec![("filter".into(), "not_archived".into())]).await.unwrap();
     assert_eq!(doc, json!({"data": []}));

@@ -17,6 +17,7 @@ use relay_module_audio_mixers::ah::{self, Ah};
 use relay_module_audio_mixers::board;
 use relay_module_audio_mixers::drivers::{Tuning, NOT_CONNECTED, NO_NAMES};
 use relay_module_audio_mixers::mirror::Mirror;
+use std::sync::Arc;
 use std::time::Duration;
 use relay_module_audio_mixers::models::{model, OFF_DB};
 use relay_module_audio_mixers::osc::Arg;
@@ -360,8 +361,124 @@ async fn a_desk_that_goes_away() {
     let h = s.health();
     assert!(h.state == HealthState::Warn && h.detail.contains("FOH"), "health names it: {} {}", h.state as u8, h.detail);
     assert!(av.driver.error().contains("127.0.0.1"), "and says where: {}", av.driver.error());
-    // It comes back by itself when the desk does.
     let _ = (&f.fya, &f.fsq, OFF_DB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tcp_desk_switched_on_after_relay_is_read() {
+    let (fah, fya, fsq) = (fakes::avantis().await, fakes::yamaha_cl().await, fakes::sq().await);
+    for wire in [&fah, &fya.wire, &fsq.wire] {
+        wire.switch_off().await;
+    }
+    let r = rig(json!({"desks": [desk("av", "FOH", "avantis", fah.port), desk("cl", "Monitors", "cl5", fya.wire.port), desk("sq", "Youth", "sq5", fsq.wire.port)]}));
+    r.start().await;
+    let s = r.service();
+    let (av, cl, sq) = (s.desk("av").expect("desk"), s.desk("cl").expect("desk"), s.desk("sq").expect("desk"));
+    wait_for("none is reached", || [&av, &cl, &sq].iter().all(|d| !d.driver.connected() && !d.driver.error().is_empty())).await;
+    for wire in [&fah, &fya.wire, &fsq.wire] {
+        wire.switch_on().await;
+    }
+    wait_for("the Avantis is read", || av.driver.connected() && av.mirror.strip("in1").is_some_and(|x| x.name.as_deref() == Some("Pastor"))).await;
+    wait_for("the CL is read", || cl.mirror.strip("in1").is_some_and(|x| x.name.as_deref() == Some("Pastor") && x.db == Some(-10.0)) && cl.mirror.scene() == Some(3)).await;
+    wait_for("the SQ is read", || sq.mirror.strip("in1").is_some_and(|x| x.muted == Some(true) && x.db.is_some())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tcp_desk_comes_back_on_the_same_port() {
+    let names = fakes::avantis_names();
+    let (fah, fya, fsq) = (fakes::avantis_desk(Arc::default(), Arc::clone(&names)).await, fakes::yamaha_cl().await, fakes::sq().await);
+    let r = rig(json!({"desks": [desk("av", "FOH", "avantis", fah.port), desk("cl", "Monitors", "cl5", fya.wire.port), desk("sq", "Youth", "sq5", fsq.wire.port)]}));
+    r.start().await;
+    let s = r.service();
+    let (av, cl, sq) = (s.desk("av").expect("desk"), s.desk("cl").expect("desk"), s.desk("sq").expect("desk"));
+    wait_for("all are read", || {
+        av.mirror.strip("in1").is_some_and(|x| x.name.is_some()) && cl.mirror.strip("in1").is_some_and(|x| x.db == Some(-10.0)) && sq.mirror.strip("in1").is_some_and(|x| x.muted == Some(true))
+    })
+    .await;
+    for wire in [&fah, &fya.wire, &fsq.wire] {
+        wire.switch_off().await;
+    }
+    wait_for("all are missed", || [&av, &cl, &sq].iter().all(|d| !d.driver.connected())).await;
+    // Each is changed while it is away.
+    lock(&names).insert((0, 0), b"Guest".to_vec());
+    lock(&fya.state).params.insert(("MIXER:Current/InCh/Fader/Level".to_owned(), 0, 0), "-500".to_owned());
+    lock(&fsq.values).insert((0, 0), (0, 0));
+    for wire in [&fah, &fya.wire, &fsq.wire] {
+        wire.switch_on().await;
+    }
+    wait_for("the Avantis is back and read again", || av.driver.connected() && av.mirror.strip("in1").is_some_and(|x| x.name.as_deref() == Some("Guest"))).await;
+    wait_for("the CL is back and read again", || cl.driver.connected() && cl.mirror.strip("in1").is_some_and(|x| x.db == Some(-5.0))).await;
+    wait_for("the SQ is back and read again", || sq.driver.connected() && sq.mirror.strip("in1").is_some_and(|x| x.muted == Some(false))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_yamaha_or_udp_desk_is_missed_and_read_again() {
+    let fya = fakes::yamaha_cl().await;
+    let (fx, fw) = (Osc::start(false).await, Osc::start(true).await);
+    fx.set("/ch/01/config/name", Arg::from("Lead"));
+    // What Relay asks a WING to see that it is there.
+    fw.set("/$ctl/lib/$actidx", Arg::Int(2));
+    fw.set("/ch/1/name", Arg::from("Choir"));
+    let waits = Tuning { keepalive: Duration::from_millis(100), lost: Duration::from_secs(1), ..tuning() };
+    let r = rig_with(json!({"desks": [desk("cl", "Monitors", "cl5", fya.wire.port), desk("x", "Chapel", "x32", fx.port), desk("w", "Hall", "wing", fw.port)]}), waits);
+    r.start().await;
+    let s = r.service();
+    let (cl, x, w) = (s.desk("cl").expect("desk"), s.desk("x").expect("desk"), s.desk("w").expect("desk"));
+    let named = |d: &relay_module_audio_mixers::service::Desk, name: &str| d.mirror.strip("in1").is_some_and(|i| i.name.as_deref() == Some(name));
+    wait_for("the CL is read", || named(&cl, "Pastor")).await;
+    wait_for("the X32 is read", || named(&x, "Lead")).await;
+    wait_for("the WING is read", || named(&w, "Choir")).await;
+    // An X32 forgets who asked after about ten seconds, so the ask is repeated.
+    wait_for("the X32's subscription is renewed", || fx.times_heard("/xremote") >= 3).await;
+    fya.wire.go_silent();
+    fx.power(false);
+    fw.power(false);
+    wait_for("the CL is missed", || !cl.driver.connected()).await;
+    wait_for("the X32 and the WING are missed", || !x.driver.connected() && !w.driver.connected()).await;
+    for desk in ["cl", "x", "w"] {
+        assert_eq!(s.control(desk, "mute", Some("in1"), &json!(true)), NOT_CONNECTED, "{desk}: a mute does not look done");
+    }
+    // Back on the same port, with something changed meanwhile.
+    fya.wire.switch_off().await;
+    lock(&fya.state).params.insert(("MIXER:Current/InCh/Label/Name".to_owned(), 0, 0), "\"Guest\"".to_owned());
+    fya.wire.switch_on().await;
+    fx.set("/ch/01/config/name", Arg::from("Alto"));
+    fw.set("/ch/1/name", Arg::from("Band"));
+    fx.power(true);
+    fw.power(true);
+    wait_for("the CL is read again", || cl.driver.connected() && named(&cl, "Guest")).await;
+    wait_for("the X32 and the WING are read again", || x.driver.connected() && w.driver.connected() && named(&x, "Alto") && named(&w, "Band")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_udp_desk_keeps_telling_relay_only_while_relay_keeps_asking() {
+    let fx = Osc::start(false).await;
+    let fw = Osc::start(true).await;
+    fw.set("/$ctl/lib/$actidx", Arg::Int(2));
+    for (address, value) in [("/ch/1/name", Arg::from("Choir")), ("/ch/1/mute", Arg::Int(0))] {
+        fw.set(address, value);
+    }
+    fx.set("/ch/01/config/name", Arg::from("Lead"));
+    // Both desks forget in well under the time this test takes, and Relay asks far more often than that.
+    let forgets = Duration::from_millis(600);
+    fx.forgets_after(forgets);
+    fw.forgets_after(forgets);
+    let waits = Tuning { keepalive: Duration::from_millis(100), ..tuning() };
+    let r = rig_with(json!({"desks": [desk("x", "Chapel", "x32", fx.port), desk("w", "Hall", "wing", fw.port)]}), waits);
+    r.start().await;
+    let s = r.service();
+    let (x, w) = (s.desk("x").expect("desk"), s.desk("w").expect("desk"));
+    let muted = |d: &relay_module_audio_mixers::service::Desk, muted: bool| d.mirror.strip("in1").is_some_and(|i| i.muted == Some(muted));
+    wait_for("both are read", || x.driver.connected() && w.driver.connected()).await;
+    // A dozen asks, 100 ms apart, are twice as long as a desk remembers one.
+    wait_for("both have been asked a dozen times", || fx.times_heard("/xremote") >= 12 && fw.times_heard("/*S") >= 12).await;
+    assert!(fx.subscribed().is_some() && fw.subscribed().is_some(), "renewed, so not forgotten");
+    fx.say("/ch/01/mix/on", &[Arg::Int(0)]).await;
+    fw.say("/ch/1/mute", &[Arg::Int(1)]).await;
+    wait_for("a change the desks push arrives", || muted(&x, true) && muted(&w, true)).await;
+    // Relay stops asking: the desks forget it and have nobody to tell.
+    r.module.stop().await;
+    wait_for("both forget Relay", || fx.subscribed().is_none() && fw.subscribed().is_none()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -372,9 +489,9 @@ async fn switching_off_leaves_nothing_running() {
     assert!(f.r.host.using::<PatchList>(&format!("{PATCH_PREFIX}audio_mixers")).is_some());
     use relay_core::Module;
     assert!(f.r.host.using::<relay_core::caps::TraceSource>("trace.audio_mixers").is_some(), "the signal path's hops");
+    // Only `stop`: the switch never calls `detach`.
     f.r.module.stop().await;
     assert!(f.r.host.using::<relay_core::caps::TraceSource>("trace.audio_mixers").is_none(), "go when it is off");
-    f.r.module.detach(&f.r.host);
     wait_for("the desk's connection closes", || f.fah.connections() == 0 && f.fya.wire.connections() == 0 && f.fsq.wire.connections() == 0).await;
     assert!(f.r.host.using::<GearFeed>(GEAR_AUDIO_MIXERS).is_none(), "its feed is withdrawn");
     assert!(f.r.host.using::<PatchList>(&format!("{PATCH_PREFIX}audio_mixers")).is_none());

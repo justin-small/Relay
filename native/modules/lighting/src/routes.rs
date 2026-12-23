@@ -288,9 +288,14 @@ pub async fn run_test(c: &Ctx, want: &str) -> Value {
     }
     let mut results = Vec::new();
     for prog in &programs {
-        match c.service.backend(prog["id"].as_str().unwrap_or("")) {
+        let id = prog["id"].as_str().unwrap_or("");
+        match c.service.backend(id) {
             None => results.push(json!({"ok": false, "detail": "Choose the lighting program first."})),
-            Some(b) => results.push(b.test().await),
+            Some(b) => {
+                let result = b.test().await;
+                c.service.tested(id, &result);
+                results.push(result);
+            }
         }
     }
     if results.len() == 1 {

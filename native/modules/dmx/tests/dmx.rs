@@ -2,7 +2,6 @@
 //! Art-Net and sACN (#934): real packets on loopback reach a watched universe, a captured look is sent back out and released, a silent universe
 //! presses the alert during a service, and the routes answer with the module's permissions. Nothing is replaced.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +14,8 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::caps::{AlertButtons, AlertButtonsCap, ScheduleOpenCap, ALERT_BUTTONS, SCHEDULE_OPEN};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, HealthState, Host, Module, Shutdown};
 use relay_module_dmx::monitor::{Watch, LOSS_HOLD, SOURCE_TIMEOUT};
 use relay_module_dmx::packet::{art_poll, artnet, parse_poll_reply, parse_sacn, sacn, Frame, Sender, ARTNET_PORT, SACN_PORT, SLOTS};
 use relay_module_dmx::Dmx;
@@ -54,28 +54,6 @@ fn sources_merge_by_priority_and_are_lost_after_the_timeout() {
     w.packet(ip, frame(10, 100, 1), later);
     w.packet(ip, end, later);
     assert_eq!(w.state(later), "lost", "a source that says it stopped is gone at once");
-}
-
-#[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let cur = m.entry(key.to_owned()).or_insert_with(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
 }
 
 #[derive(Default)]
@@ -129,20 +107,22 @@ struct Rig {
     module: Dmx,
     gate: Arc<Gate>,
     buttons: Arc<Buttons>,
+    store: Arc<Store>,
 }
 
 impl Rig {
     async fn start() -> Self {
         let gate = Arc::new(Gate::default());
         let buttons = Arc::new(Buttons::default());
-        let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default()));
+        let store = Arc::new(Store::default());
+        let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
         host.set_authorizer(Arc::<Gate>::clone(&gate));
         host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::<Buttons>::clone(&buttons))));
         host.provide("core", SCHEDULE_OPEN, Arc::new(ScheduleOpenCap(Box::new(|| true))));
         let module = Dmx::new();
         module.attach(&host);
         module.start(host, json!({})).await.unwrap();
-        Self { module, gate, buttons }
+        Self { module, gate, buttons, store }
     }
 
     async fn call(&self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
@@ -202,6 +182,14 @@ async fn a_look_is_captured_sent_back_and_released() {
     assert_eq!(code, StatusCode::OK, "{made}");
     let id = made["id"].as_str().unwrap().to_owned();
     assert_eq!(rig.call(Method::PUT, &format!("{A}/settings"), json!({"house": id})).await.0, StatusCode::OK);
+    // TEST-05: a look that cannot be written is neither captured nor deleted.
+    for (method, uri, body) in [(Method::POST, format!("{A}/snapshots"), json!({"name": "Half"})), (Method::DELETE, format!("{A}/snapshots/{id}"), Value::Null)] {
+        let before = rig.store.all();
+        rig.store.refuse_next_write();
+        let (code, said) = rig.call(method, &uri, body).await;
+        rig.store.assert_refused(&before, code, &said);
+        assert!(said.to_string().contains("The settings could not be saved."), "{uri}: {said}");
+    }
 
     assert_eq!(rig.call(Method::POST, &format!("{A}/recall"), json!({"what": "house"})).await.0, StatusCode::BAD_REQUEST, "unconfirmed");
     rig.gate.viewer.store(true, Ordering::SeqCst);
@@ -300,4 +288,15 @@ async fn art_net_is_heard() {
     rig.module.stop().await;
     let (_, s) = rig.call(Method::GET, A, Value::Null).await;
     assert_eq!(s["nodes"], json!([]), "stopping forgets the nodes");
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = Rig::start().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.call(Method::PUT, "/api/admin/dmx/settings", serde_json::json!({})).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
 }

@@ -1,15 +1,16 @@
 """Crew team chat (#230) over HTTP against the running servers (#663): a team channel and a channel per crew role, who may
 post and read where, deleting, the rate limit and quiet notifications that are off until chosen.
 
-The black-box half of tests/test_crew_chat.py, against the Rust Crew module (#683). What needs the app's
-own state (messages dated in the past, the in-process hub, a faked push) stays there until the app is removed (#665); the
-Rust side has those in native/modules/crew/tests.
+The open phones' live feed and notifications through a push service of the test's are in the Crew module's own tests,
+`native/modules/crew/tests/routes.rs`.
 
 Run: .venv/bin/python tests/test_crew_chat_live.py
 """
 from __future__ import annotations
 
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -112,6 +113,17 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
         eq("stored as typed", send(writer, "team", "<b>hi</b>").json()["message"]["body"], "<b>hi</b>")
         script = admin.get("/static/modules/crew/chat.js")
         check("the chat's script sets words as text", script.status_code == 200 and "innerHTML" not in script.text, script.status_code)
+
+    with section("old messages go when the next is posted"):
+        old = relay.user("member", "keeper")
+        with closing(sqlite3.connect(next(Path(relay.home).rglob("relay.db")))) as db, db:
+            db.executemany("insert into crew_chat_messages (channel, user_id, author, role, body, created_at) "
+                           "values ('team', 1, 'Old', '', ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))",
+                           [("a month and a day old", "-31 days"), ("not quite a month old", "-29 days")])
+        send(old, "team", "today's")
+        bodies = [m["body"] for m in hist(old, "team").json()["messages"]]
+        eq("the one past thirty days is gone, the younger one kept",
+           ("a month and a day old" in bodies, "not quite a month old" in bodies), (False, True))
 
     with section("a few at a time (last: the limit is per person and lasts ten seconds)"):
         flood = relay.user("member", "talker")

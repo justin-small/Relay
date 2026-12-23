@@ -1,7 +1,7 @@
 """Audio Mixers (#676) over HTTP against the running servers: the admin routes, their refusals and who may use them, the settings kept, the audit trail and
 the module switched on and off.
 
-The black-box half of tests/test_audio_mixers.py, against the Rust module. The desks' protocols (Allen & Heath, SQ, X32/M32, WING, Yamaha), the watchdog,
+The desks' protocols (Allen & Heath, SQ, X32/M32, WING, Yamaha), the watchdog,
 the mirror and the show-file reader are the module's own Rust tests (`native/modules/audio_mixers/tests/`), which drive real sockets; here the routes are
 driven through the real server, with a desk that nothing answers.
 
@@ -76,7 +76,8 @@ with Live(config={"modules": {"audio_mixers": {"enabled": True}}}) as relay:
 
     with section("switched off"):
         eq("the Owner switches it off", admin.post("/api/admin/modules/audio_mixers", json={"enabled": False}).status_code, 200)
-        relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
-        eq("it answers 404 when off", admin.get(AM).status_code, 404)
+        eq("it answers 404 at once", admin.get(AM).status_code, 404)
+        eq("the Owner switches it on again", admin.post("/api/admin/modules/audio_mixers", json={"enabled": True}).status_code, 200)
+        eq("it answers at once, with the desk kept", [d["name"] for d in admin.get(AM).json()["settings"]["desks"]], ["FOH"])
 
 done()

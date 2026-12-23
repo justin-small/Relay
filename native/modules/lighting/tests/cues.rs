@@ -258,7 +258,11 @@ async fn the_cue_interface_end_to_end() {
     let all = r.post(&format!("{a}/test"), json!({})).await.1;
     assert!(all["detail"].as_str().unwrap().contains("Fake is fine."), "a test of all says each program: {all}");
     assert_eq!(all["ok"], json!(false), "and is ok only when every program is");
-    assert_eq!(r.health().state, HealthState::Ok, "health names a program that is not ready");
+    let health = r.health();
+    assert_eq!(health.state, HealthState::Warn, "a program whose test failed is not ready");
+    assert!(health.detail.contains("no connection test"), "health says what is wrong: {}", health.detail);
+    r.post(&format!("{a}/test"), json!({"program": "main"})).await;
+    assert_eq!(r.health().state, HealthState::Warn, "another program answering does not clear it");
     r.put(&format!("{a}/settings"), json!({"programs": [{"id": "main", "backend": "fake"}]})).await;
     let missing = r.post(&format!("{a}/test"), json!({"program": "nope"})).await.1;
     assert_eq!(missing, json!({"ok": false, "detail": "Choose the lighting program first."}), "a program that is not there cannot be tested");
@@ -292,7 +296,7 @@ async fn the_cue_interface_end_to_end() {
     r.as_role("admin");
 
     // -- health -----------------------------------------------------------------------------------------------------------------------
-    assert_eq!(r.health().state, HealthState::Ok, "ready");
+    assert!(fake::until(5.0, || r.health().state == HealthState::Ok).await, "ready once it has answered: {}", r.health().detail);
     r.put(&format!("{a}/settings"), json!({"programs": []})).await;
     assert_eq!(r.health().state, HealthState::Warn, "no program is a warning");
     r.put(&format!("{a}/settings"), json!({"programs": [{"id": "main", "backend": "nothing-ships-this"}]})).await;

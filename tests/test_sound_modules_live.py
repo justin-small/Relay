@@ -1,7 +1,7 @@
 """Open Sound Meter and ProdMesh RTA (#149) over HTTP against the running servers (#663, #675, #684): the admin routes and their refusals, a real UDP
 packet and a real WebSocket analyser, and the modules switched on and off.
 
-The black-box half of tests/test_sound_modules.py, against the Rust modules. Nothing is
+Nothing is
 replaced: the packets come from a real UDP socket and the analyser is a real WebSocket server of this test's.
 
 Run: .venv/bin/python tests/test_sound_modules_live.py
@@ -43,6 +43,15 @@ async def handler(ws):
 loop = asyncio.new_event_loop()
 ready = threading.Event()
 port_box: list[int] = []
+
+
+def port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+        return True
 
 
 def run_server() -> None:
@@ -115,7 +124,16 @@ with Live(config={"modules": {"open_sound_meter": {"enabled": True}, "prodmesh_r
 
     with section("switched off"):
         eq("the Owner switches both off", [admin.post(f"/api/admin/modules/{m}", json={"enabled": False}).status_code for m in ("open_sound_meter", "prodmesh_rta")], [200, 200])
-        relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
-        eq("they answer 404 when off", (admin.get(OSM).status_code, admin.get(PM).status_code), (404, 404))
+        eq("they answer 404 at once", (admin.get(OSM).status_code, admin.get(PM).status_code), (404, 404))
+
+    with section("the switch starts and stops the modules"):
+        eq("both on again", [admin.post(f"/api/admin/modules/{m}", json={"enabled": True}).status_code for m in ("open_sound_meter", "prodmesh_rta")], [200, 200])
+        check("the meter listens again on its saved port", wait_for(lambda: admin.get(OSM).json()["listening"]), admin.get(OSM).json())
+        before = len(connections)
+        admin.put(PM + "/settings", json={"url": ANALYSER})
+        check("the analyser is connected", wait_for(lambda: len(connections) > before and admin.get(PM).json()["connected"]))
+        eq("both off", [admin.post(f"/api/admin/modules/{m}", json={"enabled": False}).status_code for m in ("open_sound_meter", "prodmesh_rta")], [200, 200])
+        check("the analyser's connection is closed", wait_for(lambda: all(ws.close_code is not None for ws in connections)))
+        check("and the meter's port is free", wait_for(lambda: port_free(UDP_PORT)))
 
 done()

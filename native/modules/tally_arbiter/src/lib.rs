@@ -147,6 +147,7 @@ impl Module for TallyArbiter {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
                 c.service.stop().await;
+                c.host.withdraw_all(MANIFEST.id);
             }
         })
     }

@@ -340,7 +340,8 @@ async fn public_events(State(c): State<Ctx>, Path(slug): Path<String>) -> Respon
                         break;
                     }
                 }
-                () = tokio::time::sleep(HEARTBEAT) => if tx.send(Bytes::from_static(b": keepalive\n\n")).await.is_err() { break },
+                // An event, not a comment: the player hears it, and takes a stream without one for dead.
+                () = tokio::time::sleep(HEARTBEAT) => if tx.send(Bytes::from_static(b"event: ping\ndata: {}\n\n")).await.is_err() { break },
                 () = tx.closed() => break,
                 () = shutdown.wait() => break,
             }

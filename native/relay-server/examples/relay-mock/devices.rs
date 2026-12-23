@@ -247,7 +247,7 @@ pub async fn blackmagic(ports: Ports) -> Result<Vec<Device>, String> {
     deck.state().status = "stopped".into();
     deck.state().clips = vec![("Take one.mov".into(), 10), ("Take two.mov".into(), 10)];
     let link = Link::tcp(ports.at(11), deck.port).await?;
-    let see = Arc::clone(&deck);
+    let (see, act) = (Arc::clone(&deck), Arc::clone(&deck));
     out.push(Device::new("hyperdeck", "HyperDeck recorder", "Blackmagic")
         .setup(&[("Type", "HyperDeck"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
         .link(link)
@@ -256,11 +256,19 @@ pub async fn blackmagic(ports: Ports) -> Result<Vec<Device>, String> {
             let old = s.seen.len().saturating_sub(50);
             s.seen.drain(..old);
             json!({"status": s.status, "clips": s.clips.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "commands from Relay": s.seen})
+        })
+        .actions(&[Action::field("clip", "Add a clip", "file name")], move |_, value| {
+            let name = value.trim();
+            if name.is_empty() {
+                return Err("Type a file name.".into());
+            }
+            act.state().clips.push((name.to_owned(), 10));
+            Ok(())
         }));
 
     let hub = bm::Hub::start().await;
     let link = Link::tcp(ports.at(12), hub.port).await?;
-    let see = Arc::clone(&hub);
+    let (see, act) = (Arc::clone(&hub), Arc::clone(&hub));
     out.push(Device::new("videohub", "Videohub router", "Blackmagic")
         .setup(&[("Type", "Videohub"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
         .link(link)
@@ -269,6 +277,12 @@ pub async fn blackmagic(ports: Ports) -> Result<Vec<Device>, String> {
             let old = s.seen.len().saturating_sub(50);
             s.seen.drain(..old);
             json!({"routing (output: input)": s.routing})
+        })
+        .actions(&[Action::field("route", "Route output 3 from input", "1, 2 or 3")], move |_, value| {
+            let n: i64 = value.trim().parse().ok().filter(|n| (1..=3).contains(n)).ok_or("Type 1, 2 or 3.")?;
+            // Relay hears of it when it next connects: this fake pushes nothing on its own.
+            act.state().routing.insert(2, n - 1);
+            Ok(())
         }));
     Ok(out)
 }
@@ -307,16 +321,19 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
     let mut out = Vec::new();
     // Channel 1 as the desk holds it: an SQ answers for its values, an Avantis only takes them.
     let (strips, mut held): (mixers::Strips, _) = (Arc::default(), Arc::new(Mutex::new(HashMap::new())));
+    let names = mixers::avantis_names();
     let (name, model, wire) = if sq {
         let desk = mixers::sq().await;
         held = desk.values;
         ("Allen & Heath SQ", "an SQ", desk.wire)
     } else {
-        ("Allen & Heath Avantis", "Avantis", mixers::avantis_with(Arc::clone(&strips)).await)
+        ("Allen & Heath Avantis", "Avantis", mixers::avantis_desk(Arc::clone(&strips), Arc::clone(&names)).await)
     };
     let link = Link::tcp(51325, wire.port).await?;
     let wire = Arc::new(wire);
     let see = Arc::clone(&wire);
+    // Only an Avantis holds names here; Relay asks for them when it connects.
+    let renames = [Action::field("rename", "Rename channel 1", "name")];
     out.push(Device::new("allen_heath", name, "Audio mixers")
         .setup(&[("Model", model), ("Host", "127.0.0.1")])
         .link(link)
@@ -335,6 +352,13 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
                 (one.map(|s| s.0), one.and_then(|s| s.1).map(|v| mixers::ah::ah_db(i64::from(v))))
             };
             json!({"connections": see.connections(), "channel 1 muted": muted, "channel 1 fader (dB)": fader, "last bytes from Relay": got.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")})
+        })
+        .actions(if sq { &[] } else { &renames }, move |_, value| {
+            let mut names = mixers::lock(&names);
+            for midi in [0, 11] {
+                names.insert((midi, 0), value.trim().as_bytes().to_vec());
+            }
+            Ok(())
         }));
 
     let cl = Arc::new(mixers::yamaha_cl().await);

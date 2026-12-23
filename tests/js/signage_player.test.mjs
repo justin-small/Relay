@@ -7,10 +7,18 @@ import vm from "node:vm";
 process.env.TZ = "Pacific/Kiritimati"; // the device is 14 hours ahead of UTC
 
 function load() {
-  const timers = [], posted = [];
-  const window = {};
+  const timers = [], posted = [], sources = [];
+  const window = { removeEventListener: () => {} };
+  // As a browser's: CLOSED (2) after an answer that is not a 200, and then it never tries again by itself.
+  class EventSource {
+    constructor(url) { this.url = url; this.readyState = 0; this.closed = false; this.heard = {}; sources.push(this); }
+    addEventListener(type, f) { this.heard[type] = f; }
+    close() { this.readyState = 2; this.closed = true; }
+    fail(readyState) { this.readyState = readyState; if (this.onerror) this.onerror(); }
+  }
   const context = vm.createContext({
     window,
+    EventSource,
     Date,
     fetch: async (url, o) => { posted.push([url, JSON.parse(o.body)]); },
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; },
@@ -32,8 +40,57 @@ function load() {
     f();
     return t.ms;
   };
-  return { player, timers, posted, fire };
+  return { player, timers, posted, sources, fire };
 }
+
+test("a screen answered with an error opens its stream again after a wait", () => {
+  const { player, timers, sources, fire } = load();
+  const loaded = [];
+  const p = player();
+  p.load = (state) => loaded.push(state);
+  p.follow("/state", "/events");
+  assert.equal(sources.length, 1);
+  const waiting = () => timers.filter((t) => t.f && !t.every && t.ms < 45000).length; // the silence timer aside
+  sources[0].fail(0); // a dropped connection: the browser retries this one itself
+  assert.equal(waiting(), 0);
+  sources[0].fail(2); // a 503 or 404: closed for good
+  assert.equal(sources.length, 1, "not at once");
+  assert.ok(fire() >= 1000);
+  assert.deepEqual([sources.length, sources[1].url], [2, "/events"]);
+  sources[1].onmessage({ data: '{"v":2}' });
+  assert.equal(loaded.at(-1).v, 2, "and what it then says is shown");
+  sources[1].fail(2);
+  p.root = {}; p.layers = []; p._unwatch = () => {}; p._onResize = null;
+  p.stop();
+  assert.equal(timers.filter((t) => t.f && !t.every).length, 0, "a player that is gone opens no more");
+});
+
+test("a stream that goes quiet is opened again, and the screen is not reported online until it is heard", () => {
+  const { player, timers, posted, sources } = load();
+  const p = player({ nowUrl: "/now" });
+  p.load = () => {};
+  p.follow("/state", "/events");
+  const quiet = () => timers.filter((t) => t.f && t.ms === 45000);
+  const goQuiet = () => { const [t] = quiet(); const f = t.f; t.f = null; f(); };
+  p._report({ id: 3, label: "Welcome" });
+  assert.equal(posted.length, 1);
+
+  const first = quiet()[0];
+  sources[0].heard.ping(); // Relay's heartbeat
+  assert.equal(first.f, null, "a ping starts the wait again");
+  assert.equal(quiet().length, 1);
+
+  goQuiet(); // nothing for 45 seconds, and no error either
+  assert.deepEqual([sources.length, sources[0].closed, sources[1].url], [2, true, "/events"]);
+  p._report({ id: 3, label: "Welcome" });
+  assert.equal(posted.length, 1, "it does not say it is there");
+
+  goQuiet(); // still nothing: try again
+  assert.equal(sources.length, 3);
+
+  sources[2].onmessage({ data: "{}" });
+  assert.deepEqual([posted.length, posted.at(-1)], [2, ["/now", { item: 3, label: "Welcome" }]], "heard again, it says so at once");
+});
 
 test("today is Relay's day, whatever zone the screen's clock is in", () => {
   const p = load().player();

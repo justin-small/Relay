@@ -1,23 +1,31 @@
 """Signage routes' edges (the Rust signage module, #660) over HTTP against the running servers (#663): an id that is not a
 number is a 404 on every route that takes one, the player's small posts refuse bad bodies, a screen's state and page
-answer, and a deleted screen's event stream says "gone".
+answer, a deleted screen's event stream says "gone", and the two board widgets draw what is taken over (with the board's
+own layout script in Node, `tests/js/signage_board_widgets.mjs`, when Node is installed) and end it when pressed.
 
-The black-box half of tests/test_signage_routes.py. The database-down checks, the moved heartbeat clock and the board
-widgets read the app's own store and stay there, and in native/modules/signage's tests, until the app is removed (#665).
+What a player is shown for each kind of content and schedule is the module's own test (`native/modules/signage/tests/signage.rs`).
 
 Run: .venv/bin/python tests/test_signage_live.py
 """
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _harness import check, done, eq, section  # noqa: E402
+from _harness import check, done, eq, section, tmpdir  # noqa: E402
 from _live import Live, skip_without_server  # noqa: E402
 
 skip_without_server()
+node = shutil.which("node")
+WIDGETS = Path(__file__).resolve().parent / "js" / "signage_board_widgets.mjs"
 
 INT_ROUTES = [
     ("PUT", "/api/admin/signage/slots/x", {}), ("DELETE", "/api/admin/signage/slots/x", None),
@@ -29,10 +37,8 @@ INT_ROUTES = [
     ("PUT", "/api/admin/signage/override", {"playlist_id": "x", "until": "cleared", "target": "screen"}),
 ]
 
-with Live(config={"modules": {"signage": {"enabled": False}}}) as relay:
-    admin = relay.owner()
-    eq("the Owner switches the module on", admin.post("/api/admin/modules/signage", json={"enabled": True}).status_code, 200)
-    relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
+# On from the start: the players' own port is opened only when Relay starts (a module switched on later says so in the admin's notices).
+with Live(config={"modules": {"signage": {"enabled": True}}}) as relay:
     admin = relay.owner()
     public = relay.client(relay.module_url("signage"), timeout=5)
 
@@ -82,5 +88,67 @@ with Live(config={"modules": {"signage": {"enabled": False}}}) as relay:
             admin.delete(f"/api/admin/signage/screens/{screen['id']}")
             gone = next(line for line in lines if line.startswith("data: "))
         eq("a deleted screen is told it is gone", json.loads(gone[len("data: "):]).get("gone"), True)
+
+        # A quiet stream says an event the player can hear (a comment would not reach it) well inside its 45 seconds.
+        admin.post("/api/admin/signage/screens", json={"name": "Quiet", "slug": "quiet", "playlist_id": playlist["id"]})
+        with relay.client(relay.module_url("signage"), timeout=30).stream("GET", "/signage/_/events/quiet") as stream:
+            eq("a quiet stream pings", next((line for line in stream.iter_lines() if line.startswith("event: ")), ""), "event: ping")
+
+    board_items = [{"id": "t", "type": "signage.takeovers", "x": 0, "y": 0, "w": 4, "h": 2},
+                   {"id": "r", "type": "signage.return", "x": 4, "y": 0, "w": 3, "h": 1}]
+    made = admin.post("/api/admin/boards", json={"name": "Booth", "pages": [{"id": "p1", "name": "Page 1", "items": board_items}]})
+    board = f"/board/{made.json().get('saved')}"
+
+    def shown() -> dict:
+        """What a board screen draws: the items the board page embeds, fed its own data answer."""
+        page = admin.get(board).text
+        embedded = json.loads(re.search(r'<script id="boardData" type="application/json">(.*?)</script>', page, re.S).group(1))
+        answer = Path(tmpdir()) / "board.json"
+        answer.write_text(json.dumps({"items": embedded["board"]["pages"][0]["items"],
+                                      "data": admin.get(f"{board}/_/data").json()["items"]}), encoding="utf-8")
+        ran = subprocess.run([node, str(WIDGETS)], env={**os.environ, "RELAY_BOARD_ANSWER": str(answer)},
+                             capture_output=True, text=True, timeout=60)
+        check("the board's script drew them", ran.returncode == 0, ran.stderr[-3000:])
+        return json.loads(ran.stdout or "{}")
+
+    with section("the board widgets"):
+        eq("the board is made", made.status_code, 200)
+        if node:
+            idle = shown()
+            eq("nothing taken over: the list says so", idle["t"]["rows"], [["Every screen is playing its playlist", False]])
+            eq("…and the button, given no label of its own, is named and not lit", idle["r"], {"text": "Return signage to playlist", "lit": False})
+            group = admin.post("/api/admin/signage/groups", json={"name": "Foyer"}).json()
+            for target in ({"target": "group", "target_id": group["id"]}, {"target": "all"}):
+                eq(f"live captions on {target['target']}",
+                   admin.put("/api/admin/signage/takeover", json={"kind": "live", "view": "captions", **target}).status_code, 200)
+            taken = shown()
+            eq("each takeover is a marked row naming what it covers", sorted(taken["t"]["rows"]),
+               [["All screens: Live captions (translation)", True], ["Group Foyer: Live captions (translation)", True]])
+            eq("…and the button is lit", taken["r"]["lit"], True)
+            refused = relay.viewer().post(f"{board}/_/press/r", json={})
+            eq("someone who may not manage signage cannot press it", refused.status_code, 403)
+            eq("…and the takeovers stand", len(admin.get("/api/admin/signage").json()["takeovers"]), 2)
+            eq("the Owner presses it", admin.post(f"{board}/_/press/r", json={}).json(), {"ok": True})
+            after = shown()
+            eq("every takeover is ended", admin.get("/api/admin/signage").json()["takeovers"], [])
+            eq("…and the board says so again", (after["t"], after["r"]), (idle["t"], idle["r"]))
+
+    with section("switched off"):
+        eq("the Owner switches it off", admin.post("/api/admin/modules/signage", json={"enabled": False}).status_code, 200)
+        eq("the admin routes and the players' pages are gone at once",
+           (admin.get("/api/admin/signage").status_code, public.get("/signage/_/state/lobby").status_code), (404, 404))
+        eq("…and its board widgets are sent nothing", admin.get(f"{board}/_/data").json()["items"], {})
+        eq("on again, both answer at once",(admin.post("/api/admin/modules/signage", json={"enabled": True}).status_code,
+                                            admin.get("/api/admin/signage").status_code, public.get("/signage/_/player.js").status_code), (200, 200, 200))
+
+    with section("a broken database (last: the screens are gone for good)"):
+        with closing(sqlite3.connect(next(Path(relay.home).rglob("relay.db")))) as db, db:
+            tables = [t for (t,) in db.execute("select name from sqlite_master where type = 'table' and name like 'signage%screens'")]
+            eq("there is one table of screens", len(tables), 1)
+            db.execute(f"alter table {tables[0]} rename to screens_gone")
+        answers = [public.get("/signage/_/state/lobby"), admin.get("/api/admin/signage")]
+        check("the player and the admin are told it failed", all(r.status_code >= 500 for r in answers), [r.status_code for r in answers])
+        check("without the database's own words", not any(w in r.text.lower() for r in answers for w in ("sql", "no such table", "screens_gone")),
+              [r.text[:200] for r in answers])
 
 done()

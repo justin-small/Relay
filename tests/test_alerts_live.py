@@ -1,9 +1,8 @@
 """Alerts (#121) over HTTP against the running servers (#663): buttons and their validation, sending and acknowledging,
 a panel that sends, sign-in required (#175), stage messages (#214), levels (#215), replies (#216) and the history (#217).
 
-The black-box half of tests/test_alerts.py, against the Rust alerts and panels (#660). The checks that
-need a clock the test moves (auto-stop, the double tap), the open panel and screen streams and the app's in-process
-listeners stay there, and in native/relay-show's own tests, until the app is removed (#665).
+What needs a clock the test moves (auto-stop, the double tap), the open panel and screen streams and the listeners inside
+the server are relay-show's own tests (`native/relay-show/tests/alerts.rs`, `panels.rs`).
 
 Run: .venv/bin/python tests/test_alerts_live.py
 """

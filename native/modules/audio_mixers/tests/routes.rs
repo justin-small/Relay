@@ -130,6 +130,31 @@ fn upload_uri(did: &str, name: &str) -> String {
     format!("{A}/{did}/patch?name={name}")
 }
 
+/// TEST-05: every route that saves says so when the settings could not be written, and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_write_route_says_when_it_could_not_save() {
+    let fx = Osc::start(false).await;
+    let r = rig(json!({"desks": [desk("x", "FOH", "x32", fx.port), {"id": "av", "name": "Stage", "model": "avantis"}]}));
+    r.start().await;
+    held(&r, &["audio_mixers.view", "audio_mixers.control", "audio_mixers.manage"]);
+    let x = r.service().desk("x").unwrap();
+    wait_for("it connects", || x.driver.connected()).await;
+    for (method, uri, body) in [
+        ("PUT", format!("{A}/settings"), json!({"desks": []})),
+        ("POST", format!("{A}/x/baseline"), json!({})),
+        ("DELETE", format!("{A}/av/patch"), json!({})),
+    ] {
+        let said = r.store.refuses(relay_core::Module::routes(&*r.module), method, &uri, &body).await;
+        assert!(said.contains("The settings could not be saved."), "{method} {uri}: {said}");
+    }
+    // A show file is not JSON, so it is sent as it is.
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.raw(Method::POST, &upload_uri("av", "FOH.tar.gz"), fixture("avantis-bridge-3.tar.gz"), "application/octet-stream").await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("The settings could not be saved."), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_show_file_uploaded_for_a_desks_patch() {
     let (b3, b4) = (fixture("avantis-bridge-3.tar.gz"), fixture("avantis-bridge-4.tar.gz"));

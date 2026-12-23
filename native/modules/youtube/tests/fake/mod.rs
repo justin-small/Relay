@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use relay_core::access::Peer;
 use relay_core::caps::{PlanApi, PlanServices, StreamBoard, StreamEntry, StreamsCap, PLAN_API, STREAMS};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Host, SettingsStore as _, Shutdown};
 use relay_module_youtube::account::Endpoints;
 use relay_module_youtube::service::Waits;
 use relay_module_youtube::{Tuning, YouTube};
@@ -260,31 +260,7 @@ impl Authorizer for Board {
     }
 }
 
-/// The settings, and whether a save fails.
-pub struct Store(pub Mutex<HashMap<String, Value>>, pub AtomicBool);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        lock(&self.0).get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        if self.1.load(Ordering::Relaxed) {
-            return Err(relay_core::AppError::new(relay_core::error::ErrorCode::Internal));
-        }
-        let mut m = lock(&self.0);
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        lock(&self.0).insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::Store;
 
 // ---------------------------------------------------------------------------------------------------------------- the rig
 pub struct Rig {
@@ -306,7 +282,7 @@ pub async fn rig(g: &Google) -> Rig {
 }
 
 pub async fn rig_with(tuning: Tuning) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new()), AtomicBool::new(false)));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);

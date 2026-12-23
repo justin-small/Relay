@@ -436,30 +436,41 @@ impl Link {
 
     /// Pair a plan item title with a presentation (uuid), or remove the pairing (uuid empty). Saved in config.
     pub fn set_mapping(&self, item: &str, uuid: &str, name: &str) -> Result<Value, LinkFail> {
-        let s = self.settings();
         let key = plmatch::normalise(item);
-        let mut kept: Vec<Value> = s["mapping"].as_array().into_iter().flatten().filter(|m| plmatch::normalise(&text(m, "item")) != key).cloned().collect();
-        if !uuid.is_empty() {
-            kept.push(json!({"item": squeeze(item).chars().take(200).collect::<String>(), "uuid": uuid, "name": name}));
-        }
-        let (fields, problem) = link_fields(&json!({"mapping": kept}));
-        if !problem.is_empty() || key.is_empty() {
-            return Err(LinkFail::Told("pick_both"));
-        }
-        self.save(&json!({"mapping": fields["mapping"]}))?;
+        // Built from the pairings saved now, so two made at once are both kept.
+        self.save_link(|link| {
+            let mut kept: Vec<Value> = link["mapping"].as_array().into_iter().flatten().filter(|m| plmatch::normalise(&text(m, "item")) != key).cloned().collect();
+            if !uuid.is_empty() {
+                kept.push(json!({"item": squeeze(item).chars().take(200).collect::<String>(), "uuid": uuid, "name": name}));
+            }
+            let (fields, problem) = link_fields(&json!({"mapping": kept}));
+            if !problem.is_empty() || key.is_empty() {
+                return Err(LinkFail::Told("pick_both"));
+            }
+            link["mapping"] = fields["mapping"].clone();
+            Ok(())
+        })?;
         Ok(self.settings())
     }
 
     fn save(&self, fields: &Value) -> Result<(), LinkFail> {
-        let saved = self.f.settings();
-        let mut link = saved["link"].clone();
-        for (k, v) in fields.as_object().into_iter().flatten() {
-            link[k] = v.clone();
-        }
-        let mut next = saved;
-        next["link"] = link;
-        let clean = clean_stored(&next);
-        self.f.host().replace_settings(KEY, &clean).map_err(|_| LinkFail::Pro(ProError::new(Kind::Bad, "the settings could not be saved")))?;
+        self.save_link(|link| {
+            for (k, v) in fields.as_object().into_iter().flatten() {
+                link[k] = v.clone();
+            }
+            Ok(())
+        })
+    }
+
+    /// Change the plan link as one step, so a settings save made meanwhile is not undone.
+    fn save_link(&self, change: impl FnOnce(&mut Value) -> Result<(), LinkFail>) -> Result<(), LinkFail> {
+        let done = self.f.host().update_settings(KEY, |stored| {
+            let mut next = clean_stored(stored);
+            change(&mut next["link"])?;
+            *stored = clean_stored(&next);
+            Ok::<(), LinkFail>(())
+        });
+        done.map_err(|_| LinkFail::Pro(ProError::new(Kind::Bad, "the settings could not be saved")))??;
         self.st().rows_key = None;
         Ok(())
     }

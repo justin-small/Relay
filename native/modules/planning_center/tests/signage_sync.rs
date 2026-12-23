@@ -10,6 +10,7 @@ use bytes::Bytes;
 use http_body_util::BodyExt;
 use relay_core::caps::{ContentCap, ContentError, ContentResult, SignageContent, SIGNAGE_CONTENT};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Host, SettingsStore, Shutdown};
 use relay_module_planning_center::client::{Download, Op, PcError, Rate, Services};
 use relay_module_planning_center::follower::{Follower, MakeClient, Track};
@@ -149,22 +150,6 @@ impl SignageContent for Library {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, _key: &str, _changes: &Value) -> Result<(), relay_core::AppError> {
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 fn jpeg(tag: &str) -> Vec<u8> {
     [&[0xff, 0xd8, 0xff, 0xe0][..], tag.as_bytes(), &[0; 40]].concat()
 }
@@ -188,7 +173,7 @@ fn save(r: &Rig, signage: Value) {
 }
 
 fn rig() -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let pc = Arc::new(Pc::default());
     pc.item_files.lock().unwrap().insert("i1".into(), vec![att("a1", "welcome.jpg", "image/jpeg", "https://files/a1", "2026-11-01T10:00:00Z", false), att("d1", "sheet.pdf", "application/pdf", "https://files/d1", "x", false), att("l1", "link", "image/jpeg", "", "x", true)]);

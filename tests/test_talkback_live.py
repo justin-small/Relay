@@ -1,7 +1,7 @@
 """Talkback (#93) over HTTP against the running servers (#663, #680): the admin routes, their refusals and who may use them, the settings kept, and the
 module switched on and off.
 
-The black-box half of tests/test_talkback.py, against the Rust module. Starting a real session needs a patched lane and a transcription key, so the engine itself (text, cost, restarts) is the
+Starting a real session needs a patched lane and a transcription key, so the engine itself (text, cost, restarts) is the
 module's own Rust test, `native/modules/talkback/tests/talkback.rs`; here the refusals that come before a session are driven through the real server.
 
 Run: .venv/bin/python tests/test_talkback_live.py
@@ -115,7 +115,13 @@ with Live(config={"modules": {"talkback": {"enabled": True}}}) as relay:
 
     with section("switched off"):
         eq("the Owner switches it off", admin.post("/api/admin/modules/talkback", json={"enabled": False}).status_code, 200)
-        relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
-        eq("it answers 404 when off", admin.get(TB).status_code, 404)
+        eq("off at once: the routes and the reading page are gone", (admin.get(TB).status_code, relay.viewer().get("/talkback").status_code), (404, 404))
+
+    # The one restart among the live module tests: the others switch a running server, this one shows the switch is saved.
+    with section("the switch is kept over a restart"):
+        relay.restart_server()
+        admin = relay.owner()
+        eq("still off, though the config it began with had it on", admin.get(TB).status_code, 404)
+        eq("switched on again, it answers at once", (admin.post("/api/admin/modules/talkback", json={"enabled": True}).status_code, admin.get(TB).status_code), (200, 200))
 
 done()

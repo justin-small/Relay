@@ -23,7 +23,10 @@ fn key() -> Option<String> {
 
 #[tokio::test]
 async fn scribe_through_the_live_gateway_commits_a_turn() {
-    let (Some(key), Ok(path)) = (key(), std::env::var("LIVE_PCM")) else { return };
+    let (Some(key), Ok(path)) = (key(), std::env::var("LIVE_PCM")) else {
+        eprintln!("skipped: needs VERCEL_API_KEY and LIVE_PCM"); // allow-skip: a billed service and a recording
+        return;
+    };
     let pcm = std::fs::read(path).unwrap();
     let spec = (Backends::builtin().get("scribe").unwrap().session)(&json!({}), &key, "ENGLISH");
     let finals = Arc::new(Mutex::new(Vec::<String>::new()));

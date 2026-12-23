@@ -105,12 +105,10 @@ impl Module for OpenSoundMeter {
     }
 
     fn attach(&self, host: &Host) {
-        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone()) };
-        ctx.service.register();
-        let _ = self.ctx.set(ctx);
+        let _ = self.ctx.set(Ctx { host: host.clone(), service: Service::new(host.clone()) });
     }
 
-    /// Switched off: its source leaves the meters.
+    /// Relay stopping, or a source an earlier run left: off the meters.
     fn detach(&self, host: &Host) {
         match self.ctx.get() {
             Some(c) => c.service.unregister(),
@@ -131,8 +129,11 @@ impl Module for OpenSoundMeter {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // Switched off: its source leaves the meters, and it offers nothing.
             if let Some(c) = self.ctx.get() {
                 c.service.stop().await;
+                c.service.unregister();
+                c.host.withdraw_all(MANIFEST.id);
             }
         })
     }

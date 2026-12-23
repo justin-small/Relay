@@ -187,3 +187,34 @@ async fn a_changed_network_port_reads_the_console_again_at_once() {
     assert!(until(8.0, || c.seen().len() > seen).await, "read again without waiting for the next poll");
     r.stop().await;
 }
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said, _) = r.put("/api/admin/unifi/settings", json!({"poll_s": 20})).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+}
+
+/// TEST-05 for trusting the controller's certificate and taking the trust back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_trust_that_cannot_be_saved_is_not_reported_as_done() {
+    let (r, c) = set_up().await;
+    let (status, d, _) = r.put("/api/admin/unifi/settings", json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "probe_target": "127.0.0.1"})).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    for trust in [true, false] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said, _) = if trust {
+            r.post("/api/admin/unifi/trust", json!({"fingerprint": d["untrusted"]})).await
+        } else {
+            r.send(axum::http::Method::DELETE, "/api/admin/unifi/trust", None).await
+        };
+        r.store.assert_refused(&before, code, &said);
+        assert!(said.to_string().contains("could not be saved"), "{said}");
+    }
+    r.stop().await;
+}

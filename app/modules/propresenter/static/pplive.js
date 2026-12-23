@@ -51,16 +51,18 @@
       ['lbPlaylist', 'ppSgPlaylist', 'svTimer'].forEach(function (id) { $(id).dataset.filled = ''; });
       filled = true;
     }
+    // Asked only while ProPresenter answers: with none set up, both reads can only fail.
+    const up = !!(body && body.state && body.state.connected);
     if (!listed.playlists) {
       let pl = null;
-      try { pl = flatten((await call(BASE + '/playlists')).playlists, []); } catch (e) { /* ProPresenter not answering */ }
+      if (up) try { pl = flatten((await call(BASE + '/playlists')).playlists, []); } catch (e) { /* ProPresenter not answering */ }
       choices($('lbPlaylist'), 'Choose a playlist', pl, lobby.playlist);
       choices($('ppSgPlaylist'), 'Choose a playlist', pl, sg.playlist);
       listed.playlists = !!pl;
     }
     if (!listed.timers) {
       let timers = null;
-      try { timers = (await call(BASE + '/timers')).timers || []; } catch (e) { /* the same */ }
+      if (up) try { timers = (await call(BASE + '/timers')).timers || []; } catch (e) { /* the same */ }
       choices($('svTimer'), 'No countdown', timers, view_.timer);
       listed.timers = !!timers;
     }

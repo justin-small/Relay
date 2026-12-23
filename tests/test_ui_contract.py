@@ -31,7 +31,9 @@ HELPERS = ("can", "api", "el", "say", "confirm")
 MIN_BODY = 60
 # The remote phone page is reached through the remote-access tunnel, which exposes only its own four routes
 # (app/modules/intercom_remote/routes.py REMOTE_ROUTES), so it cannot load core's script.
-OWN_HELPERS_ALLOWED = {"app/modules/intercom_remote/static/phone.js"}
+OWN_HELPERS_ALLOWED = {"app/modules/intercom_remote/static/phone.js",
+                       # The parent-paging room screen is a page of its own on a listener that serves no core script.
+                       "app/modules/parent_paging/templates/room.html"}
 # Core routes behind the shared pickers (#546) and the scripts that may call them. network_channels.js and network_map.js
 # are the Network page's own lists (merge, rename, record a cable): they edit channels and cables, they do not offer a choice.
 PICKER_ROUTES = {
@@ -42,7 +44,7 @@ PICKER_ROUTES = {
 }
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, done, eq, section  # noqa: E402
+from _harness import check, done, eq, section, tmpdir  # noqa: E402
 
 
 def scripts() -> list[Path]:
@@ -57,6 +59,26 @@ def scripts() -> list[Path]:
 
 REGEX_BEFORE = set("(,=:[!&|?{};+-*%<>~^")
 REGEX_WORDS = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do"}
+
+
+INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)(?![^>]*\btype=\"application/(?:ld\+)?json)[^>]*>(.*?)</script>", re.S | re.I)
+
+
+def source(p: Path) -> str:
+    """The script a file carries: all of a .js file; a template's inline <script> blocks, every other character
+    blanked so line numbers still match."""
+    src = p.read_text(encoding="utf-8")
+    if p.suffix != ".html":
+        return src
+    out = [c if c == "\n" else " " for c in src]
+    for m in INLINE_SCRIPT.finditer(src):
+        out[m.start(1):m.end(1)] = m.group(1)
+    return "".join(out)
+
+
+def all_scripts() -> list[Path]:
+    """Every script file, and every template with a script written into it."""
+    return scripts() + [t for t in templates() if source(t).strip()]
 
 
 def mask(src: str) -> str:
@@ -148,10 +170,18 @@ DEF = re.compile(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|\b([A-Za-z_$][\w$]
 ARROW = re.compile(r"\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>")
 
 
+ARROW_BLOCK = re.compile(r"\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*(?=\{)")
+
+
 def functions(path: Path):
     """(name, normalised "(params) {body}", body length) for every named function in a script."""
-    src = path.read_text(encoding="utf-8")
+    src = source(path)
     masked = mask(src)
+    for m in ARROW_BLOCK.finditer(masked):
+        bc = close_of(masked, m.end())
+        if bc != -1:
+            body = " ".join(src[m.end():bc].split())
+            yield m.group(1), "=> " + " ".join(src[m.start(2):m.end(2)].split()) + " " + body, len(body)
     for m in DEF.finditer(masked):
         name = m.group(1) or m.group(2)
         po = m.end() - 1
@@ -171,7 +201,7 @@ def functions(path: Path):
 
 
 def defined_helpers(path: Path) -> list[str]:
-    masked = mask(path.read_text(encoding="utf-8"))
+    masked = mask(source(path))
     names = [m.group(1) or m.group(2) for m in DEF.finditer(masked)] + [m.group(1) for m in ARROW.finditer(masked)]
     return sorted({n for n in names if n in HELPERS})
 
@@ -179,7 +209,7 @@ def defined_helpers(path: Path) -> list[str]:
 def copies() -> set[tuple[str, str, str]]:
     """(name, hash, file) for every function whose body is in more than one file."""
     seen: dict[str, set[tuple[str, str]]] = {}
-    for p in scripts():
+    for p in all_scripts():
         rel = p.relative_to(ROOT).as_posix()
         for name, text, length in functions(p):
             if length <= MIN_BODY:
@@ -248,6 +278,13 @@ def main() -> None:
         for name in HELPERS:
             check(f"relayUI exports {name}", re.search(r"\b" + name + r": " + name + r"\b", text))
 
+    with section("scripts written into templates are read"):
+        sample = Path(tmpdir("relay-ui-")) / "sample.html"
+        sample.write_text("<p>api(</p>\n<script>\nconst api = (path) => { return fetch(path); };\n</script>\n"
+                          '<script src="/static/a.js"></script>\n', encoding="utf-8")
+        eq("a helper of its own is seen", defined_helpers(sample), ["api"])
+        eq("its body is compared, though it is an arrow", [name for name, _t, _n in functions(sample)], ["api"])
+
     with section("no new copies between scripts"):
         now, base = copies(), read_baseline()
         new = sorted(now - base)
@@ -259,7 +296,7 @@ def main() -> None:
 
     with section("module scripts use the shared helpers"):
         bad = {}
-        for p in scripts():
+        for p in all_scripts():
             rel = p.relative_to(ROOT).as_posix()
             if not rel.startswith("app/modules/") or rel in OWN_HELPERS_ALLOWED:
                 continue
@@ -270,21 +307,21 @@ def main() -> None:
 
     with section("confirm() goes through relayUI"):
         bad = []
-        for p in scripts():
+        for p in all_scripts():
             if p == SHARED:
                 continue
-            masked = mask(p.read_text(encoding="utf-8"))
+            masked = mask(source(p))
             for m in re.finditer(r"(?<![\w$.])(?:window\.)?confirm\s*\(", masked):
                 bad.append(f"{p.relative_to(ROOT).as_posix()}:{masked.count(chr(10), 0, m.start()) + 1}")
         eq("direct confirm() calls (use await relayUI.confirm)", bad, [])
 
     with section("ports, channels and routes are chosen with the shared pickers (#546)"):
         bad = []
-        for p in scripts():
+        for p in all_scripts():
             if p == SHARED:
                 continue
             rel = p.relative_to(ROOT).as_posix()
-            src = p.read_text(encoding="utf-8")
+            src = source(p)
             for route, owners in PICKER_ROUTES.items():
                 if route in src and rel not in owners:
                     bad.append(f"{rel} calls {route}")
@@ -330,8 +367,8 @@ def main() -> None:
 
     with section("the scanner reads every script"):
         # A script the scanner cannot balance would hide its copies; this keeps it honest.
-        for p in scripts():
-            masked = mask(p.read_text(encoding="utf-8"))
+        for p in all_scripts():
+            masked = mask(source(p))
             depth = sum(masked.count(c) for c in "({[") - sum(masked.count(c) for c in ")}]")
             check(f"{p.relative_to(ROOT).as_posix()} balances", depth == 0, depth)
 

@@ -257,7 +257,7 @@ async fn the_next_broadcast_is_not_one_that_never_started() {
 #[tokio::test]
 async fn an_account_that_cannot_be_saved_says_so_and_keeps_its_access() {
     let (r, g) = scheduled().await;
-    r.store.1.store(true, Ordering::Relaxed);
+    r.store.refuse_writes(usize::MAX);
     let (_, d, _) = r.post("/api/admin/youtube/account/disconnect", json!({})).await;
     assert_eq!((&d["ok"], &d["state"]), (&json!(false), &json!("connected")));
     assert!(d["message"].as_str().unwrap().contains("could not save"), "{d}");
@@ -266,7 +266,7 @@ async fn an_account_that_cannot_be_saved_says_so_and_keeps_its_access() {
     let g = google().await;
     let r = rig(&g).await;
     r.save(json!({"client_id": "c.apps.googleusercontent.com", "client_secret": "s"}));
-    r.store.1.store(true, Ordering::Relaxed);
+    r.store.refuse_writes(usize::MAX);
     g.script("POST", "/device/code", vec![(200, json!({"device_code": "d", "user_code": "U", "verification_url": "https://www.google.com/device", "expires_in": 600, "interval": 0.01}))]);
     g.script("POST", "/token", vec![(200, json!({"access_token": "a", "refresh_token": "b", "expires_in": 3600}))]);
     g.script("GET", &format!("{API}/channels"), vec![(200, json!({"items": [{"id": "UC", "snippet": {"title": "Grace"}}]}))]);
@@ -274,4 +274,18 @@ async fn an_account_that_cannot_be_saved_says_so_and_keeps_its_access() {
     r.post("/api/admin/youtube/account/connect", json!({})).await;
     assert!(until(3.0, || r.service().account.status()["message"].as_str().is_some_and(|m| m.contains("could not save"))).await);
     assert_eq!(r.service().account.status()["state"], json!("disconnected"));
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let g = google().await;
+    let r = rig(&g).await;
+    // Disconnecting the account is in `an_account_that_cannot_be_saved_says_so_and_keeps_its_access` above.
+    for uri in ["/api/admin/youtube/settings", "/api/admin/youtube/schedule", "/api/admin/youtube/links"] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said, _) = r.put(uri, serde_json::json!({})).await;
+        r.store.assert_refused(&before, code, &said);
+    }
 }

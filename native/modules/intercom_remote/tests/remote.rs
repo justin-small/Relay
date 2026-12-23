@@ -2,7 +2,7 @@
 //! The remote intercom without a network (`tests/test_intercom_remote.py`): a real database, and a stand-in for each of the intercom's seam, Relay's
 //! cloud and the audio side. The audio side's own `libwebrtc` calls need real sessions and are not checked here.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +19,8 @@ use relay_bus::fake::FakeBackend;
 use relay_core::access::Caller;
 use relay_core::future::BoxFuture;
 use relay_core::remote::{BridgeCap, CloudCap, CloudFailure, IntercomCap, IntercomSeam, Joined, Phone, PhoneHooks, Refused, RelayCloud, BRIDGE, CLOUD, INTERCOM};
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_intercom_remote::bridge::{backoff, mic_name, track_name, State};
 use relay_module_intercom_remote::cloud::{Realtime, TURN_REUSE};
 use relay_module_intercom_remote::media::{ice_config, watch_publisher, Media};
@@ -84,23 +85,6 @@ impl Authorizer for Accounts {
             (password == "correct horse").then(|| (id, username.to_uppercase()))
         })
     }
-}
-
-#[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        self.replace(key, changes)
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
 }
 
 /// Relay's cloud: what was asked, and answers a test can change.
@@ -321,11 +305,13 @@ struct Rig {
     intercom: Log,
     config: Arc<Mutex<Vec<Value>>>,
     router: Router,
+    store: Arc<Store>,
 }
 
 async fn rig_with(cloud: Arc<Cloud>) -> Rig {
     let pool = database().await;
-    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default()));
+    let store = Arc::new(Store::default());
+    let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     host.set_authorizer(Arc::new(Accounts));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
     let intercom = Log::default();
@@ -339,7 +325,7 @@ async fn rig_with(cloud: Arc<Cloud>) -> Rig {
     module.attach(&host);
     let router = module.routes();
     module.start(host.clone(), json!({})).await.unwrap();
-    Rig { module, host, pool, cloud, media, intercom, config, router }
+    Rig { module, host, pool, cloud, media, intercom, config, router, store }
 }
 
 /// Started, and connected to the stand-in cloud.
@@ -883,4 +869,14 @@ async fn the_migration_waits_for_another_writer_instead_of_giving_up() {
     waiting.await.unwrap().expect("migrated");
     pool.close().await;
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.call("PUT", "/api/admin/intercom-remote/feeds", true, Some(serde_json::json!({"feeds": [{"channel": 1, "lane": 1}]})), "a").await;
+    r.store.assert_refused(&before, code, &said);
 }

@@ -1,7 +1,7 @@
 """Signal map (#679) over HTTP against the running servers: the patch list saved, shown with Dante off, replaced and removed, the refusals, who may use the routes,
 the audit trail and the module switched on and off.
 
-The black-box half of tests/test_signalmap.py, against the Rust module. Reading a patch list and joining it with Dante's routing (every state, the switch port,
+Reading a patch list and joining it with Dante's routing (every state, the switch port,
 a desk's show-file patch) are the module's own Rust tests (`native/modules/signalmap/tests/`); here the routes are driven through the real server.
 
 Run: .venv/bin/python tests/test_signalmap_live.py
@@ -68,7 +68,7 @@ with Live(config={"modules": {"signalmap": {"enabled": True}}}) as relay:
 
     with section("switched off"):
         eq("the Owner switches it off", admin.post("/api/admin/modules/signalmap", json={"enabled": False}).status_code, 200)
-        relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
-        eq("it answers 404 when off", admin.get(SM).status_code, 404)
+        eq("it answers 404 at once", admin.get(SM).status_code, 404)
+        eq("on again, it answers at once", (admin.post("/api/admin/modules/signalmap", json={"enabled": True}).status_code, admin.get(SM).status_code), (200, 200))
 
 done()

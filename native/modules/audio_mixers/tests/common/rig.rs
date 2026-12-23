@@ -15,7 +15,8 @@ use relay_core::access::Caller;
 use relay_core::caps::{CrewNotify, CREW_NOTIFY};
 use relay_core::future::BoxFuture;
 use relay_core::routes::{RouteProvider, RouteResult, Routes, RoutesCap, ROUTES};
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_audio_mixers::drivers::Tuning;
 use relay_module_audio_mixers::service::Service;
 use relay_module_audio_mixers::settings::clean_settings;
@@ -26,28 +27,6 @@ use tower::ServiceExt;
 use super::fakes::lock;
 
 pub const A: &str = "/api/admin/audio_mixers";
-
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        lock(&self.0).get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = lock(&self.0);
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        lock(&self.0).insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
 
 /// The accounts: refuses the permissions it is told to, and says who is signed in.
 #[derive(Default)]
@@ -184,7 +163,7 @@ pub fn rig(settings: Value) -> Rig {
 
 /// [`rig`] with other waits.
 pub fn rig_with(settings: Value, tuning: Tuning) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     lock(&store.0).insert("audio_mixers".to_owned(), clean_settings(&settings));
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());

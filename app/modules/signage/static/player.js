@@ -24,6 +24,7 @@
   var STALL_STEPS = 3;          // a video that has not moved for this many steps is broken
   var RETRY_MAX_MS = 60000;
   var ENDED_MAX = 50;
+  var QUIET_MS = 45000;         // Relay says something on a screen's stream at least every 15 seconds
 
   function SignagePlayer(root, opts) {
     this.root = root;
@@ -522,10 +523,13 @@
     // With no item id, the Signage page shows these words rather than the item's own name.
     if (this.failed) label = 'Could not load the pushed file ' + (this.failed.t.label || '') + (label ? '; showing ' + label : '');
     var body = JSON.stringify({ item: item && !this.failed ? item.id : null, label: label });
-    try {
-      fetch(this.opts.nowUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
-        keepalive: true }).catch(function () { /* Relay is down; the next report says it */ });
-    } catch (e) { /* old browser */ }
+    // A screen that has stopped hearing from Relay is not online, so it does not say it is.
+    if (!this.deaf) {
+      try {
+        fetch(this.opts.nowUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
+          keepalive: true }).catch(function () { /* Relay is down; the next report says it */ });
+      } catch (e) { /* old browser */ }
+    }
     clearInterval(this._reportTimer);
     this._reportTimer = setInterval(function () { self._report(self._lastReport); }, REPORT_MS);
   };
@@ -539,27 +543,55 @@
     clearInterval(this._reportTimer);
     window.removeEventListener('resize', this._onResize);
     if (this.source) this.source.close();
+    clearTimeout(this._reopen);
+    clearTimeout(this._silence);
     for (var i = 0; i < this.layers.length; i++) this._clear(this.layers[i]);
     this.root.innerHTML = '';
     this.tk = null;
   };
 
-  /* Follow a screen: the state now, then every change Relay pushes. EventSource reconnects by itself. */
+  /* Follow a screen: the state now, then every change Relay pushes. EventSource retries a dropped connection by itself,
+     but closes for good when the answer is not a 200 (Relay still starting, Signage off), so that one is opened again.
+     A connection can also go quiet without ever failing (a Wi-Fi roam, a sleeping TV), so one that has said nothing for
+     QUIET_MS is opened again too, and until it is heard the screen stops reporting itself. */
   SignagePlayer.prototype.follow = function (stateUrl, eventsUrl) {
-    var self = this;
+    var self = this, open = function () {};
+    function listen() {
+      clearTimeout(self._silence);
+      self._silence = setTimeout(function () { self.deaf = true; open(); listen(); }, QUIET_MS);
+    }
+    function hear() {
+      var was = self.deaf;
+      self.deaf = false;
+      listen();
+      if (was && self._reportTimer) self._report(self._lastReport);
+    }
     fetch(stateUrl, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) { if (s) self.load(s); }).catch(function () { /* the stream will bring it */ });
     if (typeof EventSource === 'function') {
-      this.source = new EventSource(eventsUrl);
-      this.source.onmessage = function (ev) {
-        try { self.load(JSON.parse(ev.data)); } catch (e) { /* a bad message changes nothing */ }
+      open = function () {
+        clearTimeout(self._reopen);
+        if (self.source) self.source.close();
+        self.source = new EventSource(eventsUrl);
+        self.source.addEventListener('ping', hear);
+        self.source.onmessage = function (ev) {
+          hear();
+          try { self.load(JSON.parse(ev.data)); } catch (e) { /* a bad message changes nothing */ }
+        };
+        self.source.onerror = function () {
+          if (self.source.readyState !== 2) return;   // 2 is CLOSED
+          clearTimeout(self._reopen);
+          self._reopen = setTimeout(open, 5000);
+        };
       };
+      open();
     } else {
       setInterval(function () {
         fetch(stateUrl, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (s) { if (s) self.load(s); }).catch(function () {});
+          .then(function (s) { if (s) { hear(); self.load(s); } }).catch(function () {});
       }, 10000);
     }
+    listen();
   };
 
   global.SignagePlayer = SignagePlayer;

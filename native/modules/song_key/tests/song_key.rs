@@ -2,11 +2,11 @@
 //! Song key out: the key parser, the bytes on the wire, and a followed plan reaching real UDP sockets as OSC and as an
 //! rtpMIDI session.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use relay_core::caps::{DriveResult, LinkTrack, PlanLink, PLAN_LINK};
+use relay_core::testkit::Store;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_module_song_key::midiport::{Out, Ports};
 use relay_module_song_key::rtp::Timing;
@@ -52,22 +52,6 @@ fn cleans_settings() {
     let s = settings::clean(&json!({"osc_host": "bad host", "osc_port": 0, "channel": 40, "cc": 200, "rtp_port": 65535}));
     assert_eq!((s["osc_host"].clone(), s["osc_port"].clone(), s["channel"].clone(), s["cc"].clone(), s["rtp_port"].clone()), (json!(""), json!(9000), json!(1), Value::Null, json!(5004)));
     assert_eq!(settings::clean(&s), s);
-}
-
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.replace(key, value)
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
 }
 
 /// A MIDI port that keeps what it is sent.
@@ -121,7 +105,7 @@ async fn accept(socket: &UdpSocket) {
 async fn a_song_going_live_sends_its_key_once_on_every_output() {
     let osc = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let (control, data, rtp_port) = pair().await;
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     store.replace("song_key", &json!({"osc_host": "127.0.0.1", "osc_port": osc.local_addr().unwrap().port(), "rtp_host": "127.0.0.1", "rtp_port": rtp_port, "midi_port": "Desk"})).unwrap();
     let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     let live = Arc::new(Mutex::new("1".to_owned()));
@@ -190,4 +174,50 @@ fn a_peer_refusing_or_leaving_is_read_and_a_long_command_list_is_cut_at_fifteen_
     let many = vec![vec![0xB0, 1, 2]; 5];
     let sent = wire::rtp(1, 2, 3, &many);
     assert_eq!((sent[12], sent.len()), (15, 28));
+}
+
+/// TEST-24 (PRES-27): two songs go up in quick succession and the first one's plan lookup is the slow one. The desk must
+/// end on the second song's key. The first lookup is held until the second has had its chance to overtake it, so a
+/// listener that handled each announcement on its own task would send Bb and then G.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_lookup_cannot_send_the_song_before_last_after_the_last_one() {
+    let osc = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let store = Arc::new(Store::default());
+    store.put("song_key", json!({"osc_host": "127.0.0.1", "osc_port": osc.local_addr().unwrap().port(), "planning_center": false}));
+    let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
+    let (entered, was_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(released));
+    let tracks = move || {
+        let first = held.lock().unwrap().take();
+        if let Some(released) = first {
+            let _ = entered.send(());
+            // Bounded, so a failing run ends.
+            let _ = released.recv_timeout(Duration::from_secs(5));
+        }
+        let items = vec![json!({"id": "2", "type": "song", "title": "Amazing Grace", "key": "G"}), json!({"id": "3", "type": "song", "title": "How Great", "key": "Bb"})];
+        vec![LinkTrack { service_type: "100".to_owned(), items, ..LinkTrack::default() }]
+    };
+    host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(tracks), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    let second = Duration::from_secs(1);
+    let module = SongKey::with(Arc::new(Desk::default()), Duration::from_millis(20), Timing { invite: second, sync: second, lost: second });
+    module.attach(&host);
+    module.start(host.clone(), json!({})).await.unwrap();
+
+    host.announce("presentation.up", "Amazing Grace");
+    tokio::task::spawn_blocking(move || was_entered.recv_timeout(Duration::from_secs(5))).await.unwrap().expect("the first song is being looked up");
+    host.announce("presentation.up", "How Great");
+    let mut buf = [0u8; 64];
+    let mut sent = Vec::new();
+    if let Ok(got) = tokio::time::timeout(Duration::from_millis(500), osc.recv_from(&mut buf)).await {
+        sent.push(buf[..got.unwrap().0].to_vec());
+    }
+    release.send(()).unwrap();
+    while sent.len() < 4 {
+        sent.push(read(&osc).await.0);
+    }
+    let g = key::parse("G").unwrap();
+    let bb = key::parse("Bb").unwrap();
+    assert_eq!(sent, [wire::osc_key(&g), wire::osc_pc(&g), wire::osc_key(&bb), wire::osc_pc(&bb)]);
+    module.stop().await;
 }

@@ -36,6 +36,8 @@ struct Raised {
     /// Which alert it was, when the board says.
     alert: Option<String>,
     at: Instant,
+    /// Time a test says has passed since, on top of the clock's.
+    skipped: Duration,
 }
 
 #[derive(Default)]
@@ -100,6 +102,14 @@ impl Service {
         }
         self.press(false, false, "");
         *lock(&self.held) = Held::default();
+    }
+
+    /// As if `by` had passed since the alert was raised, so a test does not wait out the repeat time.
+    #[doc(hidden)]
+    pub fn skip(&self, by: Duration) {
+        if let Some(raised) = lock(&self.held).raised.as_mut() {
+            raised.skipped = raised.skipped.saturating_add(by);
+        }
     }
 
     /// The settings changed: ask now.
@@ -190,11 +200,11 @@ impl Service {
         answered |= matches!(state.as_deref(), Some("seen" | "cancelled"));
         answered &= !worse;
         lock(&self.held).answered = answered;
-        let due = due(worse, answered, mine.as_ref().map(|m| m.at.elapsed()));
+        let due = due(worse, answered, mine.as_ref().map(|m| m.at.elapsed().saturating_add(m.skipped)));
         let Some(id) = self.button(button).filter(|id| due && !buttons.0.is_on(id)) else { return };
         if buttons.0.press(&id, BY) {
             let alert = buttons.0.latest(&id).map(|(alert, _)| alert);
-            lock(&self.held).raised = Some(Raised { button: id, alert, at: Instant::now() });
+            lock(&self.held).raised = Some(Raised { button: id, alert, at: Instant::now(), skipped: Duration::ZERO });
         }
     }
 

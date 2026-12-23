@@ -104,7 +104,7 @@ const GONE: &str = "Relay.gone";
 
 impl Cdp {
     pub async fn connect(url: &str) -> Result<Cdp, String> {
-        let (ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|_| "Chromium would not let Relay connect.".to_owned())?;
+        let (ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|_| "Chromium would not let Relay connect.".to_owned())?; // allow-socket: Chromium on this computer
         let (mut sink, mut stream) = ws.split();
         let (out, mut rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));

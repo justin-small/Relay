@@ -14,7 +14,8 @@ use bytes::Bytes;
 use http_body_util::BodyExt;
 use relay_core::future::BoxFuture;
 use relay_core::screens::{SignageSource, SIGNAGE_SOURCE};
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_signage_web::check::{self, exchange, Fetch, FetchError, Reply, Web};
 use relay_module_signage_web::links::{self, clean_link, clean_stored, frame_verdict, parse_youtube, resolve_web, resolve_youtube};
 use relay_module_signage_web::SignageWeb;
@@ -212,28 +213,6 @@ async fn an_answer_is_read_off_an_open_stream() {
     assert!(sent.starts_with("GET /menu?x=1 HTTP/1.1\r\n") && sent.to_lowercase().contains("host: example.org\r\n") && sent.contains("user-agent: Relay-signage-check"), "{sent}");
 }
 
-struct Settings(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Settings {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 /// Who may do what, and the audit entries kept.
 #[derive(Default)]
 struct Gate {
@@ -263,6 +242,7 @@ struct Rig {
     answers: Arc<Answers>,
     gate: Arc<Gate>,
     router: axum::Router,
+    store: Arc<Store>,
 }
 
 struct Shared(Arc<Answers>);
@@ -275,14 +255,14 @@ impl Fetch for Shared {
 
 fn rig() -> Rig {
     let answers = Arc::new(Answers::default());
-    let settings = Arc::new(Settings(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(settings);
+    let store = Arc::new(Store::default());
+    let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
     host.set_authorizer(std::sync::Arc::clone(&gate) as _);
     let module = SignageWeb::with_fetcher(Arc::new(Shared(std::sync::Arc::clone(&answers))));
     module.attach(&host);
     let router = module.routes();
-    Rig { module, host, answers, gate, router }
+    Rig { module, host, answers, gate, router, store }
 }
 
 async fn send(r: &Rig, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -364,13 +344,14 @@ impl Fetch for RenamesMidCheck {
 #[tokio::test]
 async fn a_check_does_not_undo_a_save_made_while_it_ran() {
     let meanwhile = Arc::new(Mutex::new(None));
-    let host = Host::new(Shutdown::new()).with_store(Arc::new(Settings(Mutex::new(HashMap::new()))));
+    let store = Arc::new(Store::default());
+    let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
     host.set_authorizer(std::sync::Arc::clone(&gate) as _);
     let module = SignageWeb::with_fetcher(Arc::new(RenamesMidCheck(std::sync::Arc::clone(&meanwhile))));
     module.attach(&host);
     let router = module.routes();
-    let r = Rig { module, host, answers: Arc::new(Answers::default()), gate, router };
+    let r = Rig { module, host, answers: Arc::new(Answers::default()), gate, router, store };
     let (_, link) = send(&r, Method::POST, "/api/admin/signage-web/links", Some(json!({"url": "https://example.org/menu"}))).await;
     let id = link["id"].as_str().unwrap();
     *meanwhile.lock().unwrap() = Some(r.host.clone());
@@ -451,4 +432,27 @@ fn the_module_describes_itself_as_python_did() {
     assert_eq!(m.manifest().uses, &["signage"]);
     assert_eq!(m.manifest().route_prefixes, &["/api/admin/signage-web"]);
     assert_eq!(links::MAX_LINKS, 200);
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig();
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = send(&r, Method::POST, "/api/admin/signage-web/links", Some(serde_json::json!({"url": "https://example.org/menu"}))).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+
+    let (code, link) = send(&r, Method::POST, "/api/admin/signage-web/links", Some(serde_json::json!({"url": "https://example.org/menu"}))).await;
+    assert_eq!(code, StatusCode::OK, "{link}");
+    let one = format!("/api/admin/signage-web/links/{}", link["id"].as_str().unwrap());
+    let check = format!("{one}/check");
+    for (method, uri, body) in [(Method::PUT, &one, Some(serde_json::json!({"name": "Menu"}))), (Method::DELETE, &one, None), (Method::POST, &check, None)] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said) = send(&r, method, uri, body).await;
+        r.store.assert_refused(&before, code, &said);
+        assert!(said.to_string().contains("could not be saved"), "{uri}: {said}");
+    }
 }

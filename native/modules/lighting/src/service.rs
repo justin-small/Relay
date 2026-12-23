@@ -1,13 +1,15 @@
 //! Settings, cue pages and the open programs for the lighting module (`service.py`, #377).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
+use tokio::task::JoinHandle;
 
 use crate::backend::{self, Backend, BackendError, Cue, Program, Timing};
 use crate::settings::{bare_of, clean_settings, cue_ref, public, route, runtime_programs};
@@ -25,16 +27,59 @@ pub struct Service {
     timing: Timing,
     /// Program id to its open backend.
     backends: Mutex<HashMap<String, Arc<dyn Backend>>>,
-    /// Program id to the last thing it could not do, in the order they happened.
-    errors: Mutex<Vec<(String, String)>>,
+    /// Shared with the probes.
+    seen: Arc<Seen>,
+    /// One per open program that answers, asking it until it is closed.
+    probes: Mutex<Vec<JoinHandle<()>>>,
     running: Mutex<bool>,
     /// Held across a start, stop or restart, so one closes what it opened before the next opens.
     life: tokio::sync::Mutex<()>,
 }
 
+/// What each program has said for itself since it was opened.
+#[derive(Default)]
+struct Seen {
+    /// Program id to the last thing it could not do, in the order they happened.
+    errors: Mutex<Vec<(String, String)>>,
+    /// Programs that have answered, and have not since failed to.
+    reached: Mutex<HashSet<String>>,
+}
+
+impl Seen {
+    fn set_error(&self, id: &str, text: &str) {
+        let mut e = lock(&self.errors);
+        match e.iter_mut().find(|(k, _)| k == id) {
+            Some(slot) => text.clone_into(&mut slot.1),
+            None => e.push((id.to_owned(), text.to_owned())),
+        }
+    }
+
+    /// It answered: what it could not do before is over.
+    fn answered(&self, id: &str) {
+        lock(&self.reached).insert(id.to_owned());
+        self.set_error(id, "");
+    }
+
+    fn unanswered(&self, id: &str, why: &str) {
+        lock(&self.reached).remove(id);
+        self.set_error(id, why);
+    }
+}
+
+/// Ask a program for its cues at once and then every `every`, so health does not wait for someone to open a page.
+async fn probe(backend: Arc<dyn Backend>, seen: Arc<Seen>, id: String, every: Duration) {
+    loop {
+        match backend.list_cues().await {
+            Ok(_) => seen.answered(&id),
+            Err(e) => seen.unanswered(&id, &e.0),
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
 impl Service {
     pub fn new(host: Host, timing: Timing) -> Arc<Self> {
-        Arc::new(Self { host, timing, backends: Mutex::default(), errors: Mutex::default(), running: Mutex::new(false), life: tokio::sync::Mutex::default() })
+        Arc::new(Self { host, timing, backends: Mutex::default(), seen: Arc::default(), probes: Mutex::default(), running: Mutex::new(false), life: tokio::sync::Mutex::default() })
     }
 
     fn raw(&self) -> Value {
@@ -62,32 +107,42 @@ impl Service {
         lock(&self.backends).get(program_id).cloned()
     }
 
-    fn set_error(&self, id: &str, text: &str) {
-        let mut e = lock(&self.errors);
-        match e.iter_mut().find(|(k, _)| k == id) {
-            Some(slot) => text.clone_into(&mut slot.1),
-            None => e.push((id.to_owned(), text.to_owned())),
+    /// Keep what is already said: the first complaint stands until the program answers or is opened again.
+    fn set_error_once(&self, id: &str, text: &str) {
+        if self.error_of(id).is_empty() {
+            self.seen.set_error(id, text);
         }
     }
 
-    /// Keep what is already said: the first complaint stands until the programs are opened again.
-    fn set_error_once(&self, id: &str, text: &str) {
-        if self.error_of(id).is_empty() {
-            self.set_error(id, text);
+    /// A connection test's answer: what failed stands as the program's complaint, and a success takes it back.
+    pub fn tested(&self, id: &str, result: &Value) {
+        if result["ok"] == json!(true) {
+            self.seen.answered(id);
+        } else {
+            self.seen.unanswered(id, result["detail"].as_str().unwrap_or(""));
         }
     }
 
     pub fn error_of(&self, id: &str) -> String {
-        lock(&self.errors).iter().find(|(k, _)| k == id).map_or_default(|(_, v)| v.clone())
+        lock(&self.seen.errors).iter().find(|(k, _)| k == id).map_or_default(|(_, v)| v.clone())
     }
 
     /// The first program's complaint, or none.
     pub fn error(&self) -> String {
-        lock(&self.errors).iter().find(|(_, v)| !v.is_empty()).map_or_default(|(_, v)| v.clone())
+        lock(&self.seen.errors).iter().find(|(_, v)| !v.is_empty()).map_or_default(|(_, v)| v.clone())
+    }
+
+    /// Whether the program can be asked anything at all: Lightkey and Vista are only told things.
+    pub fn answers(&self, program_id: &str) -> bool {
+        self.backend(program_id).is_some_and(|b| b.caps().list)
+    }
+
+    pub fn reached(&self, program_id: &str) -> bool {
+        lock(&self.seen.reached).contains(program_id)
     }
 
     // ------------------------------------------------------------------------------------------------------------------ life cycle
-    pub async fn start(&self) {
+    pub async fn start(self: &Arc<Self>) {
         let _life = self.life.lock().await;
         self.close().await;
         *lock(&self.running) = true;
@@ -100,25 +155,35 @@ impl Service {
         self.close().await;
     }
 
-    pub async fn restart(&self) {
+    pub async fn restart(self: &Arc<Self>) {
         let _life = self.life.lock().await;
         self.close().await;
         self.open();
     }
 
     fn open(&self) {
-        lock(&self.errors).clear();
+        lock(&self.seen.errors).clear();
+        lock(&self.seen.reached).clear();
         if !*lock(&self.running) {
             return;
         }
         for prog in self.programs() {
             let Some(kind) = prog["backend"].as_str().and_then(backend::kind) else { continue };
             let id = prog["id"].as_str().unwrap_or("").to_owned();
-            lock(&self.backends).insert(id, (kind.open)(Program::from_value(&prog), self.host.net().clone(), self.timing.clone()));
+            let backend = (kind.open)(Program::from_value(&prog), self.host.net().clone(), self.timing.clone());
+            if backend.caps().list {
+                lock(&self.probes).push(tokio::spawn(probe(Arc::clone(&backend), Arc::clone(&self.seen), id.clone(), self.timing.probe)));
+            }
+            lock(&self.backends).insert(id, backend);
         }
     }
 
     pub async fn close(&self) {
+        let probes: Vec<JoinHandle<()>> = lock(&self.probes).drain(..).collect();
+        for p in probes {
+            p.abort();
+            let _ = p.await;
+        }
         let open: Vec<Arc<dyn Backend>> = lock(&self.backends).drain().map(|(_, b)| b).collect();
         for b in open {
             b.close().await;
@@ -163,8 +228,11 @@ impl Service {
         let mut out = Vec::new();
         for (id, got) in join_all(asked).await {
             match got {
-                Ok(cues) => out.extend(cues.into_iter().map(|c| (cue_ref(id, &c.id, id == bare), c))),
-                Err(e) => self.set_error(id, &e.0),
+                Ok(cues) => {
+                    self.seen.answered(id);
+                    out.extend(cues.into_iter().map(|c| (cue_ref(id, &c.id, id == bare), c)));
+                }
+                Err(e) => self.seen.unanswered(id, &e.0),
             }
         }
         out
@@ -185,11 +253,15 @@ impl Service {
     pub async fn act(&self, verb: &str, cue_id: &str, level: Option<i64>) -> Result<(), BackendError> {
         let Some((pid, own)) = self.resolve(cue_id) else { return Err(BackendError::new("That cue's lighting program was removed.")) };
         let Some(b) = self.backend(&pid) else { return Err(BackendError::new("No lighting program is connected.")) };
-        match verb {
+        let done = match verb {
             "press" => b.press(&own).await,
             "release" => b.release(&own).await,
             _ => b.set_level(&own, level.unwrap_or(0)).await,
+        };
+        if done.is_ok() {
+            self.seen.set_error(&pid, "");
         }
+        done
     }
 
     /// Relay cue id to is-it-on, from every program that reports state; a program that does not answer is left out.
@@ -259,8 +331,10 @@ impl Service {
         }).collect();
         let state: serde_json::Map<String, Value> = state.into_iter().map(|(k, v)| (k, json!(v))).collect();
         for prog in out["programs"].as_array_mut().into_iter().flatten() {
-            let e = self.error_of(prog["id"].as_str().unwrap_or(""));
-            prog["error"] = json!(e);
+            let id = prog["id"].as_str().unwrap_or("").to_owned();
+            prog["error"] = json!(self.error_of(&id));
+            prog["answers"] = json!(self.answers(&id));
+            prog["reached"] = json!(self.reached(&id));
         }
         let any = self.any_open();
         if let Some(o) = out.as_object_mut() {

@@ -2,10 +2,11 @@
 //! ProPresenter drives Services LIVE (#138 stage 6; `pccontrol.drive`): the same Next / Previous presses a panel uses, one at a time, and NEVER taking
 //! control. Planning Center is a fake that behaves as a real account does (Next and Previous are refused, 403, without control; `toggle_control` takes it).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_module_planning_center::client::{Kind, Op, PcError, Rate, Services};
 use relay_module_planning_center::follower::{MakeClient, Track};
@@ -91,25 +92,9 @@ impl Services for World {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, _key: &str, _changes: &Value) -> Result<(), relay_core::AppError> {
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 /// A module following one plan of eight items, with the fake account behind it.
 async fn rig(items: usize) -> (PlanningCenter, Arc<World>, Vec<String>) {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     store.replace("planning_center", &relay_module_planning_center::settings::clean_stored(&json!({"app_id": "id", "secret": "s", "service_types": ["7"]}))).unwrap();
     let host = Host::new(Shutdown::new()).with_store(store);
     let world = Arc::new(World(Mutex::new(Live::default())));
@@ -198,6 +183,27 @@ async fn skipped_items_and_a_runaway_are_bounded() {
     let r = drive(&m, &order, &["40"], false).await;
     assert_eq!((r.result.as_str(), r.steps), ("too_far", 12), "one move never presses more than twelve times");
     assert_eq!(posts(&w).len(), 12);
+}
+
+/// TEST-05: redrawing the mics saves, and needs a plan with a service time to do it.
+#[tokio::test]
+async fn a_redraw_that_cannot_be_saved_is_not_reported_as_done() {
+    let store = Arc::new(Store::default());
+    store.replace("planning_center", &relay_module_planning_center::settings::clean_stored(&json!({"app_id": "id", "secret": "s", "service_types": ["7"]}))).unwrap();
+    let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
+    host.set_authorizer(Arc::new(relay_core::testkit::Gate::default()));
+    let world = Arc::new(World(Mutex::new(Live::default())));
+    let w = Arc::clone(&world);
+    let maker: MakeClient = Arc::new(move |_| Some(Arc::clone(&w) as Arc<dyn Services>));
+    let module = PlanningCenter::with_client(maker);
+    module.attach(&host);
+    let follower = Arc::clone(&module.ctx().unwrap().follower);
+    follower.tick(1.0).await;
+    let mut track = Track::new("7");
+    track.plan = Some(json!({"id": "700", "title": "Sunday", "times": [{"id": "t", "type": "service", "name": "", "starts_at": 1000.0, "ends_at": null, "live_starts_at": null, "live_ends_at": null}]}));
+    follower.put_track(track);
+    let said = store.refuses(module.routes(), "POST", "/api/admin/planning-center/rundown/redraw", &json!({"type": "7"})).await;
+    assert!(said.contains("could not be saved"), "{said}");
 }
 
 #[tokio::test]

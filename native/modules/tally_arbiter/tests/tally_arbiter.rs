@@ -16,6 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use relay_core::caps::{TallyBoard, TallyCap, TALLY};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_tally_arbiter::listener::Timing;
 use relay_module_tally_arbiter::proto::{cameras_from, decode, encode_event, Frame};
@@ -86,28 +87,6 @@ fn settings() {
 }
 
 // ------------------------------------------------------------------ what the module is given
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<(String, String)>>,
@@ -250,7 +229,7 @@ fn fast() -> Timing {
 }
 
 fn rig(timing: Timing) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -402,6 +381,5 @@ async fn the_admin_routes() {
     // switched off: nothing runs, nothing is left on the screens
     r.screens.publish("tally_arbiter", vec![json!({"n": 1})]);
     r.module.stop().await;
-    r.module.detach(&r.host);
     assert!(r.screens.from("tally_arbiter").is_none());
 }

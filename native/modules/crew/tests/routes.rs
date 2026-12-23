@@ -2,7 +2,7 @@
 //! Crew's routes on a real database and the real trait: the settings page, people and roles, check-in and devices, with the module on and off.
 //! The caller is named by a header (`x-user`, `x-perms`) because the accounts live in the server, not in this crate.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -13,6 +13,7 @@ use http_body_util::BodyExt;
 use relay_core::access::{Caller, Peer};
 use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, DriveResult, LinkTrack, PlanLink, DIRECTORY, PLAN_LINK};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
@@ -77,28 +78,6 @@ impl Authorizer for Accounts {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 /// What the push sender was asked to post: the endpoint and how long the body was.
 type Posted = Arc<Mutex<Vec<(String, usize)>>>;
 
@@ -146,7 +125,7 @@ async fn rig() -> Rig {
             .await
             .expect("user");
     }
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let accounts = Arc::new(Accounts { notes: Mutex::new(Vec::new()), searches: Mutex::new(Vec::new()), renames: Mutex::new(Vec::new()) });
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     host.set_authorizer(std::sync::Arc::clone(&accounts) as _);
@@ -184,6 +163,19 @@ impl Rig {
     async fn as_user(&self, method: Method, uri: &str, id: &str, perms: &str, body: Option<Value>) -> (StatusCode, Value) {
         self.call(method, uri, Some((id, perms)), [10, 0, 0, 9], body).await
     }
+}
+
+/// Audit test 24: a list saved elsewhere while the settings page saves is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    let r = Arc::new(rig().await);
+    let page = Arc::clone(&r);
+    let body = json!({"name": "Sunday", "show_plan": true, "geofence": null, "embed_hosts": ["vimeo.com"]});
+    let saving = async move { page.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(body)).await.0 };
+    let code = r.store.meanwhile("crew", |v| v["chat_words"] = json!(["darn"]), saving).await;
+    assert_eq!(code, Some(StatusCode::OK));
+    let saved = r.store.get("crew");
+    assert_eq!((&saved["embed_hosts"], &saved["chat_words"]), (&json!(["vimeo.com"]), &json!(["darn"])), "{saved}");
 }
 
 #[tokio::test]
@@ -514,6 +506,36 @@ async fn a_person_ticks_the_checklists_of_the_team_they_serve_on_today() {
     assert_eq!(still, 1, "editing a list keeps a tick on an item whose text did not change");
     assert_eq!(r.as_user(Method::DELETE, &format!("{t}/9999"), "1", EDITOR, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(r.as_user(Method::DELETE, &format!("{leads}/2?position_ref=team%3Apco%3A12"), "1", EDITOR, None).await.1["leads"], json!([]));
+}
+
+#[tokio::test]
+async fn a_new_plan_starts_with_every_checklist_tick_cleared() {
+    let r = rig().await;
+    let followed = Arc::new(Mutex::new("700"));
+    let now_followed = Arc::clone(&followed);
+    r.host_provide(Arc::new(PlanLink {
+        connected: Box::new(|| true),
+        tracks: Box::new(move || {
+            let mut track = today_plan();
+            track.plan = Some(json!({"id": *now_followed.lock().unwrap(), "title": "Sunday"}));
+            vec![track]
+        }),
+        drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })),
+    }));
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    let (code, _) = r.as_user(Method::POST, "/crew/api/checklists/templates", "1", EDITOR, Some(json!({"title": "Arrive", "items": ["Unlock"], "position": ""}))).await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, mine) = r.as_user(Method::GET, "/crew/api/checklists", "2", CHECK, None).await;
+    let uri = format!("/crew/api/checklists/item/{}", mine["lists"][0]["items"][0]["id"].as_i64().unwrap());
+    assert_eq!(r.as_user(Method::PUT, &uri, "2", CHECK, Some(json!({"done": true}))).await.0, StatusCode::OK);
+
+    *followed.lock().unwrap() = "800";
+    let (_, mine) = r.as_user(Method::GET, "/crew/api/checklists", "2", CHECK, None).await;
+    assert_eq!((mine["plan"].clone(), mine["lists"][0]["items"][0]["done_ts"].clone()), (json!("800"), Value::Null), "the new plan's item is open again");
+    let (_, board) = r.as_user(Method::GET, "/api/admin/crew/checklists", "1", EDITOR, None).await;
+    assert_eq!((board["plan"].clone(), board["done"].clone(), board["total"].clone()), (json!("800"), json!(0), json!(1)), "and the board counts nothing done");
+    let (_, past) = r.as_user(Method::GET, "/api/admin/crew/checklists?plan=700", "1", EDITOR, None).await;
+    assert_eq!((past["today"].clone(), past["done"].clone()), (json!(false), json!(1)), "last plan's tick is still there to look back at");
 }
 
 #[tokio::test]
@@ -1572,4 +1594,14 @@ async fn the_phone_app_lists_its_own_phone_and_reads_tally() {
     assert_eq!(r.as_user(Method::GET, "/crew/api/tally", "2", MEMBER, None).await.1, json!({"cameras": []}), "no board, no cameras");
     r.host.provide("core", relay_core::caps::TALLY, Arc::new(relay_core::caps::TallyCap(Arc::new(Board))));
     assert_eq!(r.as_user(Method::GET, "/crew/api/tally", "2", MEMBER, None).await.1, json!({"cameras": [{"n": 2, "program": true, "preview": false}]}));
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(serde_json::json!({"name": "Sunday", "show_plan": false}))).await;
+    r.store.assert_refused(&before, code, &said);
 }

@@ -24,6 +24,7 @@ import time
 import traceback
 
 fails: list[str] = []
+ran = 0                         # checks made; a script that made none has tested nothing
 # Tests keep the at-rest key (app/secretbox.py) in a file in their own temp state folder, never in the developer's
 # Keychain or Credential Manager.
 os.environ.setdefault("RELAY_KEY_STORE", "file")
@@ -31,6 +32,8 @@ SKIP_MARK = "SKIPPED:"          # tests/run_all.py and tests/conftest.py look fo
 
 
 def _report(ok: bool, label: str, detail: str = "") -> bool:
+    global ran
+    ran += 1
     print(("  ok   " if ok else "  FAIL ") + label)
     if not ok:
         if detail:
@@ -117,14 +120,33 @@ def _cleanup() -> None:
 
 
 def skip(reason: str) -> None:
-    """End the script now as skipped (exit 0), e.g. when an optional tool is not installed."""
+    """End the script now as skipped (exit 0), e.g. when an optional tool is not installed. A check that already
+    failed still fails the script."""
     print(f"{SKIP_MARK} {reason}")
+    if fails:
+        done()
     sys.exit(0)
 
 
 def done() -> None:
-    """Print the summary and exit 1 if anything failed."""
+    """Print the summary and exit 1 if anything failed, or if nothing was checked."""
+    if not ran:
+        print("\nnothing was checked")
+        sys.exit(1)
     if fails:
         print(f"\n{len(fails)} failed")
         sys.exit(1)
     print("\nall passed")
+
+
+def raised(now: dict, base: dict) -> list[str]:
+    """What a ratchet's --rebaseline must refuse: every count in `now` above the one in `base`. Counts are numbers, or
+    dicts of numbers, by file."""
+    out = []
+    for key, n in sorted(now.items(), key=str):
+        if isinstance(n, dict):
+            was = base.get(key, {})
+            out += [f"{key} {k}: {was.get(k, 0)} -> {v}" for k, v in n.items() if v > was.get(k, 0)]
+        elif n > base.get(key, 0):
+            out.append(f"{key}: {base.get(key, 0)} -> {n}")
+    return out

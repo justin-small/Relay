@@ -216,7 +216,6 @@ impl Module for AudioMixers {
 
     fn attach(&self, host: &Host) {
         let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()), bench: Arc::default() };
-        Self::offer(host, &ctx.service);
         let _ = self.ctx.set(ctx);
     }
 
@@ -245,6 +244,7 @@ impl Module for AudioMixers {
     fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
+                Self::offer(&c.host, &c.service);
                 let service = Arc::downgrade(&c.service);
                 let desks = PanelDesks(Box::new(move || service.upgrade().map_or(Value::Null, |s| panel::offers(&s))));
                 c.host.provide(PANEL_OWNER, PANEL_DESKS, Arc::new(desks));
@@ -270,6 +270,7 @@ impl Module for AudioMixers {
                 c.host.withdraw_all(TRACE_OWNER);
                 c.service.withdraw_routes();
                 c.service.stop().await;
+                c.host.withdraw_all(MANIFEST.id);
             }
         })
     }

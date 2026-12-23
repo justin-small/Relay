@@ -86,10 +86,13 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if ports.iter().enumerate().any(|(i, p)| ports[..i].contains(p)) {
         return error(400, "Give each REAPER computer its own listen port.");
     }
-    let new = clean_settings(&json!({"machines": machines, "projects": c.service.settings()["projects"]}));
-    if c.host.replace_settings(KEY, &new).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
+    // One step, so a project setting saved meanwhile is not undone.
+    let saved = c.host.update_settings(KEY, |stored| {
+        let new = clean_settings(&json!({"machines": machines, "projects": stored["projects"]}));
+        stored.clone_from(&new);
+        Ok::<_, ()>(new)
+    });
+    let Ok(Ok(new)) = saved else { return error(500, "The settings could not be saved.") };
     c.service.restart().await;
     let names: Vec<&str> = new["machines"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str()).collect();
     c.host.note(&parts, "reaper.settings", "Changed the REAPER computers", &if names.is_empty() { "(none)".to_owned() } else { names.join(", ") }, None).await;
@@ -262,9 +265,15 @@ async fn admin_projects_settings(State(c): State<Ctx>, req: Request) -> Response
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut new = c.service.settings();
-    new["projects"] = projects::clean(&payload);
-    if c.host.replace_settings(KEY, &new).is_err() {
+    let projects = projects::clean(&payload);
+    // One step, so a computer saved meanwhile is not undone.
+    let saved = c.host.update_settings(KEY, |stored| {
+        let mut new = clean_settings(stored);
+        new["projects"] = projects;
+        *stored = new;
+        Ok::<(), ()>(())
+    });
+    if saved.is_err() {
         return error(500, "The settings could not be saved.");
     }
     c.host.note(&parts, "reaper.projects", "Changed how REAPER project folders are made", "", None).await;

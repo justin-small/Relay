@@ -3,7 +3,6 @@
 //! its routes the way the server does.
 #![allow(dead_code, reason = "a helper that not every test uses")]
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,27 +48,7 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::Store;
 
 pub struct Rig {
     pub module: Arc<Lighting>,
@@ -90,11 +69,12 @@ pub fn quick() -> Timing {
         tap: Duration::from_millis(5),
         flash_hold: Duration::from_millis(20),
         settle: Duration::from_millis(20),
+        probe: Duration::from_millis(200),
     }
 }
 
 pub fn rig() -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);

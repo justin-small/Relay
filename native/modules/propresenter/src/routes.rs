@@ -88,86 +88,17 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let saved = c.follower.settings();
-    let mut merged = saved.clone();
-    const OWN: [&str; 11] = ["check", "computers", "host", "port", "lyrics", "timers", "tags", "link", "lobby", "view", "signage"];
-    for (k, v) in payload.as_object().into_iter().flatten() {
-        if saved.get(k).is_some() && !OWN.contains(&k.as_str()) {
-            merged[k] = v.clone();
-        }
-    }
-    if let Some(l) = payload["lyrics"].as_object() {
-        for (k, v) in l {
-            merged["lyrics"][k] = v.clone();
-        }
-    }
-    if payload.get("timers").is_some() {
-        let problem = timer_fields(&payload["timers"]).1;
-        if !problem.is_empty() {
-            return error(400, &problem);
-        }
-        merged["timers"] = settings::clean_timer_settings(&payload["timers"], &saved["timers"]);
-    }
-    if payload.get("tags").is_some() {
-        let problem = settings::tag_fields(&payload["tags"]).1;
-        if !problem.is_empty() {
-            return error(400, problem);
-        }
-        merged["tags"] = settings::clean_tag_settings(&payload["tags"], &saved["tags"]);
-    }
-    type Check = fn(&Value) -> (serde_json::Map<String, Value>, &'static str);
-    type Clean = fn(&Value, &Value) -> Value;
-    let blocks: [(&str, Check, Clean); 3] = [
-        ("lobby", settings::lobby_fields, settings::clean_lobby_settings),
-        ("view", settings::view_fields, settings::clean_view_settings),
-        ("signage", settings::signage_fields, settings::clean_signage_settings),
-    ];
-    for (key, check, clean) in blocks {
-        if payload.get(key).is_some() {
-            let problem = check(&payload[key]).1;
-            if !problem.is_empty() {
-                return error(400, problem);
-            }
-            merged[key] = clean(&payload[key], &saved[key]);
-        }
-    }
-    if payload.get("check").is_some() {
-        merged["check"] = settings::clean_check_settings(&payload["check"], &saved["check"]);
-    }
-    if payload.get("link").is_some() {
-        let problem = settings::link_fields(&payload["link"]).1;
-        if !problem.is_empty() {
-            return error(400, &problem);
-        }
-        merged["link"] = settings::clean_link_settings(&payload["link"], &saved["link"]);
-    }
-    let items: Vec<Value> = match payload["computers"].as_array() {
-        Some(list) => list.clone(),
-        None => vec![payload.clone()],
+    // One step: what the body leaves out is kept as it is now, not as it was before another save (a plan pairing, say).
+    let done = c.host.update_settings(KEY, |stored| {
+        let clean = merged_with(&clean_stored(stored), &payload)?;
+        stored.clone_from(&clean);
+        Ok::<_, (u16, String)>(clean)
+    });
+    let clean = match done {
+        Ok(Ok(clean)) => clean,
+        Ok(Err((status, why))) => return error(status, &why),
+        Err(_) => return error(503, "The settings could not be saved right now. Try again in a moment."),
     };
-    for item in &items {
-        let item = if item.is_object() { item.clone() } else { json!({}) };
-        if settings::truthy(&item["host"]) && settings::clean_host(&item["host"]).is_empty() {
-            return error(400, "Enter just the machine's name or IP address, with no http:// or port.");
-        }
-        let blank = matches!(&item["port"], Value::Null) || item["port"] == json!("") || item["port"] == json!(0);
-        if item.get("port").is_some() && !blank && settings::clean_port(&item["port"]) == 0 {
-            return error(400, "The port is a number from 1 to 65535.");
-        }
-    }
-    if payload["computers"].is_array() {
-        merged["computers"] = payload["computers"].clone();
-    } else if payload.get("host").is_some() || payload.get("port").is_some() {
-        // Before #483 the body held one computer's address: that edits the primary (or makes the first).
-        merged["computers"] = with_primary_address(&saved, &payload);
-    }
-    let clean = clean_stored(&merged);
-    if clean["enabled"] == Value::Bool(true) && !settings::addressed(&clean) {
-        return error(400, "Enter the machine's address and ProPresenter's port first, or pick its Relay Helper. The port is in ProPresenter's Network preferences.");
-    }
-    if c.host.replace_settings(KEY, &clean).is_err() {
-        return error(503, "The settings could not be saved right now. Try again in a moment.");
-    }
     let on = |v: &Value| if v == &Value::Bool(true) { "on" } else { "off" };
     tracing::info!(
         "ProPresenter settings saved ({}, view-only {}, slide tags {}, follow the plan {}, drive LIVE {})",
@@ -183,6 +114,87 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
     c.timers.refresh();
     c.host.announce(OFFERED_CHANGED, ""); // what a panel's menu may offer from ProPresenter changed
     Json(body_now(&c).await).into_response()
+}
+
+/// `saved` with the keys `payload` sent applied to it, or the status and sentence that say why it cannot be saved.
+fn merged_with(saved: &Value, payload: &Value) -> Result<Value, (u16, String)> {
+    let mut merged = saved.clone();
+    const OWN: [&str; 11] = ["check", "computers", "host", "port", "lyrics", "timers", "tags", "link", "lobby", "view", "signage"];
+    for (k, v) in payload.as_object().into_iter().flatten() {
+        if saved.get(k).is_some() && !OWN.contains(&k.as_str()) {
+            merged[k] = v.clone();
+        }
+    }
+    if let Some(l) = payload["lyrics"].as_object() {
+        for (k, v) in l {
+            merged["lyrics"][k] = v.clone();
+        }
+    }
+    if payload.get("timers").is_some() {
+        let problem = timer_fields(&payload["timers"]).1;
+        if !problem.is_empty() {
+            return Err((400, problem));
+        }
+        merged["timers"] = settings::clean_timer_settings(&payload["timers"], &saved["timers"]);
+    }
+    if payload.get("tags").is_some() {
+        let problem = settings::tag_fields(&payload["tags"]).1;
+        if !problem.is_empty() {
+            return Err((400, problem.to_owned()));
+        }
+        merged["tags"] = settings::clean_tag_settings(&payload["tags"], &saved["tags"]);
+    }
+    type Check = fn(&Value) -> (serde_json::Map<String, Value>, &'static str);
+    type Clean = fn(&Value, &Value) -> Value;
+    let blocks: [(&str, Check, Clean); 3] = [
+        ("lobby", settings::lobby_fields, settings::clean_lobby_settings),
+        ("view", settings::view_fields, settings::clean_view_settings),
+        ("signage", settings::signage_fields, settings::clean_signage_settings),
+    ];
+    for (key, check, clean) in blocks {
+        if payload.get(key).is_some() {
+            let problem = check(&payload[key]).1;
+            if !problem.is_empty() {
+                return Err((400, problem.to_owned()));
+            }
+            merged[key] = clean(&payload[key], &saved[key]);
+        }
+    }
+    if payload.get("check").is_some() {
+        merged["check"] = settings::clean_check_settings(&payload["check"], &saved["check"]);
+    }
+    if payload.get("link").is_some() {
+        let problem = settings::link_fields(&payload["link"]).1;
+        if !problem.is_empty() {
+            return Err((400, problem));
+        }
+        merged["link"] = settings::clean_link_settings(&payload["link"], &saved["link"]);
+    }
+    let items: Vec<Value> = match payload["computers"].as_array() {
+        Some(list) => list.clone(),
+        None => vec![payload.clone()],
+    };
+    for item in &items {
+        let item = if item.is_object() { item.clone() } else { json!({}) };
+        if settings::truthy(&item["host"]) && settings::clean_host(&item["host"]).is_empty() {
+            return Err((400, "Enter just the machine's name or IP address, with no http:// or port.".to_owned()));
+        }
+        let blank = matches!(&item["port"], Value::Null) || item["port"] == json!("") || item["port"] == json!(0);
+        if item.get("port").is_some() && !blank && settings::clean_port(&item["port"]) == 0 {
+            return Err((400, "The port is a number from 1 to 65535.".to_owned()));
+        }
+    }
+    if payload["computers"].is_array() {
+        merged["computers"] = payload["computers"].clone();
+    } else if payload.get("host").is_some() || payload.get("port").is_some() {
+        // Before #483 the body held one computer's address: that edits the primary (or makes the first).
+        merged["computers"] = with_primary_address(saved, payload);
+    }
+    let clean = clean_stored(&merged);
+    if clean["enabled"] == Value::Bool(true) && !settings::addressed(&clean) {
+        return Err((400, "Enter the machine's address and ProPresenter's port first, or pick its Relay Helper. The port is in ProPresenter's Network preferences.".to_owned()));
+    }
+    Ok(clean)
 }
 
 /// `GET /version` on the address in the form (saved or not). Changes nothing.

@@ -221,9 +221,10 @@ async fn admin_baseline(State(c): State<Ctx>, Path(did): Path<String>, req: Requ
     let (parts, _) = req.into_parts();
     let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
     let svc = Arc::clone(&c.service);
-    let got = tokio::task::spawn_blocking(move || svc.save_baseline(&did)).await.ok().flatten();
-    if got.is_none() {
-        return bad("Connect the desk before saving what it should look like.", 409);
+    match tokio::task::spawn_blocking(move || svc.try_save_baseline(&did)).await {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => return bad("Connect the desk before saving what it should look like.", 409),
+        Ok(Err(_)) | Err(_) => return bad("The settings could not be saved.", 500),
     }
     c.host.note(&parts, "audio_mixers.baseline", &format!("Saved the watchdog baseline for {}", d.cfg.name), "", None).await;
     let manage = can_manage(&c, &parts).await;

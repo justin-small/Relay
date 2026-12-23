@@ -61,38 +61,12 @@ permissions:
   contents: read
 
 jobs:
+  # Everything a pull request runs, on every system, against the tagged commit: main may have skipped CI. Only for a
+  # tag (a pull request already runs tests.yml itself), and only the publish job waits on it.
   test:
     name: Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.15'
-          cache: pip
-      # The sound card library the server is built against needs the ALSA headers.
-      # A mirror outage makes apt retry every package until the job's limit; fail fast instead.
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-        timeout-minutes: 3
-      - run: pip install -r requirements.txt
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native
-      # libwebrtc (the remote intercom) needs clang 21 and the GLib headers to build.
-      - name: libwebrtc build tools
-        run: bash tools/ci_webrtc_linux.sh
-        timeout-minutes: 5
-      - name: The Rust tests
-        working-directory: native
-        run: cargo test --locked --no-fail-fast --workspace
-      - name: The suite
-        run: python tests/run_all.py --no-clippy
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/tests.yml
 
   # The guide build lives in guide.yml, which also runs on its own for pull requests that change the guide.
   guide:

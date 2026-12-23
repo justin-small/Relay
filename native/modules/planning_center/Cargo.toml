@@ -34,3 +34,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 
 [lints]
 workspace = true
+
+[dev-dependencies.relay-core]
+path = "../../relay-core"
+features = ["testkit"]

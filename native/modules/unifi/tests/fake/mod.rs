@@ -14,7 +14,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::access::Peer;
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Host, SettingsStore as _, Shutdown};
 use relay_module_unifi::controller::fingerprint_of;
 use relay_module_unifi::service::Tuning;
 use relay_module_unifi::UniFi;
@@ -337,27 +337,7 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        lock(&self.0).get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = lock(&self.0);
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        lock(&self.0).insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::Store;
 
 pub struct Rig {
     pub module: Arc<UniFi>,
@@ -373,7 +353,7 @@ pub fn quick() -> Tuning {
 }
 
 pub async fn rig() -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);

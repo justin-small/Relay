@@ -32,10 +32,6 @@ with Live(config={"modules": {"crew": {"enabled": False}}}) as relay:
 
     r = admin.post("/api/admin/modules/crew", json={"enabled": True})
     eq("the Owner switches the module on", r.status_code, 200)
-    # The switch route is still the app's, which the Rust server is not told about while running; it reads the saved
-    # switch when it starts. Restart it (core's module routes are not ported yet).
-    relay.restart_server()
-    admin, member, anon = relay.owner(), relay.user("member", "crew1"), relay.anonymous()
 
     with section("the page"):
         eq("a member sees it linked on the home page", 'href="/crew"' in member.get("/home").text, True)
@@ -77,5 +73,9 @@ with Live(config={"modules": {"crew": {"enabled": False}}}) as relay:
         check("the page follows it", "Booth crew" in page and 'id="crPlan"' not in page)
         r = admin.post("/api/admin/crew", json={"name": "  A   very long name that goes on and on ", "show_plan": "x"})
         eq("a hand edit is refused, not saved", r.status_code, 400)
+
+    with section("switched off again"):
+        eq("the Owner switches it off", admin.post("/api/admin/modules/crew", json={"enabled": False}).status_code, 200)
+        eq("the page and the manifest are gone at once", (member.get("/crew").status_code, anon.get("/crew/_/manifest.webmanifest").status_code), (404, 404))
 
 done()

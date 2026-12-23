@@ -2,6 +2,7 @@
 //! RTA analyser, Open Sound Meter, alert webhooks, Planning Center and YouTube.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -179,12 +180,17 @@ pub async fn lighting(ports: Ports) -> Result<Vec<Device>, String> {
     let (s, p, l) = (Arc::clone(&state), push.clone(), Arc::clone(&log));
     let inner = listen(move |sock| tlc_serve(sock, Arc::clone(&s), p.clone(), Arc::clone(&l))).await?;
     let link = Link::tcp(ports.at(30), inner).await?;
+    let see = Arc::clone(&state);
     out.push(Device::new("tlc", "TheLightingController", "Lighting")
         .setup(&[("Program", "TheLightingController"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string()), ("Password", "relaymock")])
         .link(link)
         .state(move || {
-            let s = lock(&state);
+            let s = lock(&see);
             json!({"buttons on": s.buttons.iter().filter(|b| b.1).map(|b| b.0.clone()).collect::<Vec<_>>(), "master": s.master, "recent commands": *lock(&log)})
+        })
+        .actions(&[Action::button("add", "Add a Blackout button")], move |_, _| {
+            lock(&state).buttons.push(("Blackout".to_owned(), false));
+            Ok(())
         }));
 
     let state = Arc::new(Mutex::new(Qlc {
@@ -195,13 +201,21 @@ pub async fn lighting(ports: Ports) -> Result<Vec<Device>, String> {
     let (s, p, l) = (Arc::clone(&state), push.clone(), Arc::clone(&log));
     let inner = listen(move |sock| qlc_serve(sock, Arc::clone(&s), p.clone(), Arc::clone(&l))).await?;
     let link = Link::tcp(ports.at(31), inner).await?;
+    let see = Arc::clone(&state);
     out.push(Device::new("qlcplus", "QLC+", "Lighting")
         .setup(&[("Program", "QLC+"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
         .link(link)
         .state(move || {
-            let s = lock(&state);
+            let s = lock(&see);
             json!({"widgets": s.widgets.iter().map(|w| format!("{}: {}", w.1, w.3)).collect::<Vec<_>>(),
                 "functions running": s.functions.values().filter(|f| f.1).map(|f| f.0.clone()).collect::<Vec<_>>(), "recent commands": *lock(&log)})
+        })
+        .actions(&[Action::button("add", "Add a Blackout button")], move |_, _| {
+            let mut s = lock(&state);
+            if s.widgets.len() < 16 {
+                s.widgets.push(("5", "Blackout", "Button", "0".into()));
+            }
+            Ok(())
         }));
 
     // Lightkey and Vista are told things over OSC and answer nothing: show what arrives.
@@ -378,7 +392,7 @@ pub async fn tally(ports: Ports) -> Result<Vec<Device>, String> {
 }
 
 // ----------------------------------------------------------------------------------------------------- the RTA and sound level
-async fn rta_serve(sock: TcpStream, level: Arc<Mutex<f64>>) {
+async fn rta_serve(sock: TcpStream, level: Arc<Mutex<f64>>, silent: Arc<AtomicBool>) {
     let Ok(ws) = tokio_tungstenite::accept_async(sock).await else { return };
     let (mut sink, mut stream) = ws.split();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -389,7 +403,7 @@ async fn rta_serve(sock: TcpStream, level: Arc<Mutex<f64>>) {
                 let bands: Vec<f64> = (0..31).map(|i| spl - 20.0 - f64::from((i - 12i32).abs())).collect();
                 // The shape ProdMesh Remote RTA sends (read from a real one, 2026-12-21).
                 let message = json!({"alarm": {"state": 0}, "bands_db": bands, "fast_db": spl, "slow_db": spl, "leq_db": spl, "mode": "acoustic", "weighting": "A",
-                    "signal": {"enabled": true, "state": "ok", "silent_for_s": 0, "threshold_db": -60}});
+                    "signal": {"enabled": true, "state": if silent.load(Ordering::SeqCst) { "silent" } else { "ok" }, "silent_for_s": 0, "threshold_db": -60}});
                 if sink.send(Message::text(message.to_string())).await.is_err() { return; }
             }
             got = stream.next() => if !matches!(got, Some(Ok(_))) { return },
@@ -404,15 +418,21 @@ fn read_level(value: &str) -> Result<f64, String> {
 pub async fn sound(ports: Ports, osm_port: u16) -> Result<Vec<Device>, String> {
     let level = Arc::new(Mutex::new(78.0));
     let l = Arc::clone(&level);
-    let inner = listen(move |sock| rta_serve(sock, Arc::clone(&l))).await?;
+    let silent = Arc::new(AtomicBool::new(false));
+    let q = Arc::clone(&silent);
+    let inner = listen(move |sock| rta_serve(sock, Arc::clone(&l), Arc::clone(&q))).await?;
     let link = Link::tcp(ports.at(42), inner).await?;
     let (see, act) = (Arc::clone(&level), Arc::clone(&level));
     let rta = Device::new("rta", "ProdMesh RTA analyser", "ProdMesh RTA")
         .setup(&[("Address", &format!("ws://127.0.0.1:{}", link.port))])
         .link(link)
         .state(move || json!({"level (dB)": *lock(&see)}))
-        .actions(&[Action::field("level", "Set level", "dB")], move |_, value| {
-            *lock(&act) = read_level(value)?;
+        .actions(&[Action::field("level", "Set level", "dB"), Action::button("silence", "Signal lost/back")], move |action, value| {
+            if action == "silence" {
+                silent.fetch_xor(true, Ordering::SeqCst);
+            } else {
+                *lock(&act) = read_level(value)?;
+            }
             Ok(())
         });
 
@@ -522,7 +542,7 @@ fn item_time(id: &str, item: &str, from: i64, to: Option<i64>) -> Value {
     time
 }
 
-fn planning_center_answer(path: &str) -> (u16, Value) {
+fn planning_center_answer(path: &str, service_type: &str) -> (u16, Value) {
     let path = path.split('?').next().unwrap_or("");
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     // Two hours off, but still today: after 22:00 UTC that would be tomorrow, and Relay would show no plan for today.
@@ -533,7 +553,7 @@ fn planning_center_answer(path: &str) -> (u16, Value) {
     let doc = match parts.as_slice() {
         ["services", "v2"] => json!({"data": resource("1", "Organization", json!({"name": "Mock Church", "time_zone": "UTC"}))}),
         ["services", "v2", "me"] => json!({"data": resource("2", "Person", json!({"first_name": "Mock", "last_name": "Operator", "full_name": "Mock Operator"}))}),
-        ["services", "v2", "service_types"] => listing(vec![resource("100", "ServiceType", json!({"name": "Sunday Morning"}))]),
+        ["services", "v2", "service_types"] => listing(vec![resource("100", "ServiceType", json!({"name": service_type}))]),
         ["services", "v2", "service_types", _, "plans"] => listing(vec![plan]),
         ["services", "v2", "service_types", _, "plans", _] => json!({"data": plan, "included": [time]}),
         ["services", "v2", "service_types", _, "plans", _, "plan_times"] => listing(vec![time]),
@@ -568,16 +588,22 @@ fn planning_center_answer(path: &str) -> (u16, Value) {
 pub async fn planning_center(ports: Ports) -> Result<Vec<Device>, String> {
     let log = Log::default();
     let l = Arc::clone(&log);
+    let service_type = Arc::new(Mutex::new("Sunday Morning".to_owned()));
+    let named = Arc::clone(&service_type);
     let link = http(ports.at(50), move |r, _| {
         note(&l, format!("{} {}", r.method, r.path));
-        planning_center_answer(&r.path)
+        planning_center_answer(&r.path, &lock(&named))
     })
     .await?;
     Ok(vec![Device::new("planning_center", "Planning Center", "Planning Center")
         .setup(&[("Application ID", "mock"), ("Secret", "mock")])
         .env("RELAY_FAKE_PLANNING_CENTER", &format!("http://127.0.0.1:{}", link.port))
         .link(link)
-        .state(move || json!({"recent requests": *lock(&log)}))])
+        .state(move || json!({"recent requests": *lock(&log)}))
+        .actions(&[Action::field("service_type", "Rename the service type", "name")], move |_, value| {
+            value.trim().clone_into(&mut lock(&service_type));
+            Ok(())
+        })])
 }
 
 // --------------------------------------------------------------------------------------------------------------------- YouTube

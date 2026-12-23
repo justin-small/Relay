@@ -261,8 +261,6 @@ impl Module for PlanningCenter {
                 report.changed.notify_one();
             }
         }));
-        let follower = std::sync::Arc::clone(&ctx.follower);
-        host.provide(MANIFEST.id, relay_core::caps::PLAN_BUILDING_TIMES, Arc::new(relay_core::caps::PlanBuildingTimesCap(Box::new(move |building, from, to| building_times(&follower, building, from, to)))));
         let (f1, f2, f3, f4, f5, f6) = (std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower), std::sync::Arc::clone(&ctx.follower));
         let feed = Arc::clone(&ctx.feed);
         let zoned = std::sync::Arc::clone(&ctx.follower);
@@ -303,6 +301,8 @@ impl Module for PlanningCenter {
             offer_triggers(&host, &p.ctx.follower);
             // What core and other modules ask for by name (#523), offered only while the module is on.
             host.provide(MANIFEST.id, PLAN, Arc::clone(&p.plan));
+            let follower = Arc::clone(&p.ctx.follower);
+            host.provide(MANIFEST.id, relay_core::caps::PLAN_BUILDING_TIMES, Arc::new(relay_core::caps::PlanBuildingTimesCap(Box::new(move |building, from, to| building_times(&follower, building, from, to)))));
             let follower = Arc::clone(&p.ctx.follower);
             host.provide(MANIFEST.id, relay_core::caps::PLAN_ANSWERED, Arc::new(relay_core::caps::PlanAnsweredCap(Box::new(move || follower.answered()))));
             // The time left of what is LIVE, for the panels' speaker timer (#222).

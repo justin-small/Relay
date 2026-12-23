@@ -141,7 +141,12 @@ async fn enroll(State(slot): State<Slot>, Json(payload): Json<Value>) -> Respons
         Ok(()) => Json(view(&service)).into_response(),
         Err(e) => {
             tracing::warn!("Remote access: enroll refused ({})", e.kind);
-            error(if matches!(e.status, 403 | 409) { StatusCode::BAD_REQUEST } else { StatusCode::BAD_GATEWAY }, &e.message())
+            let status = match (e.kind, e.status) {
+                ("not_saved", _) => StatusCode::INTERNAL_SERVER_ERROR,
+                (_, 403 | 409) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            error(status, &e.message())
         }
     }
 }
@@ -152,7 +157,7 @@ async fn release(State(slot): State<Slot>) -> Response {
         Ok(()) => Json(view(&service)).into_response(),
         Err(e) => {
             tracing::warn!("Remote access: release failed ({})", e.kind);
-            error(StatusCode::BAD_GATEWAY, &e.message())
+            error(if e.kind == "not_saved" { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::BAD_GATEWAY }, &e.message())
         }
     }
 }

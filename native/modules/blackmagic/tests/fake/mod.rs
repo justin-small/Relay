@@ -4,7 +4,7 @@
 //! recording stand-ins for what core offers it (the shared tally, the audit log, permissions). No real devices.
 #![allow(dead_code, reason = "a helper that not every test uses")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,7 +17,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::caps::*;
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Host, Shutdown};
 pub use relay_module_blackmagic::atem as p; // pub: relay-mock includes this file and may not name the crate itself
 use relay_module_blackmagic::timing::Timing;
 use relay_module_blackmagic::Blackmagic;
@@ -475,27 +475,7 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        lock(&self.0).get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = lock(&self.0);
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        lock(&self.0).insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::Store;
 
 pub struct Rig {
     pub module: Arc<Blackmagic>,
@@ -526,7 +506,7 @@ pub fn rig() -> Rig {
 }
 
 pub fn rig_with(timing: Timing, finder: Option<relay_module_blackmagic::service::Finder>) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -543,7 +523,7 @@ pub fn rig_with(timing: Timing, finder: Option<relay_module_blackmagic::service:
 impl Rig {
     /// Save the devices (each a JSON object).
     pub fn configure(&self, devices: Vec<Value>) {
-        self.store.replace("blackmagic", &json!({"devices": devices})).unwrap();
+        self.store.put("blackmagic", json!({"devices": devices}));
     }
 
     pub async fn start(&self) {

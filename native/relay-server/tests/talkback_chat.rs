@@ -2,7 +2,6 @@
 //! Talkback in crew chat end to end (#716), over real sockets with both real modules: a read-only channel per lane a person is on, each line once and
 //! in order across a reconnect, and nothing of the talk written anywhere. Neither module names the other; only the server knows both.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -15,33 +14,12 @@ use axum::response::{IntoResponse, Response};
 use relay_core::access::{Authorizer, Caller};
 use relay_core::caps::{OnText, Session, SessionRefused, SessionRequest, Transcription, TranscriptionCap, TRANSCRIPTION};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
-
-#[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut all = self.0.lock().unwrap();
-        let entry = all.entry(key.to_owned()).or_insert_with(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            entry[k] = v.clone();
-        }
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
 
 /// Accounts by the `x-user` header: 2 and 3 may use the chat and read talkback; 4 may use the chat only. 3 also moderates.
 struct People;

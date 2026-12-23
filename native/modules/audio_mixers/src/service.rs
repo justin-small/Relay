@@ -583,7 +583,15 @@ impl Service {
     }
 
     pub fn save_baseline(&self, did: &str) -> Option<Value> {
-        let d = self.desk(did).filter(|d| d.driver.connected())?;
+        self.try_save_baseline(did).ok().flatten()
+    }
+
+    /// As [`Service::save_baseline`], keeping "the desk is not connected" (`Ok(None)`) apart from a save that failed.
+    ///
+    /// # Errors
+    /// The settings could not be written.
+    pub fn try_save_baseline(&self, did: &str) -> Result<Option<Value>, AppError> {
+        let Some(d) = self.desk(did).filter(|d| d.driver.connected()) else { return Ok(None) };
         let (mut names, mut mutes) = (Map::new(), Map::new());
         for s in &d.mirror.read().strips {
             if let Some(n) = &s.name {
@@ -596,10 +604,10 @@ impl Service {
         let b = json!({"names": names, "mutes": mutes, "scene": d.mirror.scene(), "saved_at": wall()});
         let mut all = self.settings()["baselines"].as_object().cloned().unwrap_or_default();
         all.insert(did.to_owned(), b.clone());
-        self.save(&json!({"baselines": all})).ok()?;
+        self.save(&json!({"baselines": all}))?;
         lock(&d.st).told.clear();
         self.bump();
-        Some(b)
+        Ok(Some(b))
     }
 
     /// Something Relay itself did: the baseline follows it, so the watchdog does not page about it.

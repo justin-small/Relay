@@ -34,6 +34,8 @@ pub mod remote;
 pub mod shutdown;
 pub mod snmp;
 pub mod store;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod text;
 pub mod timers;
 

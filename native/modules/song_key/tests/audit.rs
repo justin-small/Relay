@@ -2,7 +2,7 @@
 //! The audit findings for Song key out (PRES-32, PRES-33).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -10,28 +10,13 @@ use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_song_key::midiport::{Out, Ports};
 use relay_module_song_key::rtp::Timing;
 use relay_module_song_key::{key, SongKey};
 use serde_json::{json, Value};
 use tower::ServiceExt;
-
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.replace(key, value)
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
 
 struct NoPorts;
 
@@ -53,7 +38,7 @@ impl Authorizer for Open {
 }
 
 async fn rig(saved: Value) -> (SongKey, Arc<Store>) {
-    let store = Arc::new(Store(Mutex::new(HashMap::from([("song_key".to_owned(), saved)]))));
+    let store = Arc::new(Store::new(HashMap::from([("song_key".to_owned(), saved)])));
     let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     host.set_authorizer(Arc::new(Open));
     let second = Duration::from_secs(1);

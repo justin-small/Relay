@@ -57,7 +57,6 @@ with Live() as relay:
                                                    "actions": [{"action": "captions.history_lines", "value": "7"}]}]})
         eq("the alert is raised", owner.post(f"/api/alerts/{button}/send", json={}).status_code, 200)
         lines = lambda: json.loads(relay.config_path.read_text(encoding="utf-8")).get("history_lines")
-        wait_for(lambda: lines() == 7)
-        eq("the setting changed", lines(), 7)
+        check("the rule ran", wait_for(lambda: lines() == 7), lines())
 
 done()

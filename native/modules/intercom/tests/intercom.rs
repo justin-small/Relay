@@ -2,8 +2,8 @@
 //! Intercom's data and routes on a real database and the real module trait: channels and members, the production label, the log, phones and their
 //! credentials. The caller is named by a header (`x-user`, `x-perms`) because the accounts live in the server, not in this crate.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::request::Parts;
@@ -12,6 +12,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::access::Caller;
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_intercom::{devices, settings, store, Intercom};
 use serde_json::{json, Value};
@@ -54,28 +55,6 @@ impl Authorizer for Accounts {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 const ADMIN: &str = "intercom.view,intercom.manage,intercom.use,intercom.live";
 const MEMBER: &str = "intercom.use";
 
@@ -98,7 +77,7 @@ async fn rig() -> Rig {
             .await
             .expect("user");
     }
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     host.set_authorizer(Arc::new(Accounts));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
@@ -449,4 +428,26 @@ async fn saving_thresholds_answers_the_whole_health_view_and_a_body_with_none_is
         assert_eq!(put(body.clone()).await.0, StatusCode::BAD_REQUEST, "{body}");
     }
     assert_eq!(r.store.read("intercom").unwrap()["thresholds"]["lag_warn_ms"], 90, "a refused save resets nothing");
+}
+
+/// Audit test 24: thresholds are saved into the settings as they are then, so what else was saved meanwhile is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    let r = std::sync::Arc::new(rig().await);
+    let page = std::sync::Arc::clone(&r);
+    let saving = async move { page.admin(Method::PUT, "/api/admin/intercom/health/thresholds", Some(serde_json::json!({"thresholds": {"lag_warn_ms": 80}}))).await.0 };
+    let code = r.store.meanwhile("intercom", |v| v["elsewhere"] = serde_json::json!(true), saving).await;
+    assert_eq!(code, Some(StatusCode::OK));
+    let saved = r.store.get("intercom");
+    assert_eq!((&saved["elsewhere"], &saved["thresholds"]["lag_warn_ms"]), (&serde_json::json!(true), &serde_json::json!(80)), "{saved}");
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.admin(Method::PUT, "/api/admin/intercom/health/thresholds", Some(serde_json::json!({"thresholds": {"lag_warn_ms": 80}}))).await;
+    r.store.assert_refused(&before, code, &said);
 }

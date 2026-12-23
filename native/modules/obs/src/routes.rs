@@ -167,19 +167,8 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
     Json(c.service.snapshot()).into_response()
 }
 
-/// Replace the list of OBS computers. A blank password keeps the saved one; `clear_password` removes it. The scene-screen key and its switch are changed
-/// only by the screen route.
-async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
-    let (parts, body) = req.into_parts();
-    let payload = match object(body).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    let Some(sent) = payload["machines"].as_array() else { return error(400, "Send the list of OBS computers.") };
-    if sent.len() > MAX_MACHINES {
-        return error(400, &format!("Relay follows up to {MAX_MACHINES} OBS computers."));
-    }
-    let cur = c.service.settings();
+/// `cur` with its computers replaced by the ones `sent`, or why one of them cannot be used.
+fn with_computers(cur: &Value, sent: &[Value]) -> Result<Value, &'static str> {
     let saved: Vec<Value> = cur["machines"].as_array().cloned().unwrap_or_default();
     let pw = passwords(&cur["passwords"]);
     let mut machines: Vec<Value> = Vec::new();
@@ -190,7 +179,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
             m["id"] = json!(new_id()); // a new computer: its id now, so its password follows it
         }
         if let Some(why) = unusable(&m) {
-            return error(400, why);
+            return Err(why);
         }
         let old = known.unwrap_or_else(|| json!({}));
         m["key"] = old.get("key").cloned().unwrap_or_else(|| json!(""));
@@ -210,10 +199,32 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
             }
         }
     }
-    let new = clean_settings(&json!({"machines": new["machines"], "passwords": Value::Object(keep)}));
-    if c.host.replace_settings(KEY, &new).is_err() {
-        return error(500, "The settings could not be saved.");
+    Ok(clean_settings(&json!({"machines": new["machines"], "passwords": Value::Object(keep)})))
+}
+
+/// Replace the list of OBS computers. A blank password keeps the saved one; `clear_password` removes it. The scene-screen key and its switch are changed
+/// only by the screen route.
+async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(sent) = payload["machines"].as_array() else { return error(400, "Send the list of OBS computers.") };
+    if sent.len() > MAX_MACHINES {
+        return error(400, &format!("Relay follows up to {MAX_MACHINES} OBS computers."));
     }
+    // One step, so a scene screen switched or a key rotated meanwhile is not undone.
+    let done = c.host.update_settings(KEY, |stored| {
+        let new = with_computers(&clean_settings(stored), sent)?;
+        stored.clone_from(&new);
+        Ok(new)
+    });
+    let new = match done {
+        Ok(Ok(new)) => new,
+        Ok(Err(why)) => return error(400, why),
+        Err(_) => return error(500, "The settings could not be saved."),
+    };
     c.service.restart().await;
     let names: Vec<&str> = new["machines"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str()).collect();
     c.host.note(&parts, "obs.settings", "Changed the OBS computers", &if names.is_empty() { "(none)".to_owned() } else { names.join(", ") }, None).await;
@@ -421,24 +432,31 @@ async fn admin_screen_put(State(c): State<Ctx>, Path(id): Path<String>, req: Req
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut cur = c.service.settings();
-    let Some(at) = cur["machines"].as_array().into_iter().flatten().position(|m| m["id"] == json!(id)) else { return error(404, "There is no such OBS computer.") };
     let (on, rotate) = (payload["on"] == Value::Bool(true), payload["rotate"] == Value::Bool(true));
-    let has_key = cur["machines"][at]["key"].as_str().is_some_and(|k| !k.is_empty());
-    if on && (!has_key || rotate) {
-        cur["machines"][at]["key"] = json!(new_key());
-    } else if rotate {
-        return error(400, "Turn the screen on first.");
-    }
-    cur["machines"][at]["screen_on"] = json!(on);
-    if c.host.replace_settings(KEY, &cur).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
-    let key = cur["machines"][at]["key"].as_str().unwrap_or("").to_owned();
+    let done = c.host.update_settings(KEY, |stored| {
+        let mut cur = clean_settings(stored);
+        let Some(at) = cur["machines"].as_array().into_iter().flatten().position(|m| m["id"] == json!(id)) else { return Err((404, "There is no such OBS computer.")) };
+        let has_key = cur["machines"][at]["key"].as_str().is_some_and(|k| !k.is_empty());
+        if on && (!has_key || rotate) {
+            cur["machines"][at]["key"] = json!(new_key());
+        } else if rotate {
+            return Err((400, "Turn the screen on first."));
+        }
+        cur["machines"][at]["screen_on"] = json!(on);
+        let machine = cur["machines"][at].clone();
+        *stored = cur;
+        Ok(machine)
+    });
+    let machine = match done {
+        Ok(Ok(machine)) => machine,
+        Ok(Err((status, why))) => return error(status, why),
+        Err(_) => return error(500, "The settings could not be saved."),
+    };
+    let key = machine["key"].as_str().unwrap_or("").to_owned();
     if let Some(live) = c.service.machine(&id) {
         live.set_screen(on, &key);
     }
-    let name = cur["machines"][at]["name"].as_str().unwrap_or("").to_owned();
+    let name = machine["name"].as_str().unwrap_or("").to_owned();
     c.host.note(&parts, "obs.screen", &format!("{} the OBS scene screen for {name}{}", if on { "Turned on" } else { "Turned off" }, if rotate { " with a new key" } else { "" }), &id, None).await;
     Json(json!({"on": on, "link": if on { link(&parts, &id, &key) } else { String::new() }})).into_response()
 }

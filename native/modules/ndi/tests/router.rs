@@ -274,6 +274,7 @@ struct World {
     told: Arc<Told>,
     settings: Arc<Mutex<Value>>,
     running: Arc<AtomicBool>,
+    refuse_saves: Arc<AtomicBool>,
 }
 
 fn sources(names: &[&str]) -> Vec<Value> {
@@ -285,6 +286,7 @@ async fn world() -> World {
     let told = Arc::new(Told::default());
     let settings = Arc::new(Mutex::new(json!({"router_outputs": []})));
     let running = Arc::new(AtomicBool::new(true));
+    let refuse_saves = Arc::new(AtomicBool::new(false));
     let core: Arc<dyn Routes> = std::sync::Arc::clone(&routes) as _;
     let router = Router::new(Deps {
         routes: Arc::clone(&core),
@@ -294,8 +296,11 @@ async fn world() -> World {
             move || s.lock().expect("lock").clone()
         }),
         save: Arc::new({
-            let s = Arc::clone(&settings);
+            let (s, refuse) = (Arc::clone(&settings), Arc::clone(&refuse_saves));
             move |c| {
+                if refuse.load(Ordering::SeqCst) {
+                    return false;
+                }
                 let mut cur = s.lock().expect("lock");
                 for (k, v) in c.as_object().expect("object") {
                     cur[k] = v.clone();
@@ -324,7 +329,22 @@ async fn world() -> World {
         }),
     });
     core.register("ndi", router.provider());
-    World { routes, router, told, settings, running }
+    World { routes, router, told, settings, running, refuse_saves }
+}
+
+/// TEST-05: adding, removing and setting the sound of an output say so when the settings could not be written.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_output_change_that_cannot_be_saved_is_not_reported_as_done() {
+    const NOT_SAVED: &str = relay_module_ndi::router::NOT_SAVED;
+    let w = world().await;
+    let id = w.router.add_output("Lobby").await.expect("added")["id"].as_str().expect("id").to_owned();
+    let before = w.settings.lock().expect("lock").clone();
+    w.refuse_saves.store(true, Ordering::SeqCst);
+    assert_eq!(w.router.add_output("Foyer").await.err().as_deref(), Some(NOT_SAVED));
+    assert_eq!(w.router.set_audio(&id, "Camera 1 (OBS)").await, NOT_SAVED);
+    assert_eq!(w.router.remove_output(&id).await, NOT_SAVED);
+    assert_eq!(*w.settings.lock().expect("lock"), before);
+    assert_eq!(w.router.live_count(), 1, "the output is still running");
 }
 
 fn changes(w: &World) -> Vec<(String, String)> {

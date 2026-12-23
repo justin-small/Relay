@@ -192,6 +192,8 @@ impl Registry {
         let was = self.running.lock().is_ok_and(|mut r| r.remove(id));
         if was {
             module.stop().await;
+            // Whatever it still offers or listens for goes too: `detach` only runs when Relay stops.
+            self.host.withdraw_all(id);
             tracing::info!(module = id, "module stopped");
         }
     }

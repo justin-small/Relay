@@ -5,6 +5,12 @@ use std::time::Instant;
 
 use relay_module_ndi::render::{available, Renderer};
 
+/// A test that needs `tool` and cannot have it: a skip, or a failure where `RELAY_REQUIRE_TOOLS` names the tool.
+fn without(tool: &str) {
+    assert!(!std::env::var("RELAY_REQUIRE_TOOLS").is_ok_and(|r| r.split(',').any(|n| n == tool)), "{tool} is required here");
+    eprintln!("skipped: {tool} is not installed"); // allow-skip: fails when RELAY_REQUIRE_TOOLS names the tool
+}
+
 fn page(body_style: &str, inner: &str) -> String {
     let html = format!("<html><body style='margin:0;{body_style}'>{inner}</body></html>");
     let enc: String = html.bytes().map(|b| format!("%{b:02X}")).collect();
@@ -19,7 +25,7 @@ fn px(f: &relay_module_ndi::render::Bgra, x: usize, y: usize) -> [u8; 4] {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_opaque_page_is_a_bgra_frame_of_the_asked_size() {
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let r = Renderer::open(&page("background:rgb(255,0,0)", ""), 640, 360, false).await.expect("open");
@@ -33,7 +39,7 @@ async fn an_opaque_page_is_a_bgra_frame_of_the_asked_size() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transparent_page_keeps_its_alpha() {
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let r = Renderer::open(&page("background:transparent", "<div style='width:100px;height:100px;background:rgb(0,200,0)'></div>"), 640, 360, true).await.expect("open");
@@ -57,7 +63,7 @@ fn floor() -> f64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_keeps_up_with_a_frame_rate() {
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let r = Renderer::open(&page("background:#123", "<div style='width:50px;height:50px;background:#fa0;animation:m 1s linear infinite'></div><style>@keyframes m{to{margin-left:500px}}</style>"), 1280, 720, false).await.expect("open");
@@ -74,7 +80,7 @@ async fn it_keeps_up_with_a_frame_rate() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_still_page_gives_its_last_picture_again_so_the_output_keeps_sending() {
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let r = Renderer::open(&page("background:rgb(0,0,255)", ""), 640, 360, false).await.expect("open");
@@ -94,7 +100,7 @@ async fn a_missing_browser_says_so() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_dies_is_an_error_not_a_frozen_picture() {
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let r = Renderer::open(&page("background:rgb(255,0,0)", ""), 640, 360, false).await.expect("open");
@@ -116,7 +122,7 @@ async fn a_browser_that_dies_is_an_error_not_a_frozen_picture() {
 async fn an_error_page_is_not_a_picture() {
     use std::io::{Read, Write};
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("address").port();
@@ -150,7 +156,7 @@ fn the_cost_of_chromium_is_the_browser_and_everything_under_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transparent_page_keeps_its_alpha_and_its_frame_rate_through_the_screencast() {
     if !available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let r = Renderer::open(&page("background:transparent", "<div style='width:100px;height:100px;background:rgb(0,200,0);animation:m 1s linear infinite'></div><style>@keyframes m{to{margin-left:400px}}</style>"), 1280, 720, true).await.expect("open");

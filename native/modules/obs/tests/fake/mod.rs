@@ -19,7 +19,7 @@ use relay_core::access::Peer;
 use relay_core::caps::*;
 use relay_core::future::BoxFuture;
 use relay_core::hub::Hub;
-use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Host, SettingsStore as _, Shutdown};
 use relay_module_obs::machine::Timing;
 use relay_module_obs::proto::auth_string;
 use relay_module_obs::Obs;
@@ -144,25 +144,27 @@ impl Fake {
                     let Some(Ok(Message::Text(t))) = m else { return };
                     let msg: Value = serde_json::from_str(t.as_str()).unwrap_or_default();
                     let d = &msg["d"];
-                    let (ok, out) = self.answer(d["requestType"].as_str().unwrap_or(""), &d["requestData"]);
-                    let reply = json!({"op": 7, "d": {"requestType": d["requestType"], "requestId": d["requestId"], "requestStatus": {"result": ok, "code": if ok { 100 } else { 501 }}, "responseData": out}});
+                    let (code, out) = self.answer(d["requestType"].as_str().unwrap_or(""), &d["requestData"]);
+                    let reply = json!({"op": 7, "d": {"requestType": d["requestType"], "requestId": d["requestId"], "requestStatus": {"result": code == 100, "code": code}, "responseData": out}});
                     if ws.send(Message::text(reply.to_string())).await.is_err() { return; }
                 }
             }
         }
     }
 
-    fn answer(&self, kind: &str, data: &Value) -> (bool, Value) {
+    /// obs-websocket's status code and response data: 100 done, 204 a request type it does not have, 501 refused.
+    pub fn answer(&self, kind: &str, data: &Value) -> (u16, Value) {
         let mut later: Vec<(&str, Value)> = Vec::new();
-        let (ok, out) = {
+        let (code, out) = {
             let mut s = self.lock();
             s.requests.push(kind.to_owned());
             let name = data["sceneName"].as_str().unwrap_or("").to_owned();
             let mut ok = true;
             let mut out = json!({});
             if s.refuse.contains(&kind) {
-                return (false, json!({}));
+                return (501, json!({}));
             }
+            let mut unknown = false;
             match kind {
                 "GetVersion" => out = json!({"obsVersion": "33.0.1", "obsWebSocketVersion": "5.7.6"}),
                 "GetSceneList" => {
@@ -283,14 +285,16 @@ impl Fake {
                 "SetInputVolume" => s.volume = data["inputVolumeDb"].as_f64().unwrap_or(0.0),
                 "GetInputVolume" => out = json!({"inputVolumeDb": s.volume}),
                 "GetSourceScreenshot" => out = json!({"imageData": format!("data:image/jpg;base64,{}", base64::engine::general_purpose::STANDARD.encode(JPEG))}),
-                _ => {}
+                // The devices in OBS's audio settings; an unused slot is null.
+                "GetSpecialInputs" => out = json!({"desktop1": "Desktop Audio", "desktop2": null, "mic1": "Pastor mic", "mic2": null, "mic3": null, "mic4": null}),
+                _ => unknown = true,
             }
-            (ok, out)
+            (if unknown { 204 } else if ok { 100 } else { 501 }, out)
         };
         for (k, v) in later {
             self.event(k, v);
         }
-        (ok, out)
+        (code, out)
     }
 }
 
@@ -299,8 +303,7 @@ impl Fake {
 pub struct Board {
     pub streams: Mutex<HashMap<String, StreamEntry>>,
     pub tally: Mutex<HashMap<String, Vec<Value>>>,
-    pub presses: Mutex<Vec<(String, String)>>,
-    pub on: Mutex<Vec<String>>,
+    pub alerts: Arc<Alerts>,
     pub audit: Mutex<Vec<(String, String, String)>>,
     pub notes: Mutex<Vec<(String, String)>>,
     pub refuse: Mutex<Vec<&'static str>>,
@@ -327,23 +330,6 @@ impl TallyBoard for Tally {
     }
 }
 
-pub struct Buttons(pub Arc<Board>);
-impl AlertButtons for Buttons {
-    fn buttons(&self) -> Vec<(String, String)> {
-        vec![("bad".into(), "Bad".into()), ("meh".into(), "Meh".into())]
-    }
-    fn exists(&self, id: &str) -> bool {
-        id == "bad" || id == "meh"
-    }
-    fn is_on(&self, id: &str) -> bool {
-        self.0.on.lock().unwrap().iter().any(|x| x == id)
-    }
-    fn press(&self, id: &str, sender: &str) -> bool {
-        self.0.presses.lock().unwrap().push((id.to_owned(), sender.to_owned()));
-        true
-    }
-}
-
 impl Authorizer for Board {
     fn require<'a>(&'a self, _r: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>> {
         Box::pin(async move {
@@ -363,26 +349,14 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
+pub use relay_core::testkit::Alerts;
 
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
+pub type Store = relay_core::testkit::Store;
+
+/// relay-server's `command_center` test builds the store as `Store(saved)`.
+#[allow(non_snake_case, dead_code, reason = "stands where a tuple struct's constructor stood, for a test outside this crate")]
+pub fn Store(saved: Mutex<HashMap<String, Value>>) -> Store {
+    Store::new(saved.into_inner().unwrap_or_default())
 }
 
 pub struct Rig {
@@ -412,7 +386,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub async fn rig(password: &str) -> Rig {
     let _ = NEXT.fetch_add(1, Ordering::SeqCst);
     let fake = Fake::start(password).await;
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -420,7 +394,8 @@ pub async fn rig(password: &str) -> Rig {
     host.provide("core", HUB, Arc::new(HubCap(Arc::clone(&hub))));
     host.provide("core", STREAMS, Arc::new(StreamsCap(Arc::new(Streams(std::sync::Arc::clone(&board))))));
     host.provide("core", TALLY, Arc::new(TallyCap(Arc::new(Tally(std::sync::Arc::clone(&board))))));
-    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(std::sync::Arc::clone(&board))))));
+    board.alerts.set_buttons(&[("bad", "Bad"), ("meh", "Meh")]);
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(std::sync::Arc::clone(&board.alerts) as _)));
     let module = Arc::new(Obs::new().with_timing(quick()));
     relay_core::Module::attach(&*module, &host);
     Rig { module, host, store, board, hub, fake }

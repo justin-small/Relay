@@ -160,6 +160,8 @@ try:
         except ImportError:
             print("  skip Playwright is not installed (pip install playwright, then python -m playwright install chromium-headless-shell)")
             sync_playwright = None
+            if "chromium" in os.environ.get("RELAY_REQUIRE_TOOLS", "").split(","):
+                check("Playwright is required here", False)
         PANEL_PAGES = ["health", "audio", "audiobus", "targets", "panels", "alerts", "urls", "overlay", "recordings", "schedules",
                        "blocklist", "credentials", "appearance", "aimodels", "users", "audit", "modules", "network", "connections",
                        "helpers", "security"]
@@ -225,8 +227,9 @@ try:
                     headers={"Content-Type": "application/json", "Cookie": f"relay_admin={cookie}"})
         # The server closes while the client is still sending; Windows then resets the connection and the answer is lost with it.
         check("chunked: the body is cut as it arrives", status(reply) == 413 or (os.name == "nt" and status(reply) == 0), status(reply))
-        wait_for(lambda: count(cookie, "too_large") >= 2, timeout=10)  # allow-timeout: the count follows the refusal
-        check("both are in the refused-request log", count(cookie, "too_large") >= 2, count(cookie, "too_large"))
+        check("both are in the refused-request log",
+              wait_for(lambda: count(cookie, "too_large") >= 2, timeout=10),  # allow-timeout: the count follows the refusal
+              count(cookie, "too_large"))
 
     with section("a slow header is dropped"):
         with socket.create_connection(("127.0.0.1", VIEWER), timeout=10) as slow:
@@ -237,8 +240,8 @@ try:
             except OSError:
                 gone = b""
             check("the server closes it (no answer to half a request)", gone == b"" or gone.startswith(b"HTTP/1.1 408"), gone[:40])
-        wait_for(lambda: count(cookie, "slow_header") >= 1, timeout=10)  # allow-timeout: the count follows the close
-        check("and logs it", count(cookie, "slow_header") >= 1)
+        check("and logs it",
+              wait_for(lambda: count(cookie, "slow_header") >= 1, timeout=10))  # allow-timeout: the count follows the close
 
     with section("a name that is not Relay's is refused (DNS rebinding)"):
         eq("a hostile Host", status(ask(VIEWER, "/healthz", headers={"Host": "evil.example"})), 421)
@@ -290,8 +293,8 @@ try:
         check("the lock-outs are on disk", Path(HOME, "lockouts.json").exists())
         stop(server)
         server = start_server()
-        wait_for(up, timeout=60)  # allow-timeout: a start reads the database again
-        wait_for(lambda: security(cookie), timeout=30)  # allow-timeout: the panel opens after the viewer port
+        check("the server is up again", wait_for(up, timeout=60))  # allow-timeout: a start reads the database again
+        check("and its panel", wait_for(lambda: security(cookie), timeout=30))  # allow-timeout: the panel opens after the viewer port
         again = sign_in(PASSWORD)
         eq("even the right password is refused after the restart", status(again), 429)
         check("with the lock-out's own sentence", "Too many attempts" in (again or (0, {}, ""))[2], again and again[2][:200])

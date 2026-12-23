@@ -1,7 +1,7 @@
 """Parent paging (#220) over HTTP against the running servers (#663, #681): the settings and their cleaning, a room's link and what the room page
 refuses, the permissions, and the module switched on and off.
 
-The black-box half of tests/test_parent_paging.py, against the Rust module. Planning Center and ProPresenter are not reachable from a test, so what
+Planning Center and ProPresenter are not reachable from a test, so what
 needs them (the Check-Ins list, the page reaching ProPresenter) is covered by the crate's own tests (native/modules/parent_paging/tests).
 
 Run: .venv/bin/python tests/test_parent_paging_live.py
@@ -114,8 +114,7 @@ with Live(config={"modules": {"parent_paging": {"enabled": True}}}) as relay:
 
     with section("switched off"):
         eq("the Owner switches it off", admin.post("/api/admin/modules/parent_paging", json={"enabled": False}).status_code, 200)
-        relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
-        admin = relay.owner()
-        eq("off: the admin routes and the room pages are gone", (admin.get(A).status_code, admin.get(path).status_code), (404, 404))
+        eq("off at once: the admin routes and the room pages are gone", (admin.get(A).status_code, admin.get(path).status_code), (404, 404))
+        eq("on again, it answers at once", (admin.post("/api/admin/modules/parent_paging", json={"enabled": True}).status_code, admin.get(A).status_code), (200, 200))
 
 done()

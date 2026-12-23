@@ -2,7 +2,6 @@
 //! Alert events out (`tests/test_alert_events.py` ported): the OSC packet, the webhook body, the settings, the listener the module adds to the alerts, the
 //! Companion state read, and the module on and off. The webhook goes to a real HTTP server on loopback and OSC to a real UDP socket; nothing is replaced.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +14,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::caps::{AlertEvents, AlertEventsCap, ALERT_EVENTS};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_alert_events::events::{self, osc_for, osc_message, Arg};
 use relay_module_alert_events::AlertEvents as Events;
@@ -61,28 +61,6 @@ impl AlertEvents for Alerts {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<String>>,
@@ -117,7 +95,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -488,4 +466,15 @@ async fn a_hung_webhook_holds_up_no_osc_and_a_good_test_clears_the_error() {
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(r.module.service().unwrap().last_error(), "", "a good test clears it");
     r.stop().await;
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig();
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.send(axum::http::Method::POST, "/api/admin/alert-events", Some(serde_json::json!({}))).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
 }

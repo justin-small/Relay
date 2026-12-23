@@ -442,20 +442,25 @@ async fn admin_save(State(ctx): State<Ctx>, req: Request) -> Response {
         Ok(f) => f.unwrap_or(Value::Null),
         Err(sentence) => return detail(400, sentence),
     };
-    let saved = current_settings(&ctx);
-    let words = if payload.get("chat_words").is_some() { payload["chat_words"].clone() } else { saved["chat_words"].clone() };
-    if payload.get("chat_words").is_some() && !words.is_array() {
+    if payload.get("chat_words").is_some_and(|w| !w.is_array()) {
         return detail(400, "Give the words not allowed in chat as a list.");
     }
-    let hosts = if payload.get("embed_hosts").is_some() { payload["embed_hosts"].clone() } else { saved["embed_hosts"].clone() };
-    if payload.get("embed_hosts").is_some() && !hosts.is_array() {
+    if payload.get("embed_hosts").is_some_and(|h| !h.is_array()) {
         return detail(400, "Give the allowed embed sites as a list.");
     }
-    let remote = payload.get("remote_app").unwrap_or(&saved["remote_app"]);
-    let clean = settings::clean(&json!({"name": payload["name"], "show_plan": show, "geofence": fence, "embed_hosts": hosts, "chat_words": words, "join_port": saved["join_port"], "remote_app": remote}));
-    if let Err(e) = ctx.host.replace_settings(KEY, &clean) {
-        return e.into_response();
-    }
+    // One step: what the body leaves out is kept as it is now, not as it was before another save.
+    let done = ctx.host.update_settings(KEY, |stored| {
+        let saved = settings::clean(stored);
+        let kept = |k: &str| payload.get(k).unwrap_or(&saved[k]).clone();
+        let clean = settings::clean(&json!({"name": payload["name"], "show_plan": show, "geofence": fence, "embed_hosts": kept("embed_hosts"), "chat_words": kept("chat_words"), "join_port": saved["join_port"], "remote_app": kept("remote_app")}));
+        stored.clone_from(&clean);
+        Ok::<_, ()>(clean)
+    });
+    let clean = match done {
+        Ok(Ok(clean)) => clean,
+        Ok(Err(())) => return detail(500, "The settings could not be saved."),
+        Err(e) => return e.into_response(),
+    };
     ctx.host
         .note(&parts, "crew.change", "Changed the crew page's setup", "", Some(json!({"show_plan": clean["show_plan"], "geofence": !clean["geofence"].is_null(), "remote_app": clean["remote_app"]})))
         .await;
