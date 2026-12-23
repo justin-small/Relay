@@ -967,6 +967,21 @@ pub struct Preflight {
     pub check: Box<PreflightCheck>,
 }
 
+/// `Arc<Readiness>` provided as `ready.<owner>`: things the pre-service check looks at that are not routes (mic batteries, panels
+/// checked in). Each row is `{"name", "ok": bool, "detail"}`; looking changes nothing.
+pub const READINESS_PREFIX: &str = "ready.";
+
+pub struct Readiness {
+    pub label: &'static str,
+    pub check: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
+}
+
+/// `Arc<PreService>` provided as `core.preservice`: the pre-service check as anyone on the crew may read it,
+/// `{"routes": [{"label", "state"}], "ready": [{"label", "rows"}], "modules": [{"name", "health"}]}`, or null when unknown.
+pub const PRE_SERVICE: &str = "core.preservice";
+
+pub struct PreService(pub Box<dyn Fn() -> BoxFuture<'static, Value> + Send + Sync>);
+
 /// `Arc<NetCovers>` provided as `netwatch.covers.<module id>`: flags of network-map devices (`"dante"`) the module already
 /// alerts for, so core does not alert for them a second time.
 pub const NETWATCH_COVERS_PREFIX: &str = "netwatch.covers.";

@@ -641,3 +641,24 @@ async fn a_recall_from_relay_takes_its_baseline_from_the_new_names() {
     s.watch().await;
     assert!(lock(&r.notified).is_empty(), "nobody is paged about Relay's own recall");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automation_hears_a_scene_recall_but_not_where_the_desk_already_was() {
+    let fah = fakes::avantis().await;
+    let slow = Tuning { watch_settle: Duration::from_secs(60), ..tuning() };
+    let r = rig_with(json!({"desks": [desk("av", "FOH", "avantis", fah.port)]}), slow);
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&heard);
+    r.host.listen("test", relay_core::automation::EVENT, Arc::new(move |said: &str| lock(&sink).push(said.to_owned())));
+    r.start().await;
+    let av = r.service().desk("av").expect("desk");
+    wait_for("it connects", || av.driver.connected()).await;
+    fah.push(&[0xB0, 0x00, 0x00, 0xC0, 0x04]);
+    wait_for("the scene it was on", || av.mirror.scene() == Some(5)).await;
+    fah.push(&[0xB0, 0x00, 0x00, 0xC0, 0x06]);
+    wait_for("the recall is told", || !lock(&heard).is_empty()).await;
+    let said: Vec<Value> = lock(&heard).iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
+    assert_eq!(said, [json!({"kind": "audio_mixers.scene", "value": "FOH=7"})]);
+    let trigger = r.host.using::<relay_core::automation::Trigger>("automation.trigger.audio_mixers.scene").expect("offered while on");
+    assert!((trigger.values)().contains(&"FOH=7".to_owned()));
+}

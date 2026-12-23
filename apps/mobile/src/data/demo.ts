@@ -145,6 +145,14 @@ export function demoAnswer(path: string, method: string, body?: unknown, now = M
       return ok({ user: ME, permissions: ["crew.page"], buildings: BUILDINGS });
     case "GET /crew/api/today":
       return ok({ running: true, teams: ["Production"], role: ME.role, zone: null, call: { ts: call, team: "Production" } });
+    case "GET /crew/api/preservice":
+      return ok({
+        check: {
+          routes: [{ label: "Stage sends", state: "ok" }],
+          ready: [{ label: "Wireless mics", rows: [{ name: "Vocal 2", ok: false, detail: "Battery 15%" }] }],
+          modules: [],
+        },
+      });
     case "GET /crew/api/plan": {
       const item = (title: string, minutes: number, stage: string | null) => ({ title, kind: "item", planned: now + minutes * 60, state: stage });
       const start = new Date((now + 75 * 60) * 1000);

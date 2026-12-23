@@ -146,6 +146,9 @@ pub const DESK_STREAM: &str = "desk";
 
 /// What automation rules (#933) may do with the desks while the module is on.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
+    let known = Arc::clone(service);
+    let scenes = move || known.desks().iter().flat_map(|d| d.mirror.scene_numbers().into_iter().map(|n| format!("{}={n}", d.cfg.name))).collect();
+    relay_core::automation::offer_trigger(host, AUTOMATION_OWNER, "audio_mixers.scene", relay_core::automation::Trigger { label: "A sound desk recalls a scene", values: Box::new(scenes) });
     let (names, service) = (Arc::clone(service), Arc::clone(service));
     let run: Box<TagActionFn> = Box::new(move |value| {
         let service = Arc::clone(&service);

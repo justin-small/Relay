@@ -47,6 +47,35 @@ pub fn take(map: &Value, settings: &Value) -> Value {
     json!({"devices": devices, "cables": cables, "settings": settings})
 }
 
+/// Settings `stored` moved back to how they looked (`then`), given how they look `now`. Only what differs is taken, so what a
+/// view leaves out (secrets, tokens) stays. List entries are matched by `id`, `room` or `name`, never by position.
+pub fn merge(stored: &Value, now: &Value, then: &Value) -> Value {
+    if now == then {
+        return stored.clone();
+    }
+    match (then, stored) {
+        (Value::Object(then), Value::Object(had)) => {
+            let mut out = had.clone();
+            for (k, v) in then {
+                if now.get(k) != Some(v) {
+                    out.insert(k.clone(), merge(had.get(k).unwrap_or(&Value::Null), &now[k.as_str()], v));
+                }
+            }
+            Value::Object(out)
+        }
+        (Value::Array(then), Value::Array(had)) => {
+            let same = |a: &Value, b: &Value| ["id", "room", "name"].iter().any(|k| !a[*k].is_null() && a[*k] == b[*k]);
+            let shown = now.as_array().map_or_default(Vec::as_slice);
+            let entry = |v: &Value| match had.iter().find(|h| same(h, v)) {
+                Some(h) => merge(h, shown.iter().find(|n| same(n, v)).unwrap_or(&Value::Null), v),
+                None => v.clone(),
+            };
+            Value::Array(then.iter().map(entry).collect())
+        }
+        _ => then.clone(),
+    }
+}
+
 /// The sources that cannot be trusted now: off, showing an older read, or failing.
 fn quiet(map: &Value) -> BTreeSet<&str> {
     map["sources"]
@@ -145,6 +174,17 @@ mod tests {
 
     fn cam(port: i64) -> Value {
         json!({"id": "mac:aa", "name": "Camera", "kind": "camera", "parent": "mac:sw", "uplink_port": port, "seen_by": ["unifi"]})
+    }
+
+    #[test]
+    fn rolling_back_keeps_what_a_view_does_not_show() {
+        let stored = json!({"token": "s3", "poll": 9, "machines": [{"id": "b", "host": "two", "key": "kb"}, {"id": "a", "host": "new", "key": "ka"}]});
+        let now = json!({"token_set": true, "poll": 9, "machines": [{"id": "b", "host": "two", "has_key": true}, {"id": "a", "host": "new", "has_key": true}]});
+        let then = json!({"token_set": false, "poll": 5, "machines": [{"id": "a", "host": "old", "has_key": false}]});
+        let got = super::merge(&stored, &now, &then);
+        assert_eq!((got["token"].as_str(), got["poll"].as_i64()), (Some("s3"), Some(5)));
+        assert_eq!((got["machines"].as_array().map(Vec::len), got["machines"][0]["host"].as_str(), got["machines"][0]["key"].as_str()), (Some(1), Some("old"), Some("ka")));
+        assert_eq!(super::merge(&stored, &now, &now), stored);
     }
 
     #[test]

@@ -26,6 +26,7 @@ import type {
   Message,
   Notice,
   Plan,
+  PreService,
   Queued,
   Resource,
   Today,
@@ -39,6 +40,7 @@ type Answers = {
   today: Today | null;
   plan: Plan | null;
   checkin: Checkin | null;
+  preservice: PreService | null;
   lists: Checklist[];
   resources: Resource[];
   channels: Channel[];
@@ -57,6 +59,7 @@ const empty: Answers = {
   today: null,
   plan: null,
   checkin: null,
+  preservice: null,
   lists: [],
   resources: [],
   channels: [],
@@ -287,6 +290,12 @@ export const useCrewStore = create<CrewState>((set, get) => {
             : checkin,
         );
         remind();
+        // An older Relay has no such check.
+        const pre = await allowed(call<{ check: PreService | null }>(s, "/crew/api/preservice")).catch((error) => {
+          if (error instanceof RelayError && error.status === 404) return null;
+          throw error;
+        });
+        keep("preservice", pre?.check ?? null);
         await flush(s);
       });
     },

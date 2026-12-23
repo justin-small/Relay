@@ -92,6 +92,14 @@ impl Obs {
 
 /// What automation rules (#933) may do with OBS while it is on.
 fn offer_automation(host: &Host, service: &Arc<Service>) {
+    let names = Arc::clone(service);
+    let scenes = move || {
+        let mut all: Vec<String> = names.machines().iter().flat_map(|m| m.scenes()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    relay_core::automation::offer_trigger(host, MANIFEST.id, "obs.scene", relay_core::automation::Trigger { label: "OBS switches to a scene", values: Box::new(scenes) });
     let service = Arc::clone(service);
     let run: Box<TagActionFn> = Box::new(move |value| {
         let service = Arc::clone(&service);

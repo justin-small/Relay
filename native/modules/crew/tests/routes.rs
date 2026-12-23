@@ -1651,3 +1651,18 @@ async fn a_refused_save_is_not_reported_as_saved() {
     let (code, said) = r.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(serde_json::json!({"name": "Sunday", "show_plan": false}))).await;
     r.store.assert_refused(&before, code, &said);
 }
+
+#[tokio::test]
+async fn the_crew_read_the_pre_service_check() {
+    let r = rig().await;
+    let uri = "/crew/api/preservice";
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await, (StatusCode::OK, json!({"check": null})), "core offers none here");
+    let check = json!({"routes": [], "ready": [], "modules": [{"name": "OBS", "health": "error"}]});
+    let offered = check.clone();
+    r.host.provide("core", relay_core::caps::PRE_SERVICE, Arc::new(relay_core::caps::PreService(Box::new(move || {
+        let offered = offered.clone();
+        Box::pin(async move { offered })
+    }))));
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await, (StatusCode::OK, json!({"check": check})));
+    assert_eq!(r.call(Method::GET, uri, None, [10, 0, 0, 9], None).await.0, StatusCode::UNAUTHORIZED, "signed out");
+}

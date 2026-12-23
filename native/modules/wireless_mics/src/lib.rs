@@ -21,7 +21,7 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{DeviceList, GearFeed, TraceSource, WirelessReadings, DANTE_ROUTING, DIRECTORY_CHANGED, TRACE_PREFIX, WIRELESS_READINGS};
+use relay_core::caps::{DeviceList, GearFeed, Readiness, TraceSource, WirelessReadings, DANTE_ROUTING, DIRECTORY_CHANGED, READINESS_PREFIX, TRACE_PREFIX, WIRELESS_READINGS};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
 use serde_json::Value;
@@ -128,6 +128,8 @@ impl Module for WirelessMics {
             host.provide(MANIFEST.id, &format!("gear.{}", MANIFEST.id), Arc::new(GearFeed(Box::new(move || Some(trace::connectors(&service.settings()))))));
             let service = Arc::clone(&c.service);
             host.provide(MANIFEST.id, WIRELESS_READINGS, Arc::new(WirelessReadings(Box::new(move || service.readings()))));
+            let service = Arc::clone(&c.service);
+            host.provide(MANIFEST.id, &format!("{READINESS_PREFIX}{}", MANIFEST.id), Arc::new(Readiness { label: "Wireless mics", check: Box::new(move || service.ready()) }));
             let (service, lookup) = (Arc::clone(&c.service), host.clone());
             let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
                 let dante = lookup.using::<DeviceList>(DANTE_ROUTING).map_or_default(|d| (d.0)());

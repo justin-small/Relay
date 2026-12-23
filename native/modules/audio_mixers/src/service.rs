@@ -46,6 +46,9 @@ struct DeskState {
     rebase: bool,
     /// Watchdog differences already sent.
     told: BTreeSet<String>,
+    /// When the desk was last reached, and the scene it was last known to be on.
+    linked_at: Option<Instant>,
+    scene: Option<i64>,
 }
 
 pub struct Desk {
@@ -214,8 +217,12 @@ impl Service {
             let driver = drivers::make(cfg.clone(), Arc::clone(&mirror), self.host.net().clone(), self.tuning.clone());
             let desk = Arc::new(Desk { cfg, raw: w.clone(), mirror, driver, st: Mutex::new(DeskState::default()) });
             let me = std::sync::Weak::clone(&self.me);
+            let weak = Arc::downgrade(&desk);
             desk.mirror.on_change(Arc::new(move |what: &str, _key: &str| {
                 if let Some(s) = me.upgrade() {
+                    if let ("link" | "scene", Some(desk)) = (what, weak.upgrade()) {
+                        s.note_scene(&desk);
+                    }
                     s.changed(what);
                 }
             }));
@@ -226,6 +233,26 @@ impl Service {
         }
         *lock(&self.desks) = out;
         self.bump();
+    }
+
+    /// Tell automation rules when the desk goes to another scene. The scene a desk reports soon after it is reached is where
+    /// it already was, not a recall.
+    fn note_scene(&self, desk: &Desk) {
+        let (connected, now) = (desk.mirror.connected(), desk.mirror.scene());
+        let recalled = {
+            let mut st = lock(&desk.st);
+            if !connected {
+                (st.linked_at, st.scene) = (None, None);
+                return;
+            }
+            let since = *st.linked_at.get_or_insert_with(Instant::now);
+            let Some(n) = now.filter(|n| st.scene != Some(*n)) else { return };
+            let known = st.scene.replace(n).is_some();
+            (known || since.elapsed() >= self.tuning.watch_settle).then_some(n)
+        };
+        if let Some(n) = recalled {
+            relay_core::automation::event(&self.host, "audio_mixers.scene", &format!("{}={n}", desk.cfg.name));
+        }
     }
 
     fn changed(self: &Arc<Self>, what: &str) {

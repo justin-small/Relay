@@ -292,6 +292,15 @@ impl App {
                         host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(crate::modcaps::AlertButtonsForModules(Arc::clone(&api.alerts))))));
                         host.provide("core", relay_core::caps::ALERT_EVENTS, Arc::new(relay_core::caps::AlertEventsCap(Arc::new(crate::modcaps::AlertEventsForModules(Arc::clone(&api.alerts))))));
                         host.provide("core", relay_core::caps::PANELS, Arc::new(relay_core::caps::PanelsCap(Arc::new(crate::show::PanelsForModules(Arc::clone(&api.panels))))));
+                        // Which panels have checked in, on the pre-service check.
+                        let checked_in = Arc::clone(&api.panels);
+                        host.provide("core", "ready.core.panels", Arc::new(relay_core::caps::Readiness {
+                            label: "Caption panels",
+                            check: Box::new(move || checked_in.listing().iter().map(|p| {
+                                let on = p["online"] == serde_json::Value::Bool(true);
+                                json!({"name": p["name"], "ok": on, "detail": if on { "Checked in" } else { "Not checked in" }})
+                            }).collect()),
+                        }));
                         // ProPresenter, while it is on: the lyrics a panel may pick, a panel's own timer thresholds, an alert on the stage display.
                         let offers = host.clone();
                         api.panels.set_lyrics_offered(Box::new(move || offers.using::<relay_core::caps::ProOffers>(relay_core::caps::PRO_OFFERS).is_some_and(|o| (o.lyrics)())));
@@ -466,6 +475,7 @@ impl App {
                                 discovery: true,
                                 serving: Arc::clone(&serving),
                             });
+                            crate::netops_routes::offer(&sync);
                             routes = routes.merge(network).merge(crate::netops_routes::routes(Arc::clone(&sync)));
                             let stop = shutdown.clone();
                             tokio::spawn(async move {

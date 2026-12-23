@@ -394,6 +394,9 @@ async fn positions_cards_and_the_admin_routes() {
     let trace = r.host.using::<relay_core::caps::TraceSource>("trace.wireless_mics").expect("the signal path's hops");
     assert_eq!((trace.hops)().await[0]["state"], "offline", "an unreached receiver passes nothing");
     assert!(r.host.using::<relay_core::caps::GearFeed>("gear.wireless_mics").is_some(), "its outputs as connectors");
+    let ready = r.host.using::<relay_core::caps::Readiness>("ready.wireless_mics").expect("on the pre-service check");
+    let rows = (ready.check)();
+    assert_eq!((rows.len(), rows[0].clone()), (4, json!({"name": "Stage 1", "ok": false, "detail": "Receiver offline"})), "the receiver's channels, not the manual pack");
     r.module.stop().await;
     assert!(r.host.using::<relay_core::caps::TraceSource>("trace.wireless_mics").is_none(), "off: its hops are gone");
     r.host.announce(DIRECTORY_CHANGED, "pco");

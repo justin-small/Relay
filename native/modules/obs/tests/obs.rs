@@ -61,10 +61,15 @@ async fn the_password_handshake_and_an_unreachable_port() {
 async fn follows_obs_switches_scenes_and_judges_health() {
     let r = rig("hunter2").await;
     r.configure(json!({}), "hunter2");
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&heard);
+    r.host.listen("test", relay_core::automation::EVENT, Arc::new(move |said: &str| sink.lock().unwrap().push(said.to_owned())));
     r.start().await;
     let m = r.machine();
     assert!(until(6.0, || m.is_connected()).await);
     assert_eq!(m.scenes(), ["Walk-in", "Worship", "Message"], "OBS's own order");
+    let trigger = r.host.using::<relay_core::automation::Trigger>("automation.trigger.obs.scene").expect("offered while on");
+    assert_eq!((trigger.values)(), ["Message", "Walk-in", "Worship"]);
     // The scenes go on the gear feed, limited to this computer's own keys.
     let feed = r.host.using::<GearFeed>(GEAR_OBS).expect("offered while on");
     let group = (feed.0)().expect("a feed")["channels"][0].clone();
@@ -81,6 +86,9 @@ async fn follows_obs_switches_scenes_and_judges_health() {
     r.fake.lock().program = "Message".into();
     r.fake.event("CurrentProgramSceneChanged", json!({"sceneName": "Message"}));
     assert!(until(4.0, || m.program() == "Message").await, "a switch made in OBS is followed");
+    let scene = |name: &str| json!({"kind": "obs.scene", "value": name});
+    let told = || heard.lock().unwrap().iter().filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok()).collect::<Vec<_>>();
+    assert!(until(4.0, || told().contains(&scene("Message"))).await, "automation rules are told: {:?}", told());
     assert!(m.set_scene("Nope").await.is_err());
 
     {
