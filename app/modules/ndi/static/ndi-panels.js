@@ -7,12 +7,13 @@
   const el = relayUI.el;
   const MAX = 8;
   let picked = null;                       // the sources ticked, until they are saved
+  const form = N.draft([$('ndiPanelVideoPick')]);
 
   function draw() {
     const s = window.RelayNdiState && window.RelayNdiState();
     if (!s || !s.settings) return;
     const list = $('ndiPanelVideoPick');
-    if (list.contains(document.activeElement)) return;
+    if (list.contains(document.activeElement) || form.edited()) return;    // a click on a checkbox does not focus it everywhere (Safari)
     const manage = N.can('ndi.manage');
     const chosen = (s.settings.panel_video || []).map(function (x) { return x.source; });
     picked = new Set(chosen);
@@ -31,8 +32,10 @@
     N.showError('');
     const sources = Array.from(picked || []);
     if (sources.length > MAX) { N.showError('Choose at most ' + MAX + ' sources for panels.'); return; }
+    const saved = form.saving();
     try {
-      N.draw(await N.send('PUT', '/api/admin/ndi/panel-video', { sources: sources }));
+      const s = await N.send('PUT', '/api/admin/ndi/panel-video', { sources: sources });
+      saved(); N.draw(s);
     } catch (e) { N.showError(e.message); }
   };
   window.addEventListener('relay-ndi-state', draw);

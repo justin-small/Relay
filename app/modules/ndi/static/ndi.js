@@ -15,6 +15,19 @@
   function btn(text, fn, cls) { const b = el('button', { type: 'button', className: cls || '' }, text); b.onclick = fn; return b; }
   function label(x) { return x.source || x.name; }
 
+  // What an operator has changed in a card and not saved yet: live updates leave it alone. `saving` is called before a
+  // save and what it returns after one that worked, so a change made while it was on its way still counts as unsaved.
+  function draft(parts) {
+    let n = 0, saved = 0;
+    const touch = function () { n++; };
+    parts.forEach(function (p) { p.addEventListener('input', touch); p.addEventListener('change', touch); });
+    return { touch: touch, edited: function () { return n !== saved; }, saving: function () { const at = n; return function () { saved = at; }; } };
+  }
+  const search = draft([$('ndiServers'), $('ndiMdns'), $('ndiGroups'), $('ndiIps')]);
+  const picture = draft([$('ndiFps'), $('ndiQuality'), $('ndiWidth'), $('ndiMax'), $('ndiDetail')]);
+  const typed = {};                       // camera numbers typed and not saved, by source
+  $('ndiTable').addEventListener('input', function (e) { if (e.target.dataset && e.target.dataset.name) typed[e.target.dataset.name] = e.target.value; });
+
   // ---- tabs
   function showTab(name) {
     tab = name;
@@ -107,7 +120,7 @@
       tr.appendChild(c1);
       tr.appendChild(el('td', 'muted', r[11] ? 'Audio only' + (r[12] ? ', ' + r[12] + ' ch' : '') : (r[4] ? r[4] + (r[12] ? ', ' + r[12] + ' ch sound' : '') : '—')));
       const c3 = el('td');
-      const num = el('input', { type: 'number', min: 1, max: 999, step: 1, value: r[5], disabled: !manage, className: 'ndicam' });
+      const num = el('input', { type: 'number', min: 1, max: 999, step: 1, value: r[0] in typed ? typed[r[0]] : r[5], disabled: !manage, className: 'ndicam' });
       num.dataset.name = r[0]; num.setAttribute('aria-label', 'Camera number for ' + r[1]); num.placeholder = 'None';
       c3.appendChild(num); tr.appendChild(c3);
       const c4 = el('td'); r[6].forEach(function (u) { c4.appendChild(el('span', 'badge muted', u)); c4.appendChild(document.createTextNode(' ')); });
@@ -130,7 +143,13 @@
       else tally[i.dataset.name] = n;
     });
     if (bad) { showError(bad); return; }
-    try { draw(await send('PUT', '/api/admin/ndi/settings', { tally: tally })); } catch (e) { showError(e.message); }
+    const sent = Object.assign({}, typed);
+    try {
+      const s = await send('PUT', '/api/admin/ndi/settings', { tally: tally });
+      Object.keys(sent).forEach(function (k) { if (typed[k] === sent[k]) delete typed[k]; });
+      drawn.sources = '';
+      draw(s);
+    } catch (e) { showError(e.message); }
   };
   $('ndiScan').onclick = async function () {
     showError('');
@@ -332,10 +351,12 @@
   // ---- setup
   function drawSetup(s) {
     const manage = can('ndi.manage');
-    if (document.activeElement !== $('ndiGroups')) $('ndiGroups').value = s.settings.groups.join(', ');
-    if (document.activeElement !== $('ndiIps')) $('ndiIps').value = s.settings.extra_ips.join(', ');
-    if (document.activeElement !== $('ndiServers')) $('ndiServers').value = s.settings.servers.join(', ');
-    $('ndiMdns').checked = s.settings.mdns;
+    if (!search.edited()) {
+      if (document.activeElement !== $('ndiGroups')) $('ndiGroups').value = s.settings.groups.join(', ');
+      if (document.activeElement !== $('ndiIps')) $('ndiIps').value = s.settings.extra_ips.join(', ');
+      if (document.activeElement !== $('ndiServers')) $('ndiServers').value = s.settings.servers.join(', ');
+      $('ndiMdns').checked = s.settings.mdns;
+    }
     const st = $('ndiServerStatus'); st.textContent = '';
     (s.servers || []).forEach(function (x) {
       st.appendChild(el('p', 'note' + (x.reachable ? ' ok' : ' warn'), x.server + ': ' + (x.reachable
@@ -343,12 +364,12 @@
     });
     $('ndiRestart').hidden = !s.restart_needed;
     [['ndiFps', 'view_fps'], ['ndiQuality', 'view_quality'], ['ndiWidth', 'view_width'], ['ndiMax', 'view_max']].forEach(function (p) {
-      if (document.activeElement !== $(p[0])) $(p[0]).value = s.settings[p[1]];
+      if (!picture.edited() && document.activeElement !== $(p[0])) $(p[0]).value = s.settings[p[1]];
       $(p[0]).disabled = !manage;
     });
     // Only a server that has the setting (the Rust one) shows it.
     $('ndiDetailField').hidden = !('view_bandwidth' in s.settings);
-    if (document.activeElement !== $('ndiDetail') && s.settings.view_bandwidth) $('ndiDetail').value = s.settings.view_bandwidth;
+    if (!picture.edited() && document.activeElement !== $('ndiDetail') && s.settings.view_bandwidth) $('ndiDetail').value = s.settings.view_bandwidth;
     $('ndiDetail').disabled = !manage;
     ['ndiServers', 'ndiMdns', 'ndiGroups', 'ndiIps', 'ndiSave', 'ndiViewSave', 'ndiTallySave'].forEach(function (id) { $(id).disabled = !manage; });
     $('ndiScan').disabled = !s.running || !manage;
@@ -356,16 +377,21 @@
   function list(text) { return text.split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
   $('ndiSave').onclick = async function () {
     showError('');
-    try { draw(await send('PUT', '/api/admin/ndi/settings', { servers: list($('ndiServers').value), mdns: $('ndiMdns').checked, groups: list($('ndiGroups').value), extra_ips: list($('ndiIps').value) })); }
-    catch (e) { showError(e.message); }
+    const saved = search.saving();
+    try {
+      const s = await send('PUT', '/api/admin/ndi/settings', { servers: list($('ndiServers').value), mdns: $('ndiMdns').checked, groups: list($('ndiGroups').value), extra_ips: list($('ndiIps').value) });
+      saved(); draw(s);
+    } catch (e) { showError(e.message); }
   };
   $('ndiViewSave').onclick = async function () {
     showError('');
+    const saved = picture.saving();
     try {
       const body = { view_fps: +$('ndiFps').value, view_quality: +$('ndiQuality').value,
         view_width: +$('ndiWidth').value, view_max: +$('ndiMax').value };
       if (!$('ndiDetailField').hidden) body.view_bandwidth = $('ndiDetail').value;
-      draw(await send('PUT', '/api/admin/ndi/settings', body));
+      const s = await send('PUT', '/api/admin/ndi/settings', body);
+      saved(); draw(s);
     } catch (e) { showError(e.message); }
   };
 
@@ -394,7 +420,7 @@
     polling = false;
     if (document.getElementById('page-ndi')) setTimeout(poll, 50);
   }
-  window.RelayNdi = { send: send, showError: showError, can: can, draw: function (s) { draw(s); }, copy: copy, changed: changed };
+  window.RelayNdi = { send: send, showError: showError, can: can, draw: function (s) { draw(s); }, copy: copy, changed: changed, draft: draft };
   showTab(tab);
   poll();
 })();

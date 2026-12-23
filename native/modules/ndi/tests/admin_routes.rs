@@ -52,13 +52,16 @@ impl Authorizer for Accounts {
 }
 
 #[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>);
+struct Store(Mutex<HashMap<String, Value>>, std::sync::atomic::AtomicBool);
 
 impl SettingsStore for Store {
     fn read(&self, key: &str) -> Option<Value> {
         self.0.lock().unwrap().get(key).cloned()
     }
     fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(relay_core::AppError::new(relay_core::ErrorCode::Internal).because("the disk is full"));
+        }
         let mut m = self.0.lock().unwrap();
         let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
         for (k, v) in changes.as_object().into_iter().flatten() {
@@ -292,4 +295,25 @@ async fn saving_the_outputs_keeps_one_whose_module_is_off() {
         assert_eq!(r.saved()["out_on"], json!(["away:page"]), "{body}");
     }
     assert_eq!(r.put("/api/admin/ndi/outputs", json!({"on": ["never:saved"]})).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn settings_that_cannot_be_written_are_refused_and_not_taken_into_use() {
+    let r = rig(json!({"tests": [{"id": "t1", "name": "Bars", "kind": "bars"}]}));
+    r.store.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let service = r.module.slot().lock().unwrap().clone().unwrap();
+    let before = service.settings();
+    for (uri, body) in [
+        ("/api/admin/ndi/settings", json!({"tally": {"PC (Cam)": 2}})),
+        ("/api/admin/ndi/panel-video", json!({"sources": ["PC (Cam)"]})),
+        ("/api/admin/ndi/outputs", json!({"fps": 10})),
+        ("/api/admin/ndi/tests", json!({"tests": []})),
+        ("/api/admin/ndi/bridge", json!({"machines": []})),
+    ] {
+        let (code, said) = r.put(uri, body).await;
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {said}");
+        assert_eq!(said["detail"], "The settings could not be saved.", "{uri}");
+        assert_eq!(service.settings(), before, "{uri}");
+    }
+    assert!(r.accounts.notes.lock().unwrap().is_empty(), "nothing to audit");
 }
