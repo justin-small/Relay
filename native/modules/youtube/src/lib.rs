@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use crate::account::{Account, Client, Endpoints, Provider};
 use crate::routes::Ctx;
 use crate::schedule::Planner;
-use crate::service::{Service, CLOUD_SCOPE, DEVICE_SCOPE};
+use crate::service::{Service, Waits, CLOUD_SCOPE, DEVICE_SCOPE};
 
 /// Seconds since 1970, with the fraction.
 pub fn now() -> f64 {
@@ -71,11 +71,12 @@ pub struct Tuning {
     pub ends: Endpoints,
     pub timeout: Duration,
     pub planner_every_s: f64,
+    pub waits: Waits,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { ends: Endpoints::default(), timeout: crate::http::TIMEOUT, planner_every_s: schedule::EVERY_S }
+        Self { ends: Endpoints::default(), timeout: crate::http::TIMEOUT, planner_every_s: schedule::EVERY_S, waits: Waits::default() }
     }
 }
 
@@ -177,10 +178,11 @@ impl Module for YouTube {
                 vec![if s["client_id"].as_str().is_some_and(|i| !i.is_empty()) { DEVICE_SCOPE } else { CLOUD_SCOPE }.to_owned()]
             }),
         );
-        let service = Service::new(host.clone(), Arc::clone(&account));
-        let planner = Planner::new(host.clone(), Arc::clone(&service), tuning.planner_every_s);
+        let service = Service::new(host.clone(), Arc::clone(&account), tuning.waits);
+        let planner = Planner::new(host.clone(), Arc::clone(&service), tuning.planner_every_s, tuning.waits.retry_s);
         let (s, p) = (Arc::clone(&service), Arc::clone(&planner));
         account.set_on_change(Some(Arc::new(move || {
+            s.clear_wait();
             s.poke();
             p.poke();
         })));
@@ -230,7 +232,13 @@ impl Module for YouTube {
 
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
-        let (level, detail) = c.service.health();
+        let (mut level, mut detail) = c.service.health();
+        // Scheduling and links fail on their own: their first problem is a warning here too (#1063).
+        if level != "warn" && c.service.account.connected() {
+            if let Some(problem) = c.planner.problem() {
+                (level, detail) = ("warn", problem);
+            }
+        }
         Health::owned(
             match level {
                 "ok" => HealthState::Ok,

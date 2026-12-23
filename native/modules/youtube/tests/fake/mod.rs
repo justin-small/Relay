@@ -19,6 +19,7 @@ use relay_core::caps::{PlanApi, PlanServices, StreamBoard, StreamEntry, StreamsC
 use relay_core::future::BoxFuture;
 use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
 use relay_module_youtube::account::Endpoints;
+use relay_module_youtube::service::Waits;
 use relay_module_youtube::{Tuning, YouTube};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -259,13 +260,17 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
+/// The settings, and whether a save fails.
+pub struct Store(pub Mutex<HashMap<String, Value>>, pub AtomicBool);
 
 impl SettingsStore for Store {
     fn read(&self, key: &str) -> Option<Value> {
         lock(&self.0).get(key).cloned()
     }
     fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(relay_core::AppError::new(relay_core::error::ErrorCode::Internal));
+        }
         let mut m = lock(&self.0);
         let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
         for (k, v) in changes.as_object().into_iter().flatten() {
@@ -293,11 +298,15 @@ pub struct Rig {
 
 /// Short waits, so a test is not held up by the seconds the real ones are given.
 pub fn tuning(g: &Google) -> Tuning {
-    Tuning { ends: g.endpoints(), timeout: Duration::from_secs(3), planner_every_s: 3600.0 }
+    Tuning { ends: g.endpoints(), timeout: Duration::from_secs(3), planner_every_s: 3600.0, waits: Waits { step_s: 0.05, ..Waits::default() } }
 }
 
 pub async fn rig(g: &Google) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    rig_with(tuning(g)).await
+}
+
+pub async fn rig_with(tuning: Tuning) -> Rig {
+    let store = Arc::new(Store(Mutex::new(HashMap::new()), AtomicBool::new(false)));
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -305,7 +314,7 @@ pub async fn rig(g: &Google) -> Rig {
     host.provide("core", STREAMS, Arc::new(StreamsCap(std::sync::Arc::clone(&streams) as _)));
     let plan = Arc::new(FakePlan::default());
     host.provide("planning_center", PLAN_API, Arc::new(PlanApi(std::sync::Arc::clone(&plan) as _)));
-    let module = Arc::new(YouTube::new().with_tuning(tuning(g)));
+    let module = Arc::new(YouTube::new().with_tuning(tuning));
     relay_core::Module::attach(&*module, &host);
     Rig { module, host, store, board, streams, plan }
 }

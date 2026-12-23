@@ -179,7 +179,7 @@ fn is_created_key(k: &str) -> bool {
     is_rid(id) && b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
-/// What Relay created or found for each service: `{"rule:<id>:<date>" or "plan:<id>": {"id", "at", "made"}}`.
+/// What Relay created or found for each service: `{"rule:<id>:<date>" or "plan:<id>": {"id", "at", "made", "unbound"?}}`.
 pub fn clean_created(raw: &Value) -> Value {
     let mut out = Map::new();
     for (k, v) in raw.as_object().into_iter().flatten() {
@@ -187,7 +187,12 @@ pub fn clean_created(raw: &Value) -> Value {
         let id = vid(o.get("id").unwrap_or(&Value::Null));
         let Some(at) = number(o.get("at").unwrap_or(&Value::Null)) else { continue };
         if !id.is_empty() {
-            out.insert(k.clone(), json!({"id": id, "at": at, "made": o.get("made") == Some(&json!(true))}));
+            let mut entry = json!({"id": id, "at": at, "made": o.get("made") == Some(&json!(true))});
+            // Relay made it and could not bind it to the stream key yet (#1060).
+            if o.get("unbound") == Some(&json!(true)) {
+                entry["unbound"] = json!(true);
+            }
+            out.insert(k.clone(), entry);
         }
     }
     Value::Object(out)

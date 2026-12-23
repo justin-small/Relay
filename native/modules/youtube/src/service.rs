@@ -5,7 +5,7 @@
 //! `liveBroadcasts.list` (1 unit), plus one `videos.list` (1 unit) while something is live, for the viewer count.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use relay_core::caps::{StreamEntry, StreamsCap, STREAMS};
 use relay_core::Host;
@@ -18,6 +18,30 @@ use crate::{now, KEY};
 
 pub const SOURCE: &str = "youtube";
 pub const UNREACHABLE: &str = "Relay could not reach YouTube or got no answer. It will try again.";
+pub const QUOTA_OUT: &str = "YouTube's daily allowance for Relay is used up. Live status comes back after midnight Pacific time.";
+pub const SLOW: &str = "YouTube asked Relay to slow down. Relay will try again in a few minutes.";
+/// After a short rate limit (not the daily allowance), ask again this much later.
+pub const RATE_WAIT: f64 = 300.0;
+/// Google's reasons for "the day's allowance is spent", and for "not so fast".
+pub const DAILY: [&str; 2] = ["quotaExceeded", "dailyLimitExceeded"];
+pub const RATE: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceeded"];
+
+/// How long the live-status half waits, turned down by a test.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    /// How often a wait looks around (another stream on air, an answer gone old).
+    pub step_s: f64,
+    /// The first wait after a failed check.
+    pub retry_s: f64,
+    /// How many checks an answer may be old before Relay says it no longer knows.
+    pub stale_checks: f64,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self { step_s: 5.0, retry_s: 60.0, stale_checks: 3.0 }
+    }
+}
 /// What installs connected before #411 granted.
 pub const READ_SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 /// Scheduling broadcasts (#411) needs a scope that may write. relay-cloud allows `youtube.force-ssl`; Google's device sign-in (a church's own "TVs and
@@ -78,6 +102,12 @@ struct State {
     problem: String,
     checked_at: f64,
     quota_until: f64,
+    /// The wait is a short rate limit, not the daily allowance.
+    rate: bool,
+    /// Checks in a row that got no usable answer.
+    failures: u32,
+    /// The published entry already says "not known".
+    said_stale: bool,
 }
 
 pub struct Service {
@@ -86,6 +116,7 @@ pub struct Service {
     state: Mutex<State>,
     wake: Notify,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    waits: Waits,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -93,8 +124,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Service {
-    pub fn new(host: Host, account: Arc<Account>) -> Arc<Self> {
-        Arc::new(Self { host, account, state: Mutex::new(State::default()), wake: Notify::new(), task: Mutex::new(None) })
+    pub fn new(host: Host, account: Arc<Account>, waits: Waits) -> Arc<Self> {
+        Arc::new(Self { host, account, state: Mutex::new(State::default()), wake: Notify::new(), task: Mutex::new(None), waits })
     }
 
     pub fn settings(&self) -> Value {
@@ -126,6 +157,8 @@ impl Service {
             let mut s = lock(&self.state);
             s.broadcasts.clear();
             s.problem.clear();
+            s.checked_at = 0.0;
+            s.failures = 0;
         }
         self.clear_status();
     }
@@ -142,12 +175,36 @@ impl Service {
     async fn run(self: Arc<Self>) {
         loop {
             self.check().await;
-            let wait = self.next_wait(now());
-            tokio::select! {
-                () = tokio::time::sleep(Duration::from_secs_f64(wait.max(0.0))) => {}
-                () = self.wake.notified() => {}
+            let since = Instant::now();
+            let mut others = self.others_on_air();
+            // Sleeping in short steps costs no quota, and another stream going on air is noticed (#1063).
+            loop {
+                let left = self.next_wait(now()) - since.elapsed().as_secs_f64();
+                if left <= 0.0 {
+                    break;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs_f64(left.min(self.waits.step_s))) => {}
+                    () = self.wake.notified() => break,
+                }
+                let on = self.others_on_air();
+                if on && !others {
+                    // Not at once after a check, so a stream that flaps does not spend the allowance.
+                    if since.elapsed().as_secs_f64() >= self.waits.step_s * 6.0 && self.quota_until() <= now() {
+                        break;
+                    }
+                } else {
+                    others = on;
+                }
+                if self.stale(now()) && !lock(&self.state).said_stale {
+                    self.publish();
+                }
             }
         }
+    }
+
+    fn others_on_air(&self) -> bool {
+        self.host.using::<StreamsCap>(STREAMS).is_some_and(|b| b.0.others_on_air(SOURCE))
     }
 
     pub fn live(&self) -> bool {
@@ -164,7 +221,43 @@ impl Service {
     }
 
     pub fn set_quota_until(&self, t: f64) {
-        lock(&self.state).quota_until = t;
+        let mut s = lock(&self.state);
+        s.quota_until = t;
+        s.rate = false;
+    }
+
+    /// YouTube said "not so fast": wait a few minutes.
+    pub fn slow_down(&self, at: f64) {
+        let mut s = lock(&self.state);
+        s.quota_until = at + RATE_WAIT;
+        s.rate = true;
+    }
+
+    /// The Google app or the account changed: what the last one was told to wait does not hold.
+    pub fn clear_wait(&self) {
+        let mut s = lock(&self.state);
+        s.quota_until = 0.0;
+        s.rate = false;
+        s.failures = 0;
+        s.problem.clear();
+    }
+
+    /// Why Relay is not asking YouTube now, or `None` while it may.
+    pub fn waiting(&self, at: f64) -> Option<&'static str> {
+        let s = lock(&self.state);
+        (s.quota_until > at).then_some(if s.rate { SLOW } else { QUOTA_OUT })
+    }
+
+    fn every(&self) -> f64 {
+        let s = self.settings();
+        let key = if self.live() || self.others_on_air() { "live_s" } else { "idle_s" };
+        s[key].as_f64().unwrap_or(60.0)
+    }
+
+    /// The last good answer is too old to say whether the channel is live.
+    fn stale(&self, at: f64) -> bool {
+        let checked = lock(&self.state).checked_at;
+        checked == 0.0 || at - checked > self.waits.stale_checks * self.every()
     }
 
     pub fn next_wait(&self, at: f64) -> f64 {
@@ -172,10 +265,14 @@ impl Service {
         if quota > at {
             return quota - at;
         }
-        let s = self.settings();
-        let others = self.host.using::<StreamsCap>(STREAMS).is_some_and(|b| b.0.others_on_air(SOURCE));
-        let key = if self.live() || others { "live_s" } else { "idle_s" };
-        s[key].as_f64().unwrap_or(60.0)
+        let every = self.every();
+        let failures = lock(&self.state).failures;
+        if failures == 0 {
+            every
+        } else {
+            // Soon after one failure, then less and less often up to the usual wait.
+            (self.waits.retry_s *f64::from(1u32 << (failures - 1).min(10))).min(every)
+        }
     }
 
     // ---------------------------------------------------------------- one check
@@ -186,27 +283,40 @@ impl Service {
                 let mut s = lock(&self.state);
                 s.broadcasts.clear();
                 s.problem.clear();
+                s.checked_at = 0.0;
+                s.failures = 0;
             }
             self.clear_status();
             return;
         }
         if self.quota_until() > at {
+            self.publish();
             return;
         }
-        match self.read(at).await {
-            Ok(()) => {}
+        let failed = match self.read(at).await {
+            Ok(failed) => failed,
             Err(Fail::NeedsSignIn(_)) => {
                 let mut s = lock(&self.state);
                 s.broadcasts.clear();
                 s.problem.clear();
+                s.checked_at = 0.0;
+                false
             }
             // A fixed sentence of our own: the exception's text never reaches a page (CodeQL stack-trace exposure).
-            Err(Fail::Problem(_)) => UNREACHABLE.clone_into(&mut lock(&self.state).problem),
+            Err(Fail::Problem(_)) => {
+                UNREACHABLE.clone_into(&mut lock(&self.state).problem);
+                true
+            }
+        };
+        {
+            let mut s = lock(&self.state);
+            s.failures = if failed { s.failures.saturating_add(1) } else { 0 };
         }
         self.publish();
     }
 
-    async fn read(&self, at: f64) -> Result<(), Fail> {
+    /// `true`: no usable answer, so try again soon.
+    async fn read(&self, at: f64) -> Result<bool, Fail> {
         let token = self.account.token().await?;
         let url = format!("{}/liveBroadcasts?part=id,snippet,status&broadcastStatus=active&broadcastType=all&maxResults=5", self.api());
         let (status, d) = self.account.provider().call(&url, None, &token).await?;
@@ -219,10 +329,10 @@ impl Service {
             s.broadcasts = found;
             s.problem.clear();
             s.checked_at = at;
+            Ok(false)
         } else {
-            self.refused(status, &d, at);
+            Ok(self.refused(status, &d, at))
         }
-        Ok(())
     }
 
     async fn viewers(&self, found: &mut [Broadcast], token: &str) -> Result<(), Fail> {
@@ -245,25 +355,35 @@ impl Service {
         Ok(())
     }
 
-    fn refused(&self, status: u16, d: &Value, at: f64) {
+    fn refused(&self, status: u16, d: &Value, at: f64) -> bool {
         let why = reasons(d);
         let mut s = lock(&self.state);
         if status == 401 {
             drop(s);
             self.account.refused();
             "YouTube refused Relay's sign-in. Relay will try again.".clone_into(&mut lock(&self.state).problem);
-        } else if status == 403 && has_any(&why, &["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"]) {
+        } else if status == 403 && has_any(&why, &DAILY) {
             s.quota_until = quota_reset(at);
-            "YouTube's daily allowance for Relay is used up. Live status comes back after midnight Pacific time.".clone_into(&mut s.problem);
+            s.rate = false;
+            QUOTA_OUT.clone_into(&mut s.problem);
+            return false;
+        } else if (status == 403 || status == 429) && has_any(&why, &RATE) {
+            s.quota_until = at + RATE_WAIT;
+            s.rate = true;
+            SLOW.clone_into(&mut s.problem);
+            return false;
         } else if status == 403 && has_any(&why, &["insufficientPermissions"]) {
             "YouTube did not give Relay permission to read the channel. Press Connect again.".clone_into(&mut s.problem);
         } else if status == 403 && has_any(&why, &["liveStreamingNotEnabled", "forbidden"]) {
             s.broadcasts.clear();
+            s.checked_at = at;
             "This channel cannot go live yet (live streaming is not switched on in YouTube Studio).".clone_into(&mut s.problem);
+            return false;
         } else {
             tracing::warn!("youtube: liveBroadcasts answered HTTP {status} {:?}", why.iter().take(3).collect::<Vec<_>>());
             "YouTube did not answer as expected. Relay will try again.".clone_into(&mut s.problem);
         }
+        true
     }
 
     // ---------------------------------------------------------------- what others read
@@ -282,12 +402,23 @@ impl Service {
         let (level, _) = self.health();
         let all = self.broadcasts();
         let live: Vec<&Broadcast> = all.iter().filter(|b| b.live).collect();
-        let viewers: Vec<i64> = live.iter().filter_map(|b| b.viewers).collect();
-        let since = live.iter().filter_map(|b| b.started).reduce(f64::min);
-        let detail = if all.is_empty() { "No live broadcast".to_owned() } else { all.iter().map(|b| format!("{} ({})", b.title, b.state)).collect::<Vec<_>>().join("; ") };
+        // Signed out, or nothing heard for too long: "not known", which is neither on nor off air (#1060).
+        let lost = self.account.health().is_some();
+        let stale = self.stale(now());
+        lock(&self.state).said_stale = stale;
+        let known = !lost && !stale;
+        let viewers: Vec<i64> = live.iter().filter_map(|b| b.viewers).filter(|_| known).collect();
+        let since = live.iter().filter_map(|b| b.started).filter(|_| known).reduce(f64::min);
+        let detail = if !known {
+            "Not known whether the channel is live".to_owned()
+        } else if all.is_empty() {
+            "No live broadcast".to_owned()
+        } else {
+            all.iter().map(|b| format!("{} ({})", b.title, b.state)).collect::<Vec<_>>().join("; ")
+        };
         let entry = StreamEntry {
             label: "YouTube".to_owned(),
-            on_air: Some(!live.is_empty()),
+            on_air: known.then_some(!live.is_empty()),
             health: level.to_owned(),
             live_since: since,
             viewers: (!viewers.is_empty()).then(|| viewers.iter().sum()),
@@ -304,9 +435,13 @@ impl Service {
         if !self.account.connected() {
             return ("idle", "Not connected. Press Connect on the YouTube page.".to_owned());
         }
+        let waiting = self.waiting(now());
         let s = lock(&self.state);
         if !s.problem.is_empty() {
             return ("warn", s.problem.clone());
+        }
+        if let Some(why) = waiting {
+            return ("warn", why.to_owned());
         }
         match s.broadcasts.iter().find(|b| b.live) {
             Some(b) => ("ok", format!("Live: {}", b.title)),
@@ -320,7 +455,7 @@ impl Service {
             let s = lock(&self.state);
             (s.broadcasts.iter().map(Broadcast::to_json).collect::<Vec<_>>(), s.checked_at)
         };
-        json!({"health": {"level": level, "detail": detail}, "broadcasts": broadcasts, "live": self.live(),
+        json!({"health": {"level": level, "detail": detail}, "broadcasts": broadcasts, "live": self.live() && !self.stale(now()),
                "checked_at": if checked == 0.0 { Value::Null } else { json!(checked) }, "settings": public(&self.settings()), "account": self.account.status()})
     }
 }
