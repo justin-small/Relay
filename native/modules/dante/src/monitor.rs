@@ -8,8 +8,8 @@
 //! * the changes since last time (device appeared or vanished, subscription changed, clock leader changed), which go to the history in the module's own
 //!   tables.
 //!
-//! A problem raises once when it starts and clears when it ends. Two scans in a row must miss a device before it counts as gone, so one dropped
-//! announcement is not an outage.
+//! A problem raises once when it starts and clears when it ends. Two scans in a row must miss a device, or find it silent, before it counts, so one dropped
+//! packet is not an outage. A device whose heartbeat is still heard while its control port is silent is a mild problem, which does not flash the stage.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,6 +25,14 @@ use crate::clock;
 pub const MISSING_SCANS: u32 = 2;
 pub const KEEP_HISTORY: i64 = 1000;
 pub const STAGE_BUTTON: &str = "Dante";
+
+/// The start of the key of a problem that does not flash the stage.
+const MILD: &str = "control:";
+
+/// Whether a problem is shown without flashing the stage.
+pub fn is_mild(key: &str) -> bool {
+    key.starts_with(MILD)
+}
 
 /// What a monitor does when problems start (`true`) and when they have all ended (`false`).
 pub type Stage = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -67,16 +75,20 @@ impl Problems {
 }
 
 /// One entry per thing that is wrong right now. `gone` is the devices missing long enough to count (`(key, name)`); `before` is each device's last clock
-/// reading, to see an error count still climbing.
-pub fn problems(devices: &[Value], gone: &[(String, String)], before: &HashMap<String, Value>) -> Problems {
+/// reading, to see an error count still climbing; `silent` is the devices whose control port has been silent for [`MISSING_SCANS`] scans.
+pub fn problems(devices: &[Value], gone: &[(String, String)], silent: &HashSet<String>, before: &HashMap<String, Value>) -> Problems {
     let mut out = Problems::default();
     for (key, name) in gone {
         out.set(format!("offline:{key}"), format!("{name} is not on the network"));
     }
     for d in devices {
         let (key, name) = (text(&d["key"]), text(&d["name"]));
-        if d["reachable"] == json!(false) {
-            out.set(format!("offline:{key}"), format!("{name} does not answer on its control port"));
+        if silent.contains(key) {
+            if d["heartbeat"] == json!(true) {
+                out.set(format!("{MILD}{key}"), format!("{name} does not answer on its control port, though its heartbeat is heard"));
+            } else {
+                out.set(format!("offline:{key}"), format!("{name} does not answer on its control port"));
+            }
         }
         for s in d["subscriptions"].as_array().into_iter().flatten() {
             if s["status"] == json!("unresolved") {
@@ -106,6 +118,8 @@ struct Seen {
     subs: Option<Subs>,
     clock: Option<Value>,
     missing: u32,
+    /// Scans in a row its control port did not answer.
+    silent: u32,
 }
 
 struct Inner {
@@ -247,6 +261,7 @@ impl Monitor {
             let first = std::mem::replace(&mut inner.first, false);
             let mut gone: Vec<(String, String)> = Vec::new();
             let mut before: HashMap<String, Value> = HashMap::new();
+            let mut silent: HashSet<String> = HashSet::new();
             let mut keys: Vec<String> = inner.seen.keys().cloned().collect();
             keys.sort();
             for key in keys {
@@ -270,6 +285,10 @@ impl Monitor {
                 let name = text(&d["name"]).to_owned();
                 let old = inner.seen.get(&key);
                 let (old_subs, old_clock, old_missing) = old.map_or((None, None, 0), |o| (o.subs.clone(), o.clock.clone(), o.missing));
+                let quiet = if d["reachable"] == json!(false) { old.map_or(0, |o| o.silent).saturating_add(1) } else { 0 };
+                if quiet >= MISSING_SCANS {
+                    silent.insert(key.clone());
+                }
                 if old.is_none() {
                     if !first {
                         let ips: Vec<&str> = d["ips"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -287,7 +306,7 @@ impl Monitor {
                     }
                 }
                 let clock = if d["clock"].is_object() { Some(d["clock"].clone()) } else { old_clock };
-                inner.seen.insert(key, Seen { name, subs: if have_subs { Some(subs) } else { old_subs }, clock, missing: 0 });
+                inner.seen.insert(key, Seen { name, subs: if have_subs { Some(subs) } else { old_subs }, clock, missing: 0, silent: quiet });
             }
             let leader = leader_of(devices);
             if !leader.is_empty() && !inner.leader.is_empty() && leader != inner.leader {
@@ -296,7 +315,7 @@ impl Monitor {
             if !leader.is_empty() {
                 inner.leader = leader;
             }
-            let now = problems(devices, &gone, &before);
+            let now = problems(devices, &gone, &silent, &before);
             let (more, stage_call) = settle(&mut inner, &now);
             events.extend(more);
             inner.seen.retain(|_, v| v.missing <= MISSING_SCANS * 20);
@@ -309,6 +328,11 @@ impl Monitor {
                 stage(&why, on);
             }
         }
+    }
+
+    /// Forget what is wrong now, so the next look raises it again (the module was switched off).
+    pub fn forget_problems(&self) {
+        self.inner().active.clear();
     }
 
     pub fn current(&self) -> Vec<Value> {
@@ -340,34 +364,38 @@ fn subscription_changes(name: &str, old: &Subs, new: &Subs, by: &str) -> Vec<Eve
 fn settle(inner: &mut Inner, now: &Problems) -> (Vec<Event>, Option<(String, bool)>) {
     let started: Vec<String> = now.0.iter().filter(|(k, _)| !inner.active.iter().any(|(a, _)| a == k)).map(|(_, v)| v.clone()).collect();
     let ended: Vec<String> = inner.active.iter().filter(|(k, _)| !now.has(k)).map(|(_, v)| v.clone()).collect();
-    let was_quiet = inner.active.is_empty();
+    let flash = now.0.iter().find(|(k, _)| !is_mild(k) && !inner.active.iter().any(|(a, _)| a == k)).map(|(_, v)| v.clone());
+    let was_flashing = inner.active.iter().any(|(k, _)| !is_mild(k));
     inner.active.clone_from(&now.0);
     let mut events: Vec<Event> = started.iter().map(|why| (String::new(), "problem".to_owned(), why.clone())).collect();
     events.extend(ended.iter().map(|why| (String::new(), "recovered".to_owned(), why.clone())));
-    let call = if !started.is_empty() && was_quiet {
-        Some((started[0].clone(), true))
-    } else if !ended.is_empty() && now.0.is_empty() {
-        Some((String::new(), false))
-    } else {
-        None
+    // Every newly started problem presses (a standing one may have been cancelled by hand); the last one ending releases.
+    let call = match flash {
+        Some(why) => Some((why, true)),
+        None => (was_flashing && now.0.iter().all(|(k, _)| is_mild(k))).then(|| (String::new(), false)),
     };
     (events, call)
 }
 
-/// Flash or stop the stage alert button named "Dante", if the operator made one; nothing happens without it.
-pub fn stage_alert(host: &Host, on: bool) {
+/// Flash or stop the stage alert button named "Dante", if the operator made one; nothing happens without it. `pressed` remembers the button this
+/// module pressed, so a press by hand is never cancelled.
+pub fn stage_alert(host: &Host, on: bool, pressed: &Mutex<Option<String>>) {
     let Some(buttons) = host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return };
-    let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, STAGE_BUTTON)) else {
-        if on {
-            tracing::info!("dante: no stage alert button named {STAGE_BUTTON}, so only the status card shows this");
+    let mut pressed = pressed.lock().unwrap_or_else(PoisonError::into_inner);
+    if !on {
+        if let Some(id) = pressed.take() {
+            if buttons.0.is_on(&id) {
+                buttons.0.cancel(&id);
+            }
         }
         return;
+    }
+    let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, STAGE_BUTTON)) else {
+        tracing::info!("dante: no stage alert button named {STAGE_BUTTON}, so only the status card shows this");
+        return;
     };
-    if on {
-        if !buttons.0.is_on(&id) {
-            buttons.0.press(&id, "Dante");
-        }
-    } else if buttons.0.is_on(&id) {
-        buttons.0.cancel(&id);
+    if !buttons.0.is_on(&id) {
+        buttons.0.press(&id, "Dante");
+        *pressed = Some(id);
     }
 }

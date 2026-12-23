@@ -150,8 +150,20 @@ async fn baseline_delete(State(s): S, parts: Parts, Path(id): Path<String>) -> R
     if !s.store().delete_baseline(&id).await {
         return refuse("There is no such baseline.");
     }
+    // Alerts must not go on naming a baseline that is gone.
+    if s.settings()["baseline"] == json!(id) {
+        let _ = s.use_baseline("").await;
+    }
     s.host().note(&parts, "rf_monitor.baseline_delete", "Deleted a venue baseline", &id, None).await;
     Json(json!({"baselines": s.store().baselines().await})).into_response()
+}
+
+async fn baseline_use(State(s): S, parts: Parts, Json(body): Json<Value>) -> Response {
+    let done = s.use_baseline(body["id"].as_str().unwrap_or("")).await;
+    if done.is_ok() {
+        s.host().note(&parts, "rf_monitor.baseline", "Chose the RF baseline for alerts", "", None).await;
+    }
+    answer(done)
 }
 
 async fn clips(State(s): S) -> Json<Value> {
@@ -197,7 +209,8 @@ pub fn router(s: Arc<Service>) -> Router {
         .route(&format!("{p}/forget"), gate(&host, "rf_monitor.control", post(forget)))
         .route(&format!("{p}/crosscheck"), gate(&host, "rf_monitor.view", get(crosscheck)))
         .route(&format!("{p}/baselines"), gate(&host, "rf_monitor.view", get(baselines)).merge(gate(&host, "rf_monitor.manage", post(baseline_save))))
-        .route(&format!("{p}/baselines/{{id}}/compare"), gate(&host, "rf_monitor.view", get(baseline_compare)))
+        .route(&format!("{p}/baseline"), gate(&host, "rf_monitor.manage", post(baseline_use)))
+        .route(&format!("{p}/baselines/{{id}}/compare"),gate(&host, "rf_monitor.view", get(baseline_compare)))
         .route(&format!("{p}/baselines/{{id}}"), gate(&host, "rf_monitor.manage", delete(baseline_delete)))
         .route(&format!("{p}/clips"), gate(&host, "rf_monitor.view", get(clips)))
         .route(&format!("{p}/clips/{{id}}"), gate(&host, "rf_monitor.view", get(clip_download)).merge(gate(&host, "rf_monitor.manage", delete(clip_delete))))

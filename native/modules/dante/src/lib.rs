@@ -243,12 +243,14 @@ impl Module for Dante {
             return Health::owned(HealthState::Error, error.to_owned());
         }
         let devices = s["devices"].as_array().map_or(0, Vec::len);
-        if devices == 0 {
-            return Health::new(HealthState::Warn, "Looking: no Dante devices found yet");
-        }
+        // Before the empty list: losing every device is the worst failure, not a first look.
         if let Some(problems @ [first, ..]) = s["problems"].as_array().map(Vec::as_slice) {
             let more = if problems.len() > 1 { format!(" (and {} more)", problems.len() - 1) } else { String::new() };
-            return Health::owned(HealthState::Error, format!("{}{more}", first["text"].as_str().unwrap_or("")));
+            let mild = problems.iter().all(|p| p["key"].as_str().is_some_and(monitor::is_mild));
+            return Health::owned(if mild { HealthState::Warn } else { HealthState::Error }, format!("{}{more}", first["text"].as_str().unwrap_or("")));
+        }
+        if devices == 0 {
+            return Health::new(HealthState::Warn, "Looking: no Dante devices found yet");
         }
         if n("unreachable") > 0 {
             return Health::owned(HealthState::Warn, format!("{} of {devices} devices did not answer on their control port", n("unreachable")));

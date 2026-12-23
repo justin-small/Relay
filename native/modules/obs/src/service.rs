@@ -78,6 +78,15 @@ impl Service {
     /// Bring the machines in line with the saved settings. Only a computer whose address or password changed is connected again, and it is told what
     /// Start had begun.
     pub async fn restart(&self) {
+        self.bring_up(false).await;
+    }
+
+    /// The network port changed: connect every computer again so it leaves by the new one.
+    pub async fn reconnect(&self) {
+        self.bring_up(true).await;
+    }
+
+    async fn bring_up(&self, all: bool) {
         let _one = self.restarting.lock().await;
         if !*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             return;
@@ -90,7 +99,7 @@ impl Service {
             let id = cfg["id"].as_str().unwrap_or("");
             let password = pw.get(id).and_then(Value::as_str).unwrap_or_default();
             let was = old.iter().position(|m| m.id() == id).map(|at| old.remove(at));
-            if let Some(m) = was.as_ref().filter(|m| m.same_connection(cfg, password)) {
+            if let Some(m) = was.as_ref().filter(|m| !all && m.same_connection(cfg, password)) {
                 m.apply(cfg);
                 next.push(Arc::clone(m));
                 continue;

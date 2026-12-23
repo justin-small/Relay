@@ -21,7 +21,8 @@ class Node_ {
   remove() { this.parent.childNodes = this.parent.childNodes.filter((c) => c !== this); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   addEventListener() {}
-  closest() { return null; }
+  closest(q) { return q === ".page" ? this : null; }
+  getContext() { return new Proxy({}, { get: () => () => {}, set: () => true }); }
   contains() { return false; }
   scrollIntoView() {}
   get textContent() { return this._text + this.childNodes.map((c) => c.textContent).join(""); }
@@ -157,5 +158,76 @@ describe("Racks and closets", () => {
     const before = [{ name: "Booth", gear: ["sw1", "sw2"] }, { name: "Attic", gear: ["sw3"] }];
     const after = [{ name: "Booth", gear: ["sw1"] }, { name: "Attic", gear: [] }];
     assert.deepEqual(M.placesBody(before, after), { places: [{ name: "Booth", gear: ["sw1"] }], unplaced: ["sw2", "sw3"], removed: ["Attic"] });
+  });
+});
+
+describe("the DMX page", () => {
+  const state = { universes: [], snapshots: [{ id: "s1", name: "Warm", universes: 1 }], nodes: [], buttons: [], house: "", priority: 100,
+    send_to: "", poll_targets: [], alert_button: "", sending: null, error: "", polling: false };
+
+  it("keeps typed settings when another control saves", async () => {
+    const p = page("../../app/modules/dmx/static/dmx.js", async () => [200, state], { relayCan: () => true });
+    await settle();
+    p.$("dmxTo").value = "10.0.0.255";
+    p.$("dmxTo").oninput();
+    await p.find("dmxSnapshots", "Use as house lights").onclick();
+    assert.deepEqual(p.puts()[0].body, { house: "s1" });
+    assert.equal(p.$("dmxTo").value, "10.0.0.255");
+  });
+});
+
+describe("the Tally Arbiter page", () => {
+  it("keeps what was typed when a save is refused", async () => {
+    const state = { host: "10.0.0.2", port: 4455, configured: true, connected: true, error: "", cameras: [] };
+    const ticks = [];
+    let polled = 0;
+    const p = page("../../app/modules/tally_arbiter/static/tally_arbiter.js",
+      async (method) => (method === "PUT" ? [400, { error: "no" }] : [200, { ...state, error: String(++polled) }]),
+      { relayCan: () => true, setInterval: (f) => ticks.push(f) });
+    await settle();
+    p.$("taHost").value = "ta.local";
+    p.$("taHost").oninput();
+    await p.$("taSave").onclick();
+    ticks.forEach((f) => f());
+    await settle();
+    assert.equal(p.$("taHost").value, "ta.local");
+  });
+});
+
+describe("the RF monitor page", () => {
+  const view = () => ({ settings: { band: { start_mhz: 470, stop_mhz: 608 }, margin_db: 10, dropout_s: 2, unknown_db: 20, scan_min: 0, alerts_on: true,
+    ignore_mhz: [], button: "", notify: [], baseline: "" }, buttons: [], button_id: "", events: [], strangers: [], preflight: null, gains: [], network: "",
+    button_problem: "", devices: [{ id: "d1", name: "SDR", source: "local", state: "reading" }], mics: [] });
+
+  async function rf() {
+    const ticks = [];
+    const p = page("../../app/modules/rf_monitor/static/rf_monitor.js", async (method, path) => {
+      if (path.endsWith("/preflight")) return [409, { error: "A sweep is running." }];
+      if (path.endsWith("/baselines")) return [200, { baselines: [{ id: "b1", name: "Empty room", at: 0 }] }];
+      if (path.endsWith("/clips")) return [200, { clips: [] }];
+      if (path.endsWith("/people")) return [200, { people: [] }];
+      if (path.endsWith("/crosscheck")) return [200, { available: false }];
+      return [200, view()];
+    }, { relayCan: () => true, setInterval: (f) => ticks.push(f), addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => "" }),
+      requestAnimationFrame: () => 0 });
+    await settle();
+    const poll = async () => { ticks.forEach((f) => f()); await settle(); };
+    return { ...p, poll };
+  }
+
+  it("keeps the field being typed in, and what an action said, across a poll", async () => {
+    const p = await rf();
+    const name = () => p.$("rfDevices").all().find((n) => n.tagName === "INPUT");
+    const before = name();
+    await p.$("rfPre").onclick();
+    await p.poll();
+    assert.equal(name(), before);
+    assert.equal(p.$("rfErr").textContent, "A sweep is running.");
+  });
+
+  it("uses a baseline for the alerts", async () => {
+    const p = await rf();
+    await p.find("rfBases", "Use for alerts").onclick();
+    assert.deepEqual(p.puts().map((r) => [r.path.split("/").pop(), r.body]), [["baseline", { id: "b1" }]]);
   });
 });

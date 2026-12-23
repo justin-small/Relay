@@ -34,6 +34,9 @@ pub struct Timing {
     pub refresh: Duration,
     /// Without a word from the server for this long the connection is dropped (more than its ping interval and timeout).
     pub quiet: Duration,
+    /// Without the devices this long after asking for them, the connection is dropped: a server that fell off the
+    /// network says nothing, and its last tally must not stay lit.
+    pub answer: Duration,
     /// The wait before each new try; the last repeats.
     pub backoff: Vec<Duration>,
     /// Connecting and the WebSocket handshake.
@@ -44,7 +47,7 @@ pub struct Timing {
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { refresh: Duration::from_secs(20), quiet: Duration::from_secs(60), backoff: [1, 2, 4, 8, 15].map(Duration::from_secs).to_vec(), open: Duration::from_secs(5), poll: Duration::from_secs(1) }
+        Self { refresh: Duration::from_secs(3), quiet: Duration::from_secs(60), answer: Duration::from_secs(5), backoff: [1, 2, 4, 8, 15].map(Duration::from_secs).to_vec(), open: Duration::from_secs(5), poll: Duration::from_secs(1) }
     }
 }
 
@@ -151,11 +154,14 @@ impl Listener {
         let mut heard = Instant::now();
         let mut next_refresh = Instant::now();
         let mut greeted = false;
+        // When the oldest unanswered request for the devices went.
+        let mut asked: Option<Instant> = None;
         loop {
-            if heard.elapsed() > self.timing.quiet {
+            if heard.elapsed() > self.timing.quiet || asked.is_some_and(|at| at.elapsed() > self.timing.answer) {
                 return Err(UNREACHABLE);
             }
             if greeted && Instant::now() >= next_refresh {
+                asked.get_or_insert_with(Instant::now);
                 send(&mut ws, encode_event("devices", &[])).await?;
                 send(&mut ws, encode_event("bus_options", &[])).await?;
                 next_refresh = Instant::now() + self.timing.refresh;
@@ -181,7 +187,12 @@ impl Listener {
                     s.error = "";
                 }
                 Frame::Close => return Ok(()),
-                Frame::Event(name, args) => self.event(&mut ws, &name, &args).await?,
+                Frame::Event(name, args) => {
+                    if name == "devices" {
+                        asked = None;
+                    }
+                    self.event(&mut ws, &name, &args).await?;
+                }
                 Frame::Pong | Frame::Other => {}
             }
         }

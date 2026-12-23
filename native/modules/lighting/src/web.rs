@@ -19,13 +19,18 @@ pub fn detail(status: u16, text: &str) -> Response {
 
 /// The body as a JSON object, or the 422 FastAPI gives a body that is not one.
 pub async fn object(body: Body) -> Result<Value, Response> {
+    object_up_to(body, 1 << 20).await
+}
+
+/// [`object`] with its own size limit.
+pub async fn object_up_to(body: Body, limit: usize) -> Result<Value, Response> {
     let mut out = Vec::new();
     let mut body = body;
     while let Some(frame) = body.frame().await {
         let Ok(frame) = frame else { return Err(detail(400, "Bad request")) };
         if let Some(d) = frame.data_ref() {
             out.extend_from_slice(d);
-            if out.len() > 1 << 20 {
+            if out.len() > limit {
                 return Err(detail(413, "request too large"));
             }
         }

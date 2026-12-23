@@ -18,7 +18,9 @@ skip_without_server()
 # Nothing listens at these addresses: a route that gets past the permission check says the device is not connected.
 DEVICES = [{"id": i, "name": i, "kind": "videohub", "host": "127.0.0.1", "port": 9, "enabled": True}
            for i in ("aaaa1111", "bbbb2222")]
-CONFIG = {"modules": {"blackmagic": {"enabled": True}}, "blackmagic": {"devices": DEVICES}}
+PAGES = [{"id": f"p{c}", "name": c, "cols": 2, "rows": 1, "cues": [{"id": c, "name": c}]} for c in ("a", "b")]
+CONFIG = {"modules": {"blackmagic": {"enabled": True}, "lighting": {"enabled": True}},
+          "blackmagic": {"devices": DEVICES}, "lighting": {"pages": PAGES}}
 
 with Live(config=CONFIG) as relay:
     owner = relay.owner()
@@ -73,6 +75,17 @@ with Live(config=CONFIG) as relay:
         eq("equipment there", routes(viewer, "bbbb2222"), True)
         eq("…not the other building's", routes(viewer, "aaaa1111"), False)
         eq("…nor a device that is not there", routes(viewer, "cccc3333"), False)
+
+    with section("a board button, in that building only"):
+        for page, building in (("pa", youth), ("pb", main)):
+            eq(f"{page} is assigned", owner.put("/api/admin/buildings/equipment", json={
+                "module": "lighting", "list": "pages", "id": page, "building": building}).status_code, 200)
+        eq("a board", owner.post("/api/admin/boards", json={"name": "Cues"}).status_code, 200)
+        items = [{"id": c, "type": "lighting.cue", "x": x, "y": 0, "w": 2, "h": 1, "props": {"cue": c}}
+                 for x, c in ((0, "a"), (2, "b"))]
+        eq("with a button each", owner.put("/api/admin/boards/cues", json={"pages": [{"id": "p1", "items": items}]}).status_code, 200)
+        eq("pressed there", may(viewer, "/board/cues/_/press/a"), True)
+        eq("…not the other building's", may(viewer, "/board/cues/_/press/b"), False)
 
     with section("church-wide areas and routes not taught about buildings"):
         eq("admin in Youth Hall", owner.put(roles_path, json={"roles": {youth: "admin"}}).status_code, 200)

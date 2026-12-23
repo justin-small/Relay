@@ -217,6 +217,22 @@ impl Service {
         settings["pages"].as_array()?.iter().find_map(|p| p["cues"].as_array()?.iter().find(|c| same_name(c["name"].as_str().unwrap_or(""), name)).map(|c| (p.clone(), c.clone())))
     }
 
+    /// Whether a page marks this cue "Hold": it is on only while pressed.
+    pub fn is_hold(&self, cue_id: &str) -> bool {
+        self.settings()["pages"].as_array().into_iter().flatten().filter_map(|p| p["cues"].as_array()).flatten().any(|c| c["id"] == json!(cue_id) && c["hold"] == json!(true))
+    }
+
+    /// Ask every program for its cues again, for one added or renamed while it was connected.
+    pub async fn rescan(&self) {
+        let open: Vec<(String, Arc<dyn Backend>)> = lock(&self.backends).iter().map(|(id, b)| (id.clone(), Arc::clone(b))).collect();
+        for (id, got) in join_all(open.into_iter().map(|(id, b)| async move { (id, b.rescan().await) })).await {
+            match got {
+                Ok(()) => self.seen.set_error(&id, ""),
+                Err(e) => self.seen.unanswered(&id, &e.0),
+            }
+        }
+    }
+
     /// Relay cue id and cue, from every program that lists its cues.
     pub async fn listed(&self) -> Vec<(String, Cue)> {
         let (programs, bare) = (self.programs(), bare_of(&self.settings()));

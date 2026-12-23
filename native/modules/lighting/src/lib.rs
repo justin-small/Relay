@@ -28,14 +28,14 @@ pub mod web;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
-use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES, ScreenPage,SCREEN_PAGE_PREFIX, BoardPress, BoardWidgets, Pressing, BOARD_PRESS, TagAction, TagActionFn, BOARD_WIDGETS, TAG_ACTION};
+use relay_core::caps::{page_ref, PanelPages, PANEL_PAGES, ScreenPage,SCREEN_PAGE_PREFIX, BoardBuildings, BoardPress, BoardWidgets, Pressing, BOARD_BUILDINGS, BOARD_PRESS, TagAction, TagActionFn, BOARD_WIDGETS, TAG_ACTION};
 use relay_core::commands::{Arg, Command, Risk};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
 use crate::backend::Timing;
-use crate::routes::{do_cue, fire, Ctx, Guard};
+use crate::routes::{cue_buildings, do_cue, fire, Ctx, Guard};
 use crate::service::Service;
 use crate::settings::{is_slider, CUE_STYLE};
 
@@ -121,6 +121,7 @@ fn board_data(service: &Service, items: &[Value]) -> Value {
     if lit.is_empty() {
         return json!({});
     }
+    // Every cue button is answered: a board keeps the mark of one left out, so leaving an unknown one out would hold a stale light.
     Value::Object(items.iter().map(|i| (i["id"].as_str().unwrap_or("").to_owned(), json!({"lit": i["props"]["cue"].as_str().is_some_and(|c| lit.get(c) == Some(&true))}))).collect())
 }
 
@@ -298,6 +299,9 @@ impl Module for Lighting {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return Ok(()) };
             host.provide(MANIFEST.id, &format!("{PANEL_PAGES}{}", MANIFEST.id), Arc::new(panel_pages(c)));
+            // The saved settings, not the cleaned ones: the building core keeps on a page is only there.
+            let placed = host.clone();
+            host.provide(MANIFEST.id, &format!("{BOARD_BUILDINGS}{}", MANIFEST.id), Arc::new(BoardBuildings(Box::new(move |item: &Value| cue_buildings(&placed.settings(KEY)?, item["props"]["cue"].as_str()?)))));
             let press = c.clone();
             host.provide(MANIFEST.id, &format!("{BOARD_PRESS}{}", MANIFEST.id), Arc::new(BoardPress(Box::new(move |p: Pressing| {
                 let c = press.clone();
@@ -346,6 +350,14 @@ impl Module for Lighting {
                 c.service.stop().await;
             }
         })
+    }
+
+    fn network_changed(&self) {
+        // Its port went away, came back or was re-chosen: connect again through where it goes now.
+        if let Some(c) = self.ctx.get() {
+            let service = Arc::clone(&c.service);
+            tokio::spawn(async move { service.restart().await });
+        }
     }
 
     fn has_test(&self) -> bool {

@@ -189,7 +189,9 @@ impl Meters {
     }
 
     /// Send the request to a device unless one went out in the last [`RENEW`]. `true` when sent. `control_port` is the device's 8800.
-    pub async fn ask(&self, name: &str, ips: &[String], now: Instant, control_port: u16) -> bool {
+    /// `source` is the address and hardware address the device is told to push to, when the socket is bound to every port; without either, nothing is
+    /// sent, because an all-zero address tells the device to stop.
+    pub async fn ask(&self, name: &str, ips: &[String], now: Instant, control_port: u16, source: Option<(std::net::Ipv4Addr, [u8; 6])>) -> bool {
         let Some(sock) = self.sock.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return false };
         let Some(first) = ips.first() else { return false };
         let (mac, seq) = {
@@ -203,7 +205,11 @@ impl Meters {
             (inner.mac, inner.sequence)
         };
         let Ok(mine) = sock.local_addr() else { return false };
-        let pkt = request(name, &mine.ip().to_string(), &mac, mine.port(), seq);
+        let (address, mac) = source.map_or((mine.ip(), mac), |(a, m)| (IpAddr::V4(a), m));
+        if address.is_unspecified() {
+            return false;
+        }
+        let pkt = request(name, &address.to_string(), &mac, mine.port(), seq);
         let mut sent = false;
         for ip in ips {
             if let Ok(addr) = ip.parse::<IpAddr>() {

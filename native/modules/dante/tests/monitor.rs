@@ -20,7 +20,8 @@ fn monitor(r: &Rig) -> Monitor {
     let m = Monitor::new();
     m.use_database(Some(r.pool.clone()));
     let host = r.host.clone();
-    m.set_stage(Some(Arc::new(move |_why: &str, on: bool| stage_alert(&host, on))));
+    let pressed = std::sync::Mutex::new(None);
+    m.set_stage(Some(Arc::new(move |_why: &str, on: bool| stage_alert(&host, on, &pressed))));
     m
 }
 
@@ -125,9 +126,30 @@ async fn a_device_that_stops_answering_its_control_port() {
     let r = rig().await;
     let boxed = FakeDevice::start(&[(1, "Lead Vox@STAGE")]).await;
     let m = monitor(&r);
-    m.observe(&[record(&r, "STAGE", &boxed, &[], false).await]).await;
+    let silent = record(&r, "STAGE", &boxed, &[], false).await;
+    m.observe(std::slice::from_ref(&silent)).await;
+    assert!(m.current().is_empty(), "one missed probe raises nothing");
+    m.observe(std::slice::from_ref(&silent)).await;
     assert_eq!(keys(&m), ["offline:stage"], "offline");
     assert_eq!(m.current()[0]["text"], json!("STAGE does not answer on its control port"));
+}
+
+#[tokio::test]
+async fn a_heartbeat_keeps_a_silent_port_quiet_and_each_new_problem_flashes() {
+    let r = rig().await;
+    let boxed = FakeDevice::start(&[(1, "Lead Vox@STAGE")]).await;
+    let m = monitor(&r);
+    let mut alive = record(&r, "STAGE", &boxed, &[], false).await;
+    alive["heartbeat"] = json!(true);
+    m.observe(std::slice::from_ref(&alive)).await;
+    m.observe(std::slice::from_ref(&alive)).await;
+    assert_eq!(keys(&m), ["control:stage"], "shown");
+    assert!(r.board.alerts.presses().is_empty(), "but nothing flashes while the heartbeat is heard");
+    let broken = |name: &str| json!({"name": name, "key": name, "subscriptions": [{"channel": 1, "source": "a@b", "status": "unresolved"}]});
+    m.observe(&[alive.clone(), broken("one")]).await;
+    r.host.using::<relay_core::caps::AlertButtonsCap>(relay_core::caps::ALERT_BUTTONS).unwrap().0.cancel("dante");
+    m.observe(&[alive.clone(), broken("one"), broken("two")]).await;
+    assert_eq!(r.board.alerts.presses().len(), 2, "a later problem flashes again while the first still stands");
 }
 
 #[tokio::test]

@@ -10,6 +10,10 @@
 //! device  < SAMPLE 1 ALL AX 090 030 >     meters: antenna (AX, XB, XX), RF 0-115 (dBm = n - 128), audio 0-50
 //! ```
 //!
+//! SLX-D names three things differently (`TX_MODEL`, `TX_BATT_BARS` 0-5, `TX_BATT_MINS`) and its meters are
+//! `SAMPLE n ALL <audio peak> <audio> <rf>`, each n - 120. Taken from Bitfocus's Companion module for Shure; Shure's own
+//! SLX-D document could not be read, so check these on a receiver.
+//!
 //! Unproven points, to check on a real receiver: whether these keys are spelled as here on every model, whether a receiver answers `GET` for a channel it does
 //! not have, and the meter scale of audio (0-50, taken as a straight 0-100 after x2).
 
@@ -33,7 +37,8 @@ const POLL: Duration = Duration::from_secs(10);
 const BACKOFF: [u64; 5] = [1, 2, 4, 8, 15];
 const MAX_BUFFER: usize = 1 << 16;
 const METER_RATE: &str = "00500";
-const KEYS: [&str; 5] = ["TX_TYPE", "BATT_CHARGE", "BATT_RUN_TIME", "AUDIO_MUTE", "CHAN_NAME"];
+/// A receiver answers only the names its model has.
+const KEYS: [&str; 8] = ["TX_TYPE", "TX_MODEL", "BATT_CHARGE", "TX_BATT_BARS", "BATT_RUN_TIME", "TX_BATT_MINS", "AUDIO_MUTE", "CHAN_NAME"];
 /// The range shown as 0-100.
 const RF_FLOOR_DBM: i64 = -100;
 const RF_CEIL_DBM: i64 = -30;
@@ -72,6 +77,17 @@ pub struct Chan {
     pub rf_dbm: Option<i64>,
     pub audio: Option<i64>,
     pub antenna: String,
+    /// The last battery level heard, kept when the transmitter goes.
+    pub last_battery: Option<i64>,
+    /// A transmitter was here and is not any more.
+    pub gone: bool,
+}
+
+impl Chan {
+    fn charge(&mut self, percent: Option<i64>) {
+        self.battery = percent;
+        self.last_battery = percent.or(self.last_battery);
+    }
 }
 
 /// Python's `str.isdigit` on a word of ASCII text, then `int()`; a number too long for 64 bits is as large as one (every use compares it to a limit).
@@ -94,7 +110,14 @@ pub fn apply(chans: &mut [Chan], words: &[String]) {
     if words[0] == "SAMPLE" {
         // SAMPLE n ALL <antenna> <rf> <audio>
         if words.len() >= 6 && words[2] == "ALL" {
-            if let (Some(rf), Some(audio)) = (number(&words[4]), number(&words[5])) {
+            if number(&words[3]).is_some() {
+                // SLX-D: audio peak, audio, RF. -50 to 0 dBFS of audio is the meter's 0-50.
+                if let (Some(audio), Some(rf)) = (number(&words[4]), number(&words[5])) {
+                    c.antenna = String::new();
+                    c.rf_dbm = Some(i64::try_from(rf.min(120)).unwrap_or(120) - 120);
+                    c.audio = Some((i64::try_from(audio.min(120)).unwrap_or(120) - 70).clamp(0, 50));
+                }
+            } else if let (Some(rf), Some(audio)) = (number(&words[4]), number(&words[5])) {
                 c.antenna = if matches!(words[3].as_str(), "AX" | "XB" | "XX") { words[3].clone() } else { String::new() };
                 c.rf_dbm = Some(i64::try_from(rf.min(115)).unwrap_or(115) - 128);
                 c.audio = Some(i64::try_from(audio.min(50)).unwrap_or(50));
@@ -104,9 +127,16 @@ pub fn apply(chans: &mut [Chan], words: &[String]) {
     }
     let value = words[3..].join(" ");
     match words[2].as_str() {
-        "TX_TYPE" => {
-            c.tx = if value == "UNKN" { String::new() } else { value.clone() };
-            c.present = !matches!(value.as_str(), "" | "UNKN");
+        "TX_TYPE" | "TX_MODEL" => {
+            let absent = matches!(value.as_str(), "" | "UNKN" | "UNKNOWN");
+            if absent {
+                c.gone |= c.present;
+            } else if c.gone {
+                c.gone = false;
+                c.last_battery = None;
+            }
+            c.tx = if absent { String::new() } else { value };
+            c.present = !absent;
             if !c.present {
                 c.battery = None;
                 c.minutes = None;
@@ -115,9 +145,13 @@ pub fn apply(chans: &mut [Chan], words: &[String]) {
             }
         }
         // 255: unknown
-        "BATT_CHARGE" => c.battery = small(&value, 100),
+        "BATT_CHARGE" => c.charge(small(&value, 100)),
+        // 255: unknown
+        "TX_BATT_BARS" => c.charge(small(&value, 5).map(|bars| bars * 20)),
         // 65535: unknown
         "BATT_RUN_TIME" => c.minutes = small(&value, 65534),
+        // 65533: communication warning, 65534: calculating, 65535: unknown
+        "TX_BATT_MINS" => c.minutes = small(&value, 65532),
         "AUDIO_MUTE" => c.muted = value == "ON",
         "CHAN_NAME" => c.name = value.trim_matches(['{', '}', ' ']).chars().take(31).collect(),
         _ => {}

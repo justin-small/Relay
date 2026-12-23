@@ -196,6 +196,18 @@ async fn qlcplus_end_to_end() {
     let _ = server.pushes.send("FUNCTION|7|Stopped".into());
     assert!(fake::until(3.0, || f.cached_state().is_some_and(|s| !s["f7"])).await, "the copy changed: {:?}", f.cached_state());
     assert_eq!(server.lock().connections, held, "without a new connection");
+    server.lock().widgets.push(("5".to_owned(), "Added|Button".to_owned(), "0".to_owned()));
+    let mut found = false;
+    for _ in 0..100 {
+        found = f.list_cues().await.unwrap().iter().any(|c| c.name == "Added");
+        if found {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await; // allow-sleep: waiting for the slow rescan
+    }
+    assert!(found, "a new widget is found on the held connection");
+    assert_eq!(server.lock().connections, held, "still without a new connection");
+    server.lock().widgets.pop();
     f.close().await;
     f.close().await;
     assert!(f.cached_state().is_none(), "close stops the held connection");

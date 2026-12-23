@@ -32,6 +32,12 @@ impl Backend for Fake {
             Ok(())
         })
     }
+    fn release<'a>(&'a self, cue: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            CALLS.lock().unwrap().push(format!("release {cue}"));
+            Ok(())
+        })
+    }
     fn state(&self) -> Fut<'_, BTreeMap<String, bool>> {
         Box::pin(async { Ok(BTreeMap::from([("a".to_owned(), true), ("zzz".to_owned(), true)])) })
     }
@@ -129,7 +135,7 @@ async fn the_screen_end_to_end() {
     assert_eq!(r.post(&press, json!({"cue": "b"})).await.1, json!({"error": "unreachable"}), "no program is unreachable too");
     r.ctx().service.restart().await;
     let (s, v, _) = r.get(&format!("/lighting/_/state/p1?key={key1}")).await;
-    assert_eq!((s, v), (StatusCode::OK, json!({"state": {"a": true, "b": false}})), "state lists only this page's cues");
+    assert_eq!((s, v), (StatusCode::OK, json!({"state": {"a": true}})), "only this page's cues, and none that nothing reports on");
     assert_eq!(r.get("/lighting/_/state/p1?key=nope").await.0, StatusCode::NOT_FOUND, "state needs the key too");
 
     // -- rate limits ----------------------------------------------------------------------------------------------------------------
@@ -168,6 +174,26 @@ async fn the_screen_end_to_end() {
     assert!(r.notes().iter().any(|n| n.contains("Turned off the lighting screen for Worship")), "switching is in the audit trail: {:?}", r.notes());
     assert!(r.notes().iter().any(|n| n.contains("Turned on the lighting screen for Worship with a new key")), "a new key says so: {:?}", r.notes());
     assert_eq!(r.get(&format!("{a}/pages/nope/link")).await.0, StatusCode::NOT_FOUND);
+
+    // -- a Hold cue ----------------------------------------------------------------------------------------------------------------
+    r.ctx().guard.reset();
+    let (_, now, _) = r.get(a).await;
+    let mut pages = now["pages"].clone();
+    pages[1]["cues"][0]["hold"] = json!(true);
+    r.put(&format!("{a}/pages"), json!({"pages": pages})).await;
+    let link = r.get(&format!("{a}/pages/p2/link")).await.1["link"].as_str().unwrap().to_owned();
+    let press = format!("/lighting/_/press/p2?key={}", key_of(&link));
+    CALLS.lock().unwrap().clear();
+    assert_eq!(r.post(&press, json!({"cue": "c", "hold": true})).await.0, StatusCode::OK);
+    assert_eq!(calls(), ["press c"], "held: still on");
+    assert_eq!(r.post(&press, json!({"cue": "c", "release": true})).await.0, StatusCode::OK);
+    assert_eq!(calls(), ["press c", "release c"]);
+    CALLS.lock().unwrap().clear();
+    r.post(&format!("{a}/press"), json!({"cue": "c"})).await;
+    assert_eq!(calls(), ["press c", "release c"], "a caller that cannot hold gets a tap");
+    CALLS.lock().unwrap().clear();
+    r.post(&format!("{a}/press"), json!({"cue": "a"})).await;
+    assert_eq!(calls(), ["press a"], "an ordinary cue is never released");
     r.stop().await;
 }
 

@@ -18,7 +18,7 @@
 
   function draw(s) {
     $('danteSum').textContent = s.error ? 'problem' : (s.devices.length ? s.devices.length + ' found' : 'looking');
-    $('danteStatus').textContent = s.error || (s.devices.length ? '' : 'No Dante devices found yet.');
+    $('danteStatus').textContent = s.error || s.level_note || (s.devices.length ? '' : 'No Dante devices found yet.');
     const rows = $('danteRows');
     rows.replaceChildren();
     s.devices.forEach(function (d) {
@@ -30,7 +30,7 @@
         el('td', '', d.name),
         el('td', '', d.ips.join(', ') || d.host),
         el('td', '', model),
-        el('td', '', reach(d), ' ' + (d.arc_port || '')),
+        el('td', '', reach(d), ' ' + (d.arc_port || '') + (d.stale ? ' (missed by the last scan)' : '')),
         el('td', '', (facts ? facts + '. ' : '') + (d.transmit.length ? d.transmit.length + ' named: ' + d.transmit.join(', ') : 'none announced'))));
     });
     $('danteScan').disabled = !can('dante.manage');
@@ -111,7 +111,7 @@
       const r = await send('POST', '/api/admin/dante/routing/subscribe',
         { device: rxDevice, channel: channel, source: source, confirm: true });
       const row = r.result;
-      $('danteRouteStatus').textContent = row.result === 'ok' ? where + ' now listens to ' + (source || 'nothing') + '.'
+      $('danteRouteResult').textContent = row.result === 'ok' ? where + ' now listens to ' + (source || 'nothing') + '.'
         : where + ': ' + row.message;
     } catch (e) { showRouteError(e.message); }
     last = ''; refresh();
@@ -175,7 +175,7 @@
     showRouteError('');
     try {
       const r = await send('POST', '/api/admin/dante/routing/undo', { confirm: true });
-      $('danteRouteStatus').textContent = 'Undone: ' + r.results.map(function (x) {
+      $('danteRouteResult').textContent = 'Undone: ' + r.results.map(function (x) {
         return x.device + ' ' + x.channel + ' ' + x.result; }).join(', ') + '.';
     } catch (e) { showRouteError(e.message); }
     last = ''; refresh();
@@ -252,9 +252,16 @@
     if (!name) { showRouteError('Give the preset a name.'); return; }
     const only = $('danteRxFilter').value;
     showRouteError('');
+    const unread = (routeState ? routeState.devices : []).filter(function (d) {
+      return (!only || d.name === only) && (d.stale || !d.receive);
+    }).map(function (d) { return d.name; });
+    if (unread.length && !(await relayUI.confirm('Relay cannot read ' + unread.join(', ') + ' right now. Save the preset without ' +
+      (unread.length === 1 ? 'it' : 'them') + '?'))) return;
     try {
-      const r = await send('POST', '/api/admin/dante/presets', { name: name, devices: only ? [only] : [] });
-      $('danteRouteStatus').textContent = 'Saved ' + r.saved.name + ' (' + r.saved.count + ' receive channels).';
+      const r = await send('POST', '/api/admin/dante/presets', { name: name, devices: only ? [only] : [], confirm: unread.length > 0 });
+      const skipped = r.saved.skipped || [];
+      $('danteRouteResult').textContent = 'Saved ' + r.saved.name + ' (' + r.saved.count + ' receive channels).' +
+        (skipped.length ? ' Left out: ' + skipped.join(', ') + '.' : '');
       $('dantePresetName').value = '';
     } catch (e) { showRouteError(e.message); }
     routeSig = ''; routing();

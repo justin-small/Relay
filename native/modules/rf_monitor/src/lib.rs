@@ -168,6 +168,12 @@ impl Module for RfMonitor {
         })
     }
 
+    fn network_changed(&self) {
+        if let Some(service) = self.service.get() {
+            service.network_changed();
+        }
+    }
+
     fn health(&self) -> Health {
         self.service.get().map_or_else(Health::idle, |s| s.health())
     }

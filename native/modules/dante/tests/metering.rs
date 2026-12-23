@@ -75,8 +75,8 @@ async fn a_device_pushes_meters_after_one_request_and_they_are_kept_by_address()
     let port = boxed.local_addr().unwrap().port(); // the fake box listens where the request goes
     let ips = |s: &str| vec![s.to_owned()];
     let t0 = Instant::now();
-    assert!(meters.ask("Test-Box", &ips("127.0.0.1"), t0, port).await, "the first request goes out");
-    assert!(!meters.ask("Test-Box", &ips("127.0.0.1"), t0 + Duration::from_secs(1), port).await, "not again within the renewal time");
+    assert!(meters.ask("Test-Box", &ips("127.0.0.1"), t0, port, None).await, "the first request goes out");
+    assert!(!meters.ask("Test-Box", &ips("127.0.0.1"), t0 + Duration::from_secs(1), port, None).await, "not again within the renewal time");
     let mut buf = vec![0u8; 2048];
     let (n, _) = boxed.recv_from(&mut buf).await.unwrap();
     let data = &buf[..n];
@@ -98,7 +98,7 @@ async fn a_device_pushes_meters_after_one_request_and_they_are_kept_by_address()
     let t1 = Instant::now();
     meters.feed(&m::meter_frame(&[5; 8], 2, &[1], &[], 2), "10.0.0.7", t1);
     assert_eq!(meters.levels(&ips("10.0.0.7"), t1 + m::MAX_AGE + Duration::from_secs(1)), None, "a push that has gone quiet is no reading");
-    assert!(meters.ask("Test-Box", &ips("127.0.0.1"), t0 + Duration::from_secs(4), port).await, "it asks again after the renewal time");
+    assert!(meters.ask("Test-Box", &ips("127.0.0.1"), t0 + Duration::from_secs(4), port, None).await, "it asks again after the renewal time");
     boxed.recv_from(&mut buf).await.unwrap();
     meters.release(port).await;
     let (n, _) = boxed.recv_from(&mut buf).await.unwrap();

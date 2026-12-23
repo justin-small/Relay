@@ -32,24 +32,51 @@
     return save({ universes: universes.map(function (u) { return { proto: u.proto, universe: u.universe, name: u.name, alert: u.alert }; }) });
   }
 
-  async function save(changes) { draw(await send('PUT', API + '/settings', changes), true); }
+  /* Only the Save button's own save says the typed settings are kept; any other leaves them as typed. */
+  async function save(changes, typed) { draw(await send('PUT', API + '/settings', changes), typed); }
+
+  function about(u) {
+    const from = u.sources.map(function (s) { return s.name + ', priority ' + s.priority; }).join('; ');
+    return from ? from + '. ' + u.active + ' channels above zero.' : 'No source.';
+  }
+
+  /* The rows stay while only the levels and sources change, so a click or the focus is not lost. */
+  let shape = '';
+  let rows = [];
+  function universeList(list) {
+    const sig = JSON.stringify([can('dmx.manage'), list.map(function (u) { return [u.proto, u.universe, u.name, u.alert, u.state]; })]);
+    if (sig !== shape) {
+      shape = sig;
+      rows = list.map(universeRow);
+      fill('dmxUniverses', rows.map(function (r) { return r.node; }), 'No universe is watched yet.');
+    }
+    list.forEach(function (u, i) {
+      rows[i].note.textContent = about(u);
+      const levels = u.levels || '';
+      if (levels === rows[i].levels) return;
+      rows[i].levels = levels;
+      const next = levels ? bars(levels) : el('div');
+      rows[i].strip.replaceWith(next);
+      rows[i].strip = next;
+    });
+  }
 
   function universeRow(u, at) {
     const is = STATES[u.state] || STATES.waiting;
-    const from = u.sources.map(function (s) { return s.name + ', priority ' + s.priority; }).join('; ');
-    const about = el('div', 'dmx-name',
-      el('b', { text: (u.name ? u.name + ': ' : '') + (u.proto === 'sacn' ? 'sACN ' : 'Art-Net ') + u.universe }),
-      el('div', { className: 'note', text: from ? from + '. ' + u.active + ' channels above zero.' : 'No source.' }));
+    const note = el('div', { className: 'note', text: about(u) });
+    const title = el('div', 'dmx-name',
+      el('b', { text: (u.name ? u.name + ': ' : '') + (u.proto === 'sacn' ? 'sACN ' : 'Art-Net ') + u.universe }), note);
     const alert = el('input', { type: 'checkbox', checked: u.alert, disabled: !can('dmx.manage') });
     alert.onchange = function () { u.alert = alert.checked; keep(state.universes).catch(function (e) { showError(e.message); }); };
-    const parts = [about, relayUI.pill(is[0], is[1]), el('label', 'note', alert, ' Alert if it stops')];
+    const parts = [title, relayUI.pill(is[0], is[1]), el('label', 'note', alert, ' Alert if it stops')];
     if (can('dmx.manage')) {
       parts.push(button('Remove', function () { return keep(state.universes.filter(function (_, i) { return i !== at; })); }, 'quiet'));
     }
     const out = row(parts);
-    if (u.levels) out.appendChild(bars(u.levels));
+    const strip = el('div');
+    out.appendChild(strip);
     relayUI.buildingTag(out, 'dmx', 'universes', u.proto + '-' + u.universe);
-    return out;
+    return { node: out, note: note, strip: strip, levels: '' };
   }
 
   /* Each universe's building, under Settings: the rows above are redrawn as levels change, so a choice there would be lost. */
@@ -109,7 +136,8 @@
     state = s;
     last = JSON.stringify(s);
     if (saved) dirty = false;
-    fill('dmxUniverses', s.universes.map(universeRow), 'No universe is watched yet.');
+    if (!s.universes.length) { shape = ''; fill('dmxUniverses', [], 'No universe is watched yet.'); }
+    else universeList(s.universes);
     universeBuildings(s.universes);
     fill('dmxNodes', s.nodes.map(nodeRow), 'No node has answered yet. Press Find nodes.');
     $('dmxFind').disabled = !can('dmx.manage') || s.polling;
@@ -159,14 +187,24 @@
   ['dmxPriority', 'dmxTo', 'dmxPolls', 'dmxAlert'].forEach(function (id) { $(id).oninput = function () { dirty = true; }; });
   $('dmxSave').onclick = function () {
     const polls = $('dmxPolls').value.split(',').map(function (a) { return a.trim(); }).filter(Boolean);
-    run(function () { return save({ priority: +$('dmxPriority').value, send_to: $('dmxTo').value, poll_targets: polls, alert_button: $('dmxAlert').value }); });
+    run(function () { return save({ priority: +$('dmxPriority').value, send_to: $('dmxTo').value, poll_targets: polls, alert_button: $('dmxAlert').value }, true); });
   };
 
+  let failed = 0;
   async function refresh() {
     try {
       const s = await send('GET', API);
+      if (failed >= 3) last = '';
+      failed = 0;
       if (JSON.stringify(s) !== last) draw(s);
-    } catch (e) { /* the page keeps what it shows */ }
+    } catch (e) {
+      failed += 1;
+      if (failed < 3) return;
+      $('dmxSum').textContent = 'not connected';
+      $('dmxSending').textContent = 'Not connected to Relay. What is shown may be old.';
+      $('dmxUniverses').querySelectorAll('.pill').forEach(function (p) { p.textContent = 'Not connected'; });
+      shape = '';
+    }
   }
   refresh();
   setInterval(function () { if (!document.hidden && !$('page-dmx').hidden) refresh(); }, 1000);

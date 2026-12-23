@@ -370,8 +370,11 @@ impl QlcPlus {
 async fn hold(p: &Program, net: &Net, t: &Timing, copy: &Mutex<Copy>) -> Result<(), Gone> {
     let mut ws = Ws::connect(p, net, t.timeout).await.map_err(|_| Gone)?;
     let cues = scan(&mut ws, p.functions).await?;
-    lock(copy).cues.clone_from(&cues);
+    lock(copy).cues = cues;
+    let mut scanned = tokio::time::Instant::now();
     loop {
+        // The Refresh button may have read the list since.
+        let cues = lock(copy).cues.clone();
         let (on, pct) = statuses(&mut ws, &cues).await?;
         {
             let mut c = lock(copy);
@@ -385,6 +388,11 @@ async fn hold(p: &Program, net: &Net, t: &Timing, copy: &Mutex<Copy>) -> Result<
                 let Ok(next) = tokio::time::timeout(t.drain, ws.recv()).await else { break };
                 next?;
             }
+        }
+        if scanned.elapsed() >= t.rescan {
+            let cues = scan(&mut ws, p.functions).await?;
+            lock(copy).cues = cues;
+            scanned = tokio::time::Instant::now();
         }
     }
 }
@@ -407,6 +415,10 @@ impl Backend for QlcPlus {
             // Four fields a channel: address, value, type, overridden.
             Ok(got.map_err(|_| failure(None, REACH))?.chunks(4).filter_map(|c| c.get(2).cloned()).collect())
         })
+    }
+
+    fn rescan(&self) -> Fut<'_, ()> {
+        Box::pin(self.read_once())
     }
 
     fn list_cues(&self) -> Fut<'_, Vec<Cue>> {

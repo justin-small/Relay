@@ -298,6 +298,25 @@
   }
   function area(node, it) { node.style.gridArea = (it.y + 1) + '/' + (it.x + 1) + '/span ' + it.h + '/span ' + it.w; }
 
+  // A "hold" button: on while the pointer or key is down, and let go if the page is left.
+  const held = new Set();
+  function holding(w, send) {
+    let down = false;
+    function set(on) {
+      if (on === down) return;
+      down = on;
+      held[on ? 'add' : 'delete'](release);
+      w.classList.toggle('rl-down', on);
+      send(on);
+    }
+    function release() { set(false); }
+    w.addEventListener('pointerdown', function (e) { e.preventDefault(); w.setPointerCapture(e.pointerId); set(true); });
+    ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach(function (n) { w.addEventListener(n, release); });
+    w.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) set(true); } });
+    w.addEventListener('keyup', function (e) { if (e.key === 'Enter' || e.key === ' ') release(); });
+  }
+  window.addEventListener('pagehide', function () { held.forEach(function (release) { release(); }); });
+
   function draw(root, page, onPress) {
     root.textContent = '';
     grid(root, page);
@@ -305,7 +324,9 @@
     (page.items || []).forEach(function (it) {
       const cell = el('div', 'rl-cell'); area(cell, it);
       const w = item(it); cell.appendChild(w); root.appendChild(cell);
-      if (onPress && it.kind === 'button' && !it.off) {
+      if (onPress && it.kind === 'button' && !it.off && it.hold) {
+        holding(w, function (down) { onPress(it, w, { down: down }); });
+      } else if (onPress && it.kind === 'button' && !it.off) {
         const fire = function () {
           w.classList.add('rl-down'); setTimeout(function () { w.classList.remove('rl-down'); }, 220);
           onPress(it, w);

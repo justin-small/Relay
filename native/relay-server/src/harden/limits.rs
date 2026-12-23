@@ -97,6 +97,8 @@ impl Default for Limits {
                 // A panel image is about 2 MiB; the handlers keep their own, smaller caps.
                 "/api/admin/panels/firmware",
                 "/api/admin/panels/flash",
+                // A lighting show file for the builder; its handlers stop at 16 MiB.
+                "/api/admin/lighting/builder",
                 "/api/intercom",
                 "/api/admin/intercom",
             ]

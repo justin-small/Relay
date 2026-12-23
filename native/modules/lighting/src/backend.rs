@@ -95,6 +95,8 @@ pub struct Timing {
     pub settle: Duration,
     /// A program that answers is asked this often, from the moment it is opened.
     pub probe: Duration,
+    /// QLC+: read the console's controls again this often, for one added or renamed.
+    pub rescan: Duration,
 }
 
 impl Default for Timing {
@@ -110,6 +112,7 @@ impl Default for Timing {
             flash_hold: Duration::from_millis(150),
             settle: Duration::from_millis(50),
             probe: Duration::from_secs(30),
+            rescan: Duration::from_secs(60),
         }
     }
 }
@@ -164,6 +167,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Let go of a cue that stays on while held.
     fn release<'a>(&'a self, _cue: &'a str) -> Fut<'a, ()> {
         Box::pin(async { Err(BackendError::new("This lighting program has nothing to release.")) })
+    }
+
+    /// Read the list of cues again, for a program whose held copy can go stale.
+    fn rescan(&self) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
     }
 
     /// Move a slider cue to `percent` (0 to 100), when `caps().level`.

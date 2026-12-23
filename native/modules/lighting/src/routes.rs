@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use crate::builder;
 use crate::service::Service;
 use crate::settings::{bare_of, clean_pages, clean_programs, clean_settings, is_slider, new_key, retired_of, route, with_fresh_ids};
-use crate::web::{error, object, object_or_empty, query_param};
+use crate::web::{error, object, object_or_empty, object_up_to, query_param};
 use crate::KEY;
 
 #[derive(Clone)]
@@ -30,6 +30,8 @@ pub struct Ctx {
     pub service: Arc<Service>,
     pub guard: Arc<Guard>,
 }
+
+const SHOW_MAX: usize = 16 << 20;
 
 /// The screen's limits: how many presses and how many wrong keys one client address may make in a window.
 pub struct Guard {
@@ -105,8 +107,16 @@ pub async fn do_cue(c: &Ctx, verb: &str, cue: &Value, request: Option<&Parts>, p
         named["id"].as_str().unwrap_or("").clone_into(&mut cue_id);
     }
     let Some((label, cue_id)) = c.service.find(&cue_id, page_only).await else { return Err((404, "That cue is not on a lighting page.".to_owned())) };
+    // "hold": the caller sends the release itself. Anything else that presses a Hold cue gets a tap, so it never stays on.
+    let held = verb == "hold";
+    let verb = if held { "press" } else { verb };
     if let Err(e) = c.service.act(verb, &cue_id, level).await {
         return Err((502, e.0));
+    }
+    if verb == "press" && !held && c.service.is_hold(&cue_id) {
+        if let Err(e) = c.service.act("release", &cue_id, None).await {
+            return Err((502, e.0));
+        }
     }
     let detail = level.map_or(String::new(), |l| format!(" to {l}%"));
     if let Some(parts) = request {
@@ -135,6 +145,13 @@ fn reply(r: Pressed) -> Response {
 async fn body(req: Request) -> Result<(Parts, Value), Response> {
     let (parts, b) = req.into_parts();
     Ok((parts, object(b).await?))
+}
+
+/// A body with a show file in it: bigger than other requests, still bounded.
+async fn show_body(req: Request) -> Result<(Parts, Value), Response> {
+    let (parts, b) = req.into_parts();
+    let got = object_up_to(b, SHOW_MAX).await.map_err(|r| if r.status() == StatusCode::PAYLOAD_TOO_LARGE { error(413, "That show file is too large for the builder (the limit is 16 MB).") } else { r })?;
+    Ok((parts, got))
 }
 
 async fn admin_state(State(c): State<Ctx>) -> Response {
@@ -318,7 +335,8 @@ async fn admin_press(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    reply(do_cue(&c, "press", &payload["cue"], Some(&parts), false, None, false, "").await)
+    let verb = if payload["hold"] == json!(true) { "hold" } else { "press" };
+    reply(do_cue(&c, verb, &payload["cue"], Some(&parts), false, None, false, "").await)
 }
 
 async fn admin_release(State(c): State<Ctx>, req: Request) -> Response {
@@ -327,6 +345,12 @@ async fn admin_release(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     reply(do_cue(&c, "release", &payload["cue"], Some(&parts), false, None, false, "").await)
+}
+
+/// The Refresh button: read the programs' cues again.
+async fn admin_refresh(State(c): State<Ctx>) -> Response {
+    c.service.rescan().await;
+    Json(c.service.snapshot().await).into_response()
 }
 
 async fn admin_level(State(c): State<Ctx>, req: Request) -> Response {
@@ -347,7 +371,7 @@ async fn admin_level(State(c): State<Ctx>, req: Request) -> Response {
 
 /// What is in a show file, for the builder's lists.
 async fn builder_read(req: Request) -> Response {
-    let (_, payload) = match body(req).await {
+    let (_, payload) = match show_body(req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -362,7 +386,7 @@ async fn builder_read(req: Request) -> Response {
 
 /// The show file with the new scenes, chasers and timed show in it. Nothing is sent to the lighting program but questions about its channels.
 async fn builder_build(State(c): State<Ctx>, req: Request) -> Response {
-    let (parts, payload) = match body(req).await {
+    let (parts, payload) = match show_body(req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -443,7 +467,7 @@ async fn screen_page(State(c): State<Ctx>, RawQuery(q): RawQuery, req: Request) 
         Err(r) if r.status() == StatusCode::TOO_MANY_REQUESTS => return r,
         Err(_) => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
-    let cues: Vec<Value> = page["cues"].as_array().into_iter().flatten().filter(|cue| !is_slider(cue)).map(|cue| json!({"id": cue["id"],"name": cue["name"], "x": cue["x"], "y": cue["y"], "w": cue["w"], "h": cue["h"], "style": cue["style"]})).collect();
+    let cues: Vec<Value> = page["cues"].as_array().into_iter().flatten().filter(|cue| !is_slider(cue)).map(|cue| json!({"id": cue["id"],"name": cue["name"], "x": cue["x"], "y": cue["y"], "w": cue["w"], "h": cue["h"], "style": cue["style"], "hold": cue["hold"] == json!(true)})).collect();
     let shown = json!({"id": page["id"], "name": page["name"], "cols": page["cols"], "rows": page["rows"], "cues": cues});
     let data = script_json(&json!({"page": shown, "key": page["key"]}));
     let html = format!("{SCREEN_HEAD}{}{SCREEN_BODY}{}{SCREEN_MID}{data}{SCREEN_TAIL}", escape(page["name"].as_str().unwrap_or("")), escape(page["id"].as_str().unwrap_or("")));
@@ -462,11 +486,8 @@ async fn screen_state(State(c): State<Ctx>, Path(page_id): Path<String>, RawQuer
         Err(r) => return r,
     };
     let lit = c.service.states().await;
-    let state: Map<String, Value> = if lit.is_empty() {
-        Map::new()
-    } else {
-        page["cues"].as_array().into_iter().flatten().filter_map(|cue| cue["id"].as_str()).map(|id| (id.to_owned(), json!(lit.get(id) == Some(&true)))).collect()
-    };
+    // A cue no program reports on is left out: nothing says it is off.
+    let state: Map<String, Value> = page["cues"].as_array().into_iter().flatten().filter_map(|cue| cue["id"].as_str()).filter_map(|id| lit.get(id).map(|on| (id.to_owned(), json!(on)))).collect();
     no_store(Json(json!({"state": state})).into_response())
 }
 
@@ -485,10 +506,19 @@ async fn screen_press(State(c): State<Ctx>, Path(page_id): Path<String>, RawQuer
     };
     let on_page: HashSet<&str> = page["cues"].as_array().into_iter().flatten().filter_map(|x| x["id"].as_str()).collect();
     let Some(cue) = payload["cue"].as_str().filter(|x| on_page.contains(x)) else { return refused() };
-    if c.guard.limited(peer) {
-        return too_many();
-    }
-    match do_cue(&c, "press", &json!(cue), None, true, None, false, &format!("the {} screen", page["name"].as_str().unwrap_or(""))).await {
+    let verb = if payload["release"] == json!(true) {
+        // Only a Hold cue is let go of (on QLC+ 5 a release toggles an ordinary button). Never rate limited: a refused one would leave it on.
+        if !c.service.is_hold(cue) {
+            return refused();
+        }
+        "release"
+    } else {
+        if c.guard.limited(peer) {
+            return too_many();
+        }
+        if payload["hold"] == json!(true) { "hold" } else { "press" }
+    };
+    match do_cue(&c, verb, &json!(cue), None, true, None, false, &format!("the {} screen", page["name"].as_str().unwrap_or(""))).await {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err((status, _)) => (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(json!({"error": if status < 500 { "refused" } else { "unreachable" }}))).into_response(),
     }
@@ -496,7 +526,7 @@ async fn screen_press(State(c): State<Ctx>, Path(page_id): Path<String>, RawQuer
 
 /// The buildings `cue` acts in: those of the pages it is on and of its program (`program:cue`, else the first). `None` when
 /// none of them is in a building.
-fn cue_buildings(settings: &Value, cue: &str) -> Option<Vec<String>> {
+pub(crate) fn cue_buildings(settings: &Value, cue: &str) -> Option<Vec<String>> {
     let building = |item: &Value| item.get("building").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
     // The same program a press reaches: a Lightkey id of the bare program holds a colon of its own.
     let reached = route(settings, cue).map(|(id, _)| id);
@@ -525,6 +555,7 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/press"), control(post(admin_press)))
         .route(&format!("{base}/release"), control(post(admin_release)))
         .route(&format!("{base}/level"), control(post(admin_level)))
+        .route(&format!("{base}/refresh"), manage(post(admin_refresh)))
         .route(&format!("{base}/builder/read"), manage(post(builder_read)))
         .route(&format!("{base}/builder"), manage(post(builder_build)))
         .route("/lighting/screen", get(screen_page))

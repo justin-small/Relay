@@ -11,12 +11,13 @@ use crate::shure::DEFAULT_PORT;
 
 pub const MAX_RECEIVERS: usize = 16;
 pub const MAX_MANUAL: usize = 64;
+pub const MOST_NOTIFY: usize = 16;
 pub const KINDS: [&str; 2] = ["mic", "iem"];
 pub const LOW_BATTERY: i64 = 20;
 pub const WEAK_RF_DBM: i64 = -85;
 
 pub fn defaults() -> Value {
-    json!({"receivers": [], "manual": [], "assign": {}, "low_battery": LOW_BATTERY, "weak_rf_dbm": WEAK_RF_DBM})
+    json!({"receivers": [], "manual": [], "assign": {}, "button": "", "notify": [], "low_battery": LOW_BATTERY, "weak_rf_dbm": WEAK_RF_DBM})
 }
 
 /// A setting the operator typed is wrong: `message` is a fixed sentence for the page.
@@ -105,7 +106,9 @@ pub fn clean_settings(raw: &Value) -> Value {
         let kind = m.get("kind").and_then(Value::as_str).filter(|k| KINDS.contains(k)).unwrap_or("mic");
         manual.push(json!({"id": id, "name": name, "kind": kind}));
     }
-    json!({"receivers": receivers, "manual": manual, "assign": clean_assign(raw.get("assign")),
+    let button: String = raw.get("button").and_then(Value::as_str).map_or("", strip).chars().take(40).collect();
+    let notify: Vec<i64> = list(raw, "notify").iter().filter_map(Value::as_i64).filter(|u| *u > 0).take(MOST_NOTIFY).collect();
+    json!({"receivers": receivers, "manual": manual, "assign": clean_assign(raw.get("assign")), "button": button, "notify": notify,
            "low_battery": int(raw.get("low_battery"), 1, 99, LOW_BATTERY), "weak_rf_dbm": int(raw.get("weak_rf_dbm"), -120, -20, WEAK_RF_DBM)})
 }
 

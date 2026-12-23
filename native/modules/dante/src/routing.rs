@@ -8,7 +8,7 @@
 //!
 //! A route is `{"device": Dante name, "channel": receive channel number, "source": "<transmit channel>@<device>" or "" for no subscription}`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use relay_core::text::same_name;
@@ -135,11 +135,28 @@ impl Routing {
     }
 
     // ------------------------------------------------------------------------------------------------ locks
-    pub async fn locks(&self, s: &Service) -> BTreeSet<(String, i64)> {
-        let Some(pool) = s.monitor.pool() else { return BTreeSet::new() };
-        match sqlx::query("select device, channel from dante_locks").fetch_all(&pool).await {
-            Ok(rows) => rows.iter().map(|r| (r.get::<String, _>("device"), r.get::<i64, _>("channel"))).collect(),
-            Err(_) => BTreeSet::new(),
+    /// The locked channels. Refused when they cannot be read: an unread lock must never count as unlocked.
+    pub async fn locks(&self, s: &Service) -> Result<BTreeSet<(String, i64)>, Refused> {
+        let unread = || Refused::new("Relay cannot read the locks right now.");
+        let pool = s.monitor.pool().ok_or_else(unread)?;
+        let rows = sqlx::query("select device, channel from dante_locks").fetch_all(&pool).await.map_err(|_| unread())?;
+        Ok(rows.iter().map(|r| (r.get::<String, _>("device"), r.get::<i64, _>("channel"))).collect())
+    }
+
+    /// Read the devices `wanted` picks (lower-case names) again now, so a change made elsewhere since the last scan is seen. One that cannot be read
+    /// is left with `null` subscriptions.
+    async fn read_now(&self, s: &Service, devices: &mut HashMap<String, Value>, wanted: &HashSet<String>) {
+        for (_, d) in devices.iter_mut().filter(|(name, _)| wanted.contains(*name)) {
+            let ip = d["ips"][0].as_str().unwrap_or("").to_owned();
+            if ip.is_empty() {
+                continue;
+            }
+            let port = d["ports"]["arc"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_ARC);
+            d["subscriptions"] = Value::Null;
+            s.read_state(d, &ip, port).await;
+            if !d["subscriptions"].is_null() {
+                s.keep_subscriptions(text(&d["key"]), &d["subscriptions"]);
+            }
         }
     }
 
@@ -182,28 +199,28 @@ impl Routing {
             return Err(Refused::new("Another routing change is still being written. Try again in a moment."));
         };
         let mut devices: HashMap<String, Value> = s.devices_copy().into_iter().map(|d| (text(&d["name"]).to_lowercase(), d)).collect();
-        let locked = self.locks(s).await;
+        let locked = self.locks(s).await?;
+        self.read_now(s, &mut devices, &changes.iter().map(|c| c.device.to_lowercase()).collect()).await;
         let mut results: Vec<Value> = Vec::new();
         let mut done: Vec<Change> = Vec::new();
+        // What did not happen, which an undo keeps to try again.
+        let mut left: Vec<Change> = Vec::new();
         for c in changes {
             let mut row = json!({"device": c.device, "channel": c.channel, "from": "", "to": c.to, "result": "", "message": ""});
             let fail = |row: &mut Value, result: &str, message: &str| {
                 row["result"] = json!(result);
                 row["message"] = json!(message);
             };
-            let Some(d) = devices.get_mut(&c.device.to_lowercase()) else {
+            let Some(d) = devices.get_mut(&c.device.to_lowercase()).filter(|d| d["ips"].as_array().is_some_and(|a| !a.is_empty()) && !d["subscriptions"].is_null()) else {
                 fail(&mut row, "missing", "Relay cannot read that device right now.");
                 results.push(row);
+                left.push(c);
                 continue;
             };
-            if d["ips"].as_array().is_none_or(Vec::is_empty) || d["subscriptions"].is_null() {
-                fail(&mut row, "missing", "Relay cannot read that device right now.");
-                results.push(row);
-                continue;
-            }
             let Some(now) = d["subscriptions"].as_array().into_iter().flatten().find(|x| x["channel"].as_i64() == Some(c.channel)).map(source_of) else {
                 fail(&mut row, "missing", &format!("The device has no receive channel {}.", c.channel));
                 results.push(row);
+                left.push(c);
                 continue;
             };
             row["from"] = json!(now);
@@ -211,6 +228,7 @@ impl Routing {
             if locked.contains(&(name.clone(), c.channel)) {
                 fail(&mut row, "locked", "The channel is locked, so Relay left it alone.");
                 results.push(row);
+                left.push(c);
                 continue;
             }
             if same_source(&now, &c.to) {
@@ -218,8 +236,11 @@ impl Routing {
                 results.push(row);
                 continue;
             }
-            s.monitor.relay_wrote(text(&d["key"]));
             let (result, message) = self.write_one(s, d, c.channel, &c.to).await;
+            // Only a write the device took makes its next change Relay's.
+            if result == "ok" || result == "unconfirmed" {
+                s.monitor.relay_wrote(text(&d["key"]));
+            }
             let shown = |t: &str| if t.is_empty() { "unsubscribed".to_owned() } else { t.to_owned() };
             let detail = if result == "ok" {
                 format!("by {who}: receive channel {} {} (was {}), {label}", c.channel, shown(&c.to), shown(&now))
@@ -232,12 +253,18 @@ impl Routing {
             }
             fail(&mut row, &result, &message);
             results.push(row);
+            if result != "ok" {
+                left.push(c);
+            }
         }
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if !done.is_empty() && !undoing {
+        if undoing {
+            match last.as_mut() {
+                Some(l) if !left.is_empty() => l.changes = left,
+                _ => *last = None,
+            }
+        } else if !done.is_empty() {
             *last = Some(Last { label: label.to_owned(), by: who.to_owned(), at: clock::now(), changes: done });
-        } else if undoing {
-            *last = None;
         }
         Ok(results)
     }
@@ -250,7 +277,7 @@ impl Routing {
             return Err(Refused::new("Relay has not seen that transmit channel."));
         }
         let name = text(&d["name"]).to_owned();
-        if self.locks(s).await.contains(&(name.clone(), channel)) {
+        if self.locks(s).await?.contains(&(name.clone(), channel)) {
             return Err(Refused::new("That receive channel is locked, so Relay will not change it."));
         }
         let label = format!("{} to {name} channel {channel}", if source.is_empty() { "no source" } else { source });
@@ -296,7 +323,8 @@ impl Routing {
                   "devices": parse("devices"), "routes": parse("routes")}))
     }
 
-    pub async fn save_preset(&self, s: &Service, name: &str, scope: &[String], who: &str) -> Result<Value, Refused> {
+    /// Save the routing of `scope`. Devices whose routing cannot be read are named, and the save is refused unless `without_them`.
+    pub async fn save_preset(&self, s: &Service, name: &str, scope: &[String], without_them: bool, who: &str) -> Result<Value, Refused> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME {
             return Err(Refused(format!("Give the preset a name of up to {MAX_NAME} characters.")));
@@ -306,7 +334,15 @@ impl Routing {
         if let Some(unknown) = scope.iter().find(|x| !known.contains_key(&x.to_lowercase())) {
             return Err(Refused(format!("Relay has not seen {unknown}.")));
         }
-        let routes = routes_of(&devices, scope);
+        let (unread, readable): (Vec<Value>, Vec<Value>) = devices.iter().cloned().partition(|d| {
+            let wanted = scope.is_empty() || scope.iter().any(|x| x.eq_ignore_ascii_case(text(&d["name"])));
+            wanted && (d["stale"] == json!(true) || d["subscriptions"].is_null())
+        });
+        let skipped: Vec<String> = unread.iter().map(|d| text(&d["name"]).to_owned()).collect();
+        if !skipped.is_empty() && !without_them {
+            return Err(Refused(format!("Relay cannot read {} right now, so the preset would leave that out. Confirm to save without it.", skipped.join(", "))));
+        }
+        let routes = routes_of(&readable, scope);
         if routes.is_empty() {
             return Err(Refused::new("Relay can read no subscriptions to save yet."));
         }
@@ -330,7 +366,7 @@ impl Routing {
             return Err(Refused::new("The preset could not be saved."));
         }
         let id: i64 = sqlx::query("select id from dante_presets where name = ?").bind(name).fetch_one(&pool).await.map_or(0, |r| r.get("id"));
-        Ok(json!({"id": id, "name": name, "count": routes.len()}))
+        Ok(json!({"id": id, "name": name, "count": routes.len(), "skipped": skipped}))
     }
 
     pub async fn delete_preset(&self, s: &Service, id: i64) -> Result<String, Refused> {
@@ -345,7 +381,7 @@ impl Routing {
     pub async fn compare(&self, s: &Service, id: i64) -> Result<Value, Refused> {
         let p = self.preset(s, id).await?;
         let routes = p["routes"].as_array().cloned().unwrap_or_default();
-        let entries = diff(&routes, &s.devices_copy(), &self.locks(s).await);
+        let entries = diff(&routes, &s.devices_copy(), &self.locks(s).await?);
         let of = |action: &str| -> Vec<Value> { entries.iter().filter(|e| text(&e["action"]) == action).cloned().collect() };
         Ok(json!({
             "preset": {"id": p["id"], "name": p["name"], "saved_at": p["saved_at"], "saved_by": p["saved_by"]},
@@ -357,6 +393,10 @@ impl Routing {
     /// Apply a preset: shows what it did per subscription. Locked channels and what is missing are listed and skipped. Undo restores the routing from
     /// before the apply.
     pub async fn apply_preset(&self, s: &Service, id: i64, who: &str) -> Result<Value, Refused> {
+        // Read first: a channel changed elsewhere since the last scan must not count as already matching.
+        let mut now: HashMap<String, Value> = s.devices_copy().into_iter().map(|d| (text(&d["name"]).to_lowercase(), d)).collect();
+        let named: HashSet<String> = self.preset(s, id).await?["routes"].as_array().into_iter().flatten().map(|r| text(&r["device"]).to_lowercase()).collect();
+        self.read_now(s, &mut now, &named).await;
         let cmp = self.compare(s, id).await?;
         let name = text(&cmp["preset"]["name"]).to_owned();
         let changes: Vec<Change> = cmp["changes"].as_array().into_iter().flatten().map(|e| Change { device: text(&e["device"]).to_owned(), channel: e["channel"].as_i64().unwrap_or(0), to: text(&e["to"]).to_owned() }).collect();

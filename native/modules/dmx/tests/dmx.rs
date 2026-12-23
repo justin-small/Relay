@@ -206,6 +206,10 @@ async fn a_look_is_captured_sent_back_and_released() {
     let f = next(&node, |_| true).await;
     assert_eq!((f.universe, f.levels[0], f.priority, f.name.as_str(), f.terminated), (7, 200, 150, "Relay", false));
     assert_eq!(rig.module.health().state, HealthState::Warn);
+    // A change of look never ends a stream both looks send: the console must not get the lights back in between.
+    assert_eq!(rig.call(Method::POST, &format!("{A}/recall"), json!({"what": "blackout", "confirm": true})).await.0, StatusCode::OK);
+    let first = next(&node, |f| f.levels[0] == 0 || f.terminated).await;
+    assert!(!first.terminated, "no end packet between the two looks");
     assert_eq!(rig.call(Method::POST, &format!("{A}/release"), Value::Null).await.1["sending"], Value::Null);
     assert!(next(&node, |f| f.terminated).await.terminated, "the stream is ended, not just dropped");
 
