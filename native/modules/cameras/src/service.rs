@@ -1,6 +1,7 @@
 //! What is running: one feed per camera that someone is watching.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use relay_core::caps::{SecretsCap, SECRETS};
@@ -17,13 +18,15 @@ pub const MAX_LIVE: usize = 8;
 pub struct Service {
     pub host: Host,
     feeds: Mutex<HashMap<String, Arc<Feed>>>,
-    /// Moves sent to each camera that exists, so at most one entry a camera.
-    moves: Mutex<HashMap<String, u64>>,
+    /// What is sent to each camera that exists, one at a time, so at most one entry a camera. The number counts moves.
+    moves: Mutex<HashMap<String, Arc<tokio::sync::Mutex<u64>>>>,
+    /// The module was switched off: nothing may connect.
+    stopped: AtomicBool,
 }
 
 impl Service {
     pub fn new(host: Host) -> Self {
-        Self { host, feeds: Mutex::default(), moves: Mutex::default() }
+        Self { host, feeds: Mutex::default(), moves: Mutex::default(), stopped: AtomicBool::new(false) }
     }
 
     pub fn saved(&self) -> Value {
@@ -51,16 +54,26 @@ impl Service {
         self.password(&self.saved(), id)
     }
 
-    /// Count a move of this camera, so an older one's automatic stop knows it was replaced.
-    pub(crate) fn next_move(&self, id: &str) -> u64 {
-        let mut moves = self.moves.lock().unwrap_or_else(PoisonError::into_inner);
-        let n = moves.entry(id.to_owned()).or_default();
-        *n += 1;
-        *n
+    /// The camera's queue of commands, holding the count of moves so an older one's automatic stop knows it was replaced.
+    pub(crate) fn lane(&self, id: &str) -> Arc<tokio::sync::Mutex<u64>> {
+        Arc::clone(self.moves.lock().unwrap_or_else(PoisonError::into_inner).entry(id.to_owned()).or_default())
     }
 
-    pub(crate) fn latest_move(&self, id: &str) -> u64 {
-        self.moves.lock().unwrap_or_else(PoisonError::into_inner).get(id).copied().unwrap_or(0)
+    /// The module was switched on or off. Off ends every feed and lets none start.
+    pub fn set_running(&self, running: bool) {
+        self.stopped.store(!running, Ordering::SeqCst);
+        if !running {
+            self.drop_feeds(None);
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// Watched cameras that cannot be played just now.
+    pub fn failing(&self) -> usize {
+        self.feeds.lock().unwrap_or_else(PoisonError::into_inner).values().filter(|f| f.failing()).count()
     }
 
     fn password(&self, saved: &Value, id: &str) -> String {
@@ -68,19 +81,25 @@ impl Service {
         secrets.and_then(|c| c.0.unseal(&settings::password(saved, id), &Self::purpose(id))).unwrap_or_default()
     }
 
-    /// The camera's running feed, or a new one. `None`: no such camera, or too many are live.
+    /// The camera's running feed, or a new one. `None`: no such camera, too many are live, or the module is off.
     pub fn feed(&self, id: &str) -> Option<Arc<Feed>> {
         let saved = self.saved();
-        let camera =settings::cameras(&saved).into_iter().find(|c| c.id == id)?;
+        let camera = settings::cameras(&saved).into_iter().find(|c| c.id == id)?;
         let mut feeds = self.feeds.lock().unwrap_or_else(PoisonError::into_inner);
-        feeds.retain(|_, f| !f.ended());
-        if let Some(f) = feeds.get(id) {
-            return Some(Arc::clone(f));
-        }
-        if feeds.len() >= MAX_LIVE {
+        // Read under the lock, so `set_running(false)` cannot miss a feed started beside it.
+        if !self.running() {
             return None;
         }
-        let feed = Feed::start(self.host.net().clone(), camera, self.password(&saved, id));
+        // A failed feed is kept a while, for health to report.
+        feeds.retain(|_, f| !f.ended() || f.failing());
+        if let Some(f) = feeds.get(id).filter(|f| !f.ended()) {
+            return Some(Arc::clone(f));
+        }
+        if feeds.values().filter(|f| !f.ended()).count() >= MAX_LIVE {
+            return None;
+        }
+        let again = feeds.get(id).is_some_and(|f| f.failing());
+        let feed = Feed::start_again(self.host.net().clone(), camera, self.password(&saved, id), again);
         feeds.insert(id.to_owned(), Arc::clone(&feed));
         Some(feed)
     }
@@ -100,7 +119,7 @@ impl Service {
     /// The cameras for the admin page: never a password.
     pub fn snapshot(&self) -> Value {
         let saved = self.saved();
-        let feeds =self.feeds.lock().unwrap_or_else(PoisonError::into_inner);
+        let feeds = self.feeds.lock().unwrap_or_else(PoisonError::into_inner);
         let cameras: Vec<Value> = settings::cameras(&saved)
             .into_iter()
             .map(|c| {

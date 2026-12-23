@@ -26,7 +26,7 @@ use relay_core::commands::{Arg, Command, Risk};
 use relay_core::caps::{BoardPress, BoardWidgets, Pictures, Pressing, TagAction, TagActionFn, TallyCap, BOARD_PRESS, BOARD_WIDGETS, PICTURES, TAG_ACTION, TALLY};
 use relay_core::future::BoxFuture;
 use relay_core::screens::SIGNAGE_SOURCE;
-use relay_core::{AdminPage, AppError, Health, Host, Listener, Manifest, Module, Permission};
+use relay_core::{AdminPage, AppError, Health, HealthState, Host, Listener, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
 use crate::service::Service;
@@ -168,6 +168,7 @@ impl Module for Cameras {
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             let Some(service) = self.service.get() else { return Ok(()) };
+            service.set_running(true);
             let (defined, shown, listed) = (Arc::clone(service), Arc::clone(service), Arc::clone(service));
             let widgets = BoardWidgets {
                 definitions: Box::new(move || widgets::definitions(&defined.cameras())),
@@ -195,7 +196,7 @@ impl Module for Cameras {
         Box::pin(async move {
             if let Some(s) = self.service.get() {
                 s.host.withdraw_all(MANIFEST.id);
-                s.drop_feeds(None);
+                s.set_running(false);
             }
         })
     }
@@ -207,6 +208,10 @@ impl Module for Cameras {
     }
 
     fn health(&self) -> Health {
-        Health::idle()
+        match self.service.get().map_or(0, |s| s.failing()) {
+            0 => Health::idle(),
+            1 => Health::new(HealthState::Warn, "A watched camera cannot be played."),
+            n => Health::owned(HealthState::Warn, format!("{n} watched cameras cannot be played.")),
+        }
     }
 }

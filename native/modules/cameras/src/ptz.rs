@@ -16,12 +16,15 @@ use crate::{onvif, KEY};
 
 const VISCA_PORT: u16 = 52381;
 const ANSWER: Duration = Duration::from_secs(1);
-/// A move nobody stops (the page closed mid-press) ends by itself.
+/// A move nobody stops (the page closed mid-press) ends by itself; the page sends a held move again before then.
 const LONGEST_MOVE: Duration = Duration::from_secs(5);
+/// A lost stop leaves a camera moving, so it is sent this often.
+const STOP_TRIES: u8 = 3;
 
 pub const NO_PTZ: &str = "That camera has no PTZ control set up.";
 pub const ON_PROGRAM: &str = "That camera is on Program, so it was not moved.";
 pub const MOVED_ON_PROGRAM: &str = "That camera is on Program.";
+pub const TALLY_UNKNOWN: &str = "Relay does not know whether that camera is on Program.";
 const NO_CAMERA: &str = "That camera is not on the list.";
 const NO_PRESET: &str = "That camera has no preset of that name.";
 const NOT_TAKEN: &str = "The camera did not take the command.";
@@ -158,9 +161,24 @@ impl From<&'static str> for Refused {
     }
 }
 
-fn on_program(service: &Service, camera: &Camera) -> bool {
-    camera.tally > 0
-        && service.host.using::<TallyCap>(TALLY).map_or_default(|t| t.0.cameras()).iter().any(|t| t["n"].as_i64() == Some(camera.tally) && t["program"] == true)
+/// Whether the camera is on Program. `None` when it has a tally number that no switcher is reporting.
+fn on_program(service: &Service, camera: &Camera) -> Option<bool> {
+    if camera.tally <= 0 {
+        return Some(false);
+    }
+    let listed = service.host.using::<TallyCap>(TALLY).map_or_default(|t| t.0.cameras());
+    let mut mine = listed.iter().filter(|t| t["n"].as_i64() == Some(camera.tally)).peekable();
+    mine.peek()?;
+    Some(mine.any(|t| t["program"] == true))
+}
+
+/// The interlock's answer for this camera now. A tally that is not known lets the move through with a warning.
+fn check(service: &Service, camera: &Camera, force: bool) -> Result<Option<&'static str>, Refused> {
+    let interlock = camera.ptz.interlock.as_str();
+    match on_program(service, camera) {
+        None => Ok((interlock != "off").then_some(TALLY_UNKNOWN)),
+        Some(program) => gate(interlock, program, force).map_err(|why| Refused { why, program: true }),
+    }
 }
 
 fn camera(service: &Service, id: &str) -> Result<Camera, &'static str> {
@@ -206,12 +224,29 @@ async fn send(service: &Service, camera: &Camera, command: PtzMove, token: &str)
 pub async fn recall(service: &Service, id: &str, preset: &str, force: bool) -> Result<Option<&'static str>, Refused> {
     let camera = camera(service, id)?;
     let preset = find(&camera.ptz.presets, preset).ok_or(NO_PRESET)?;
-    let warning = gate(&camera.ptz.interlock, on_program(service, &camera), force).map_err(|why| Refused { why, program: true })?;
+    let warning = check(service, &camera, force)?;
+    let lane = service.lane(id);
+    let mut moves = lane.lock().await;
     send(service, &camera, PtzMove::Recall(preset.number), &preset.token).await?;
+    // A move's automatic stop must not cut the recall short.
+    *moves += 1;
     Ok(warning)
 }
 
-/// Move while a button is held. All zero stops, which is never held back.
+/// Send a stop until the camera takes it.
+async fn halt(service: &Service, camera: &Camera) -> Result<(), &'static str> {
+    let still = PtzMove::Drive { pan: 0.0, tilt: 0.0, zoom: 0.0 };
+    let mut done = send(service, camera, still, "").await;
+    for _ in 1..STOP_TRIES {
+        if done.is_ok() {
+            break;
+        }
+        done = send(service, camera, still, "").await;
+    }
+    done.map(|_| ())
+}
+
+/// Move while a button is held. All zero stops, which is never held back. One camera is sent to in the order asked.
 ///
 /// # Errors
 /// See [`Refused`].
@@ -220,18 +255,29 @@ pub async fn drive(service: &Arc<Service>, id: &str, pan: f32, tilt: f32, zoom: 
     let speed = |v: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
     let (pan, tilt, zoom) = (speed(pan), speed(tilt), speed(zoom));
     let still = pan == 0.0 && tilt == 0.0 && zoom == 0.0;
-    let warning = if still { None } else { gate(&camera.ptz.interlock, on_program(service, &camera), force).map_err(|why| Refused { why, program: true })? };
-    let generation = service.next_move(id);
-    send(service, &camera, PtzMove::Drive { pan, tilt, zoom }, "").await?;
-    if !still {
-        let service = Arc::clone(service);
-        tokio::spawn(async move {
-            tokio::time::sleep(LONGEST_MOVE).await;
-            if service.latest_move(&camera.id) == generation {
-                let _ = send(&service, &camera, PtzMove::Drive { pan: 0.0, tilt: 0.0, zoom: 0.0 }, "").await;
-            }
-        });
+    let warning = if still { None } else { check(service, &camera, force)? };
+    let lane = service.lane(id);
+    let mut moves = lane.lock().await;
+    if still {
+        halt(service, &camera).await?;
+        // Only a stop the camera took retires the automatic one.
+        *moves += 1;
+        return Ok(warning);
     }
+    *moves += 1;
+    let generation = *moves;
+    let sent = send(service, &camera, PtzMove::Drive { pan, tilt, zoom }, "").await;
+    drop(moves);
+    // Even a move that failed may have reached the camera in part.
+    let service = Arc::clone(service);
+    tokio::spawn(async move {
+        tokio::time::sleep(LONGEST_MOVE).await;
+        let moves = lane.lock().await;
+        if *moves == generation {
+            let _ = halt(&service, &camera).await;
+        }
+    });
+    sent?;
     Ok(warning)
 }
 
@@ -261,7 +307,11 @@ pub async fn store(service: &Service, id: &str, number: u8, name: &str) -> Resul
     if presets.len() >= settings::MAX_PRESETS {
         return Err("That camera's preset list is full.");
     }
-    let token = send(service, &camera, PtzMove::Store(number), old.as_ref().map_or("", |p| &p.token)).await?;
+    let token = {
+        let lane = service.lane(id);
+        let _ordered = lane.lock().await;
+        send(service, &camera, PtzMove::Store(number), old.as_ref().map_or("", |p| &p.token)).await?
+    };
     let name = if name.trim().is_empty() { old.map_or_else(|| format!("Preset {number}"), |p| p.name) } else { name.trim().to_owned() };
     presets.push(Preset { number, name, token });
     presets.sort_by_key(|p| p.number);

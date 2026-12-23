@@ -42,8 +42,23 @@ async fn body_object(req: Request) -> Result<(axum::http::request::Parts, Value)
     }
 }
 
-fn save(c: &Ctx, saved: &Value) -> Result<(), Response> {
-    c.host.replace_settings(KEY, &settings::clean(saved)).map_err(|_| detail(StatusCode::INTERNAL_SERVER_ERROR, "The settings could not be saved."))
+type Refusal = (StatusCode, &'static str);
+const NOT_LISTED: Refusal = (StatusCode::NOT_FOUND, "That camera is not on the list.");
+
+/// Change the settings as one step, so a preset or link saved at the same moment is not undone.
+fn save(c: &Service, change: impl FnOnce(&mut Value) -> Result<(), Refusal>) -> Result<(), Response> {
+    let done = c.host.update_settings(KEY, |saved| {
+        if !saved.is_object() {
+            *saved = json!({});
+        }
+        change(saved)?;
+        *saved = settings::clean(saved);
+        Ok(())
+    });
+    match done {
+        Ok(done) => done.map_err(|(status, why): Refusal| detail(status, why)),
+        Err(_) => Err(detail(StatusCode::INTERNAL_SERVER_ERROR, "The settings could not be saved.")),
+    }
 }
 
 fn list(saved: &Value) -> Vec<Value> {
@@ -51,43 +66,69 @@ fn list(saved: &Value) -> Vec<Value> {
 }
 
 /// Add a camera (no `id`) or change one. A password left out keeps the saved one.
-fn upsert(c: &Ctx, id: Option<&str>, payload: &Value) -> Result<String, Response> {
-    let mut saved = c.saved();
-    if !saved.is_object() {
-        saved = json!({});
-    }
-    let mut cameras = list(&saved);
-    let at = id.and_then(|id| cameras.iter().position(|x| x["id"] == id));
-    if id.is_some() && at.is_none() {
-        return Err(detail(StatusCode::NOT_FOUND, "That camera is not on the list."));
-    }
-    if id.is_none() && cameras.len() >= MAX_CAMERAS {
-        return Err(detail(StatusCode::BAD_REQUEST, "The camera list is full."));
-    }
+///
+/// # Errors
+/// The reply that says why.
+pub fn upsert(c: &Service, id: Option<&str>, payload: &Value) -> Result<String, Response> {
+    let adding = id.is_none();
     let id = id.map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), str::to_owned);
-    let mut raw = json!({"id": id, "name": payload["name"], "url": payload["url"], "username": payload["username"]});
-    // Left out of a change means kept.
-    for key in ["tally", "ptz", "ptz_address", "interlock", "presets"] {
-        raw[key] = payload.get(key).cloned().unwrap_or_else(|| at.and_then(|i| cameras.get(i)).map_or(Value::Null, |old| old[key].clone()));
-    }
-    let camera = settings::camera(&raw).ok_or_else(|| detail(StatusCode::BAD_REQUEST, BAD_URL))?;
-    let entry = settings::entry(&camera);
-    match at.and_then(|i| cameras.get_mut(i)) {
-        Some(old) => *old = entry,
-        None => cameras.push(entry),
-    }
-    saved["cameras"] = Value::Array(cameras);
-    if let Some(p) = payload["password"].as_str() {
-        if !saved["passwords"].is_object() {
-            saved["passwords"] = json!({});
+    // Sealed before the settings are held.
+    let password = match payload["password"].as_str() {
+        Some(p) => {
+            let p: String = p.chars().take(120).collect();
+            Some(c.seal(&id, &p).ok_or_else(|| detail(StatusCode::INTERNAL_SERVER_ERROR, "This computer could not store the password safely."))?)
         }
-        let p: String = p.chars().take(120).collect();
-        let sealed = c.seal(&id, &p).ok_or_else(|| detail(StatusCode::INTERNAL_SERVER_ERROR, "This computer could not store the password safely."))?;
-        saved["passwords"][&id] = json!(sealed);
-    }
-    save(c, &saved)?;
+        None => None,
+    };
+    save(c, |saved| {
+        let mut cameras = list(saved);
+        let at = cameras.iter().position(|x| x["id"] == id.as_str());
+        if !adding && at.is_none() {
+            return Err(NOT_LISTED);
+        }
+        if adding && cameras.len() >= MAX_CAMERAS {
+            return Err((StatusCode::BAD_REQUEST, "The camera list is full."));
+        }
+        let mut raw = json!({"id": id, "name": payload["name"], "url": payload["url"], "username": payload["username"]});
+        // Left out of a change means kept.
+        for key in ["tally", "ptz", "ptz_address", "interlock", "presets"] {
+            raw[key] = payload.get(key).cloned().unwrap_or_else(|| at.and_then(|i| cameras.get(i)).map_or(Value::Null, |old| old[key].clone()));
+        }
+        let entry = settings::entry(&settings::camera(&raw).ok_or((StatusCode::BAD_REQUEST, BAD_URL))?);
+        match at.and_then(|i| cameras.get_mut(i)) {
+            Some(old) => *old = entry,
+            None => cameras.push(entry),
+        }
+        saved["cameras"] = Value::Array(cameras);
+        if let Some(sealed) = password {
+            if !saved["passwords"].is_object() {
+                saved["passwords"] = json!({});
+            }
+            saved["passwords"][&id] = json!(sealed);
+        }
+        Ok(())
+    })?;
     c.drop_feeds(Some(&id));
     Ok(id)
+}
+
+/// Take a camera off the list.
+///
+/// # Errors
+/// The reply that says why.
+pub fn delete_camera(c: &Service, id: &str) -> Result<(), Response> {
+    save(c, |saved| {
+        let mut cameras = list(saved);
+        let before = cameras.len();
+        cameras.retain(|x| x["id"] != id);
+        if cameras.len() == before {
+            return Err(NOT_LISTED);
+        }
+        saved["cameras"] = Value::Array(cameras);
+        Ok(())
+    })?;
+    c.drop_feeds(Some(id));
+    Ok(())
 }
 
 async fn state(State(c): State<Ctx>) -> Response {
@@ -124,18 +165,9 @@ async fn change(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> R
 
 async fn remove(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    let mut saved = c.saved();
-    let mut cameras = list(&saved);
-    let before = cameras.len();
-    cameras.retain(|x| x["id"] != id.as_str());
-    if cameras.len() == before {
-        return detail(StatusCode::NOT_FOUND, "That camera is not on the list.");
-    }
-    saved["cameras"] = Value::Array(cameras);
-    if let Err(r) = save(&c, &saved) {
+    if let Err(r) = delete_camera(&c, &id) {
         return r;
     }
-    c.drop_feeds(Some(&id));
     c.host.note(&parts, "cameras.remove", "Removed a camera", &id, None).await;
     Json(c.snapshot()).into_response()
 }
@@ -154,7 +186,7 @@ async fn add_onvif(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     let address = payload["address"].as_str().unwrap_or("").trim().to_owned();
-    if !address.starts_with("http://") || address.len() > 300 {
+    if !onvif::is_address(&address) || address.len() > 300 {
         return detail(StatusCode::BAD_REQUEST, "Enter the camera's ONVIF address, such as http://192.168.1.20/onvif/device_service.");
     }
     let user = payload["username"].as_str().unwrap_or("").to_owned();
@@ -182,16 +214,20 @@ async fn stream(State(c): State<Ctx>, Path(id): Path<String>) -> Response {
 }
 
 /// Turn a camera's share link on (a new one each time) or off. Either way the old link and its viewers end.
-async fn set_share(c: &Ctx, id: &str, on: bool) -> Result<(), Response> {
-    let mut saved = c.saved();
-    if !settings::cameras(&saved).iter().any(|x| x.id == id) {
-        return Err(detail(StatusCode::NOT_FOUND, "That camera is not on the list."));
-    }
-    if !saved["shares"].is_object() {
-        saved["shares"] = json!({});
-    }
-    saved["shares"][id] = if on { json!(uuid::Uuid::new_v4().simple().to_string()) } else { Value::Null };
-    save(c, &saved)?;
+///
+/// # Errors
+/// The reply that says why.
+pub fn set_share(c: &Service, id: &str, on: bool) -> Result<(), Response> {
+    save(c, |saved| {
+        if !settings::cameras(saved).iter().any(|x| x.id == id) {
+            return Err(NOT_LISTED);
+        }
+        if !saved["shares"].is_object() {
+            saved["shares"] = json!({});
+        }
+        saved["shares"][id] = if on { json!(uuid::Uuid::new_v4().simple().to_string()) } else { Value::Null };
+        Ok(())
+    })?;
     c.drop_feeds(Some(id));
     Ok(())
 }
@@ -206,7 +242,7 @@ async fn shares(State(c): State<Ctx>) -> Response {
 
 async fn share_on(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    match set_share(&c, &id, true).await {
+    match set_share(&c, &id, true) {
         Ok(()) => {
             c.host.note(&parts, "cameras.share", "Turned on a camera's share link", &id, None).await;
             Json(c.snapshot()).into_response()
@@ -217,7 +253,7 @@ async fn share_on(State(c): State<Ctx>, Path(id): Path<String>, req: Request) ->
 
 async fn share_off(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    match set_share(&c, &id, false).await {
+    match set_share(&c, &id, false) {
         Ok(()) => {
             c.host.note(&parts, "cameras.unshare", "Turned off a camera's share link", &id, None).await;
             Json(c.snapshot()).into_response()
@@ -250,8 +286,12 @@ async fn move_camera(State(c): State<Ctx>, Path(id): Path<String>, req: Request)
     };
     match done {
         Ok(warning) => {
-            if force && warning.is_some() {
+            if force && warning == Some(ptz::MOVED_ON_PROGRAM) {
                 c.host.note(&parts, "cameras.override", "Moved a camera that was on Program", &id, None).await;
+            }
+            // Not each move: a held button sends one every two seconds.
+            if payload["action"] == "recall" {
+                c.host.note(&parts, "cameras.recall", "Moved a camera to a preset", &id, None).await;
             }
             Json(json!({"ok": true, "warning": warning})).into_response()
         }

@@ -18,12 +18,14 @@
 
   function ptzNote(text) { $('camPtzNote').textContent = text || ''; }
 
-  async function command(camera, body) {
+  /* True when the camera took it. A `repeat` of a held move never stops to ask. */
+  async function command(camera, body, repeat) {
     try {
       const reply = await relayUI.api('POST', path(camera, '/ptz'), Object.assign({ override: override }, body));
       ptzNote(reply.warning);
+      return true;
     } catch (e) {
-      if (override || body.action === 'stop' || !/on Program/.test(e.message)) { ptzNote(e.message); return; }
+      if (repeat || override || body.action === 'stop' || !/on Program/.test(e.message)) { ptzNote(e.message); return; }
       if (!await relayUI.confirm(e.message + ' Move it anyway?')) return;
       override = true;
       if (body.action === 'recall') await command(camera, body);
@@ -31,16 +33,30 @@
     }
   }
 
-  /* A button that moves the camera for as long as it is held. */
+  /* A button that moves the camera for as long as it is held. The server ends a move it has not heard again for five seconds,
+     so it is sent again every two. */
   function hold(label, pan, tilt, zoom) {
     const b = relayUI.el('button', { type: 'button' }, label);
-    let down = false;
+    let down = false, again = null, sending = false;
+    async function move(camera, repeat) {
+      if (sending) return;
+      sending = true;
+      const taken = await command(camera, { action: 'move', pan: pan, tilt: tilt, zoom: zoom }, repeat);
+      sending = false;
+      if (!taken) clearInterval(again);
+    }
     function start() {
       if (down || !moving) return;
       down = true;
-      command(moving, { action: 'move', pan: pan, tilt: tilt, zoom: zoom });
+      const camera = moving;
+      move(camera, false);
+      again = setInterval(function () {
+        if (moving === camera) move(camera, true);
+        else clearInterval(again);
+      }, 2000);
     }
     function end() {
+      clearInterval(again);
       if (!down || !moving) return;
       down = false;
       command(moving, { action: 'stop' });
