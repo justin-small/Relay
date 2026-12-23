@@ -300,6 +300,7 @@ async fn world() -> World {
                 for (k, v) in c.as_object().expect("object") {
                     cur[k] = v.clone();
                 }
+                true
             }
         }),
         notify: Arc::new(|| {}),
@@ -410,8 +411,8 @@ async fn removing_an_output_closes_it_and_lets_core_forget_it() {
     let w = world().await;
     let a = w.router.add_output("A").await.expect("a")["id"].as_str().expect("id").to_owned();
     assert_eq!(w.router.route(&a, "Camera 1 (OBS)").await, "");
-    assert!(w.router.remove_output(&a).await);
-    assert!(!w.router.remove_output(&a).await);
+    assert_eq!(w.router.remove_output(&a).await, "");
+    assert_eq!(w.router.remove_output(&a).await, "That output does not exist.");
     assert_eq!(w.router.live_count(), 0);
     assert!(w.settings.lock().expect("lock")["router_outputs"].as_array().expect("list").is_empty());
     let left: Vec<Value> = w.routes.channels().await.expect("channels").into_iter().filter(|c| c["ends"].as_array().is_some_and(|e| e.iter().any(|x| x["key"] == format!("route:{a}") && x["provider"] == "ndi"))).collect();

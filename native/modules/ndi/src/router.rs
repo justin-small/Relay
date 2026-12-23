@@ -28,6 +28,7 @@ pub const KEY: &str = "ndi";
 pub const OUT: &str = "route:";
 pub const SRC: &str = "src:";
 pub const DOWN: &str = "The database is down, so routes cannot be changed right now.";
+pub const NOT_SAVED: &str = "The settings could not be saved.";
 const NO_CHANNEL: &str = "That channel does not exist.";
 
 /// "Relay - <name>": how an output shows up on the network.
@@ -135,8 +136,8 @@ pub struct Deps {
     pub routes: Arc<dyn Routes>,
     pub backend: Arc<dyn Backend>,
     pub settings: Arc<dyn Fn() -> Value + Send + Sync>,
-    /// Save changes to the module's settings.
-    pub save: Arc<dyn Fn(Value) + Send + Sync>,
+    /// Save changes to the module's settings; false when they could not be written.
+    pub save: Arc<dyn Fn(Value) -> bool + Send + Sync>,
     /// Something changed that the page should hear about.
     pub notify: Arc<dyn Fn() + Send + Sync>,
     pub running: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -238,8 +239,10 @@ impl Router {
                 return;
             }
         }
-        (self.0.d.save)(json!({"routes": [], "salvos": [], "router_outputs": outputs}));
-        (self.0.d.notify)();
+        // Not written: the old keys stay, and the next start moves them again.
+        if (self.0.d.save)(json!({"routes": [], "salvos": [], "router_outputs": outputs})) {
+            (self.0.d.notify)();
+        }
     }
 
     pub fn stop(&self) {
@@ -277,17 +280,23 @@ impl Router {
         let r = json!({"id": new_id(), "name": name, "audio": ""});
         let mut all = outputs;
         all.push(r.clone());
-        (self.0.d.save)(json!({"router_outputs": all}));
+        if !(self.0.d.save)(json!({"router_outputs": all})) {
+            return Err(NOT_SAVED.into());
+        }
         self.open(&r).await;
         (self.0.d.report)().await;
         (self.0.d.notify)();
         Ok(r)
     }
 
-    pub async fn remove_output(&self, oid: &str) -> bool {
+    /// "" on success, else the sentence saying why not.
+    pub async fn remove_output(&self, oid: &str) -> &'static str {
         let outputs = self.0.outputs();
         if !outputs.iter().any(|r| r["id"] == oid) {
-            return false;
+            return "That output does not exist.";
+        }
+        if !(self.0.d.save)(json!({"router_outputs": outputs.iter().filter(|r| r["id"] != oid).collect::<Vec<_>>()})) {
+            return NOT_SAVED;
         }
         let inst = self.0.live.lock().ok().and_then(|mut l| l.remove(oid));
         if let Ok(mut t) = self.0.target.lock() {
@@ -299,13 +308,12 @@ impl Router {
         if let Ok(mut e) = self.0.err.lock() {
             e.remove(oid);
         }
-        (self.0.d.save)(json!({"router_outputs": outputs.iter().filter(|r| r["id"] != oid).collect::<Vec<_>>()}));
         (self.0.d.report)().await; // it is missing now, so core lets it go with its routes
         if let Some(chan) = self.0.chans().await.get(oid) {
             let _ = self.0.d.routes.forget(chan["ref"].as_str().unwrap_or("")).await;
         }
         (self.0.d.notify)();
-        true
+        ""
     }
 
     /// Take this output's sound from `source` ("" puts it back with the picture). "" on success.
@@ -317,14 +325,16 @@ impl Router {
             return "An output cannot take sound from itself.".into();
         }
         let shown = self.0.target.lock().ok().and_then(|t| t.get(oid).cloned()).unwrap_or_default();
+        let mut r = r;
+        r["audio"] = json!(source);
+        let updated: Vec<Value> = outputs.iter().map(|x| if x["id"] == oid { r.clone() } else { x.clone() }).collect();
+        if !(self.0.d.save)(json!({"router_outputs": updated})) {
+            return NOT_SAVED.into();
+        }
         let old = self.0.live.lock().ok().and_then(|mut l| l.remove(oid));
         if let Some(o) = old {
             blocking(move || o.close()).await;
         }
-        let mut r = r;
-        r["audio"] = json!(source);
-        let updated: Vec<Value> = outputs.iter().map(|x| if x["id"] == oid { r.clone() } else { x.clone() }).collect();
-        (self.0.d.save)(json!({"router_outputs": updated}));
         if (self.0.d.running)() && self.open(&r).await && !shown.is_empty() {
             let inst = self.0.live.lock().ok().and_then(|l| l.get(oid).cloned());
             let ok = match inst {
