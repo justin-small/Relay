@@ -89,6 +89,8 @@ async fn start(o: &Options) -> (Vec<Device>, Vec<String>) {
     add("Tally Arbiter", others::tally(ports).await);
     add("Sound level", others::sound(ports, o.osm).await);
     add("Webhook", others::webhook(ports).await);
+    add("UPS", others::ups(ports).await);
+    add("SNMP switch", others::snmp_switch(ports).await);
     add("Planning Center", others::planning_center(ports).await);
     add("YouTube", others::youtube(ports).await);
     add("Cameras", devices::cameras(ports).await);

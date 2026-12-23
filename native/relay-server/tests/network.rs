@@ -619,6 +619,84 @@ async fn a_device_its_module_cannot_reach_is_alerted_once_there_is_a_button() {
     assert_eq!(pressed.lock().unwrap().1, 2);
 }
 
+/// One alert button named "Network", as the real board keeps it: whether it is on, and which alert is its newest.
+struct Board(Arc<Mutex<(bool, u32)>>);
+
+impl relay_core::caps::AlertButtons for Board {
+    fn buttons(&self) -> Vec<(String, String)> {
+        vec![("b1".to_owned(), "Network".to_owned())]
+    }
+    fn exists(&self, id: &str) -> bool {
+        id == "b1"
+    }
+    fn is_on(&self, _id: &str) -> bool {
+        self.0.lock().unwrap().0
+    }
+    fn press(&self, _id: &str, _by: &str) -> bool {
+        let mut held = self.0.lock().unwrap();
+        *held = (true, held.1 + 1);
+        true
+    }
+    fn cancel(&self, _id: &str) -> bool {
+        self.0.lock().unwrap().0 = false;
+        true
+    }
+    fn latest(&self, _id: &str) -> Option<(String, String)> {
+        let (on, number) = *self.0.lock().unwrap();
+        (number > 0).then(|| (number.to_string(), if on { "on" } else { "seen" }.to_owned()))
+    }
+}
+
+/// BLD-18: the all-clear stops the alert the watcher raised, never one a person pressed on the same button.
+#[tokio::test]
+async fn the_all_clear_leaves_an_alert_a_person_pressed() {
+    let down = json!({"devices": [{"ip": "10.9.9.9", "name": "desk", "offline": true}]});
+    let up = json!({"devices": [{"ip": "10.9.9.9", "name": "desk"}]});
+    let feed = Arc::new(Mutex::new(down.clone()));
+    let s = site_with("all-clear", Arc::clone(&feed), false).await;
+    let admin = s.cookie("pat", "admin").await;
+    let board = Arc::new(Mutex::new((false, 0)));
+    s.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(Board(Arc::clone(&board))))));
+    s.post("/api/admin/network/alerts", &admin, json!({"kinds": ["offline"], "after_s": 10, "button": "Network"})).await;
+
+    for by_person in [false, true] {
+        *feed.lock().unwrap() = down.clone();
+        s.get("/api/admin/network/map?refresh=1", &admin).await;
+        relay_server::netops_routes::watch(&s.sync).await;
+        sqlx::query("update network_problems set since = 0").execute(s.auth.pool()).await.unwrap();
+        relay_server::netops_routes::watch(&s.sync).await;
+        assert!(board.lock().unwrap().0, "raised");
+        if by_person {
+            // Someone taps it away, then presses the button for a reason of their own.
+            let mut held = board.lock().unwrap();
+            *held = (true, held.1 + 1);
+        }
+        *feed.lock().unwrap() = up.clone();
+        s.get("/api/admin/network/map?refresh=1", &admin).await;
+        relay_server::netops_routes::watch(&s.sync).await;
+        assert_eq!(board.lock().unwrap().0, by_person, "pressed by a person: {by_person}");
+    }
+}
+
+/// BLD-11: gear a source only remembers is on the map, and is not recorded as heard from now.
+#[tokio::test]
+async fn gear_only_remembered_is_not_recorded_as_heard_from() {
+    let feed = Arc::new(Mutex::new(json!({"devices": [
+        {"name": "old-switch", "kind": "switch", "mac": "aa:bb:cc:00:00:07", "ips": ["10.9.0.7"], "missed": true, "last_seen": 1000},
+    ]})));
+    let s = site_with("remembered", Arc::clone(&feed), false).await;
+    let admin = s.cookie("pat", "admin").await;
+    let map = s.get("/api/admin/network/map?refresh=1", &admin).await;
+    let old = named(&map["devices"], "name", "old-switch");
+    assert_eq!((&old["missed_by"], &old["last_seen"]), (&json!(["fakegear"]), &json!(1000)), "{old}");
+    let gear = relay_show::gear::Registry::new(s.auth.pool().clone());
+    assert!(!gear.by_keys().await.unwrap().contains_key("mac:aa:bb:cc:00:00:07"), "nothing adopted it");
+
+    feed.lock().unwrap()["devices"][0]["missed"] = json!(false);
+    s.get("/api/admin/network/map?refresh=1", &admin).await;
+    assert!(gear.by_keys().await.unwrap().contains_key("mac:aa:bb:cc:00:00:07"), "heard again, it is");
+}
+
 #[tokio::test]
 async fn racks_lists_snapshots_and_checks_work_over_http() {
     let feed = Arc::new(Mutex::new(devices()));

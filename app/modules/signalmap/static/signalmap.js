@@ -36,8 +36,8 @@
       const live = r.live;
       const st = STATE[live.state] || STATE.unknown;
       const src = node('', r.name, [r.ch ? 'CH ' + r.ch : '', r.port, r.socket, r.upstream].filter(Boolean).join(' / '));
-      const tx = live.source ? node(EDGE[live.state] || '', live.source, via(live)) : node('err', st[0], live.why);
-      const out = [src, edge(live.source ? 'ok' : 'err'), tx];
+      const tx = live.source ? node(EDGE[live.state] || '', live.source, via(live)) : node(live.state === 'unknown' ? '' : 'err', st[0], live.why);
+      const out = [src, edge(live.source ? 'ok' : live.state === 'unknown' ? '' : 'err'), tx];
       if (live.receivers.length) {
         const col = el('div', 'smcol');
         live.receivers.forEach(function (x) {
@@ -55,7 +55,10 @@
 
   function draw(s) {
     const bad = (s.rows || []).filter(function (r) { return r.live.state !== 'ok' && r.live.state !== 'unknown'; }).length;
-    $('smSum').textContent = !s.saved ? 'no list' : s.dante ? (bad ? bad + ' to look at' : 'all received') : 'Dante off';
+    const unchecked = (s.rows || []).filter(function (r) { return r.live.state === 'unknown'; }).length;
+    // Not checked is not good: it is counted apart from what was received.
+    const sum = [bad ? bad + ' to look at' : '', unchecked ? unchecked + ' not checked yet' : ''].filter(Boolean).join(', ');
+    $('smSum').textContent = !s.saved ? 'no list' : s.dante ? (sum || 'all received') : 'Dante off';
     const box = $('smText');
     if (document.activeElement !== box && s.saved && !opened) box.value = s.saved.text;
     $('smFile').disabled = !can('signalmap.manage');
@@ -84,7 +87,8 @@
         el('td', '', via(r.live)),
         el('td', '', r.live.receivers.map(function (x) { return x.device + ' ' + x.channel; }).join(', '))));
     });
-    $('smUnpatched').textContent = !s.dante ? '' : (s.unpatched.length ? s.unpatched.join(', ') : 'Nothing: every Dante channel is in the patch list.');
+    $('smUnpatched').textContent = !s.dante ? '' : (s.unpatched.length ? s.unpatched.join(', ')
+      : unchecked ? 'Not checked yet: Dante has not finished looking.' : 'Nothing: every Dante channel is in the patch list.');
     $('smSave').disabled = !can('signalmap.manage');
     $('smClear').disabled = !can('signalmap.manage') || !s.saved;
   }
@@ -103,10 +107,12 @@
   });
   const use = button('Use this patch', async function () {
     if (!(await relayUI.confirm('Replace the patch list with the one read from this desk\'s show file?'))) return;
-    $('smText').value = '';
+    const got = await send('POST', '/api/admin/signalmap/import', { desk: $('smDesk').value });
     opened = false;
-    draw(await send('POST', '/api/admin/signalmap/import', { desk: $('smDesk').value }));
+    draw(got);
   });
+  // Typed or pasted text stays until it is saved or replaced.
+  $('smText').addEventListener('input', function () { opened = true; });
   use.id = 'smUse';
   $('smUse').replaceWith(use);
   const save = button('Save patch list', async function () {
@@ -128,9 +134,10 @@
   $('smSave').replaceWith(save);
   const clear = button('Remove', async function () {
     if (!(await relayUI.confirm('Remove the patch list?'))) return;
+    const got = await send('DELETE', '/api/admin/signalmap/patch');
     $('smText').value = '';
     opened = false;
-    draw(await send('DELETE', '/api/admin/signalmap/patch'));
+    draw(got);
   }, 'danger');
   clear.id = 'smClear';
   $('smClear').replaceWith(clear);

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use relay_core::Host;
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
@@ -43,11 +43,23 @@ pub struct Tuning {
     pub stream_wait: Duration,
     /// How long one connection or answer may take.
     pub timeout: Duration,
+    /// How long the event stream may say nothing before it is pinged.
+    pub ping: Duration,
+    /// How long it may say nothing at all, pongs included, before it is taken for dead.
+    pub quiet: Duration,
+    /// How long an older client list API is used before the newer one is asked again.
+    pub retry_api: Duration,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { stream_wait: Duration::from_secs(5), timeout: Duration::from_secs(10) }
+        Self {
+            stream_wait: Duration::from_secs(5),
+            timeout: Duration::from_secs(10),
+            ping: Duration::from_secs(5),
+            quiet: Duration::from_secs(60),
+            retry_api: Duration::from_secs(300),
+        }
     }
 }
 
@@ -63,6 +75,7 @@ struct Inner {
     untrusted: String,
     site: Value,
     api: String,
+    api_since: f64,
     checked_at: f64,
     due: BTreeMap<&'static str, f64>,
     parts: Map<String, Value>,
@@ -188,6 +201,10 @@ impl Service {
             i.problem.clear();
             i.untrusted.clear();
             i.site = json!({});
+            i.presence.reset();
+            i.parts.clear();
+            i.checked_at = 0.0;
+            i.sig = None;
             return;
         }
         let sig = format!("{}|{}|{}|{}|{}", text("host"), s["port"], text("site"), text("api_key"), text("fingerprint"));
@@ -206,8 +223,15 @@ impl Service {
             }
         }
         let mut ctl = self.controller(&s);
-        ctl.api.clone_from(&lock(&self.inner).api);
         let started = now();
+        {
+            // A passing error moves the list to an older API, so the newer one is asked again after a while.
+            let mut i = lock(&self.inner);
+            if i.api != "v2" && !i.api.is_empty() && started - i.api_since >= self.tuning.retry_api.as_secs_f64() {
+                i.api.clear();
+            }
+            ctl.api.clone_from(&i.api);
+        }
         let outcome = async {
             if ctl.site_id.is_empty() {
                 let site = ctl.find_site().await?;
@@ -229,7 +253,10 @@ impl Service {
             Ok(found) => {
                 i.problem.clear();
                 i.untrusted.clear();
-                i.api.clone_from(&ctl.api);
+                if i.api != ctl.api {
+                    i.api.clone_from(&ctl.api);
+                    i.api_since = started;
+                }
                 i.checked_at = started;
                 i.clients.clone_from(&found);
                 i.presence.update(&found, started, s["away_s"].as_f64().unwrap_or(300.0));
@@ -282,7 +309,7 @@ impl Service {
                 let net_ref = self.host.net();
                 let target = s["probe_target"].as_str().unwrap_or("").to_owned();
                 let ((gw_ms, gw_loss), (ext_ms, ext_loss)) = tokio::join!(
-                    history::probe(net_ref, s["host"].as_str().unwrap_or(""), history::PROBE_PORT, history::PROBE_TRIES),
+                    history::probe(net_ref, s["host"].as_str().unwrap_or(""), ctl.port, history::PROBE_TRIES),
                     history::probe(net_ref, &target, history::PROBE_PORT, history::PROBE_TRIES)
                 );
                 let num = |x: Option<f64>| x.map_or(Value::Null, |x| json!(x));
@@ -401,8 +428,15 @@ impl Service {
         };
         self.stream_set("live", "", Some(now()));
         let mut last_poke: Option<Instant> = None;
+        let mut heard = Instant::now();
+        // Anything about the connection changing ends the session, so it cannot outlive the trust it started with.
+        let held = ["host", "port", "site", "api_key", "fingerprint", "username", "password"];
         loop {
-            match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+            let next = tokio::time::timeout(self.tuning.ping, ws.next()).await;
+            if matches!(next, Ok(Some(Ok(_)))) {
+                heard = Instant::now();
+            }
+            match next {
                 Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => break,
                 Ok(Some(Ok(Message::Text(msg)))) => {
                     let kind = serde_json::from_str::<Value>(msg.as_str()).ok().and_then(|v| v["meta"]["message"].as_str().map(str::to_owned)).unwrap_or_default();
@@ -417,9 +451,17 @@ impl Service {
                         }
                     }
                 }
-                Err(_) | Ok(Some(Ok(_))) => {}
+                Err(_) => {
+                    // A half-open connection never answers, and is dropped once it has been quiet too long.
+                    let sent = tokio::time::timeout(self.tuning.timeout, ws.send(Message::Ping(Vec::new().into()))).await;
+                    if !matches!(sent, Ok(Ok(()))) || heard.elapsed() >= self.tuning.quiet {
+                        break;
+                    }
+                }
+                Ok(Some(Ok(_))) => {}
             }
-            if self.settings()["username"] != s["username"] {
+            let current = self.settings();
+            if held.iter().any(|k| current[*k] != s[*k]) {
                 break;
             }
         }
@@ -528,8 +570,19 @@ impl Service {
 
     /// False while the last read of the console failed: what is held is old, so the map is told nothing is being reported.
     pub fn readable(&self) -> bool {
+        !self.configured() || self.current()
+    }
+
+    fn configured(&self) -> bool {
+        let s = self.settings();
+        ["host", "api_key"].iter().all(|k| s[*k].as_str().is_some_and(|v| !v.is_empty()))
+    }
+
+    /// Whether what is held was read a few polls ago at most, and the console still answers.
+    fn current(&self) -> bool {
+        let poll = self.settings()["poll_s"].as_f64().unwrap_or(30.0);
         let i = lock(&self.inner);
-        i.problem.is_empty() && i.untrusted.is_empty()
+        i.problem.is_empty() && i.untrusted.is_empty() && i.checked_at > 0.0 && now() - i.checked_at <= 3.0 * poll + 30.0
     }
 
     /// What this console knows, for the network map: the gear with its ports, the clients with the switch and port each is on, and which clients carry NDI
@@ -542,13 +595,17 @@ impl Service {
         for g in &gear {
             let up = &g["uplink"];
             let parent = if up["to"].as_str().is_some_and(|t| !t.is_empty()) { gear.iter().find(|o| o["name"] == up["to"]).and_then(|o| o["mac"].as_str()).unwrap_or("").to_owned() } else { String::new() };
-            let kind = g["kind"].as_str().filter(|k| matches!(*k, "gateway" | "switch" | "ap")).unwrap_or("switch");
+            let kind = match g["kind"].as_str() {
+                Some("gateway") => "gateway",
+                Some("access point" | "ap") => "ap",
+                _ => "switch",
+            };
             let model = g["model"].as_str().unwrap_or("");
             out.push(json!({
                 "mac": g["mac"], "ip": g["ip"], "name": g["name"], "kind": kind,
                 "uplink_mac": parent, "uplink_port": if parent.is_empty() { Value::Null } else { up["port"].clone() }, "speed": up["speed"].clone(), "poe_w": g["poe_w"],
                 "tags": if model.is_empty() { json!([]) } else { json!([model]) }, "ports": if g["ports"].is_null() { json!([]) } else { g["ports"].clone() },
-                "model": model, "poe_budget_w": g["poe_budget_w"],
+                "model": model, "poe_budget_w": g["poe_budget_w"], "offline": g["online"] != json!(true),
             }));
         }
         for c in i.presence.online() {
@@ -574,10 +631,17 @@ impl Service {
 
     /// The clients on the network now, in the shape the crew page's Wi-Fi check-in reads.
     pub fn online(&self) -> Vec<Value> {
+        // Empty once what is held is old, so nobody is checked in from a list the console no longer stands behind.
+        if !self.current() {
+            return Vec::new();
+        }
         lock(&self.inner).presence.online()
     }
 
     pub fn by_ip(&self, ip: &str) -> Option<Value> {
+        if !self.current() {
+            return None;
+        }
         lock(&self.inner).presence.by_ip(ip)
     }
 

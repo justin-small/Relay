@@ -22,6 +22,17 @@ pub fn range(text: &str) -> Option<(u32, u32)> {
     Some(if prefix < 31 { (first + 1, last - 1) } else { (first, last) })
 }
 
+/// How many addresses in the ranges are past [`MOST`], so would not be searched.
+pub fn left_out(ranges: &[String]) -> usize {
+    let mut all: Vec<u32> = Vec::new();
+    for (first, last) in ranges.iter().filter_map(|r| range(r)) {
+        all.extend(first..=last);
+        all.sort_unstable();
+        all.dedup();
+    }
+    all.len().saturating_sub(MOST)
+}
+
 /// Every address in the ranges, once each, at most [`MOST`].
 pub fn addresses(ranges: &[String]) -> Vec<Ipv4Addr> {
     let mut all: Vec<u32> = Vec::new();

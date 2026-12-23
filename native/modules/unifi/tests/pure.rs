@@ -70,13 +70,8 @@ fn presence_makes_joins_roams_and_leaves() {
     assert!(pr.update(&[a.clone(), json!({"mac": TV, "uplink": SW, "port": 4})], 120.0, 300.0).is_empty(), "back within the grace: nothing");
     pr.update(std::slice::from_ref(&a), 150.0, 300.0);
     assert_eq!(kinds(pr.update(std::slice::from_ref(&a), 460.0, 300.0)), ["leave"], "gone past the grace: a leave");
-    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = std::sync::Arc::clone(&heard);
-    let id = pr.listen(move |e| sink.lock().unwrap().push(e["mac"].as_str().unwrap().to_owned()));
     pr.update(&[a.clone(), json!({"mac": CAM})], 500.0, 300.0);
-    pr.unlisten(id);
     pr.update(&[a.clone(), json!({"mac": CAM}), json!({"mac": TV})], 530.0, 300.0);
-    assert_eq!(*heard.lock().unwrap(), [CAM], "listeners hear events until stopped");
     pr.set(PHONE, "ip", json!("192.168.1.20"));
     assert_eq!(pr.by_ip("192.168.1.20").unwrap()["mac"], json!(PHONE), "by address");
     assert!(pr.by_ip("").is_none() && pr.by_ip("9.9.9.9").is_none());

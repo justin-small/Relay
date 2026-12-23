@@ -440,14 +440,16 @@
     const prob = d.part_problems.internet;
     if (!n) { head(c, 'Internet', 'idle', prob ? 'Not read' : 'Reading…'); if (prob) c.appendChild(el('p', 'note', prob)); return; }
     const p = n.probe || {}, gw = p.gateway || {}, ext = p.outside || {};
-    const bad = n.status !== 'ok' || (ext.loss || 0) >= 34 || (n.latency_ms || 0) >= 150;
-    head(c, 'Internet', bad ? 'error' : 'ok', n.status === 'ok' ? (bad ? 'Slow' : 'Up') : 'Down');
+    // The server's rule: a console that reports no status is not a connection that is down.
+    const up = n.status === 'ok' || n.status === 'unknown' || !n.status;
+    const bad = !up || (ext.loss || 0) >= 34 || (n.latency_ms || 0) >= 150;
+    head(c, 'Internet', bad ? 'error' : n.status === 'ok' ? 'ok' : 'idle', !up ? 'Down' : bad ? 'Slow' : n.status === 'ok' ? 'Up' : 'Not reported');
     const sp = n.speedtest || {};
     c.appendChild(dl([
       ['Now', rate(n.down_bps) + ' down · ' + rate(n.up_bps) + ' up'],
       ['Latency', num(n.latency_ms, ' ms') + (n.drops !== null ? ' · ' + n.drops + ' dropped' : '')],
       ['Available', num(n.availability, '%') + ' (the console’s checks to ' + n.monitors.map(function (m) { return m.target; }).join(', ') + ')'],
-      ['Relay to the gateway', num(gw.ms, ' ms') + ' · ' + num(gw.loss, '% lost')],
+      ['Relay to the console',num(gw.ms, ' ms') + ' · ' + num(gw.loss, '% lost')],
       ['Relay to ' + (ext.target || 'outside'), num(ext.ms, ' ms') + ' · ' + num(ext.loss, '% lost')],
       n.isp ? ['Provider', n.isp] : null,
       sp.down_mbps ? ['Last speed test', sp.down_mbps + ' / ' + sp.up_mbps + ' Mb/s · ' + ago(sp.at)] : null,
@@ -511,7 +513,7 @@
     box.appendChild(legend([['Download', 'var(--accent)'], ['Upload', 'var(--dim)']]));
     box.appendChild(el('h4', '', 'Latency and loss'));
     box.appendChild(chart(h.rows, [{ key: 'latency_ms', cls: 'a', name: 'latency' }, { key: 'ext_ms', cls: 'b', name: 'Relay check' }], ' ms', function (v) { return Math.round(v); }));
-    box.appendChild(chart(h.rows, [{ key: 'ext_loss', cls: 'c', name: 'lost' }, { key: 'gw_loss', cls: 'b', name: 'lost to gateway' }], '% lost', function (v) { return Math.round(v); }));
+    box.appendChild(chart(h.rows, [{ key: 'ext_loss', cls: 'c', name: 'lost' }, { key: 'gw_loss', cls: 'b', name: 'lost to console' }], '% lost', function (v) { return Math.round(v); }));
     box.appendChild(legend([['Console latency', 'var(--accent)'], ['Relay’s check', 'var(--dim)'], ['Lost (outside)', 'var(--err)']]));
     const pk = h.peaks;
     $('ufPeaks').textContent = 'Over this time: busiest download ' + rate(pk.down_bps) + ', upload ' + rate(pk.up_bps) +

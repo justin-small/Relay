@@ -97,9 +97,19 @@ fn row_of(r: &sqlx::sqlite::SqliteRow) -> Map<String, Value> {
 
 /// Rows for the last `hours`, oldest first: minutes where they are kept, 5-minute rows before that.
 pub async fn series(pool: &SqlitePool, hours: f64, now: f64) -> Result<Vec<Value>, sqlx::Error> {
+    Ok(thin(kept(pool, hours, now).await?, hours))
+}
+
+/// Every row kept for the last `hours`, oldest first: what peaks are read from.
+pub async fn kept(pool: &SqlitePool, hours: f64, now: f64) -> Result<Vec<Value>, sqlx::Error> {
     let start = at(now - hours * 3600.0);
     let rows = sqlx::query(SERIES).bind(start).bind(start).fetch_all(pool).await?;
-    let rows: Vec<Map<String, Value>> = rows.iter().map(row_of).collect();
+    Ok(rows.iter().map(|r| Value::Object(row_of(r))).collect())
+}
+
+/// The rows as a chart needs them.
+#[must_use]
+pub fn thin(rows: Vec<Value>, hours: f64) -> Vec<Value> {
     if hours > 48.0 && rows.len() > 2000 {
         // A long view: one row per 15 minutes is plenty to draw.
         let step = 900;
@@ -125,9 +135,9 @@ pub async fn series(pool: &SqlitePool, hours: f64, now: f64) -> Result<Vec<Value
                 }
             }
         }
-        return Ok(out.into_iter().map(Value::Object).collect());
+        return out.into_iter().map(Value::Object).collect();
     }
-    Ok(rows.into_iter().map(Value::Object).collect())
+    rows
 }
 
 /// Peaks over the window, for a service report: busiest upload and download, worst latency and loss.

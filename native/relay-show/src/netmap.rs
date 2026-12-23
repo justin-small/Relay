@@ -85,7 +85,7 @@ pub fn clean_device(raw: &Value) -> Option<Value> {
         "uplink_port": raw["uplink_port"].as_i64(), "port_name": text(&raw["port_name"], 40), "speed": raw["speed"].as_f64(),
         "poe_w": raw["poe_w"].as_f64(), "model": text(&raw["model"], 60), "poe_budget_w": raw["poe_budget_w"].as_f64(),
         "errors": raw["errors"].as_i64(), "tags": tags(&raw["tags"], 8), "identified_by": tags(&raw["identified_by"], 6),
-        "offline": raw["offline"] == true, "ports": ports}))
+        "offline": raw["offline"] == true, "missed": raw["missed"] == true, "last_seen": raw["last_seen"].as_u64(), "ports": ports}))
 }
 
 /// One source's devices, in priority order: the first to give a name or a kind wins.
@@ -107,7 +107,7 @@ struct Dev {
 fn blank() -> Dev {
     let row = json!({"id": "", "mac": "", "ips": [], "host": "", "name": "", "kind": "", "ndi": null, "dante": null,
         "uplink_mac": "", "uplink_port": null, "port_name": "", "speed": null, "poe_w": null, "errors": null, "model": "",
-        "poe_budget_w": null, "tags": [], "identified_by": [], "ports": [], "seen_by": [], "stale_by": [], "notes": []});
+        "poe_budget_w": null, "tags": [], "identified_by": [], "ports": [], "seen_by": [], "stale_by": [], "missed_by": [], "last_seen": null, "notes": []});
     Dev { row: row.as_object().cloned().unwrap_or_default(), says: Default::default() }
 }
 
@@ -167,6 +167,13 @@ fn fold(dev: &mut Dev, d: &Value, src: &Source) {
         dev.row.insert("offline".into(), json!(true));
     }
     push_new(&mut dev.row, "seen_by", &json!(src.id));
+    // A source that reports from memory says when it last heard the device, and whether its latest look missed it.
+    if d["missed"] == true {
+        push_new(&mut dev.row, "missed_by", &json!(src.id));
+    }
+    if d["last_seen"].as_u64() > dev.row.get("last_seen").and_then(Value::as_u64) {
+        dev.row.insert("last_seen".into(), d["last_seen"].clone());
+    }
     if src.stale.is_some() {
         push_new(&mut dev.row, "stale_by", &json!(src.id));
     }

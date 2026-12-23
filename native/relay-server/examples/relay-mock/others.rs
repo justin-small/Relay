@@ -1,12 +1,14 @@
 //! Fakes for the integrations whose tests have no reusable one: lighting programs, wireless receivers, Tally Arbiter, the
-//! RTA analyser, Open Sound Meter, alert webhooks, Planning Center and YouTube.
+//! RTA analyser, Open Sound Meter, alert webhooks, a UPS and a switch over SNMP, Planning Center and YouTube.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use relay_core::snmp::{self, Value as Snmp};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -462,6 +464,110 @@ pub async fn sound(ports: Ports, osm_port: u16) -> Result<Vec<Device>, String> {
             Ok(())
         });
     Ok(vec![rta, osm])
+}
+
+// ------------------------------------------------------------------------------------------------------- a UPS and a switch (SNMP)
+/// The only port network discovery asks.
+const SNMP_PORT: u16 = 161;
+
+type Table = BTreeMap<Vec<u32>, Snmp>;
+
+/// What a device holding `table` answers to an SNMP v2c read for the community `public`; nothing to any other.
+fn snmp_answer(table: &Table, data: &[u8]) -> Option<Vec<u8>> {
+    let (next, community, id, oids) = snmp::read_request(data)?;
+    if community != "public" {
+        return None;
+    }
+    let binds: Vec<(&[u32], &Snmp)> = oids
+        .iter()
+        .map(|oid| {
+            let found = if next { table.range::<[u32], _>((Bound::Excluded(oid.as_slice()), Bound::Unbounded)).next() } else { table.get_key_value(oid) };
+            found.map_or((oid.as_slice(), &Snmp::Missing), |(o, v)| (o.as_slice(), v))
+        })
+        .collect();
+    Some(snmp::response(&community, id, &binds))
+}
+
+fn bytes(text: &str) -> Snmp {
+    Snmp::Bytes(text.as_bytes().to_vec())
+}
+
+#[derive(Clone, Copy)]
+struct Ups {
+    source: &'static str,
+    charge: i64,
+    low: bool,
+}
+
+/// The standard UPS-MIB (RFC 1628) variables Relay reads.
+fn ups_table(u: Ups) -> Table {
+    let oid = |rest: &[u32]| [&[1, 3, 6, 1, 2, 1, 33, 1][..], rest].concat();
+    let source = match u.source {
+        "battery" => 5,
+        "bypass" => 4,
+        _ => 3,
+    };
+    BTreeMap::from([
+        (oid(&[1, 2, 0]), bytes("Mock UPS 1500")),
+        (oid(&[2, 1, 0]), Snmp::Int(if u.low { 3 } else { 2 })),
+        (oid(&[2, 3, 0]), Snmp::Int(u.charge / 2)),
+        (oid(&[2, 4, 0]), Snmp::Int(u.charge)),
+        (oid(&[4, 1, 0]), Snmp::Int(source)),
+        (oid(&[4, 4, 1, 5, 1]), Snmp::Int(35)),
+    ])
+}
+
+pub async fn ups(ports: Ports) -> Result<Vec<Device>, String> {
+    let state = Arc::new(Mutex::new(Ups { source: "mains", charge: 100, low: false }));
+    let s = Arc::clone(&state);
+    let link = Link::answering(ports.at(90), move |data| snmp_answer(&ups_table(*lock(&s)), data)).await?;
+    let see = Arc::clone(&state);
+    Ok(vec![Device::new("ups", "UPS", "UPS")
+        .setup(&[("Address", "127.0.0.1"), ("Port", &link.port.to_string()), ("Community", "public")])
+        .link(link)
+        .state(move || {
+            let u = *lock(&see);
+            json!({"power source": u.source, "charge (%)": u.charge, "battery low": u.low})
+        })
+        .actions(&[Action::field("source", "Power source", "mains, battery or bypass"), Action::field("charge", "Battery charge", "percent"), Action::button("low", "Battery low on/off")], move |action, value| {
+            let mut u = lock(&state);
+            match action {
+                "source" => u.source = ["mains", "battery", "bypass"].into_iter().find(|s| *s == value.trim()).ok_or("Type mains, battery or bypass.")?,
+                "charge" => u.charge = value.trim().parse().ok().filter(|n| (0..=100).contains(n)).ok_or("Type 0 to 100.")?,
+                _ => u.low = !u.low,
+            }
+            Ok(())
+        })])
+}
+
+/// The switch: what discovery reads of a device, with two ports in its address table and a camera heard on port 3.
+fn switch_table() -> Table {
+    let system = |n| vec![1, 3, 6, 1, 2, 1, 1, n, 0];
+    let mac = |port: u32| (vec![1, 3, 6, 1, 2, 1, 2, 2, 1, 6, port], Snmp::Bytes(vec![0x02, 0, 0, 0x4d, 0x4b, port.to_le_bytes()[0]]));
+    // lldpRemTable, indexed by time mark, local port and neighbour number.
+    let lldp = |column| vec![1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, column, 0, 3, 1];
+    BTreeMap::from([
+        (system(1), bytes("Mock 8-port switch")),
+        (system(5), bytes("mock-switch")),
+        (system(7), Snmp::Int(2)),
+        mac(1),
+        mac(2),
+        (lldp(7), bytes("eth0")),
+        (lldp(9), bytes("mock-camera")),
+    ])
+}
+
+pub async fn snmp_switch(ports: Ports) -> Result<Vec<Device>, String> {
+    let answer = |data: &[u8]| snmp_answer(&switch_table(), data);
+    // Port 161 on loopback only. macOS and Linux refuse it to an ordinary user; the switch then runs where Relay never asks.
+    let (link, range) = match Link::answering(SNMP_PORT, answer).await {
+        Ok(link) => (link, "127.0.0.1".to_owned()),
+        Err(e) => (Link::answering(ports.at(91), answer).await?, format!("none: Relay cannot find this switch, as discovery asks port 161 only and {e}")),
+    };
+    Ok(vec![Device::new("snmp_switch", "SNMP switch", "Network discovery")
+        .setup(&[("Range to search", &range), ("Community", "public"), ("Port", &link.port.to_string())])
+        .link(link)
+        .state(|| json!({"MAC table": ["port 1: 02:00:00:4d:4b:01", "port 2: 02:00:00:4d:4b:02"], "LLDP neighbours": ["port 3: mock-camera, its eth0"]}))])
 }
 
 // ------------------------------------------------------------------------------------------------------------------ plain HTTP

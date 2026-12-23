@@ -12,7 +12,7 @@ use relay_core::gate::gate;
 use serde_json::{json, Value};
 
 use crate::service::Service;
-use crate::{settings, KEY};
+use crate::{scope, settings, KEY};
 
 fn refuse(text: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"detail": text}))).into_response()
@@ -30,6 +30,11 @@ async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(payload): Json<V
     let checked = settings::clean(&payload);
     if checked["ranges"].as_array().map_or(0, Vec::len) != asked {
         return refuse("A range is a private address, such as 10.0.1.0/24 or 192.168.1.10, no wider than /22.");
+    }
+    let ranges: Vec<String> = checked["ranges"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let over = scope::left_out(&ranges);
+    if over > 0 {
+        return refuse(&format!("Relay searches at most {} addresses, and these ranges have {over} more. Take some out or narrow them.", scope::MOST));
     }
     let host = s.host();
     let kept = host.update_settings(KEY, |stored| {

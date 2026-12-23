@@ -19,7 +19,7 @@
   function draw(s) {
     $('ndSum').textContent = s.searching ? 'searching' : (s.found.length ? s.found.length + ' devices' : '');
     $('ndFound').replaceChildren(...(s.found.length ? s.found.map(device) : [el('p', { class: 'note' }, 'Nothing has answered yet.')]));
-    showError(s.network);
+    showError(s.network || (s.left_out ? s.left_out + ' addresses in these ranges are past what Relay searches. Narrow the ranges.' : ''));
     ['ndRanges', 'ndCommunity', 'ndEvery', 'ndSave', 'ndSearch', 'ndForget'].forEach(function (id) { $(id).disabled = !manage; });
     if (editing) return;
     $('ndRanges').value = s.ranges.join('\n');

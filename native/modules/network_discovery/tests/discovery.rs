@@ -64,10 +64,37 @@ fn a_switch_neighbour_is_joined_to_its_port() {
     switch.neighbours = vec![(7, "desk".to_owned(), "eth0".to_owned())];
     let mut known = Vec::new();
     found::merge(&mut known, &[switch, seen("10.0.0.3", "desk", "aa:00:00:00:00:04")], 1);
-    let gear = found::gear(&known);
+    let gear = found::gear(&known, 1);
     let desk = gear.iter().find(|d| d["name"] == "desk").unwrap();
     assert_eq!((&desk["uplink_mac"], &desk["uplink_port"]), (&json!("aa:00:00:00:00:03"), &json!(7)));
     assert_eq!(gear.iter().find(|d| d["name"] == "sw").unwrap()["kind"], "switch");
+}
+
+#[test]
+fn a_silent_neighbour_is_listed_and_old_answers_say_so_and_keep_their_tables() {
+    let mut switch = seen("10.0.0.2", "sw", "aa:00:00:00:00:03");
+    switch.services = 2;
+    switch.neighbours = vec![(3, "camera-1".to_owned(), "eth0".to_owned()), (4, "not a host name".to_owned(), String::new())];
+    let mut known = Vec::new();
+    found::merge(&mut known, &[switch], 100);
+    // Its tables time out on the next search. Name and services come in one request, so it still says it is a switch.
+    let mut quiet = seen("10.0.0.2", "sw", "");
+    quiet.services = 2;
+    found::merge(&mut known, &[quiet], 200);
+    assert_eq!(known[0]["macs"], json!(["aa:00:00:00:00:03"]));
+
+    let gear = found::gear(&known, 200);
+    assert_eq!(gear.len(), 2);
+    assert_eq!((&gear[1]["name"], &gear[1]["uplink_port"], &gear[1]["missed"]), (&json!("camera-1"), &json!(3), &json!(false)));
+    let later = found::gear(&known, 300);
+    assert_eq!((&later[0]["missed"], &later[0]["last_seen"]), (&json!(true), &json!(200)), "a later search did not hear it");
+}
+
+#[test]
+fn ranges_past_the_limit_are_counted() {
+    assert_eq!(scope::left_out(&["192.168.1.0/24".to_owned()]), 0);
+    let five: Vec<String> = (0..5).map(|n| format!("10.0.{n}.0/24")).collect();
+    assert_eq!(scope::left_out(&five), 5 * 254 - scope::MOST);
 }
 
 #[tokio::test]

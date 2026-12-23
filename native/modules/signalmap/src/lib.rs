@@ -11,12 +11,13 @@ pub mod patch;
 pub mod routes;
 pub mod web;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
 use relay_core::caps::{TraceSource, TRACE_PREFIX};
 use relay_core::future::BoxFuture;
-use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
+use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::Value;
 use sqlx::SqlitePool;
 
@@ -55,6 +56,8 @@ const MIGRATIONS: [(&str, &str); 1] = [("0001_patch", include_str!("../../../../
 #[derive(Default)]
 pub struct SignalMap {
     ctx: OnceLock<Ctx>,
+    /// The last start could not open the patch list's table.
+    database_failed: AtomicBool,
 }
 
 impl SignalMap {
@@ -132,11 +135,14 @@ impl Module for SignalMap {
         Box::pin(async move {
             commands::offer(&host, MANIFEST.id, "signalmap.status", Command::get("Signal map", "The patch list checked against the live Dante routing.", "signalmap.view", "/api/admin/signalmap"));
             // Without the database the page answers 503 until it is there, as it did in Python.
+            let mut opened = false;
             if let Some(pool) = host.using::<SqlitePool>(relay_core::screens::DB) {
                 if migrate(&pool).await.is_ok() {
                     self.use_database(Some((*pool).clone()));
+                    opened = true;
                 }
             }
+            self.database_failed.store(!opened, Ordering::Relaxed);
             if let Some(ctx) = self.ctx.get().cloned() {
                 let hops = Box::new(move || -> BoxFuture<'static, Vec<Value>> {
                     let ctx = ctx.clone();
@@ -150,6 +156,7 @@ impl Module for SignalMap {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            self.database_failed.store(false, Ordering::Relaxed);
             if let Some(ctx) = self.ctx.get() {
                 ctx.host.withdraw_all(MANIFEST.id);
             }
@@ -157,6 +164,9 @@ impl Module for SignalMap {
     }
 
     fn health(&self) -> Health {
+        if self.database_failed.load(Ordering::Relaxed) {
+            return Health::new(HealthState::Error, "The patch list cannot be read: the database did not open.");
+        }
         Health::idle()
     }
 }

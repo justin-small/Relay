@@ -4,11 +4,13 @@
 mod fake;
 
 use axum::http::StatusCode;
-use fake::{console, rig, until, Console, Rig, KEY, PHONE};
+use fake::{console, quick, rig, rig_with, until, Console, Rig, KEY, PHONE};
 use relay_core::caps::{GearFeed, PresenceCap, GEAR_UNIFI, PRESENCE};
 use relay_core::HealthState;
+use relay_module_unifi::service::Tuning;
 use relay_module_unifi::settings::show_fingerprint;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 async fn set_up() -> (Rig, Console) {
     let c = console().await;
@@ -216,5 +218,100 @@ async fn a_certificate_trust_that_cannot_be_saved_is_not_reported_as_done() {
         r.store.assert_refused(&before, code, &said);
         assert!(said.to_string().contains("could not be saved"), "{said}");
     }
+    r.stop().await;
+}
+
+/// Settings that read the fake console, its certificate already trusted.
+fn trusted(c: &Console) -> Value {
+    json!({"host": "127.0.0.1", "port": c.port, "api_key": KEY, "fingerprint": c.fp, "probe_target": "127.0.0.1"})
+}
+
+/// BLD-08: what was read before the console stopped answering, or before it was taken out, is not served as current.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_console_that_is_gone_leaves_nobody_online() {
+    let (r, c) = set_up().await;
+    r.save(trusted(&c));
+    r.service().check().await;
+    r.service().set_client(PHONE, "ip", json!("192.168.1.20"));
+    assert_eq!(r.service().online().len(), 3);
+
+    *c.state.cut.lock().unwrap() = true;
+    r.service().check().await;
+    assert!(r.service().online().is_empty(), "nobody is checked in from a list the console no longer stands behind");
+    assert!(r.service().by_ip("192.168.1.20").is_none());
+    let feed = r.host.using::<GearFeed>(GEAR_UNIFI).unwrap();
+    assert!((feed.0)().is_none(), "the network map is told nothing is being reported");
+
+    *c.state.cut.lock().unwrap() = false;
+    r.service().check().await;
+    assert_eq!(r.service().online().len(), 3, "back when the console is");
+    r.save(json!({}));
+    r.service().check().await;
+    assert!(r.service().online().is_empty() && r.service().map_devices().is_empty(), "settings removed: nothing is left");
+    r.stop().await;
+}
+
+/// BLD-09 and BLD-10: the map is given each kind of gear by its own name, and told what is offline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_map_is_told_each_kind_of_gear_and_what_is_offline() {
+    let (r, c) = set_up().await;
+    c.state.down.lock().unwrap().push(fake::SW);
+    r.save(trusted(&c));
+    r.service().check().await;
+    r.service().extras(true).await;
+    let devices = r.service().map_devices();
+    let of = |mac: &str| devices.iter().find(|d| d["mac"] == json!(mac)).map(|d| (d["kind"].clone(), d["offline"].clone())).unwrap();
+    assert_eq!(of(fake::GW), (json!("gateway"), json!(false)));
+    assert_eq!(of(fake::SW), (json!("switch"), json!(true)));
+    assert_eq!(of(fake::AP), (json!("ap"), json!(false)));
+    r.stop().await;
+}
+
+/// BLD-14: a passing error on the newer client list API does not keep Relay on an older one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_newer_client_list_is_asked_again() {
+    let c = console().await;
+    let r = rig_with(Tuning { retry_api: Duration::ZERO, ..quick() }).await;
+    r.save(trusted(&c));
+    *c.state.v2.lock().unwrap() = false;
+    r.service().check().await;
+    assert_ne!(r.service().snapshot()["api"], json!("v2"));
+    *c.state.v2.lock().unwrap() = true;
+    r.service().check().await;
+    assert_eq!(r.service().snapshot()["api"], json!("v2"));
+}
+
+/// Settings that also sign the local user in, for the event stream.
+fn streaming(c: &Console, password: &str) -> Value {
+    let mut s = trusted(c);
+    s["username"] = json!("relay-ro");
+    s["password"] = json!(password);
+    s
+}
+
+/// BLD-15: the held event stream does not outlive the password it was opened with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_password_closes_the_event_stream() {
+    let c = console().await;
+    let r = rig_with(Tuning { ping: Duration::from_millis(100), ..quick() }).await;
+    r.start().await;
+    r.save(streaming(&c, "local-pass"));
+    r.service().poke();
+    assert!(until(5.0, || r.service().snapshot()["stream"]["state"] == json!("live")).await);
+    r.save(streaming(&c, "another"));
+    let refused = || r.service().snapshot()["stream"]["detail"].as_str().is_some_and(|d| d.contains("refused the local user"));
+    assert!(until(5.0, refused).await, "signed in again with the new password: {}", r.service().snapshot()["stream"]);
+    r.stop().await;
+}
+
+/// BLD-15: a stream that says nothing, pongs included, is dropped and opened again. The fake console never answers a ping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_event_stream_is_opened_again() {
+    let c = console().await;
+    let r = rig_with(Tuning { ping: Duration::from_millis(50), quiet: Duration::from_millis(200), ..quick() }).await;
+    r.start().await;
+    r.save(streaming(&c, "local-pass"));
+    r.service().poke();
+    assert!(until(5.0, || c.state.stream_cookies.lock().unwrap().len() >= 2).await);
     r.stop().await;
 }

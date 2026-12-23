@@ -4,7 +4,7 @@
 mod fake;
 
 use relay_core::Net;
-use relay_module_unifi::history::{fold, migrate, probe, record, series, worst};
+use relay_module_unifi::history::{fold, kept, migrate, probe, record, series, worst};
 use serde_json::json;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
@@ -77,4 +77,17 @@ async fn the_probe_times_a_listening_port_and_counts_a_closed_one_as_lost() {
     assert!(ms.is_some() && loss == 0.0, "Relay's probe reaches a listening port");
     drop(listener);
     assert_eq!(probe(&Net::unrouted(), "127.0.0.1", port, 1).await, (None, 100.0), "a closed port is lost");
+}
+
+/// BLD-22: a long view's rows are averages, so its peaks are read from the rows as kept.
+#[tokio::test]
+async fn peaks_come_from_the_rows_before_they_are_folded() {
+    let pool = pool().await;
+    let t = 2_000_000_000.0;
+    for i in 0..2400 {
+        let down = if i == 1000 { 1000.0 } else { 10.0 };
+        record(&pool, &json!({ "down_bps": down }), t - f64::from(i) * 60.0).await.unwrap();
+    }
+    assert!(worst(&series(&pool, 72.0, t).await.unwrap())["down_bps"].as_f64().unwrap() < 1000.0, "the chart's rows average the peak away");
+    assert_eq!(worst(&kept(&pool, 72.0, t).await.unwrap())["down_bps"], json!(1000.0));
 }
