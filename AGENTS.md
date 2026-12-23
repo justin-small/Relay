@@ -9,7 +9,7 @@
   (`app/migrations/`), and per-module frontend assets (`app/modules/<id>/`).
 - `desktop/src-tauri/` — Tauri desktop shell (its own Cargo workspace; runs `relay-server` inside the app).
 - `firmware/relay-display/` — ESP-IDF C++ firmware for Relay caption panels (`firmware/relay-display/README.md`).
-- `ios/RelayCrew/` — SwiftUI iOS crew app; read `ios/RelayCrew/AGENTS.md` before working there.
+- `apps/mobile/` — Expo / React Native crew app for iOS and Android; read `apps/mobile/AGENTS.md` before working there.
 - `site/` — static marketing site.
 - `docs/` — architecture docs (`docs/modules.md`, `docs/rust-server.md`) and user guide (`docs/guide/STYLE.md`).
 - `tests/` — Python live/contract tests (`tests/test_*.py`), runner (`tests/run_all.py`), security scan runner
@@ -133,6 +133,24 @@ baseline file.
 
 CI runs the tests on Python 3.15. The `.venv` that `.venv/bin/python` points to must be 3.11 or newer and have
 `requirements.txt` installed; rebuild it if `.venv/bin/python -V` says 3.10.
+
+## Manual phone and simulator checks use Loupe
+
+Check the phone app (`apps/mobile`, iOS and Android) by hand with [Loupe](https://github.com/bmcreations/loupe): read
+the screen, tap, type and take screenshots through its MCP server or the `loupe` command. It is not a test runner:
+the app's automated iOS test is
+`apps/mobile/scripts/ios/run.rb` (see `apps/mobile/APP_REVIEW.md`). Loupe does not cover desktop browsers or panels.
+
+```bash
+brew install bmcreations/tap/loupe
+brew install --HEAD bmcreations/tap/simcap   # iOS simulators; rebuild after an Xcode update
+brew services start loupe                    # loopback only, http://localhost:18456
+claude mcp add loupe -- loupe mcp -url http://localhost:18456
+```
+
+The command line needs `LOUPE_URL=http://localhost:18456` too (it defaults to HTTPS). Loupe's token gives full control
+of every device it lists, including a real iPhone on the same Wi-Fi: drive only simulators, emulators and test devices,
+and never commit the token or expose the server beyond loopback without the owner's say-so.
 
 ## Run the whole suite before every push
 
