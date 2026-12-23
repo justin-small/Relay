@@ -31,9 +31,9 @@ use crate::settings::DEFAULT_PORT;
 pub const TRAFFIC: &str = "obs";
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub const RPC_VERSION: u64 = 1;
-/// Event subscriptions: General (1), Scenes (4), Inputs (8), Outputs (64) and Ui (1024, studio mode). The 20-a-second audio meters
-/// (`InputVolumeMeters`, `1 << 16`) are added only when a computer has audio inputs to watch.
-pub const EVENTS: u64 = 1 | 4 | 8 | 64 | 1024;
+/// Event subscriptions: General (1), Config (2, scene collections and profiles), Scenes (4), Inputs (8), Outputs (64) and Ui (1024, studio mode). The
+/// 20-a-second audio meters (`InputVolumeMeters`, `1 << 16`) are added only when a computer has audio inputs to watch.
+pub const EVENTS: u64 = 1 | 2 | 4 | 8 | 64 | 1024;
 pub const METERS: u64 = 1 << 16;
 /// A screenshot is the largest answer.
 pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
@@ -45,6 +45,11 @@ pub struct ObsError(pub String);
 impl ObsError {
     pub fn new(s: impl Into<String>) -> Self {
         Self(s.into())
+    }
+
+    /// OBS answered a read and said no, as it does while it changes scene collection: the connection is fine.
+    pub fn is_refusal(&self) -> bool {
+        self.0.starts_with("OBS refused Get")
     }
 }
 

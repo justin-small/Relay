@@ -50,6 +50,8 @@ pub struct State {
     pub items: Vec<(String, bool)>,
     pub volume: f64,
     pub requests: Vec<String>,
+    /// Request types answered "no", with nothing done.
+    pub refuse: Vec<&'static str>,
     pub identified: u32,
     pub subscriptions: u64,
 }
@@ -82,6 +84,7 @@ impl Fake {
             items: vec![("Lower third".into(), false), ("Camera".into(), true)],
             volume: 0.0,
             requests: Vec::new(),
+            refuse: Vec::new(),
             identified: 0,
             subscriptions: 0,
         };
@@ -157,6 +160,9 @@ impl Fake {
             let name = data["sceneName"].as_str().unwrap_or("").to_owned();
             let mut ok = true;
             let mut out = json!({});
+            if s.refuse.contains(&kind) {
+                return (false, json!({}));
+            }
             match kind {
                 "GetVersion" => out = json!({"obsVersion": "33.0.1", "obsWebSocketVersion": "5.7.6"}),
                 "GetSceneList" => {
@@ -246,8 +252,11 @@ impl Fake {
                     later.push(("StreamStateChanged", json!({"outputActive": on, "outputState": if on { "OBS_WEBSOCKET_OUTPUT_STARTED" } else { "OBS_WEBSOCKET_OUTPUT_STOPPED" }})));
                 }
                 "StartRecord" | "StopRecord" => {
-                    s.record["outputActive"] = json!(kind == "StartRecord");
+                    let on = kind == "StartRecord";
+                    s.record["outputActive"] = json!(on);
                     s.record["outputPaused"] = json!(false);
+                    later.push(("RecordStateChanged", json!({"outputActive": on, "outputState": if on { "OBS_WEBSOCKET_OUTPUT_STARTING" } else { "OBS_WEBSOCKET_OUTPUT_STOPPING" }})));
+                    later.push(("RecordStateChanged", json!({"outputActive": on, "outputState": if on { "OBS_WEBSOCKET_OUTPUT_STARTED" } else { "OBS_WEBSOCKET_OUTPUT_STOPPED" }})));
                 }
                 "PauseRecord" | "ResumeRecord" => {
                     if s.can_pause {
@@ -394,6 +403,7 @@ pub fn quick() -> Timing {
         window: Duration::from_secs(60),
         unexpected: Duration::from_secs(600),
         preview_min: Duration::from_millis(50),
+        start_retry: Duration::from_secs(600),
     }
 }
 

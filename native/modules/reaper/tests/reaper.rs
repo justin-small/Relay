@@ -265,6 +265,30 @@ async fn auto_record_follows_the_stream_start_and_schedule_windows() {
 }
 
 #[tokio::test]
+async fn losing_sight_of_the_stream_does_not_stop_the_recording() {
+    let r = rig().await;
+    r.configure(json!({"follow_stream": true, "stop_delay": 3}));
+    r.start().await;
+    let m = r.machine();
+    let s = r.service();
+    assert!(until(6.0, || m.link.state().record_heard).await);
+    r.board.on_air.store(true, Ordering::SeqCst);
+    s.tick(wall()).await;
+    assert!(until(4.0, || m.link.state().recording).await);
+    r.board.air_unknown.store(true, Ordering::SeqCst);
+    s.tick(wall()).await;
+    s.tick(wall() + 60.0).await;
+    assert!(!until(0.2, || !m.link.state().recording).await, "unknown is not off air");
+    // Seen again, and off: the stop delay runs as ever.
+    r.board.on_air.store(false, Ordering::SeqCst);
+    r.board.air_unknown.store(false, Ordering::SeqCst);
+    s.tick(wall()).await;
+    s.tick(wall() + 4.0).await;
+    assert!(until(4.0, || !m.link.state().recording).await, "stopped once it is known to be off");
+    r.stop().await;
+}
+
+#[tokio::test]
 async fn a_stop_delay_holds_the_recording_open() {
     let r = rig().await;
     r.configure(json!({"follow_stream": true, "stop_delay": 3}));

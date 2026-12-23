@@ -70,7 +70,7 @@ struct Memory {
     log: VecDeque<Value>,
     /// The named schedules at the last tick; `None` before the first, which reports nothing.
     open: Option<BTreeMap<String, Seen>>,
-    air: Option<bool>,
+    air: relay_core::caps::HeldAir,
 }
 
 pub struct Engine {
@@ -217,8 +217,8 @@ impl Engine {
             };
             seen.insert(s["id"].as_str().unwrap_or("").to_owned(), Seen { name: s["name"].as_str().unwrap_or("").to_owned(), planned, by_windows, by_plan });
         }
-        let air = self.host.using::<relay_core::caps::StreamsCap>(relay_core::caps::STREAMS).map(|c| c.0.on_air());
-        let (before, was_air) = {
+        let said = self.host.using::<relay_core::caps::StreamsCap>(relay_core::caps::STREAMS).map(|c| c.0.on_air());
+        let (before, was_air, air) = {
             let mut m = self.memory();
             // What the plan last said stands while it cannot be asked.
             if let Some(before) = &m.open {
@@ -227,9 +227,9 @@ impl Engine {
                 }
             }
             let before = m.open.replace(seen.clone());
-            let was = m.air;
-            m.air = air.or(was);
-            (before, was)
+            let was = m.air.last();
+            let air = said.and_then(|said| m.air.read(said, now as f64));
+            (before, was, air)
         };
         if let Some(before) = before {
             for (id, s) in seen.iter().filter(|(_, s)| s.open()) {

@@ -11,7 +11,7 @@
 //! Each message is the whole state. One is sent when something shown changes, and the whole state again every [`TICK`] so the input
 //! level and the clock move and a panel's silence timer never fires.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -91,6 +91,8 @@ fn valid_source(s: &str) -> bool {
 #[derive(Default)]
 pub struct StreamStatus {
     entries: Mutex<BTreeMap<String, Value>>,
+    /// The sources whose last known answer was "on air": one of these now saying nothing leaves [`StreamStatus::on_air`] unknown.
+    was_on_air: Mutex<BTreeSet<String>>,
     /// Since when each source has been recording (epoch seconds); a source that is not has no entry.
     recordings: Mutex<BTreeMap<String, f64>>,
     /// The sound desk's scene and mics for a panel's Status view (#569), from whichever module offers desks.
@@ -136,6 +138,14 @@ impl StreamStatus {
         if !entries.contains_key(source) && entries.len() >= MAX_SOURCES {
             return Err("too many stream sources");
         }
+        if let Some(on) = p.on_air {
+            let mut was = self.was_on_air.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if on {
+                was.insert(source.to_owned());
+            } else {
+                was.remove(source);
+            }
+        }
         let label = text(&json!(p.label), LABEL_MAX);
         entries.insert(
             source.to_owned(),
@@ -154,7 +164,16 @@ impl StreamStatus {
 
     pub fn clear(&self, source: &str) {
         self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
+        self.was_on_air.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
         self.recording(source, None);
+    }
+
+    /// `Some(true)`: a source says it is on air. `None`: none does, but one that last did now says nothing. `Some(false)` otherwise.
+    pub fn on_air(&self) -> Option<bool> {
+        if self.entries(true).iter().any(|e| e["on_air"] == json!(true)) {
+            return Some(true);
+        }
+        self.was_on_air.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty().then_some(false)
     }
 
     /// `source` has been recording since `since`, or is not. A source that is not a module id, or one past [`MAX_SOURCES`], is ignored.

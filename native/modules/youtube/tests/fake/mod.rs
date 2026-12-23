@@ -170,8 +170,8 @@ impl StreamBoard for Streams {
     fn clear(&self, source: &str) {
         lock(&self.entries).remove(source);
     }
-    fn on_air(&self) -> bool {
-        lock(&self.entries).values().any(|e| e.on_air == Some(true))
+    fn on_air(&self) -> Option<bool> {
+        Some(lock(&self.entries).values().any(|e| e.on_air == Some(true)))
     }
     fn others_on_air(&self, source: &str) -> bool {
         lock(&self.entries).iter().any(|(k, e)| k != source && e.on_air == Some(true))

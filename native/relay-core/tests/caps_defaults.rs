@@ -70,9 +70,22 @@ impl ChannelCatalog for Channels {
 }
 
 #[test]
+fn the_last_on_air_answer_is_held_while_unknown_but_not_for_ever() {
+    use relay_core::caps::{HeldAir, ON_AIR_HOLD_S};
+    let mut air = HeldAir::default();
+    assert_eq!(air.read(None, 0.0), None, "nothing said yet");
+    assert_eq!(air.read(Some(true), 1.0), Some(true));
+    assert_eq!(air.read(None, 10.0), Some(true));
+    assert_eq!(air.read(None, 9.0 + ON_AIR_HOLD_S), Some(true));
+    assert_eq!(air.read(None, 10.0 + ON_AIR_HOLD_S), Some(false), "given up on");
+    assert_eq!(air.read(Some(true), 2000.0), Some(true));
+    assert_eq!(air.read(None, 2001.0), Some(true), "the limit starts again");
+}
+
+#[test]
 fn a_provider_that_says_nothing_gets_the_quiet_answer() {
     assert_eq!(Panels.timers("p1"), None, "a panel follows the global timers");
-    assert!(!StreamBoard::on_air(&Board), "a board that cannot be read says no");
+    assert_eq!(StreamBoard::on_air(&Board), Some(false), "a board that cannot be read says no");
     assert!(!Board.others_on_air("youtube"));
     assert!(TallyBoard::cameras(&Board).is_empty(), "no cameras");
     assert!(!Board.cancel("any"), "an alert button that cannot cancel says so");
