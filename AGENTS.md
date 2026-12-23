@@ -4,7 +4,7 @@
 
 - `native/` — one Cargo workspace for the Rust server (`relay-server`), core crates (`relay-core`, `relay-bus`,
   `relay-ndi`, `relay-captions`, `relay-show`, `relay-audio`, `relay-auth`, `relay-config`, `relay-links`,
-  `relay-helper`, `relay-rf`), and switchable integration crates (`native/modules/<id>`).
+  `relay-helper`, `relay-rf`, `relay-diar`), and switchable integration crates (`native/modules/<id>`).
 - `app/` — HTML templates (`app/templates/`), shared styles and scripts (`app/static/`), SQL migrations
   (`app/migrations/`), and per-module frontend assets (`app/modules/<id>/`).
 - `desktop/src-tauri/` — Tauri desktop shell (its own Cargo workspace; runs `relay-server` inside the app).
@@ -60,16 +60,14 @@ If it fails, fix the design.
 ## Panel firmware: new work is for the JC8012P4A1C
 
 Panel firmware features are for the Guition JC8012P4A1C 10.1" ESP32-P4 (`--board guition-jc8012p4a1c`, #114). The
-CrowPanel 7" is **feature-frozen** unless the request says otherwise: keep it building and passing its checks, and
-fix its bugs only when asked. The emulator suite runs the JC8012P4A1C's screen on an emulated ESP32-S3 (there is no
-P4 emulator), so write and test new screens at 1280 x 800.
+CrowPanel 7" is **feature-frozen** unless the request says otherwise: fix its bugs only when asked. Gate shared-file
+changes to the ESP32-P4, and write new screens at 1280 x 800.
 
 All firmware work is **compiled and tested on the desktop-3f computer** (`ssh relay-win`), in WSL `Ubuntu-24.04` as
-root. The JC8012P4A1C is built with **ESP-IDF 6.1.1** (`/root/esp/esp-idf-6.1`) and the CrowPanel with 5.4.4
-(`/root/esp/esp-idf`), so shared code has to compile with both. Note that `.github/workflows/firmware.yml` compiles
-both boards but does not run the QEMU emulator suite (`firmware/relay-display/tests/`) — so a change under `firmware/`
-is not done until the suite has passed on desktop-3f, and a change to what runs on a panel has been tried on a board
-plugged into that computer; say what was not.
+root. The JC8012P4A1C is built with **ESP-IDF 6.1.1** (`/root/esp/esp-idf-6.1`). Build only that board
+(`--board guition-jc8012p4a1c`), flash the panel plugged into that computer and check the serial log. Do not build the
+CrowPanel or run the QEMU emulator suite (`firmware/relay-display/tests/`) unless asked: with a real panel attached
+they only add waiting. Note that `.github/workflows/firmware.yml` still compiles both boards. Say what was not run.
 
 ## Shared UI helpers come from relay-ui.js (enforced)
 
@@ -196,7 +194,7 @@ Every crate under `native/` (and `desktop/src-tauri/`) follows these standards:
 - **Minimize and justify `unsafe`:** avoid `unsafe` in server and module crates. Where FFI (`relay-ndi`, audio/OS
   seams) requires it, keep blocks minimal (one op per block: `multiple_unsafe_ops_per_block`), document every invariant
   with `// SAFETY: ...` (`undocumented_unsafe_blocks`), and verify with `cargo +nightly miri test` and `cargo geiger`.
-- **Measure before optimizing:** benchmark hot loops with `--release` (`cargo bench` / `tools/stress.py` /
+- **Measure before optimizing:** when the user asks for benchmarks, benchmark hot loops with `--release` (`cargo bench` / `tools/stress.py` /
   `cargo flamegraph`), comparing alternating runs of `main` vs your branch. Do not optimize from guesses or treat
   heap-profiled timings as wall-clock latency.
 - **Keep boundaries clean:** respect one-way crate dependencies, keep modules cohesive (see `native/.deslop-please.allow`
