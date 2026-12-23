@@ -126,16 +126,38 @@ async fn remove(State(ctx): St, Path(id): Path<i64>, Query(to): Query<Target>, c
     if held > 0 && into.is_none() {
         return crate::screens_routes::failed(Error::Refused("needs_target"));
     }
-    if let Err(e) = ctx.show.org.building_delete(id, to.move_to).await {
+    if let Err(e) = ctx.show.org.can_delete(id, to.move_to).await {
         return crate::screens_routes::failed(e);
     }
+    // The oldest building uses the church's own caption settings, so removing it hands them to the next one.
+    let all = match ctx.show.org.buildings().await {
+        Ok(all) => all,
+        Err(e) => return crate::screens_routes::failed(e),
+    };
+    let mut refs = all.iter().filter_map(|b| b["ref"].as_str());
+    let next = (refs.next() == Some(from_ref.as_str())).then(|| refs.next().map(str::to_owned)).flatten();
+    ctx.api.campus.sync().await;
+    let captioning = |building: &str| ctx.api.campus.all().iter().any(|site| site.building == building && site.captions.running());
+    if captioning(&from_ref) || next.as_deref().is_some_and(captioning) {
+        return crate::screens_routes::failed(Error::Refused("captions_running"));
+    }
+    // Settings first: a write that fails leaves the building, and everything in it, as it was.
     let mut moved = 0;
-    if held > 0 {
+    if held > 0 || next.is_some() {
         let to_ref = into.as_ref().and_then(|b| b["ref"].as_str()).unwrap_or("").to_owned();
-        match change_settings(&ctx.api.settings, move |cfg| Ok(org::move_equipment(cfg, &from_ref, &to_ref))).await {
+        let change = move |cfg: &mut Value| {
+            if let Some(next) = &next {
+                crate::campus::promote(cfg, next);
+            }
+            Ok(if held > 0 { org::move_equipment(cfg, &from_ref, &to_ref) } else { 0 })
+        };
+        match change_settings(&ctx.api.settings, change).await {
             Ok((n, _)) => moved = n,
             Err(r) => return r,
         }
+    }
+    if let Err(e) = ctx.show.org.building_delete(id, to.move_to).await {
+        return crate::screens_routes::failed(e);
     }
     let detail = json!({"moved_equipment": moved, "to": into.as_ref().map_or(json!(""), |b| b["ref"].clone())});
     ctx.api.acc.record(&who, "buildings.delete", "Removed a building", from["ref"].as_str().unwrap_or(""), Some(detail)).await;

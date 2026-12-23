@@ -48,10 +48,8 @@ impl Store for ConfigStore {
     fn read(&self) -> Value {
         self.0.get().ok().and_then(|c| c.get("alerts").cloned()).unwrap_or(Value::Null)
     }
-    fn save(&self, clean: &Value) {
-        if let Err(e) = self.0.save(&json!({"alerts": clean}), &["alerts"]) {
-            tracing::error!("the alert setup was not saved: {e:?}");
-        }
+    fn save(&self, clean: &Value) -> bool {
+        self.0.save(&json!({"alerts": clean}), &["alerts"]).inspect_err(|e| tracing::error!("the alert setup was not saved: {e:?}")).is_ok()
     }
 }
 
@@ -438,7 +436,7 @@ async fn alert_send(State(api): State<Api>, Path(button): Path<String>, conn: Ex
             sender = api.panels.display_name(pid);
         }
     }
-    match api.alerts.press(&button, &sender, body.get("level")) {
+    match api.alerts.press_seen(&button, &sender, body.get("level"), body.get("saw").and_then(Value::as_str)) {
         Ok(state) => ok_with(state),
         Err(e) => refused(&e),
     }
@@ -536,13 +534,20 @@ async fn admin_alerts_save(State(api): State<Api>, conn: Ext, req: Request) -> R
         Err(r) => return r,
     };
     let alerts = std::sync::Arc::clone(&api.alerts);
-    let saved = tokio::task::spawn_blocking(move || alerts.save(&payload).map(drop)).await;
-    match saved.unwrap_or_else(|_| Err("The alert setup could not be saved.".to_owned())) {
+    let saved = tokio::task::spawn_blocking(move || alerts.try_save(&payload).map(drop)).await;
+    match saved.unwrap_or(Err(alerts::NotSaved::NotWritten)) {
         Ok(()) => {
             api.acc.record(&who, "alerts.change", "Changed the alert setup", "", None).await;
             Json(alerts_frame(&api)).into_response()
         }
-        Err(e) => detail(400, &e),
+        Err(e) => {
+            let status = match e {
+                alerts::NotSaved::Invalid(_) => 400,
+                alerts::NotSaved::Stale => 409,
+                alerts::NotSaved::NotWritten => 500,
+            };
+            detail(status, &e.words())
+        }
     }
 }
 

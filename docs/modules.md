@@ -925,10 +925,10 @@ numbers, the OBS module also publishes into core's tally (`core.tally`, `TallyBo
 
 ## Signing in to another service
 
-A module whose service needs a signed-in account (YouTube, Facebook) uses OAuth device authorization (RFC 8628, #304)
+A module whose service needs a signed-in account (YouTube) uses OAuth device authorization (RFC 8628, #304)
 instead of asking the operator to paste a token. The operator presses **Connect**, the page shows a short code and an
-address (`google.com/device`, `facebook.com/device`), and they sign in there on any phone or computer. It needs no
-callback URL, which Relay on a church's own computer does not have.
+address (`google.com/device`), and they sign in there on any phone or computer. It needs no
+callback URL, which Relay on a church's own computer does not have. There is no Facebook sign-in yet (#998).
 
 - **Keep it sealed.** The account is one JSON value in the module's own settings (`"account"`). Put it in `defaults` as
   `""` and in `secret_settings`, and drop it in `public()`. A refreshed access token stays in memory; `config.json` is

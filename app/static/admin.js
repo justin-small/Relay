@@ -1009,6 +1009,7 @@
   let alertExtraScreens = [];   // screens added or unticked here, kept as columns until the page reloads
   let alertOpenRow = '';        // the row whose options are open: 'b<i>', 'm<i>' or 'free'
   let alertSig = '';
+  let alertRev;
   const ALERT_WORDS = { on: 'Flashing', seen: 'Seen', missed: 'Not seen', cancelled: 'Stopped' };
   const LEVEL_LABELS = { info: 'Info (blue)', attention: 'Attention (amber, flashes)', urgent: 'Urgent (red, flashes)' };
   const LEVEL_SHORT = { info: 'Info', attention: 'Attention', urgent: 'Urgent' };
@@ -1025,6 +1026,7 @@
     alertPlaces = frame.places || [];
     alertState = frame.state || [];
     if (!alertDirty) {
+      alertRev = frame.rev;   // the copy being edited: a save over a newer one is refused
       alertCfg = JSON.parse(JSON.stringify(frame.alerts || alertCfg));
       if (!alertCfg.messages) alertCfg.messages = { presets: [], free: { panels: [], screens: [] }, message_s: 10, banner_s: 300 };
       $('alertAutoStop').value = String(alertCfg.auto_stop_s);
@@ -1456,6 +1458,7 @@
   $('alertSave').addEventListener('click', async function () {
     try {
       const frame = await post('/api/admin/alerts', {
+        rev: alertRev,
         auto_stop_s: parseInt($('alertAutoStop').value, 10),
         require_signin: $('alertSignin').checked,
         replies: $('alertReplies').value.split('\n').map(function (r) { return r.trim(); }).filter(Boolean),

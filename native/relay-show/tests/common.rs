@@ -64,14 +64,19 @@ impl Env for FakeEnv {
 }
 
 #[derive(Default)]
-pub struct MemStore(pub Mutex<Value>);
+pub struct MemStore(pub Mutex<Value>, pub std::sync::atomic::AtomicBool);
 
 impl Store for MemStore {
     fn read(&self) -> Value {
         self.0.lock().unwrap().clone()
     }
-    fn save(&self, clean: &Value) {
+    fn save(&self, clean: &Value) -> bool {
+        // The second field set stands for a disk that cannot be written.
+        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         *self.0.lock().unwrap() = clean.clone();
+        true
     }
 }
 

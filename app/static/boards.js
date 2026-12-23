@@ -184,7 +184,7 @@
   }
   function go(v) {
     if (v === 'new') fresh = { template: (F.templates[0] || {}).id || 'blank', name: '', place: '', ratio: '' };
-    if (v === 'pages') { const b = boardOf(sel); rot = { pages: JSON.parse(JSON.stringify(b.pages)), rotation: JSON.parse(JSON.stringify(b.rotation)) }; rotPage = rot.pages[0].id; }
+    if (v === 'pages') { const b = boardOf(sel); rot = { rev: b.rev, pages: JSON.parse(JSON.stringify(b.pages)), rotation: JSON.parse(JSON.stringify(b.rotation)) }; rotPage = rot.pages[0].id; }
     view = v; render();
   }
   function header(b, main) {
@@ -416,6 +416,7 @@
   }
   function renderEdit(main, b) {
     work = b.pages.map(function (p) { return { id: p.id, name: p.name, items: forPage(p.items) }; });
+    const rev = b.rev;
     workPage = tab && work.some(function (p) { return p.id === tab; }) ? tab : work[0].id;
     const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'tablist');
     function barFor() {
@@ -451,7 +452,7 @@
       onSave: async function (st) {
         const pg = work.filter(function (p) { return p.id === workPage; })[0]; pg.items = st.items;
         const out = await api('PUT', '/api/admin/boards/' + encodeURIComponent(b.id), {
-          pages: work.map(function (p) { return { id: p.id, name: p.name, items: bare(p.items) }; }) });
+          rev: rev, pages: work.map(function (p) { return { id: p.id, name: p.name, items: bare(p.items) }; }) });
         ed = null; view = 'sel'; load(out);
       },
       onCancel: function () { ed = null; view = 'sel'; render(); },
@@ -621,7 +622,7 @@
       button('Cancel', function () { go('sel'); }),
       button('Save', async function () {
         const out = await api('PUT', '/api/admin/boards/' + encodeURIComponent(b.id), {
-          pages: rot.pages.map(function (p) { return { id: p.id, name: p.name, items: bare(p.items) }; }), rotation: r });
+          rev: rot.rev, pages: rot.pages.map(function (p) { return { id: p.id, name: p.name, items: bare(p.items) }; }), rotation: r });
         view = 'sel'; load(out);
       }, 'primary'));
     foot.style.marginTop = 'var(--sp-3)';

@@ -38,6 +38,8 @@ pub fn sentence(key: &str) -> &'static str {
         "name_taken" => "Another place in that building already has that name.",
         "building_name_taken" => "Another building already has that name.",
         "no_building" => "That building does not exist.",
+        "same_building" => "Choose a different building to move things to.",
+        "captions_running" => "Captions are running there. Stop them, then remove the building.",
         "last_building" => "The church needs at least one building.",
         "needs_target" => "Choose which building its places and equipment go to.",
         "place_name_taken" => "A place in the other building already has the same name as one of these.",

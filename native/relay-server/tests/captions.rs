@@ -980,6 +980,16 @@ async fn screens_and_places_are_set_up_held_flashed_and_audited() {
     relay_server::screens_routes::offer_schedule_users(&host, &show);
     let offer = host.using::<relay_core::caps::ScheduleUsers>(&format!("{}screens", relay_core::caps::SCHEDULE_USERS_PREFIX)).unwrap();
     assert_eq!((offer.0)("schedule:relay:sun".to_owned()).await, vec![json!({"where": "Screens", "what": "Door TV"})]);
+
+    // SHOW-11: a refused name leaves the rest alone, and a name that merges keeps the edit on the survivor.
+    let door = show.screens.get(id).await.unwrap().unwrap();
+    let (status, _) = call(Method::PUT, format!("/api/admin/screens/{id}"), op.clone(), Some(json!({"name": " ", "normal": {"kind": "board", "ref": "lobby"}}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(show.screens.get(id).await.unwrap().unwrap()["normal_kind"], door["normal_kind"]);
+    let other = show.screens.adopt("board:ghi", "Hall TV", "browser", "10.0.0.7", "lobby", true).await.unwrap()["id"].as_i64().unwrap();
+    let (status, frame) = call(Method::PUT, format!("/api/admin/screens/{id}"), op.clone(), Some(json!({"name": "Hall TV", "normal": {"kind": "board", "ref": "lobby"}}))).await;
+    assert_eq!((status, frame["saved"].clone()), (StatusCode::OK, json!(other)), "{frame}");
+    assert_eq!(show.screens.get(other).await.unwrap().unwrap()["normal_kind"], "board");
 }
 
 #[tokio::test]
@@ -1203,6 +1213,9 @@ async fn boards_are_built_shown_pressed_and_audited() {
     let (status, frame, text, _) = call(Method::PUT, "/api/admin/boards/lobby", &op, true, Some(json!({"pages": pages, "rotation": rotation}))).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!((frame["live"]["lobby"]["page"].clone(), frame["board"]["pages"][0]["items"][0]["id"].clone()), (json!("p2"), json!("go")));
+    // SHOW-20: a save made over an older copy of the board is refused.
+    assert!(frame["boards"][0]["rev"].is_string(), "{text}");
+    assert_eq!(call(Method::PUT, "/api/admin/boards/lobby", &op, true, Some(json!({"rev": "000000000000", "pages": []}))).await.0, StatusCode::CONFLICT);
     let (_, held, ..) = call(Method::POST, "/api/admin/boards/lobby/page", &op, true, Some(json!({"page": "p1"}))).await;
     assert_eq!((held["live"]["lobby"]["page"].clone(), held["live"]["lobby"]["override"].clone()), (json!("p1"), json!(true)));
     assert_eq!(call(Method::POST, "/api/admin/boards/lobby/page", &op, true, Some(json!({"page": "p9"}))).await.1["error"], "That page is not on this board.");
@@ -1400,6 +1413,18 @@ async fn the_church_and_its_buildings_are_named_moved_between_and_audited() {
     for action in ["org.rename", "buildings.create", "buildings.rename", "buildings.assign", "buildings.delete", "buildings.move_place"] {
         assert!(audit.iter().any(|a| a == action), "{action} was not audited: {audit:?}");
     }
+
+    // SHOW-13: nothing moves to the building that is going.
+    assert_eq!(call(Method::DELETE, format!("/api/admin/buildings/{first}?move_to={first}"), op.clone(), None).await, (StatusCode::BAD_REQUEST, json!({"error": "Choose a different building to move things to."})));
+
+    // SHOW-12: removing the oldest building hands the next one's own caption settings to the church.
+    let (_, frame) = call(Method::GET, "/api/admin/buildings".into(), viewer.clone(), None).await;
+    let hall_ref = frame["buildings"][1]["ref"].as_str().unwrap().to_owned();
+    relay_captions::engine::Settings::save(&*s.api.settings, &json!({"building_captions": {hall_ref.as_str(): {"audio_lane": "3", "engine_cue": "hall"}}})).unwrap();
+    assert_eq!(call(Method::DELETE, format!("/api/admin/buildings/{first}?move_to={hall}"), op.clone(), None).await.0, StatusCode::OK);
+    let now = s.api.settings.get_value();
+    assert_eq!((now["audio_lane"].clone(), now["engine_cue"].clone(), now["targets"]["SPANISH"]["enabled"].clone()), (json!(3), json!("hall"), json!(false)));
+    assert!(now["building_captions"].get(&hall_ref).is_none(), "{}", now["building_captions"]);
 }
 
 // ---------------------------------------------------------------- captions in two buildings at once (#1025)

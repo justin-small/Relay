@@ -13,8 +13,8 @@
   if (!R) return;
   const el = R.el;
 
-  const WORD = { connected: 'Connected', waiting: 'Waiting for you', disconnected: 'Not connected', sign_in: 'Sign in again' };
-  const PILL = { connected: 'on', waiting: '', disconnected: 'idle', sign_in: 'warn' };
+  const WORD = { connected: 'Connected', waiting: 'Waiting for you', disconnected: 'Not connected', sign_in: 'Sign in again', unknown: 'Not read' };
+  const PILL = { connected: 'on', waiting: '', disconnected: 'idle', sign_in: 'warn', unknown: 'idle' };
 
   function when(sec) {
     if (!sec) return '';
@@ -29,10 +29,16 @@
     let timer = null;
     let last = '';
     let busy = false;
+    let known = null;   // the last answer, kept on screen when a request fails
 
+    // Looks again while a sign-in waits, and after a first read that failed.
     function schedule(s) {
       clearTimeout(timer);
-      timer = s && s.state === 'waiting' ? setTimeout(refresh, 3000) : null;
+      timer = !s || s.state === 'waiting' ? setTimeout(refresh, s ? 3000 : 10000) : null;
+    }
+    function failed(e) {
+      render(known || { state: 'unknown', service: '' }, e.message);
+      schedule(known);
     }
 
     function render(s, error) {
@@ -94,7 +100,7 @@
       if (s.message) card.appendChild(el('div', 'note', s.message));
       if (error) card.appendChild(el('div', 'note err', error));
 
-      if (!canManage) return;
+      if (!canManage || s.state === 'unknown') return;
       const acts = el('div', 'pactions');
       function button(label, path, cls) {
         const b = el('button', cls || '', label);
@@ -115,12 +121,13 @@
       btn.disabled = true;
       try {
         const s = await R.post(base + path, {});
+        known = s;
         render(s, s.ok === false ? s.error : '');
         schedule(s);
         if (opts.onChange) opts.onChange(s);
       } catch (e) {
         btn.disabled = false;
-        render({ state: 'disconnected', service: '' }, e.message);
+        failed(e);
       } finally {
         busy = false;
       }
@@ -130,11 +137,12 @@
       try {
         const s = await R.api(base);
         const was = last;
+        known = s;
         render(s, '');
         schedule(s);
         if (opts.onChange && was !== last) opts.onChange(s);
       } catch (e) {
-        render({ state: 'disconnected', service: '' }, e.message);
+        failed(e);
       }
     }
 

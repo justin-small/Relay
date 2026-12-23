@@ -341,8 +341,13 @@ pub async fn watch(ctx: &Ctx) {
         }
     };
     let list = |k: &str| map[k].as_array().cloned().unwrap_or_default();
-    let issues = list("issues");
+    let mut issues = list("issues");
     let skip = covered(ctx, &list("devices"));
+    if !settings.devices.is_empty() && !map.is_null() {
+        let Ok(gear) = ctx.n.gear.by_keys().await else { return };
+        let known = gear.into_iter().map(|(key, g)| (key, g.name)).collect();
+        issues.extend(netwatch::missing(&settings, &list("devices"), &list("sources"), &known));
+    }
     let mut step = netwatch::step(&was, &netwatch::wanted(&issues, &settings, &skip), &settings, now());
     if !step.raised.is_empty() {
         if !press_alert(ctx, &settings.button, true) {
