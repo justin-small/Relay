@@ -5,7 +5,8 @@
   if (!N || !document.getElementById('ndiWatch')) return;
   const $ = function (id) { return document.getElementById(id); };
   const el = relayUI.el;
-  let picked = null;                       // the sources ticked in the form, until it is saved or the page reloads its state
+  let picked = null;                       // the sources ticked in the form
+  const form = N.draft([$('ndiWatch')]);
   function editing() { return $('ndiWatch').contains(document.activeElement) && document.activeElement !== document.body; }
 
   function draw() {
@@ -16,7 +17,7 @@
     box.textContent = w.active.map(function (a) { return a.text; }).join(' · ');
     box.hidden = !w.active.length;
     $('ndiWatchState').textContent = w.on ? (w.in_service ? 'Watching ' + w.relied.length + ' source' + (w.relied.length === 1 ? '' : 's') + ' now.' : 'Waiting for the schedule to open.') : '';
-    if (editing()) return;
+    if (editing() || form.edited()) return;    // a click on a checkbox does not focus it everywhere (Safari)
     $('ndiWatchOn').checked = w.on; $('ndiWatchAuto').checked = w.auto; $('ndiWatchSound').checked = w.sound;
     $('ndiWatchHold').value = w.hold;
     const sel = $('ndiWatchSched'); sel.textContent = '';
@@ -37,9 +38,11 @@
   }
   $('ndiWatchSave').onclick = async function () {
     N.showError('');
+    const saved = form.saving();
     try {
-      N.draw(await N.send('PUT', '/api/admin/ndi/settings', { watch: { on: $('ndiWatchOn').checked, auto: $('ndiWatchAuto').checked,
-        sound: $('ndiWatchSound').checked, hold: +$('ndiWatchHold').value, schedule: $('ndiWatchSched').value, sources: Array.from(picked || []) } }));
+      const s = await N.send('PUT', '/api/admin/ndi/settings', { watch: { on: $('ndiWatchOn').checked, auto: $('ndiWatchAuto').checked,
+        sound: $('ndiWatchSound').checked, hold: +$('ndiWatchHold').value, schedule: $('ndiWatchSched').value, sources: Array.from(picked || []) } });
+      saved(); N.draw(s);
     } catch (e) { N.showError(e.message); }
   };
   window.addEventListener('relay-ndi-state', draw);

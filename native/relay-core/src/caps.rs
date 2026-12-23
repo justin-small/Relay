@@ -748,6 +748,33 @@ pub struct StreamEntry {
     pub detail: String,
 }
 
+/// How long the last on-air answer stands while the board cannot tell, in seconds. A fault on the control network is not the stream ending.
+pub const ON_AIR_HOLD_S: f64 = 600.0;
+
+/// What something acting on [`StreamBoard::on_air`] believes: the last answer, held while there is none, for [`ON_AIR_HOLD_S`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HeldAir {
+    last: Option<bool>,
+    unknown_since: Option<f64>,
+}
+
+impl HeldAir {
+    /// What was believed at the last [`HeldAir::read`]; `None` before anything said.
+    pub fn last(&self) -> Option<bool> {
+        self.last
+    }
+
+    /// Take what the board says at `now` (epoch seconds) and answer what to believe.
+    pub fn read(&mut self, said: Option<bool>, now: f64) -> Option<bool> {
+        if said.is_some() {
+            (self.last, self.unknown_since) = (said, None);
+        } else if now - *self.unknown_since.get_or_insert(now) >= ON_AIR_HOLD_S {
+            self.last = Some(false);
+        }
+        self.last
+    }
+}
+
 pub trait StreamBoard: Send + Sync + 'static {
     /// Replace `source`'s entry. A refusal (an id that is not a module id, a health nobody knows) is a fixed sentence.
     fn publish(&self, source: &str, entry: StreamEntry) -> Result<(), &'static str>;
@@ -755,9 +782,10 @@ pub trait StreamBoard: Send + Sync + 'static {
     /// `source` has been recording since `since` (epoch seconds), or is not (`None`). A recording is not a livestream: it does
     /// not count towards on air, and it is shown beside it.
     fn recording(&self, _source: &str, _since: Option<f64>) {}
-    /// Any source says the stream is on air (`any(e.on_air for e in streams.entries())`). A board that cannot be read says no.
-    fn on_air(&self) -> bool {
-        false
+    /// `Some(true)`: a source says the stream is on air. `None`: none does, but one that last said so can no longer tell (its connection
+    /// is down). A board that cannot be read says no. Act on it through [`HeldAir`].
+    fn on_air(&self) -> Option<bool> {
+        Some(false)
     }
     /// Any source other than `source` says it is on air: how often a module that spends quota (YouTube) checks.
     fn others_on_air(&self, _source: &str) -> bool {

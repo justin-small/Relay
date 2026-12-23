@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::pool::LOW;
+use crate::router::NOT_SAVED;
 use crate::viewer::{BOUNDARY, IDLE_WAIT};
 
 use crate::{Service, Slot};
@@ -122,7 +123,9 @@ async fn admin_panel_video(State((host, slot)): State<Ctx>, request: Request) ->
     let Some(names) = names else { return bad(&format!("Choose at most {max} sources, by name."), StatusCode::BAD_REQUEST) };
     let mut new = s.settings();
     new["panel_video"] = crate::settings::number_panel_video(&new["panel_video"], &names);
-    s.save_settings(&new);
+    if s.save_settings(&new).is_err() {
+        return not_saved();
+    }
     host.note(&parts, "ndi.settings", "Changed the video panels may show", "", None).await;
     Json(s.snapshot_full().await).into_response()
 }
@@ -187,6 +190,10 @@ async fn multiview_stream(State(slot): State<Slot>, Path(mid): Path<String>) -> 
 
 fn bad(text: &str, status: StatusCode) -> Response {
     (status, Json(json!({"detail": text}))).into_response()
+}
+
+fn not_saved() -> Response {
+    bad(NOT_SAVED, StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 fn akey(source: &str, low: bool) -> String {
@@ -335,7 +342,7 @@ async fn parts_and_payload(request: Request) -> (axum::http::request::Parts, Val
 /// A router change that failed answers 409 with the sentence; one that worked is audited and answers the new snapshot.
 async fn router_done(host: &Host, parts: &axum::http::request::Parts, s: &Service, what: &str, err: &str) -> Response {
     if !err.is_empty() {
-        return bad(err, StatusCode::CONFLICT);
+        return bad(err, if err == NOT_SAVED { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::CONFLICT });
     }
     host.note(parts, "ndi.router", what, "", None).await;
     Json(s.snapshot_full().await).into_response()
@@ -365,7 +372,7 @@ async fn router_remove(State((host, slot)): State<Ctx>, Path(oid): Path<String>,
         Ok(x) => x,
         Err(e) => return e,
     };
-    let err = if r.remove_output(&oid).await { "" } else { "That output does not exist." };
+    let err = r.remove_output(&oid).await;
     router_done(&host, &parts, &s, "Removed a routed NDI output", err).await
 }
 
@@ -469,7 +476,9 @@ async fn admin_outputs(State((host, slot)): State<Ctx>, request: Request) -> Res
         Some(v) if v.as_i64().is_some_and(|f| (5..=30).contains(&f)) && v.is_i64() => v.clone(),
         Some(_) => return bad("Frames per second is a whole number from 5 to 30.", StatusCode::BAD_REQUEST),
     };
-    s.save_settings(&json!({"out_on": on, "out_size": size, "out_fps": fps}));
+    if s.save_settings(&json!({"out_on": on, "out_size": size, "out_fps": fps})).is_err() {
+        return not_saved();
+    }
     host.note(&parts, "ndi.outputs", "Changed which pages Relay sends as NDI", "", None).await;
     if s.running() {
         s.sync_pages().await;
@@ -522,10 +531,13 @@ async fn admin_tests(State((host, slot)): State<Ctx>, request: Request) -> Respo
     if clean_list.iter().any(|t| taken.contains(&crate::testpatterns::test_ndi_name(t).to_lowercase())) {
         return bad("A page output already has that name.", StatusCode::BAD_REQUEST);
     }
+    if s.save_settings(&json!({"tests": clean, "tests_on": on})).is_err() {
+        return not_saved();
+    }
+    // Only once the list without them is written: a removed source's picture goes with it.
     for gone in cur["tests"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str()).filter(|i| !ids.contains(i)) {
         s.forget_test(gone);
     }
-    s.save_settings(&json!({"tests": clean, "tests_on": on}));
     host.note(&parts, "ndi.tests", "Changed the NDI test patterns", "", None).await;
     if s.running() {
         let s2 = Arc::clone(&s);
@@ -631,7 +643,9 @@ async fn admin_settings(State((host, slot)): State<Ctx>, request: Request) -> Re
     if new["mdns"] == false && empty("servers") && empty("extra_ips") {
         return bad("With multicast DNS off, add a discovery server or an extra address, or nothing can be found.", StatusCode::BAD_REQUEST);
     }
-    s.save_settings(&new);
+    if s.save_settings(&new).is_err() {
+        return not_saved();
+    }
     host.note(&parts, "ndi.settings", "Changed the NDI search settings", "", None).await;
     if s.running() {
         s.scan().await;
@@ -649,7 +663,9 @@ async fn admin_bridge(State((host, slot)): State<Ctx>, request: Request) -> Resp
     if clean.as_array().map_or(0, Vec::len) != raw.len() {
         return bad("Give each machine its own name and an address like 203.0.113.5 or bridge.example.org, with a port from 1 to 65535.", StatusCode::BAD_REQUEST);
     }
-    s.save_settings(&json!({"bridge": clean}));
+    if s.save_settings(&json!({"bridge": clean})).is_err() {
+        return not_saved();
+    }
     host.note(&parts, "ndi.bridge", "Changed the NDI Bridge machines", "", None).await;
     if s.running() {
         s.check_bridge().await;

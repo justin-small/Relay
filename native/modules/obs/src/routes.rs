@@ -3,7 +3,7 @@
 
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use crate::machine::Machine;
 use crate::proto::{Connection, ObsError, EVENTS};
 use crate::service::Service;
-use crate::settings::{clean_settings, new_id, new_key, passwords, MAX_MACHINES};
+use crate::settings::{clean_settings, is_host, new_id, new_key, passwords, CAPTION_DELAY_MAX, MAX_MACHINES};
 use crate::web::{error, object, query_param};
 use crate::KEY;
 
@@ -50,9 +50,7 @@ impl Guard {
     fn limited(&self, who: IpAddr) -> bool {
         let now = Instant::now();
         let mut t = self.presses.lock().unwrap_or_else(PoisonError::into_inner);
-        if t.len() > 2000 {
-            t.retain(|_, v| v.last().is_some_and(|l| now.duration_since(*l) <= self.window));
-        }
+        prune(&mut t, now, self.window);
         let mut recent: Vec<Instant> = t.get(&who).into_iter().flatten().copied().filter(|a| now.duration_since(*a) < self.window).collect();
         if recent.len() >= self.max_presses {
             t.insert(who, recent);
@@ -72,12 +70,41 @@ impl Guard {
     fn bad_key(&self, who: IpAddr) {
         let now = Instant::now();
         let mut t = self.bad.lock().unwrap_or_else(PoisonError::into_inner);
+        prune(&mut t, now, self.window);
         let mut hits: Vec<Instant> = t.get(&who).into_iter().flatten().copied().filter(|a| now.duration_since(*a) < self.window).collect();
         let keep = self.max_bad_keys.saturating_sub(1).min(hits.len());
         hits.drain(..hits.len() - keep);
         hits.push(now);
         t.insert(who, hits);
     }
+}
+
+/// Keep a table of client addresses from growing for good: past 2000 of them, drop those quiet for a window.
+fn prune(t: &mut HashMap<IpAddr, Vec<Instant>>, now: Instant, window: Duration) {
+    if t.len() > 2000 {
+        t.retain(|_, v| v.last().is_some_and(|l| now.duration_since(*l) <= window));
+    }
+}
+
+/// Why a computer as sent cannot be saved: cleaning it would change it without saying so.
+fn unusable(m: &Value) -> Option<&'static str> {
+    if let Some(h) = m["host"].as_str().map(str::trim).filter(|h| !h.is_empty()) {
+        if !is_host(h) || (h.contains(':') && h.parse::<Ipv6Addr>().is_err()) {
+            return Some("That is not an address: use the OBS computer's IP address, like 192.168.1.60, with the port in its own box.");
+        }
+    }
+    if m["caption_delay"].as_f64().is_some_and(|d| !(0.0..=CAPTION_DELAY_MAX).contains(&d)) {
+        return Some("The caption delay is from 0 to 30 seconds.");
+    }
+    let mut seen = Vec::new();
+    for t in m["tally"].as_array().into_iter().flatten().filter(|t| t["scene"].as_str().is_some_and(|s| !s.is_empty())) {
+        let Some(n) = t["n"].as_i64().filter(|n| (1..=999).contains(n)) else { return Some("Camera numbers are from 1 to 999.") };
+        if seen.contains(&n) {
+            return Some("Give each camera number one scene.");
+        }
+        seen.push(n);
+    }
+    None
 }
 
 fn who(req: &axum::http::request::Parts) -> IpAddr {
@@ -162,10 +189,8 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         if known.is_none() {
             m["id"] = json!(new_id()); // a new computer: its id now, so its password follows it
         }
-        if let Some(h) = m["host"].as_str().filter(|h| !h.trim().is_empty()) {
-            if clean_settings(&json!({"machines": [{"host": h}]}))["machines"][0]["host"] == json!("") {
-                return error(400, "That is not an address: use the OBS computer's IP address, like 192.168.1.60.");
-            }
+        if let Some(why) = unusable(&m) {
+            return error(400, why);
         }
         let old = known.unwrap_or_else(|| json!({}));
         m["key"] = old.get("key").cloned().unwrap_or_else(|| json!(""));
@@ -218,7 +243,7 @@ async fn admin_scene(State(c): State<Ctx>, req: Request) -> Response {
     if let Err(e) = m.set_scene(scene).await {
         return obs_error(&e);
     }
-    c.host.note(&parts, "obs.scene", &format!("OBS ({}): switched to {}", m.cfg.name, clip(scene, 60)), m.id(), None).await;
+    c.host.note(&parts, "obs.scene", &format!("OBS ({}): switched to {}", m.cfg().name, clip(scene, 60)), m.id(), None).await;
     Json(json!({"ok": true})).into_response()
 }
 
@@ -250,7 +275,7 @@ async fn admin_output(State(c): State<Ctx>, req: Request) -> Response {
         "resume" => "Resumed",
         _ => "Saved",
     };
-    c.host.note(&parts, &format!("obs.{which}"), &format!("OBS ({}): {did} {words}", m.cfg.name), m.id(), None).await;
+    c.host.note(&parts, &format!("obs.{which}"), &format!("OBS ({}): {did} {words}", m.cfg().name), m.id(), None).await;
     Json(json!({"ok": true})).into_response()
 }
 
@@ -278,7 +303,7 @@ async fn admin_studio(State(c): State<Ctx>, req: Request) -> Response {
     if let Err(e) = done {
         return obs_error(&e);
     }
-    c.host.note(&parts, "obs.studio", &format!("OBS ({}): {note}", m.cfg.name), m.id(), None).await;
+    c.host.note(&parts, "obs.studio", &format!("OBS ({}): {note}", m.cfg().name), m.id(), None).await;
     Json(json!({"ok": true})).into_response()
 }
 
@@ -296,7 +321,7 @@ async fn admin_mute(State(c): State<Ctx>, req: Request) -> Response {
     if let Err(e) = m.set_mute(name, muted).await {
         return obs_error(&e);
     }
-    c.host.note(&parts, "obs.mute", &format!("OBS ({}): {} {}", m.cfg.name, if muted { "Muted" } else { "Unmuted" }, clip(name, 60)), m.id(), None).await;
+    c.host.note(&parts, "obs.mute", &format!("OBS ({}): {} {}", m.cfg().name, if muted { "Muted" } else { "Unmuted" }, clip(name, 60)), m.id(), None).await;
     Json(json!({"ok": true})).into_response()
 }
 
@@ -327,7 +352,7 @@ async fn admin_source(State(c): State<Ctx>, req: Request) -> Response {
         return obs_error(&e);
     }
     let did = if visible { "Showed" } else { "Hid" };
-    c.host.note(&parts, "obs.source", &format!("OBS ({}): {did} {} in {}", m.cfg.name, clip(source, 60), clip(scene, 60)), m.id(), None).await;
+    c.host.note(&parts, "obs.source", &format!("OBS ({}): {did} {} in {}", m.cfg().name, clip(source, 60), clip(scene, 60)), m.id(), None).await;
     match m.sources(scene).await {
         Ok(sources) => Json(json!({"ok": true, "state": {"scene": scene, "sources": sources}})).into_response(),
         Err(_) => Json(json!({"ok": true})).into_response(),
@@ -350,7 +375,7 @@ async fn admin_volume(State(c): State<Ctx>, req: Request) -> Response {
     };
     match m.set_volume(input, db).await {
         Ok(now) => {
-            c.host.note(&parts, "obs.volume", &format!("OBS ({}): set {} to {now} dB", m.cfg.name, clip(input, 60)), m.id(), None).await;
+            c.host.note(&parts, "obs.volume", &format!("OBS ({}): set {} to {now} dB", m.cfg().name, clip(input, 60)), m.id(), None).await;
             Json(json!({"ok": true, "state": {"input": input, "db": now}})).into_response()
         }
         Err(e) => obs_error(&e),
@@ -372,7 +397,7 @@ async fn admin_audio(State(c): State<Ctx>, Path(id): Path<String>) -> Response {
 
 /// The program scene as a small JPEG, while that computer's preview is switched on. Never on the viewer port's pages: only this signed-in route serves it.
 async fn admin_preview(State(c): State<Ctx>, Path(id): Path<String>) -> Response {
-    let Some(m) = c.service.machine(&id).filter(|m| m.cfg.preview) else { return error(404, "The preview is off.") };
+    let Some(m) = c.service.machine(&id).filter(|m| m.cfg().preview) else { return error(404, "The preview is off.") };
     match m.screenshot().await {
         Ok(img) => {
             let mut r = Response::new(axum::body::Body::from(img));
@@ -463,8 +488,8 @@ async fn screen_page(State(c): State<Ctx>, RawQuery(q): RawQuery, req: Request) 
         Err(r) if r.status() == StatusCode::TOO_MANY_REQUESTS => return r,
         Err(_) => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
-    let data = script_json(&json!({"machine": {"id": m.id(), "name": m.cfg.name}, "key": m.screen().1}));
-    let mut r = Response::new(axum::body::Body::from(format!("{SCREEN_HEAD}{}{SCREEN_BODY}{data}{SCREEN_TAIL}", escape(&m.cfg.name))));
+    let data = script_json(&json!({"machine": {"id": m.id(), "name": m.cfg().name}, "key": m.screen().1}));
+    let mut r = Response::new(axum::body::Body::from(format!("{SCREEN_HEAD}{}{SCREEN_BODY}{data}{SCREEN_TAIL}", escape(&m.cfg().name))));
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -502,7 +527,7 @@ async fn screen_scene(State(c): State<Ctx>, Path(id): Path<String>, RawQuery(q):
     if m.set_scene(scene).await.is_err() {
         return (StatusCode::BAD_GATEWAY, Json(json!({"error": "unreachable"}))).into_response();
     }
-    c.host.record("obs.scene", &format!("OBS ({}): switched to {} (from the scene screen)", m.cfg.name, clip(scene, 60)), m.id()).await;
+    c.host.record("obs.scene", &format!("OBS ({}): switched to {} (from the scene screen)", m.cfg().name, clip(scene, 60)), m.id()).await;
     Json(json!({"ok": true})).into_response()
 }
 

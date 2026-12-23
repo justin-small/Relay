@@ -5,7 +5,9 @@ Run: .venv/bin/python tests/test_cameras_live.py
 """
 from __future__ import annotations
 
+import socket
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -93,6 +95,30 @@ with FakeCamera() as fake, Live(config={"modules": {"cameras": {"enabled": True}
         policy = screens.get("/signage/lobby").headers.get("content-security-policy", "")
         check("a screen may frame the share port", "frame-src 'self' http: https:;" in policy, policy)
         eq("off again", (admin.delete(f"{A}/{cam['id']}/share").status_code, outside.get(link).status_code), (200, 404))
+
+    with section("moves from the page are in the audit log"):
+        visca = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        visca.bind(("127.0.0.1", 0))
+
+        def take_commands():
+            while True:
+                try:
+                    packet, caller = visca.recvfrom(64)
+                except OSError:
+                    return
+                if packet[:2] == b"\x01\x00":
+                    visca.sendto(b"\x01\x11\x00\x03" + packet[4:8] + b"\x90\x51\xff", caller)
+
+        threading.Thread(target=take_commands, daemon=True).start()
+        r = admin.post(A, json={"name": "PTZ", "url": fake.url, "ptz": "visca", "ptz_address": f"127.0.0.1:{visca.getsockname()[1]}",
+                                "presets": [{"number": 1, "name": "Wide"}]})
+        ptz = next(c for c in r.json()["cameras"] if c["name"] == "PTZ")
+        r = admin.post(f"{A}/{ptz['id']}/ptz", json={"action": "recall", "preset": 1})
+        eq("recalled", r.status_code, 200)
+        entries = admin.get("/api/admin/audit").json()["entries"]
+        check("the recall is noted", any(e["action"] == "cameras.recall" for e in entries), str([e["action"] for e in entries]))
+        admin.delete(f"{A}/{ptz['id']}")
+        visca.close()
 
     with section("removing"):
         r = admin.delete(f"{A}/{cam['id']}")

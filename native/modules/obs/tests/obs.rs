@@ -420,3 +420,210 @@ async fn a_touch_panel_sees_each_computers_scenes_and_switches_one() {
     r.stop().await;
     assert!(r.host.using::<PanelPages>(&format!("{PANEL_PAGES}obs")).is_none(), "off, it offers no page");
 }
+
+async fn connected(r: &fake::Rig, extra: serde_json::Value) -> Arc<relay_module_obs::machine::Machine> {
+    r.configure(extra, <&str>::default());
+    r.start().await;
+    let m = r.machine();
+    assert!(until(6.0, || m.is_connected()).await);
+    m
+}
+
+#[tokio::test]
+async fn an_output_gone_while_obs_was_away_stopped_by_itself() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({})).await;
+    m.output("stream", "start").await.unwrap();
+    assert!(until(6.0, || m.health().0 == "ok").await, "{:?}", m.health());
+    // OBS crashes and is opened again: nothing is said about the stream, which is now off.
+    r.fake.lock().stream["outputActive"] = json!(false);
+    r.fake.drop_clients();
+    assert!(until(6.0, || r.fake.lock().identified == 2 && m.is_connected()).await);
+    assert_eq!(m.health().0, "error", "{:?}", m.health());
+    assert!(m.health().1.contains("stream stopped by itself"), "{:?}", m.health());
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_computer_that_only_records_is_judged_too() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({})).await;
+    m.output("record", "start").await.unwrap();
+    assert!(until(6.0, || m.health().0 == "ok").await, "{:?}", m.health());
+    // Two looks at OBS while it records, so there is a count to measure from.
+    let asked = |r: &fake::Rig| r.fake.lock().requests.iter().filter(|q| *q == "GetStats").count();
+    let was = asked(&r);
+    assert!(until(6.0, || asked(&r) >= was + 2).await);
+    r.fake.lock().stats["renderTotalFrames"] = json!(1000);
+    r.fake.lock().stats["renderSkippedFrames"] = json!(50);
+    assert!(until(6.0, || m.health().0 == "warn").await && m.health().1.contains("lagged"), "{:?}", m.health());
+    r.fake.lock().stats["availableDiskSpace"] = json!(900.0);
+    assert!(until(6.0, || m.health().1.contains("disk is nearly full")).await, "{:?}", m.health());
+    // The disk fills: the recording ends with nobody asking it to.
+    r.fake.lock().record["outputActive"] = json!(false);
+    r.fake.event("RecordStateChanged", json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED"}));
+    assert!(until(6.0, || m.health().0 == "error").await, "{:?}", m.health());
+    assert!(m.health().1.contains("recording stopped by itself"));
+    m.output("record", "start").await.unwrap();
+    assert!(until(6.0, || m.health().0 != "error").await);
+    m.output("record", "stop").await.unwrap();
+    assert!(!until(0.5, || m.health().0 == "error").await, "an operator's stop is not an error: {:?}", m.health());
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn saving_settings_keeps_the_connection_and_what_start_began() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({"start_record": true})).await;
+    r.host.announce(STREAM_STARTED, "");
+    assert!(until(6.0, || r.board.audit.lock().unwrap().iter().any(|a| a.0 == "obs.start")).await);
+    let port = r.fake.port;
+    let save = |name: &str, password: &str| json!({"machines": [{"id": "m1", "name": name, "host": "127.0.0.1", "port": port, "start_record": true, "password": password}]});
+    let (st, _, text) = r.send(Method::PUT, &format!("{A}/settings"), Some(save("Booth PC", ""))).await;
+    assert_eq!(st, StatusCode::OK, "{text}");
+    assert!(Arc::ptr_eq(&m, &r.machine()), "a new name does not connect again");
+    assert_eq!((r.fake.lock().identified, r.board.streams.lock().unwrap()["obs_m1"].label.as_str()), (1, "Booth PC"));
+    // A new password connects again, with what Start began carried over, and the old machine is let go.
+    let weak = Arc::downgrade(&m);
+    drop(m);
+    r.send(Method::PUT, &format!("{A}/settings"), Some(save("Booth PC", "new"))).await;
+    let m = r.machine();
+    assert!(until(6.0, || m.is_connected()).await);
+    assert!(until(6.0, || weak.upgrade().is_none()).await, "a stopped machine is not held by its caption sender");
+    r.host.announce(STREAM_STOPPED, "");
+    assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(false)).await, "Stop still ends it");
+    let weak = Arc::downgrade(&m);
+    drop(m);
+    r.stop().await;
+    assert!(until(6.0, || weak.upgrade().is_none()).await, "switched off: gone");
+}
+
+#[tokio::test]
+async fn an_output_obs_does_not_start_or_stop_is_an_error_and_tried_again() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({"start_record": true, "alert_error": "bad"})).await;
+    r.fake.lock().refuse.push("StartRecord");
+    r.host.announce(STREAM_STARTED, "");
+    assert!(until(6.0, || m.health().0 == "error").await, "{:?}", m.health());
+    assert!(m.health().1.contains("did not start the recording"), "{:?}", m.health());
+    assert!(until(6.0, || r.board.presses.lock().unwrap().iter().any(|p| p.0 == "bad")).await);
+    r.host.announce(STREAM_STOPPED, "");
+    assert!(until(6.0, || m.health().0 == "idle").await, "Stop gives up on it: {:?}", m.health());
+    // Tried again when OBS is back.
+    r.host.announce(STREAM_STARTED, "");
+    assert!(until(6.0, || m.health().0 == "error").await);
+    r.fake.lock().refuse.clear();
+    r.fake.drop_clients();
+    assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(true)).await, "begun on reconnect");
+    assert!(until(6.0, || m.health().0 == "ok").await, "{:?}", m.health());
+    // The same for Stop.
+    r.fake.lock().refuse.push("StopRecord");
+    r.host.announce(STREAM_STOPPED, "");
+    assert!(until(6.0, || m.health().1.contains("did not stop the recording")).await, "{:?}", m.health());
+    r.fake.lock().refuse.clear();
+    r.fake.drop_clients();
+    assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(false)).await, "ended on reconnect");
+    assert!(until(6.0, || m.health().0 == "idle").await, "{:?}", m.health());
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn stop_leaves_an_output_that_was_restarted_by_hand() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({"start_record": true})).await;
+    r.host.announce(STREAM_STARTED, "");
+    assert!(until(6.0, || r.board.audit.lock().unwrap().iter().any(|a| a.0 == "obs.start") && m.recording()).await);
+    m.output("record", "stop").await.unwrap();
+    assert!(until(6.0, || !m.recording()).await);
+    m.output("record", "start").await.unwrap();
+    assert!(until(6.0, || m.recording()).await);
+    r.host.announce(STREAM_STOPPED, "");
+    assert!(!until(0.5, || r.fake.lock().record["outputActive"] == json!(false)).await, "the operator's own recording runs on");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_renamed_scene_keeps_its_cameras_tally_and_a_missing_one_is_unknown() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({"tally": [{"n": 1, "scene": "Walk-in"}, {"n": 2, "scene": "Worship"}]})).await;
+    let cams = |r: &fake::Rig| -> Vec<(i64, bool)> { r.board.tally.lock().unwrap().get("obs_m1").map_or_default(|c| c.iter().map(|x| (x["n"].as_i64().unwrap(), x["program"] == json!(true))).collect()) };
+    assert!(until(4.0, || cams(&r) == [(1, true), (2, false)]).await, "{:?}", cams(&r));
+    {
+        let mut f = r.fake.lock();
+        f.scenes[0] = "Lobby".into();
+        f.program = "Lobby".into();
+    }
+    r.fake.event("SceneNameChanged", json!({"oldSceneName": "Walk-in", "sceneName": "Lobby"}));
+    assert!(until(4.0, || r.store_obs()["machines"][0]["tally"][0]["scene"] == json!("Lobby")).await, "the saved mapping follows");
+    assert_eq!(cams(&r), [(1, true), (2, false)], "still on air");
+    r.fake.lock().scenes.remove(1);
+    r.fake.event("SceneRemoved", json!({"sceneName": "Worship"}));
+    assert!(until(4.0, || cams(&r) == [(1, true)]).await, "a camera with no scene is left out: {:?}", cams(&r));
+    assert_eq!(m.health().0, "warn");
+    assert!(m.health().1.contains("\"Worship\" is not in OBS"), "{:?}", m.health());
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_change_of_scene_collection_keeps_the_connection_and_reads_again() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({})).await;
+    assert_ne!(r.fake.lock().subscriptions & 2, 0, "config events asked for");
+    r.fake.event("CurrentSceneCollectionChanging", json!({"sceneCollectionName": "Youth"}));
+    r.fake.lock().refuse.push("GetStats");
+    let asked = |r: &fake::Rig| r.fake.lock().requests.iter().filter(|q| *q == "GetStats").count();
+    let was = asked(&r);
+    assert!(until(6.0, || asked(&r) >= was + 3).await);
+    assert!(m.is_connected() && m.health().0 == "idle", "not ready is not lost: {:?}", m.health());
+    r.fake.lock().refuse.clear();
+    r.fake.lock().scenes = vec!["Youth".into()];
+    r.fake.event("CurrentSceneCollectionChanged", json!({"sceneCollectionName": "Youth"}));
+    assert!(until(4.0, || m.scenes() == ["Youth"]).await, "{:?}", m.scenes());
+    assert_eq!(r.fake.lock().identified, 1);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn audio_inputs_are_found_among_many_others() {
+    let r = rig(<&str>::default()).await;
+    r.fake.lock().inputs = (0..70).map(|i| (format!("Image {i}"), None)).chain([("Pastor mic".to_owned(), Some(true))]).collect();
+    let m = connected(&r, json!({"audio": [{"name": "Pastor mic", "warn_muted": true}]})).await;
+    assert_eq!(m.snapshot()["inputs"], json!(["Pastor mic"]));
+    assert_eq!(m.audio()[0]["present"], json!(true));
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn settings_obs_could_not_use_are_refused_with_the_reason() {
+    let r = rig(<&str>::default()).await;
+    r.start().await;
+    for (computer, said) in [
+        (json!({"host": "10.0.0.5", "caption_delay": 45}), "caption delay"),
+        (json!({"host": "10.0.0.5", "tally": [{"n": 1, "scene": "A"}, {"n": 1, "scene": "B"}]}), "one scene"),
+        (json!({"host": "10.0.0.5:4455"}), "port in its own box"),
+    ] {
+        let (st, body, _) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"machines": [computer]}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains(said), "{body}");
+    }
+    let (st, _, text) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"machines": [{"host": "fd00::5", "caption_delay": 30}]}))).await;
+    assert_eq!(st, StatusCode::OK, "an IPv6 address is fine: {text}");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn refused_captions_show_in_health() {
+    let r = rig(<&str>::default()).await;
+    let m = connected(&r, json!({"captions": true})).await;
+    m.output("stream", "start").await.unwrap();
+    assert!(until(6.0, || m.health().0 == "ok").await, "{:?}", m.health());
+    r.fake.lock().refuse.push("SendStreamCaption");
+    for _ in 0..3 {
+        r.hub.publish_final("transcription", "ENGLISH", Some("Grace to you."));
+    }
+    assert!(until(6.0, || m.health().0 == "warn").await && m.health().1.contains("refusing the captions"), "{:?}", m.health());
+    r.fake.lock().refuse.clear();
+    r.hub.publish_final("transcription", "ENGLISH", Some("And peace."));
+    assert!(until(6.0, || m.health().0 == "ok").await, "{:?}", m.health());
+    r.stop().await;
+}

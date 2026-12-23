@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 
 use crate::account::Fail;
 use crate::http::Body;
-use crate::service::{has_any, quota_reset, reasons, watch, when, Service, CLOUD_SCOPE, DEVICE_SCOPE};
+use crate::service::{has_any, quota_reset, reasons, watch, when, Service, CLOUD_SCOPE, DAILY, DEVICE_SCOPE, RATE, SLOW};
 use crate::settings::{clean_created, clean_links, clean_schedule, is_vid, vid};
 use crate::{now, KEY};
 
@@ -50,6 +50,9 @@ pub fn sentence(key: &str) -> &'static str {
         "permission" => "YouTube did not give Relay permission to schedule. Press Connect again and allow it.",
         "not_enabled" => "This channel cannot go live yet (live streaming is not switched on in YouTube Studio).",
         "no_id" => "YouTube did not say which broadcast it created.",
+        "rate" => SLOW,
+        "no_stream" => "The saved stream key no longer exists in YouTube. Pick another under Schedule settings.",
+        "no_broadcast" => "YouTube no longer has that broadcast.",
         _ => "YouTube did not answer as expected. Relay will try again.",
     }
 }
@@ -65,7 +68,7 @@ pub enum Problem {
 impl Problem {
     /// `Problem("nope")` is "other": an unknown key.
     pub fn key(key: &str) -> Self {
-        Self::Youtube(["unreachable", "sign_in", "refused", "quota", "permission", "not_enabled", "no_id"].iter().find(|k| **k == key).copied().unwrap_or("other"))
+        Self::Youtube(["unreachable", "sign_in", "refused", "quota", "permission", "not_enabled", "no_id", "rate", "no_stream", "no_broadcast"].iter().find(|k| **k == key).copied().unwrap_or("other"))
     }
 
     /// The operator's sentence for a failed YouTube call.
@@ -75,6 +78,11 @@ impl Problem {
             Self::SignIn => sentence("sign_in"),
             Self::Unreachable => sentence("unreachable"),
         }
+    }
+
+    /// Whether asking for the next service would fail the same way; anything else is about the one broadcast.
+    fn ends_run(&self) -> bool {
+        !matches!(self, Self::Youtube("other" | "no_id" | "no_stream" | "no_broadcast"))
     }
 }
 
@@ -182,8 +190,13 @@ pub fn title_for(template: &str, svc: &Svc, tz: &str) -> String {
         }
     }
     out.push_str(rest);
-    let out = out.trim();
-    (if out.is_empty() { svc.name.as_str() } else { out }).chars().take(100).collect()
+    // YouTube refuses angle brackets, as in "Faith > Fear".
+    let title = [out.as_str(), svc.name.as_str()].into_iter().map(plain_text).find(|t| !t.is_empty());
+    title.unwrap_or_else(|| "Service".to_owned()).chars().take(100).collect()
+}
+
+fn plain_text(text: &str) -> String {
+    text.replace(['<', '>'], "").trim().to_owned()
 }
 
 /// Whether a broadcast at `start` belongs to an episode time at `slot`. A time still ahead must be that very day; a past one (Church Center's recurring
@@ -207,7 +220,8 @@ pub fn pick(link: &Value, candidates: &[Cand], tz: &str, at: f64) -> Option<Cand
         "manual" => candidates.iter().find(|b| b.id == video).cloned().or_else(|| {
             (!video.is_empty()).then(|| Cand { id: video.to_owned(), title: String::new(), start: None, privacy: String::new(), bound: false, live: false })
         }),
-        "next" => candidates.first().cloned(),
+        // One still "upcoming" more than an hour past its time never started: it is not the next one.
+        "next" => candidates.iter().find(|b| b.live || b.start.is_none_or(|st| st > at - 3600.0)).cloned(),
         _ => {
             let slot = f(link, "slot").unwrap_or(0.0);
             if slot == 0.0 {
@@ -218,12 +232,17 @@ pub fn pick(link: &Value, candidates: &[Cand], tz: &str, at: f64) -> Option<Cand
     }
 }
 
+fn unbound_note(title: &str, why: &Problem) -> String {
+    format!("“{title}” has no stream key yet, so it will not go live with the encoder. {} Relay will try again.", why.words())
+}
+
 // ---------------------------------------------------------------- the planner
 struct State {
     upcoming: Vec<Cand>,
     streams: Option<Vec<Value>>,
     checked_at: f64,
-    problem: String,
+    /// What went wrong at the last run, the most pressing first.
+    problems: Vec<String>,
     link_errors: BTreeMap<String, String>,
     made: Vec<String>,
 }
@@ -243,6 +262,7 @@ pub struct Planner {
     lock: tokio::sync::Mutex<()>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     every_s: f64,
+    retry_s: f64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -250,15 +270,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Planner {
-    pub fn new(host: Host, service: Arc<Service>, every_s: f64) -> Arc<Self> {
+    pub fn new(host: Host, service: Arc<Service>, every_s: f64, retry_s: f64) -> Arc<Self> {
         Arc::new(Self {
             host,
             service,
-            state: Mutex::new(State { upcoming: Vec::new(), streams: None, checked_at: 0.0, problem: String::new(), link_errors: BTreeMap::new(), made: Vec::new() }),
+            state: Mutex::new(State { upcoming: Vec::new(), streams: None, checked_at: 0.0, problems: Vec::new(), link_errors: BTreeMap::new(), made: Vec::new() }),
             wake: Notify::new(),
             lock: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
             every_s,
+            retry_s,
         })
     }
 
@@ -280,8 +301,17 @@ impl Planner {
         let mut st = lock(&self.state);
         st.upcoming.clear();
         st.streams = None;
-        st.problem.clear();
+        st.problems.clear();
         st.link_errors.clear();
+    }
+
+    /// The first thing wrong with scheduling or sending links, for the module's health. An episode with no broadcast yet is not one.
+    pub fn problem(&self) -> Option<String> {
+        let links = self.stored().links;
+        let state = lock(&self.state);
+        state.problems.first().cloned().or_else(|| {
+            links.iter().find_map(|x| state.link_errors.get(s(x, "id")).filter(|e| *e != NO_MATCH).map(|e| format!("The link was not sent to {}. {e}", s(x, "episode"))))
+        })
     }
 
     pub fn poke(&self) {
@@ -289,10 +319,21 @@ impl Planner {
     }
 
     async fn run_loop(self: Arc<Self>) {
+        let mut failures = 0u32;
         loop {
-            self.run(true, false).await;
+            failures = if self.run(true, false).await { failures.saturating_add(1) } else { 0 };
+            let at = now();
+            let held = self.service.quota_until();
+            let wait = if held > at {
+                (held - at + 1.0).min(self.every_s)
+            } else if failures > 0 {
+                // Soon after a failed check, then less and less often.
+                (self.retry_s * f64::from(1u32 << (failures - 1).min(10))).min(self.every_s)
+            } else {
+                self.every_s
+            };
             tokio::select! {
-                () = tokio::time::sleep(Duration::from_secs_f64(self.every_s)) => {}
+                () = tokio::time::sleep(Duration::from_secs_f64(wait)) => {}
                 () = self.wake.notified() => {}
             }
         }
@@ -365,9 +406,19 @@ impl Planner {
             self.service.account.refused();
             return Err(Problem::Youtube("refused"));
         }
-        if status == 403 && has_any(&why, &["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"]) {
+        if status == 403 && has_any(&why, &DAILY) {
             self.service.set_quota_until(quota_reset(now()));
             return Err(Problem::Youtube("quota"));
+        }
+        if (status == 403 || status == 429) && has_any(&why, &RATE) {
+            self.service.slow_down(now());
+            return Err(Problem::Youtube("rate"));
+        }
+        if has_any(&why, &["liveStreamNotFound"]) {
+            return Err(Problem::Youtube("no_stream"));
+        }
+        if has_any(&why, &["liveBroadcastNotFound"]) {
+            return Err(Problem::Youtube("no_broadcast"));
         }
         if status == 403 && has_any(&why, &["insufficientPermissions", "forbidden"]) {
             return Err(Problem::Youtube("permission"));
@@ -424,24 +475,108 @@ impl Planner {
         Ok(out)
     }
 
-    async fn create(&self, svc: &Svc, sched: &Value, tz: &str) -> Result<Cand, Problem> {
+    /// A new broadcast, and why it could not be bound to the stream key when it could not.
+    async fn create(&self, svc: &Svc, sched: &Value, tz: &str) -> Result<(Cand, Option<Problem>), Problem> {
         let start = relay_core::timewin::iso(svc.start as i64);
         let stream = s(sched, "stream_id");
-        let bound = !stream.is_empty();
+        let keyed = !stream.is_empty();
         let title = title_for(s(sched, "title"), svc, tz);
-        let body = json!({"snippet": {"title": title, "scheduledStartTime": start, "description": s(sched, "description")},
+        let body = json!({"snippet": {"title": title, "scheduledStartTime": start, "description": plain_text(s(sched, "description"))},
                           "status": {"privacyStatus": s(sched, "privacy"), "selfDeclaredMadeForKids": false},
                           // With a stream key bound, the broadcast goes live when the encoder starts and ends when it stops.
-                          "contentDetails": {"enableAutoStart": bound, "enableAutoStop": bound}});
+                          "contentDetails": {"enableAutoStart": keyed, "enableAutoStop": keyed}});
         let d = self.api("POST", "liveBroadcasts?part=id,snippet,status,contentDetails", Some(body)).await?;
         let id = vid(&d["id"]);
         if id.is_empty() {
             return Err(Problem::Youtube("no_id"));
         }
-        if bound && self.api("POST", &format!("liveBroadcasts/bind?id={id}&streamId={stream}&part=id"), None).await.is_err() {
+        let failed = if keyed { self.bind(&id, stream).await.err() } else { None };
+        if failed.is_some() {
             tracing::warn!("youtube: created {id} but could not bind it to the stream key");
         }
-        Ok(Cand { id, title, start: Some(svc.start), privacy: s(sched, "privacy").to_owned(), bound, live: false })
+        Ok((Cand { id, title, start: Some(svc.start), privacy: s(sched, "privacy").to_owned(), bound: keyed && failed.is_none(), live: false }, failed))
+    }
+
+    async fn bind(&self, id: &str, stream: &str) -> Result<(), Problem> {
+        self.api("POST", &format!("liveBroadcasts/bind?id={id}&streamId={stream}&part=id"), None).await.map(drop)
+    }
+
+    /// Try again to bind each broadcast Relay made that has no stream key yet. `Err`: the run cannot go on.
+    async fn rebind(&self, created: &mut Map<String, Value>, sched: &Value, at: f64, notes: &mut Vec<String>) -> Result<(), Problem> {
+        let stream = s(sched, "stream_id");
+        let unbound: Vec<(String, String, f64)> =
+            created.iter().filter(|(_, v)| v["unbound"] == json!(true)).map(|(k, v)| (k.clone(), s(v, "id").to_owned(), f(v, "at").unwrap_or(0.0))).collect();
+        for (key, id, start) in unbound {
+            let listed = lock(&self.state).upcoming.iter().find(|b| b.id == id).cloned();
+            // Nothing to bind to, long over, or bound in Studio meanwhile: nothing left to do.
+            let done = if stream.is_empty() || start < at - 3600.0 || listed.as_ref().is_some_and(|b| b.bound) {
+                Ok(())
+            } else {
+                self.bind(&id, stream).await
+            };
+            match done {
+                Ok(()) | Err(Problem::Youtube("no_broadcast")) => {
+                    if let Some(entry) = created.get_mut(&key).and_then(Value::as_object_mut) {
+                        entry.remove("unbound");
+                    }
+                    if let Some(b) = lock(&self.state).upcoming.iter_mut().find(|b| b.id == id) {
+                        b.bound = !stream.is_empty();
+                    }
+                }
+                Err(e) if e.ends_run() => return Err(e),
+                Err(e) => notes.push(unbound_note(&listed.map_or_default(|b| b.title), &e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The service of a broadcast has another time now: move one Relay made, keeping what was edited in Studio. One Relay only took is left alone.
+    async fn moved(&self, svc: &Svc, entry: &mut Value, sched: &Value, at: f64, tz: &str, notes: &mut Vec<String>) -> Result<(), Problem> {
+        let (id, was, made) = (s(entry, "id").to_owned(), f(entry, "at").unwrap_or(svc.start), entry["made"] == json!(true));
+        let listed = lock(&self.state).upcoming.iter().find(|b| b.id == id).cloned();
+        let Some(listed) = listed else {
+            entry["at"] = json!(svc.start);
+            return Ok(());
+        };
+        if !made {
+            entry["at"] = json!(svc.start);
+            if listed.start.is_some_and(|x| (x - svc.start).abs() > ALREADY_S) {
+                notes.push(format!("“{}” is not at the time of {} any more. It was not made by Relay: change its time in YouTube Studio.", listed.title, svc.name));
+            }
+            return Ok(());
+        }
+        if (was - svc.start).abs() < 60.0 || svc.start <= at + 60.0 {
+            return Ok(());
+        }
+        match self.reschedule(&id, svc, was, sched, tz).await {
+            Ok(title) => {
+                entry["at"] = json!(svc.start);
+                if let Some(b) = lock(&self.state).upcoming.iter_mut().find(|b| b.id == id) {
+                    (b.start, b.title) = (Some(svc.start), title);
+                }
+                tracing::info!("youtube: moved {id} with its service");
+            }
+            Err(e) if e.ends_run() => return Err(e),
+            Err(e) => notes.push(format!("Relay could not move “{}” to its new time. {}", listed.title, e.words())),
+        }
+        Ok(())
+    }
+
+    /// `liveBroadcasts.update` replaces the whole snippet, so it is read first. The title follows only while it is still the one Relay gave it.
+    async fn reschedule(&self, id: &str, svc: &Svc, was: f64, sched: &Value, tz: &str) -> Result<String, Problem> {
+        let d = self.api("GET", &format!("liveBroadcasts?part=snippet&id={id}"), None).await?;
+        let sn = &d["items"][0]["snippet"];
+        if !sn.is_object() {
+            return Err(Problem::Youtube("no_broadcast"));
+        }
+        let before = title_for(s(sched, "title"), &Svc { start: was, ..svc.clone() }, tz);
+        let title = if s(sn, "title") == before { title_for(s(sched, "title"), svc, tz) } else { s(sn, "title").to_owned() };
+        let mut snippet = json!({"title": title, "description": s(sn, "description"), "scheduledStartTime": relay_core::timewin::iso(svc.start as i64)});
+        if let Some(end) = when(&sn["scheduledEndTime"]) {
+            snippet["scheduledEndTime"] = json!(relay_core::timewin::iso((end + svc.start - was) as i64));
+        }
+        self.api("PUT", "liveBroadcasts?part=snippet", Some(json!({"id": id, "snippet": snippet}))).await?;
+        Ok(title)
     }
 
     // ------------------------------------------------------------ one run
@@ -451,7 +586,8 @@ impl Planner {
         let rules: Vec<Value> = sched["rules"].as_array().cloned().unwrap_or_default();
         let mut out = rule_times(&rules, at, days, tz);
         let types: Vec<String> = sched["plan_types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
-        if let (false, Some(pc)) = (types.is_empty(), self.plans()) {
+        if !types.is_empty() {
+            let Some(pc) = self.plans() else { return Err(NO_PC.to_owned()) };
             let names: BTreeMap<String, String> =
                 pc.0.service_types().await?.as_array().into_iter().flatten().map(|t| (s(t, "id").to_owned(), s(t, "name").to_owned())).collect();
             for st in types {
@@ -470,77 +606,146 @@ impl Planner {
     }
 
     /// One check. In the background only while a schedule or a link is set up (quota); `asked` (Check now) lists the upcoming broadcasts regardless.
-    pub async fn run(&self, push: bool, asked: bool) {
+    /// `true`: the upcoming broadcasts could not be read, so try again soon.
+    pub async fn run(&self, push: bool, asked: bool) -> bool {
         let _held = self.lock.lock().await;
-        self.run_once(push, asked).await;
+        self.run_once(push, asked).await
     }
 
-    async fn run_once(&self, push: bool, asked: bool) {
+    async fn run_once(&self, push: bool, asked: bool) -> bool {
         let at = now();
         let st = self.stored();
         if !self.service.account.connected() || (!asked && st.schedule["on"] != json!(true) && st.links.is_empty()) {
             let mut state = lock(&self.state);
             state.upcoming.clear();
-            state.problem.clear();
-            return;
+            state.problems.clear();
+            state.link_errors.clear();
+            return false;
         }
-        if self.service.quota_until() > at {
-            return;
+        if let Some(why) = self.service.waiting(at) {
+            lock(&self.state).problems = vec![why.to_owned()];
+            return false;
         }
-        if let Err(e) = self.schedule(&st, at).await {
-            e.words().clone_into(&mut lock(&self.state).problem);
-            return;
-        }
-        if push {
-            self.push_all().await;
-        }
-    }
-
-    async fn schedule(&self, st: &Stored, at: f64) -> Result<(), Problem> {
-        let upcoming = self.list_upcoming().await?;
+        let upcoming = match self.list_upcoming().await {
+            Ok(u) => u,
+            Err(e) => {
+                lock(&self.state).problems = vec![e.words().to_owned()];
+                return !matches!(e, Problem::SignIn);
+            }
+        };
         {
             let mut state = lock(&self.state);
             state.upcoming = upcoming;
             state.checked_at = at;
-            state.problem.clear();
             state.made.clear();
         }
+        let mut notes = Vec::new();
+        if let Err(e) = self.schedule(&st, at, &mut notes).await {
+            notes.insert(0, e.words().to_owned());
+        }
+        lock(&self.state).problems = notes;
+        // Links cost no YouTube quota: they go out even when a broadcast could not be made.
+        if push {
+            self.push_all().await;
+        }
+        false
+    }
+
+    async fn schedule(&self, st: &Stored, at: f64, notes: &mut Vec<String>) -> Result<(), Problem> {
         let (sched, tz) = (&st.schedule, self.zone());
         let mut created: Map<String, Value> = st.created.iter().filter(|(_, v)| f(v, "at").is_some_and(|x| x > at - 2.0 * 86400.0)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        if sched["on"] == json!(true) && self.can_write() {
-            let wanted = match self.services(sched, at, &tz).await {
-                Ok(w) => w,
-                Err(e) => {
-                    tracing::warn!("youtube: reading Planning Center plans failed: {e}");
-                    "Relay could not read Planning Center's plans; it scheduled from its own rules.".clone_into(&mut lock(&self.state).problem);
-                    let rules: Vec<Value> = sched["rules"].as_array().cloned().unwrap_or_default();
-                    rule_times(&rules, at, sched["days_ahead"].as_i64().unwrap_or(7), &tz)
-                }
-            };
-            for svc in wanted {
-                if created.contains_key(&svc.key) || svc.start < at + LEAD_S {
-                    continue;
-                }
-                let taken: Vec<String> = created.values().map(|v| s(v, "id").to_owned()).collect();
-                let have = lock(&self.state).upcoming.iter().find(|b| b.start.is_some_and(|x| x != 0.0 && (x - svc.start).abs() <= ALREADY_S) && !taken.contains(&b.id)).cloned();
-                let made = have.is_none();
-                let have = if let Some(h) = have { h } else {
-                    let h = self.create(&svc, sched, &tz).await?;
-                    let mut state = lock(&self.state);
-                    state.upcoming.push(h.clone());
-                    state.upcoming.sort_by(|a, b| a.start.unwrap_or(f64::INFINITY).total_cmp(&b.start.unwrap_or(f64::INFINITY)));
-                    state.made.push(h.title.clone());
-                    tracing::info!("youtube: scheduled {} for {}", h.id, svc.key);
-                    h
-                };
-                created.insert(svc.key.clone(), json!({"id": have.id, "at": svc.start, "made": made}));
-                self.keep_created(&created, at);
+        let done = if self.can_write() {
+            match self.rebind(&mut created, sched, at, notes).await {
+                Ok(()) if sched["on"] == json!(true) => self.fill(sched, at, &tz, &mut created, notes).await,
+                other => other,
             }
-        } else if sched["on"] == json!(true) {
-            "Press Connect again and allow Relay to schedule live streams.".clone_into(&mut lock(&self.state).problem);
-        }
+        } else {
+            if sched["on"] == json!(true) {
+                notes.push("Press Connect again and allow Relay to schedule live streams.".to_owned());
+            }
+            Ok(())
+        };
         if created != st.created {
             self.keep_created(&created, at);
+        }
+        done
+    }
+
+    /// Give each wanted service its broadcast. One that YouTube refuses does not stop the next.
+    async fn fill(&self, sched: &Value, at: f64, tz: &str, created: &mut Map<String, Value>, notes: &mut Vec<String>) -> Result<(), Problem> {
+        let mut pc_note = None;
+        let wanted = match self.services(sched, at, tz).await {
+            Ok(w) => w,
+            Err(e) => {
+                pc_note = Some(if e == NO_PC {
+                    e
+                } else {
+                    tracing::warn!("youtube: reading Planning Center plans failed: {e}");
+                    "Relay could not read Planning Center's plans; it scheduled from its own rules.".to_owned()
+                });
+                let rules: Vec<Value> = sched["rules"].as_array().cloned().unwrap_or_default();
+                rule_times(&rules, at, sched["days_ahead"].as_i64().unwrap_or(7), tz)
+            }
+        };
+        let plans_read = pc_note.is_none();
+        notes.extend(pc_note);
+        for svc in &wanted {
+            if let Some(entry) = created.get_mut(&svc.key) {
+                let before = entry.clone();
+                self.moved(svc, entry, sched, at, tz, notes).await?;
+                if *entry != before {
+                    self.keep_created(created, at);
+                }
+                continue;
+            }
+            if svc.start < at + LEAD_S {
+                continue;
+            }
+            let taken: Vec<String> = created.values().map(|v| s(v, "id").to_owned()).collect();
+            let have = lock(&self.state).upcoming.iter().find(|b| b.start.is_some_and(|x| x != 0.0 && (x - svc.start).abs() <= ALREADY_S) && !taken.contains(&b.id)).cloned();
+            if let Some(h) = have {
+                created.insert(svc.key.clone(), json!({"id": h.id, "at": svc.start, "made": false}));
+                self.keep_created(created, at);
+                continue;
+            }
+            let (made, unbound) = match self.create(svc, sched, tz).await {
+                Ok(m) => m,
+                Err(e) if e.ends_run() => return Err(e),
+                Err(e) => {
+                    let (day, _) = local(svc.start, tz);
+                    notes.insert(0, format!("Relay could not schedule {} on {} {}. {}", svc.name, MONTHS[(day.m.clamp(1, 12) - 1) as usize], day.d, e.words()));
+                    continue;
+                }
+            };
+            let mut entry = json!({"id": made.id, "at": svc.start, "made": true});
+            if unbound.is_some() {
+                entry["unbound"] = json!(true);
+            }
+            created.insert(svc.key.clone(), entry);
+            self.keep_created(created, at);
+            {
+                let mut state = lock(&self.state);
+                state.upcoming.push(made.clone());
+                state.upcoming.sort_by(|a, b| a.start.unwrap_or(f64::INFINITY).total_cmp(&b.start.unwrap_or(f64::INFINITY)));
+                state.made.push(made.title.clone());
+            }
+            tracing::info!("youtube: scheduled {} for {}", made.id, svc.key);
+            if let Some(e) = unbound {
+                notes.push(unbound_note(&made.title, &e));
+                if e.ends_run() {
+                    return Err(e);
+                }
+            }
+        }
+        // A broadcast whose service is gone (cancelled, or moved out of reach) stays on the channel: say so.
+        // Only within the days looked at, so asking for fewer days ahead reports nothing.
+        let horizon = at + (sched["days_ahead"].as_i64().unwrap_or(7) * 86400) as f64;
+        let upcoming = lock(&self.state).upcoming.clone();
+        for (key, v) in created.iter() {
+            let gone = v["made"] == json!(true) && f(v, "at").is_some_and(|x| x > at && x <= horizon) && !wanted.iter().any(|w| w.key == *key) && (plans_read || !key.starts_with("plan:"));
+            if let Some(b) = upcoming.iter().find(|b| gone && b.id == s(v, "id")) {
+                notes.push(format!("“{}” is still scheduled on YouTube, but its service was cancelled or moved. Delete it in YouTube Studio if it is not needed.", b.title));
+            }
         }
         Ok(())
     }
@@ -577,6 +782,7 @@ impl Planner {
         };
         let Some(b) = pick(&link, &self.candidates(), &self.zone(), now()) else { return fail(NO_MATCH) };
         if !force && b.id == s(&link, "pushed") {
+            lock(&self.state).link_errors.remove(link_id);
             return json!({"ok": true, "video": b.id, "unchanged": true});
         }
         let Some(pc) = self.plans() else { return fail(NO_PC) };
@@ -615,7 +821,7 @@ impl Planner {
             .collect();
         let made: Vec<&str> = st.created.values().filter(|v| v["made"] == json!(true)).map(|v| s(v, "id")).collect();
         let state = lock(&self.state);
-        json!({"schedule": st.schedule, "links": links, "can_write": self.can_write(), "pc": self.plans().is_some(), "zone": tz, "problem": state.problem,
+        json!({"schedule": st.schedule, "links": links, "can_write": self.can_write(), "pc": self.plans().is_some(), "zone": tz, "problem": state.problems.join(" "),
                "checked_at": if state.checked_at == 0.0 { Value::Null } else { json!(state.checked_at) },
                "upcoming": state.upcoming.iter().map(|b| { let mut j = b.to_json(); j["relay"] = json!(made.contains(&b.id.as_str())); j }).collect::<Vec<_>>(),
                "streams": state.streams, "made": state.made})

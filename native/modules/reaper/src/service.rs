@@ -7,7 +7,7 @@
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
-use relay_core::caps::{AlertButtonsCap, ScheduleOpenCap, StreamRunningCap, StreamsCap, ALERT_BUTTONS, SCHEDULE_OPEN, STREAMS, STREAM_RUNNING};
+use relay_core::caps::{AlertButtonsCap, HeldAir, ScheduleOpenCap, StreamRunningCap, StreamsCap, ALERT_BUTTONS, SCHEDULE_OPEN, STREAMS, STREAM_RUNNING};
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
@@ -26,6 +26,8 @@ pub struct Service {
     task: Mutex<Option<JoinHandle<()>>>,
     handle: Mutex<Option<Handle>>,
     last_presentation: Mutex<String>,
+    /// The stream on air, held while the board cannot tell.
+    air: Mutex<HeldAir>,
     me: Weak<Service>,
 }
 
@@ -53,6 +55,7 @@ impl Service {
             task: Mutex::new(None),
             handle: Mutex::new(None),
             last_presentation: Mutex::new(String::new()),
+            air: Mutex::default(),
             me: std::sync::Weak::clone(me),
         })
     }
@@ -154,7 +157,7 @@ impl Service {
 
     /// Look at every computer once: what the service says (the stream on air, Start pressed, a schedule window open), then each one's alarm.
     pub async fn tick(&self, now: f64) {
-        let on_air = self.host.using::<StreamsCap>(STREAMS).is_some_and(|s| s.0.on_air());
+        let on_air = self.host.using::<StreamsCap>(STREAMS).is_some_and(|s| lock(&self.air).read(s.0.on_air(), now) == Some(true));
         let window = self.host.using::<ScheduleOpenCap>(SCHEDULE_OPEN).is_some_and(|c| (c.0)());
         let started = self.host.using::<StreamRunningCap>(STREAM_RUNNING).is_some_and(|c| (c.0)());
         for m in self.machines() {

@@ -72,7 +72,7 @@ pub fn open(service: &Arc<Service>, handle: &Handle, id: &str, width: usize, hei
         loop {
             let feed = service.feed(&id);
             // The camera was there when the tap opened, so no feed means no room.
-            over.store(feed.is_none() && service.cameras().iter().any(|c| c.id == id), Ordering::Relaxed);
+            over.store(feed.is_none() && service.running() && service.cameras().iter().any(|c| c.id == id), Ordering::Relaxed);
             if let Some(feed) = feed {
                 run(&program, &feed, width, height, &out).await;
             }

@@ -32,7 +32,7 @@ async fn press(service: &Service, page: &str, button: &str) -> Result<(), &'stat
 pub fn pages(service: &Arc<Service>) -> PanelPages {
     let (list, read, press_on) = (Arc::clone(service), Arc::clone(service), Arc::clone(service));
     PanelPages {
-        list: Box::new(move || list.machines().iter().map(|m| (page_ref(KEY, m.id()), format!("OBS: {}", m.cfg.name))).collect()),
+        list: Box::new(move || list.machines().iter().map(|m| (page_ref(KEY, m.id()), format!("OBS: {}", m.cfg().name))).collect()),
         read: Box::new(move |page| {
             let service = Arc::clone(&read);
             Box::pin(async move { find(&service, &page).map(|m| buttons(&m)) })

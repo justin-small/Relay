@@ -220,8 +220,12 @@ impl Rtp {
 pub struct Ts {
     pmt: Option<u16>,
     video: Option<u16>,
+    other: bool,
     pes: Vec<u8>,
 }
+
+/// Stream types of video that is not H.264: MPEG-1, MPEG-2, MPEG-4 Part 2, JPEG 2000, H.265, H.266, AVS and VC-1.
+const OTHER_VIDEO: [u8; 9] = [0x01, 0x02, 0x10, 0x21, 0x24, 0x33, 0x42, 0xd2, 0xea];
 
 fn pes_access(pes: &[u8]) -> Option<Access> {
     if pes.get(..3)? != [0, 0, 1] {
@@ -252,6 +256,11 @@ fn pid(high: u8, low: u8) -> u16 {
 }
 
 impl Ts {
+    /// The program map names video, and none of it is H.264.
+    pub fn other_video(&self) -> bool {
+        self.other && self.video.is_none()
+    }
+
     pub fn push(&mut self, data: &[u8]) -> Vec<Access> {
         let mut out = Vec::new();
         for packet in data.as_chunks::<188>().0 {
@@ -276,6 +285,7 @@ impl Ts {
                         self.video = Some(pid(*a, *b));
                         break;
                     }
+                    self.other |= OTHER_VIDEO.contains(kind);
                     rest = tail.get(usize::from(u16::from_be_bytes([c & 0x0f, *d]))..).unwrap_or_default();
                 }
             } else if Some(id) == self.video {

@@ -496,21 +496,23 @@ impl Service {
         self.router.lock().ok().and_then(|r| r.clone())
     }
 
-    /// Save changes to the settings: merged into what is saved, made safe, and written.
-    pub fn save_settings(&self, changes: &Value) {
+    /// Save changes to the settings: merged into what is saved, made safe, and written. When they cannot be written nothing changes, so
+    /// that nothing is in use that a restart would lose.
+    pub fn save_settings(&self, changes: &Value) -> Result<(), AppError> {
         let mut cur = self.settings();
         if let (Some(o), Some(c)) = (cur.as_object_mut(), changes.as_object()) {
             o.extend(c.clone());
         }
         let clean = settings::clean_settings(&cur);
+        if let Err(e) = self.host.save_settings("ndi", &clean) {
+            tracing::warn!("the NDI settings could not be saved");
+            return Err(e);
+        }
         if let Ok(mut s) = self.settings.lock() {
             *s = clean.clone();
             if let Ok(mut l) = self.limits.lock() {
                 *l = Limits::from_settings(&clean);
             }
-        }
-        if self.host.save_settings("ndi", &clean).is_err() {
-            tracing::warn!("the NDI settings could not be saved");
         }
         // Open multiviews take the change; off the runtime, for stopping one joins its thread.
         let multiviews = self.multiviews.clone();
@@ -520,6 +522,7 @@ impl Service {
         }
         // Other pages waiting on the state see the change now.
         self.bump();
+        Ok(())
     }
 
     /// Every source seen online (a source) and each of Relay's own routed outputs (a destination): the video channels NDI has now.
@@ -555,11 +558,7 @@ impl Service {
             routes: Arc::clone(&routes),
             backend: Arc::new(router::Runtime),
             settings: Arc::new(move || weak.upgrade().map_or(Value::Null, |s| s.settings())),
-            save: Arc::new(move |c| {
-                if let Some(s) = w2.upgrade() {
-                    s.save_settings(&c);
-                }
-            }),
+            save: Arc::new(move |c| w2.upgrade().is_some_and(|s| s.save_settings(&c).is_ok())),
             notify: Arc::new(move || {
                 if let Some(s) = w3.upgrade() {
                     s.bump();

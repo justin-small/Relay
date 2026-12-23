@@ -155,7 +155,7 @@
 
   window.RelayOAuth.mount($('ytAccount'), '/api/admin/youtube/account', {
     manage: 'youtube.manage',
-    intro: 'Connect the church\'s YouTube channel. Relay only reads it: whether it is live and how many are watching.',
+    intro: 'Connect the church\'s YouTube channel. Relay reads whether it is live, and schedules streams if you turn that on.',
     scopeNames: {
       'https://www.googleapis.com/auth/youtube.readonly': 'Read the channel (read only)',
       'https://www.googleapis.com/auth/youtube.force-ssl': 'Read the channel and schedule its live streams',

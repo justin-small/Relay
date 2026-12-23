@@ -13,7 +13,7 @@ pub(crate) fn offer(host: &Host) {
     let speed = |name, about| Arg::number(name, about, -1.0, 1.0).optional();
     on(
         "cameras.move",
-        at("Move a camera", "Start a PTZ camera panning, tilting or zooming. It keeps going until cameras.stop.", Risk::Confirm)
+        at("Move a camera", "Start a PTZ camera panning, tilting or zooming. It stops by itself after five seconds unless sent again; cameras.stop stops it sooner.", Risk::Confirm)
             .with("action", "move")
             .arg(speed("pan", "Left (-1) to right (1)"))
             .arg(speed("tilt", "Down (-1) to up (1)"))

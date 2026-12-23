@@ -7,6 +7,7 @@
   const $ = R.$;
   const el = relayUI.el;
   const changed = N.changed;
+  const output = N.draft([$('ndiOutFps'), $('ndiOutSize')]);
   async function act(method, path, body) {
     N.showError('');
     try { N.draw(await N.send(method, path, body)); } catch (e) { N.showError(e.message); }
@@ -116,8 +117,8 @@
         box.appendChild(more);
       }
     }
-    if (document.activeElement !== $('ndiOutFps')) $('ndiOutFps').value = s.settings.out_fps;
-    if (document.activeElement !== $('ndiOutSize')) $('ndiOutSize').value = s.settings.out_size;
+    if (!output.edited() && document.activeElement !== $('ndiOutFps')) $('ndiOutFps').value = s.settings.out_fps;
+    if (!output.edited() && document.activeElement !== $('ndiOutSize')) $('ndiOutSize').value = s.settings.out_size;
     $('ndiOutFps').disabled = $('ndiOutSize').disabled = $('ndiPagesSave').disabled = !can;
   }
   function pageRow(d, can) {
@@ -135,10 +136,15 @@
     row.appendChild(el('span', 'ndistate ' + d[6][0], d[6][1]));
     return row;
   }
-  function savePages() {
+  async function savePages() {
     const on = Array.prototype.filter.call($('ndiPages').querySelectorAll('input[type=checkbox]'), function (b) { return b.checked; })
       .map(function (b) { return b.dataset.id; });
-    act('PUT', '/api/admin/ndi/outputs', { on: on, size: $('ndiOutSize').value, fps: +$('ndiOutFps').value });
+    const saved = output.saving();
+    N.showError('');
+    try {
+      const s = await N.send('PUT', '/api/admin/ndi/outputs', { on: on, size: $('ndiOutSize').value, fps: +$('ndiOutFps').value });
+      saved(); N.draw(s);
+    } catch (e) { N.showError(e.message); }
   }
   window.RelayNdiMore = function (s) { drawRouter(s); drawPages(s); };
   $('ndiRtAdd').onclick = function () {

@@ -8,6 +8,7 @@ use relay_core::languages;
 use relay_core::Host;
 use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::machine::{Machine, Timing};
 use crate::proto::ObsError;
@@ -22,12 +23,14 @@ pub struct Service {
     timing: Timing,
     machines: RwLock<Vec<Arc<Machine>>>,
     running: Mutex<bool>,
+    /// One restart (or stop) at a time, so no set of machines is built and then forgotten while it runs.
+    restarting: AsyncMutex<()>,
     me: std::sync::Weak<Service>,
 }
 
 impl Service {
     pub fn new(host: Host, timing: Timing) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { host, timing, machines: RwLock::new(Vec::new()), running: Mutex::new(false), me: std::sync::Weak::clone(me) })
+        Arc::new_cyclic(|me| Self { host, timing, machines: RwLock::new(Vec::new()), running: Mutex::new(false), restarting: AsyncMutex::new(()), me: std::sync::Weak::clone(me) })
     }
 
     /// The saved settings, cleaned.
@@ -65,28 +68,56 @@ impl Service {
     }
 
     async fn close_all(&self) {
+        let _one = self.restarting.lock().await;
         let old: Vec<Arc<Machine>> = std::mem::take(&mut *self.machines.write().unwrap_or_else(PoisonError::into_inner));
         for m in old {
             m.stop().await;
         }
     }
 
+    /// Bring the machines in line with the saved settings. Only a computer whose address or password changed is connected again, and it is told what
+    /// Start had begun.
     pub async fn restart(&self) {
-        self.close_all().await;
+        let _one = self.restarting.lock().await;
         if !*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             return;
         }
         let s = self.settings();
         let pw = passwords(&s["passwords"]);
-        let made: Vec<Arc<Machine>> = s["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|cfg| Machine::new(self.host.clone(), cfg, pw.get(cfg["id"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or_default().to_owned(), self.timing.clone()))
-            .collect();
-        (*self.machines.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&made);
-        for m in made {
+        let mut old = self.machines();
+        let (mut next, mut new, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
+        for cfg in s["machines"].as_array().into_iter().flatten() {
+            let id = cfg["id"].as_str().unwrap_or("");
+            let password = pw.get(id).and_then(Value::as_str).unwrap_or_default();
+            let was = old.iter().position(|m| m.id() == id).map(|at| old.remove(at));
+            if let Some(m) = was.as_ref().filter(|m| m.same_connection(cfg, password)) {
+                m.apply(cfg);
+                next.push(Arc::clone(m));
+                continue;
+            }
+            let m = Machine::new(self.host.clone(), cfg, password.to_owned(), self.timing.clone());
+            if let Some(was) = was {
+                // Ended before it is read from, so nothing changes under the copy.
+                if m.cfg().host.is_empty() {
+                    was.stop().await;
+                } else {
+                    was.halt().await;
+                    replaced.push(Arc::clone(&m));
+                }
+                m.inherit(&was);
+            }
+            next.push(Arc::clone(&m));
+            new.push(m);
+        }
+        for gone in old {
+            gone.stop().await;
+        }
+        *self.machines.write().unwrap_or_else(PoisonError::into_inner) = next;
+        for m in new {
             m.start();
+        }
+        for m in replaced {
+            m.publish(); // not known until it connects
         }
     }
 
@@ -116,14 +147,14 @@ impl Service {
 
     /// Each answering computer's capture inputs as connectors; one that is off says nothing, so its connectors do not turn missing.
     pub fn connector_groups(&self) -> Vec<Value> {
-        self.machines().iter().filter(|m| m.is_connected()).map(|m| crate::trace::connectors(m.id(), &m.cfg.name, &m.captures())).collect()
+        self.machines().iter().filter(|m| m.is_connected()).map(|m| crate::trace::connectors(m.id(), &m.cfg().name, &m.captures())).collect()
     }
 
     /// The signal path's hops of every computer (`trace.obs`).
     pub async fn hops(&self) -> Vec<Value> {
         let mut out = Vec::new();
         for m in self.machines() {
-            out.extend(crate::trace::hops(m.id(), &m.cfg.name, &m.path().await));
+            out.extend(crate::trace::hops(m.id(), &m.cfg().name, &m.path().await));
         }
         out
     }
@@ -142,9 +173,9 @@ impl Service {
             match m.set_scene(&scene).await {
                 Ok(()) => {
                     let from = if source.is_empty() { String::new() } else { format!(" (from {source})") };
-                    self.host.record("obs.scene", &format!("OBS ({}): switched to {}{from}", m.cfg.name, scene.chars().take(60).collect::<String>()), m.id()).await;
+                    self.host.record("obs.scene", &format!("OBS ({}): switched to {}{from}", m.cfg().name, scene.chars().take(60).collect::<String>()), m.id()).await;
                 }
-                Err(ObsError(_)) => failed.push(m.cfg.name.clone()),
+                Err(ObsError(_)) => failed.push(m.cfg().name.clone()),
             }
         }
         if failed.is_empty() { Ok(()) } else { Err(format!("OBS did not switch on {}.", failed.join(", "))) }

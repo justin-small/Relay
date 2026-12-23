@@ -388,6 +388,8 @@ pub struct Disconnected {
     /// `None` when there was no account to forget.
     pub revoked: Option<bool>,
     pub name: String,
+    /// `false`: the account could not be forgotten, and Relay's access was left alone.
+    pub saved: bool,
 }
 
 /// The module's one connection to YouTube: Connect, wait, connected, refresh, disconnect.
@@ -459,13 +461,15 @@ impl Account {
         i.raw = Some(raw);
     }
 
-    fn store(&self, record: &Map<String, Value>) {
+    fn store(&self, record: &Map<String, Value>) -> bool {
         let raw = if record.is_empty() { String::new() } else { serde_json::to_string(record).unwrap_or_default() };
-        if self.host.save_settings(KEY, &json!({"account": raw})).is_err() {
+        let saved = self.host.save_settings(KEY, &json!({"account": raw})).is_ok();
+        if !saved {
             tracing::warn!("oauth: the youtube account could not be saved");
         }
         lock(&self.inner).raw = None;
         self.load();
+        saved
     }
 
     /// [`Self::store`], only while the saved account is still `had`: one disconnected or replaced during a refresh stays so.
@@ -637,7 +641,15 @@ impl Account {
         rec.insert("via".into(), json!(via));
         rec.insert("connected_at".into(), json!(now() as i64));
         rec.insert("connected_by".into(), json!(actor.unwrap_or("")));
-        self.store(&rec);
+        let had = self.connected();
+        if !self.store(&rec) {
+            "Relay could not save the sign-in, so it was not kept. Check this computer's disk, then press Connect again.".clone_into(&mut lock(&self.inner).message);
+            // Revoking takes back the whole grant, an account already saved included.
+            if !had {
+                self.revoke_quietly(&tokens).await;
+            }
+            return;
+        }
         lock(&self.inner).message.clear();
         self.audit("youtube.connect", format!("Connected {NAME}"), name.clone());
         tracing::info!("oauth: youtube connected as {name}");
@@ -736,7 +748,10 @@ impl Account {
             let i = lock(&self.inner);
             (i.tokens.clone(), i.record.get("name").and_then(Value::as_str).unwrap_or("").to_owned())
         };
-        self.store(&Map::new());
+        if !self.store(&Map::new()) {
+            "Relay could not save the change, so the account is still connected. Try Disconnect again.".clone_into(&mut lock(&self.inner).message);
+            return Disconnected { status: self.status(), revoked: None, name, saved: false };
+        }
         lock(&self.inner).message.clear();
         let mut revoked = None;
         if let Some(t) = t {
@@ -747,7 +762,7 @@ impl Account {
             revoked = Some(ok);
         }
         self.changed();
-        Disconnected { status: self.status(), revoked, name }
+        Disconnected { status: self.status(), revoked, name, saved: true }
     }
 
     async fn revoke_quietly(&self, t: &Tokens) -> bool {
