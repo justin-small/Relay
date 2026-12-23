@@ -29,7 +29,10 @@
           <input id="wmLow" type="number" min="1" max="99"></div>
         <div class="field"><label for="wmWeak">Weak signal below (dBm)</label>
           <input id="wmWeak" type="number" min="-120" max="-20"></div>
+        <div class="field"><label for="wmButton">Alert button to flash for a mic in trouble</label><select id="wmButton"></select></div>
       </div>
+      <p class="note">The button flashes, and the people below are told, only while a schedule is open.</p>
+      <div class="field"><label>Tell these people</label><div id="wmNotify"></div></div>
     </section>
 
     <div class="ctl"><button type="button" class="primary" id="wmSave">Save</button></div>

@@ -18,7 +18,7 @@ pub mod web;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use relay_core::caps::{BoardPress, BoardWidgets, Pressing, BOARD_PRESS, BOARD_WIDGETS};
+use relay_core::caps::{BoardBuildings, BoardPress, BoardWidgets, Pressing, BOARD_BUILDINGS, BOARD_PRESS, BOARD_WIDGETS};
 use relay_core::commands::{self, Command};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
@@ -128,6 +128,15 @@ impl Module for Dmx {
                 MANIFEST.id,
                 &format!("{BOARD_WIDGETS}{}", MANIFEST.id),
                 Arc::new(BoardWidgets { definitions: Box::new(move || board::widgets(&defs)), data: Box::new(move |items: &[Value]| board::data(&data, items)) }),
+            );
+            let placed = Arc::clone(&c.service);
+            host.provide(
+                MANIFEST.id,
+                &format!("{BOARD_BUILDINGS}{}", MANIFEST.id),
+                Arc::new(BoardBuildings(Box::new(move |item: &Value| {
+                    let what = item["props"]["action"].as_str().filter(|a| !a.is_empty())?;
+                    placed.buildings_of((what != "release").then_some(what))
+                }))),
             );
             let pressed = c.clone();
             host.provide(

@@ -192,7 +192,8 @@ async fn a_whole_scan_finds_a_device_probes_it_and_reads_it() {
     device.lock().up = false;
     r.service().scan_once().await;
     assert_eq!(r.service().snapshot()["devices"][0]["reachable"], json!(false), "a device that stops answering is unreachable");
-    assert_eq!(Module::health(&*r.module).state, HealthState::Error, "and that is a problem, with its card");
+    r.service().scan_once().await;
+    assert_eq!(Module::health(&*r.module).state, HealthState::Error, "two silent scans are a problem, with its card");
 }
 
 #[tokio::test]
@@ -282,7 +283,7 @@ async fn the_state_route_reads_what_the_page_reads() {
     assert_eq!(status, StatusCode::OK);
     let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["devices", "error", "leader", "levels", "online", "problems", "reachable", "running", "scanned", "starred", "unreachable"]);
+    assert_eq!(keys, ["devices", "error", "leader", "level_note", "levels", "online", "problems", "reachable", "running", "scanned", "starred", "unreachable"]);
     assert_eq!(body["devices"].as_array().unwrap().len(), 3);
     r.role("viewer");
     assert_eq!(r.post("/api/admin/dante/scan", json!({})).await.0, StatusCode::FORBIDDEN, "a viewer cannot scan");

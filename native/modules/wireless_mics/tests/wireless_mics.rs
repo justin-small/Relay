@@ -451,6 +451,73 @@ async fn a_receiver_that_is_connected_shows_its_readings_and_who_is_on_the_posit
 }
 
 #[test]
+fn slx_d_reports_and_meters() {
+    let mut chans = vec![Chan::default()];
+    for m in ["REP 1 TX_MODEL SLXD2", "REP 1 TX_BATT_BARS 004", "REP 1 TX_BATT_MINS 00125", "SAMPLE 1 ALL 102 100 070"] {
+        apply(&mut chans, &words(m));
+    }
+    let c = &chans[0];
+    assert_eq!((c.present, c.tx.as_str(), c.battery, c.minutes, c.rf_dbm, c.audio), (true, "SLXD2", Some(80), Some(125), Some(-50), Some(30)));
+    apply(&mut chans, &words("REP 1 TX_BATT_MINS 65534"));
+    assert_eq!(chans[0].minutes, None, "still being worked out");
+    apply(&mut chans, &words("REP 1 TX_MODEL UNKNOWN"));
+    assert_eq!((chans[0].present, chans[0].gone, chans[0].last_battery), (false, true, Some(80)));
+}
+
+struct Button(Mutex<Vec<&'static str>>);
+
+impl relay_core::caps::AlertButtons for Button {
+    fn buttons(&self) -> Vec<(String, String)> {
+        vec![("b1".to_owned(), "Stage".to_owned())]
+    }
+    fn is_on(&self, _id: &str) -> bool {
+        self.0.lock().unwrap().last() == Some(&"press")
+    }
+    fn exists(&self, id: &str) -> bool {
+        id == "b1"
+    }
+    fn press(&self, _id: &str, _by: &str) -> bool {
+        self.0.lock().unwrap().push("press");
+        true
+    }
+    fn cancel(&self, _id: &str) -> bool {
+        self.0.lock().unwrap().push("cancel");
+        true
+    }
+}
+
+/// A transmitter that goes while a schedule is open is bad until cleared, and presses the button once. Assigning a
+/// position meanwhile does not reconnect: the fake takes one connection only.
+#[tokio::test]
+async fn a_lost_transmitter_is_bad_presses_the_button_once_and_assigning_keeps_the_connection() {
+    let r = rig().await;
+    let (fake, port) = fake_shure().await;
+    let button = Arc::new(Button(Mutex::default()));
+    let cap: Arc<dyn relay_core::caps::AlertButtons> = Arc::clone(&button) as _;
+    r.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(cap)));
+    r.host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(|| true))));
+    r.module.start(r.host.clone(), json!({})).await.unwrap();
+    let body = json!({"receivers": [{"id": "a1", "name": "Stage", "host": "127.0.0.1", "port": port, "channels": 2}], "button": "b1", "low_battery": 5});
+    assert_eq!(r.put(body).await.0, StatusCode::OK);
+    wait_for("the transmitter", || async { card(&r.get().await.1, "a1:1")["present"] == true }).await;
+    assert_eq!(card(&r.get().await.1, "a1:2")["level"], "ok", "a channel never heard stays quiet");
+
+    let (code, v) = r.send(Method::PUT, "/api/admin/wireless-mics/assign", Some(json!({"key": "a1:1", "position_ref": "position:pco:7/9"}))).await;
+    assert_eq!((code, card(&v, "a1:1")["position"].clone(), card(&v, "a1:1")["online"].clone()), (StatusCode::OK, json!("Vocals"), json!(true)));
+
+    fake.to_client.send(Some("< REP 1 TX_TYPE UNKN >".to_owned())).unwrap();
+    wait_for("it to be lost", || async { card(&r.get().await.1, "a1:1")["level"] == "bad" }).await;
+    assert_eq!(card(&r.get().await.1, "a1:1")["warnings"][0]["text"], "Transmitter lost");
+    assert_eq!(r.module.health().state, HealthState::Warn);
+    wait_for("the press", || async { !button.0.lock().unwrap().is_empty() }).await;
+
+    let (_, v) = r.send(Method::POST, "/api/admin/wireless-mics/clear", Some(json!({"key": "a1:1"}))).await;
+    assert_eq!(card(&v, "a1:1")["level"], "ok");
+    wait_for("the button off", || async { *button.0.lock().unwrap() == ["press", "cancel"] }).await;
+    r.module.stop().await;
+}
+
+#[test]
 fn validate_uses_the_directory_it_is_given() {
     let church = Church(Mutex::new(vec![DirItem { reference: "position:pco:1/2".into(), name: "Keys".into(), parent: String::new(), team: String::new(), missing: false }]));
     let raw = json!({"assign": {"k": {"position_ref": "position:pco:1/2", "position_name": "old"}, "none": {"position_ref": ""}, "nothing": 4}});

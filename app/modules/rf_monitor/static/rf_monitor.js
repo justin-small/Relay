@@ -8,6 +8,8 @@
   const el = ui.el;
   const BASE = '/api/admin/rf-monitor';
   const showError = ui.note('rfErr');
+  // What stands until it is put right, on its own line so a poll never wipes what an action said.
+  const showStanding = ui.note('rfNet');
   const act = ui.buttons(function (m) { showError(m); });
   const STATUS = { on: ['on', 'on air'], quiet: ['warn', 'quiet'], off: ['idle', 'off'], dropout: ['err', 'dropout'], nosignal: ['idle', 'no reading'] };
   const SWEEPS_KEPT = 40;
@@ -21,6 +23,8 @@
   let notify = [];
   let sweeps = [];           // recent sweeps, newest last: the waterfall
   let history = { lines: {} };
+  let formSaved = '';        // the saved settings the forms were built from
+  const radios = new Map();  // SDR id to where its state is shown
 
   function id() { return Math.random().toString(36).slice(2, 8); }
   function edit() { editing = true; }
@@ -102,7 +106,7 @@
     else if (state.strangers.length) t = 'unknown carrier at ' + state.strangers.join(', ') + ' MHz';
     else if (state.devices.length && state.mics.length) t = 'all well';
     $('rfSum').textContent = t;
-    showError(state.network);
+    showStanding([state.network, state.button_problem].filter(Boolean).join(' '));
   }
 
   // ---- band sweep ------------------------------------------------------------------------------------------------
@@ -192,7 +196,8 @@
   async function drawBases() {
     const out = await ui.api('GET', BASE + '/baselines');
     $('rfBases').replaceChildren(...(out.baselines.length ? out.baselines.map(function (b) {
-      return el('div', 'lrow tight', el('span', '', el('strong', '', b.name), ' ',
+      const used = !!state && state.settings.baseline === b.id;
+      return el('div', 'lrow tight', el('span', '', el('strong', '', b.name), ' ', used ? ui.pill('used for alerts', 'on') : null, ' ',
         el('span', 'note', new Date(b.at * 1000).toLocaleDateString() + (b.start_mhz ? ' · ' + b.start_mhz.toFixed(0) + '–' + b.stop_mhz.toFixed(0) + ' MHz' : ''))),
       el('span', 'ctl',
         act('Compare with the last sweep', async function () {
@@ -200,6 +205,10 @@
           $('rfBaseOut').replaceChildren(el('p', 'note', 'New since "' + c.baseline + '": ' + (c.new.length ? '' : 'nothing.')),
             ...c.new.map(function (n) { return el('div', 'lrow tight', el('span', 'mono', n.mhz.toFixed(3) + ' MHz'), el('span', 'note', '+' + n.rise_db + ' dB')); }));
         }, 'sm'),
+        manage ? act(used ? 'Stop using' : 'Use for alerts', async function () {
+          state = await ui.api('POST', BASE + '/baseline', { id: used ? '' : b.id });
+          drawBases();
+        }, 'sm') : null,
         manage ? act('Delete', async function () {
           if (!await ui.confirm('Delete the baseline "' + b.name + '"?', { danger: true })) return;
           await ui.api('DELETE', BASE + '/baselines/' + encodeURIComponent(b.id));
@@ -214,7 +223,8 @@
     if (!c.available) { $('rfCross').replaceChildren(el('p', 'note', 'Turn on the Wireless mics module to compare the SDR with each receiver.')); return; }
     $('rfCross').replaceChildren(
       el('p', 'note', c.matched + ' of ' + state.mics.length + ' mics matched a receiver by name' + (c.offset_db === null ? '.' : '. The SDR reads ' + c.offset_db.toFixed(0) + ' dB from the receivers\' dBm.')),
-      ...c.findings.map(function (f) { return el('div', 'notice ' + (f.level === 'bad' ? 'err' : 'warn'), el('strong', '', f.name + ': '), f.text); }));
+      ...c.findings.map(function (f) { return el('div', 'notice ' + (f.level === 'bad' ? 'err' : 'warn'), el('strong', '', f.name + ': '), f.text); }),
+      (c.offline || []).length ? el('p', 'note', 'Receiver offline, so not compared: ' + c.offline.join(', ')) : null);
   }
 
   async function drawClips() {
@@ -237,8 +247,15 @@
     drawForm();
   }
 
+  function showRadio(node, key) {
+    const live = state.devices.find(function (x) { return x.id === key; }) || {};
+    node.replaceChildren(ui.pill(live.state === 'reading' ? 'reading' : (live.detail || 'starting'), live.state === 'reading' ? 'on' : (live.state === 'failed' ? 'err' : 'warn')));
+  }
+
   function deviceRow(d, at) {
-    const live = state.devices.find(function (x) { return x.id === d.id; }) || {};
+    const shown = el('span');
+    radios.set(d.id, shown);
+    showRadio(shown, d.id);
     const gain = el('select', { disabled: !manage }, el('option', { value: '', text: 'Tuner automatic' }),
       ...state.gains.map(function (g) { return el('option', { value: g, text: (g / 10).toFixed(1) + ' dB' }); }));
     gain.value = d.gain === null || d.gain === undefined ? '' : String(d.gain);
@@ -252,7 +269,7 @@
         remote ? ui.field('Port', input(d.port, { type: 'number', min: 1, max: 65535 }, function (v) { d.port = +v || 1234; })) : null,
         ui.field('Gain', gain),
         ui.field('Correction (ppm)', input(d.ppm, { type: 'number', min: -200, max: 200 }, function (v) { d.ppm = +v || 0; }))),
-      el('div', 'ctl', ui.pill(live.state === 'reading' ? 'reading' : (live.detail || 'starting'), live.state === 'reading' ? 'on' : (live.state === 'failed' ? 'err' : 'warn')),
+      el('div', 'ctl', shown,
         manage ? act('Find the best gain', async function () {
           if (editing) throw new Error('Save your changes first.');
           const out = await ui.api('POST', BASE + '/autogain', { device: d.id });
@@ -283,6 +300,7 @@
   }
 
   function drawForm() {
+    radios.clear();
     $('rfDevices').replaceChildren(...(draft.devices.length ? draft.devices.map(deviceRow) : [el('p', 'note', 'No SDR yet. Plug an RTL-SDR into this computer and add it.')]));
     $('rfRoster').replaceChildren(...draft.mics.map(micRow));
     ['rfAddLocal', 'rfAddRemote', 'rfAddMic'].forEach(function (k) { $(k).disabled = !manage; });
@@ -292,17 +310,29 @@
     const s = state.settings;
     $('rfBandStart').value = s.band.start_mhz; $('rfBandStop').value = s.band.stop_mhz;
     $('rfMargin').value = s.margin_db; $('rfDrop').value = s.dropout_s; $('rfUnknown').value = s.unknown_db;
-    $('rfScan').value = s.scan_min; $('rfButton').value = s.button; $('rfAlerts').value = s.alerts_on ? '1' : '0';
+    $('rfScan').value = s.scan_min; $('rfAlerts').value = s.alerts_on ? '1' : '0';
+    const missing = s.button && !state.button_id;
+    $('rfButton').replaceChildren(el('option', { value: '', text: 'None' }),
+      ...(state.buttons || []).map(function (b) { return el('option', { value: b.id, text: b.name }); }),
+      ...(missing ? [el('option', { value: s.button, text: s.button + ' (no such button)' })] : []));
+    $('rfButton').value = state.button_id || s.button;
     $('rfIgnore').value = s.ignore_mhz.join(', ');
     notify = (s.notify || []).slice();
     ['rfBandStart', 'rfBandStop', 'rfMargin', 'rfDrop', 'rfUnknown', 'rfScan', 'rfButton', 'rfAlerts', 'rfIgnore'].forEach(function (k) { $(k).disabled = !manage; });
   }
 
-  function load() {
-    draft = {
+  function savedForm() {
+    return {
       devices: state.devices.map(function (d) { return { id: d.id, name: d.name, source: d.source, serial: d.serial || '', host: d.host || '', port: d.port || 1234, gain: d.gain === undefined ? null : d.gain, ppm: d.ppm || 0 }; }),
       mics: state.mics.map(function (m) { return { id: m.id, name: m.name, mhz: m.mhz, device: m.device, position: m.position || '', expected_db: m.expected_db === undefined ? null : m.expected_db }; }),
     };
+  }
+  // What the forms show: a poll that leaves this alone leaves the forms alone.
+  function formKey() { return JSON.stringify([savedForm(), state.settings, state.buttons, state.button_id]); }
+
+  function load() {
+    draft = savedForm();
+    formSaved = formKey();
     fillSettings(); drawNotify(); drawForm();
   }
 
@@ -325,10 +355,10 @@
     try {
       const first = !state;
       state = await ui.api('GET', BASE, undefined, { cache: 'no-store' });
-      if (first || !editing) load();
+      if (first || (!editing && formKey() !== formSaved)) load();
+      else radios.forEach(showRadio);
       drawLive();
-      showError(state.network);
-    } catch (e) { showError(e.message); }
+    } catch (e) { showStanding(e.message); }
   }
 
   async function refreshHistory() {
@@ -382,8 +412,9 @@
     drawCross().catch(function (e) { showError(e.message); });
   }
   const page = $('rfMics').closest('.page');
-  refresh().then(compareReceivers);
-  refreshHistory(); drawBases(); drawClips();
+  // The baselines are drawn after the first view, which says which one alerts use.
+  refresh().then(function () { compareReceivers(); drawBases(); });
+  refreshHistory(); drawClips();
   window.addEventListener('resize', function () { if (state && ui.shown($('rfSpectrum'))) drawSweeps(); });
   setInterval(function () { if (ui.shown(page)) refresh(); }, 1000);
   setInterval(function () { if (ui.shown(page)) { refreshHistory(); compareReceivers(); } }, 5000);

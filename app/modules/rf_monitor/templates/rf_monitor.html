@@ -4,6 +4,7 @@
       crowded band without waiting for a receiver to complain. The dongle sits on this computer or on another one running
       <code>rtl_tcp</code>. It only listens.</p>
     <div class="note err" id="rfErr" hidden></div>
+    <div class="note warn" id="rfNet" hidden></div>
 
     <section data-task="Monitor">
       <h3>Mics now</h3>
@@ -91,7 +92,7 @@
       <div class="row">
         <div class="field"><label for="rfUnknown">Unknown carrier above (dB)</label><input id="rfUnknown" type="number" min="10" max="60"></div>
         <div class="field"><label for="rfScan">Scan for unknown carriers every (minutes, 0 is off)</label><input id="rfScan" type="number" min="0" max="240"></div>
-        <div class="field"><label for="rfButton">Alert button to flash</label><input id="rfButton" maxlength="40"></div>
+        <div class="field"><label for="rfButton">Alert button to flash</label><select id="rfButton"></select></div>
         <div class="field"><label for="rfAlerts">Alerts</label>
           <select id="rfAlerts"><option value="1">On</option><option value="0">Off</option></select></div>
       </div>

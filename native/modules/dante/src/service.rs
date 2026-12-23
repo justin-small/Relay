@@ -94,6 +94,9 @@ struct State {
     /// `(device key, {"device", "channels"})`, in the order the devices were checked.
     levels: Vec<(String, Value)>,
     scanned: f64,
+    /// Why there are no levels from heartbeats, or from hardware boxes; empty when there is nothing to say.
+    heartbeat_note: &'static str,
+    meter_note: &'static str,
 }
 
 pub struct Service {
@@ -109,6 +112,10 @@ pub struct Service {
     /// This computer's addresses and when they were listed: listing them is a system call the meter loop need not make every second.
     local: Mutex<Option<(Instant, Arc<BTreeSet<String>>)>>,
     running: AtomicBool,
+    /// Whether the heartbeat listener is open; until it is, each scan tries again.
+    hearing: AtomicBool,
+    /// The stage button this module pressed.
+    pressed: Arc<Mutex<Option<String>>>,
     /// Held across a stop and a restart, so one never undoes the other.
     life: tokio::sync::Mutex<()>,
 }
@@ -127,9 +134,12 @@ impl Service {
             wake: Notify::new(),
             local: Mutex::new(None),
             running: AtomicBool::new(false),
+            hearing: AtomicBool::new(false),
+            pressed: Arc::default(),
             life: tokio::sync::Mutex::default(),
         });
-        service.monitor.set_stage(Some(Arc::new(move |_why: &str, on: bool| monitor::stage_alert(&host, on))));
+        let pressed = Arc::clone(&service.pressed);
+        service.monitor.set_stage(Some(Arc::new(move |_why: &str, on: bool| monitor::stage_alert(&host, on, &pressed))));
         service
     }
 
@@ -194,8 +204,24 @@ impl Service {
         // from one device to the next.
         let idle = Mutex::new(Vec::new());
         let devices: Vec<Value> = futures_util::stream::iter(inventory(&found).into_iter().enumerate()).map(|(i, d)| self.look_at(i, d, &idle)).buffered(SCAN_AT_ONCE).collect().await;
-        self.record(devices.clone());
+        let shown = self.with_stale(devices.clone());
+        self.record(shown);
         self.monitor.observe(&devices).await;
+    }
+
+    /// A device that one scan missed is still listed, marked stale, until [`monitor::MISSING_SCANS`] have missed it.
+    fn with_stale(&self, mut devices: Vec<Value>) -> Vec<Value> {
+        let found: BTreeSet<String> = devices.iter().map(|d| text(&d["key"]).to_owned()).collect();
+        for old in self.devices_shared().iter().filter(|d| !found.contains(text(&d["key"]))) {
+            let missed = old["missed"].as_u64().unwrap_or(0) + 1;
+            if missed < u64::from(monitor::MISSING_SCANS) {
+                let mut kept = old.clone();
+                kept["missed"] = json!(missed);
+                kept["stale"] = json!(true);
+                devices.push(kept);
+            }
+        }
+        devices
     }
 
     /// One device of a scan: probed and, when it answers, read.
@@ -211,7 +237,12 @@ impl Service {
         let taken = idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
         let sock = taken.or_else(|| arc::socket(self.host.net()).ok());
         if let Some(sock) = &sock {
-            d["reachable"] = Self::probe_on(sock, &ip, port, seq, self.tuning.probe_wait).await.map_or(Value::Null, |b| json!(b));
+            let mut answered = Self::probe_on(sock, &ip, port, seq, self.tuning.probe_wait).await;
+            // One lost packet is asked again.
+            if matches!(answered, Ok(false)) {
+                answered = Self::probe_on(sock, &ip, port, seq, self.tuning.probe_wait).await;
+            }
+            d["reachable"] = answered.map_or(Value::Null, |b| json!(b));
         }
         d["clock"] = Value::Null;
         d["subscriptions"] = Value::Null;
@@ -312,7 +343,7 @@ impl Service {
             let mut got = self.heartbeats.levels(&ips, now);
             if got.is_none() {
                 // No signal presence in its heartbeat (a hardware box): ask it for meters.
-                self.meters.ask(text(&d["name"]), &ips, now, self.tuning.control_port).await;
+                self.ask_for_meters(text(&d["name"]), &ips, now).await;
                 got = self.meters.levels(&ips, Instant::now());
             }
             let Some(got) = got else { continue };
@@ -330,6 +361,31 @@ impl Service {
         self.state().levels = out;
     }
 
+    /// Ask a device to push its meters to the address of this computer that reaches it: never 0.0.0.0, which tells it to stop.
+    async fn ask_for_meters(&self, name: &str, ips: &[String], now: Instant) {
+        let Some(mine) = self.meters.local() else { return };
+        let mut source = None;
+        if mine.ip().is_unspecified() {
+            let Some(address) = self.source_for(ips).await else {
+                self.state().meter_note = "No levels from hardware boxes: Relay cannot tell which of its addresses reaches them. Choose a Dante port in Network.";
+                return;
+            };
+            source = Some((address, self.mac_of(&address.to_string())));
+        }
+        self.state().meter_note = "";
+        self.meters.ask(name, ips, now, self.tuning.control_port, source).await;
+    }
+
+    /// The local address the system would send to one of `ips` from.
+    async fn source_for(&self, ips: &[String]) -> Option<Ipv4Addr> {
+        let sock = arc::socket(self.host.net()).ok()?;
+        sock.connect((ips.first()?.parse::<IpAddr>().ok()?, self.tuning.control_port)).await.ok()?;
+        match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(a) if !a.is_unspecified() => Some(a),
+            _ => None,
+        }
+    }
+
     /// The last meter reading of one device, by its key.
     pub fn levels_of(&self, key: &str) -> Option<Value> {
         self.state().levels.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
@@ -338,6 +394,7 @@ impl Service {
     // ---------------------------------------------------------------------------------------------- loops
     async fn scan_loop(self: Arc<Self>) {
         loop {
+            self.open_listeners();
             self.scan_once().await;
             tokio::select! {
                 () = self.host.shutdown.wait() => return,
@@ -374,32 +431,50 @@ impl Service {
             return;
         }
         self.running.store(true, Ordering::SeqCst);
+        // Before the loops, so only one of them ever opens at a time.
+        self.open_listeners();
         tasks.push(tokio::spawn(Arc::clone(self).scan_loop()));
         tasks.push(tokio::spawn(Arc::clone(self).meter_loop()));
-        drop(tasks);
-        match self.host.net().udp(CLASS_ID, &UdpOptions { port: self.tuning.heartbeat_port, reuse: true, ..UdpOptions::default() }) {
-            Ok(sock) => {
-                if self.tuning.heartbeat_join {
-                    let iface = match self.host.net().routed_address(CLASS_ID) {
-                        Some(IpAddr::V4(a)) => a,
-                        _ => Ipv4Addr::UNSPECIFIED,
-                    };
-                    if sock.join_multicast_v4(Ipv4Addr::from(heartbeat::GROUP), iface).is_err() {
-                        tracing::warn!("dante: cannot listen for heartbeats, so no levels");
-                        return;
-                    }
+    }
+
+    /// Open the heartbeat and meter listeners that are not open yet. One that fails does not hold up the other.
+    fn open_listeners(&self) {
+        if !self.hearing.load(Ordering::SeqCst) {
+            let note = match self.listen_heartbeats() {
+                Ok(()) => "",
+                Err(why) => {
+                    tracing::warn!("dante: cannot listen for heartbeats: {why}");
+                    "Relay cannot listen for Dante heartbeats, so devices that only send those show no levels."
                 }
-                self.heartbeats.listen(sock);
-            }
-            Err(e) => tracing::warn!("dante: cannot listen for heartbeats, so no levels: {e}"),
+            };
+            self.hearing.store(note.is_empty(), Ordering::SeqCst);
+            self.state().heartbeat_note = note;
         }
-        match self.host.net().udp(CLASS_ID, &UdpOptions { port: self.tuning.meter_port, reuse: true, ..UdpOptions::default() }) {
-            Ok(sock) => {
-                let mac = sock.local_addr().ok().map_or([0; 6], |a| self.mac_of(&a.ip().to_string()));
-                self.meters.listen(sock, mac);
+        if self.meters.local().is_none() {
+            match self.host.net().udp(CLASS_ID, &UdpOptions { port: self.tuning.meter_port, reuse: true, ..UdpOptions::default() }) {
+                Ok(sock) => {
+                    let mac = sock.local_addr().ok().map_or([0; 6], |a| self.mac_of(&a.ip().to_string()));
+                    self.meters.listen(sock, mac);
+                }
+                Err(e) => {
+                    tracing::warn!("dante: cannot listen for device meters: {e}");
+                    self.state().meter_note = "Relay cannot listen for device meters, so hardware boxes show no levels.";
+                }
             }
-            Err(e) => tracing::warn!("dante: cannot listen for device meters, so no levels from hardware boxes: {e}"),
         }
+    }
+
+    fn listen_heartbeats(&self) -> Result<(), String> {
+        let sock = self.host.net().udp(CLASS_ID, &UdpOptions { port: self.tuning.heartbeat_port, reuse: true, ..UdpOptions::default() }).map_err(|e| e.message)?;
+        if self.tuning.heartbeat_join {
+            let iface = match self.host.net().routed_address(CLASS_ID) {
+                Some(IpAddr::V4(a)) => a,
+                _ => Ipv4Addr::UNSPECIFIED,
+            };
+            sock.join_multicast_v4(Ipv4Addr::from(heartbeat::GROUP), iface).map_err(|e| e.to_string())?;
+        }
+        self.heartbeats.listen(sock);
+        Ok(())
     }
 
     /// The hardware address of the port that has `address`, or zeros.
@@ -415,22 +490,27 @@ impl Service {
         out
     }
 
+    /// Switch off: stop, and take down the stage alert this module raised.
     pub async fn stop(&self) {
         let _turn = self.life.lock().await;
         self.halt().await;
+        monitor::stage_alert(&self.host, false, &self.pressed);
+        self.monitor.forget_problems();
     }
 
     async fn halt(&self) {
         self.running.store(false, Ordering::SeqCst);
-        // Devices asked for meters are told to stop, then every listener ends: tasks, so none of it waits on a thread.
-        self.meters.release(self.tuning.control_port).await;
-        self.meters.stop();
-        self.heartbeats.stop();
+        // The loops end first, so none opens a listener again. Then devices asked for meters are told to stop and every listener ends: tasks, so none
+        // of it waits on a thread.
         let tasks: Vec<JoinHandle<()>> = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner));
         for t in tasks {
             t.abort();
             let _ = t.await;
         }
+        self.meters.release(self.tuning.control_port).await;
+        self.meters.stop();
+        self.heartbeats.stop();
+        self.hearing.store(false, Ordering::SeqCst);
     }
 
     /// Scan again now. With the loop running it wakes the loop; without it, scans here.
@@ -444,9 +524,10 @@ impl Service {
 
     // ---------------------------------------------------------------------------------------------- what is shown
     pub fn snapshot(&self) -> Value {
-        let (devices, error, scanned, levels) = {
+        let (devices, error, scanned, levels, notes) = {
             let s = self.state();
-            (Arc::clone(&s.devices), s.error.clone(), s.scanned, s.levels.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+            let notes: Vec<&str> = [s.heartbeat_note, s.meter_note].into_iter().filter(|n| !n.is_empty()).collect();
+            (Arc::clone(&s.devices), s.error.clone(), s.scanned, s.levels.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), notes.join(" "))
         };
         let count = |f: &dyn Fn(&Value) -> bool| devices.iter().filter(|d| f(d)).count();
         json!({
@@ -459,6 +540,7 @@ impl Service {
             "unreachable": count(&|d| d["reachable"] == json!(false)),
             "problems": self.monitor.current(),
             "levels": levels,
+            "level_note": notes,
             "leader": monitor::leader_of(&devices),
         })
     }

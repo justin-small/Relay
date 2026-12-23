@@ -138,6 +138,8 @@ struct Fake {
     seen: Mutex<Vec<(String, Vec<Value>)>>,
     states: Mutex<HashMap<String, BTreeSet<&'static str>>>,
     sockets: Mutex<Vec<mpsc::UnboundedSender<String>>>,
+    /// Fallen off the network: nothing more is answered, and the socket stays open.
+    silent: std::sync::atomic::AtomicBool,
 }
 
 fn state_for(fake: &Fake, device: &str) -> Value {
@@ -175,6 +177,9 @@ async fn serve(fake: Arc<Fake>) -> u16 {
                                 Frame::Pong => fake.seen.lock().unwrap().push(("pong".into(), vec![])),
                                 Frame::Event(name, args) => {
                                     fake.seen.lock().unwrap().push((name.clone(), args.clone()));
+                                    if fake.silent.load(std::sync::atomic::Ordering::Relaxed) {
+                                        continue;
+                                    }
                                     let reply = match name.as_str() {
                                         "devices" => Some(encode_event("devices", &[json!([{"id": "d1", "name": "Wide"}, {"id": "d2", "name": "Pastor"}])])),
                                         "bus_options" => Some(encode_event("bus_options", &[json!(buses())])),
@@ -225,7 +230,7 @@ struct Rig {
 }
 
 fn fast() -> Timing {
-    Timing { refresh: Duration::from_millis(200), quiet: Duration::from_secs(4), backoff: vec![Duration::from_millis(60)], open: Duration::from_secs(2), poll: Duration::from_millis(20) }
+    Timing { refresh: Duration::from_millis(200), quiet: Duration::from_secs(4), answer: Duration::from_secs(1), backoff: vec![Duration::from_millis(60)], open: Duration::from_secs(2), poll: Duration::from_millis(20) }
 }
 
 fn rig(timing: Timing) -> Rig {
@@ -275,6 +280,21 @@ fn flags(cams: &[Value]) -> Vec<(bool, bool)> {
 }
 
 // ------------------------------------------------------------------ tests
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_stops_answering_leaves_no_tally_lit() {
+    let fake = Arc::new(Fake::default());
+    fake.states.lock().unwrap().insert("d1".into(), BTreeSet::from(["pg"]));
+    let port = serve(Arc::clone(&fake)).await;
+    let r = rig(fast());
+    r.address(port);
+    r.start().await;
+    assert!(until(4.0, || r.screens.from("tally_arbiter").is_some_and(|c| c.len() == 2)).await);
+    fake.silent.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Sooner than the four seconds of quiet that would otherwise end it.
+    assert!(until(3.0, || r.screens.from("tally_arbiter").is_none()).await, "the last tally is cleared");
+    r.module.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn follows_a_server_and_publishes_into_the_tally() {
     let fake = Arc::new(Fake::default());

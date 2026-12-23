@@ -38,9 +38,8 @@ pub fn run<S: IqSource>(src: &mut S, start: u32, stop: u32, bins: usize, frames:
     for &c in &p.centers {
         src.tune(c)?;
         let mut got = 0;
-        // the first reads after a retune still hold the old frequency; read and discard one block
-        let mut junk = vec![0u8; 16384];
-        src.read(&mut junk)?;
+        // what was captured before the retune still holds the old frequency
+        src.flush()?;
         while got < raw.len() {
             let n = src.read(&mut raw[got..])?;
             if n == 0 {

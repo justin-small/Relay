@@ -387,6 +387,75 @@ async fn the_sdr_is_checked_against_the_receiver_that_hears_the_same_mic() {
 }
 
 #[tokio::test]
+async fn a_missing_alert_button_is_said_and_one_chosen_by_id_is_found_whatever_its_name() {
+    let missing = rig(&json!({"button": "Stage lights"}), true);
+    let service = Arc::clone(missing.service());
+    service.start();
+    until("the SDR", || service.view()["devices"][0]["state"] == "reading").await;
+    assert_eq!(service.view()["button_problem"], "No alert button is named Stage lights.");
+    assert_eq!(missing.module.health().detail, "No alert button is named Stage lights.");
+    service.stop().await;
+
+    let by_id = rig(&json!({"button": "b1"}), true);
+    let v = by_id.service().view();
+    assert_eq!((&v["button_id"], &v["button_problem"]), (&json!("b1"), &Value::Null));
+}
+
+#[tokio::test]
+async fn a_sweep_given_up_on_does_not_leave_the_sdr_busy_and_a_check_during_one_is_refused() {
+    let rig = rig(&json!({}), true);
+    let service = Arc::clone(rig.service());
+    service.start();
+    until("the SDR", || service.view()["devices"][0]["state"] == "reading").await;
+    // Polled once and dropped, as the server does when the browser goes away.
+    assert!(tokio::time::timeout(Duration::ZERO, service.sweep(None, None)).await.is_err());
+    service.sweep(None, None).await.unwrap();
+
+    let (swept, checked) = tokio::join!(service.sweep(None, None), service.preflight());
+    swept.unwrap();
+    assert!(checked.unwrap_err().contains("busy"));
+    assert!(service.view()["preflight"].is_null(), "no report, so nobody was told");
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn an_offline_receiver_and_gear_typed_in_by_hand_are_not_blamed() {
+    let rig = rig(&json!({}), true);
+    let service = Arc::clone(rig.service());
+    rig.host.provide(
+        "wireless_mics",
+        WIRELESS_READINGS,
+        Arc::new(WirelessReadings(Box::new(|| {
+            vec![
+                json!({"name": "Pastor", "present": false, "online": false, "rf_dbm": null, "battery": null}),
+                json!({"name": "Choir", "present": false, "online": null, "rf_dbm": null, "battery": null}),
+            ]
+        }))),
+    );
+    service.start();
+    until("both read", || mic(&service.view(), "m2")["status"] == "on" && mic(&service.view(), "m1")["over"].is_number()).await;
+    let report = service.cross_check();
+    assert!(report["findings"].as_array().unwrap().is_empty(), "{report}");
+    assert_eq!(report["offline"], json!(["Pastor"]));
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn a_carrier_in_the_chosen_baseline_is_not_an_unknown_one() {
+    let rig = rig(&json!({}), true);
+    let service = Arc::clone(rig.service());
+    rig.air.lock().unwrap().push((523_300_000.0, 0.5));
+    service.start();
+    until("the SDR", || service.view()["devices"][0]["state"] == "reading").await;
+    assert_eq!(service.sweep(None, None).await.unwrap()["strangers"].as_array().unwrap().len(), 1);
+    let id = service.save_baseline("Main room").await.unwrap()["id"].as_str().unwrap().to_owned();
+    assert!(service.use_baseline("nope").await.is_err());
+    assert_eq!(service.use_baseline(&id).await.unwrap()["settings"]["baseline"], json!(id));
+    assert!(service.sweep(None, None).await.unwrap()["strangers"].as_array().unwrap().is_empty());
+    service.stop().await;
+}
+
+#[tokio::test]
 async fn every_route_wants_a_signed_in_user() {
     let rig = rig(&json!({}), true);
     let routes = rig.module.routes();

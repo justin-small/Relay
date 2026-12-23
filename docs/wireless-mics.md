@@ -20,10 +20,17 @@ shows who is scheduled there.
   needs the Planning Center module and a followed plan.
 - **Warnings** on the page: low battery (default 20%, 10% is shown as bad), weak signal (default below -85 dBm), muted,
   receiver offline.
+- **Transmitter lost**: a transmitter that goes with a low battery, or while a schedule is open, shows as bad until it
+  returns or someone presses Clear.
+- **Being told**: a bad card turns the module's health to a warning. While a schedule is open it can also flash an alert
+  button and send the chosen people a crew notification.
+- **SLX-D** names its values `TX_MODEL`, `TX_BATT_BARS` (0-5, shown as 20% a bar) and `TX_BATT_MINS`, and meters with
+  `< SAMPLE 1 ALL <peak> <audio> <rf> >`, each the number minus 120. This follows Bitfocus's Companion module for Shure,
+  not Shure's document.
 
 ## Not yet
 
-Sennheiser EW-DX, raising an Alert on a warning, cards on `/screen`, the gear list on the Network page, and Axient Digital
+Sennheiser EW-DX, cards on `/screen`, the gear list on the Network page, and Axient Digital
 (its channels map to several transmitter slots). Volunteer names and photos stay on the admin page; no audience page shows them.
 
 ## Things to check on a real receiver

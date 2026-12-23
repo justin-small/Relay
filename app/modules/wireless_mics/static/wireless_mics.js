@@ -11,6 +11,30 @@
   let state = null;      // what the server last said
   let draft = null;      // receivers and manual gear being edited
   let editing = false;
+  let people = [];       // who can be told
+  let notify = [];       // who is told
+
+  function drawNotify() {
+    const can = ui.can('wireless_mics.manage');
+    $('wmNotify').replaceChildren(...(people.length ? people.map(function (p) {
+      const box = ui.el('input', { type: 'checkbox', checked: notify.indexOf(p.id) >= 0, disabled: !can });
+      box.onchange = function () { editing = true; notify = notify.filter(function (x) { return x !== p.id; }); if (box.checked) notify.push(p.id); };
+      return ui.el('label', 'wmpick', box, ' ' + p.name);
+    }) : [ui.el('p', 'note', can ? 'No accounts to tell.' : 'Only an administrator can choose who is told.')]));
+  }
+
+  function fillAlerts(s) {
+    const pick = $('wmButton');
+    const missing = s.button && !s.button_id;
+    pick.replaceChildren(ui.el('option', { value: '', text: 'None' }),
+      ...(s.buttons || []).map(function (b) { return ui.el('option', { value: b.id, text: b.name }); }),
+      ...(missing ? [ui.el('option', { value: s.button, text: s.button + ' (no such button)' })] : []));
+    pick.value = s.button_id || s.button || '';
+    pick.disabled = !ui.can('wireless_mics.manage');
+    pick.onchange = function () { editing = true; };
+    notify = (s.notify || []).slice();
+    drawNotify();
+  }
 
   function newId() { return Math.random().toString(36).slice(2, 8); }
 
@@ -83,10 +107,8 @@
       sel.disabled = !ui.can('wireless_mics.manage');
       sel.onchange = async function () {
         showError('');
-        const assign = {};
-        state.cards.forEach(function (x) { if (x.position_ref) assign[x.key] = { position_ref: x.position_ref, position_name: x.position }; });
-        if (sel.value) assign[c.key] = { position_ref: sel.value, position_name: ui.pickedName(sel) || '' }; else delete assign[c.key];
-        try { await save(assign); } catch (e) { showError(e.message); }
+        const body = { key: c.key, position_ref: sel.value, position_name: (sel.value && ui.pickedName(sel)) || '' };
+        try { state = await send('PUT', '/api/admin/wireless-mics/assign', body); draw(); } catch (e) { showError(e.message); }
       };
       left.appendChild(ui.field('Position', sel));
       const meters = ui.el('div', 'wmmeters');
@@ -96,6 +118,12 @@
       card.appendChild(left);
       card.appendChild(meters);
       c.warnings.forEach(function (w) { card.appendChild(ui.el('div', 'wmwarn ' + w.level, w.text)); });
+      if (c.lost && ui.can('wireless_mics.manage')) {
+        card.appendChild(ui.button('Clear', async function () {
+          showError('');
+          try { state = await send('POST', '/api/admin/wireless-mics/clear', { key: c.key }); draw(); } catch (e) { showError(e.message); }
+        }, 'sm'));
+      }
       box.appendChild(card);
     });
   }
@@ -109,6 +137,7 @@
                 manual: s.manual.map(function (m) { return Object.assign({}, m); }) };
       $('wmLow').value = s.low_battery; $('wmWeak').value = s.weak_rf_dbm;
       drawForm();
+      fillAlerts(s);
     }
     drawCards();
     drawBenches();
@@ -132,31 +161,34 @@
     });
   }
 
-  async function save(assign) {
+  async function save() {
+    const assign = {};
+    state.cards.forEach(function (x) { if (x.position_ref) assign[x.key] = { position_ref: x.position_ref, position_name: x.position }; });
     const body = { receivers: draft.receivers, manual: draft.manual.filter(function (m) { return m.name.trim(); }),
-                   low_battery: +$('wmLow').value || 20, weak_rf_dbm: +$('wmWeak').value || -85, assign: assign };
-    if (!assign) {
-      assign = {};
-      state.cards.forEach(function (x) { if (x.position_ref) assign[x.key] = { position_ref: x.position_ref, position_name: x.position }; });
-      body.assign = assign;
-    }
+                   low_battery: +$('wmLow').value || 20, weak_rf_dbm: +$('wmWeak').value || -85, assign: assign,
+                   button: $('wmButton').value, notify: notify };
+    const next = await send('PUT', '/api/admin/wireless-mics/settings', body);
+    // Only now: a refused save keeps what was typed.
     editing = false;
-    state = await send('PUT', '/api/admin/wireless-mics/settings', body);
+    state = next;
     draw();
   }
 
   $('wmAddReceiver').onclick = function () { draft.receivers.push({ id: newId(), name: '', host: '', port: 2202, channels: 4 }); editing = true; drawForm(); };
   $('wmAddManual').onclick = function () { draft.manual.push({ id: newId(), name: '', kind: 'mic' }); editing = true; drawForm(); };
-  $('wmSave').onclick = async function () { showError(''); try { await save(null); } catch (e) { showError(e.message); } };
+  $('wmSave').onclick = async function () { showError(''); try { await save(); } catch (e) { showError(e.message); } };
+  if (ui.can('wireless_mics.manage')) send('GET', '/api/admin/wireless-mics/people').then(function (p) { people = p.people || []; drawNotify(); }).catch(function () {});
   $('wmLow').oninput = $('wmWeak').oninput = function () { editing = true; };
 
   let last = '';
+  let stale = false;     // the last poll failed, and the page says so
   async function refresh() {
     try {
       const next = await send('GET', '/api/admin/wireless-mics');
       const sig = JSON.stringify(next);
+      if (stale) { stale = false; showError(''); }
       if (sig !== last) { last = sig; state = next; draw(); }
-    } catch (e) { /* the page keeps what it shows */ }
+    } catch (e) { stale = true; showError('These readings are old: ' + e.message); }
   }
   refresh();
   setInterval(function () { if (!document.hidden && !document.getElementById('page-wirelessmics').hidden) refresh(); }, 2000);

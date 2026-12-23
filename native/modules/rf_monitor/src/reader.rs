@@ -39,6 +39,9 @@ impl<T: Tunable + Send> Radio for T {}
 pub struct Dev(pub Box<dyn Radio>);
 
 impl IqSource for Dev {
+    fn flush(&mut self) -> Result<(), String> {
+        self.0.flush()
+    }
     fn tune(&mut self, hz: u32) -> Result<(), String> {
         self.0.tune(hz)
     }
@@ -294,10 +297,10 @@ fn fill(radio: &mut Dev, buf: &mut [u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Tune and read one spectrum. The first block after a retune still holds the old frequency, so it is thrown away.
-fn spectrum(radio: &mut Dev, center: u32, junk: &mut [u8], raw: &mut [u8]) -> Result<Vec<f32>, String> {
+/// Tune and read one spectrum, throwing away what was captured before the retune.
+fn spectrum(radio: &mut Dev, center: u32, raw: &mut [u8]) -> Result<Vec<f32>, String> {
     radio.tune(center)?;
-    radio.read(junk)?;
+    radio.flush()?;
     fill(radio, raw)?;
     Ok(dsp::power_spectrum(raw, BINS))
 }
@@ -307,7 +310,6 @@ fn read_loop(radio: &mut Dev, roster: &[Mic], shared: &Shared, rx: &Receiver<Cmd
     let groups = mics::group(&hz);
     let mut rings: Vec<Ring> = groups.iter().map(|_| Ring::new(RING_BYTES)).collect();
     let mut raw = vec![0u8; BINS * FRAMES * 2];
-    let mut junk = vec![0u8; 16384];
     lock(&shared.levels).clear();
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
@@ -320,7 +322,7 @@ fn read_loop(radio: &mut Dev, roster: &[Mic], shared: &Shared, rx: &Receiver<Cmd
             }
         }
         for (group, ring) in groups.iter().zip(&mut rings) {
-            let spec = spectrum(radio, group.center, &mut junk, &mut raw)?;
+            let spec = spectrum(radio, group.center, &mut raw)?;
             ring.push(&raw);
             let rate = radio.sample_rate();
             let mut levels = lock(&shared.levels);
@@ -370,7 +372,7 @@ fn clip(radio: &mut Dev, mic: &str, roster: &[Mic], groups: &[mics::Group], ring
     let mut iq = ring.snapshot();
     let before = iq.len();
     radio.tune(group.center)?;
-    radio.read(&mut vec![0u8; 16384])?;
+    radio.flush()?;
     let mut after = vec![0u8; CLIP_AFTER_BYTES];
     fill(radio, &mut after)?;
     iq.extend_from_slice(&after);
@@ -383,11 +385,11 @@ fn auto_gain(radio: &mut Dev, around: u32) -> Result<i32, String> {
     let mut gains = radio.0.gains();
     gains.sort_unstable();
     let rate = radio.sample_rate();
-    let (mut raw, mut junk) = (vec![0u8; BINS * FRAMES * 2], vec![0u8; 16384]);
+    let mut raw = vec![0u8; BINS * FRAMES * 2];
     let mut best = gains.first().copied().ok_or("The tuner lists no gains.")?;
     for g in gains {
         radio.0.set_gain(true, g)?;
-        let spec = spectrum(radio, around, &mut junk, &mut raw)?;
+        let spec = spectrum(radio, around, &mut raw)?;
         let (lo, hi) = (dsp::bin_for(-mics::MIN_OFFSET_HZ, rate, BINS), dsp::bin_for(mics::MIN_OFFSET_HZ, rate, BINS));
         let strongest = spec.iter().enumerate().filter(|(i, _)| !(*i <= hi || *i >= lo)).map(|(_, v)| *v).fold(f32::MIN, f32::max);
         if strongest > -HEADROOM_DB {

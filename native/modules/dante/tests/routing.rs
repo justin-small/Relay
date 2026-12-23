@@ -271,6 +271,39 @@ async fn saving_a_name_again_replaces_it() {
     assert_eq!((second["saved"]["count"].clone(), second["presets"].as_array().unwrap().len()), (json!(5), 1), "with its new routes");
 }
 
+#[tokio::test]
+async fn an_outside_change_is_seen_before_writing_and_a_failed_undo_is_kept() {
+    let n = Net::new().await;
+    n.r.role("operator");
+    // Changed elsewhere after the scan: the list still says Lead Vox, so only a fresh read writes it back.
+    n.booth.subscribe(1, "Pastor@STAGE");
+    let (_, r) = n.subscribe(json!({"device": "BOOTH", "channel": 1, "source": "Lead Vox@STAGE", "confirm": true})).await;
+    assert_eq!((r["result"]["result"].clone(), r["result"]["from"].clone(), r["result"]["message"].clone()), (json!("ok"), json!("Pastor@STAGE"), json!("")), "written, not already set");
+    n.booth.lock().up = false;
+    let (_, r) = n.r.post(UNDO, json!({"confirm": true})).await;
+    assert_eq!(r["undo"]["count"], json!(1), "an undo that failed is still there to try");
+    n.booth.lock().up = true;
+    let (_, r) = n.r.post(UNDO, json!({"confirm": true})).await;
+    assert_eq!((r["undo"].clone(), n.booth.source(1)), (Value::Null, "Pastor@STAGE".to_owned()), "and restores the outside value");
+}
+
+#[tokio::test]
+async fn unreadable_locks_refuse_and_a_preset_names_what_it_leaves_out() {
+    let n = Net::new().await;
+    n.r.role("admin");
+    let mut blind = record(&n.r, "BOOTH", &n.booth, &["Mix"], true).await;
+    blind["subscriptions"] = Value::Null;
+    n.r.service().record(vec![record(&n.r, "PA", &n.pa, &[], true).await, blind]);
+    let (status, body) = n.r.post("/api/admin/dante/presets", json!({"name": "Sunday"})).await;
+    assert!(status == StatusCode::CONFLICT && body["detail"].as_str().unwrap().contains("BOOTH"), "names the device: {body}");
+    let (status, body) = n.r.post("/api/admin/dante/presets", json!({"name": "Sunday", "confirm": true})).await;
+    assert_eq!((status, body["saved"]["skipped"].clone()), (StatusCode::OK, json!(["BOOTH"])));
+    sqlx::query("drop table dante_locks").execute(&n.r.pool).await.unwrap();
+    let (status, body) = n.subscribe(json!({"device": "PA", "channel": 1, "source": "", "confirm": true})).await;
+    assert_eq!((status, body["detail"].clone()), (StatusCode::CONFLICT, json!("Relay cannot read the locks right now.")));
+    assert_eq!(n.pa.source(1), "Lead Vox@STAGE", "and nothing was written");
+}
+
 #[test]
 fn the_pure_rules() {
     use relay_module_dante::routing::{diff, routes_of, same_source, sources};

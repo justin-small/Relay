@@ -58,6 +58,39 @@ impl Mic {
     }
 }
 
+/// How long an SDR may give no readings before that is told.
+pub const LOST_S: f64 = 10.0;
+
+/// One SDR's readings. A radio that never gave one since watching began is the health line's to report.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Source {
+    seen: bool,
+    since: Option<f64>,
+    lost: bool,
+}
+
+impl Source {
+    /// Feed whether the radio is giving readings. `now` is seconds from any fixed start.
+    pub fn step(&mut self, now: f64, reading: bool) -> Option<Change> {
+        if reading {
+            self.seen = true;
+            self.since = None;
+            return std::mem::take(&mut self.lost).then_some(Change::Back);
+        }
+        if !self.seen || self.lost {
+            return None;
+        }
+        let since = *self.since.get_or_insert(now);
+        self.lost = now - since >= LOST_S;
+        self.lost.then_some(Change::Dropout)
+    }
+
+    /// The radio is busy with something else: the clock does not run.
+    pub fn pause(&mut self) {
+        self.since = None;
+    }
+}
+
 /// Carriers that are not on the roster are told once, and only when two sweeps in a row show them: one sweep can catch
 /// a passing transmitter or a spur that comes and goes.
 #[derive(Debug, Default)]
@@ -83,6 +116,12 @@ impl Strangers {
     /// Carriers being told about now: still there at the last sweep.
     pub fn active(&self) -> &[f64] {
         &self.told
+    }
+
+    /// Stop alarming about carriers that are now expected.
+    pub fn drop_expected(&mut self, expected: impl Fn(f64) -> bool) {
+        self.told.retain(|f| !expected(*f));
+        self.last.retain(|f| !expected(*f));
     }
 
     pub fn clear(&mut self) {
@@ -163,6 +202,27 @@ mod tests {
         m.forget();
         assert_eq!(m, Mic::default());
         assert_eq!(m.step(50.0, Some(0.0), MARGIN, 1.0), None);
+    }
+
+    #[test]
+    fn a_radio_that_stops_is_told_once_and_once_when_it_returns() {
+        let mut r = Source::default();
+        assert_eq!(r.step(0.0, false), None, "never read: nothing was lost");
+        assert_eq!(r.step(99.0, false), None);
+        r.step(100.0, true);
+        let said: Vec<Change> = (101..160).filter_map(|t| r.step(f64::from(t), false)).collect();
+        assert_eq!(said, vec![Change::Dropout]);
+        assert_eq!(r.step(160.0, true), Some(Change::Back));
+        assert_eq!(r.step(161.0, true), None);
+    }
+
+    #[test]
+    fn an_alarm_ends_when_its_carrier_becomes_expected() {
+        let mut s = Strangers::default();
+        s.step(&[521.3e6]);
+        s.step(&[521.3e6]);
+        s.drop_expected(|f| (f - 521.3e6).abs() < SAME_HZ);
+        assert!(s.active().is_empty());
     }
 
     #[test]

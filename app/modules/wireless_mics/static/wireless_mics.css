@@ -13,3 +13,4 @@
 .wmcard .wmwarn.bad { color:var(--err); }
 .wmrow { display:flex; gap:var(--sp-2); align-items:end; flex-wrap:wrap; margin-bottom:var(--sp-2); }
 @media (max-width:700px) { .wmcard { grid-template-columns:1fr; } }
+.wmpick { display:inline-flex; align-items:center; gap:var(--sp-1); margin-right:var(--sp-4); font-size:var(--fs-base); color:var(--fg); }

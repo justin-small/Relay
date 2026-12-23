@@ -70,6 +70,7 @@ pub fn quick() -> Timing {
         flash_hold: Duration::from_millis(20),
         settle: Duration::from_millis(20),
         probe: Duration::from_millis(200),
+        rescan: Duration::from_millis(500),
     }
 }
 

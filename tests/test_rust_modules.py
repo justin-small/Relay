@@ -169,6 +169,19 @@ with section("the real tree obeys the rules"):
     core = dependencies(crates["relay-core"][1])
     check("relay-core depends on no other Relay crate", not {d for d in core if d.startswith("relay-")}, sorted(core))
 
+#: Modules that hold a connection open: each connects again when its network port changes (docs/modules.md).
+HOLDS_A_CONNECTION = {
+    "audio_mixers", "blackmagic", "cameras", "dante", "dmx", "intercom", "lighting", "obs", "open_sound_meter",
+    "planning_center", "prodmesh_rta", "propresenter", "reaper", "remote_access", "rf_monitor", "song_key",
+    "tally_arbiter", "unifi", "wireless_mics",
+}
+
+with section("a module that holds a connection open hears that the network changed"):
+    hooked = {folder.name for folder, _m in module_crates(workspace_crates()).values()
+              if "fn network_changed" in (folder / "src" / "lib.rs").read_text(encoding="utf-8")}
+    eq("each one implements network_changed", sorted(HOLDS_A_CONNECTION - hooked), [])
+    eq("each one that does is listed here", sorted(hooked - HOLDS_A_CONNECTION), [])
+
 with section("core's pages and scripts name no module's route"):
     app = NATIVE.parent / "app"
     core_web = "".join(p.read_text(encoding="utf-8") for p in [*(app / "templates").glob("*.html"), *(app / "static").glob("*.js")])

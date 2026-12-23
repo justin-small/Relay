@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::monitor::{source_label, Watch};
-use crate::output::{self, Look, TRAFFIC};
+use crate::output::{self, Look, Order, TRAFFIC};
 use crate::packet::{art_poll, parse_artnet, parse_poll_reply, parse_sacn, Frame, Node, ARTNET_PORT, MAX_PACKET, SACN_PORT, SLOTS};
 use crate::settings::{clean_settings, from_hex, poll_target, to_hex, universe_id, universe_of, Protocol, Universe, MAX_SNAPSHOTS};
 use crate::KEY;
@@ -32,7 +32,7 @@ type Levels = (Universe, Box<[u8; SLOTS]>);
 
 struct Sending {
     look: Arc<Look>,
-    stop: watch::Sender<bool>,
+    orders: watch::Sender<Option<Order>>,
     task: JoinHandle<()>,
 }
 
@@ -72,6 +72,10 @@ pub struct Service {
     /// Relay's sACN component id, new each start.
     cid: [u8; 16],
     state: Mutex<State>,
+    /// Held while the listeners are opened or closed, so two restarts never leave a set nothing stops.
+    life: Mutex<()>,
+    /// Held across a recall and a release, so a release that is still ending is not overtaken.
+    turn: tokio::sync::Mutex<()>,
 }
 
 /// A number that differs between runs and computers, from the standard library's seeded hasher.
@@ -89,13 +93,21 @@ fn new_cid() -> [u8; 16] {
     out
 }
 
+fn priority_of(settings: &Value) -> u8 {
+    settings["priority"].as_u64().and_then(|p| u8::try_from(p).ok()).unwrap_or(150)
+}
+
+fn send_to_of(settings: &Value) -> String {
+    settings["send_to"].as_str().unwrap_or("").to_owned()
+}
+
 fn chosen(settings: &Value) -> Vec<Universe> {
     settings["universes"].as_array().into_iter().flatten().filter_map(universe_of).collect()
 }
 
 impl Service {
     pub fn new(host: Host) -> Arc<Self> {
-        Arc::new(Self { host, cid: new_cid(), state: Mutex::new(State::default()) })
+        Arc::new(Self { host, cid: new_cid(), state: Mutex::new(State::default()), life: Mutex::new(()), turn: tokio::sync::Mutex::new(()) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -111,11 +123,18 @@ impl Service {
         self.open();
     }
 
-    /// Listen again: the universes or the network port changed. Nothing while the module is off.
+    /// Listen again, and send a look that is being sent from a new socket with the settings as they are now: the universes or the network port
+    /// changed. Nothing while the module is off.
     pub fn restart(self: &Arc<Self>) {
-        if self.lock().running {
-            self.open();
-        }
+        self.open();
+        let settings = self.settings();
+        let socket = output::open(self.host.net()).ok();
+        let mut st = self.lock();
+        let Some(sending) = st.sending.as_mut() else { return };
+        let old = &sending.look;
+        let look = Arc::new(Look { what: old.what.clone(), name: old.name.clone(), frames: old.frames.clone(), priority: priority_of(&settings), send_to: send_to_of(&settings) });
+        sending.look = Arc::clone(&look);
+        sending.orders.send_replace(Some(Order { look, socket }));
     }
 
     fn listen(self: &Arc<Self>, options: &UdpOptions, protocol: Protocol) -> Result<JoinHandle<()>, String> {
@@ -163,6 +182,10 @@ impl Service {
 
     /// Open the sockets for the universes chosen now. A universe that stays keeps what was heard on it.
     fn open(self: &Arc<Self>) {
+        let _turn = self.life.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.lock().running {
+            return;
+        }
         let chosen = chosen(&self.settings());
         let old = {
             let mut st = self.lock();
@@ -324,17 +347,26 @@ impl Service {
         if !self.lock().running {
             return Err("The module is not running.");
         }
-        let priority = settings["priority"].as_u64().and_then(|p| u8::try_from(p).ok()).unwrap_or(150);
-        let send_to = settings["send_to"].as_str().unwrap_or("").to_owned();
-        let look = Arc::new(Look { what: what.to_owned(), name: name.clone(), frames, priority, send_to });
-        self.release().await;
-        let (stop, stopped) = watch::channel(false);
+        let look = Arc::new(Look { what: what.to_owned(), name: name.clone(), frames, priority: priority_of(&settings), send_to: send_to_of(&settings) });
+        let _turn = self.turn.lock().await;
+        let socket = output::open(self.host.net()).map_err(|_| "Relay could not open the network port to send the look. Check the Network page.")?;
+        let mut st = self.lock();
+        // Checked where the look is stored, so a switch-off in between leaves nothing sending.
+        if !st.running {
+            return Err("The module is not running.");
+        }
+        let order = Some(Order { look: Arc::clone(&look), socket: Some(socket) });
+        if let Some(sending) = st.sending.as_mut() {
+            sending.look = look;
+            sending.orders.send_replace(order);
+            return Ok(name);
+        }
+        let (orders, receiver) = watch::channel(order);
         let (port_to, error_to) = (Arc::downgrade(self), Arc::downgrade(self));
         let task = tokio::spawn(output::run(
             self.host.net().clone(),
             self.cid,
-            Arc::clone(&look),
-            stopped,
+            receiver,
             move |port| {
                 if let Some(s) = port_to.upgrade() {
                     s.lock().own_port = port;
@@ -349,18 +381,17 @@ impl Service {
                 }
             },
         ));
-        let lost = self.lock().sending.replace(Sending { look, stop, task });
-        if let Some(l) = lost {
-            l.task.abort();
-        }
+        // The task cannot report before this: it needs the lock held here.
+        st.sending = Some(Sending { look, orders, task });
         Ok(name)
     }
 
     /// Stop sending; true when something was being sent.
     pub async fn release(&self) -> bool {
+        let _turn = self.turn.lock().await;
         let sending = self.lock().sending.take();
         let Some(s) = sending else { return false };
-        let _ = s.stop.send(true);
+        let _ = s.orders.send(None);
         let _ = s.task.await;
         self.lock().send_error.clear();
         true
@@ -370,6 +401,7 @@ impl Service {
         self.lock().running = false;
         self.release().await;
         let (tasks, alerted) = {
+            let _turn = self.life.lock().unwrap_or_else(PoisonError::into_inner);
             let mut st = self.lock();
             st.watches.clear();
             st.nodes.clear();

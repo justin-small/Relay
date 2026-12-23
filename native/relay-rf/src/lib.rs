@@ -14,6 +14,10 @@ pub trait IqSource {
     /// Fill `buf` with interleaved unsigned 8-bit IQ; return bytes read.
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, String>;
     fn sample_rate(&self) -> u32;
+    /// Throw away what was captured before the last retune: by default, one block.
+    fn flush(&mut self) -> Result<(), String> {
+        self.read(&mut [0u8; 16384]).map(|_| ())
+    }
 }
 
 #[cfg(test)]

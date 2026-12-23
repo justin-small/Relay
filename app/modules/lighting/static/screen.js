@@ -8,25 +8,37 @@
   const SAYS = { unreachable: 'The lighting program did not answer.', refused: 'That button does not work.',
                  slow: 'Too many taps. Wait a moment.' };
   const TOAST = { plain: true, ms: 4000 };
+  const turns = {};
   const items = page.cues.map(function (c) {
-    return { id: c.id, kind: 'button', title: c.name, x: c.x, y: c.y, w: c.w, h: c.h, style: c.style };
+    return { id: c.id, kind: 'button', title: c.name, x: c.x, y: c.y, w: c.w, h: c.h, style: c.style, hold: c.hold };
   });
   const buttons = window.RelayLayout.draw(document.getElementById('ltScreen'), { cols: page.cols, rows: page.rows, items: items },
-    async function (it) {
-      try {
-        const res = await fetch('/lighting/_/press/' + encodeURIComponent(page.id) + q, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cue: it.id }) });
-        if (!res.ok) { const out = await res.json().catch(function () { return {}; }); relayUI.say(toast, SAYS[out.error] || 'That did not work.', false, TOAST); }
-      } catch (e) { relayUI.say(toast, SAYS.unreachable, false, TOAST); }
+    function (it, w, ev) {
+      if (!ev) { send({ cue: it.id }); return; }
+      // The release follows its press, so a quick tap cannot arrive the other way round.
+      const body = ev.down ? { cue: it.id, hold: true } : { cue: it.id, release: true };
+      turns[it.id] = (turns[it.id] || Promise.resolve()).then(function () { return send(body); });
     });
+  async function send(body) {
+    try {
+      const res = await fetch('/lighting/_/press/' + encodeURIComponent(page.id) + q, {
+        method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!res.ok) { const out = await res.json().catch(function () { return {}; }); relayUI.say(toast, SAYS[out.error] || 'That did not work.', false, TOAST); }
+    } catch (e) { relayUI.say(toast, SAYS.unreachable, false, TOAST); }
+  }
+  let failed = 0;
+  function light(st) { Object.keys(buttons).forEach(function (id) { window.RelayLayout.update(buttons[id], { lit: !!st[id] }); }); }
   async function poll() {
     try {
       const res = await fetch('/lighting/_/state/' + encodeURIComponent(page.id) + q, { cache: 'no-store' });
       if (res.ok) {
-        const st = (await res.json()).state || {};
-        Object.keys(buttons).forEach(function (id) { window.RelayLayout.update(buttons[id], { lit: !!st[id] }); });
+        light((await res.json()).state || {});
+        failed = 0;
+        return;
       }
     } catch (e) { /* the next tick tries again */ }
+    failed += 1;
+    if (failed >= 3) { light({}); relayUI.say(toast, 'Not connected', false, TOAST); }
   }
   poll();
   setInterval(poll, 3000);

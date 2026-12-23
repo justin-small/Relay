@@ -44,18 +44,29 @@
     return plural(buttonsOf(page).length, 'cue') + (s ? ', ' + plural(s, 'level') : '') + ' · ' + page.cols + ' × ' + page.rows;
   }
   function toItem(c) {
-    return { id: c.id, kind: 'button', type: 'cue', title: c.name, x: c.x, y: c.y, w: c.w, h: c.h, style: c.style || {}, props: { cue: c.id } };
+    return { id: c.id, kind: 'button', type: 'cue', title: c.name, x: c.x, y: c.y, w: c.w, h: c.h, style: c.style || {},
+      hold: !!c.hold, props: { cue: c.id, hold: !!c.hold } };
   }
   function fromItem(it, page) {
     const id = (it.props && it.props.cue) || it.id;
     const old = page.cues.filter(function (c) { return c.id === id; })[0];
     const out = { id: id, name: old ? old.name : (it.title || id), x: it.x, y: it.y, w: it.w, h: it.h, style: it.style };
     if (old && old.kind) out.kind = old.kind;
+    if (it.props && it.props.hold) out.hold = true;
     return out;
   }
   function press(cue) {
     showError('');
     return send('POST', '/api/admin/lighting/press', { cue: cue }).then(load).catch(function (e) { showError(e.message); });
+  }
+  // A Hold cue: its release follows its press, and the page is redrawn only once it is let go.
+  let turn = Promise.resolve();
+  function hold(cue, down) {
+    showError('');
+    turn = turn.then(function () {
+      return send('POST', down ? '/api/admin/lighting/press' : '/api/admin/lighting/release', { cue: cue, hold: down })
+        .then(down ? null : load).catch(function (e) { showError(e.message); });
+    });
   }
   function drawPage(holder, page, onPress) {
     holder.textContent = '';
@@ -132,7 +143,7 @@
     });
     if (page) {
       $('ltFireBox').style.aspectRatio = page.cols + ' / ' + page.rows;
-      const onPress = can('lighting.control') ? function (it) { press(it.props.cue); } : null;
+      const onPress = can('lighting.control') ? function (it, w, ev) { if (ev) hold(it.props.cue, ev.down); else press(it.props.cue); } : null;
       fireDrawn = drawPage($('ltFireGrid'), { cols: page.cols, rows: page.rows, cues: buttonsOf(page) }, onPress);
     } else fireDrawn = {};
     noteSilent(page);
@@ -357,7 +368,7 @@
     if (!editor) return '';
     const st = editor.get();
     return JSON.stringify({ n: $('ltEdName').value.trim(), c: st.cols, r: st.rows,
-      i: st.items.map(function (it) { return [(it.props && it.props.cue) || it.id, it.x, it.y, it.w, it.h, it.title, it.style]; }) });
+      i: st.items.map(function (it) { return [(it.props && it.props.cue) || it.id, it.x, it.y, it.w, it.h, it.title, it.style, !!(it.props && it.props.hold)]; }) });
   }
   function dirty() { return editing >= 0 && !!editor && signature() !== baseline; }
   function showDirty() { $('ltDirty').hidden = !dirty(); }
@@ -376,6 +387,7 @@
       cols: page.cols, rows: page.rows, sizes: SIZES.concat([[5, 4]]),
       items: page.cues.map(toItem), palette: palette(page),
       fields: function () { return [{ key: 'cue', label: 'Cue id in the lighting program', type: 'ro' },
+        { key: 'hold', label: 'Hold: on only while pressed (for a flash button)', type: 'check' },
         { type: 'note', label: 'A press is sent once and never retried.' }]; },
       addById: { label: 'Add by id', placeholder: 'Cue id (Vista: EX.1.0.1.0.0)',
         make: function (id) { return { name: id, title: id, kind: 'button', type: 'cue', w: 1, h: 1, props: { cue: id }, style: CUE_LOOK }; } },
@@ -508,7 +520,7 @@
     $('ltFunctions').checked = !!p.functions; $('ltConsole').value = p.console || 'EX';
     $('ltFade').value = p.fade === '' || p.fade == null ? '' : p.fade;
     $('ltPass').placeholder = p.has_password ? '(saved)' : '';
-    ['ltName', 'ltHost', 'ltPort', 'ltPass', 'ltFunctions', 'ltConsole', 'ltFade', 'ltSave', 'ltTest', 'ltAdd', 'ltRemove']
+    ['ltName', 'ltHost', 'ltPort', 'ltPass', 'ltFunctions', 'ltConsole', 'ltFade', 'ltSave', 'ltTest', 'ltRefresh', 'ltAdd', 'ltRemove']
       .forEach(function (id) { $(id).disabled = !manage(); });
     const link = !p.answers ? 'This program cannot answer, so Relay only sends to it.' : p.reached ? 'Connected.' : 'Not reached yet.';
     $('ltStatus').textContent = p.error || (p.active ? link : '');
@@ -567,6 +579,10 @@
       const d = await send('PUT', '/api/admin/lighting/settings', { programs: progs });
       fillProgram(d); render(d);
     } catch (e) { showError(e.message); }
+  };
+  $('ltRefresh').onclick = async function () {
+    showError('');
+    try { render(await send('POST', '/api/admin/lighting/refresh', {})); } catch (e) { showError(e.message); }
   };
   $('ltTest').onclick = async function () {
     showError('');
@@ -666,6 +682,7 @@
     ['ltbScenes', 'ltbChasers', 'ltbSteps'].forEach(function (id) { $(id).textContent = ''; });
     $('ltbRead').textContent = '';
     if (!picked) return;
+    if (picked.size > 12 * 1024 * 1024) { showError('That show file is too large for the builder (the limit is 12 MB).'); return; }
     try {
       const text = await picked.text();
       const d = await send('POST', '/api/admin/lighting/builder/read', { show: text });

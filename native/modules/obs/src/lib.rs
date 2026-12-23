@@ -254,6 +254,13 @@ impl Module for Obs {
         })
     }
 
+    fn network_changed(&self) {
+        if let Some(c) = self.ctx.get() {
+            let service = Arc::clone(&c.service);
+            tokio::spawn(async move { service.reconnect().await });
+        }
+    }
+
     fn health(&self) -> Health {
         let Some(c) = self.ctx.get() else { return Health::idle() };
         let (level, detail) = c.service.health();

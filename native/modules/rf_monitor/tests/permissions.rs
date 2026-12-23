@@ -18,6 +18,7 @@ const TABLE: &[Route] = &[
     route("POST", "/api/admin/rf-monitor/forget", "rf_monitor.control"),
     route("POST", "/api/admin/rf-monitor/baselines", "rf_monitor.manage"),
     route("DELETE", "/api/admin/rf-monitor/baselines/{id}", "rf_monitor.manage"),
+    route("POST", "/api/admin/rf-monitor/baseline", "rf_monitor.manage"),
     route("DELETE", "/api/admin/rf-monitor/clips/{id}", "rf_monitor.manage"),
 ];
 

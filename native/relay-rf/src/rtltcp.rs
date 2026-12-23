@@ -13,6 +13,10 @@ pub const CMD_GAIN_MODE: u8 = 3;
 pub const CMD_GAIN: u8 = 4;
 pub const CMD_PPM: u8 = 5;
 
+/// After a retune, what arrives for this long is still thrown away; a stream that never runs dry stops at `MOST_DRAIN`.
+const SETTLE: Duration = Duration::from_millis(20);
+const MOST_DRAIN: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 pub struct Client {
     s: TcpStream,
@@ -59,7 +63,40 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Read without waiting until nothing is queued and `SETTLE` has passed. Returns how many bytes went.
+    fn drain(&mut self) -> Result<usize, String> {
+        let mut junk = [0u8; 16384];
+        let (began, mut gone) = (std::time::Instant::now(), 0usize);
+        while began.elapsed() < MOST_DRAIN {
+            match self.s.read(&mut junk) {
+                Ok(0) => return Err("the rtl_tcp server closed the connection".into()),
+                Ok(n) => gone = gone.wrapping_add(n),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if began.elapsed() >= SETTLE {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(gone)
+    }
+}
+
 impl IqSource for Client {
+    /// A stream queues samples in both ends' buffers, far more than one block: drain all of it.
+    fn flush(&mut self) -> Result<(), String> {
+        self.s.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let gone = self.drain();
+        self.s.set_nonblocking(false).map_err(|e| e.to_string())?;
+        // Samples are I,Q byte pairs: an odd count would swap them from here on.
+        if gone? % 2 == 1 {
+            self.read(&mut [0u8; 1])?;
+        }
+        Ok(())
+    }
     fn tune(&mut self, hz: u32) -> Result<(), String> {
         self.cmd(CMD_FREQ, hz)
     }
@@ -237,6 +274,29 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         drop(c);
         h.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn samples_queued_before_a_retune_are_all_thrown_away() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            s.write_all(b"RTL0\0\0\0\x05\0\0\0\x1d").unwrap();
+            // old-frequency samples, an odd number of bytes so the pairing has to be restored
+            s.write_all(&vec![0x11u8; 256 * 1024 + 1]).unwrap();
+            let mut cmd = [0u8; 10];
+            s.read_exact(&mut cmd).unwrap(); // the rate, then the retune
+            std::thread::sleep(Duration::from_millis(100)); // allow-sleep: retuned samples follow a quiet gap, as a tuner's do
+            s.write_all(&[0x22u8; 8193]).unwrap();
+        });
+        let mut c = Client::connect(&addr, 2_400_000).unwrap();
+        c.tune(100_000_000).unwrap();
+        c.flush().unwrap();
+        server.join().unwrap();
+        let mut buf = [0u8; 4096];
+        c.read(&mut buf).unwrap();
+        assert!(buf.iter().all(|b| *b == 0x22));
     }
 
     #[test]

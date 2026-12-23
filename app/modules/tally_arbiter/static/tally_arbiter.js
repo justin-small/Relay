@@ -41,9 +41,10 @@
   $('taSave').onclick = async function () {
     showError('');
     try {
-      editing = false;
       const state = await send('PUT', '/api/admin/tally-arbiter/settings',
         { host: $('taHost').value, port: +$('taPort').value || 4455 });
+      // Only now: a refused save keeps what was typed.
+      editing = false;
       last = JSON.stringify(state); draw(state);
     } catch (e) { showError(e.message); }
   };

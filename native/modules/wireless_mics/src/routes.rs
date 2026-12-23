@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::bench;
 use crate::service::Wireless;
-use crate::settings::validate;
+use crate::settings::{clean_settings, validate};
 use crate::web::{detail, object};
 use crate::KEY;
 
@@ -56,6 +56,14 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if let Some(d) = &dir {
         d.0.refresh().await;
     }
+    let mut payload = payload;
+    // A save that says nothing about the alerts leaves them as they are.
+    let saved = c.service.settings();
+    if let Some(o) = payload.as_object_mut() {
+        for k in ["button", "notify"] {
+            o.entry(k).or_insert_with(|| saved[k].clone());
+        }
+    }
     let s = match validate(&payload, dir.as_ref().map(|d| &*d.0)) {
         Ok(s) => s,
         Err(e) => return detail(400, e.0),
@@ -63,10 +71,64 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if c.host.replace_settings(KEY, &s).is_err() {
         return detail(500, "The settings could not be saved.");
     }
-    c.service.restart().await;
+    c.service.apply_settings().await;
     let count = |k: &str| s[k].as_array().map_or(0, Vec::len);
     c.host.note(&parts, "wireless_mics.settings", "Changed the wireless mics", &format!("{} receivers, {} manual", count("receivers"), count("manual")), None).await;
     Json(c.state().await).into_response()
+}
+
+/// Put one card on a position, or take it off: the receivers are left alone.
+async fn admin_assign(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(key) = payload["key"].as_str().filter(|k| !k.is_empty() && k.len() <= 40).map(str::to_owned) else { return detail(400, "Choose a card.") };
+    let reference = payload["position_ref"].as_str().unwrap_or("").to_owned();
+    let entry = if reference.is_empty() {
+        None
+    } else {
+        let dir = c.directory();
+        if let Some(d) = &dir {
+            d.0.refresh().await;
+        }
+        let Some(found) = dir.and_then(|d| d.0.item(&reference)) else { return detail(400, "Choose the position from the list.") };
+        Some(json!({"position_ref": reference, "position_name": found.name}))
+    };
+    let saved = c.host.update_settings(KEY, |all| {
+        let mut next = clean_settings(all);
+        if let Some(assign) = next["assign"].as_object_mut() {
+            match &entry {
+                Some(entry) => assign.insert(key.clone(), entry.clone()),
+                None => assign.remove(&key),
+            };
+        }
+        *all = clean_settings(&next);
+        Ok::<(), ()>(())
+    });
+    if saved.is_err() {
+        return detail(500, "The settings could not be saved.");
+    }
+    c.host.note(&parts, "wireless_mics.assign", "Changed who is on a wireless mic", &key, None).await;
+    Json(c.state().await).into_response()
+}
+
+/// The operator has seen a lost transmitter.
+async fn admin_clear(State(c): State<Ctx>, req: Request) -> Response {
+    let payload = match object(req.into_body()).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    c.service.clear(payload["key"].as_str().unwrap_or(""));
+    Json(c.state().await).into_response()
+}
+
+/// Accounts a bad card can be told to, for the settings picker.
+async fn admin_people(State(c): State<Ctx>) -> Response {
+    let list = c.host.people().await.unwrap_or_default();
+    let out: Vec<Value> = list.iter().take(200).map(|p| json!({"id": p["id"], "name": p["name"]})).collect();
+    Json(json!({"people": out})).into_response()
 }
 
 // -- "Test against my gear" (#936) ---------------------------------------------------------------------------
@@ -96,6 +158,9 @@ pub fn router(c: Ctx) -> Router {
     Router::new()
         .route("/api/admin/wireless-mics", view(get(admin_state)))
         .route("/api/admin/wireless-mics/settings", manage(put(admin_settings)))
+        .route("/api/admin/wireless-mics/assign", manage(put(admin_assign)))
+        .route("/api/admin/wireless-mics/clear", manage(post(admin_clear)))
+        .route("/api/admin/wireless-mics/people", manage(get(admin_people)))
         .route("/api/admin/wireless-mics/{id}/bench", manage(post(admin_bench)))
         .with_state(c)
 }

@@ -89,6 +89,36 @@ struct Held {
     last_scan: Option<Instant>,
     preflight: Option<Value>,
     clipping: BTreeSet<String>,
+    /// Each SDR's readings, so losing them in a service is told.
+    sources: BTreeMap<String, watch::Source>,
+}
+
+/// The SDR is taken: freed when this drops, so a request the browser gave up on does not leave it taken.
+struct Busy<'a>(&'a AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// The carriers the operator expects, in Hz: the roster's and the ignore list's.
+struct Expected {
+    mics: Vec<f64>,
+    ignored: Vec<f64>,
+}
+
+impl Expected {
+    fn of(s: &Value) -> Self {
+        Self {
+            mics: s["mics"].as_array().into_iter().flatten().filter_map(|m| m["mhz"].as_f64()).map(|f| f * 1e6).collect(),
+            ignored: s["ignore_mhz"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|f| f * 1e6).collect(),
+        }
+    }
+
+    fn holds(&self, hz: f64) -> bool {
+        self.mics.iter().any(|m| (m - hz).abs() < ROSTER_NEAR_HZ) || self.ignored.iter().any(|i| (i - hz).abs() < watch::SAME_HZ)
+    }
 }
 
 pub struct Service {
@@ -224,6 +254,32 @@ impl Service {
         self.busy.store(false, Ordering::Relaxed);
     }
 
+    /// The network ports changed: reconnect the remote SDRs so they leave by the new one.
+    pub fn network_changed(&self) {
+        if devices(&self.settings()).iter().any(|d| d.remote.is_some()) {
+            *lock(&self.applied) = None;
+            self.wake();
+        }
+    }
+
+    /// Choose the baseline alerts compare with; an empty id stops using one.
+    pub async fn use_baseline(&self, id: &str) -> Result<Value, &'static str> {
+        if !id.is_empty() && self.store.baseline(id).await.is_none() {
+            return Err("There is no such baseline.");
+        }
+        let saved = self.host.update_settings(KEY, |all| {
+            let mut next = settings::clean(all);
+            next["baseline"] = json!(id);
+            *all = next;
+            Ok::<(), ()>(())
+        });
+        if saved.is_err() {
+            return Err("The choice could not be saved.");
+        }
+        lock(&self.held).strangers.clear();
+        Ok(self.view())
+    }
+
     /// The settings changed: look at them now.
     pub fn wake(&self) {
         self.again.notify_one();
@@ -293,6 +349,22 @@ impl Service {
         let (margin, dropout) = (s["margin_db"].as_f64().unwrap_or(10.0) as f32, s["dropout_s"].as_f64().unwrap_or(5.0));
         let levels = self.levels(s);
         let mut said: Vec<(&'static str, String, String, Option<String>)> = Vec::new();
+        // Meters pause while the SDR is busy, so that is not a lost radio.
+        let busy = self.busy.load(Ordering::Relaxed);
+        let radios: Vec<(String, String, bool)> = s["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| {
+                let id = d["id"].as_str()?;
+                let mut mics = s["mics"].as_array().into_iter().flatten().filter(|m| m["device"] == id).filter_map(|m| m["id"].as_str()).peekable();
+                mics.peek()?;
+                let reading = self.reader(id).is_some_and(|r| r.shared.status().state == State::Reading) && mics.any(|m| levels.contains_key(m));
+                Some((id.to_owned(), d["name"].as_str().unwrap_or("SDR").to_owned(), reading))
+            })
+            .collect();
+        let expected = Expected::of(s);
+        let alerts = s["alerts_on"].as_bool().unwrap_or(true);
         let alarmed = {
             let mut held = lock(&self.held);
             let watched: Vec<String> = s["mics"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect();
@@ -324,6 +396,20 @@ impl Service {
                     }
                 }
             }
+            held.sources.retain(|k, _| radios.iter().any(|r| &r.0 == k));
+            for (id, name, reading) in &radios {
+                let source = held.sources.entry(id.clone()).or_default();
+                if busy || !alerts {
+                    source.pause();
+                    continue;
+                }
+                match source.step(now, *reading) {
+                    Some(Change::Dropout) => said.push(("sdr_lost", name.clone(), format!("{name} has stopped giving readings: its mics are not being watched."), None)),
+                    Some(Change::Back) => said.push(("sdr_back", name.clone(), format!("{name} is giving readings again."), None)),
+                    None => {}
+                }
+            }
+            held.strangers.drop_expected(|hz| expected.holds(hz));
             let at = unix();
             for (kind, name, text, _) in &said {
                 held.events.push_front(json!({"at": at, "kind": kind, "name": name, "text": text}));
@@ -333,7 +419,7 @@ impl Service {
         };
         for (kind, name, text, clip_for) in said {
             self.host.record(&format!("rf_monitor.{kind}"), &text, &name).await;
-            if kind == "dropout" {
+            if matches!(kind, "dropout" | "sdr_lost" | "sdr_back") {
                 self.page(s, &text);
                 if let Some(id) = clip_for {
                     let me = Arc::clone(self);
@@ -362,7 +448,7 @@ impl Service {
         let mine = lock(&self.held).pressed.clone();
         match (on, mine) {
             (true, None) if !button.is_empty() => {
-                let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, button)) else { return };
+                let Some(id) = self.button_id(button) else { return };
                 if !buttons.0.is_on(&id) {
                     buttons.0.press(&id, BY);
                     lock(&self.held).pressed = Some(id);
@@ -376,6 +462,24 @@ impl Service {
             }
             _ => {}
         }
+    }
+
+    /// The alert button a saved setting means: its id, or the name an older setting holds.
+    fn button_id(&self, setting: &str) -> Option<String> {
+        let buttons = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS)?.0.buttons();
+        let by_id = buttons.iter().find(|(id, _)| id == setting);
+        by_id.or_else(|| buttons.iter().find(|(_, name)| same_name(name, setting))).map(|(id, _)| id.clone())
+    }
+
+    /// Said when alerts are on and there is no button to press.
+    fn button_problem(&self, s: &Value) -> Option<String> {
+        let button = s["button"].as_str().unwrap_or("");
+        let wanted = s["alerts_on"].as_bool().unwrap_or(true) && !button.is_empty();
+        (wanted && self.button_id(button).is_none()).then(|| format!("No alert button is named {button}."))
+    }
+
+    fn claim(&self) -> Option<Busy<'_>> {
+        self.busy.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_ok().then(|| Busy(&self.busy))
     }
 
     /// Keep a clip of the raw IQ around a dropout (#376).
@@ -443,11 +547,10 @@ impl Service {
     /// Carriers in a sweep that are not a mic, not on the ignore list and (when a baseline is chosen) not in it.
     async fn strangers_in(&self, s: &Value, points: &[(f64, f32)]) -> Vec<analysis::Peak> {
         let over = s["unknown_db"].as_f64().unwrap_or(20.0) as f32;
-        let mics: Vec<f64> = s["mics"].as_array().into_iter().flatten().filter_map(|m| m["mhz"].as_f64()).map(|f| f * 1e6).collect();
-        let ignored: Vec<f64> = s["ignore_mhz"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|f| f * 1e6).collect();
+        let expected = Expected::of(s);
         let mut candidates: Vec<analysis::Peak> = analysis::peaks(points, over)
             .into_iter()
-            .filter(|p| mics.iter().all(|m| (m - p.hz).abs() >= ROSTER_NEAR_HZ) && ignored.iter().all(|i| (i - p.hz).abs() >= watch::SAME_HZ))
+            .filter(|p| !expected.holds(p.hz))
             .collect();
         if let Some(id) = s["baseline"].as_str().filter(|b| !b.is_empty()) {
             if let Some((_, base)) = self.store.baseline(id).await {
@@ -474,12 +577,8 @@ impl Service {
             return Err("That band is too wide to sweep. Choose 700 MHz or less.");
         }
         let reader = self.reading(device)?;
-        if self.busy.swap(true, Ordering::Relaxed) {
-            return Err("The SDR is busy with another sweep.");
-        }
-        let done = self.sweep_on(&reader, start_mhz, stop_mhz).await;
-        self.busy.store(false, Ordering::Relaxed);
-        done
+        let Some(_busy) = self.claim() else { return Err("The SDR is busy with another sweep.") };
+        self.sweep_on(&reader, start_mhz, stop_mhz).await
     }
 
     async fn sweep_on(&self, reader: &Reader, start_mhz: f64, stop_mhz: f64) -> Result<Last, &'static str> {
@@ -529,13 +628,11 @@ impl Service {
             let (a, b) = (s["band"]["start_mhz"].as_f64().unwrap_or(470.0), s["band"]["stop_mhz"].as_f64().unwrap_or(608.0));
             f64::midpoint(a, b)
         });
-        if self.busy.swap(true, Ordering::Relaxed) {
-            return Err("The SDR is busy with a sweep.");
-        }
+        let Some(busy) = self.claim() else { return Err("The SDR is busy with a sweep.") };
         let (tx, rx) = oneshot::channel();
         let sent = reader.send(Cmd::AutoGain { around: (around * 1e6 + mics::OFFSET_HZ) as u32, reply: tx });
         let got = if sent { Some(tokio::time::timeout(COMMAND_WAIT, rx).await) } else { None };
-        self.busy.store(false, Ordering::Relaxed);
+        drop(busy);
         let gain = match got {
             Some(Ok(Ok(Ok(g)))) => g,
             Some(Ok(Ok(Err(e)))) => {
@@ -565,6 +662,7 @@ impl Service {
         if s["mics"].as_array().is_none_or(Vec::is_empty) {
             return Err("Add the mics to the roster first.");
         }
+        let Some(_busy) = self.claim() else { return Err("The SDR is busy with a sweep. Run the check again in a moment.") };
         let began = Instant::now();
         let limit = Duration::from_secs(10);
         loop {
@@ -597,10 +695,12 @@ impl Service {
             results.push(json!({"id": id, "name": name, "mhz": m["mhz"], "position": m["position"], "ok": ok, "detail": why}));
         }
         let failed: Vec<&str> = results.iter().filter(|r| r["ok"] == false).filter_map(|r| r["name"].as_str()).collect();
+        // A mic that was never read says nothing about its signal, so nobody is told about it.
+        let weak: Vec<String> = results.iter().filter(|r| r["ok"] == false && r["id"].as_str().is_some_and(|id| levels.contains_key(id))).filter_map(|r| r["name"].as_str().map(str::to_owned)).collect();
         let report = json!({"at": unix(), "ok": failed.is_empty(), "mics": results});
         lock(&self.held).preflight = Some(report.clone());
-        if !failed.is_empty() {
-            self.page(&s, &format!("Pre-service check: no good signal from {}.", failed.join(", ")));
+        if !weak.is_empty() {
+            self.page(&s, &format!("Pre-service check: no good signal from {}.", weak.join(", ")));
         }
         Ok(report)
     }
@@ -705,9 +805,15 @@ impl Service {
         let levels = self.levels(&s);
         let margin = s["margin_db"].as_f64().unwrap_or(10.0) as f32;
         let mut pairs = Vec::new();
+        let mut offline = Vec::new();
         for m in s["mics"].as_array().into_iter().flatten() {
             let name = m["name"].as_str().unwrap_or("");
-            let receiver = receivers.iter().find(|r| r["name"].as_str().is_some_and(|n| same_name(n, name)));
+            let named = || receivers.iter().filter(|r| r["name"].as_str().is_some_and(|n| same_name(n, name)));
+            // Only a receiver that is connected can say what it hears; gear typed in by hand has no receiver.
+            let receiver = named().find(|r| r["online"] == true);
+            if receiver.is_none() && named().any(|r| r["online"] == false) {
+                offline.push(name.to_owned());
+            }
             pairs.push((
                 name.to_owned(),
                 m["mhz"].as_f64().unwrap_or(0.0),
@@ -717,7 +823,7 @@ impl Service {
         }
         let mics: Vec<crosscheck::Mic<'_>> = pairs.iter().map(|(name, mhz, sdr, receiver)| crosscheck::Mic { name, mhz: *mhz, sdr: *sdr, receiver: *receiver }).collect();
         let report = crosscheck::check(&mics, margin);
-        json!({"available": true, "matched": pairs.iter().filter(|p| p.3.is_some()).count(), "findings": report.findings, "offset_db": report.offset_db})
+        json!({"available": true, "matched": pairs.iter().filter(|p| p.3.is_some()).count(), "findings": report.findings, "offset_db": report.offset_db, "offline": offline})
     }
 
     // --- what the page shows ---------------------------------------------------------------------------------------
@@ -743,6 +849,9 @@ impl Service {
         let s = self.settings();
         let levels = self.levels(&s);
         let margin = s["margin_db"].as_f64().unwrap_or(10.0);
+        let buttons: Vec<Value> = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS).map_or_default(|b| b.0.buttons().into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect());
+        let button_id = self.button_id(s["button"].as_str().unwrap_or(""));
+        let button_problem = self.button_problem(&s);
         let held = lock(&self.held);
         let status_of = |id: &str| -> &'static str {
             let Some((dbfs, floor)) = levels.get(id) else { return "nosignal" };
@@ -797,7 +906,8 @@ impl Service {
         let settings_view = json!({"band": s["band"], "alerts_on": s["alerts_on"], "dropout_s": s["dropout_s"], "margin_db": s["margin_db"], "unknown_db": s["unknown_db"],
                                    "scan_min": s["scan_min"], "button": s["button"], "notify": s["notify"], "ignore_mhz": s["ignore_mhz"], "baseline": s["baseline"]});
         json!({"devices": device_rows, "mics": mics, "settings": settings_view, "events": held.events, "strangers": held.strangers.active().iter().map(|f| (f / 1e6 * 1e3).round() / 1e3).collect::<Vec<f64>>(),
-               "preflight": held.preflight, "busy": self.busy.load(Ordering::Relaxed), "gains": sdr::R820T_GAINS, "network": self.host.net().problem(TRAFFIC)})
+               "preflight": held.preflight, "busy": self.busy.load(Ordering::Relaxed), "gains": sdr::R820T_GAINS, "network": self.host.net().problem(TRAFFIC),
+               "buttons": buttons, "button_id": button_id, "button_problem": button_problem})
     }
 
     /// The SDRs on this computer's USB bus, for the page's picker. Offload: it talks to the OS.
@@ -829,6 +939,7 @@ impl Service {
 
     pub fn health(&self) -> Health {
         let readers = lock(&self.readers).clone();
+        let button_problem = self.button_problem(&self.settings());
         let held = lock(&self.held);
         if readers.is_empty() {
             Health::idle()
@@ -840,6 +951,8 @@ impl Service {
             Health::new(HealthState::Warn, "An unknown carrier is on the air.")
         } else if readers.iter().any(|r| r.shared.status().state == State::Searching) {
             Health::new(HealthState::Warn, "Looking for the SDR.")
+        } else if let Some(problem) = button_problem {
+            Health::owned(HealthState::Warn, problem)
         } else {
             Health::new(HealthState::Ok, "Reading.")
         }

@@ -97,8 +97,8 @@ async fn admin_star(State(c): State<Ctx>, req: Request) -> Response {
 }
 
 async fn routing_state(State(c): State<Ctx>) -> Response {
-    let devices: Vec<Value> = c.service.devices_copy().iter().map(|d| json!({"name": d["name"], "reachable": d["reachable"], "transmit": d["transmit"], "receive": d["subscriptions"]})).collect();
-    let locks = pairs(c.service.routing.locks(&c.service).await);
+    let devices: Vec<Value> = c.service.devices_copy().iter().map(|d| json!({"name": d["name"], "reachable": d["reachable"], "stale": d["stale"], "transmit": d["transmit"], "receive": d["subscriptions"]})).collect();
+    let locks = pairs(c.service.routing.locks(&c.service).await.unwrap_or_default());
     Json(json!({"devices": devices, "locks": locks, "undo": c.service.routing.undo_info(), "presets": c.service.routing.presets(&c.service).await})).into_response()
 }
 
@@ -148,10 +148,11 @@ async fn routing_lock(State(c): State<Ctx>, req: Request) -> Response {
         return detail(500, "The lock could not be saved.");
     }
     c.host.note(&parts, "dante.lock", &format!("{} {device} receive channel {ch}", if on { "Locked" } else { "Unlocked" }), &device, None).await;
-    Json(json!({"locks": pairs(c.service.routing.locks(&c.service).await)})).into_response()
+    Json(json!({"locks": pairs(c.service.routing.locks(&c.service).await.unwrap_or_default())})).into_response()
 }
 
-/// Save the current routing as a preset: `{"name", "devices": [] (empty for all)}`. Saving a name again replaces it.
+/// Save the current routing as a preset: `{"name", "devices": [] (empty for all), "confirm": true to save without devices Relay cannot read}`.
+/// Saving a name again replaces it.
 async fn preset_save(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let body = lenient(body).await;
@@ -163,7 +164,7 @@ async fn preset_save(State(c): State<Ctx>, req: Request) -> Response {
     };
     let (Some(name), Some(scope)) = (name, scope) else { return detail(400, "Send a name and, optionally, the device names to cover.") };
     let who = who(&c, &parts).await;
-    let saved = match c.service.routing.save_preset(&c.service, &name, &scope, &who).await {
+    let saved = match c.service.routing.save_preset(&c.service, &name, &scope, body["confirm"] == json!(true), &who).await {
         Ok(s) => s,
         Err(Refused(why)) => return detail(409, &why),
     };

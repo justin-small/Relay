@@ -824,6 +824,15 @@ pub struct Pressing {
     pub parts: axum::http::request::Parts,
 }
 
+/// `Arc<BoardBuildings>` provided as `board.buildings.<module id>`: the buildings one button acts in, as `gate_in` asks them.
+/// Core lets someone without the church-wide press permission press it when they hold it in all of them. `None` when the
+/// button belongs to the whole church or cannot be told.
+pub const BOARD_BUILDINGS: &str = "board.buildings.";
+
+pub type ItemBuildings = dyn Fn(&Value) -> Option<Vec<String>> + Send + Sync;
+
+pub struct BoardBuildings(pub Box<ItemBuildings>);
+
 /// `Arc<BoardPress>` provided as `board.press.<module id>` while the module is on (`Module.board_press`): answers `{"ok": true}` or
 /// `{"ok": false, "error": "<a fixed sentence>"}`. The module writes its own audit entry for what it did.
 pub const BOARD_PRESS: &str = "board.press.";

@@ -1,11 +1,12 @@
 //! What runs while the module is on (`service.py` `Wireless`): one connection per Shure receiver, the people on the followed plan, and what the page shows.
 //! Settings live under config `wireless_mics`; what a receiver says is kept in memory only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use relay_core::caps::{DirectoryCap, RundownNow, DIRECTORY, RUNDOWN_NOW};
+use relay_core::caps::{AlertButtonsCap, CrewNotify, DirectoryCap, RundownNow, ScheduleOpenCap, ALERT_BUTTONS, CREW_NOTIFY, DIRECTORY, RUNDOWN_NOW, SCHEDULE_OPEN};
+use tokio::task::JoinHandle;
 use relay_core::text::same_name;
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
@@ -17,6 +18,13 @@ use crate::KEY;
 pub const CRITICAL_BATTERY: i64 = 10;
 /// The followed plan's people are read at most this often.
 const PERSON_CACHE: Duration = Duration::from_secs(5);
+/// How often the cards are looked over for a lost transmitter, the alert button and the people to tell.
+const WATCH: Duration = Duration::from_secs(1);
+/// Who the alert button says pressed it.
+const BY: &str = "Wireless mics";
+
+/// Where a receiver is: a change of any of these needs a new connection.
+type Address = (String, u16, usize);
 
 /// What is wrong with a transmitter that is on and heard: battery, RF and mute.
 pub fn warnings_for(c: &Chan, low: i64, weak: i64) -> Vec<Value> {
@@ -51,9 +59,16 @@ pub fn card_level(warnings: &[Value]) -> &'static str {
 #[derive(Default)]
 struct State {
     running: bool,
-    receivers: HashMap<String, Arc<Receiver>>,
+    receivers: HashMap<String, (Address, Arc<Receiver>)>,
     people_at: Option<Instant>,
     people: Arc<Vec<Value>>,
+    /// Channels whose transmitter went, and whether that is worth an alarm.
+    lost: HashMap<String, bool>,
+    /// The alert button this module pressed, so it only ever stops its own.
+    pressed: Option<String>,
+    /// Cards the people have been told about.
+    told: HashSet<String>,
+    watch: Option<JoinHandle<()>>,
 }
 
 pub struct Wireless {
@@ -77,35 +92,68 @@ impl Wireless {
     }
 
     // ------------------------------------------------------------------ run
-    pub async fn start(&self) {
+    pub async fn start(self: &Arc<Self>) {
         let _life = self.life.lock().await;
         self.close().await;
         self.lock().running = true;
         self.open();
+        let me = Arc::clone(self);
+        let watch = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCH).await;
+                me.look();
+            }
+        });
+        if let Some(old) = self.lock().watch.replace(watch) {
+            old.abort();
+        }
     }
 
+    fn wanted(&self) -> HashMap<String, Address> {
+        self.settings()["receivers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let port = u16::try_from(r["port"].as_i64().unwrap_or(0)).unwrap_or(0);
+                let channels = usize::try_from(r["channels"].as_i64().unwrap_or(4)).unwrap_or(4);
+                (r["id"].as_str().unwrap_or("").to_owned(), (r["host"].as_str().unwrap_or("").to_owned(), port, channels))
+            })
+            .collect()
+    }
+
+    /// Connect the receivers that are not connected yet.
     fn open(&self) {
-        let s = self.settings();
-        let mut opened = HashMap::new();
-        for r in s["receivers"].as_array().into_iter().flatten() {
-            let id = r["id"].as_str().unwrap_or("");
-            let rx = Receiver::new(id, usize::try_from(r["channels"].as_i64().unwrap_or(4)).unwrap_or(4));
-            rx.start(self.host.net().clone(), r["host"].as_str().unwrap_or("").to_owned(), u16::try_from(r["port"].as_i64().unwrap_or(0)).unwrap_or(0));
-            opened.insert(id.to_owned(), rx);
+        for (id, at) in self.wanted() {
+            if self.receiver(&id).is_some() {
+                continue;
+            }
+            let rx = Receiver::new(&id, at.2);
+            rx.start(self.host.net().clone(), at.0.clone(), at.1);
+            self.lock().receivers.insert(id, (at, rx));
         }
-        self.lock().receivers = opened;
     }
 
     async fn close(&self) {
-        let got: Vec<Arc<Receiver>> = std::mem::take(&mut self.lock().receivers).into_values().collect();
-        for rx in got {
+        let got: Vec<(Address, Arc<Receiver>)> = std::mem::take(&mut self.lock().receivers).into_values().collect();
+        for (_, rx) in got {
             rx.close().await;
         }
     }
 
     pub async fn stop(&self) {
         let _life = self.life.lock().await;
-        self.lock().running = false;
+        let watch = {
+            let mut st = self.lock();
+            st.running = false;
+            st.lost.clear();
+            st.told.clear();
+            st.watch.take()
+        };
+        if let Some(watch) = watch {
+            watch.abort();
+        }
+        self.press(false, "");
         self.close().await;
     }
 
@@ -117,8 +165,115 @@ impl Wireless {
         }
     }
 
+    /// The settings were saved: reconnect only the receivers that moved, so the rest keep their readings.
+    pub async fn apply_settings(&self) {
+        let _life = self.life.lock().await;
+        let wanted = self.wanted();
+        let gone: Vec<Arc<Receiver>> = {
+            let mut st = self.lock();
+            let ids: Vec<String> = st.receivers.iter().filter(|(id, (at, _))| wanted.get(*id) != Some(at)).map(|(id, _)| id.clone()).collect();
+            ids.iter().filter_map(|id| st.receivers.remove(id)).map(|(_, rx)| rx).collect()
+        };
+        for rx in gone {
+            rx.close().await;
+        }
+        if self.lock().running {
+            self.open();
+        }
+    }
+
     fn receiver(&self, id: &str) -> Option<Arc<Receiver>> {
-        self.lock().receivers.get(id).cloned()
+        self.lock().receivers.get(id).map(|(_, rx)| Arc::clone(rx))
+    }
+
+    // ------------------------------------------------------------------ lost transmitters and who is told
+    fn schedule_open(&self) -> bool {
+        self.host.using::<ScheduleOpenCap>(SCHEDULE_OPEN).is_some_and(|f| (f.0)())
+    }
+
+    /// Whether this channel's transmitter counts as lost, decided once when it goes.
+    fn judge(&self, key: &str, c: &Chan, low: i64) -> bool {
+        if !c.gone {
+            self.lock().lost.remove(key);
+            return false;
+        }
+        if let Some(lost) = self.lock().lost.get(key) {
+            return *lost;
+        }
+        let lost = c.last_battery.is_some_and(|b| b <= low) || self.schedule_open();
+        *self.lock().lost.entry(key.to_owned()).or_insert(lost)
+    }
+
+    /// The operator has seen it: stop alarming about this transmitter until it goes again.
+    pub fn clear(&self, key: &str) {
+        if let Some(lost) = self.lock().lost.get_mut(key) {
+            *lost = false;
+        }
+    }
+
+    /// The cards that need someone, as `(key, what to say)`. A receiver still on its first connection says nothing yet.
+    fn bad(&self) -> Vec<(String, String)> {
+        let connecting: Vec<String> = self.lock().receivers.iter().filter(|(_, (_, rx))| !rx.connected() && rx.error().is_empty()).map(|(id, _)| format!("{id}:")).collect();
+        self.cards()
+            .iter()
+            .filter(|c| c["level"] == "bad")
+            .filter_map(|c| {
+                let key = c["key"].as_str()?;
+                if connecting.iter().any(|id| key.starts_with(id)) {
+                    return None;
+                }
+                let why = c["warnings"].as_array().into_iter().flatten().find(|w| w["level"] == "bad")?;
+                Some((key.to_owned(), format!("{}: {}", c["name"].as_str().unwrap_or("A mic"), why["text"].as_str().unwrap_or(""))))
+            })
+            .collect()
+    }
+
+    /// Press the button and tell the people while a schedule is open.
+    fn look(&self) {
+        let s = self.settings();
+        let bad = self.bad();
+        let open = self.schedule_open();
+        self.press(open && !bad.is_empty(), s["button"].as_str().unwrap_or(""));
+        let fresh: Vec<String> = {
+            let mut st = self.lock();
+            let fresh = bad.iter().filter(|(key, _)| open && !st.told.contains(key)).map(|(_, text)| text.clone()).collect();
+            st.told = bad.iter().filter(|_| open).map(|(key, _)| key.clone()).collect();
+            fresh
+        };
+        let ids: Vec<i64> = s["notify"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        if fresh.is_empty() || ids.is_empty() {
+            return;
+        }
+        if let Some(cap) = self.host.using::<CrewNotify>(CREW_NOTIFY) {
+            tokio::spawn((cap.0)(format!("Wireless mics: {}.", fresh.join("; ")), ids));
+        }
+    }
+
+    fn button_id(&self, setting: &str) -> Option<String> {
+        let buttons = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS)?.0.buttons();
+        let by_id = buttons.iter().find(|(id, _)| id == setting);
+        by_id.or_else(|| buttons.iter().find(|(_, name)| same_name(name, setting))).map(|(id, _)| id.clone())
+    }
+
+    fn press(&self, on: bool, setting: &str) {
+        let Some(buttons) = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return };
+        let mine = self.lock().pressed.clone();
+        match (on, mine) {
+            (true, None) => {
+                let Some(id) = self.button_id(setting) else { return };
+                if !buttons.0.is_on(&id) {
+                    buttons.0.press(&id, BY);
+                    self.lock().pressed = Some(id);
+                }
+            }
+            (false, Some(id)) => {
+                if buttons.0.is_on(&id) {
+                    buttons.0.cancel(&id);
+                }
+                self.lock().pressed = None;
+            }
+            _ => {}
+        }
     }
 
     // ------------------------------------------------------------------ who is scheduled
@@ -171,6 +326,10 @@ impl Wireless {
                 let live = up && c.as_ref().is_some_and(|c| c.present);
                 let shown = c.as_ref().filter(|_| live);
                 let mut warn = shown.map_or_else(Vec::new, |c| warnings_for(c, low, weak));
+                let lost = c.as_ref().filter(|_| up).is_some_and(|c| self.judge(&key, c, low));
+                if lost {
+                    warn.push(json!({"id": "lost", "level": "bad", "text": "Transmitter lost"}));
+                }
                 if rx.is_some() && !up {
                     warn = vec![json!({"id": "offline", "level": "bad", "text": "Receiver offline"})];
                 }
@@ -180,7 +339,7 @@ impl Wireless {
                 let mut card = json!({"key": key, "source": "shure", "kind": "mic", "receiver": rname, "channel": n, "name": name, "online": up, "present": live,
                                       "tx": c.as_ref().map_or("", |c| c.tx.as_str()), "battery": shown.and_then(|c| c.battery), "minutes": shown.and_then(|c| c.minutes),
                                       "rf_dbm": shown.and_then(|c| c.rf_dbm), "rf": shown.and_then(|c| rf_percent(c.rf_dbm)), "audio": shown.and_then(|c| audio_percent(c.audio)),
-                                      "muted": shown.is_some_and(|c| c.muted), "antenna": shown.map_or("", |c| c.antenna.as_str()), "warnings": warn, "level": level});
+                                      "lost": lost, "muted": shown.is_some_and(|c| c.muted), "antenna": shown.map_or("", |c| c.antenna.as_str()), "warnings": warn, "level": level});
                 if let (Some(o), Value::Object(p)) = (card.as_object_mut(), self.place(&s, &people, &key)) {
                     o.extend(p);
                 }
@@ -221,7 +380,9 @@ impl Wireless {
                 out
             })
             .collect();
-        json!({"receivers": receivers, "manual": s["manual"], "low_battery": s["low_battery"], "weak_rf_dbm": s["weak_rf_dbm"], "cards": self.cards(), "unproven": true})
+        let buttons: Vec<Value> = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS).map_or_default(|b| b.0.buttons().into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect());
+        json!({"receivers": receivers, "manual": s["manual"], "low_battery": s["low_battery"], "weak_rf_dbm": s["weak_rf_dbm"], "cards": self.cards(), "unproven": true,
+               "button": s["button"], "button_id": self.button_id(s["button"].as_str().unwrap_or("")), "buttons": buttons, "notify": s["notify"]})
     }
 
     pub fn health(&self) -> Health {
@@ -236,6 +397,16 @@ impl Wireless {
         let down = s["receivers"].as_array().into_iter().flatten().filter(|r| !self.receiver(r["id"].as_str().unwrap_or("")).is_some_and(|rx| rx.connected())).count();
         if down > 0 {
             return Health::owned(HealthState::Warn, format!("{down} of {rs} receivers not connected"));
+        }
+        let bad = self.bad();
+        if !bad.is_empty() {
+            let said: Vec<&str> = bad.iter().take(3).map(|(_, text)| text.as_str()).collect();
+            let more = if bad.len() > said.len() { format!(" and {} more", bad.len() - said.len()) } else { String::new() };
+            return Health::owned(HealthState::Warn, format!("{}{more}", said.join("; ")));
+        }
+        let button = s["button"].as_str().unwrap_or("");
+        if !button.is_empty() && self.button_id(button).is_none() {
+            return Health::owned(HealthState::Warn, format!("No alert button is named {button}."));
         }
         Health::owned(HealthState::Ok, format!("{rs} receiver{} connected (unproven on hardware)", if rs == 1 { "" } else { "s" }))
     }

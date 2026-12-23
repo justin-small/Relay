@@ -14,7 +14,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use relay_core::caps::{BoardFetch, BoardFollow, BoardPress, BoardWidgets, ContentCap, Pressing, BOARD_FETCH, BOARD_FOLLOW, BOARD_PRESS, BOARD_WIDGETS, SIGNAGE_CONTENT};
+use relay_core::caps::{BoardBuildings, BoardFetch, BoardFollow, BoardPress, BoardWidgets, ContentCap, Pressing, BOARD_BUILDINGS, BOARD_FETCH, BOARD_FOLLOW, BOARD_PRESS, BOARD_WIDGETS, SIGNAGE_CONTENT};
 use relay_core::module::Host;
 use relay_core::schedules;
 use relay_core::timewin::Date;
@@ -781,8 +781,11 @@ async fn press(State(ctx): St, Path((bid, item_id)): Path<(String, String)>, con
         return said(StatusCode::CONFLICT, "That button is off.");
     };
     let (parts, body) = req.into_parts();
+    // A role in every building the button acts in does as well as the church-wide permission.
+    let buildings = wtype.split_once('.').and_then(|(m, _)| ctx.b.host.using::<BoardBuildings>(&format!("{BOARD_BUILDINGS}{m}"))).and_then(|h| (h.0)(&item)).filter(|b| !b.is_empty());
     let who = signed_in(&ctx, &conn, &parts.headers).await.filter(|w| {
-        !w.user.must_change_password && (board["public"] == true || w.user.can("boards.view")) && def["press_permission"].as_str().is_none_or(|p| p.is_empty() || w.user.can(p))
+        let may = |p: &str| p.is_empty() || w.user.can(p) || buildings.as_ref().is_some_and(|all| all.iter().all(|b| w.user.can_in(p, b)));
+        !w.user.must_change_password && (board["public"] == true || w.user.can("boards.view")) && def["press_permission"].as_str().is_none_or(may)
     });
     let Some(who) = who else { return said(StatusCode::FORBIDDEN, "Sign in with an account that may press this.") };
     let ip = crate::harden::layer::client_ip(conn.as_ref().map(|c| c.0.peer.ip()), &parts.headers);

@@ -162,6 +162,9 @@ pub fn clean_pages(raw: &Value, keys: Option<&HashMap<String, String>>) -> Vec<V
             if let Some(kind) = c.get("kind").and_then(Value::as_str).filter(|k| matches!(*k, "button" | "slider")) {
                 cue.insert("kind".into(), json!(kind));
             }
+            if c.get("hold") == Some(&Value::Bool(true)) {
+                cue.insert("hold".into(), json!(true));
+            }
             cues.push(cue);
         }
         let (cols, rows, cues) = if p.contains_key("cols") || p.contains_key("rows") {
