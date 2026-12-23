@@ -379,3 +379,33 @@ fn the_status_stream_gets_every_push_and_drops_a_full_queue() {
     drop(a);
     assert_eq!(hub.status_count(), 0);
 }
+
+#[test]
+fn a_changed_history_length_applies_to_channels_that_exist() {
+    let (hub, _) = hub_with_clock();
+    for n in 1..=4 {
+        hub.publish_final("s", "l", Some(&format!("line {n}")));
+    }
+    let kept = || {
+        let mut sub = hub.subscribe("s", "l", None, false);
+        data(&frames(&mut sub)[0])["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    hub.set_history_lines(2);
+    assert_eq!(kept(), ["line 3", "line 4"], "a shorter history is cut at once");
+    hub.publish_final("s", "l", Some("line 5"));
+    assert_eq!(kept(), ["line 4", "line 5"]);
+    hub.set_history_lines(3);
+    hub.publish_final("s", "l", Some("line 6"));
+    assert_eq!(kept(), ["line 4", "line 5", "line 6"], "and a longer one fills up");
+}
+
+#[test]
+fn resetting_a_stream_clears_every_language_of_it_and_no_other_stream() {
+    let (hub, _) = hub_with_clock();
+    for (stream, lang) in [("translation", "SPANISH"), ("translation", "FRENCH"), ("transcription", "ENGLISH")] {
+        hub.publish_final(stream, lang, Some("from before"));
+    }
+    hub.reset_stream("translation");
+    let lines = |stream, lang| data(&frames(&mut hub.subscribe(stream, lang, None, false))[0])["lines"].as_array().unwrap().len();
+    assert_eq!((lines("translation", "SPANISH"), lines("translation", "FRENCH"), lines("transcription", "ENGLISH")), (0, 0, 1));
+}

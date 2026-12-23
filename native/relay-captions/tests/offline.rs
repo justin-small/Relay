@@ -215,7 +215,7 @@ HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_
     std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
     std::fs::write(&engine, STAND_IN).unwrap();
     std::fs::set_permissions(&engine, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::write(install::model_path(&dir, &MODELS[0]), b"model").unwrap();
+    sized(&install::model_path(&dir, &MODELS[0]), MODELS[0].size);
 
     let offline = Offline::new(Net::unrouted(), dir, Arc::new(NoRemote));
     let mut conn = offline.open(&request("offline://parakeet-redux")).await.unwrap();
@@ -263,9 +263,9 @@ if sys.argv[1] == "--diarize" and sys.stdin.buffer.read(2):
     };
     script(&install::engine_path(&dir), ENGINE);
     script(&dir.join("diarizer"), DIARIZER);
-    for file in [install::model_path(&dir, &MODELS[0]), install::library_path(&dir), install::diar_model_path(&dir)] {
-        std::fs::write(file, b"stand-in").unwrap();
-    }
+    sized(&install::model_path(&dir, &MODELS[0]), MODELS[0].size);
+    sized(&install::diar_model_path(&dir), install::DIAR_MODEL_SIZE);
+    std::fs::write(install::library_path(&dir), b"stand-in").unwrap();
     let offline = Offline::new(Net::unrouted(), dir.clone(), Arc::new(NoRemote)).with_diarizer(dir.join("diarizer"));
     assert!(offline.speakers_installed());
     let mut conn = offline.open(&request("offline://parakeet-redux?speakers")).await.unwrap();
@@ -314,4 +314,137 @@ async fn a_real_engine_reads_real_speech() {
         }
         assert!(lines > 0, "{} heard nothing", model.id);
     }
+}
+
+/// A file the size the model is meant to be, taking no room on the disk.
+fn sized(path: &std::path::Path, size: u64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::File::create(path).unwrap().set_len(size).unwrap();
+}
+
+#[tokio::test]
+async fn a_model_cut_short_is_not_installed_and_is_fetched_again() {
+    let dir = tmp("short");
+    sized(&install::engine_path(&dir), 1);
+    let model = install::model_path(&dir, &MODELS[0]);
+    let offline = Offline::new(Net::unrouted(), dir.clone(), Arc::new(NoRemote));
+    sized(&model, MODELS[0].size - 1);
+    assert!(!offline.installed(MODELS[0].id));
+    assert_eq!(offline.status()["models"][0]["installed"], false, "so the page offers Download");
+    sized(&model, MODELS[0].size);
+    assert!(offline.installed(MODELS[0].id));
+
+    // Download fetches a short file again, and leaves a whole one alone.
+    let asset = Asset { url: serve(b"hello").await, sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_owned() };
+    let small = dir.join("small.gguf");
+    std::fs::write(&small, b"he").unwrap();
+    for _ in 0..2 {
+        assert_eq!(install::ensure(&Net::unrouted(), "translation", &asset, &small, 5, &|_| {}).await, Ok(()));
+        assert_eq!(std::fs::read(&small).unwrap(), b"hello");
+    }
+    std::fs::write(&small, b"HELLO").unwrap();
+    assert_eq!(install::ensure(&Net::unrouted(), "translation", &asset, &small, 5, &|_| {}).await, Ok(()));
+    assert_eq!(std::fs::read(&small).unwrap(), b"HELLO");
+}
+
+/// An engine that says which process it is (`pid` beside the program's folder) and reads every clip as the same words.
+#[cfg(unix)]
+const PID_ENGINE: &str = r#"#!/usr/bin/env python3
+import os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def reply(self, body):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        self.reply(b'{"status":"ok"}')
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.reply(b'{"text":"the last words"}')
+    def log_message(self, *a):
+        pass
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))), "pid"), "w") as f:
+    f.write(str(os.getpid()))
+HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+"#;
+
+#[cfg(unix)]
+fn pid_engine(dir: &std::path::Path) {
+    let engine = install::engine_path(dir);
+    std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+    std::fs::write(&engine, PID_ENGINE).unwrap();
+    std::fs::set_permissions(&engine, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    sized(&install::model_path(dir, &MODELS[0]), MODELS[0].size);
+}
+
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+#[cfg(unix)]
+async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    let waiting = async {
+        while !ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: the wait between looks at another process
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), waiting).await.expect(what);
+}
+
+/// One second of speech at 24 kHz, with no pause after it.
+#[cfg(unix)]
+fn speech() -> Vec<u8> {
+    (0..24_000).flat_map(|i| if i % 30 < 15 { 4000_i16 } else { -4000 }.to_le_bytes()).collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_during_speech_reads_the_last_words_and_ends_the_engine() {
+    use relay_captions::session::{AudioFeed, Session};
+    let dir = tmp("last-words");
+    pid_engine(&dir);
+    let offline = Arc::new(Offline::new(Net::unrouted(), dir.clone(), Arc::new(NoRemote)));
+    let backend = relay_captions::transcribe::Backends::builtin().get("offline").unwrap().clone();
+    let spec = (backend.session)(&serde_json::json!({}), "", "ENGLISH");
+    let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = Arc::clone(&said);
+    let session = Session::new("transcribe", spec, offline, Arc::new(|_| {}), Arc::new(move |t| heard.lock().unwrap().push(t.to_owned())), Arc::new(|| {}));
+    let (audio, feed) = AudioFeed::channel(16);
+    session.start(feed);
+    until("connected", || session.state() == "connected").await;
+    audio.push(speech());
+    session.stop().await;
+    assert_eq!(*said.lock().unwrap(), ["the last words"]);
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    until("the engine ends with its session", || !alive(&pid)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_engine_does_not_outlive_a_killed_relay() {
+    const AS_RELAY: &str = "RELAY_TEST_KILLED_RELAY";
+    // Run again as the program that is going to be killed: start the engine, then wait to die.
+    if let Ok(dir) = std::env::var(AS_RELAY) {
+        let offline = Offline::new(Net::unrouted(), PathBuf::from(&dir), Arc::new(NoRemote));
+        let _conn = offline.open(&request(&format!("offline://{}", MODELS[0].id))).await.unwrap();
+        std::fs::write(PathBuf::from(dir).join("up"), "").unwrap();
+        std::future::pending::<()>().await;
+    }
+    let dir = tmp("killed");
+    pid_engine(&dir);
+    let mut relay = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "the_engine_does_not_outlive_a_killed_relay"])
+        .env(AS_RELAY, &dir)
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    until("the engine started", || dir.join("up").exists()).await;
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    assert!(alive(&pid));
+    relay.kill().await.unwrap();
+    until("the engine ends with it", || !alive(&pid)).await;
 }

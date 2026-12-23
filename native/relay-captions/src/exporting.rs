@@ -5,10 +5,11 @@
 //! * `pairs-<TARGET>.jsonl`: every source line matched to its translation, each row with a `confidence`;
 //! * `finetune-<TARGET>.jsonl`: the `exact` pairs only, in OpenAI chat format.
 //!
-//! There is no segment id tying a source line to its translation: the two feeds are split into lines by their own timers. What they
-//! share is the clock, so lines are matched by overlapping time span and each row says how sure the match is: `exact`, `merged`
-//! (several source lines in one translation), `split` (one source line, several translations), `loose` (no overlap, nearest line
-//! in a wider window) or `unpaired`.
+//! A recorded translation names the source lines it answers (`src`), and is paired with those. A recording made before it did has
+//! only the clock to go by, so its lines are matched by overlapping time span; a translation known only by the moment it arrived is
+//! never better than `loose`, as it often arrived while the next line was being spoken. Each row says how sure the match is:
+//! `exact`, `merged` (several source lines in one translation), `split` (one source line, several translations), `loose` (a guess
+//! from the clock) or `unpaired`.
 //!
 //! JSON is written compact; Python's `json.dumps` put a space after each `,` and `:`. Either reads the same.
 
@@ -39,6 +40,8 @@ pub struct Row {
     t0: f64,
     t1: f64,
     pub text: String,
+    /// The `seq` of each source line a translation answers. Empty in older recordings.
+    pub src: Vec<u64>,
 }
 
 /// Python's `x or y` on numbers: a zero or a missing value is passed over.
@@ -55,6 +58,7 @@ impl Row {
             t0: num(v.get("t0")),
             t1: num(v.get("t1")),
             text: v.get("text").and_then(Value::as_str).unwrap_or("").to_owned(),
+            src: v.get("src").and_then(Value::as_array).map_or_default(|a| a.iter().filter_map(Value::as_u64).collect()),
         }
     }
 
@@ -152,9 +156,17 @@ pub fn pair_lines(source: &[Row], target: &[Row], tol: f64, zone: Zone) -> Vec<P
     let mut claimed_by = vec![0usize; source.len()];
     for tr in target {
         let (a0, a1) = tr.span();
-        let mut hits: Vec<usize> = source.iter().enumerate().filter(|(_, s)| overlaps(s.span(), a0, a1)).map(|(i, _)| i).collect();
-        let mut loose = false;
-        if hits.is_empty() {
+        // It says which lines it answers: no guessing, even when they are not in the file.
+        let linked = !tr.src.is_empty();
+        let mut hits: Vec<usize> = source
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| if linked { s.seq.as_u64().is_some_and(|n| tr.src.contains(&n)) } else { overlaps(s.span(), a0, a1) })
+            .map(|(i, _)| i)
+            .collect();
+        // With no link and no length, all that is known is when it arrived.
+        let mut loose = !linked && a1 <= a0;
+        if hits.is_empty() && !linked {
             // A translation cannot precede its source, so the only plausible candidate is the source line that had just finished.
             let near: Vec<usize> = source
                 .iter()
@@ -182,7 +194,11 @@ pub fn pair_lines(source: &[Row], target: &[Row], tol: f64, zone: Zone) -> Vec<P
     // Pass 2: grade. A source line claimed by two translations is only detectable once every translation has been looked at.
     let mut rows = Vec::new();
     for ((tr, hits), loose) in target.iter().zip(&claims).zip(&rescued) {
-        let (a0, _) = tr.span();
+        // A linked translation belongs where its source was spoken, not where it arrived.
+        let a0 = match hits.first() {
+            Some(&i) if !tr.src.is_empty() => source[i].span().0,
+            _ => tr.span().0,
+        };
         if hits.is_empty() {
             rows.push(pair_row(None, Some(tr), "unpaired", a0, zone));
             continue;

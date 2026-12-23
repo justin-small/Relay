@@ -19,9 +19,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use relay_core::hub::LineEvent;
 use serde_json::{json, Map, Value};
 
 use crate::clock::{self, Zone};
+use crate::exporting::TRANSCRIPTION_STREAM;
 
 /// A run id is a timestamp, and it is used to build a path from an HTTP request. Nothing but this shape is ever accepted.
 pub fn is_run_id(id: &str) -> bool {
@@ -225,8 +227,20 @@ impl Recorder {
     /// Queue one committed caption line, without waiting. A write error is logged and closes the run: a full disk should cost the
     /// transcript, not the event.
     pub fn append(&mut self, stream: &str, lang: &str, seq: u64, text: &str, t0: f64, t1: f64) {
+        self.queue_row(&json!({"stream": stream, "lang": lang, "seq": seq, "t0": round3(t0), "t1": round3(t1), "text": text}));
+    }
+
+    /// [`Self::append`] a line as the hub committed it. A translation's row also names its source lines (`src`).
+    pub fn append_line(&mut self, e: &LineEvent) {
+        let mut row = json!({"stream": e.stream, "lang": e.lang, "seq": e.seq, "t0": round3(e.started), "t1": round3(e.ended), "text": e.text});
+        if !e.sources.is_empty() {
+            row["src"] = json!(e.sources);
+        }
+        self.queue_row(&row);
+    }
+
+    fn queue_row(&mut self, row: &Value) {
         let (Some(run), Some(queue)) = (self.run.as_ref().filter(|r| !r.failed.load(Ordering::Acquire)), self.queue.as_ref()) else { return };
-        let row = json!({"stream": stream, "lang": lang, "seq": seq, "t0": round3(t0), "t1": round3(t1), "text": text});
         match queue.try_send(Job::Line { run: Arc::clone(run), text: format!("{row}\n") }) {
             Ok(()) => self.count += 1,
             Err(TrySendError::Full(_)) => tracing::error!("A caption line was not recorded: the disk is not keeping up"),
@@ -253,7 +267,14 @@ impl Recorder {
     fn write_meta(&self) {
         let Some(dir) = &self.dir else { return };
         let text = serde_json::to_string_pretty(&self.meta).unwrap_or_default();
-        if let Err(e) = fs::write(dir.join("meta.json"), text) {
+        // Written beside and renamed over, so a full disk or a power cut leaves the old file whole and not a short one.
+        let (tmp, to) = (dir.join("meta.json.tmp"), dir.join("meta.json"));
+        let written = File::create(&tmp).and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, &to)
+        });
+        if let Err(e) = written {
             tracing::error!("Could not write run metadata: {e}");
         }
     }
@@ -351,9 +372,31 @@ impl Library {
     }
 }
 
+/// What can be told of a run whose meta.json is missing or cut short, from the folder itself. The start time matters: runs are
+/// listed and pruned by it.
+fn meta_from_lines(dir: &Path) -> Option<Map<String, Value>> {
+    if !dir.join("meta.json").is_file() && !dir.join("lines.jsonl").is_file() {
+        return None;
+    }
+    let lines = read_lines(dir);
+    let modified = || fs::metadata(dir).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+    let started = lines.iter().find_map(|l| l.get("t0").and_then(Value::as_f64).filter(|t| *t > 0.0)).or_else(modified);
+    let mut meta = Map::new();
+    meta.insert("started".into(), json!(started));
+    meta.insert("ended".into(), Value::Null);
+    let spoken = lines.iter().find(|l| l.get("stream").and_then(Value::as_str) == Some(TRANSCRIPTION_STREAM));
+    if let Some(lang) = spoken.and_then(|l| l.get("lang")) {
+        meta.insert("source_language".into(), lang.clone());
+    }
+    Some(meta)
+}
+
 fn read_meta(dir: &Path, name: &str) -> Option<Map<String, Value>> {
-    let text = fs::read_to_string(dir.join("meta.json")).ok()?;
-    let Value::Object(mut meta) = serde_json::from_str::<Value>(&text).ok()? else { return None };
+    let stored = fs::read_to_string(dir.join("meta.json")).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let mut meta = match stored {
+        Some(Value::Object(meta)) => meta,
+        _ => meta_from_lines(dir)?,
+    };
     meta.entry("run_id").or_insert_with(|| json!(name));
     meta.entry("lines").or_insert_with(|| json!(0));
     meta.insert("recording".into(), json!(false));

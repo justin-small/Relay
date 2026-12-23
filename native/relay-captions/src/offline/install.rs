@@ -1,7 +1,7 @@
 //! What the offline engine is made of, and fetching it once (#935): a pinned `parakeet.cpp` server and one model, each checked
 //! against its SHA-256 before it is used. Downloads go to a part file as they arrive, so a model is never held in memory.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -138,6 +138,19 @@ pub fn diar_model_path(dir: &Path) -> PathBuf {
     dir.join("nemotron-3-diarization-q8_0.gguf")
 }
 
+/// Whether the file at `path` is there and whole: `size` bytes. A download cut short or a damaged disk leaves fewer.
+pub fn complete(path: &Path, size: u64) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
+}
+
+/// [`download`] `asset` to `to` unless a whole copy of `size` bytes is already there.
+pub async fn ensure(net: &Net, class: &str, asset: &Asset, to: &Path, size: u64, progress: &(dyn Fn(u64) + Send + Sync)) -> Result<(), &'static str> {
+    if complete(to, size) {
+        return Ok(());
+    }
+    download(net, class, asset, to, size, progress).await
+}
+
 /// GET `asset` into `to`, following redirects that never leave https, refusing more than `limit` bytes and a wrong checksum.
 /// `progress` is told the bytes so far.
 pub async fn download(net: &Net, class: &str, asset: &Asset, to: &Path, limit: u64, progress: &(dyn Fn(u64) + Send + Sync)) -> Result<(), &'static str> {
@@ -179,6 +192,8 @@ async fn fetch(net: &Net, class: &str, asset: &Asset, part: &Path, limit: u64, p
                     progress(size);
                 }
                 file.flush().await.map_err(|_| NOT_SAVED)?;
+                // On the disk before it takes the finished name, or a power cut can leave that name on a short file.
+                file.sync_all().await.map_err(|_| NOT_SAVED)?;
                 let sum: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
                 return if sum == asset.sha256 { Ok(()) } else { Err(WRONG_SUM) };
             }
@@ -206,7 +221,10 @@ pub fn unpack_to(zipped: bool, archive: &Path, done: &Path, name: &str) -> Resul
         if let Some(folder) = done.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::write(&tmp, &program)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&program)?;
+        file.sync_all()?;
+        drop(file);
         #[cfg(unix)]
         std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
         std::fs::rename(&tmp, done)
