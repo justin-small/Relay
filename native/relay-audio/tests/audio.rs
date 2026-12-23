@@ -535,10 +535,10 @@ async fn a_meter_moved_to_another_lane_is_no_longer_calibrated() {
         let mut m = json!({"id": "m1", "name": "Room", "lane": lane});
         m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let meters = std::sync::Arc::clone(&meters);
-        async move { meters.save(&json!({"meters": [m]})).await["config"]["meters"][0]["calibrated"].clone() }
+        async move { meters.save(&json!({"meters": [m]})).await.unwrap()["config"]["meters"][0]["calibrated"].clone() }
     };
     save(1, json!({})).await;
-    meters.save_calibration("m1", 110.0);
+    meters.save_calibration("m1", 110.0).unwrap();
     // The page sends a whole number for 110.0, which is not a new calibration.
     assert_eq!(save(1, json!({"calibration_db": 110})).await, true);
     assert_eq!(save(2, json!({"calibration_db": 110})).await, false);
