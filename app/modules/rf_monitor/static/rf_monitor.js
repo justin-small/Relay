@@ -20,6 +20,7 @@
   let draft = null;          // { devices, mics } being edited
   let editing = false;
   let people = [];
+  let picks = [];
   let notify = [];
   let sweeps = [];           // recent sweeps, newest last: the waterfall
   let history = { lines: {} };
@@ -84,7 +85,7 @@
   function drawPre() {
     const p = state.preflight;
     if (!p) { $('rfPreOut').replaceChildren(); return; }
-    $('rfPreMsg').textContent = new Date(p.at * 1000).toLocaleTimeString();
+    $('rfPreMsg').textContent = new Date(p.at * 1000).toLocaleTimeString() + (p.checklist ? ' · written to the audio position\'s Crew checklist' : '');
     $('rfPreOut').replaceChildren(...p.mics.map(function (m) {
       return el('div', 'lrow tight', el('span', '', ui.pill(m.ok ? 'good' : 'problem', m.ok ? 'on' : 'err'), ' ', el('strong', '', m.name)),
         el('span', 'note', m.detail));
@@ -299,6 +300,15 @@
     }) : [el('p', 'note', manage ? 'No accounts to tell.' : 'Only an administrator can choose who is told.')]));
   }
 
+  // A saved position the list does not hold (no Planning Center just now) keeps an option, so saving does not lose it.
+  function drawAudio(saved) {
+    const listed = !saved.ref || picks.some(function (p) { return p.ref === saved.ref; });
+    const shown = listed ? picks : picks.concat({ ref: saved.ref, label: saved.name || 'The saved position', name: saved.name });
+    ui.picker($('rfAudio'), shown, saved, 'None');
+    $('rfAudio').disabled = !manage;
+  }
+  function chosenAudio() { return { ref: $('rfAudio').value, name: ui.pickedName($('rfAudio')) }; }
+
   function drawForm() {
     radios.clear();
     $('rfDevices').replaceChildren(...(draft.devices.length ? draft.devices.map(deviceRow) : [el('p', 'note', 'No SDR yet. Plug an RTL-SDR into this computer and add it.')]));
@@ -318,7 +328,8 @@
     $('rfButton').value = state.button_id || s.button;
     $('rfIgnore').value = s.ignore_mhz.join(', ');
     notify = (s.notify || []).slice();
-    ['rfBandStart', 'rfBandStop', 'rfMargin', 'rfDrop', 'rfUnknown', 'rfScan', 'rfButton', 'rfAlerts', 'rfIgnore'].forEach(function (k) { $(k).disabled = !manage; });
+    drawAudio(s.audio);
+    ['rfBandStart','rfBandStop', 'rfMargin', 'rfDrop', 'rfUnknown', 'rfScan', 'rfButton', 'rfAlerts', 'rfIgnore'].forEach(function (k) { $(k).disabled = !manage; });
   }
 
   function savedForm() {
@@ -343,7 +354,7 @@
       devices: draft.devices, mics: draft.mics,
       band: { start_mhz: num('rfBandStart'), stop_mhz: num('rfBandStop') },
       alerts_on: $('rfAlerts').value === '1', dropout_s: num('rfDrop'), margin_db: num('rfMargin'), unknown_db: num('rfUnknown'),
-      scan_min: num('rfScan'), button: $('rfButton').value.trim(), notify: notify, ignore_mhz: ignore, baseline: state.settings.baseline,
+      scan_min: num('rfScan'), button: $('rfButton').value.trim(), notify: notify, audio: chosenAudio(), ignore_mhz: ignore, baseline: state.settings.baseline,
     });
     editing = false;
     load(); drawLive();
@@ -404,9 +415,14 @@
     edit(); drawForm();
   };
   $('rfAddMic').onclick = function () { addMic(''); };
+  $('rfAudio').onchange = edit;
   ['rfBandStart', 'rfBandStop', 'rfMargin', 'rfDrop', 'rfUnknown', 'rfScan', 'rfButton', 'rfAlerts', 'rfIgnore'].forEach(function (k) { $(k).oninput = edit; });
 
-  if (manage) ui.api('GET', BASE + '/people').then(function (p) { people = p.people; drawNotify(); }).catch(function () {});
+  if (manage) ui.api('GET', BASE + '/people').then(function (p) {
+    people = p.people; picks = p.picks || []; drawNotify();
+    // The saved choice, unless one is being made.
+    if (state && !editing) drawAudio(state.settings.audio);
+  }).catch(function () {});
   ui.api('GET', BASE + '/sweep/last').then(function (s) { keep(s); drawSweeps(); }).catch(function () {});
   function compareReceivers() {
     drawCross().catch(function (e) { showError(e.message); });

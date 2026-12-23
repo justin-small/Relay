@@ -13,6 +13,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use relay_core::caps::{DirectoryCap, DIRECTORY};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 
@@ -45,11 +46,20 @@ async fn found() -> Json<Value> {
     Json(json!({"found": Service::found().await}))
 }
 
-/// Accounts a dropout can be told to, for the settings picker.
+/// Accounts a dropout can be told to, and the teams and positions that can be the audio position, for the settings pickers.
 async fn people(State(s): S) -> Json<Value> {
     let list = s.host().people().await.unwrap_or_default();
     let out: Vec<Value> = list.iter().take(200).map(|p| json!({"id": p["id"], "name": p["name"]})).collect();
-    Json(json!({"people": out}))
+    let mut picks: Vec<Value> = Vec::new();
+    if let Some(d) = s.host().using::<DirectoryCap>(DIRECTORY) {
+        d.0.refresh().await;
+        picks.extend(d.0.teams().into_iter().filter(|t| !t.missing).map(|t| json!({"ref": t.reference, "label": t.name})));
+        picks.extend(d.0.positions().into_iter().filter(|p| !p.missing).map(|p| {
+            let label = if p.team.is_empty() { p.name.clone() } else { format!("{} \u{b7} {}", p.team, p.name) };
+            json!({"ref": p.reference, "label": label})
+        }));
+    }
+    Json(json!({"people": out, "picks": picks}))
 }
 
 async fn save(State(s): S, parts: Parts, Json(payload): Json<Value>) -> Response {

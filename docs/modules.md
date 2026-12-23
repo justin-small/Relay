@@ -1209,7 +1209,8 @@ A capability is an `Arc<T>` whose type lives in `relay-core` (`caps.rs`), so nei
 `host.using_all("screen_pages.")` returns every capability under a prefix, by the rest of the name.
 
 Other names offered today include `crew.notify` (crew: `(message, user ids)` sends a notification that buzzes until
-read; the audio mixers' watchdog uses it), `plan.rundown_now` (Planning Center: the rundown with each mic's channel and
+read; the audio mixers' watchdog uses it), `crew.position` (crew: who is in a team or position today, and a checklist a
+module keeps for one; the RF monitor uses it), `plan.rundown_now` (Planning Center: the rundown with each mic's channel and
 person) and `gear.<id>` / `routes.<id>` (below).
 
 To hear about something instead of asking for it, `host.listen(owner, topic, fn)`; the provider calls
