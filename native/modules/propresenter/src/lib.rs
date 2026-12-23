@@ -11,6 +11,7 @@
 pub const KEY: &str = "propresenter";
 
 pub mod buildings;
+pub mod ccli;
 pub mod check;
 pub mod client;
 mod commands;

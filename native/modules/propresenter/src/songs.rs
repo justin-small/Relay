@@ -205,7 +205,7 @@ fn chosen(host: &Host) -> Option<String> {
 }
 
 /// Ask the lead computer's helper, or else any helper that can, to run `op`.
-async fn ask(host: &Host, helpers: &HelpersCap, op: &str, args: Value) -> Result<Value, HelperError> {
+pub(crate) async fn ask(host: &Host,helpers: &HelpersCap, op: &str, args: Value) -> Result<Value, HelperError> {
     match chosen(host) {
         Some(id) => helpers.0.call_on(&id, "propresenter", op, args).await,
         None => helpers.0.call("propresenter", op, args).await,

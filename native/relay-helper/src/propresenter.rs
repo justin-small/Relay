@@ -23,6 +23,11 @@ const MAX_FILES: usize = 200;
 const METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE"];
 /// The largest answer of ProPresenter's carried to Relay, as on Relay's own connection to it.
 const MAX_ANSWER: u64 = 8 * 1024 * 1024;
+const MAX_LOG: u64 = 8 * 1024 * 1024;
+/// The newest entries of the CCLI log carried to Relay.
+const MAX_LOG_ENTRIES: usize = 5000;
+/// ProPresenter's log counts seconds from 2001-01-01 UTC.
+const LOG_EPOCH: i64 = 978_307_200;
 
 /// Hands files to the program that opens them. A seam: tests record the paths instead of starting ProPresenter.
 pub trait Opener: Send + Sync {
@@ -127,6 +132,7 @@ pub struct ProPresenter {
     opener: Arc<dyn Opener>,
     scratch: PathBuf,
     listen: Listen,
+    ccli_log: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +143,14 @@ struct FileArg {
 
 impl ProPresenter {
     pub fn new(config: ProPresenterConfig, opener: Arc<dyn Opener>, scratch: PathBuf) -> Self {
-        ProPresenter { config, opener, scratch, listen: Listen::default() }
+        ProPresenter { config, opener, scratch, listen: Listen::default(), ccli_log: default_ccli_log() }
+    }
+
+    /// Read the CCLI log from somewhere else: tests.
+    #[must_use]
+    pub fn with_ccli_log(mut self, path: PathBuf) -> Self {
+        self.ccli_log = Some(path);
+        self
     }
 
     fn base(&self) -> Result<String, String> {
@@ -220,6 +233,54 @@ impl ProPresenter {
     }
 }
 
+/// Where ProPresenter keeps its own list of the songs it showed, for CCLI reporting.
+fn default_ccli_log() -> Option<PathBuf> {
+    let (var, rest) = if cfg!(target_os = "macos") {
+        ("HOME", "Library/Application Support/RenewedVision/ProPresenter/CCLIData.json")
+    } else if cfg!(windows) {
+        ("LOCALAPPDATA", "RenewedVision/ProPresenter/Logs/CCLIData.txt")
+    } else {
+        return None;
+    };
+    std::env::var_os(var).map(|base| PathBuf::from(base).join(rest))
+}
+
+/// The log's songs as `{entries: [{title, ccli, at}]}`, newest first, `at` in Unix seconds. Read only.
+fn read_ccli_log(path: Option<&Path>) -> Result<Value, String> {
+    use std::io::Read;
+    const UNREADABLE: &str = "ProPresenter's CCLI log could not be read.";
+    let path = path.ok_or("Reading the CCLI log works on macOS and Windows only.")?;
+    let file = std::fs::File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound { "ProPresenter has not written a CCLI log on this computer." } else { UNREADABLE }
+    })?;
+    let mut data = Vec::new();
+    file.take(MAX_LOG + 1).read_to_end(&mut data).map_err(|_| UNREADABLE)?;
+    if data.len() as u64 > MAX_LOG {
+        return Err("ProPresenter's CCLI log is too large to read.".to_string());
+    }
+    if data.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({"entries": []}));
+    }
+    let log: Value = serde_json::from_slice(&data).map_err(|_| UNREADABLE)?;
+    let lists: Vec<&Vec<Value>> = ["pending", "processing", "processed"].iter().filter_map(|k| log[*k].as_array()).collect();
+    if lists.is_empty() {
+        return Err(UNREADABLE.to_string());
+    }
+    let mut entries: Vec<(i64, i64, String)> = lists
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            #[allow(clippy::cast_possible_truncation, reason = "a time of day in seconds; a silly value saturates")]
+            let at = (e["date"].as_f64()? as i64).saturating_add(LOG_EPOCH);
+            let title: String = e["title"].as_str().unwrap_or("").chars().take(200).collect();
+            Some((at, e["song"]["ccliNumber"].as_i64().unwrap_or(0).max(0), title))
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| b.cmp(a));
+    entries.truncate(MAX_LOG_ENTRIES);
+    Ok(json!({"entries": entries.into_iter().map(|(at, ccli, title)| json!({"title": title, "ccli": ccli, "at": at})).collect::<Vec<_>>()}))
+}
+
 /// A folder of files still being written: removed unless it is finished.
 struct Scratch(Option<PathBuf>);
 
@@ -290,21 +351,21 @@ impl Capability for ProPresenter {
         "propresenter"
     }
     fn version(&self) -> u32 {
-        2
+        3
     }
     fn label(&self) -> &'static str {
         if cfg!(windows) {
-            "ProPresenter: import songs, use its network API, close it"
+            "ProPresenter: import songs, read its CCLI log, use its network API, close it"
         } else {
-            "ProPresenter: import songs, use its network API"
+            "ProPresenter: import songs, read its CCLI log, use its network API"
         }
     }
     fn ops(&self) -> &'static [&'static str] {
         // Relay offers what a helper lists, so `quit` is listed only where it works.
         if cfg!(windows) {
-            &["status", "open_files", "api", "listen", "next", "quit"]
+            &["status", "open_files", "ccli_log", "api", "listen", "next", "quit"]
         } else {
-            &["status", "open_files", "api", "listen", "next"]
+            &["status", "open_files", "ccli_log", "api", "listen", "next"]
         }
     }
     fn call<'a>(&'a self, op: &'a str, args: Value) -> CallFuture<'a> {
@@ -312,6 +373,10 @@ impl Capability for ProPresenter {
             match op {
                 "status" => self.status().await,
                 "open_files" => self.open_files(args).await,
+                "ccli_log" => {
+                    let path = self.ccli_log.clone();
+                    tokio::task::spawn_blocking(move || read_ccli_log(path.as_deref())).await.map_err(|e| e.to_string())?
+                }
                 "api" => self.api(args).await,
                 "listen" => self.listen(args).await,
                 "next" => self.listen.next(args.get("stream").and_then(Value::as_str).unwrap_or("")).await,
