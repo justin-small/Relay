@@ -8,7 +8,7 @@ use axum::http::Method;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use relay_core::caps::PtzMove;
-use relay_core::http::Request;
+use relay_core::http::{HttpError, Request};
 use relay_core::net::{Net, UdpOptions};
 use sha1::{Digest, Sha1};
 
@@ -51,14 +51,22 @@ pub fn profile_tokens(xml: &str) -> Vec<String> {
         .collect()
 }
 
-/// The device service addresses in discovery replies.
+/// The device service addresses in discovery replies. A camera's `https://` ones count only when it names no `http://` one:
+/// its certificate is often one of its own, which Relay does not trust.
 pub fn xaddrs(xml: &str) -> Vec<String> {
     elements(xml, "XAddrs")
         .iter()
-        .flat_map(|list| list.split_whitespace())
-        .filter(|a| a.len() <= 300 && a.starts_with("http://"))
+        .flat_map(|list| {
+            let plain = list.split_whitespace().any(|a| a.starts_with("http://"));
+            list.split_whitespace().filter(move |a| a.len() <= 300 && if plain { a.starts_with("http://") } else { is_address(a) })
+        })
         .map(unescape)
         .collect()
+}
+
+/// Whether `text` can be an ONVIF device service's address.
+pub fn is_address(text: &str) -> bool {
+    text.starts_with("http://") || text.starts_with("https://")
 }
 
 /// Ask the camera network who speaks ONVIF. The addresses found, at most [`MAX_FOUND`].
@@ -117,17 +125,50 @@ pub fn utc(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-async fn call(net: &Net, address: &str, username: &str, password: &str, body: &str) -> Result<String, &'static str> {
+/// Seconds since 1970 of a date and time in UTC (`days_from_civil`, the other way from [`utc`]).
+fn seconds([year, month, day, hour, minute, second]: [u64; 6]) -> Option<u64> {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let y = year - u64::from(month <= 2);
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// The `UTCDateTime` in a `GetSystemDateAndTime` reply, as seconds since 1970.
+pub fn camera_time(xml: &str) -> Option<u64> {
+    let (_, utc) = xml.split_once("UTCDateTime")?;
+    let part = |name: &str| elements(utc, name).first()?.parse().ok();
+    seconds([part("Year")?, part("Month")?, part("Day")?, part("Hour")?, part("Minute")?, part("Second")?])
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// How far the camera's clock is from this computer's, in seconds. A camera checks a sign-in's time against its own, and gives
+/// it to anyone who asks. Zero when it does not.
+async fn clock_skew(net: &Net, device: &str) -> i64 {
+    let ask = r#"<GetSystemDateAndTime xmlns="http://www.onvif.org/ver10/device/wsdl"/>"#;
+    let theirs = call(net, device, "", "", 0, ask).await.ok().and_then(|reply| camera_time(&reply));
+    theirs.and_then(|t| i64::try_from(t).ok().zip(i64::try_from(now()).ok())).map_or(0, |(t, ours)| t - ours)
+}
+
+async fn call(net: &Net, address: &str, username: &str, password: &str, skew: i64, body: &str) -> Result<String, &'static str> {
     const FAILED: &str = "The camera did not answer the ONVIF request.";
     let header = if username.is_empty() {
         String::new()
     } else {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        security(username, password, uuid::Uuid::new_v4().as_bytes(), &utc(now))
+        security(username, password, uuid::Uuid::new_v4().as_bytes(), &utc(now().saturating_add_signed(skew)))
     };
     let envelope = format!(r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">{header}<s:Body>{body}</s:Body></s:Envelope>"#);
     let request = Request::new(Method::POST, address, CALL, REPLY_CAP).map_err(|_| FAILED)?.header("content-type", "application/soap+xml; charset=utf-8").body(envelope);
-    let reply = net.fetch(TRAFFIC, request).await.map_err(|_| FAILED)?;
+    let reply = net.fetch(TRAFFIC, request).await.map_err(|e| match e {
+        HttpError::Tls => "The camera's certificate is not trusted. Use its http:// address.",
+        _ => FAILED,
+    })?;
     if !(200..300).contains(&reply.status) {
         return Err("The camera refused the ONVIF request. Check the user name and password.");
     }
@@ -143,15 +184,16 @@ fn service_address(reply: &str, category: &str) -> Option<String> {
     elements(within, "XAddr").first().map(|a| unescape(a))
 }
 
-/// The service of one kind (`Media`, `PTZ`) and the first media profile's token.
-async fn service_and_profile(net: &Net, device: &str, username: &str, password: &str, category: &str) -> Result<(String, String), &'static str> {
+/// The service of one kind (`Media`, `PTZ`), the first media profile's token and the clock skew to sign with.
+async fn service_and_profile(net: &Net, device: &str, username: &str, password: &str, category: &str) -> Result<(String, String, i64), &'static str> {
+    let skew = if username.is_empty() { 0 } else { clock_skew(net, device).await };
     let ask = |category: &str| format!(r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>{category}</Category></GetCapabilities>"#);
     let at = |reply: &str, category: &str| service_address(reply, category).unwrap_or_else(|| device.to_owned());
-    let media = at(&call(net, device, username, password, &ask("Media")).await?, "Media");
-    let profiles = call(net, &media, username, password, r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
+    let media = at(&call(net, device, username, password, skew, &ask("Media")).await?, "Media");
+    let profiles = call(net, &media, username, password, skew, r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
     let token = profile_tokens(&profiles).into_iter().next().ok_or("The camera offered no video stream.")?;
-    let service = if category == "Media" { media } else { at(&call(net, device, username, password, &ask(category)).await?, category) };
-    Ok((service, token))
+    let service = if category == "Media" { media } else { at(&call(net, device, username, password, skew, &ask(category)).await?, category) };
+    Ok((service, token, skew))
 }
 
 /// Move an ONVIF PTZ camera. `preset` is the camera's token for the preset (empty: the number); a `Store` answers the token it was saved as.
@@ -160,7 +202,7 @@ async fn service_and_profile(net: &Net, device: &str, username: &str, password: 
 /// A fixed sentence.
 pub async fn ptz(net: &Net, device: &str, username: &str, password: &str, command: PtzMove, preset: &str) -> Result<String, &'static str> {
     const NS: &str = r#"xmlns="http://www.onvif.org/ver20/ptz/wsdl""#;
-    let (service, profile) = service_and_profile(net, device, username, password, "PTZ").await?;
+    let (service, profile, skew) = service_and_profile(net, device, username, password, "PTZ").await?;
     let profile = format!("<ProfileToken>{}</ProfileToken>", escape(&profile));
     let token = |n: u8| if preset.is_empty() { n.to_string() } else { preset.to_owned() };
     let body = match command {
@@ -176,7 +218,7 @@ pub async fn ptz(net: &Net, device: &str, username: &str, password: &str, comman
             r#"<ContinuousMove {NS}>{profile}<Velocity><PanTilt x="{pan}" y="{tilt}" xmlns="http://www.onvif.org/ver10/schema"/><Zoom x="{zoom}" xmlns="http://www.onvif.org/ver10/schema"/></Velocity></ContinuousMove>"#
         ),
     };
-    let reply = call(net, &service, username, password, &body).await?;
+    let reply = call(net, &service, username, password, skew, &body).await?;
     Ok(if matches!(command, PtzMove::Store(n) if n > 0) { elements(&reply, "PresetToken").first().map_or_else(String::new, |t| unescape(t)) } else { String::new() })
 }
 
@@ -207,19 +249,19 @@ pub fn preset_list(xml: &str) -> Vec<(String, String)> {
 /// # Errors
 /// A fixed sentence.
 pub async fn presets(net: &Net, device: &str, username: &str, password: &str) -> Result<Vec<(String, String)>, &'static str> {
-    let (service, profile) = service_and_profile(net, device, username, password, "PTZ").await?;
+    let (service, profile, skew) = service_and_profile(net, device, username, password, "PTZ").await?;
     let body = format!(r#"<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetPresets>"#, escape(&profile));
-    Ok(preset_list(&call(net, &service, username, password, &body).await?))
+    Ok(preset_list(&call(net, &service, username, password, skew, &body).await?))
 }
 
 /// The RTSP address of the camera's first profile.
 pub async fn stream_uri(net: &Net, device: &str, username: &str, password: &str) -> Result<String, &'static str> {
     const NONE: &str = "The camera offered no video stream.";
-    let (media, token) = service_and_profile(net, device, username, password, "Media").await?;
+    let (media, token, skew) = service_and_profile(net, device, username, password, "Media").await?;
     let body = format!(
         r#"<GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl"><StreamSetup><Stream xmlns="http://www.onvif.org/ver10/schema">RTP-Unicast</Stream><Transport xmlns="http://www.onvif.org/ver10/schema"><Protocol>RTSP</Protocol></Transport></StreamSetup><ProfileToken>{}</ProfileToken></GetStreamUri>"#,
         escape(&token)
     );
-    let reply = call(net, &media, username, password, &body).await?;
+    let reply = call(net, &media, username, password, skew, &body).await?;
     elements(&reply, "Uri").first().map(|u| unescape(u)).ok_or(NONE)
 }

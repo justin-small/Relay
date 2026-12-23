@@ -5,8 +5,7 @@ window.relayCameraPlay = (function () {
     return new Promise(function (done) { target.addEventListener(name, done, { once: true }); });
   }
 
-  /* Resolves when the camera stops; throws with a sentence to show. `playing` is called once the picture starts arriving. */
-  return async function (video, url, signal, playing) {
+  async function play(video, url, signal, playing) {
     const Source = window.ManagedMediaSource || window.MediaSource;
     if (!Source) throw new Error('This browser cannot play the camera. Use a current Chrome, Edge, Firefox or Safari.');
     const res = await fetch(url, { signal: signal, credentials: 'same-origin' });
@@ -38,6 +37,21 @@ window.relayCameraPlay = (function () {
         buffer.remove(0, end - 10);
         await once(buffer, 'updateend');
       }
+    }
+  }
+
+  /* Resolves when the camera stops; throws with a sentence to show. `playing` is called once the picture starts arriving.
+     However it ends, the reply is let go, so a failure leaves no stream open behind it. */
+  return async function (video, url, signal, playing) {
+    const own = new AbortController();
+    const leave = function () { own.abort(); };
+    if (signal.aborted) leave();
+    signal.addEventListener('abort', leave, { once: true });
+    try {
+      await play(video, url, own.signal, playing);
+    } finally {
+      signal.removeEventListener('abort', leave);
+      leave();
     }
   };
 })();

@@ -20,13 +20,26 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use crate::demux::{self, Access, Assembler, Rtp, Ts};
-use crate::feed::{Feed, Sink, QUIET};
+use crate::feed::{Feed, Sink, State, QUIET};
 use crate::forward::TRAFFIC;
 
 const UNREACHABLE: &str = "The camera could not be reached.";
 const REFUSED: &str = "The camera refused the connection. Check the address, user name and password.";
 const STOPPED: &str = "The camera stopped sending.";
 const UNREAD: &str = "The camera's stream could not be read.";
+const H264_ONLY: &str = "This camera offers no H.264 video. Set its stream to H.264.";
+
+/// Pictures are arriving (`since` the first of them): the parameters a browser starts from must come soon, or the video is not H.264.
+fn expect_h264(feed: &Feed, ts: Option<&Ts>, since: &mut Option<Instant>) -> Result<(), &'static str> {
+    if matches!(*feed.state.borrow(), State::Playing(_)) {
+        return Ok(());
+    }
+    let waited = since.get_or_insert_with(Instant::now).elapsed();
+    if ts.is_some_and(Ts::other_video) || waited > QUIET {
+        return Err(H264_ONLY);
+    }
+    Ok(())
+}
 
 fn send(sink: &mut Sink<'_>, frames: &mut Assembler, (time, data): Access) {
     let unit = frames.unit(demux::annexb(&data));
@@ -88,7 +101,7 @@ pub async fn rtmp(feed: &Feed, net: &Net, url: &Url) -> Result<(), &'static str>
                     // FLV's AVC tag: frame and codec, packet type, three bytes of composition time.
                     let (Some(&head), Some(&kind), Some(body)) = (data.first(), data.get(1), data.get(5..)) else { continue };
                     if head & 0x0f != 7 {
-                        return Err("This camera offers no H.264 video. Set its stream to H.264.");
+                        return Err(H264_ONLY);
                     }
                     if kind == 0 {
                         sink.init(demux::init(body).ok_or(UNREAD)?);
@@ -122,6 +135,7 @@ pub async fn srt(feed: &Feed, net: &Net, url: &Url, username: &str, password: &s
     let stream_id = (!username.is_empty()).then_some(username);
     let mut stream = tokio::time::timeout(QUIET, builder.call(remote, stream_id)).await.map_err(|_| UNREACHABLE)?.map_err(|_| REFUSED)?;
     let (mut sink, mut ts, mut frames) = (Sink::new(feed), Ts::default(), Assembler::default());
+    let mut since = None;
     loop {
         let item = tokio::time::timeout(QUIET, stream.next()).await.map_err(|_| STOPPED)?;
         let Some(item) = item else { return Ok(()) };
@@ -129,6 +143,7 @@ pub async fn srt(feed: &Feed, net: &Net, url: &Url, username: &str, password: &s
         for access in ts.push(&data) {
             send(&mut sink, &mut frames, access);
         }
+        expect_h264(feed, Some(&ts), &mut since)?;
     }
 }
 
@@ -148,6 +163,7 @@ pub async fn listen(feed: &Feed, net: &Net, url: &Url) -> Result<(), &'static st
     let socket = net.udp(TRAFFIC, &options).map_err(|_| "Relay could not listen on that port.")?;
     let (mut sink, mut rtp, mut ts, mut frames) = (Sink::new(feed), Rtp::default(), Ts::default(), Assembler::default());
     let mut buffer = vec![0u8; 64 << 10];
+    let mut since = None;
     loop {
         let (n, _) = tokio::time::timeout(QUIET, socket.recv_from(&mut buffer)).await.map_err(|_| "Nothing is arriving on that port.")?.map_err(|_| UNREAD)?;
         let datagram = buffer.get(..n).unwrap_or_default();
@@ -164,6 +180,37 @@ pub async fn listen(feed: &Feed, net: &Net, url: &Url) -> Result<(), &'static st
         for access in accesses {
             send(&mut sink, &mut frames, access);
         }
+        expect_h264(feed, Some(&ts), &mut since)?;
+    }
+}
+
+/// A WHEP session at the far end, deleted when this is dropped.
+struct Session {
+    net: Net,
+    delete: Request,
+}
+
+impl Session {
+    /// `location` is the reply's, against the `address` asked. One on another server is left alone: the token is not its.
+    fn open(net: &Net, address: &str, location: &str, password: &str) -> Option<Self> {
+        let asked = Url::parse(address).ok()?;
+        let at = asked.join(location).ok().filter(|at| at.origin() == asked.origin())?;
+        let mut delete = Request::new(Method::DELETE, at.as_str(), Duration::from_secs(5), 4 << 10).ok()?;
+        if !password.is_empty() {
+            delete = delete.header("authorization", format!("Bearer {password}"));
+        }
+        Some(Self { net: net.clone(), delete })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let (net, delete) = (self.net.clone(), self.delete.clone());
+        runtime.spawn(async move {
+            // A far end that is gone times the session out itself.
+            let _ = net.fetch(TRAFFIC, delete).await;
+        });
     }
 }
 
@@ -197,12 +244,14 @@ pub async fn whep(feed: &Feed, net: &Net, url: &Url, password: &str) -> Result<(
     if !(200..300).contains(&reply.status) {
         return Err(REFUSED);
     }
+    // Held until the feed ends, however it ends.
+    let _session = reply.header("location").and_then(|at| Session::open(net, &address, at, password));
     let answer = SdpAnswer::from_sdp_string(&String::from_utf8_lossy(&reply.body)).map_err(|_| UNREAD)?;
     rtc.sdp_api().accept_answer(pending, answer).map_err(|_| UNREAD)?;
 
     let (mut sink, mut frames) = (Sink::new(feed), Assembler::default());
     let mut buffer = vec![0u8; 2048];
-    let mut heard = Instant::now();
+    let (mut heard, mut since) = (Instant::now(), None);
     loop {
         let deadline = match rtc.poll_output().map_err(|_| UNREAD)? {
             Output::Timeout(at) => at,
@@ -216,6 +265,7 @@ pub async fn whep(feed: &Feed, net: &Net, url: &Url, password: &str) -> Result<(
                 #[allow(clippy::cast_possible_wrap, reason = "a 90 kHz clock takes millions of years to reach the sign bit")]
                 let time = media.time.numer() as i64;
                 send(&mut sink, &mut frames, (time, bytes::Bytes::copy_from_slice(&media.data)));
+                expect_h264(feed, None, &mut since)?;
                 continue;
             }
             Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected)) => return Err(STOPPED),
