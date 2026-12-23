@@ -38,10 +38,11 @@
   $('osmSave').onclick = async function () {
     showError('');
     try {
-      editing = false;
       const s = await send('PUT', '/api/admin/open-sound-meter/settings', {
-        group: $('osmGroup').value, port: +$('osmPort').value || 9999, weighting: $('osmWeighting').value,
+        group: $('osmGroup').value, port: $('osmPort').value === '' ? 9999 : +$('osmPort').value, weighting: $('osmWeighting').value,
         response: $('osmResponse').value, warn_db: +$('osmWarn').value, limit_db: +$('osmLimit').value });
+      // A refused value stays in its box: the boxes are written over only after a save that worked.
+      editing = false;
       last = JSON.stringify(s); draw(s);
     } catch (e) { showError(e.message); }
   };

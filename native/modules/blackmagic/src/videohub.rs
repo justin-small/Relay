@@ -10,12 +10,12 @@
 //! A lock is `O` (held by this connection), `L` (held by another control surface) or `U` (free). Relay never forces another surface's lock open, and it does
 //! not send a change for an output another surface holds. A lock Relay takes is the router's to release when the connection closes.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
 use crate::settings::{clean_label, LABEL_MAX, MAX_PORTS};
-use crate::textlink::{lines, Flags, Wire};
+use crate::textlink::{lines, Asked, Flags, Wire};
 
 pub const PORT: u16 = 9990;
 /// Why the router refused a command, as a fixed sentence for the page.
@@ -55,7 +55,7 @@ pub struct HubWire {
     pub state: State,
     block: Option<(String, Vec<String>)>,
     /// What each ACK or NAK answers, oldest first.
-    asked: VecDeque<String>,
+    asked: Asked,
 }
 
 impl Default for HubWire {
@@ -66,7 +66,7 @@ impl Default for HubWire {
 
 impl HubWire {
     pub fn new() -> Self {
-        Self { state: State::default(), block: None, asked: VecDeque::new() }
+        Self { state: State::default(), block: None, asked: Asked::default() }
     }
 
     /// False for an output another control surface holds.
@@ -106,8 +106,11 @@ impl HubWire {
         let name = head.trim_end_matches(':').trim().to_uppercase();
         match name.as_str() {
             "ACK" | "NAK" => {
-                self.asked.pop_front();
-                st.notice = if name == "ACK" { String::new() } else { REFUSED.to_owned() };
+                let refused = (name == "NAK").then_some(REFUSED);
+                // A ping's answer says nothing about the command that was refused before it.
+                if !self.asked.answer(refused) || refused.is_some() {
+                    refused.unwrap_or_default().clone_into(&mut st.notice);
+                }
             }
             "PROTOCOL PREAMBLE" => {
                 for row in rows {
@@ -174,7 +177,7 @@ impl Wire for HubWire {
     fn reset(&mut self) {
         self.state = State::default();
         self.block = None;
-        self.asked.clear();
+        self.asked = Asked::default();
     }
 
     fn consume(&mut self, buf: &[u8], flags: &mut Flags, _out: &mut Vec<String>) -> (usize, bool) {
@@ -191,10 +194,11 @@ impl Wire for HubWire {
     }
 
     fn sent(&mut self, text: &str) {
-        if self.asked.len() == 64 {
-            self.asked.pop_front();
-        }
-        self.asked.push_back(text.split(':').next().unwrap_or("").to_owned());
+        self.asked.push(text.starts_with("PING:"));
+    }
+
+    fn asked(&self) -> &Asked {
+        &self.asked
     }
 }
 

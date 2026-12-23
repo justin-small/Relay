@@ -42,7 +42,7 @@ fn models() -> Vec<Value> {
         .iter()
         .map(|m| {
             let family = FAMILIES.iter().find(|(id, _)| *id == m.family).map_or("", |(_, l)| *l);
-            json!({"id": m.id, "label": m.label, "family": family, "port": m.port, "tested": TESTED.contains(&m.id), "names": m.name_len > 0, "note": m.note, "ahnet": m.id == "avantis"})
+            json!({"id": m.id, "label": m.label, "family": family, "port": m.port, "tested": TESTED.contains(&m.id), "names": m.name_len > 0, "note": m.note, "ahnet": m.id == "avantis", "midi_max": m.midi_channels()})
         })
         .collect()
 }
@@ -111,8 +111,10 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
             if !d.is_object() {
                 return bad("Send each desk as an object.", 400);
             }
-            if d["model"].as_str().and_then(model).is_none() {
-                return bad("Pick the desk's model.", 400);
+            let Some(m) = d["model"].as_str().and_then(model) else { return bad("Pick the desk's model.", 400) };
+            let most = m.midi_channels();
+            if most > 0 && !d["midi_channel"].is_null() && !d["midi_channel"].as_i64().is_some_and(|n| (1..=most).contains(&n)) {
+                return bad(&format!("The {} takes MIDI channels 1 to {most}.", m.label), 400);
             }
             if let Some(h) = d["host"].as_str().filter(|h| !strip(h).is_empty()) {
                 let _ = h;
@@ -136,9 +138,10 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if changes.is_empty() {
         return bad("Nothing to save.", 400);
     }
-    let new = match c.service.save(&Value::Object(changes)) {
-        Ok(n) => n,
-        Err(_) => return bad("The settings could not be saved.", 400),
+    let service = Arc::clone(&c.service);
+    let new = match tokio::task::spawn_blocking(move || service.save(&Value::Object(changes))).await {
+        Ok(Ok(n)) => n,
+        _ => return bad("The settings could not be saved.", 400),
     };
     c.service.reload().await;
     // A difference that was already there is told when the watchdog is turned on.
@@ -191,7 +194,14 @@ async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Reque
     // A send takes its mix, state and level beside the strip rather than inside `value`.
     // `to` names a send's destination by its key; without it the send goes to aux mix number `mix`.
     let value = if action == "send" { json!({"mix": payload["mix"], "to": payload["to"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() };
-    let said = c.service.control(&did, action, strip_key, &value);
+    // Off the runtime: what Relay does itself is saved into the watchdog's baseline.
+    let said = {
+        let (service, action, strip_key, value) = (Arc::clone(&c.service), action.to_owned(), strip_key.map(str::to_owned), value.clone());
+        match tokio::task::spawn_blocking(move || service.control(&did, &action, strip_key.as_deref(), &value)).await {
+            Ok(said) => said,
+            Err(_) => return bad("That did not work.", 500),
+        }
+    };
     if !said.is_empty() {
         return bad(&said, 409);
     }
@@ -302,13 +312,22 @@ async fn admin_patch(State(c): State<Ctx>, Path(did): Path<String>) -> Response 
     Json(json!({"patch": patch})).into_response()
 }
 
-fn set_patches(c: &Ctx, did: &str, patch: Option<Value>) -> Result<Value, Response> {
-    let mut all = c.service.settings()["patches"].as_object().cloned().unwrap_or_default();
-    match patch {
-        Some(p) => all.insert(did.to_owned(), p),
-        None => all.remove(did),
-    };
-    c.service.save(&json!({"patches": all})).map_err(|_| bad("The settings could not be saved.", 400))
+async fn set_patches(c: &Ctx, did: &str, patch: Option<Value>) -> Result<Value, Response> {
+    let (service, did) = (Arc::clone(&c.service), did.to_owned());
+    let saved = tokio::task::spawn_blocking(move || {
+        service.edit(|s| {
+            let Some(all) = s["patches"].as_object_mut() else { return false };
+            match patch {
+                Some(p) => all.insert(did, p),
+                None => all.remove(&did),
+            };
+            true
+        })
+    });
+    match saved.await {
+        Ok(Ok(s)) => Ok(s),
+        _ => Err(bad("The settings could not be saved.", 400)),
+    }
 }
 
 /// The body is the exported show (.tar.gz). A file Relay cannot read is refused with a sentence and nothing is saved: the desk's stored patch stays as it was.
@@ -337,7 +356,7 @@ async fn admin_patch_read(State(c): State<Ctx>, Path(did): Path<String>, Query(q
     let mut patch = got.clone();
     patch["file"] = json!(strip(q.get("name").map_or("", String::as_str)).chars().take(120).collect::<String>());
     patch["read_at"] = json!(crate::models::wall());
-    let saved = match set_patches(&c, &did, Some(patch)) {
+    let saved = match set_patches(&c, &did, Some(patch)).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -351,7 +370,7 @@ async fn admin_patch_read(State(c): State<Ctx>, Path(did): Path<String>, Query(q
 async fn admin_patch_clear(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let Some(desk) = desk_entry(&c, &did) else { return bad("No such desk.", 404) };
-    if let Err(r) = set_patches(&c, &did, None) {
+    if let Err(r) = set_patches(&c, &did, None).await {
         return r;
     }
     c.host.note(&parts, "audio_mixers.patch", &format!("Cleared the I/O patch of {}", desk["name"].as_str().unwrap_or("")), "", None).await;

@@ -40,6 +40,7 @@ pub const NO_NAMES: &str = "This desk does not take names over its control proto
 pub const NO_SENDS: &str = "Relay cannot set this desk's sends yet.";
 pub const NO_ASSIGN: &str = "Relay cannot assign strips on this desk yet.";
 pub const NO_PREAMPS: &str = "Relay cannot set this desk's preamps yet.";
+pub const REFUSED: &str = "The desk refused the last change.";
 
 /// The waits the drivers use; a test makes them short. The defaults are what the Python module used.
 #[derive(Clone, Debug)]
@@ -213,6 +214,8 @@ pub struct Driver {
     /// A UDP desk has said a name since the last time everything was asked for.
     named: AtomicBool,
     ahnet_state: Mutex<String>,
+    /// The desk's last refusal, until the next thing is asked of it.
+    notice: Mutex<String>,
     /// Set only on a bench check's own connection (#936); a live desk's driver never records.
     tap: OnceLock<Arc<Tap>>,
 }
@@ -242,6 +245,7 @@ pub fn make(cfg: Cfg, mirror: Arc<Mirror>, net: Net, tuning: Tuning) -> Arc<Driv
         reread: Notify::new(),
         named: AtomicBool::new(false),
         ahnet_state: Mutex::new(ahnet.to_owned()),
+        notice: Mutex::new(String::new()),
         tap: OnceLock::new(),
     })
 }
@@ -303,6 +307,19 @@ impl Driver {
         if let Some(t) = lock(&self.aux).take() {
             t.abort();
         }
+        self.clear_notice();
+        let mut ahnet = lock(&self.ahnet_state);
+        if *ahnet != "off" {
+            "connecting".clone_into(&mut ahnet);
+        }
+    }
+
+    pub fn notice(&self) -> String {
+        lock(&self.notice).clone()
+    }
+
+    pub fn clear_notice(&self) {
+        lock(&self.notice).clear();
     }
 
     pub fn error(&self) -> String {
@@ -1033,6 +1050,13 @@ impl Yamaha {
 
     fn apply(&self, d: &Driver, line: &str) -> Vec<Vec<u8>> {
         let m = &d.mirror;
+        // Only a refused change or recall is the operator's: a question one model does not know is not.
+        if line.starts_with("ERROR set ") || line.starts_with("ERROR ssrecall_ex") {
+            REFUSED.clone_into(&mut lock(&d.notice));
+            m.noticed();
+            m.heard();
+            return Vec::new();
+        }
         let Some(got) = yamaha::parse(line) else {
             if line.starts_with("OK") || line.starts_with("NOTIFY") {
                 m.heard();

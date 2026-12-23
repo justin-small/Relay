@@ -38,6 +38,27 @@ impl Model {
     pub fn count(&self, kind: &str) -> u32 {
         KINDS.iter().position(|k| *k == kind).map_or(0, |i| self.counts[i])
     }
+
+    /// The colours of [`COLOURS`] this desk's strips can be; none for a desk that takes no colours.
+    pub fn colour_choices(&self) -> Vec<&'static str> {
+        let not: &[&str] = match self.family {
+            _ if !self.colours => return Vec::new(),
+            "wing" => &["off", "white"],
+            "yamaha" => &["white"],
+            _ => &["orange", "pink"],
+        };
+        COLOURS.into_iter().filter(|c| !not.contains(c)).collect()
+    }
+
+    /// The highest MIDI channel the desk can be set to, 0 for a desk that is not spoken to over MIDI. An Avantis or dLive uses five
+    /// channels in a row from the one set, so it stops at 12.
+    pub fn midi_channels(&self) -> i64 {
+        match self.id {
+            "avantis" | "dlive" => 12,
+            _ if matches!(self.family, "ah" | "sq") => 16,
+            _ => 0,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments, reason = "the arguments are separate facts that do not form a type of their own")]

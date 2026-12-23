@@ -1,9 +1,8 @@
 //! The settings (`listener.py` `clean_settings`): where Open Sound Meter is heard, and what a bare number in its packets means. Read from `config.json`
 //! unchanged.
 
-use std::sync::OnceLock;
+use std::net::Ipv4Addr;
 
-use regex::Regex;
 use serde_json::{json, Value};
 
 pub const DEFAULT_PORT: i64 = 9999;
@@ -17,10 +16,9 @@ pub fn strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
-/// `(22[4-9]|23\d)\.\d{1,3}\.\d{1,3}\.\d{1,3}` matched against the whole text: a multicast address, 224 to 239.
+/// A multicast address, 224.0.0.0 to 239.255.255.255.
 pub fn is_group(text: &str) -> bool {
-    static GROUP: OnceLock<Regex> = OnceLock::new();
-    GROUP.get_or_init(|| Regex::new(r"^(?:(?:22[4-9]|23\d)\.\d{1,3}\.\d{1,3}\.\d{1,3})$").unwrap_or_else(|_| unreachable!("a fixed pattern"))).is_match(text)
+    text.parse::<Ipv4Addr>().is_ok_and(|a| a.is_multicast())
 }
 
 /// Python's `float(v)` of a JSON value, as far as a setting can be one.

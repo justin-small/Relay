@@ -508,6 +508,7 @@
   function drawDrawer(vs) {
     const box = $('bmDrawer');
     box.textContent = '';
+    editing = null;
     const d = device(cur);
     if (!d) return;
     const v = vs[d.id];
@@ -544,6 +545,17 @@
     if (control) {
       box.append(el('div', 'bmgap', button('Cut', function () { return press(d, v, 'cut'); }, 'primary'),
         button('Auto', function () { return press(d, v, 'auto'); }), button('Fade to black', function () { return press(d, v, 'ftb'); })));
+    }
+    // The drawn front has buttons for twelve inputs; a larger switcher is also picked from a list.
+    const inputs = (d.inputs || []).filter(function (i) { return i.id >= 1 && i.id <= 40; });
+    if (control && inputs.length > 12) {
+      const mix = (d.mix_effects || []).filter(function (m) { return m.me === v.me; })[0] || {};
+      ['program', 'preview'].forEach(function (bus) {
+        const pick = el('select');
+        inputs.forEach(function (i) { pick.append(el('option', { value: i.id, text: i.id + '. ' + i.name, selected: mix[bus] === i.id })); });
+        pick.onchange = function () { post(bus, { device: d.id, me: v.me, source: +pick.value }).catch(function (e) { showError(e.message); }); };
+        box.append(field(bus === 'program' ? 'Program input' : 'Preview input', pick));
+      });
     }
     const macros = el('div', 'bmgap');
     if (!(d.macros || []).length) macros.append(el('span', { className: 'muted', text: 'None recorded on the switcher.' }));
@@ -720,6 +732,10 @@
       box.append(el('label', 'chk chk-inline', tally, ' Drives the tally lights'), field('First camera number', first),
         el('span', { className: 'hint', text: 'Camera 1 on this switcher shows as this number on the tally screens. Give each switcher that drives tally its own range, like 1 and 101.' }));
     }
+    // Typed or ticked here and not saved: the refresh leaves the panel alone while these settings are open.
+    [name, host, port, drawing, place, on, first, tally].forEach(function (x) {
+      if (x) x.addEventListener('input', function () { editing = box; });
+    });
     box.append(el('div', 'ctl',
       button('Save', function () {
         const changes = { name: name.value, host: host.value, port: +port.value || DEFAULT_PORT[d.kind], drawing: drawing.value, place: place.value, enabled: on.checked };
@@ -898,6 +914,7 @@
 
   // ------------------------------------------------------------------------------------------- ports and notes
   let dirty = {};
+  let editing = null;       // the settings box with unsaved edits
   function drawPorts(vs) {
     const pick = $('bmPortDev');
     const want = pick.value;
@@ -1036,10 +1053,15 @@
   $('bmAddCable').hidden = !can('blackmagic.manage');
   $('bmSaveNotes').onclick = async function () {
     showError('');
-    const todo = Object.keys(dirty).map(function (k) { return dirty[k]; });
-    dirty = {};
     let res = null;
-    try { for (const n of todo) res = await send('POST', '/api/admin/blackmagic/notes', { device: n[0], port: n[1], text: n[2].trim() }); }
+    // A note stays marked as unsaved until its own save has worked.
+    try {
+      for (const k of Object.keys(dirty)) {
+        const n = dirty[k];
+        res = await send('POST', '/api/admin/blackmagic/notes', { device: n[0], port: n[1], text: n[2].trim() });
+        if (dirty[k] === n) delete dirty[k];
+      }
+    }
     catch (e) { showError(e.message); }
     if (res) draw(res);
   };
@@ -1077,7 +1099,7 @@
   function busy() {
     // Never redraw under the operator's hands: a field being typed in, a picked input, or a cable half added.
     const a = document.activeElement;
-    return !!picking || Object.keys(dirty).length > 0 || !!(a && $('page-blackmagic').contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA'));
+    return !!picking || Object.keys(dirty).length > 0 || !!(editing && editing.open) || !!(a && $('page-blackmagic').contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA'));
   }
   async function refresh() {
     try {

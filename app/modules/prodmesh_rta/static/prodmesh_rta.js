@@ -32,9 +32,10 @@
   $('pmSave').onclick = async function () {
     showError('');
     try {
-      editing = false;
       const s = await send('PUT', '/api/admin/prodmesh-rta/settings',
         { url: $('pmUrl').value, warn_db: +$('pmWarn').value, limit_db: +$('pmLimit').value });
+      // A refused value stays in its box: the boxes are written over only after a save that worked.
+      editing = false;
       last = JSON.stringify(s); draw(s);
     } catch (e) { showError(e.message); }
   };

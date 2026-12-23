@@ -29,6 +29,8 @@ pub struct Service {
     /// The stream on air, held while the board cannot tell.
     air: Mutex<HeldAir>,
     me: Weak<Service>,
+    /// Held while the connections are closed and opened, so two restarts never leave one running unseen.
+    changing: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -57,6 +59,7 @@ impl Service {
             last_presentation: Mutex::new(String::new()),
             air: Mutex::default(),
             me: std::sync::Weak::clone(me),
+            changing: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -87,6 +90,7 @@ impl Service {
 
     pub async fn stop(&self) {
         *lock(&self.running) = false;
+        let _one = self.changing.lock().await;
         self.close_all().await;
         if let Some(streams) = self.host.using::<StreamsCap>(STREAMS) {
             streams.0.recording("reaper", None);
@@ -121,6 +125,7 @@ impl Service {
 
     /// Open every computer again from the saved settings.
     pub async fn restart(&self) {
+        let _one = self.changing.lock().await;
         let before: Vec<(String, Run)> = self.machines().iter().map(|m| (m.id(), m.run().clone())).collect();
         self.close_all().await;
         if !*lock(&self.running) {

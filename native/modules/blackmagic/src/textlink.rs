@@ -4,8 +4,10 @@
 //! dead link is noticed, and hands every chunk it reads to the protocol's [`Wire`]. The connection goes through `Host::net()` on the module's traffic
 //! class, so it follows the network port the operator chose. What a device says is kept in memory only; the admin page shows it, never an exception's text.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use relay_core::backoff::Backoff;
 use relay_core::net::Net;
@@ -41,7 +43,70 @@ pub trait Wire: Send + 'static {
     /// About once a tick while the socket is open.
     fn tick(&mut self, _now: f64, _flags: &Flags, _out: &mut Vec<String>) {}
     /// Text that was sent (by the link or a route), for a protocol that matches answers to asks.
-    fn sent(&mut self, _text: &str) {}
+    fn sent(&mut self, text: &str);
+    /// What was sent and how each thing was answered.
+    fn asked(&self) -> &Asked;
+}
+
+/// The most sends and refusals remembered.
+const MAX_ASKED: usize = 64;
+
+/// Both protocols answer every command once, in order, so the n-th answer belongs to the n-th send.
+#[derive(Debug, Default)]
+pub struct Asked {
+    sent: u64,
+    /// The sends not yet answered, oldest first: `true` for a ping.
+    waiting: VecDeque<bool>,
+    /// The tickets that were refused, with why.
+    refused: VecDeque<(u64, &'static str)>,
+}
+
+impl Asked {
+    pub fn push(&mut self, ping: bool) {
+        if self.waiting.len() == MAX_ASKED {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back(ping);
+        self.sent = self.sent.saturating_add(1);
+    }
+
+    /// The oldest send is answered, with the reason when it was refused. `true` when it was a ping.
+    pub fn answer(&mut self, refused: Option<&'static str>) -> bool {
+        let ticket = self.sent.saturating_sub(self.waiting.len() as u64).saturating_add(1);
+        let Some(ping) = self.waiting.pop_front() else { return false };
+        if let Some(why) = refused {
+            if self.refused.len() == MAX_ASKED {
+                self.refused.pop_front();
+            }
+            self.refused.push_back((ticket, why));
+        }
+        ping
+    }
+
+    /// The latest send's ticket.
+    pub fn last(&self) -> u64 {
+        self.sent
+    }
+
+    /// `None` while the send of `ticket` is not answered.
+    pub fn result(&self, ticket: u64) -> Option<Result<(), &'static str>> {
+        if self.sent.saturating_sub(self.waiting.len() as u64) < ticket {
+            return None;
+        }
+        Some(self.refused.iter().find(|(t, _)| *t == ticket).map_or(Ok(()), |(_, why)| Err(*why)))
+    }
+}
+
+/// How long a command's answer is waited for.
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+/// Why a command did not go through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    NotConnected,
+    NoAnswer,
+    /// The device's refusal, as a fixed sentence.
+    Refused(&'static str),
 }
 
 struct Core<W: Wire> {
@@ -112,13 +177,33 @@ impl<W: Wire> TextLink<W> {
 
     /// Send text now. `false` when there is no open connection to send on.
     pub fn send_text(&self, text: &str) -> bool {
+        self.queue(text).is_some()
+    }
+
+    /// Send one command and wait for the device to take or refuse it.
+    pub async fn send_asking(&self, text: &str) -> Result<(), Failed> {
+        let ticket = self.queue(text).ok_or(Failed::NotConnected)?;
+        let answer = async {
+            loop {
+                if let Some(said) = lock(&self.core).wire.asked().result(ticket) {
+                    return said.map_err(Failed::Refused);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(ANSWER_WAIT, answer).await.unwrap_or(Err(Failed::NoAnswer))
+    }
+
+    /// Queue text on the open connection. Its ticket.
+    fn queue(&self, text: &str) -> Option<u64> {
         let mut c = lock(&self.core);
-        let Some(tx) = c.tx.clone() else { return false };
+        let tx = c.tx.clone()?;
         if !c.flags.connected {
-            return false;
+            return None;
         }
         c.wire.sent(text);
-        tx.send(text.to_owned()).is_ok()
+        let ticket = c.wire.asked().last();
+        tx.send(text.to_owned()).ok().map(|()| ticket)
     }
 
     fn drop_connection(&self) {

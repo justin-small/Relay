@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::book::{self, port_channel, preset_scope};
 use crate::service::{Device, Service};
+use crate::textlink::Failed;
 use crate::settings::{clean_device, clean_host, clean_label, clean_offset, default_name, default_port, is_port_key, kind_name, new_id, text, DRAWINGS, KINDS, MAX_CABLES, MAX_DEVICES, MAX_PORTS, MAX_PRESETS, NAME_MAX, NOTE_MAX, PLACES};
 use crate::videohub;
 use crate::web::{error, int, object, object_or_empty};
@@ -40,6 +41,15 @@ fn done(ok: bool, what: &str) -> Response {
         Json(json!({"ok": true})).into_response()
     } else {
         error(409, &format!("{what} is not connected."))
+    }
+}
+
+/// The answer for a command a deck or router did not take.
+fn failed(what: &str, why: Failed) -> Response {
+    match why {
+        Failed::NotConnected => done(false, what),
+        Failed::NoAnswer => error(409, &format!("{what} did not answer, so Relay cannot say it was done.")),
+        Failed::Refused(sentence) => error(409, sentence),
     }
 }
 
@@ -569,11 +579,12 @@ async fn admin_deck(State(c): State<Ctx>, Path(action): Path<String>, req: Reque
         Ok(d) => d,
         Err(r) => return r,
     };
-    let ok = c.service.deck(&dev, &action);
-    if ok {
-        c.host.note(&parts, &format!("blackmagic.hyperdeck_{action}"), &format!("HyperDeck: {action}"), &dev.name(), None).await;
+    let Some(deck) = dev.deck() else { return done(false, "The HyperDeck") };
+    if let Err(why) = deck.send_asking(&format!("{action}\r\n")).await {
+        return failed("The HyperDeck", why);
     }
-    done(ok, "The HyperDeck")
+    c.host.note(&parts, &format!("blackmagic.hyperdeck_{action}"), &format!("HyperDeck: {action}"), &dev.name(), None).await;
+    done(true, "The HyperDeck")
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------ Videohub
@@ -614,16 +625,14 @@ async fn admin_hub_route(State(c): State<Ctx>, req: Request) -> Response {
         Some(routes) => set_core_route(routes.as_ref(), &dev.id(), out, src).await,
         None => None,
     };
-    match core {
-        Some(problems) => {
-            if let Some(problem) = problems.first() {
-                return error(409, problem);
-            }
+    if let Some(problems) = core {
+        if let Some(problem) = problems.first() {
+            return error(409, problem);
         }
-        None => {
-            if c.service.route(&dev, &BTreeMap::from([(out, src)])).0 == 0 {
-                return error(409, "The Videohub is not connected.");
-            }
+    } else {
+        let Some(text) = videohub::route_text(&BTreeMap::from([(out, src)])) else { return error(409, "The Videohub is not connected.") };
+        if let Err(why) = hub.send_asking(&text).await {
+            return failed("The Videohub", why);
         }
     }
     c.host.note(&parts, "blackmagic.videohub_route", "Changed a Videohub route", &dev.name(), Some(json!({"output": out + 1, "input": src + 1}))).await;
@@ -683,9 +692,9 @@ async fn admin_hub_labels(State(c): State<Ctx>, req: Request) -> Response {
         let Some(n) = n.filter(|_| !label.is_empty()) else { return error(400, "Each label needs a port that exists and a name.") };
         labels.insert(n, label);
     }
-    let sent = videohub::labels_text(kind, &labels).is_some_and(|t| hub.send_text(&t));
-    if !sent {
-        return error(409, "The Videohub is not connected.");
+    let Some(text) = videohub::labels_text(kind, &labels) else { return error(409, "The Videohub is not connected.") };
+    if let Err(why) = hub.send_asking(&text).await {
+        return failed("The Videohub", why);
     }
     c.host.note(&parts, "blackmagic.videohub_labels", &format!("Renamed Videohub {kind}s"), &dev.name(), Some(json!({"count": labels.len()}))).await;
     Json(json!({"ok": true})).into_response()
@@ -706,8 +715,8 @@ async fn admin_hub_lock(State(c): State<Ctx>, req: Request) -> Response {
     if hub.read(|w| w.state.locks.get(&out).is_some_and(|l| l == "L")) {
         return error(409, "Another control surface holds that lock. Release it there.");
     }
-    if !hub.send_text(&videohub::lock_text(out, action == "lock")) {
-        return error(409, "The Videohub is not connected.");
+    if let Err(why) = hub.send_asking(&videohub::lock_text(out, action == "lock")).await {
+        return failed("The Videohub", why);
     }
     c.host.note(&parts, "blackmagic.videohub_lock", &format!("{} a Videohub output", if action == "lock" { "Locked" } else { "Unlocked" }), &dev.name(), Some(json!({"output": out + 1}))).await;
     Json(json!({"ok": true})).into_response()

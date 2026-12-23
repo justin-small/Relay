@@ -15,7 +15,8 @@
   const send = (op, args) => api('POST', '/api/admin/ableton/control', Object.assign({ op: op }, args || {}));
   const app = (action, name) => api('POST', '/api/admin/ableton/app', { action: action, name: name || '' });
   const button = relayUI.buttons(showError);
-  const beatsPerBar = () => (live && live.song && live.song.sig && live.song.sig[0]) || 4;
+  // Live's beats are quarter notes: a bar of 6/8 is three of them.
+  const beatsPerBar = () => { const s = live && live.song && live.song.sig; return (s && s[0] * 4 / s[1]) || 4; };
   const barOf = (beats) => 1 + Math.floor(beats / beatsPerBar() + 1e-6);
 
   function drawState(s) {
@@ -23,9 +24,10 @@
     $('ablSum').textContent = s.bridge ? (s.live ? 'Live ' + s.live : '') + (s.set ? ' · ' + s.set : '') : '';
     const bits = [relayUI.pill(!s.helper ? 'no helper' : (s.bridge ? 'answering' : (s.running ? 'open, no script' : 'not open')),
       s.bridge ? 'on' : (s.helper ? 'warn' : 'idle'))];
-    if (s.bridge) {
+    // Live can answer that it is there and still fail to describe the song.
+    if (s.bridge && s.song) {
       bits.push(' ', relayUI.pill(song.is_playing ? 'playing' : 'stopped', song.is_playing ? 'on' : 'idle'),
-        ' ' + song.tempo + ' BPM · ' + song.sig.join('/'));
+        ' ' + song.tempo + ' BPM · ' + (song.sig || []).join('/'));
       bits.push(el('p', {}, el('strong', {}, 'Section: '), s.section || 'before the first marker',
         s.next ? ' · next: ' + s.next.name + ' at bar ' + barOf(s.next.beats) : ''));
     } else if (!s.helper) {
@@ -74,12 +76,19 @@
     $('ablScenes').querySelectorAll('button').forEach((b) => { b.disabled = !control; });
   }
 
+  let dragging = false;
   function drawMixer(s) {
     // Not redrawn under a hand dragging a fader.
-    if ($('ablMixer').contains(document.activeElement)) return;
+    if (dragging) return;
     $('ablMixer').replaceChildren(...(s.tracks || []).map(function (t, i) {
       const fader = el('input', { type: 'range', min: 0, max: 1, step: 0.01, value: t.volume, disabled: !control, 'aria-label': t.name + ' volume' });
-      fader.addEventListener('change', () => send('set_mixer', { track: i, volume: +fader.value }).catch((e) => showError(e.message)));
+      fader.addEventListener('input', () => { dragging = true; });
+      fader.addEventListener('pointerdown', () => { dragging = true; });
+      ['pointerup', 'pointercancel', 'blur'].forEach((type) => fader.addEventListener(type, () => { dragging = false; }));
+      fader.addEventListener('change', () => {
+        dragging = false;
+        send('set_mixer', { track: i, volume: +fader.value }).catch((e) => showError(e.message));
+      });
       const toggle = (key, label) => button(label, () => send('set_mixer', { track: i, [key]: !t[key] }), t[key] ? 'primary sm' : 'sm');
       return el('div', { class: 'ctl' }, el('strong', {}, t.name || 'Track ' + (i + 1)), ' ', fader,
         t.meter ? el('meter', { min: 0, max: 1, value: Math.max(t.meter[0], t.meter[1]) }) : '',
@@ -106,7 +115,7 @@
     try {
       const out = await api('GET', '/api/admin/ableton/sets');
       $('ablSets').replaceChildren(el('option', { value: '' }, 'Choose a Set'), ...out.sets.map((n) => el('option', { value: n }, n)));
-    } catch (e) { showError(e.message); }
+    } catch (e) { setsAsked = false; showError(e.message); }   // asked again at the next refresh
   }
 
   async function refresh() {
