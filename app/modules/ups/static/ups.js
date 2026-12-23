@@ -27,7 +27,7 @@
     $('upsNow').replaceChildren(...(s.units.length ? s.units.map(function (u) {
       const facts = [u.model, has(u.charge, '% charged'), has(u.minutes, ' min left'), has(u.load, '% load')].filter(Boolean).join(' · ');
       return el('div', { class: 'ctl' }, el('strong', {}, u.name), ' ',
-        relayUI.pill(STATUS[u.status] || u.status, u.status === 'mains' ? 'ok' : (u.status === 'waiting' ? '' : 'warn')), ' ' + facts);
+        relayUI.pill(STATUS[u.status] || u.status, u.status === 'mains' ? 'on' : (u.status === 'waiting' ? '' : 'warn')), ' ' + facts);
     }) : [el('p', { class: 'note' }, 'No UPS is being watched yet.')]));
     const bad = s.units.filter((u) => ['lost', 'low', 'battery'].includes(u.status)).length;
     $('upsSum').textContent = !s.units.length ? '' : (bad ? bad + ' need attention' : 'all well');

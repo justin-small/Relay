@@ -145,8 +145,8 @@
   }
 
   // -- pre-service check --------------------------------------------------------------------------------------
-  const STATE = { ok: ['As expected', 'ok'], differs: ['Differs', 'err'], unknown: ['Unknown', 'warn'], unset: ['No preset chosen', 'muted'], off: ['Not applicable', 'muted'] };
-  const HEALTH = { ok: 'ok', warn: 'warn', error: 'err' };
+  const STATE = { ok: ['As expected', 'on'], differs: ['Differs', 'err'], unknown: ['Unknown', 'warn'], unset: ['No preset chosen', 'muted'], off: ['Not applicable', 'muted'] };
+  const HEALTH = { ok: 'on', warn: 'warn', error: 'err' };
   const PAGE = (kind) => (kind.startsWith('blackmagic') ? '#blackmagic' : kind.startsWith('dante') ? '#dante' : kind.startsWith('ndi') ? '#ndi' : '#network/ports');
 
   function drawChecks(c) {

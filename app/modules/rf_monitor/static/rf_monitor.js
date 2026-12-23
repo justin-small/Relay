@@ -82,7 +82,7 @@
     if (!p) { $('rfPreOut').replaceChildren(); return; }
     $('rfPreMsg').textContent = new Date(p.at * 1000).toLocaleTimeString();
     $('rfPreOut').replaceChildren(...p.mics.map(function (m) {
-      return el('div', 'lrow tight', el('span', '', ui.pill(m.ok ? 'good' : 'problem', m.ok ? 'ok' : 'err'), ' ', el('strong', '', m.name)),
+      return el('div', 'lrow tight', el('span', '', ui.pill(m.ok ? 'good' : 'problem', m.ok ? 'on' : 'err'), ' ', el('strong', '', m.name)),
         el('span', 'note', m.detail));
     }));
   }

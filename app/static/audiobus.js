@@ -130,7 +130,7 @@
   }
   function drawAll() {
     drawSetup(); drawState(); drawLanes(); drawOuts();
-    if (!editor) editor = UI.routeEditor($('abMatrix'), { kind: 'audio', provider: 'audiobus', perm: 'audio.manage',
+    if (!editor) editor = UI.routeEditor($('abMatrix'), { kind: 'audio', provider: 'audiobus', perm: 'audio.manage', presets: 'audio',
       empty: 'Add an output and save to route lanes into it.' });
     else editor.reload();
   }
@@ -139,10 +139,12 @@
       outputs: (cfg.outputs || []).map(function (o) { return Object.assign({}, o); }) };
   }
 
+  // Rows changed and not saved are kept when the page is read again (a rescan, or coming back to the tab).
   async function load() {
+    const unsaved = !!draft && JSON.stringify(draft) !== JSON.stringify(fromConfig(info.config));
     try { info = await request('GET', '/api/admin/audiobus'); fail(''); }
     catch (e) { fail(e.message); return; }
-    draft = fromConfig(info.config);
+    if (!unsaved) draft = fromConfig(info.config);
     drawAll();
   }
   async function refreshState() {
@@ -153,7 +155,7 @@
       noteUnderruns(info.status, next.status);
       info.status = next.status; info.setup = next.setup; drawState();
       const a = document.activeElement;
-      if (!(a && page.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT'))) { drawLanes(); drawOuts(); }
+      if (!(a && page.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT'))) { drawSetup(); drawLanes(); drawOuts(); }
     } catch (e) { /* the page keeps what it shows */ }
   }
 
@@ -188,7 +190,6 @@
     try {
       const body = await request('GET', '/api/admin/devices');      // probes the sound devices again (not while a capture holds them)
       await load();
-      drawLanes(); drawOuts();
       UI.say('abSaved', body.note || 'Devices rescanned.', false, { ms: 4000 });
     } catch (e) { fail(e.message); }
   };
@@ -201,7 +202,7 @@
     fail(''); UI.say('abSaved', '');
     try {
       const got = await request('POST', '/api/admin/audiobus', { lanes: draft.lanes, outputs: draft.outputs });
-      info.config = got.config; info.status = got.status;
+      info.config = got.config; info.status = got.status; info.setup = got.setup || info.setup;
       draft = fromConfig(got.config);
       drawAll();
       UI.say('abSaved', 'Saved.', false, { ms: 3000 });

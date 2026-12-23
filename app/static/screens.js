@@ -248,6 +248,7 @@
   let B = null;          // GET /api/admin/buildings: the church and its buildings
   let moving = 0;        // the id of the building being removed, while its form is open
   const several = function () { return !!(B && B.several); };
+  let churchDrawn = '';   // what the church box was last drawn from, so a refresh leaves typed text alone
 
   async function churchSend(method, path, body) {
     B = await api(method, path, body);
@@ -260,6 +261,7 @@
     const box = $('scChurch');
     box.textContent = '';
     if (!B) return;
+    churchDrawn = JSON.stringify(B);
     const name = el('input', 'sm'); name.value = B.organization.name; name.maxLength = B.limits.name; name.disabled = !canChurch;
     const row = el('div', 'ctl', relayUI.field('Church name', name));
     if (canChurch) {
@@ -312,7 +314,8 @@
       F = await api('GET', '/api/admin/screens');
       B = await api('GET', '/api/admin/buildings');
       showError('');
-      if (!moving || !$('scChurch').contains(document.activeElement)) { drawChurch(); drawBuildingFilter(); }
+      if (JSON.stringify(B) !== churchDrawn && !$('scChurch').contains(document.activeElement)) drawChurch();
+      if (document.activeElement !== $('scBuilding')) drawBuildingFilter();
       draw();   // the open form is a separate card, so it keeps what is typed in it while the tiles move
     } catch (e) { showError(e.message); }
   }

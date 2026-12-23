@@ -535,8 +535,8 @@
         const done = saves
           ? SEND('PUT', '/api/admin/buildings/equipment', { module: o.module, list: o.list, id: String(o.id), building: chosen })
           : Promise.resolve();
-        done.then(function () { delete lists['/api/admin/buildings']; value = chosen; mark(); if (o.onChange) o.onChange(chosen); },
-          function (e) { select.value = value; say(failed, e.message, true); if (o.onChange) o.onChange(null, e); });
+        done.then(function () { delete lists['/api/admin/buildings']; say(failed, '', false, { hide: true }); value = chosen; mark(); if (o.onChange) o.onChange(chosen); },
+          function (e) { select.value = value; say(failed, e.message, true, { hide: true }); if (o.onChange) o.onChange(null, e); });
       });
       const failed = el('div', 'note err'); failed.hidden = true;
       host.appendChild(el('div', 'bpick', field(o.label || 'Building', select, id), failed));
@@ -573,11 +573,60 @@
   const STATE_TEXT = { same:['ok', 'Applied by the gear'], differs: ['warn', 'Gear differs'], wanted: ['info', 'Waiting for the gear'],
     actual: ['muted', 'Set on the gear'], none: ['muted', 'No source'] };
 
+  // A route editor's presets: save what its destinations take now, take one back, update or delete it. Core gates each
+  // change on network.manage. Returns the function that draws the list; the name box stays, so a reload keeps its text.
+  function presets(host, scope, destinations, fail, changed, msg) {
+    const may = can('network.manage');
+    const listed = el('div'), name = el('input', { type: 'text', className: 'sm', maxLength: 60 });
+    host.appendChild(el('h3', '', 'Presets'));
+    host.appendChild(listed);
+    function send(method, path, body) {
+      return SEND(method, '/api/admin/routes/salvos' + path, body).then(function (got) {
+        return changed().then(function () {
+          const problems = (got && got.problems) || [];
+          if (problems.length) say(msg, problems.join(' '), true, { hide: true });
+          return true;
+        });
+      }).catch(function (e) { fail(e); return false; });
+    }
+    function save(body) {
+      return send('POST', '', Object.assign({ destinations: destinations(), scope: scope }, body));
+    }
+    if (may) {
+      host.appendChild(el('div', 'ctl', field('New preset name', name), button('Save current routes', function () {
+        return save({ name: name.value }).then(function (ok) { if (ok) name.value = ''; });
+      }, 'sm')));
+    }
+    return function (all) {
+      const mine = all.filter(function (p) { return p.scope === scope; });
+      listed.textContent = '';
+      if (!mine.length) { listed.appendChild(el('p', 'note', 'No presets yet.')); return; }
+      mine.forEach(function (p) {
+        const row = el('div', 'ctl', el('strong', 'grow', p.name));
+        if (may) {
+          row.appendChild(button('Take', async function () {
+            if (await confirm('Take the preset "' + p.name + '"? It changes every route saved in it.')) await send('POST', '/' + p.id + '/take');
+          }, 'sm primary'));
+          row.appendChild(button('Update to current', async function () {
+            if (await confirm('Replace the preset "' + p.name + '" with the routes shown now?')) await save({ id: p.id, name: p.name });
+          }, 'sm'));
+          row.appendChild(button('Delete', async function () {
+            if (await confirm('Delete the preset "' + p.name + '"?', { danger: true })) await send('DELETE', '/' + p.id);
+          }, 'sm danger'));
+        }
+        listed.appendChild(row);
+      });
+    };
+  }
+
   function routeEditor(host, opts) {
     const o = opts || {};
     const box = el('div', 'tablescroll'), msg = el('div', 'note err'); msg.hidden = true;
     host.appendChild(box); host.appendChild(msg);
     function fail(e) { say(msg, e.message, true, { hide: true }); }
+    let shownDests = [];   // the destinations in the table: what a preset saves
+    const saved = o.presets ? presets(host, o.presets, function () { return shownDests; }, fail,
+      function () { if (o.onChange) o.onChange(); return load(); }, msg) : null;
     function change(path, body) {
       return SEND('POST', path, body).then(function () { if (o.onChange) o.onChange(); return load(); }).catch(fail);
     }
@@ -593,6 +642,7 @@
       const live = function (c) { return !c.missing && (!kind || c.kind === kind); };
       const srcs = chans.filter(function (c) { return live(c) && has(c, 'source', !o.anySource) && (!o.source || o.source(c)); });
       const dests = chans.filter(function (c) { return live(c) && has(c, 'destination', true) && (!o.destination || o.destination(c)); });
+      shownDests = dests.map(function (d) { return d.ref; });
       box.textContent = '';
       if (!dests.length) { box.appendChild(el('p', 'note', o.empty || 'Nothing to route yet: a module has to report a source and a destination.')); return; }
       if (!srcs.length) { box.appendChild(el('p', 'note', 'No source to route from yet.')); }
@@ -628,7 +678,11 @@
     }
     function load() {
       return Promise.all([SEND('GET', '/api/admin/network/channels'), SEND('GET', '/api/admin/routes' + (o.provider ? '?provider=' + encodeURIComponent(o.provider) : ''))])
-        .then(function (r) { say(msg, '', false, { hide: true }); draw(r[0].channels || [], r[1].routes || []); }).catch(fail);
+        .then(function (r) {
+          say(msg, '', false, { hide: true });
+          draw(r[0].channels || [], r[1].routes || []);
+          if (saved) saved(r[1].salvos || []);
+        }).catch(fail);
     }
     load();
     return { reload: load };
