@@ -8,6 +8,7 @@
 
 #include "alert_client.h"
 #include "caption_view_format.h"
+#include "chime.h"
 #include "captions.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -550,6 +551,7 @@ void alert_view_teardown()
 
 void alert_view_start()
 {
+    chime_start();
     screen_lock();
     if (s_timer == nullptr) {
         s_timer = lv_timer_create(on_flash_tick, kFlashTickMs, nullptr);
@@ -560,9 +562,13 @@ void alert_view_start()
 void alert_view_flash(const alert_flash &alert)
 {
     taskENTER_CRITICAL(&s_mux);
+    const bool fresh = s_flash.on.find(alert.id) < 0;   // Relay says it again after a reconnect
     s_flash.on.put(alert, lv_tick_get());
     s_flash.changed = true;
     taskEXIT_CRITICAL(&s_mux);
+    if (fresh) {
+        chime_play(chime_for_alert(alert.level));
+    }
 }
 
 void alert_view_flash_end(const char *id)

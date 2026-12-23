@@ -182,6 +182,36 @@ inline bool paging_apply(paging_state *s, const char *json, size_t len)
     return true;
 }
 
+// The pages this panel has already sounded for (#1137). The first list after a start is silent; after that a page
+// not heard before sounds, whether or not Relay was lost in between.
+struct paging_heard {
+    bool listed = false;
+    int count = 0;
+    char ids[kPagingPagesMax][kPagingIdBytes] = {};
+
+    // Takes a state from Relay. True when it brings a new page.
+    bool take(const paging_state &s)
+    {
+        if (s.phase != paging_phase::ok) {
+            return false;
+        }
+        bool fresh = false;
+        for (int i = 0; i < s.page_count && listed; ++i) {
+            bool known = false;
+            for (int j = 0; j < count; ++j) {
+                known = known || strcmp(ids[j], s.pages[i].id) == 0;
+            }
+            fresh = fresh || !known;
+        }
+        listed = true;
+        count = s.page_count;
+        for (int i = 0; i < count; ++i) {
+            memcpy(ids[i], s.pages[i].id, sizeof ids[i]);
+        }
+        return fresh;
+    }
+};
+
 inline const char *paging_status_words(paging_status s)
 {
     switch (s) {

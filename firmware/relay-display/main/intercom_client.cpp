@@ -275,7 +275,7 @@ void play_task(void *)
     for (;;) {
         const size_t n = xMessageBufferReceive(s_heard, packet, sizeof packet, pdMS_TO_TICKS(500));
         if (n == 0) {
-            headset_play_end();
+            talk_play_end();
             continue;
         }
         esp_audio_dec_in_raw_t raw = {};
@@ -290,9 +290,7 @@ void play_task(void *)
             continue;
         }
         const size_t samples = out.decoded_size / sizeof pcm[0];
-        if (!headset_play(pcm, samples, kTalkRate)) {
-            talk_speaker_write(pcm, samples);
-        }
+        talk_play(pcm, samples);
     }
 }
 

@@ -6,6 +6,8 @@
 
 #include "paging_client.h"
 
+#include "chime.h"
+
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -293,6 +295,10 @@ void poll()
             save();
             ESP_LOGI(TAG, "paging: paired; the certificate and its key are kept");
         }
+    }
+    static paging_heard heard;   // only this task's
+    if (heard.take(*s_work)) {
+        chime_play(chime_kind::page);
     }
     publish();
 }
