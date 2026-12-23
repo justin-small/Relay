@@ -52,7 +52,12 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    if c.host.replace_settings(KEY, &crate::settings::clean(&payload)).is_err() {
+    let cleaned = crate::settings::clean(&payload);
+    // A mistyped host is cleaned to blank, which would switch that output off without saying so.
+    if ["osc_host", "rtp_host"].iter().any(|k| payload[*k].as_str().is_some_and(|h| !h.trim().is_empty()) && cleaned[*k] == "") {
+        return error(StatusCode::BAD_REQUEST, "Enter a host name or address only, such as 10.0.0.5.");
+    }
+    if c.host.replace_settings(KEY, &cleaned).is_err() {
         return error(StatusCode::BAD_REQUEST, "The settings could not be saved.");
     }
     c.service.restart();

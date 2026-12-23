@@ -5,7 +5,7 @@
 //! fetched by the Relay host and named by an id that says nothing about Planning Center's.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -52,12 +52,20 @@ struct Sheet {
 #[derive(Default)]
 pub struct Sheets {
     kept: Mutex<BTreeMap<String, (Instant, Sheet)>>,
+    /// One read at a time per sheet: phones asking together wait for the first.
+    reading: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Sheets {
     fn get(&self, key: &str) -> Option<Sheet> {
         let kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         kept.get(key).filter(|(at, _)| at.elapsed() < KEPT).map(|(_, v)| v.clone())
+    }
+
+    fn turn(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut reading = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reading.retain(|_, turn| Arc::strong_count(turn) > 1);
+        Arc::clone(reading.entry(key.to_owned()).or_default())
     }
 
     fn put(&self, key: String, sheet: Sheet) {
@@ -140,6 +148,11 @@ fn pick(track: &crate::follower::Track, want: &str) -> (Vec<Value>, String, Opti
 
 async fn sheet_for(c: &Ctx, st: &str, plan_id: &str, item: &Value) -> Result<Sheet, Response> {
     let key = format!("{st}:{plan_id}:{}:{}", s(item, "id"), s(item, "arrangement_id"));
+    if let Some(found) = c.sheets.get(&key) {
+        return Ok(found);
+    }
+    let turn = c.sheets.turn(&key);
+    let _held = turn.lock().await;
     if let Some(found) = c.sheets.get(&key) {
         return Ok(found);
     }
