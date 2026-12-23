@@ -51,7 +51,7 @@ pub trait Store: Send + Sync {
     /// The saved `audio_bus` block as stored.
     fn audio_bus(&self) -> Value;
     /// Replace the `audio_bus` block with `cfg` and say what was saved.
-    fn save_audio_bus(&self, cfg: &Value) -> Value;
+    fn save_audio_bus(&self, cfg: &Value) -> Result<Value>;
     /// The language codes Relay translates into (`targets`), for the spoken-translation destinations.
     fn targets(&self) -> Vec<String>;
 }
@@ -452,7 +452,8 @@ impl AudioBus {
             if let Ok(()) = moved {
                 let mut bare = cfg.clone();
                 bare["matrix"] = json!([]);
-                self.store.save_audio_bus(&bare);
+                // A failed write is logged by the store: the matrix stays in the setting and moves again at the next start.
+                let _ = self.store.save_audio_bus(&bare);
             } else { tracing::warn!("The audio bus matrix could not be moved: the database is down") }
         }
         cfg["matrix"] = json!(self.matrix_from_routes().await);
@@ -530,7 +531,7 @@ impl AudioBus {
         let (cfg, made) = first_setup(&self.store.audio_bus(), &Pick::of(Some(input).filter(|v| !v.is_null())), &chosen, width.min(2));
         let mut bare = cfg.clone();
         bare["matrix"] = json!([]);
-        let saved = self.store.save_audio_bus(&bare);
+        let saved = self.store.save_audio_bus(&bare)?;
         if made {
             self.patch_first_output(&saved).await?;
         } else {
@@ -552,7 +553,7 @@ impl AudioBus {
         let cells = cfg["matrix"].as_array().cloned().unwrap_or_default();
         let mut bare = cfg.clone();
         bare["matrix"] = json!([]);
-        let saved = self.store.save_audio_bus(&bare);
+        let saved = self.store.save_audio_bus(&bare)?;
         if payload.get("matrix").is_some() {
             self.save_matrix(&saved, &cells).await?;
         } else {

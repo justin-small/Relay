@@ -9,7 +9,11 @@ pub enum Error {
     Refused(&'static str),
     /// The database could not be read or written.
     Unavailable(String),
+    /// The setting could not be written, so nothing was changed.
+    NotSaved,
 }
+
+pub const NOT_SAVED: &str = "The setting could not be saved right now. Try again in a moment.";
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -24,6 +28,7 @@ impl fmt::Display for Error {
         match self {
             Error::Refused(key) => f.write_str(sentence(key)),
             Error::Unavailable(_) => f.write_str("The database is down."),
+            Error::NotSaved => f.write_str(NOT_SAVED),
         }
     }
 }

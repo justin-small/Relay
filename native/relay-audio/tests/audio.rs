@@ -38,16 +38,21 @@ async fn database() -> (Auth, PathBuf) {
 struct Memory {
     audio_bus: Mutex<Value>,
     metering: Mutex<Value>,
+    /// The disk is full: nothing is written.
+    full: std::sync::atomic::AtomicBool,
 }
 
 impl Store for Memory {
     fn audio_bus(&self) -> Value {
         self.audio_bus.lock().unwrap().clone()
     }
-    fn save_audio_bus(&self, cfg: &Value) -> Value {
+    fn save_audio_bus(&self, cfg: &Value) -> Result<Value, Error> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(Error::NotSaved);
+        }
         let clean = normalize(cfg);
         *self.audio_bus.lock().unwrap() = clean.clone();
-        clean
+        Ok(clean)
     }
     fn targets(&self) -> Vec<String> {
         vec!["es".into(), "fr".into()]
@@ -59,10 +64,13 @@ impl MeterStore for Memory {
         let m = self.metering.lock().unwrap().clone();
         if m.is_null() { json!({"meters": []}) } else { m }
     }
-    fn save_metering(&self, cfg: &Value) -> Value {
+    fn save_metering(&self, cfg: &Value) -> Result<Value, Error> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(Error::NotSaved);
+        }
         let clean = metering::normalize(cfg);
         *self.metering.lock().unwrap() = clean.clone();
-        clean
+        Ok(clean)
     }
 }
 
@@ -487,7 +495,7 @@ async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
     let w = world().await;
     w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": []})).await.unwrap();
     let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);
-    let saved = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}]})).await;
+    let saved = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}]})).await.unwrap();
     assert_eq!(saved["config"]["meters"][0]["calibrated"], false);
     let m = std::sync::Arc::clone(&meters);
     wait_for("the meter to hear the lane", || {
@@ -502,11 +510,18 @@ async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
     assert_eq!(meters.calibrate("zz", &json!(94)).unwrap_err(), "off");
     assert_eq!(meters.calibrate("m1", &json!("loud")).unwrap_err(), "reference");
     let cal = meters.calibrate("m1", &json!(94)).expect("a signal is arriving");
-    let done = meters.save_calibration("m1", cal);
+    let done = meters.save_calibration("m1", cal).unwrap();
     assert_eq!(done["config"]["meters"][0]["calibrated"], true);
     // a hand-set calibration counts as calibrated, unless the post says otherwise
-    let hand = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1, "calibration_db": 100.0}]})).await;
+    let hand = meters.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1, "calibration_db": 100.0}]})).await.unwrap();
     assert_eq!(hand["config"]["meters"][0]["calibrated"], true);
+    // a write that fails is reported, and what was saved stays
+    w.store.full.store(true, Ordering::SeqCst);
+    assert!(matches!(meters.save(&json!({"meters": []})).await, Err(Error::NotSaved)));
+    assert!(matches!(meters.save_calibration("m1", 1.0), Err(Error::NotSaved)));
+    assert!(matches!(w.bus.save(&json!({"lanes": [], "outputs": []})).await, Err(Error::NotSaved)));
+    assert_eq!(meters.config()["meters"][0]["calibration_db"], 100.0);
+    assert_eq!(w.bus.page().await["config"]["lanes"].as_array().unwrap().len(), setup_payload()["lanes"].as_array().unwrap().len());
     meters.stop();
     assert_eq!(meters.snapshot("m1").unwrap()["state"], "off");
     w.bus.close();

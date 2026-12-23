@@ -74,7 +74,7 @@ pub trait Settings: Send + Sync + 'static {
     /// The whole settings object, as `config.get()` returns it.
     fn get(&self) -> Value;
     /// Merge a patch in and save it (`config.save`).
-    fn save(&self, patch: &Value);
+    fn save(&self, patch: &Value) -> Result<(), NotSaved>;
     fn blocklist_path(&self) -> PathBuf;
     fn recordings_path(&self) -> PathBuf;
 }
@@ -431,7 +431,8 @@ impl Captions {
             let v = lock(&self.view);
             (v.stream_running, v.stream_started_at)
         };
-        let sessions: Vec<Value> = self.sessions().iter().map(|s| json!({"name": s["name"], "state": s["state"]})).collect();
+        // Each session's whole health, so the page's table (cost, last text) moves with the meter.
+        let sessions = self.sessions();
         json!({
             "type": "meter",
             "running": stream_running,
@@ -873,14 +874,14 @@ impl Captions {
 
     // ---- per-target toggling ----------------------------------------------------------------------------------------------
     /// Switch a target on or off: saved, and followed by a running translator at once.
-    pub async fn set_target(&self, target: &str, enabled: bool) -> Result<Value, UnknownTarget> {
+    pub async fn set_target(&self, target: &str, enabled: bool) -> Result<Value, TargetError> {
         let cfg = self.settings.get();
         if !relay_core::languages::target_names(&source_language(&cfg)).contains(&target) {
-            return Err(UnknownTarget);
+            return Err(TargetError::Unknown);
         }
         let mut spec = cfg.get("targets").and_then(|t| t.get(target)).cloned().unwrap_or_else(|| json!({}));
         spec["enabled"] = json!(enabled);
-        self.settings.save(&json!({"targets": {target: spec}}));
+        self.settings.save(&json!({"targets": {target: spec}})).map_err(|NotSaved| TargetError::NotSaved)?;
         if lock(&self.view).attached {
             self.apply_target(target, enabled).await;
         } else {
@@ -999,6 +1000,14 @@ impl Captions {
     }
 }
 
-/// `set_target` named a language Relay does not offer.
+/// Why `set_target` changed nothing.
 #[derive(Debug, PartialEq, Eq)]
-pub struct UnknownTarget;
+pub enum TargetError {
+    /// A language Relay does not offer.
+    Unknown,
+    NotSaved,
+}
+
+/// A settings change that could not be written.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotSaved;

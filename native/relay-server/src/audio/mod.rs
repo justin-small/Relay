@@ -36,13 +36,13 @@ impl Store for ConfigStore {
     fn audio_bus(&self) -> Value {
         self.0.get().ok().and_then(|c| c.get("audio_bus").cloned()).unwrap_or_else(|| json!({"lanes": [], "outputs": [], "matrix": []}))
     }
-    fn save_audio_bus(&self, cfg: &Value) -> Value {
+    fn save_audio_bus(&self, cfg: &Value) -> Result<Value, Error> {
         let clean = relay_audio::normalize::normalize(cfg);
         match self.0.save(&json!({"audio_bus": clean}), &["audio_bus"]) {
-            Ok(saved) => saved.get("audio_bus").cloned().unwrap_or(clean),
+            Ok(saved) => Ok(saved.get("audio_bus").cloned().unwrap_or(clean)),
             Err(e) => {
                 tracing::error!("the audio bus setting was not saved: {e:?}");
-                clean
+                Err(Error::NotSaved)
             }
         }
     }
@@ -55,13 +55,13 @@ impl MeterStore for ConfigStore {
     fn metering(&self) -> Value {
         self.0.get().ok().and_then(|c| c.get("metering").cloned()).unwrap_or_else(|| json!({"meters": []}))
     }
-    fn save_metering(&self, cfg: &Value) -> Value {
+    fn save_metering(&self, cfg: &Value) -> Result<Value, Error> {
         let clean = relay_audio::metering::normalize(cfg);
         match self.0.save(&json!({"metering": clean}), &["metering"]) {
-            Ok(saved) => saved.get("metering").cloned().unwrap_or(clean),
+            Ok(saved) => Ok(saved.get("metering").cloned().unwrap_or(clean)),
             Err(e) => {
                 tracing::error!("the metering setting was not saved: {e:?}");
-                clean
+                Err(Error::NotSaved)
             }
         }
     }
@@ -94,6 +94,7 @@ fn refused(e: Error, status: fn(&str) -> u16, down_what: &str) -> Response {
             tracing::warn!("audio: {cause}");
             down(down_what)
         }
+        Error::NotSaved => error(500, relay_audio::error::NOT_SAVED),
     }
 }
 
@@ -441,7 +442,10 @@ async fn metering_get(State(api): State<Api>, conn: Option<axum::Extension<Conn>
 
 async fn metering_save(State(api): State<Api>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
     let (who, body) = manage!(api, conn, req, Some("audio.manage"));
-    let out = api.metering.save(&Value::Object(body)).await;
+    let out = match api.metering.save(&Value::Object(body)).await {
+        Ok(out) => out,
+        Err(e) => return refused(e, route_status, "the meters cannot be saved"),
+    };
     let meters: Vec<Value> = out["config"]["meters"].as_array().into_iter().flatten().map(|m| json!({"id": m["id"], "lane": m["lane"], "kind": m["kind"], "enabled": m["enabled"]})).collect();
     api.acc.record(&who, "audio.metering", "Changed the sound meters", "", Some(json!({"meters": meters}))).await;
     Json(out).into_response()
@@ -454,8 +458,12 @@ async fn metering_calibrate(State(api): State<Api>, Path(mid): Path<String>, con
     }
     match api.metering.calibrate(&mid, body.get("reference_db").unwrap_or(&Value::Null)) {
         Ok(cal) => {
+            let out = match api.metering.save_calibration(&mid, cal) {
+                Ok(out) => out,
+                Err(e) => return refused(e, route_status, "the meters cannot be saved"),
+            };
             api.acc.record(&who, "audio.metering", "Calibrated a sound meter", "", Some(json!({"meter": mid, "calibration_db": cal}))).await;
-            Json(api.metering.save_calibration(&mid, cal)).into_response()
+            Json(out).into_response()
         }
         Err(reason) => error(409, relay_audio::metering::calibrate_sentence(reason)),
     }

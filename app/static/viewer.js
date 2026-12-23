@@ -426,6 +426,9 @@
       const pane = translationPane();
       if (pane && live.length && pane.lang !== live[0].target) {
         pane.setLangAttr(live[0].iso, live[0].label + ' translation');
+        // A labelled overlay names the language over the feed.
+        const tag = pane.feed.parentNode && pane.feed.parentNode.querySelector('.ov-label');
+        if (tag) tag.textContent = live[0].label;
         pane.connect(live[0].target);
       }
       return;

@@ -46,7 +46,7 @@ pub fn calibrate_sentence(reason: &str) -> &'static str {
 pub trait MeterStore: Send + Sync {
     fn metering(&self) -> Value;
     /// Replace the `metering` block with `cfg` and say what was saved.
-    fn save_metering(&self, cfg: &Value) -> Value;
+    fn save_metering(&self, cfg: &Value) -> crate::error::Result<Value>;
 }
 
 fn num(v: Option<&Value>, lo: f64, hi: f64, default: f64) -> f64 {
@@ -391,7 +391,7 @@ impl Metering {
     // -- the routes' own logic --------------------------------------------------------------------------------------
     /// Save the list of meters and apply it. A meter whose calibration was set by hand (against a reference meter) counts as
     /// calibrated; one moved to another lane without a new offset no longer does, as the offset was for the old input.
-    pub async fn save(&self, payload: &Value) -> Value {
+    pub async fn save(&self, payload: &Value) -> crate::error::Result<Value> {
         let mut payload = payload.clone();
         let cur: HashMap<String, Value> = self.store.metering()["meters"].as_array().into_iter().flatten().map(|m| (m["id"].as_str().unwrap_or("").to_owned(), m.clone())).collect();
         if let Some(meters) = payload.get_mut("meters").and_then(Value::as_array_mut) {
@@ -412,13 +412,13 @@ impl Metering {
                 };
             }
         }
-        let cfg = self.store.save_metering(&normalize(&payload));
+        let cfg = self.store.save_metering(&normalize(&payload))?;
         self.apply(&cfg).await;
-        json!({"config": cfg, "status": self.snapshots()})
+        Ok(json!({"config": cfg, "status": self.snapshots()}))
     }
 
     /// After a calibration, the new offset is saved on that meter.
-    pub fn save_calibration(&self, mid: &str, cal: f64) -> Value {
+    pub fn save_calibration(&self, mid: &str, cal: f64) -> crate::error::Result<Value> {
         let cur = self.store.metering();
         let meters: Vec<Value> = cur["meters"]
             .as_array()
@@ -433,7 +433,7 @@ impl Metering {
                 m
             })
             .collect();
-        let cfg = self.store.save_metering(&json!({"meters": meters}));
-        json!({"config": cfg, "status": self.snapshots()})
+        let cfg = self.store.save_metering(&json!({"meters": meters}))?;
+        Ok(json!({"config": cfg, "status": self.snapshots()}))
     }
 }
